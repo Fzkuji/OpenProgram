@@ -1,0 +1,1692 @@
+"""Symmetric N-computer mesh coordinator: mutual pairing, transitive auto-mesh, any-node routing & CRDT sync."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import ipaddress
+import logging
+import os
+import secrets
+import threading
+import time
+from typing import Any, Awaitable, Callable
+from urllib.parse import parse_qs, quote, urlsplit
+
+import httpx
+
+from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
+from openprogram.state.mesh_state import (
+    DEFAULT_PEER_PERMISSIONS,
+    MESH_TOKEN_PREFIX,
+    MeshPeer,
+    MeshStateStore,
+    get_mesh_state_store,
+)
+
+_log = logging.getLogger(__name__)
+
+MESH_PATH_HEADER = "X-OpenProgram-Mesh-Path"
+_MAX_HOPS = 3
+_MAX_SUBSCRIBERS = 128
+_MESH_BLOCKED_HOSTS = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "metadata.goog",
+})
+_MESH_BLOCKED_IPS = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+
+LocalMessageHandler = Callable[[str, str, str | None], Awaitable[str] | str]
+TransportResolver = Callable[[str], httpx.AsyncBaseTransport | None]
+_MESH_REVOKE_LOCK = threading.Lock()
+_MESH_REVOKE_HOOKS: dict[str, Callable[[str], Any]] = {}
+
+
+def register_mesh_revoke_hook(name: str, hook: Callable[[str], Any] | None) -> None:
+    """Register a cleanup callback invoked whenever ``MeshCoordinator.revoke_node`` runs."""
+    key = str(name or "").strip()
+    if not key:
+        return
+    with _MESH_REVOKE_LOCK:
+        if hook is None:
+            _MESH_REVOKE_HOOKS.pop(key, None)
+        else:
+            _MESH_REVOKE_HOOKS[key] = hook
+
+
+class MeshCoordinatorError(RuntimeError):
+    """Raised when a mesh pairing, routing, or synchronization operation fails."""
+
+
+def _default_local_handler(session_id: str, content: str, project_id: str | None) -> str:
+    del project_id
+    return f"[{session_id}] {content}"
+
+
+def _check_mesh_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, raw: str) -> None:
+    canon = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None else addr
+    if canon in _MESH_BLOCKED_IPS or canon.is_link_local or canon.is_multicast or canon.is_unspecified:
+        raise MeshCoordinatorError(f"forbidden mesh route IP address: {raw}")
+
+
+def validate_mesh_route(route: str) -> str:
+    """Validate and canonicalize a mesh node origin URL (blocks SSRF/metadata/userinfo/paths)."""
+    raw = str(route or "").strip()
+    if not raw:
+        raise MeshCoordinatorError("empty mesh route")
+    try:
+        parsed_raw = urlsplit(raw)
+    except ValueError as exc:
+        raise MeshCoordinatorError(f"invalid mesh route: {raw}") from exc
+    if parsed_raw.query or parsed_raw.fragment or parsed_raw.path not in ("", "/"):
+        raise MeshCoordinatorError(f"mesh route must be an origin without path, query, or fragment: {raw}")
+    try:
+        norm = normalize_url(raw)
+    except URLPolicyError as exc:
+        raise MeshCoordinatorError(f"invalid or forbidden mesh route ({exc.reason}): {raw}") from exc
+    if norm.hostname in _MESH_BLOCKED_HOSTS or norm.hostname.startswith("metadata."):
+        raise MeshCoordinatorError(f"forbidden metadata host in mesh route: {norm.hostname}")
+    try:
+        ip_literal = ipaddress.ip_address(norm.hostname)
+    except ValueError:
+        ip_literal = None
+    if ip_literal is not None:
+        _check_mesh_ip(ip_literal, norm.origin)
+    return norm.origin
+
+
+def _assert_safe_mesh_route_dns(origin: str) -> None:
+    parsed = urlsplit(origin)
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    try:
+        resolved = resolve_all(host, port)
+    except OSError:
+        return
+    for item in resolved:
+        try:
+            _check_mesh_ip(ipaddress.ip_address(item.split("%", 1)[0]), origin)
+        except ValueError:
+            continue
+
+
+def _clean_routes(routes: list[str] | tuple[str, ...]) -> list[str]:
+    seen: list[str] = []
+    for r in routes:
+        try:
+            origin = validate_mesh_route(str(r or ""))
+        except MeshCoordinatorError:
+            continue
+        if origin not in seen:
+            seen.append(origin)
+    return seen
+
+
+def parse_mesh_pairing_input(remote_url_or_link: str, code: str | None = None) -> tuple[list[str], str]:
+    """Parse either ``(url, code)`` or ``http://host:port/#mesh-pair=<code>&via=...``."""
+    raw = str(remote_url_or_link or "").strip()
+    parts = urlsplit(raw)
+    routes: list[str] = []
+    if parts.scheme in ("http", "https") and parts.netloc:
+        origin_candidate = f"{parts.scheme.lower()}://{parts.netloc}"
+        routes.append(validate_mesh_route(origin_candidate))
+    parsed_code = str(code or "").strip()
+    if parts.fragment:
+        frag = parse_qs(parts.fragment, keep_blank_values=False)
+        if not parsed_code:
+            parsed_code = (frag.get("mesh-pair") or frag.get("pair") or [""])[0].strip()
+        for extra in frag.get("via") or ():
+            ep = urlsplit(extra)
+            if ep.scheme in ("http", "https") and ep.netloc:
+                origin = validate_mesh_route(f"{ep.scheme.lower()}://{ep.netloc}")
+                if origin not in routes:
+                    routes.append(origin)
+    if not routes or not parsed_code:
+        raise MeshCoordinatorError("valid remote URL/link and pairing code are required")
+    return routes, parsed_code
+
+
+def build_mesh_pairing_link(routes: list[str], code: str) -> str:
+    clean = _clean_routes(routes)
+    if not clean:
+        return f"#mesh-pair={code}"
+    first, *rest = clean
+    return f"{first}/#mesh-pair={code}" + "".join(f"&via={quote(r, safe='')}" for r in rest)
+
+
+class MeshCoordinator:
+    """Coordinates multi-computer discovery, bidirectional sync, outbox & live event fanout."""
+
+    def __init__(
+        self,
+        *,
+        store: MeshStateStore | None = None,
+        transport_resolver: TransportResolver | None = None,
+        local_routes_provider: Callable[[], list[str]] | None = None,
+    ) -> None:
+        self._store = store
+        self._transport_resolver = transport_resolver
+        self._local_routes_provider = local_routes_provider
+        self._relay_rpc: Any = None
+        self._session_store: Any = None
+        self._lock = threading.Lock()
+        self._local_handler: LocalMessageHandler | None = None
+        self._local_stream_handler: Any | None = None
+        self._local_asgi_app: Any | None = None
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._recent_events: list[dict[str, Any]] = []
+
+    def set_local_asgi_app(self, app: Any | None) -> None:
+        with self._lock:
+            self._local_asgi_app = app
+
+    def get_local_asgi_app(self) -> Any | None:
+        with self._lock:
+            return self._local_asgi_app
+
+    def store(self) -> MeshStateStore:
+        return self._store if self._store is not None else get_mesh_state_store()
+
+    async def handle_forwarded_http(
+        self,
+        peer: MeshPeer,
+        payload: dict[str, Any],
+        *,
+        app: Any | None = None,
+    ) -> dict[str, Any]:
+        """Safely dispatch a mesh-authenticated single-OS HTTP proxy request to the local app."""
+        import base64 as _base64
+        from urllib.parse import urlencode as _urlencode
+
+        target_app = app or self.get_local_asgi_app()
+        if target_app is None:
+            raise RuntimeError("local ASGI app is not mounted for mesh HTTP forwarding")
+
+        st = self.store()
+        if peer.status == "revoked" or await asyncio.to_thread(st.is_revoked, peer.node_id):
+            raise PermissionError(f"revoked peer {peer.node_id!r} cannot forward HTTP")
+
+        method = str(payload.get("method") or "GET").strip().upper()
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
+            raise PermissionError(f"unsupported HTTP method {method!r}")
+        raw_path = str(payload.get("path") or "").split("?", 1)[0].split("#", 1)[0]
+        if (
+            not raw_path.startswith("/")
+            or "%" in raw_path
+            or "\\" in raw_path
+            or "\x00" in raw_path
+            or "//" in raw_path
+            or any(seg in {".", ".."} for seg in raw_path.split("/"))
+        ):
+            raise PermissionError("invalid forwarded HTTP path")
+
+        _EXACT_OR_SUBPATH = ("/api/projects", "/api/sessions", "/files/raw")
+        _TRAILING_PREFIXES = (
+            "/api/projects/",
+            "/api/sessions/",
+            "/api/session/",
+            "/api/chat/",
+            "/api/execution/",
+            "/api/documents/",
+        )
+        _BLOCKED_PREFIXES = (
+            "/api/auth",
+            "/api/secrets",
+            "/api/identity",
+            "/api/system",
+            "/api/settings",
+            "/api/oauth",
+            "/api/api-keys",
+            "/api/remote-access",
+            "/api/mesh",
+            "/api/execution/wait",
+            "/api/approvals",
+            "/api/policies",
+            "/api/quotas",
+            "/api/sandboxes",
+            "/api/forge",
+            "/api/visual-sessions",
+        )
+        _BLOCKED_SEGMENTS = frozenset({"collaborators", "invites", "steering", "quorum", "vote", "takeover"})
+        if any(raw_path == p or raw_path.startswith(p + "/") for p in _BLOCKED_PREFIXES):
+            raise PermissionError(f"forbidden forwarded path {raw_path!r}")
+        if any(seg in _BLOCKED_SEGMENTS for seg in raw_path.split("/") if seg):
+            raise PermissionError(f"forbidden forwarded collab/approval subpath {raw_path!r}")
+        is_file_dash = raw_path.startswith("/api/file-") and "/" not in raw_path[len("/api/file-") :]
+        if not (
+            is_file_dash
+            or any(raw_path == p or raw_path.startswith(p + "/") for p in _EXACT_OR_SUBPATH)
+            or any(raw_path.startswith(p) for p in _TRAILING_PREFIXES)
+        ):
+            raise PermissionError(f"path {raw_path!r} not in mesh forward allowlist")
+
+        if raw_path == "/files/raw" or raw_path.startswith("/api/file-"):
+            if method in {"GET", "HEAD"}:
+                if "read_files" not in peer.permissions:
+                    raise PermissionError("peer lacks read_files permission for forwarded file read")
+            elif "write_files" not in peer.permissions:
+                raise PermissionError("peer lacks write_files permission for forwarded file write")
+            q_map = {k: v for k, v in query_raw if isinstance(k, str)} if isinstance(query_raw, list) else {}
+            req_fp = str(q_map.get("path") or q_map.get("file_path") or "").strip()
+            if not req_fp:
+                raise PermissionError("forwarded file access requires explicit path parameter")
+
+            def _check_forwarded_file_allowed() -> None:
+                from openprogram.host.sandbox import validate_read_path
+
+                fp_real = os.path.realpath(req_fp)
+                if validate_read_path(fp_real):
+                    raise PermissionError("forwarded file path denied by read policy")
+                workdirs = [
+                    os.path.realpath(str(p.get("workdir")))
+                    for p in st.list_unified_projects(include_offline=True)
+                    if p.get("local") and p.get("workdir")
+                ]
+                for wd in workdirs:
+                    try:
+                        if os.path.commonpath([wd, fp_real]) == wd:
+                            return
+                    except ValueError:
+                        continue
+                raise PermissionError("forwarded file path outside local mesh project workdirs")
+
+            await asyncio.to_thread(_check_forwarded_file_allowed)
+        elif method in {"GET", "HEAD"}:
+            if "read_projects" not in peer.permissions and "read_files" not in peer.permissions:
+                raise PermissionError("peer lacks read permission for forwarded GET")
+        elif raw_path.startswith(("/api/documents/", "/api/projects")):
+            if "write_files" not in peer.permissions and "send_messages" not in peer.permissions:
+                raise PermissionError("peer lacks write permission for forwarded write")
+        else:
+            if "send_messages" not in peer.permissions:
+                raise PermissionError("peer lacks send_messages permission for forwarded action")
+
+        query_raw = payload.get("query") or ()
+        query_pairs: list[tuple[str, str]] = []
+        if isinstance(query_raw, list):
+            for item in query_raw:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    query_pairs.append((str(item[0]), str(item[1])))
+        qs_bytes = _urlencode(query_pairs, doseq=True).encode("latin-1")
+
+        in_hdrs = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
+        _strip_fwd = {
+            "host",
+            "authorization",
+            "cookie",
+            "origin",
+            "content-length",
+            "x-api-key",
+            "x-openprogram-api-key",
+            "x-openprogram-session-id",
+            "x-openprogram-takeover-token",
+            "x-openprogram-mesh-path",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-real-ip",
+        }
+        asgi_headers: list[tuple[bytes, bytes]] = []
+        for hk, hv in in_hdrs.items():
+            sk = str(hk)
+            sv = str(hv)
+            if any(c in sk or c in sv for c in ("\r", "\n", "\x00")):
+                raise PermissionError("invalid forwarded header characters")
+            lk = sk.lower()
+            if lk in _strip_fwd:
+                continue
+            asgi_headers.append((lk.encode("latin-1"), sv.encode("latin-1")))
+        asgi_headers.append((b"x-openprogram-remote-hop", b"1"))
+
+        body_b64 = str(payload.get("body_b64") or "")
+        if len(body_b64) > 8_388_608:
+            raise ValueError("forwarded request body exceeds 6 MiB base64 cap")
+        try:
+            body_bytes = _base64.b64decode(body_b64.encode("ascii"), validate=True) if body_b64 else b""
+        except (ValueError, UnicodeEncodeError) as exc:
+            raise ValueError("invalid forwarded body_b64 encoding") from exc
+        if len(body_bytes) > 6 * 1024 * 1024:
+            raise ValueError("forwarded request body exceeds 6 MiB limit")
+
+        peer_scopes: list[str] = []
+        if "read_projects" in peer.permissions:
+            peer_scopes.extend(["projects:read", "sessions:read"])
+        if "read_files" in peer.permissions:
+            peer_scopes.append("files:read")
+        if "write_files" in peer.permissions:
+            peer_scopes.append("files:write")
+        if "send_messages" in peer.permissions:
+            peer_scopes.append("chat:write")
+        authority = {
+            "kind": "paired",
+            "speaker_kind": "mesh_peer",
+            "authority_tier": "paired",
+            "principal_id": f"mesh-peer/{peer.node_id}",
+            "peer_node_id": peer.node_id,
+            "scopes": list(dict.fromkeys(peer_scopes)),
+            "workspace_id": "default",
+            "mesh_forwarded_by": peer.node_id,
+        }
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": raw_path,
+            "raw_path": raw_path.encode("latin-1"),
+            "query_string": qs_bytes,
+            "root_path": "",
+            "headers": asgi_headers,
+            "client": ("127.0.0.1", 0),
+            "server": ("127.0.0.1", 18100),
+            "state": {"authority": authority},
+        }
+        sent_req = False
+
+        async def _receive() -> dict[str, Any]:
+            nonlocal sent_req
+            if not sent_req:
+                sent_req = True
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        resp_status = 500
+        resp_hdrs: dict[str, str] = {}
+        resp_chunks: list[bytes] = []
+        resp_bytes_total = 0
+        _max_resp_bytes = 8 * 1024 * 1024
+
+        async def _send(msg: dict[str, Any]) -> None:
+            nonlocal resp_status, resp_hdrs, resp_bytes_total
+            mtype = msg.get("type")
+            if mtype == "http.response.start":
+                resp_status = int(msg.get("status") or 200)
+                resp_hdrs = {
+                    bytes(k).decode("latin-1"): bytes(v).decode("latin-1")
+                    for k, v in (msg.get("headers") or ())
+                }
+            elif mtype == "http.response.body":
+                chunk = msg.get("body") or b""
+                if chunk:
+                    resp_bytes_total += len(chunk)
+                    if resp_bytes_total > _max_resp_bytes:
+                        raise ValueError("forwarded HTTP response exceeds 8 MiB limit")
+                    resp_chunks.append(bytes(chunk))
+
+        async with contextlib.AsyncExitStack() as astack:
+            scope["fastapi_middleware_astack"] = astack
+            target_asgi = getattr(target_app, "router", None) or target_app
+            await target_asgi(scope, _receive, _send)
+        raw_resp = b"".join(resp_chunks)
+        return {
+            "status": resp_status,
+            "headers": resp_hdrs,
+            "body_b64": _base64.b64encode(raw_resp).decode("ascii"),
+        }
+
+    def set_local_handler(self, handler: LocalMessageHandler | None) -> None:
+        with self._lock:
+            self._local_handler = handler
+
+    def _get_local_handler(self) -> LocalMessageHandler:
+        with self._lock:
+            return self._local_handler or _default_local_handler
+
+    def set_local_stream_handler(self, handler: Any | None) -> None:
+        with self._lock:
+            self._local_stream_handler = handler
+
+    def get_local_stream_handler(self) -> Any | None:
+        with self._lock:
+            return self._local_stream_handler
+
+    def set_transport_resolver(self, resolver: TransportResolver | None) -> None:
+        with self._lock:
+            self._transport_resolver = resolver
+
+    def set_local_routes_provider(self, provider: Callable[[], list[str]] | None) -> None:
+        with self._lock:
+            self._local_routes_provider = provider
+
+    def set_relay_rpc(self, channel: Any | None) -> None:
+        """Attach (or detach) an E2EE NAT relay RPC channel for NAT-isolated peer calls."""
+        with self._lock:
+            self._relay_rpc = channel
+
+    def get_relay_rpc(self) -> Any | None:
+        with self._lock:
+            return self._relay_rpc
+
+    def set_session_store(self, session_store: Any | None) -> None:
+        """Attach local ``SessionStore`` for bidirectional transcript/DAG replication."""
+        with self._lock:
+            self._session_store = session_store
+
+    def get_session_store(self) -> Any | None:
+        with self._lock:
+            return self._session_store
+
+    def local_routes(self) -> list[str]:
+        with self._lock:
+            prov = self._local_routes_provider
+        if prov is not None:
+            return _clean_routes(prov())
+        return []
+
+    def _make_client(self, base_url: str, *, token: str | None = None, timeout_s: float = 6.0) -> httpx.AsyncClient:
+        with self._lock:
+            resolver = self._transport_resolver
+        transport = resolver(base_url.rstrip("/")) if resolver is not None else None
+        headers: dict[str, str] = {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return httpx.AsyncClient(
+            transport=transport,
+            base_url=base_url.rstrip("/"),
+            timeout=timeout_s,
+            follow_redirects=False,
+            headers=headers,
+        )
+
+    @staticmethod
+    def _new_peer_token(node_id: str) -> str:
+        return f"{MESH_TOKEN_PREFIX}{node_id}.{secrets.token_urlsafe(32)}"
+
+    # ── Live Multiplexed Events ───────────────────────────────────────────
+
+    def subscribe_events(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+        with self._lock:
+            if len(self._subscribers) >= _MAX_SUBSCRIBERS:
+                oldest = next(iter(self._subscribers))
+                self._subscribers.discard(oldest)
+            self._subscribers.add(q)
+        return q
+
+    def unsubscribe_events(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._recent_events[-max(1, int(limit)):])
+
+    def publish_local_event(self, event: dict[str, Any]) -> None:
+        ev = {**event, "ts": event.get("ts") or time.time()}
+        with self._lock:
+            self._recent_events.append(ev)
+            if len(self._recent_events) > 200:
+                del self._recent_events[: len(self._recent_events) - 200]
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait(ev)
+            except asyncio.QueueFull:
+                _log.debug("mesh event subscriber queue full")
+
+    def transport_mode(self, peer_node_id: str) -> str:
+        """Report current transport tier: ``'direct'``, ``'p2p_udp'``, ``'peer_hop'``, ``'relay'``, or ``'offline'``."""
+        st = self.store()
+        if st.is_revoked(peer_node_id):
+            return "offline"
+        peer = st.get_peer(peer_node_id)
+        if peer is None or peer.status == "revoked":
+            return "offline"
+        has_route = bool(peer.active_route or peer.routes)
+        if peer.status == "online" and has_route:
+            return "direct"
+        rpc = self.get_relay_rpc()
+        if rpc is not None:
+            p2p = rpc.get_p2p_transport() if hasattr(rpc, "get_p2p_transport") else None
+            if p2p is not None and hasattr(p2p, "can_reach_peer"):
+                p2p_mode = p2p.can_reach_peer(peer_node_id)
+                if p2p_mode:
+                    return str(p2p_mode)
+            broker = getattr(rpc, "broker", None)
+            if broker is not None and any(r.get("node_id") == peer_node_id for r in broker.list_connected()):
+                return "relay"
+            out_rel = rpc.get_outbound_relay() if hasattr(rpc, "get_outbound_relay") else None
+            if out_rel is not None and out_rel.connected and (not has_route or out_rel.peer_is_online(peer_node_id)):
+                return "relay"
+        return "offline"
+
+    async def broadcast_event_to_peers(
+        self,
+        event: dict[str, Any],
+        *,
+        exclude_node_ids: set[str] | None = None,
+        required_permission: str | None = None,
+    ) -> None:
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        ev = {**event, "source_node_id": ident.node_id, "ts": event.get("ts") or time.time()}
+        self.publish_local_event(ev)
+        excluded = exclude_node_ids or set()
+        peers = await asyncio.to_thread(st.list_peers)
+        relay_rpc = self.get_relay_rpc()
+        for peer in peers:
+            if peer.node_id in excluded or peer.status == "revoked" or await asyncio.to_thread(st.is_revoked, peer.node_id):
+                continue
+            if required_permission and required_permission not in peer.permissions:
+                continue
+            delivered_direct = False
+            route = peer.active_route or (peer.routes[0] if peer.routes else None)
+            if route and peer.outbound_token and peer.status == "online":
+                safe = True
+                if self._transport_resolver is None:
+                    try:
+                        await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                    except MeshCoordinatorError:
+                        safe = False
+                if safe:
+                    try:
+                        async with self._make_client(route, token=peer.outbound_token, timeout_s=3.0) as client:
+                            resp = await client.post("/api/mesh/events/ingest", json=ev)
+                            delivered_direct = resp.status_code == 200
+                    except Exception:
+                        _log.debug("direct event ingest push failed for %s", peer.node_id, exc_info=True)
+            if not delivered_direct and relay_rpc is not None:
+                try:
+                    status, _ = await relay_rpc.call_peer(
+                        peer.node_id,
+                        "POST",
+                        "/api/mesh/events/ingest",
+                        ev,
+                        timeout_s=5.0,
+                    )
+                    if status == 200:
+                        continue
+                except Exception:
+                    _log.debug("E2EE relay event ingest push failed for %s", peer.node_id, exc_info=True)
+
+    # ── Symmetric Mutual Pairing + Transitive N-Node Auto-Mesh ────────────
+
+    def accept_mutual_pairing(self, payload: dict[str, Any]) -> tuple[dict[str, Any] | None, int, str | None]:
+        """Server-side handler for ``POST /api/mesh/pair/mutual``."""
+        st = self.store()
+        code = str(payload.get("code") or "").strip()
+        caller_nid = str(payload.get("node_id") or "").strip()
+        caller_token = str(payload.get("peer_token") or "").strip()
+        raw_routes = payload.get("routes") or []
+        if not isinstance(raw_routes, list):
+            return None, 400, "routes must be a list"
+        caller_routes: list[str] = []
+        for raw_r in raw_routes:
+            try:
+                canon = validate_mesh_route(str(raw_r or ""))
+            except MeshCoordinatorError as exc:
+                return None, 400, f"invalid peer route: {exc}"
+            if canon not in caller_routes:
+                caller_routes.append(canon)
+        caller_name = str(payload.get("display_name") or caller_nid)[:96]
+        caller_caps = [str(c) for c in (payload.get("capabilities") or []) if isinstance(c, str)]
+
+        if not code or not caller_nid or not caller_token.startswith(MESH_TOKEN_PREFIX):
+            return None, 400, "code, node_id, and peer_token are required"
+        ident = st.get_identity()
+        if caller_nid == ident.node_id:
+            return None, 400, "cannot pair node with itself"
+        if st.is_revoked(caller_nid):
+            return None, 403, "node is revoked"
+
+        grant = st.consume_pairing_code(code)
+        if grant is None:
+            return None, 401, "invalid or expired pairing code"
+
+        perms = tuple(grant.get("permissions") or DEFAULT_PEER_PERMISSIONS)
+        token_for_caller = self._new_peer_token(caller_nid)
+        st.upsert_peer(
+            node_id=caller_nid,
+            mesh_id=ident.mesh_id,
+            display_name=caller_name,
+            routes=caller_routes,
+            active_route=caller_routes[0] if caller_routes else None,
+            outbound_token=caller_token,
+            inbound_token=token_for_caller,
+            capabilities=caller_caps,
+            permissions=perms,
+            status="online",
+        )
+        known = [
+            {
+                "node_id": p.node_id,
+                "display_name": p.display_name,
+                "routes": list(p.routes),
+                "capabilities": list(p.capabilities),
+            }
+            for p in st.list_peers()
+            if p.node_id != caller_nid and p.status == "online" and p.routes
+        ]
+        self.publish_local_event({
+            "type": "mesh.peer_joined",
+            "node_id": caller_nid,
+            "display_name": caller_name,
+        })
+        return {
+            "node_id": ident.node_id,
+            "mesh_id": ident.mesh_id,
+            "display_name": ident.display_name,
+            "routes": self.local_routes(),
+            "capabilities": list(ident.capabilities),
+            "peer_token": token_for_caller,
+            "permissions": list(perms),
+            "auto_mesh": bool(grant.get("auto_mesh", True)),
+            "known_peers": known,
+            "snapshot": st.export_delta_snapshot(),
+        }, 200, None
+
+    async def join_remote(
+        self,
+        remote_url_or_link: str,
+        code: str | None = None,
+        *,
+        local_routes: list[str] | None = None,
+        expected_node_id: str | None = None,
+        expected_mesh_id: str | None = None,
+        allow_mesh_adoption: bool = True,
+    ) -> dict[str, Any]:
+        """Symmetrically join another OpenProgram node (and transitively its N-node mesh)."""
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        target_routes, parsed_code = parse_mesh_pairing_input(remote_url_or_link, code)
+        eff_local_routes = _clean_routes(local_routes or self.local_routes())
+        if not eff_local_routes:
+            eff_local_routes = ["http://127.0.0.1:18100"]
+
+        token_for_remote = self._new_peer_token(ident.node_id)
+        last_err = ""
+        resp_doc: dict[str, Any] | None = None
+        chosen_route = target_routes[0]
+
+        for route in target_routes:
+            if self._transport_resolver is None:
+                await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+            try:
+                async with self._make_client(route, timeout_s=6.0) as client:
+                    resp = await client.post(
+                        "/api/mesh/pair/mutual",
+                        json={
+                            "code": parsed_code,
+                            "node_id": ident.node_id,
+                            "mesh_id": ident.mesh_id,
+                            "display_name": ident.display_name,
+                            "routes": eff_local_routes,
+                            "capabilities": list(ident.capabilities),
+                            "peer_token": token_for_remote,
+                        },
+                    )
+            except httpx.HTTPError as exc:
+                last_err = f"{route}: {exc.__class__.__name__}"
+                continue
+            parsed_resp: dict[str, Any] | None = None
+            try:
+                candidate = resp.json()
+                if isinstance(candidate, dict):
+                    parsed_resp = candidate
+            except ValueError:
+                parsed_resp = None
+            if resp.status_code == 200 and parsed_resp is not None:
+                resp_doc = parsed_resp
+                chosen_route = route
+                break
+            last_err = f"{route}: HTTP {resp.status_code}"
+            if resp.status_code in (400, 401, 403):
+                err_detail = parsed_resp.get("error", last_err) if isinstance(parsed_resp, dict) else last_err
+                raise MeshCoordinatorError(str(err_detail))
+
+        if resp_doc is None:
+            raise MeshCoordinatorError(f"unable to pair with remote computer: {last_err}")
+
+        remote_nid = str(resp_doc.get("node_id") or "").strip()
+        if not remote_nid or remote_nid == ident.node_id:
+            raise MeshCoordinatorError("invalid remote node_id")
+        if expected_node_id and remote_nid != expected_node_id:
+            raise MeshCoordinatorError(f"remote node_id mismatch: expected {expected_node_id}, got {remote_nid}")
+        remote_mesh = str(resp_doc.get("mesh_id") or ident.mesh_id).strip()
+        if not allow_mesh_adoption:
+            req_mesh = expected_mesh_id or ident.mesh_id
+            if remote_mesh != req_mesh:
+                raise MeshCoordinatorError("remote node belongs to a different mesh")
+        else:
+            await asyncio.to_thread(st.update_identity, mesh_id=remote_mesh)
+
+        remote_routes = _clean_routes([chosen_route, *(resp_doc.get("routes") or [])]) or [chosen_route]
+        allowed_perms = set(DEFAULT_PEER_PERMISSIONS)
+        remote_perms = [
+            p for p in (resp_doc.get("permissions") or DEFAULT_PEER_PERMISSIONS) if isinstance(p, str) and p in allowed_perms
+        ] or list(DEFAULT_PEER_PERMISSIONS)
+        await asyncio.to_thread(
+            st.upsert_peer,
+            node_id=remote_nid,
+            mesh_id=remote_mesh,
+            display_name=str(resp_doc.get("display_name") or remote_nid),
+            routes=remote_routes,
+            active_route=chosen_route,
+            outbound_token=str(resp_doc["peer_token"]),
+            inbound_token=token_for_remote,
+            capabilities=resp_doc.get("capabilities") or [],
+            permissions=remote_perms,
+            status="online",
+        )
+        if isinstance(resp_doc.get("snapshot"), dict):
+            await asyncio.to_thread(
+                st.apply_delta_snapshot,
+                remote_nid,
+                resp_doc["snapshot"],
+                source_peer_node_id=remote_nid,
+            )
+
+        # Push our initial delta snapshot back to the newly paired peer
+        await self.sync_with_peer(remote_nid)
+
+        # Transitive N-node auto-mesh: ask newly paired remote to introduce us to its known peers
+        introduced_peers: list[str] = []
+        if resp_doc.get("auto_mesh", True):
+            for kp in list(resp_doc.get("known_peers") or ())[:32]:
+                if not isinstance(kp, dict):
+                    continue
+                target_nid = str(kp.get("node_id") or "").strip()
+                if not target_nid or target_nid in {ident.node_id, remote_nid}:
+                    continue
+                if await asyncio.to_thread(st.is_revoked, target_nid):
+                    continue
+                if await asyncio.to_thread(st.get_peer, target_nid) is not None:
+                    continue
+                intro_code, _ = await asyncio.to_thread(
+                    st.create_pairing_code,
+                    label=f"auto-mesh:{target_nid}",
+                    permissions=DEFAULT_PEER_PERMISSIONS,
+                    auto_mesh=False,
+                )
+                intro_payload = {
+                    "target_node_id": target_nid,
+                    "new_node_id": ident.node_id,
+                    "new_display_name": ident.display_name,
+                    "new_routes": eff_local_routes,
+                    "new_code": intro_code,
+                }
+                introduced_via_http = False
+                try:
+                    async with self._make_client(chosen_route, token=str(resp_doc["peer_token"]), timeout_s=6.0) as client:
+                        ir = await client.post("/api/mesh/peers/introduce", json=intro_payload)
+                        if ir.status_code == 200 and ir.json().get("introduced"):
+                            introduced_peers.append(target_nid)
+                            introduced_via_http = True
+                except Exception:
+                    _log.debug("transitive HTTP introduction to %s failed", target_nid, exc_info=True)
+                if not introduced_via_http:
+                    relay_rpc = self.get_relay_rpc()
+                    if relay_rpc is not None:
+                        try:
+                            ir_status, ir_doc = await relay_rpc.call_peer(
+                                remote_nid,
+                                "POST",
+                                "/api/mesh/peers/introduce",
+                                intro_payload,
+                                timeout_s=6.0,
+                            )
+                            if ir_status == 200 and isinstance(ir_doc, dict) and ir_doc.get("introduced"):
+                                introduced_peers.append(target_nid)
+                        except Exception:
+                            _log.debug("transitive P2P introduction to %s failed", target_nid, exc_info=True)
+
+        peer_rec = await asyncio.to_thread(st.get_peer, remote_nid)
+        return {
+            "paired_node_id": remote_nid,
+            "mesh_id": remote_mesh,
+            "introduced_peers": introduced_peers,
+            "peer": peer_rec.to_public_dict() if peer_rec else None,
+        }
+
+    async def handle_peer_introduction(
+        self,
+        *,
+        introducer_peer: MeshPeer,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, int, str | None]:
+        """Relay or fulfill a transitive peer introduction across the mesh."""
+        if "transitive_introduce" not in introducer_peer.permissions:
+            return None, 403, "peer lacks transitive_introduce permission"
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        target_nid = str(payload.get("target_node_id") or "").strip()
+        new_nid = str(payload.get("new_node_id") or "").strip()
+        raw_routes = payload.get("new_routes") or []
+        if not isinstance(raw_routes, list):
+            return None, 400, "new_routes must be a list"
+        new_routes: list[str] = []
+        for raw_r in raw_routes:
+            try:
+                canon = validate_mesh_route(str(raw_r or ""))
+            except MeshCoordinatorError as exc:
+                return None, 400, f"invalid new_routes entry: {exc}"
+            if canon not in new_routes:
+                new_routes.append(canon)
+        new_code = str(payload.get("new_code") or "").strip()
+        op2p_invite = str(payload.get("op2p_invite") or "").strip()
+
+        if target_nid == ident.node_id:
+            if new_nid == ident.node_id:
+                return None, 400, "cannot introduce node to itself"
+            if new_nid and await asyncio.to_thread(st.is_revoked, new_nid):
+                return None, 403, "new node is revoked"
+            if new_nid and await asyncio.to_thread(st.get_peer, new_nid) is not None:
+                return {"introduced": True, "already_paired": True}, 200, None
+            if op2p_invite.startswith("op2p://"):
+                from openprogram.operations.mesh.p2p_pairing import (
+                    accept_serverless_p2p_invite,
+                    parse_serverless_p2p_invite,
+                )
+
+                try:
+                    parsed = parse_serverless_p2p_invite(op2p_invite)
+                except ValueError as exc:
+                    return None, 400, str(exc)
+                inv_nid = parsed["node_id"]
+                if new_nid and inv_nid != new_nid:
+                    return None, 400, f"op2p_invite node_id mismatch: expected {new_nid}, got {inv_nid}"
+                if inv_nid == ident.node_id:
+                    return None, 400, "cannot introduce node to itself"
+                if await asyncio.to_thread(st.is_revoked, inv_nid):
+                    return None, 403, "new node is revoked"
+                if parsed["mesh_id"] != ident.mesh_id:
+                    return None, 403, "op2p_invite belongs to a different mesh"
+                if await asyncio.to_thread(st.get_peer, inv_nid) is not None:
+                    return {"introduced": True, "already_paired": True}, 200, None
+                relay_rpc = self.get_relay_rpc()
+                if relay_rpc is None:
+                    from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
+
+                    relay_rpc = bootstrap_mesh_relay_rpc(
+                        self,
+                        loop=asyncio.get_running_loop(),
+                        register_global_hook=False,
+                    )
+                p2p = relay_rpc.get_p2p_transport() if hasattr(relay_rpc, "get_p2p_transport") else None
+                if p2p is None:
+                    from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
+
+                    p2p = P2PUDPTransport(relay_rpc)
+                    relay_rpc.attach_p2p_transport(p2p)
+                    await p2p.start()
+                try:
+                    p2p_res = await accept_serverless_p2p_invite(self, p2p, op2p_invite)
+                except (PermissionError, ValueError, RuntimeError) as exc:
+                    return None, 400, str(exc)
+                peer_rec = await asyncio.to_thread(st.get_peer, inv_nid)
+                return {
+                    "introduced": True,
+                    "transport": "op2p",
+                    "peer": peer_rec.to_public_dict() if peer_rec else None,
+                    "p2p": p2p_res,
+                }, 200, None
+
+            if not new_nid or not new_routes or not new_code:
+                return None, 400, "new_node_id, new_routes, and new_code are required"
+            try:
+                res = await self.join_remote(
+                    new_routes[0],
+                    new_code,
+                    local_routes=self.local_routes(),
+                    expected_node_id=new_nid,
+                    expected_mesh_id=ident.mesh_id,
+                    allow_mesh_adoption=False,
+                )
+            except MeshCoordinatorError as exc:
+                return None, 400, str(exc)
+            return {"introduced": True, "peer": res.get("peer")}, 200, None
+
+        # Relay forward once to target_nid (HTTP route first, then E2EE P2P/relay fallback)
+        raw_hops = payload.get("_hops", 0)
+        if isinstance(raw_hops, bool) or not isinstance(raw_hops, int) or raw_hops < 0:
+            return None, 400, "invalid introduction hop counter"
+        if raw_hops >= 1:
+            return None, 400, "introduction relay hop limit exceeded"
+        if target_nid == introducer_peer.node_id:
+            return None, 400, "cannot relay introduction back to introducer"
+        if await asyncio.to_thread(st.is_revoked, target_nid):
+            return None, 403, f"target peer {target_nid!r} is revoked"
+        target_peer = await asyncio.to_thread(st.get_peer, target_nid)
+        if target_peer is None or target_peer.status == "revoked":
+            return None, 404, f"unknown target peer {target_nid!r}"
+        relay_rpc = self.get_relay_rpc()
+        if not target_peer.outbound_token and relay_rpc is None:
+            return None, 404, f"unknown target peer {target_nid!r}"
+        fwd_payload = {**payload, "_hops": raw_hops + 1}
+        route = target_peer.active_route or (target_peer.routes[0] if target_peer.routes else None)
+        if route and target_peer.outbound_token:
+            safe_for_http = True
+            if self._transport_resolver is None:
+                try:
+                    await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                except MeshCoordinatorError as exc:
+                    if relay_rpc is None:
+                        return None, 403, str(exc)
+                    safe_for_http = False
+            if safe_for_http:
+                try:
+                    async with self._make_client(route, token=target_peer.outbound_token, timeout_s=6.0) as client:
+                        r = await client.post("/api/mesh/peers/introduce", json=fwd_payload)
+                        if r.status_code == 200:
+                            return r.json(), 200, None
+                        return None, r.status_code, r.text
+                except httpx.HTTPError as exc:
+                    if relay_rpc is None:
+                        return None, 502, str(exc)
+        if relay_rpc is not None:
+            try:
+                status, resp_body = await relay_rpc.call_peer(
+                    target_nid,
+                    "POST",
+                    "/api/mesh/peers/introduce",
+                    fwd_payload,
+                    timeout_s=6.0,
+                )
+                if status == 200:
+                    return resp_body, 200, None
+                err_txt = str(resp_body.get("error") or status) if isinstance(resp_body, dict) else str(status)
+                return None, status, err_txt
+            except Exception as exc:
+                return None, 502, str(exc)
+        return None, 502, "target peer has no reachable route"
+
+    # ── Sync, Revocation, Search & Any-Node Messaging ─────────────────────
+
+    async def sync_with_peer(self, node_id: str) -> dict[str, Any]:
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+        from openprogram.operations.mesh.session_sync import (
+            export_local_sessions_to_mesh,
+            hydrate_mesh_sessions_into_store,
+        )
+
+        st = self.store()
+        peer = await asyncio.to_thread(st.get_peer, node_id)
+        if peer is None:
+            raise MeshCoordinatorError(f"unknown peer: {node_id!r}")
+        if not peer.outbound_token and self.get_relay_rpc() is None:
+            raise MeshCoordinatorError(f"peer {node_id!r} has no outbound credential")
+        routes = [r for r in [peer.active_route, *peer.routes] if r]
+        allow_crdt = "sync_memory" in peer.permissions
+        allow_msgs = "send_messages" in peer.permissions
+        allow_projs = "read_projects" in peer.permissions
+        allow_revs = "revoke_peers" in peer.permissions
+        ss = self.get_session_store()
+        if ss is not None and allow_msgs:
+            await asyncio.to_thread(
+                export_local_sessions_to_mesh,
+                mesh_store=st,
+                session_store=ss,
+            )
+
+        last_err = ""
+        total_applied: dict[str, int] = {"projects": 0, "sessions": 0, "messages": 0, "crdt": 0, "revocations": 0}
+
+        async def _build_delta(page: int, since: int) -> dict[str, Any]:
+            if page == 0:
+                return await asyncio.to_thread(
+                    st.export_delta_snapshot,
+                    since_lamport=since,
+                    include_projects=allow_projs,
+                    include_crdt=allow_crdt,
+                    include_messages=allow_msgs,
+                )
+            ident_now = await asyncio.to_thread(st.get_identity)
+            return {
+                "source_node_id": ident_now.node_id,
+                "lamport_clock": ident_now.lamport_clock,
+                "projects": [],
+                "sessions": [],
+                "messages": [],
+                "crdt": [],
+                "revocations": [],
+            }
+
+        async def _apply_page_body(body: dict[str, Any], since: int, *, active_route: str | None) -> tuple[bool, int]:
+            remote_snap = (
+                body.get("snapshot")
+                if isinstance(body, dict) and isinstance(body.get("snapshot"), dict)
+                else {}
+            )
+            applied = await asyncio.to_thread(
+                st.apply_delta_snapshot,
+                peer.node_id,
+                remote_snap,
+                source_peer_node_id=peer.node_id,
+                allow_crdt=allow_crdt,
+                allow_messages=allow_msgs,
+                allow_revocations=allow_revs,
+            )
+            for k, v in applied.items():
+                if isinstance(v, int) and not isinstance(v, bool):
+                    total_applied[k] = total_applied.get(k, 0) + v
+            if ss is not None and (
+                int(applied.get("messages") or 0) > 0 or int(applied.get("sessions") or 0) > 0
+            ):
+                await asyncio.to_thread(hydrate_mesh_sessions_into_store, mesh_store=st, session_store=ss)
+            if int(applied.get("crdt") or 0) > 0:
+                from openprogram.operations.mesh.telemetry import sync_telemetry_from_crdt
+
+                await asyncio.to_thread(sync_telemetry_from_crdt, st)
+                await asyncio.to_thread(get_mesh_continuity_hub().sync_from_crdt, st)
+            for rev_nid in applied.get("revoked_node_ids") or ():
+                await self.apply_local_peer_teardown(str(rev_nid))
+            raw_next = remote_snap.get("next_clock", remote_snap.get("lamport_clock"))
+            new_clk = int(raw_next) if isinstance(raw_next, int) and not isinstance(raw_next, bool) else since
+            await asyncio.to_thread(
+                st.set_peer_status,
+                peer.node_id,
+                "online",
+                active_route=active_route,
+                sync_clock=new_clk,
+            )
+            has_more = bool(remote_snap.get("has_more"))
+            return (has_more and new_clk > since), new_clk
+
+        if peer.outbound_token:
+            for route in routes:
+                if self._transport_resolver is None:
+                    await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                since = max(0, int(peer.last_sync_clock))
+                synced_route = False
+                for page in range(5):
+                    delta = await _build_delta(page, since)
+                    delta["peer_known_clock"] = since
+                    try:
+                        async with self._make_client(route, token=peer.outbound_token, timeout_s=6.0) as client:
+                            resp = await client.post("/api/mesh/sync/delta", json=delta)
+                    except httpx.HTTPError as exc:
+                        last_err = f"{route}: {exc.__class__.__name__}"
+                        break
+                    if resp.status_code in (401, 403):
+                        await asyncio.to_thread(st.set_peer_status, peer.node_id, "revoked")
+                        raise MeshCoordinatorError(f"peer {node_id!r} rejected credential (HTTP {resp.status_code})")
+                    if resp.status_code != 200:
+                        last_err = f"{route}: HTTP {resp.status_code}"
+                        break
+                    more, since = await _apply_page_body(resp.json(), since, active_route=route)
+                    synced_route = True
+                    if not more:
+                        break
+                if synced_route:
+                    flushed = await self.flush_outbox(peer.node_id)
+                    return {"ok": True, "node_id": peer.node_id, "applied": total_applied, "flushed_outbox": flushed}
+
+        relay_rpc = self.get_relay_rpc()
+        if relay_rpc is not None:
+            since = max(0, int(peer.last_sync_clock))
+            synced_relay = False
+            for page in range(5):
+                delta = await _build_delta(page, since)
+                delta["peer_known_clock"] = since
+                try:
+                    status, payload = await relay_rpc.call_peer(
+                        peer.node_id,
+                        "POST",
+                        "/api/mesh/sync/delta",
+                        delta,
+                        timeout_s=8.0,
+                    )
+                except Exception as exc:
+                    last_err = f"relay_rpc: {exc}"
+                    break
+                if status in (401, 403):
+                    await asyncio.to_thread(st.set_peer_status, peer.node_id, "revoked")
+                    raise MeshCoordinatorError(f"peer {node_id!r} rejected credential over relay (HTTP {status})")
+                if status != 200:
+                    last_err = f"relay_rpc: HTTP {status}"
+                    break
+                more, since = await _apply_page_body(payload, since, active_route=None)
+                synced_relay = True
+                if not more:
+                    break
+            if synced_relay:
+                flushed = await self.flush_outbox(peer.node_id)
+                return {
+                    "ok": True,
+                    "node_id": peer.node_id,
+                    "applied": total_applied,
+                    "flushed_outbox": flushed,
+                    "transport": "relay_rpc",
+                }
+
+        await asyncio.to_thread(st.set_peer_status, peer.node_id, "offline")
+        raise MeshCoordinatorError(f"peer {node_id!r} unreachable: {last_err}")
+
+    async def sync_all_peers(self) -> dict[str, Any]:
+        results: dict[str, Any] = {}
+        peers = await asyncio.to_thread(self.store().list_peers)
+        for peer in peers:
+            try:
+                results[peer.node_id] = await self.sync_with_peer(peer.node_id)
+            except MeshCoordinatorError as exc:
+                results[peer.node_id] = {"ok": False, "error": str(exc)}
+        return results
+
+    async def apply_local_peer_teardown(self, node_id: str) -> None:
+        """Tear down local relay, PTY, tunnels, continuity, visual drivers, vault refs & hooks for *node_id*."""
+        nid = str(node_id or "").strip()
+        if not nid:
+            return
+        st = self.store()
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+        from openprogram.operations.mesh.llm_mesh_bridge import get_mesh_inference_bridge
+        from openprogram.operations.mesh.port_tunnel import get_mesh_port_tunnel_manager
+        from openprogram.operations.mesh.pty_bridge import get_mesh_pty_manager
+        from openprogram.operations.mesh.relay_tunnel import get_mesh_relay_broker
+        from openprogram.operations.mesh.visual_proxy import get_mesh_peer_visual_host
+
+        get_mesh_relay_broker().disconnect_node(nid)
+        await get_mesh_pty_manager().revoke_peer(nid)
+        await asyncio.to_thread(get_mesh_port_tunnel_manager().revoke_peer, nid, store=st)
+        await asyncio.to_thread(get_mesh_continuity_hub().revoke_peer, nid)
+        await asyncio.to_thread(get_mesh_peer_visual_host().revoke_peer, nid)
+        await asyncio.to_thread(get_mesh_inference_bridge(st).deregister_node_best_effort, nid)
+        relay_rpc = self.get_relay_rpc()
+        if relay_rpc is not None:
+            with contextlib.suppress(Exception):
+                relay_rpc.crypto.remove_peer(nid)
+            p2p = relay_rpc.get_p2p_transport() if hasattr(relay_rpc, "get_p2p_transport") else None
+            if p2p is not None and hasattr(p2p, "evict_peer"):
+                with contextlib.suppress(Exception):
+                    p2p.evict_peer(nid)
+
+        with _MESH_REVOKE_LOCK:
+            extra_hooks = list(_MESH_REVOKE_HOOKS.values())
+        for hook in extra_hooks:
+            try:
+                res = hook(nid)
+                if inspect.isawaitable(res):
+                    await res
+            except Exception:
+                _log.debug("mesh revoke hook failed for %s", nid, exc_info=True)
+        self.publish_local_event({"type": "mesh.peer_revoked", "node_id": nid})
+
+    async def revoke_node(self, node_id: str, *, reason: str = "") -> dict[str, Any]:
+        st = self.store()
+        rev = await asyncio.to_thread(st.revoke_peer, node_id, reason=reason)
+        await self.apply_local_peer_teardown(node_id)
+
+        propagated: list[str] = []
+        peers = await asyncio.to_thread(st.list_peers)
+        relay_rpc = self.get_relay_rpc()
+        for peer in peers:
+            delivered = False
+            if peer.status == "online" and peer.outbound_token:
+                route = peer.active_route or (peer.routes[0] if peer.routes else None)
+                if route:
+                    safe = True
+                    if self._transport_resolver is None:
+                        try:
+                            await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                        except MeshCoordinatorError:
+                            safe = False
+                    if safe:
+                        try:
+                            async with self._make_client(route, token=peer.outbound_token, timeout_s=4.0) as client:
+                                r = await client.post("/api/mesh/revocations", json=rev)
+                                if r.status_code == 200:
+                                    delivered = True
+                        except httpx.HTTPError:
+                            _log.debug("HTTP revocation broadcast failed for %s", peer.node_id, exc_info=True)
+            if not delivered and relay_rpc is not None:
+                try:
+                    status, _resp = await relay_rpc.call_peer(
+                        peer.node_id,
+                        "POST",
+                        "/api/mesh/revocations",
+                        rev,
+                        timeout_s=4.0,
+                    )
+                    if status == 200:
+                        delivered = True
+                except Exception:
+                    _log.debug("P2P/relay revocation broadcast failed for %s", peer.node_id, exc_info=True)
+            if delivered:
+                propagated.append(peer.node_id)
+        return {"revocation": rev, "propagated_to": propagated}
+
+    async def _post_to_peer_or_relay(
+        self,
+        peer: MeshPeer,
+        path: str,
+        body: dict[str, Any],
+        *,
+        visited: tuple[str, ...],
+    ) -> dict[str, Any] | None:
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        new_path = ",".join((*visited, ident.node_id))
+        routes = list(dict.fromkeys([r for r in [peer.active_route, *peer.routes] if r]))
+        if peer.outbound_token:
+            for route in routes:
+                if self._transport_resolver is None:
+                    try:
+                        await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                    except MeshCoordinatorError:
+                        continue
+                try:
+                    async with self._make_client(route, token=peer.outbound_token, timeout_s=8.0) as client:
+                        resp = await client.post(
+                            path,
+                            json=body,
+                            headers={MESH_PATH_HEADER: new_path},
+                        )
+                    if resp.status_code == 200:
+                        await asyncio.to_thread(st.set_peer_status, peer.node_id, "online", active_route=route)
+                        return resp.json()
+                    if resp.status_code in (401, 403):
+                        await asyncio.to_thread(st.set_peer_status, peer.node_id, "revoked")
+                        return None
+                except httpx.HTTPError:
+                    continue
+        # E2EE NAT relay RPC fallback before plaintext third-party hop
+        relay_rpc = self.get_relay_rpc()
+        if relay_rpc is not None:
+            try:
+                status, payload = await relay_rpc.call_peer(peer.node_id, "POST", path, body, timeout_s=8.0)
+                if status == 200:
+                    await asyncio.to_thread(st.set_peer_status, peer.node_id, "online")
+                    return payload
+                if status in (401, 403):
+                    return None
+            except Exception:
+                _log.debug("E2EE relay RPC fallback failed for %s", peer.node_id, exc_info=True)
+        # 1-hop relay fallback through another online peer
+        peers = await asyncio.to_thread(st.list_peers)
+        for relay in peers:
+            if relay.node_id in visited or relay.node_id in {peer.node_id, ident.node_id}:
+                continue
+            if relay.status != "online" or not relay.outbound_token:
+                continue
+            r_route = relay.active_route or (relay.routes[0] if relay.routes else None)
+            if not r_route:
+                continue
+            if self._transport_resolver is None:
+                try:
+                    await asyncio.to_thread(_assert_safe_mesh_route_dns, r_route)
+                except MeshCoordinatorError:
+                    continue
+            try:
+                async with self._make_client(r_route, token=relay.outbound_token, timeout_s=8.0) as client:
+                    resp = await client.post(
+                        path,
+                        json={**body, "target_node_id": peer.node_id},
+                        headers={MESH_PATH_HEADER: new_path},
+                    )
+                if resp.status_code == 200:
+                    return resp.json()
+            except httpx.HTTPError:
+                continue
+        await asyncio.to_thread(st.set_peer_status, peer.node_id, "offline")
+        return None
+
+    async def request_peer_http(
+        self,
+        peer_node_id: str,
+        method: str,
+        path: str,
+        *,
+        query_items: list[tuple[str, str]] | tuple[tuple[str, str], ...] = (),
+        headers: dict[str, str] | None = None,
+        content: bytes = b"",
+        timeout_s: float = 30.0,
+        visited: tuple[str, ...] = (),
+    ) -> tuple[int, dict[str, str], bytes] | None:
+        """Forward a raw HTTP request to *peer_node_id* using mesh trust, SSRF checks & relay fallback."""
+        from urllib.parse import urlencode
+
+        st = self.store()
+        if await asyncio.to_thread(st.is_revoked, peer_node_id):
+            return None
+        peer = await asyncio.to_thread(st.get_peer, peer_node_id)
+        if peer is None or peer.status == "revoked":
+            return None
+        ident = await asyncio.to_thread(st.get_identity)
+        if ident.node_id in visited or len(visited) >= _MAX_HOPS:
+            raise MeshCoordinatorError("forwarding loop detected in X-OpenProgram-Mesh-Path")
+
+        qs = urlencode(list(query_items), doseq=True)
+        full_path = f"{path}?{qs}" if qs else path
+        fwd_headers = dict(headers or {})
+        fwd_headers[MESH_PATH_HEADER] = ",".join((*visited, ident.node_id))
+        fwd_headers["x-openprogram-remote-hop"] = "1"
+        routes = list(dict.fromkeys([r for r in [peer.active_route, *peer.routes] if r]))
+        if peer.outbound_token:
+            for route in routes:
+                if self._transport_resolver is None:
+                    try:
+                        await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
+                    except MeshCoordinatorError:
+                        continue
+                try:
+                    async with self._make_client(route, token=peer.outbound_token, timeout_s=timeout_s) as client:
+                        resp = await client.request(
+                            method.upper(),
+                            full_path,
+                            headers=fwd_headers,
+                            content=content,
+                        )
+                    await asyncio.to_thread(st.set_peer_status, peer.node_id, "online", active_route=route)
+                    return resp.status_code, dict(resp.headers), resp.content
+                except httpx.HTTPError:
+                    continue
+
+        relay_rpc = self.get_relay_rpc()
+        if relay_rpc is not None and path.startswith("/api/mesh/"):
+            import json as _json
+
+            parsed_body: dict[str, Any] | None = None
+            if content:
+                try:
+                    raw_obj = _json.loads(content.decode("utf-8"))
+                    if isinstance(raw_obj, dict):
+                        parsed_body = raw_obj
+                except (UnicodeDecodeError, ValueError):
+                    parsed_body = None
+            try:
+                r_status, r_payload = await relay_rpc.call_peer(
+                    peer.node_id,
+                    method.upper(),
+                    full_path,
+                    parsed_body,
+                    timeout_s=timeout_s,
+                )
+                return (
+                    int(r_status),
+                    {"content-type": "application/json"},
+                    _json.dumps(r_payload or {}).encode("utf-8"),
+                )
+            except Exception:
+                _log.debug("E2EE relay HTTP proxy fallback failed for %s", peer.node_id, exc_info=True)
+        return None
+
+    async def dispatch_message(
+        self,
+        *,
+        session_id: str,
+        content: str,
+        client_msg_id: str | None = None,
+        mesh_project_id: str | None = None,
+        target_node_id: str | None = None,
+        queue_if_offline: bool = True,
+        visited_path: tuple[str, ...] = (),
+        origin_node_id: str | None = None,
+        force_takeover: bool = False,
+    ) -> dict[str, Any]:
+        """Send a chat message identically from ANY connected computer (or phone)."""
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        if ident.node_id in visited_path or len(visited_path) >= _MAX_HOPS:
+            raise MeshCoordinatorError("forwarding loop detected in X-OpenProgram-Mesh-Path")
+
+        sid = str(session_id or "").strip()
+        text = str(content or "")
+        if not sid or not text.strip():
+            raise MeshCoordinatorError("session_id and non-empty content are required")
+        cid = str(client_msg_id or "").strip() or f"mmsg_{secrets.token_urlsafe(12)}"
+        orig_nid = str(origin_node_id or ident.node_id)
+
+        # Idempotent replay short-circuit if already executed anywhere
+        existing = await asyncio.to_thread(st.get_message, cid)
+        if existing is not None:
+            return {"status": existing["status"], "deduplicated": True, "message": existing}
+
+        if not force_takeover:
+            def _check_lease() -> None:
+                from openprogram.operations.mesh.continuity import MeshContinuityHub
+
+                lease = MeshContinuityHub(store=st).get_lease(sid)
+                if lease is None:
+                    return
+                holder = str(lease.holder_node_id or "").strip()
+                if not holder or holder == orig_nid:
+                    return
+                if holder == ident.node_id:
+                    raise PermissionError(f"session_lease_held_by_peer:{holder}")
+                holder_peer = st.get_peer(holder)
+                if holder_peer is not None and not st.is_revoked(holder) and holder_peer.status == "online":
+                    raise PermissionError(f"session_lease_held_by_peer:{holder}")
+
+            await asyncio.to_thread(_check_lease)
+
+        owner_nid = str(target_node_id or "").strip() or (await asyncio.to_thread(st.resolve_session_owner, sid))
+        if not owner_nid and mesh_project_id and ":" in mesh_project_id:
+            owner_nid = mesh_project_id.split(":", 1)[0]
+        if not owner_nid:
+            owner_nid = ident.node_id
+
+        if owner_nid == ident.node_id:
+            from openprogram.operations.mesh.session_sync import _scrub_mesh_text
+
+            clean_content, _ = _scrub_mesh_text(text)
+            handler = self._get_local_handler()
+            reply = handler(sid, text, mesh_project_id)
+            if inspect.isawaitable(reply):
+                reply = await reply
+            clean_reply, _ = _scrub_mesh_text(str(reply))
+            rec, created = await asyncio.to_thread(
+                st.record_message,
+                cid,
+                session_id=sid,
+                owner_node_id=ident.node_id,
+                origin_node_id=orig_nid,
+                role="user",
+                content=clean_content,
+                status="delivered",
+                reply_text=clean_reply,
+                mesh_project_id=mesh_project_id,
+            )
+            ss = self.get_session_store()
+            if ss is not None:
+                from openprogram.operations.mesh.session_sync import hydrate_mesh_session_into_store
+
+                await asyncio.to_thread(
+                    hydrate_mesh_session_into_store,
+                    sid,
+                    mesh_store=st,
+                    session_store=ss,
+                )
+            if created:
+                await self.broadcast_event_to_peers(
+                    {
+                        "type": "mesh.message_delivered",
+                        "session_id": sid,
+                        "owner_node_id": ident.node_id,
+                        "message": rec,
+                    },
+                    required_permission="send_messages",
+                )
+            return {"status": "delivered", "deduplicated": not created, "message": rec}
+
+        peer = await asyncio.to_thread(st.get_peer, owner_nid)
+        if peer is None:
+            raise MeshCoordinatorError(f"unknown owner node {owner_nid!r} for session {sid!r}")
+
+        fwd_body = {
+            "session_id": sid,
+            "content": text,
+            "client_msg_id": cid,
+            "mesh_project_id": mesh_project_id,
+            "target_node_id": owner_nid,
+            "origin_node_id": orig_nid,
+            "queue_if_offline": False,
+        }
+        remote_res = await self._post_to_peer_or_relay(
+            peer,
+            "/api/mesh/messages",
+            fwd_body,
+            visited=visited_path,
+        )
+        if remote_res is not None and isinstance(remote_res.get("message"), dict):
+            msg_doc = remote_res["message"]
+            raw_lts = msg_doc.get("lamport_ts")
+            lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else 0
+            await asyncio.to_thread(
+                st.record_message,
+                str(msg_doc["client_msg_id"]),
+                session_id=str(msg_doc["session_id"]),
+                owner_node_id=owner_nid,
+                origin_node_id=str(msg_doc.get("origin_node_id") or orig_nid),
+                role="user",
+                content=text,
+                status="delivered",
+                reply_text=msg_doc.get("reply_text"),
+                lamport_ts=lts,
+                mesh_project_id=mesh_project_id,
+            )
+            ss = self.get_session_store()
+            if ss is not None:
+                from openprogram.operations.mesh.session_sync import hydrate_mesh_session_into_store
+
+                await asyncio.to_thread(
+                    hydrate_mesh_session_into_store,
+                    str(msg_doc["session_id"]),
+                    mesh_store=st,
+                    session_store=ss,
+                )
+            return remote_res
+
+        if queue_if_offline:
+            obx = await asyncio.to_thread(st.enqueue_outbox, owner_nid, sid, cid, fwd_body)
+            self.publish_local_event({
+                "type": "mesh.message_queued",
+                "session_id": sid,
+                "target_node_id": owner_nid,
+                "client_msg_id": cid,
+            })
+            return {"status": "queued", "outbox": obx, "client_msg_id": cid}
+        raise MeshCoordinatorError(f"target node {owner_nid!r} is unreachable")
+
+    async def flush_outbox(self, target_node_id: str | None = None) -> int:
+        st = self.store()
+        queued = await asyncio.to_thread(st.list_outbox, target_node_id=target_node_id, status="queued")
+        delivered = 0
+        ident = await asyncio.to_thread(st.get_identity)
+        for item in queued:
+            peer = await asyncio.to_thread(st.get_peer, item["target_node_id"])
+            if peer is None or await asyncio.to_thread(st.is_revoked, item["target_node_id"]):
+                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "failed", last_error="peer revoked or removed")
+                continue
+            res = await self._post_to_peer_or_relay(
+                peer,
+                "/api/mesh/messages",
+                item["payload"],
+                visited=(),
+            )
+            if res is not None and isinstance(res.get("message"), dict):
+                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "delivered")
+                msg_doc = res["message"]
+                raw_lts = msg_doc.get("lamport_ts")
+                lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else 0
+                await asyncio.to_thread(
+                    st.record_message,
+                    str(msg_doc["client_msg_id"]),
+                    session_id=str(msg_doc["session_id"]),
+                    owner_node_id=peer.node_id,
+                    origin_node_id=str(msg_doc.get("origin_node_id") or ident.node_id),
+                    role="user",
+                    content=str(item["payload"].get("content") or ""),
+                    status="delivered",
+                    reply_text=msg_doc.get("reply_text"),
+                    lamport_ts=lts,
+                )
+                delivered += 1
+            else:
+                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "queued", last_error="peer unreachable")
+        await asyncio.to_thread(st.prune_outbox)
+        return delivered
+
+    async def set_shared_state(
+        self,
+        namespace: str,
+        key: str,
+        value: Any,
+        *,
+        deleted: bool = False,
+        origin_node_id: str | None = None,
+    ) -> dict[str, Any]:
+        st = self.store()
+        entry, applied = await asyncio.to_thread(
+            st.put_crdt,
+            namespace,
+            key,
+            value,
+            deleted=deleted,
+            origin_node_id=origin_node_id,
+        )
+        if applied:
+            await self.broadcast_event_to_peers({
+                "type": "mesh.crdt_updated",
+                "entry": entry.to_dict(),
+            })
+        return entry.to_dict()
+
+    def unified_search(self, query: str, *, limit: int = 20) -> dict[str, Any]:
+        q = str(query or "").strip().lower()
+        st = self.store()
+        if not q:
+            return {"projects": [], "sessions": [], "memory": []}
+        eff_limit = max(1, min(100, int(limit)))
+        projects = [
+            p for p in st.list_unified_projects()
+            if q in p["name"].lower() or q in str(p.get("workdir") or "").lower()
+        ][:eff_limit]
+        sessions = [
+            s for s in st.list_unified_sessions()
+            if q in s["title"].lower() or q in s["last_message_preview"].lower() or q in s["session_id"].lower()
+        ][:eff_limit]
+        memory = [
+            e.to_dict() for e in st.list_crdt()
+            if q in e.key.lower() or q in e.namespace.lower() or q in str(e.value).lower()
+        ][:eff_limit]
+        return {"projects": projects, "sessions": sessions, "memory": memory}
+
+
+_DEFAULT_COORD: MeshCoordinator | None = None
+_COORD_LOCK = threading.Lock()
+
+
+def get_mesh_coordinator() -> MeshCoordinator:
+    global _DEFAULT_COORD
+    with _COORD_LOCK:
+        if _DEFAULT_COORD is None:
+            _DEFAULT_COORD = MeshCoordinator()
+        return _DEFAULT_COORD
+
+
+def reset_mesh_coordinator() -> None:
+    global _DEFAULT_COORD
+    with _COORD_LOCK:
+        _DEFAULT_COORD = None
+
+
+def set_local_message_handler(handler: LocalMessageHandler | None) -> None:
+    get_mesh_coordinator().set_local_handler(handler)
+
+
+__all__ = [
+    "LocalMessageHandler",
+    "MESH_PATH_HEADER",
+    "MeshCoordinator",
+    "MeshCoordinatorError",
+    "TransportResolver",
+    "build_mesh_pairing_link",
+    "get_mesh_coordinator",
+    "parse_mesh_pairing_input",
+    "reset_mesh_coordinator",
+    "set_local_message_handler",
+]

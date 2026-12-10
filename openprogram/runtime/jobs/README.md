@@ -33,6 +33,7 @@ state transition rewrites ``jobs.json``, a line in the session's log.
 - **`input.py`** — A background Agent Job's admission input, built from and turned into live objects
 - **`notices.py`** — Tell an agent when work it handed off in the background ends
 - **`store.py`** — Job persistence
+- **`subagent_envelope.py`** — Backward-compatible re-export of pure-state :mod:`openprogram.state.subagent_envelope`
 - **`types.py`** — Job entity + state machine
 
 ## Sub-packages

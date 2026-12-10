@@ -97,6 +97,10 @@ class _AgentSafePointHook:
                     return command
         return None
 
+    def reset_turn(self) -> None:
+        """Clear cached turn IDs before a stop-hook continuation runs."""
+        self.journal.state.turn = {}
+
     def _turn(self, payload: shared.Mapping[str, shared.Any]) -> dict[str, str]:
         """The turn's message identities."""
         if self.journal.state.turn:
@@ -436,6 +440,8 @@ class _AgentSafePointHook:
             self._record_decision(payload)
         elif kind == "tool.after":
             self._record_tool_result(payload)
+            if payload.get("defer_stop"):
+                return False
         elif kind == "tool.suspended":
             self.journal.record_tool_suspended(str(payload.get("tool_call_id") or ""))
         else:
@@ -475,6 +481,17 @@ class _AgentSafePointHook:
 
     def __call__(self, kind, payload):
         """Check for pause before any new dispatch, then run the boundary."""
+        if kind == "tool.before" and payload.get("batch_member"):
+            service = self.driver._control_service()
+            execution = service.executions.get_execution(self.attempt.execution_id)
+            if execution.status is ExecutionStatus.CANCELLING or self.cancel_event.is_set():
+                _interrupt_cancelled()
+            if execution.current_attempt_id != self.attempt.attempt_id:
+                raise shared.AgentDriverError("stale_owner", "this attempt no longer owns the execution")
+            command = self._current_command(service, self.attempt.execution_id)
+            if command is not None and command.kind in (CommandKind.PAUSE, CommandKind.STEP):
+                return True
+            return self._before_tool(payload)
         if (kind.endswith(".before") or kind == "tool.started") and self._pause_before_dispatch(
             self.driver._control_service(),
         ):

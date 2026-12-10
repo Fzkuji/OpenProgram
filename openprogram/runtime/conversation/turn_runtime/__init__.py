@@ -199,29 +199,35 @@ def execute_turn(
         return _process_turn_once(
             req, on_event=on_event, cancel_event=cancel_event,
             execution_context=execution_context)
-    # Canonical executions own all runtime steering.  Non-canonical callers
-    # may still run an ordinary turn, but they never enter a session-scoped
-    # steering inbox.  This keeps the public control surface at the
-    # execution-command boundary and prevents a second delivery path.
-    if (execution_context or {}).get("canonical_execution"):
-        return _process_turn_once(
-            req, on_event=on_event, cancel_event=cancel_event,
-            execution_context=execution_context)
+    is_canonical = bool((execution_context or {}).get("canonical_execution"))
+    if is_canonical:
+        from openprogram.runtime.events import get_event_bus
+        if not get_event_bus().has_gates("turn.stop"):
+            return _process_turn_once(
+                req, on_event=on_event, cancel_event=cancel_event,
+                execution_context=execution_context)
+        exec_ctx = {**(execution_context or {}), "_defer_turn_close": True}
+    else:
+        exec_ctx = execution_context
     result = _process_turn_once(
         req, on_event=on_event, cancel_event=cancel_event,
-        execution_context=execution_context)
-    # Hooks may deny the stop and force ordinary continuation turns.  They
-    # remain available to direct non-canonical callers, but queued steering
-    # is no longer drained from a session-local inbox.
+        execution_context=exec_ctx)
+    # Hooks may deny the stop and force ordinary continuation turns.
     try:
         from openprogram.runtime.conversation.turn_runtime.stop_hook import continue_stop_hook_turns
-        return continue_stop_hook_turns(
+        final = continue_stop_hook_turns(
             req, result, run_turn=_process_turn_once,
-            on_event=on_event, cancel_event=cancel_event)
+            on_event=on_event, cancel_event=cancel_event,
+            execution_context=exec_ctx)
     except Exception:
         _log.warning("turn.stop hook continuation failed for session %s",
                      req.session_id, exc_info=True)
-        return result
+        final = result
+    deferred_close = getattr(final, "_deferred_turn_close", None)
+    if callable(deferred_close):
+        setattr(final, "_deferred_turn_close", None)
+        deferred_close()
+    return final
 
 
 from openprogram.runtime.conversation.memory_execution import scoped_execution as _memory_execution
@@ -585,10 +591,24 @@ def _run_turn_once(
         # own is compared for prompt-cache breaks with its own kind only.
         _lane = "goal_verification" if req.goal_verification else (
             req.source if (req.source or "").startswith("self_update_") else None)
+        _auth = req.authority if isinstance(getattr(req, "authority", None), dict) else {}
+        _org = _cur.org_id or (
+            _auth.get("org_id") if isinstance(_auth.get("org_id"), str) and _auth.get("org_id") else None
+        )
+        _ws = _cur.workspace_id or (
+            _auth.get("workspace_id") if isinstance(_auth.get("workspace_id"), str) and _auth.get("workspace_id") else _turn_ws
+        )
+        _tenant = _cur.tenant_id or (
+            _auth.get("tenant_id") if isinstance(_auth.get("tenant_id"), str) and _auth.get("tenant_id") else None
+        )
+        _principal = _cur.principal_id or (
+            _auth.get("principal_id") if isinstance(_auth.get("principal_id"), str) and _auth.get("principal_id") else None
+        )
         if _cur.call_kind is None:
             _usage_cur.set(_replace(_cur,
                 call_kind="chat", agent_id=req.agent_id, session_id=req.session_id,
-                prefix_lane=_lane))
+                prefix_lane=_lane, org_id=_org, workspace_id=_ws,
+                tenant_id=_tenant, principal_id=_principal))
         else:
             # Keep the outer source (exec/subagent) but fill in this turn's
             # session/agent so nested compaction/summary calls attribute right.
@@ -597,6 +617,10 @@ def _run_turn_once(
                 agent_id=_cur.agent_id or req.agent_id,
                 session_id=_cur.session_id or req.session_id,
                 prefix_lane=_lane,
+                org_id=_org,
+                workspace_id=_ws,
+                tenant_id=_tenant,
+                principal_id=_principal,
             ))
     except Exception:
         # Usage metering is observability, never a reason to fail a turn;
@@ -689,30 +713,87 @@ def _run_turn_once(
 
     # 事件层：用户轮已落盘，agent loop 即将启动。
     from openprogram.runtime.events import emit_safe as _emit_safe
-    _emit_safe("turn.start", "system",
-               {"session_id": req.session_id, "user_msg_id": user_msg_id,
-                "assistant_msg_id": assistant_msg_id},
-               {"session": req.session_id})
+    from openprogram.runtime.context.prompt_assembly.rollout_port import (
+        reset_active_rollout_template,
+        resolve_active_prompt_variant,
+        set_active_rollout_template,
+    )
+
+    _turn_ws = (
+        execution_context.get("workspace_id")
+        if isinstance(execution_context, dict) and isinstance(execution_context.get("workspace_id"), str)
+        else (
+            req.authority.get("workspace_id")
+            if isinstance(getattr(req, "authority", None), dict)
+            and isinstance(req.authority.get("workspace_id"), str)
+            else None
+        )
+    )
+    _prompt_name = str(getattr(req, "agent_id", None) or "system")
+    _rollout_sel = resolve_active_prompt_variant(
+        _prompt_name,
+        workspace_id=_turn_ws,
+        sticky_key=req.session_id,
+    )
+    _start_payload: dict[str, Any] = {
+        "session_id": req.session_id,
+        "user_msg_id": user_msg_id,
+        "assistant_msg_id": assistant_msg_id,
+    }
+    if _turn_ws:
+        _start_payload["workspace_id"] = _turn_ws
+    _active_tpl_spec: dict[str, Any] | None = None
+    if isinstance(_rollout_sel, dict):
+        _status = str(_rollout_sel.get("status") or "")
+        _ver = int(_rollout_sel.get("version") or 1)
+        if _status == "active":
+            _start_payload["prompt_name"] = str(_rollout_sel.get("prompt_name") or _prompt_name)
+            _start_payload["prompt_version"] = f"v{_ver}"
+            _start_payload["rollout_version_int"] = _ver
+            _start_payload["rollout_arm"] = str(_rollout_sel.get("arm") or "baseline")
+        if isinstance(_rollout_sel.get("prompt_hash"), str) and _rollout_sel["prompt_hash"]:
+            _start_payload["prompt_hash"] = _rollout_sel["prompt_hash"]
+        if (
+            _status in {"active", "promoted", "rolled_back", "unconfigured"}
+            and isinstance(_rollout_sel.get("template_body"), str)
+            and _rollout_sel["template_body"].strip()
+        ):
+            _active_tpl_spec = {
+                "template_body": _rollout_sel["template_body"],
+                "mode": str(_rollout_sel.get("template_mode") or "append"),
+                "variables": {
+                    "workspace_id": _turn_ws or "default",
+                    "session_id": req.session_id,
+                    "agent_id": _prompt_name,
+                    "prompt_version": f"v{_ver}",
+                },
+            }
+    _emit_safe("turn.start", "system", _start_payload, {"session": req.session_id})
 
     # 3. Per-turn ContextVar bindings (turn_context.py): GraphStore +
     #    DAG runtime + turn id + worktree cwd + deferred-tool set,
     #    plus the project auto-commit baseline snapshot.
-    _bindings = TurnBindings.bind(
-        req=req, assistant_msg_id=assistant_msg_id, db=db,
-    )
-    _project_baseline = _bindings.project_baseline
+    _rollout_tpl_tok = set_active_rollout_template(_active_tpl_spec)
+    try:
+        _bindings = TurnBindings.bind(
+            req=req, assistant_msg_id=assistant_msg_id, db=db,
+        )
+        _project_baseline = _bindings.project_baseline
 
-    # 3b. Persist an assistant *placeholder* row so the row exists in
-    #     the DB before tool_execution_end events start firing. This
-    #     lets the in-flight tool rows (added by the stream tap) hang
-    #     off ``caller = assistant_msg_id`` — and lets a mid-turn page
-    #     refresh actually find them via the parent aggregation in
-    #     webui/persistence._aggregate_tool_messages. We update this
-    #     row's content + tool_calls/blocks at turn end (step 5) once
-    #     the LLM's final text is known.
-    _placeholder_inserted = (
-        restart_existing and db.message_exists(req.session_id, assistant_msg_id)
-    ) or _writer.open_placeholder(assistant_msg_id, user_msg_id)
+        # 3b. Persist an assistant *placeholder* row so the row exists in
+        #     the DB before tool_execution_end events start firing. This
+        #     lets the in-flight tool rows (added by the stream tap) hang
+        #     off ``caller = assistant_msg_id`` — and lets a mid-turn page
+        #     refresh actually find them via the parent aggregation in
+        #     webui/persistence._aggregate_tool_messages. We update this
+        #     row's content + tool_calls/blocks at turn end (step 5) once
+        #     the LLM's final text is known.
+        _placeholder_inserted = (
+            restart_existing and db.message_exists(req.session_id, assistant_msg_id)
+        ) or _writer.open_placeholder(assistant_msg_id, user_msg_id)
+    except BaseException:
+        reset_active_rollout_template(_rollout_tpl_tok)
+        raise
 
     # 4. Run the agent loop. Errors below get caught and reported as
     #    a system message so the conversation isn't left in a stuck
@@ -799,6 +880,7 @@ def _run_turn_once(
         # Release the Agent method runtime hook. Runs on success,
         # exception, AND inside the early-return above (finally fires
         # before return is actually executed).
+        reset_active_rollout_template(_rollout_tpl_tok)
         _bindings.release(suspended=bool(
             execution_context is not None
             and execution_context.get("safe_point_committed")
@@ -891,57 +973,40 @@ def _run_turn_once(
                           if isinstance(v, (int, float))}},
                {"session": req.session_id})
 
-    # Mark session idle/done now that the turn completed successfully.
-    session_finished = False
-    try:
-        if not beside_conversation(req):
-            mark_session_finished(db, req.session_id, quiet=bool(getattr(req, "quiet_finish", False)),
-                                  own_msg_id=user_msg_id)
-        session_finished = True
-    except Exception:
-        # A stuck "running" status is visible in the UI, so log it.
-        _log.warning(
-            "failed to mark session %s finished", req.session_id, exc_info=True,
-        )
+    def _finalize_turn_close() -> None:
+        # Mark session idle/done now that the turn completed successfully.
+        session_finished = False
+        try:
+            if not beside_conversation(req):
+                mark_session_finished(db, req.session_id, quiet=bool(getattr(req, "quiet_finish", False)),
+                                      own_msg_id=user_msg_id)
+            session_finished = True
+        except Exception:
+            _log.warning(
+                "failed to mark session %s finished", req.session_id, exc_info=True,
+            )
 
-    # A self-update may stop this worker in a later phase. Release it only
-    # after the final assistant node, saved session fields, and finished status
-    # are all durable. A mismatch is a no-op; a storage error leaves the
-    # request in PREPARING for explicit inspection/cancellation.
-    if turn_committed and session_finished:
-        _release_prepared_update(req.session_id, assistant_msg_id)
+        if turn_committed and session_finished:
+            _release_prepared_update(req.session_id, assistant_msg_id)
 
-    # 6.99. Deliver cross-branch messages queued while this turn ran
-    #       (send_message busy-queueing) — the turn is over, the session
-    #       is free, each queued message now runs its own turn.
-    if not getattr(req, "background", False):
-        # A background turn's end does not free the conversation: the
-        # foreground turn, if any, drains the inbox when it ends.
-        _drain_send_message_inbox(req.session_id)
+        if not getattr(req, "background", False):
+            _drain_send_message_inbox(req.session_id)
 
-    # 7. Final result event for clients that wait for the synchronous
-    #    "the turn is done" signal. It carries the reply as persisted
-    #    (content plus the ordered blocks a reload would show), so a client
-    #    that missed stream frames can replace the row instead of keeping
-    #    a partial one. Without final blocks the row keeps the ones the
-    #    stream tap wrote. The slot learns first that the turn is only
-    #    finishing up, so a message sent on seeing this frame waits for
-    #    the slot instead of being refused (run_slot.finishing).
-    _run_slot.finishing(req.session_id, user_msg_id)
-    on_event({"type": "chat_response",
-              "data": {"type": "result", "session_id": req.session_id,
-                       "msg_id": user_msg_id,
-                       "assistant_msg_id": assistant_msg_id,
-                       "content": final_text,
-                       "blocks": blocks or (
-                           list(_on_event_persist.blocks)
-                           if _placeholder_inserted else []),
-                       **_structured_output_fields(req),
-                       **_usage_fields(usage)}})
-    if _bound_reply is not None:
-        _bound_reply.finish(final_text, attached_files=attached_files)
+        _run_slot.finishing(req.session_id, user_msg_id)
+        on_event({"type": "chat_response",
+                  "data": {"type": "result", "session_id": req.session_id,
+                           "msg_id": user_msg_id,
+                           "assistant_msg_id": assistant_msg_id,
+                           "content": final_text,
+                           "blocks": blocks or (
+                               list(_on_event_persist.blocks)
+                               if _placeholder_inserted else []),
+                           **_structured_output_fields(req),
+                           **_usage_fields(usage)}})
+        if _bound_reply is not None:
+            _bound_reply.finish(final_text, attached_files=attached_files)
 
-    return TurnResult(
+    result_obj = TurnResult(
         final_text=final_text,
         user_msg_id=user_msg_id,
         assistant_msg_id=assistant_msg_id,
@@ -956,6 +1021,11 @@ def _run_turn_once(
         structured_output_mode=req.structured_output_mode,
         structured_output_attempt=req.structured_output_attempt,
     )
+    if (execution_context or {}).get("_defer_turn_close"):
+        setattr(result_obj, "_deferred_turn_close", _finalize_turn_close)
+    else:
+        _finalize_turn_close()
+    return result_obj
 
 
 # ---------------------------------------------------------------------------
@@ -985,11 +1055,50 @@ def process_agent_continuation(continuation, *, on_event=None, cancel_event=None
                                    execution_context=execution_context)
 
 
+def install_pre_finish_verification_gate(
+    *,
+    bus=None,
+    verifier_fn=None,
+    max_repairs: int = 2,
+    enabled: bool | None = None,
+):
+    """Install the pre-finish ``turn.stop`` verification gate when enabled or requested.
+
+    Returns the unregister callable when installed, or ``None`` when disabled.
+    """
+    import os
+
+    is_enabled = (
+        bool(enabled)
+        if enabled is not None
+        else os.environ.get("OPENPROGRAM_PRE_FINISH_VERIFY", "").strip().lower() in {"1", "true", "yes"}
+    )
+    if not is_enabled:
+        return None
+    from openprogram.runtime.events import get_event_bus
+    from openprogram.runtime.verification.gates import (
+        compose_verifiers,
+        make_pre_finish_verification_gate,
+        ruff_check_verifier,
+    )
+
+    target_bus = bus or get_event_bus()
+    fn = verifier_fn or compose_verifiers(ruff_check_verifier)
+    gate = make_pre_finish_verification_gate(fn, max_repairs=max_repairs)
+    return target_bus.subscribe_gate(
+        "turn.stop",
+        gate,
+        name="pre_finish_verification",
+        priority=50,
+    )
+
+
 __all__ = [
     "_wrap_agentic_runtime_block",
     "dispatch_forced_tool_call",
     "execute_continuation",
     "execute_turn",
+    "install_pre_finish_verification_gate",
     "process_agent_continuation",
     "process_user_turn",
     "trigger_compaction",

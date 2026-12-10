@@ -43,6 +43,31 @@ import base64
 import copy
 import json
 import logging
+
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _json_loads(raw: bytes | str) -> Any:
+    if _orjson is not None:
+        try:
+            return _orjson.loads(raw)
+        except ValueError:
+            pass
+    return json.loads(raw)
+
+
+def _json_dumps_bytes(value: Any) -> bytes:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(value, default=str, option=_orjson.OPT_NON_STR_KEYS)
+        except (TypeError, ValueError):
+            pass
+    return json.dumps(
+        value, ensure_ascii=False, default=str, separators=(",", ":"),
+    ).encode("utf-8")
 import os
 import threading
 import time
@@ -96,10 +121,7 @@ def encode_record(timestamp: int, record_type: str, data: Any) -> bytes:
             if len(packed) < len(extra):
                 data = {**data, "metadata": {k: v for k, v in metadata.items() if k != "extra"},
                         "extra_zlib": packed}
-    body = json.dumps(
-        {"ts": timestamp, "type": record_type, "data": data},
-        ensure_ascii=False, default=str, separators=(",", ":"),
-    )[:-1].encode("utf-8")
+    body = _json_dumps_bytes({"ts": timestamp, "type": record_type, "data": data})[:-1]
     checksum = zlib.crc32(body) & 0xFFFFFFFF
     return body + f'{_CRC_FIELD}{checksum:08x}"}}\n'.encode("ascii")
 
@@ -118,7 +140,7 @@ def decode_line(line: bytes) -> Optional[dict]:
     if zlib.crc32(body) & 0xFFFFFFFF != expected:
         return None
     try:
-        return json.loads(body + b"}")
+        return _json_loads(body + b"}")
     except (ValueError, TypeError):
         return None
 
@@ -171,6 +193,7 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
     offset = start
     damaged = False
     traced: dict[str, int] = {}
+    decoded = 0
     try:
         with open(filesystem_path(path), "rb") as handle:
             handle.seek(start)
@@ -180,6 +203,9 @@ def read_appended(path: Path, start: int = 0, *, containing: bytes | tuple[bytes
                 offset += len(line)
                 if damaged or (markers is not None and not any(marker in line for marker in markers)):
                     continue
+                decoded += 1
+                if (decoded & 255) == 0:
+                    time.sleep(0)
                 record = decode_line(line[:-1])
                 if record is None:
                     _log.error("session log %s is damaged after byte %d; reading stops there",
@@ -455,7 +481,7 @@ def _write_checkpoint(directory: Path, name: str, content: dict) -> int:
     """Replace one checkpoint file whole; its size, or 0 when it was not written."""
     target = directory / CHECKPOINT_DIRECTORY / name
     temporary = target.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    body = json.dumps(content, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8")
+    body = _json_dumps_bytes(content)
     try:
         target.parent.mkdir(exist_ok=True)
         with open(filesystem_path(temporary), "wb") as handle:
@@ -476,7 +502,7 @@ def _read_checkpoint(directory: Path, name: str) -> Optional[tuple[dict, dict[st
     try:
         with open(filesystem_path(directory / CHECKPOINT_DIRECTORY / name), "rb") as handle:
             body = handle.read()
-        content = json.loads(body)
+        content = _json_loads(body)
     except (OSError, ValueError):
         return None
     if not isinstance(content, dict) or content.get("version") != _CHECKPOINT_VERSION:
@@ -526,7 +552,7 @@ _last_timestamp = 0
 _append_locks = tuple(threading.Lock() for _ in range(64))
 # Files whose tail this process has already checked.
 _prepared_files: set[str] = set()
-_meta_cache: "OrderedDict[str, tuple[tuple, str]]" = OrderedDict()
+_meta_cache: "OrderedDict[str, tuple[tuple, bytes]]" = OrderedDict()
 _meta_cache_lock = threading.Lock()
 # Told of each durable conversation write by this process, and nothing else.
 _record_observer: Optional[Any] = None
@@ -952,7 +978,7 @@ class SessionLog:
         return records
 
     def _remember_meta(self, fingerprint: tuple, meta: dict) -> None:
-        serialized = json.dumps(meta, ensure_ascii=False, default=str, separators=(",", ":"))
+        serialized = _json_dumps_bytes(meta)
         with _meta_cache_lock:
             _meta_cache[str(self.path)] = (fingerprint, serialized)
             _meta_cache.move_to_end(str(self.path))
@@ -964,9 +990,7 @@ class SessionLog:
         with self._fold_lock:
             folded = self._folded
             if folded is not None and folded[0] == fingerprint:
-                return fingerprint, json.loads(json.dumps(
-                    folded[1].meta, ensure_ascii=False, default=str,
-                ))
+                return fingerprint, _json_loads(_json_dumps_bytes(folded[1].meta))
 
         found = _read_checkpoint(self.path, META_CHECKPOINT)
         if found is not None:
@@ -1040,7 +1064,7 @@ class SessionLog:
         with _meta_cache_lock:
             cached = _meta_cache.get(str(self.path))
         if cached is not None and cached[0] == fingerprint:
-            return json.loads(cached[1])
+            return _json_loads(cached[1])
         fingerprint, meta = self._read_meta_fast()
         self._remember_meta(fingerprint, meta)
         return meta

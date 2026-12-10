@@ -1,5 +1,123 @@
+--- a/Sources/ChatListV2Screen.swift
++++ b/Sources/ChatListV2Screen.swift
+@@ -250,9 +250,14 @@
+             }
+             self.componentView?.updatePresentationData(presentationData)
+             // The tab's title and its animation (CLC:790-801).
+-            if !self.previewing, case .chatList(groupId: .root) = self.location {
+-                self.tabBarItem.title = presentationData.strings.DialogList_Title
+-                self.tabBarItem.animationName = presentationData.reduceMotion ? nil : "TabChats"
++            if !self.previewing, case let .chatList(groupId) = self.location {
++                if groupId == .root {
++                    self.tabBarItem.title = presentationData.strings.DialogList_Title
++                    self.tabBarItem.animationName = presentationData.reduceMotion ? nil : "TabChats"
++                } else {
++                    self.tabBarItem.title = presentationData.strings.Contacts_Title
++                    self.tabBarItem.animationName = presentationData.reduceMotion ? nil : "TabContacts"
++                }
+             }
+         })
+         self.setupStories()
+@@ -315,33 +320,48 @@
+         |> take(1))
+ 
+         // The Chats tab's badge: the total unread count (CLC:522-533).
+-        self.badgeDisposable = (combineLatest(renderedTotalUnreadCount(accountManager: context.sharedContext.accountManager, engine: context.engine), context.sharedContext.presentationData) |> deliverOnMainQueue).startStrict(next: { [weak self] count, presentationData in
+-            guard let self else {
+-                return
+-            }
+-            if count.0 == 0 {
+-                self.tabBarItem.badgeValue = ""
+-                self.tabBarItem.accessibilityValue = nil
+-            } else {
+-                self.tabBarItem.badgeValue = compactNumericCountString(Int(count.0), decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
+-                self.tabBarItem.accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(count.0)
+-            }
+-        })
+-
+-        if !previewing, case .chatList(groupId: .root) = location {
+-            // As `ChatListControllerImpl.init` sets it.
+-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-            self.tabBarItem.title = presentationData.strings.DialogList_Title
+-            let icon: UIImage?
+-            if useSpecialTabBarIcons() {
+-                icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconChats")
+-            } else {
+-                icon = UIImage(bundleImageName: "Chat List/Tabs/IconChats")
+-            }
+-            self.tabBarItem.image = icon
+-            self.tabBarItem.selectedImage = icon
+-            if !presentationData.reduceMotion {
+-                self.tabBarItem.animationName = "TabChats"
+-                self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
+-            }
++        if !previewing, case .chatList(groupId: .root) = location {
++            self.badgeDisposable = (combineLatest(renderedTotalUnreadCount(accountManager: context.sharedContext.accountManager, engine: context.engine), context.sharedContext.presentationData) |> deliverOnMainQueue).startStrict(next: { [weak self] count, presentationData in
++                guard let self else {
++                    return
++                }
++                if count.0 == 0 {
++                    self.tabBarItem.badgeValue = ""
++                    self.tabBarItem.accessibilityValue = nil
++                } else {
++                    self.tabBarItem.badgeValue = compactNumericCountString(Int(count.0), decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
++                    self.tabBarItem.accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(count.0)
++                }
++            })
++        }
++
++        if !previewing, case let .chatList(groupId) = location {
++            // As `ChatListControllerImpl.init` sets it.
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let icon: UIImage?
++            if groupId == .root {
++                self.tabBarItem.title = presentationData.strings.DialogList_Title
++                if useSpecialTabBarIcons() {
++                    icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconChats")
++                } else {
++                    icon = UIImage(bundleImageName: "Chat List/Tabs/IconChats")
++                }
++                if !presentationData.reduceMotion {
++                    self.tabBarItem.animationName = "TabChats"
++                    self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
++                }
++            } else {
++                self.tabBarItem.title = presentationData.strings.Contacts_Title
++                if useSpecialTabBarIcons() {
++                    icon = UIImage(bundleImageName: "Chat List/Tabs/Holiday/IconContacts")
++                } else {
++                    icon = UIImage(bundleImageName: "Chat List/Tabs/IconContacts")
++                }
++                if !presentationData.reduceMotion {
++                    self.tabBarItem.animationName = "TabContacts"
++                    self.tabBarItem.animationOffset = CGPoint(x: 0.0, y: UIScreenPixel)
++                }
++            }
++            self.tabBarItem.image = icon
++            self.tabBarItem.selectedImage = icon
+         }
+--- a/Sources/ChatListV2HeaderHost.swift
++++ b/Sources/ChatListV2HeaderHost.swift
+@@ -98,7 +98,7 @@
+         // As `ChatListControllerImpl.updateHeaderContent`, from the header model (`ChatListV2HeaderModel`).
+         let title: String
+         if case .chatList(.archive) = self.model?.location {
+-            title = strings.ChatList_ArchivedChatsTitle
++            title = strings.Contacts_Title
+         } else {
+             title = strings.DialogList_Title
+         }
 --- a/Sources/ChatListV2HeaderModel.swift
 +++ b/Sources/ChatListV2HeaderModel.swift
+@@ -383,7 +383,7 @@
+                     }
+                     toolbar = Toolbar(leftAction: leftAction, rightAction: ToolbarAction(title: presentationData.strings.Common_Delete, isEnabled: options.delete, color: .custom(presentationData.theme.actionSheet.destructiveActionTextColor)), middleAction: nil)
+                 } else {
+-                    let middleAction = ToolbarAction(title: presentationData.strings.ChatList_UnarchiveAction, isEnabled: !peerIds.isEmpty)
++                    let middleAction: ToolbarAction? = nil
+                     let leftAction: ToolbarAction
+                     switch options.read {
+                     case .all:
 @@ -577,11 +577,7 @@
              avatarNode = ChatListSideListAvatarButtonNode()
              self.sideListAvatarNode = avatarNode
@@ -13,6 +131,42 @@
          avatarNode.avatarNode.setPeer(context: self.context, theme: theme, peer: peer, overrideImage: isSavedMessages ? .savedMessagesIcon : nil, emptyColor: theme.list.mediaPlaceholderColor, clipStyle: clipStyle)
          self.rightButton = NavigationBarComponent.Button(id: "sideListAvatar",
              content: .node(avatarNode),
+@@ -634,7 +630,7 @@
+             if groupId == .root {
+                 defaultTitle = presentationData.strings.DialogList_Title
+             } else {
+-                defaultTitle = presentationData.strings.ChatList_ArchivedChatsTitle
++                defaultTitle = presentationData.strings.Contacts_Title
+             }
+         case .forum:
+             defaultTitle = ""
+@@ -646,7 +642,7 @@
+         var titleContent: NetworkStatusTitle
+         
+         if stateAndFilterId.state.editing {
+-            if case .chatList(.root) = self.location {
++            if case .chatList = self.location {
+                 self.rightButton = nil
+                 self.storyButton = nil
+                 self.proxyButton = nil
+@@ -662,7 +658,7 @@
+             titleContent = NetworkStatusTitle(text: title, activity: false, hasProxy: false, connectsViaProxy: false, isPasscodeSet: false, isManuallyLocked: false, peerStatus: peerStatus)
+             let _ = animated
+         } else if isReorderingTabs {
+-            if case .chatList(.root) = self.location {
++            if case .chatList = self.location {
+                 self.rightButton = nil
+                 self.storyButton = nil
+                 self.proxyButton = nil
+@@ -693,7 +689,7 @@
+             }
+         } else {
+             var isRoot = false
+-            if case .chatList(.root) = self.location {
++            if case .chatList = self.location {
+                 isRoot = true
+                 
+                 if isReorderingTabs {
 --- a/Sources/ChatListV2ScreenRowActions.swift
 +++ b/Sources/ChatListV2ScreenRowActions.swift
 @@ -87,7 +87,7 @@

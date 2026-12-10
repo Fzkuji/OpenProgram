@@ -157,11 +157,14 @@ async def handle_search_messages(ws, cmd: dict):
 
         if include_titles:
             from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+            from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
 
             q_low = query.lower()
             local_rows = db.list_sessions(limit=10_000, agent_id=agent_id_filter, include_archived=include_archived)
             local_ids = {str(r.get("id") or "") for r in local_rows if r.get("id")}
-            for row in [*local_rows, *remote_session_rows(local_ids)]:
+            legacy_rows = remote_session_rows(local_ids)
+            local_ids.update(str(r.get("id") or "") for r in legacy_rows if r.get("id"))
+            for row in [*local_rows, *legacy_rows, *mesh_remote_session_rows(local_ids)]:
                 sid = row.get("id") or ""
                 if not sid:
                     continue

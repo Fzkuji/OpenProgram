@@ -131,6 +131,15 @@ BUSY_REPLY = "这个对话正在处理别的消息，这条没有发给它。请
 LOCKED_REPLY = "这个对话暂时打不开，这条没有发给它。请稍后再发一次。"
 
 
+_RUN_SLOT_COND = threading.Condition()
+
+
+def notify_run_slot_released(session_key: str) -> None:
+    """Wake threads waiting to acquire a conversation run slot."""
+    with _RUN_SLOT_COND:
+        _RUN_SLOT_COND.notify_all()
+
+
 def _reserve_run_slot(session_key: str, owner: str, *, wait_seconds: float) -> bool:
     """占会话的 run slot, 最多等 ``wait_seconds``; 占不到返回 ``False``.
 
@@ -141,9 +150,11 @@ def _reserve_run_slot(session_key: str, owner: str, *, wait_seconds: float) -> b
     deadline = time.monotonic() + wait_seconds
     while not run_slot.reserve(session_key, owner,
                                lock_wait=max(0.0, deadline - time.monotonic())):
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(RUN_SLOT_POLL_SECONDS)
+        with _RUN_SLOT_COND:
+            _RUN_SLOT_COND.wait(timeout=min(RUN_SLOT_POLL_SECONDS, remaining))
     return True
 
 
@@ -456,6 +467,7 @@ def _run_session_turn(
                             execution_id=slot["execution_id"])
         else:
             run_slot.release(session_key, slot["owner"])
+        notify_run_slot_released(session_key)
 
 
 def _run_turn_body(*, channel: str, account_id: str, ambient: bool,

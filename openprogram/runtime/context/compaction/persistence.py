@@ -130,6 +130,7 @@ class Persister:
                             context_window: int = 0,
                             restored_state: str = "",
                             restored_files: Optional[dict] = None,
+                            db: Any = None,
                             ) -> Optional[str]:
         """Insert the summary node covering ``history[:cut_idx]``.
         Returns the new summary id (or None on failure).
@@ -154,9 +155,9 @@ class Persister:
         if not summary_text or cut_idx <= 0 or cut_idx >= len(history):
             return None
 
-        from openprogram.runtime.context.session_database import default_db
-
-        db = default_db()
+        if db is None:
+            from openprogram.runtime.context.model import Context
+            db = Context.turn_store(session_id)
 
         covered = history[:cut_idx]
         first = covered[0]

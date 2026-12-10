@@ -297,6 +297,42 @@ def _resolve_branch_by_name(name: str) -> tuple[str, object]:
 
 _TITLE_SCAN = 500
 
+HARNESS_SESSION_SOURCES = frozenset({
+    "codex", "claude_code", "claude-code", "antigravity", "cursor",
+    "gemini_cli", "gemini-cli", "deepseek_harness", "deepseek-harness",
+    "hermes",
+})
+
+
+def addressable_conversation(session: dict | None) -> bool:
+    """Whether ``session`` can be addressed directly by another conversation.
+
+    Includes normal owner/channel conversations plus imported or harness-bound
+    external agent sessions (Codex, Claude Code, Antigravity, Cursor, Gemini CLI,
+    DeepSeek Harness, Hermes), while keeping archived/trial/sub-agent rows out.
+    """
+    from openprogram.runtime.conversation.always_on.runtime import owner_conversation
+    if owner_conversation(session):
+        return True
+    if not session or session.get("archived") or session.get("agent_trial"):
+        return False
+    source = str(session.get("source") or "")
+    if source in HARNESS_SESSION_SOURCES:
+        return True
+    if source in {"agent_spawn", "self_update_verify", "self_update_diagnose", "self_update_repair"}:
+        return False
+    if session.get("harness"):
+        return True
+    provider = session.get("provider_override")
+    if provider:
+        try:
+            from openprogram.runtime.harness_link import is_harness_provider
+            if is_harness_provider(str(provider)):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
 
 class AddressRefused(ValueError):
     """``to`` names no single conversation; the message says what does."""
@@ -312,11 +348,10 @@ def _listed(rows: list[dict]) -> str:
 
 def _takes_messages(session: dict | None) -> dict:
     """``session`` when another agent may send it work: not archived,
-    imported, a sub-agent's or a Try chat."""
-    from openprogram.runtime.conversation.always_on.runtime import owner_conversation
-    if not owner_conversation(session):
+    a static import without a harness, a sub-agent's or a Try chat."""
+    if not addressable_conversation(session):
         raise AddressRefused("That conversation cannot take messages: it is archived, "
-                             "imported, a sub-agent's or a Try chat.")
+                             "a static import without a harness, a sub-agent's or a Try chat.")
     return session  # type: ignore[return-value]
 
 
@@ -347,12 +382,11 @@ def _your_conversations(sender_id: str, rows: list[dict]) -> str:
 def _conversation_of_agents(sender_id: str, agents: list, everyone: list[dict]) -> dict:
     """The one conversation, other than the sender, of the Agent ``to`` names."""
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.conversation.always_on.runtime import owner_conversation
     db = default_db()
     # A list row can be older than the conversation's Try flag.
     rows = [row for spec in agents for row in db.list_sessions(limit=_TITLE_SCAN, agent_id=spec.id)
-            if owner_conversation(row) and row["id"] != sender_id
-            and owner_conversation(db.get_session(row["id"]))]
+            if addressable_conversation(row) and row["id"] != sender_id
+            and addressable_conversation(db.get_session(row["id"]))]
     if len(rows) == 1:
         return rows[0]
     name = str(agents[0].name or agents[0].id)
@@ -368,7 +402,6 @@ def resolve_conversation(sender_id: str, to: str) -> dict:
     its exact title (any case), then a saved Agent's id or name (any case).
     Raises :class:`AddressRefused` naming the choices."""
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.runtime.conversation.always_on.runtime import owner_conversation
     to = (to or "").strip()
     if not to:
         raise AddressRefused("Name who to send this to: a conversation's id or title, "
@@ -381,9 +414,9 @@ def resolve_conversation(sender_id: str, to: str) -> dict:
     addressed = db.get_session(conversation_id) if colon and head else None
     if addressed is not None:
         return _at_head(addressed, head, to)
-    rows = [row for row in db.list_sessions(limit=_TITLE_SCAN) if owner_conversation(row)]
+    rows = [row for row in db.list_sessions(limit=_TITLE_SCAN) if addressable_conversation(row)]
     matches = [row for row in rows if _title(row).casefold() == to.casefold()
-               and owner_conversation(db.get_session(row["id"]))]
+               and addressable_conversation(db.get_session(row["id"]))]
     if len(matches) == 1:
         return matches[0]
     if matches:

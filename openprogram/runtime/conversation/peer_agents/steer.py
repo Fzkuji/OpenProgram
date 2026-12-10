@@ -106,4 +106,35 @@ def taken(command_id: str) -> bool:
     return command is not None and command.status in (CommandStatus.APPLYING, CommandStatus.APPLIED)
 
 
-__all__ = ["AGENT_ORIGIN", "spawned_running_job", "submit", "taken"]
+def active_steerable_execution(
+    run_session: str,
+    tip: Optional[str] = None,
+) -> Optional[str]:
+    """Return an active non-terminal execution id in ``run_session`` that supports
+    mid-turn steering (Codex, Claude Code, native OpenProgram), or None.
+    """
+    try:
+        from openprogram.runtime.execution import default_store
+        store = default_store()
+        running = [
+            ex for ex in store.list_nonterminal(session_id=run_session)
+            if getattr(ex.capabilities, "steer", False)
+        ]
+    except Exception:  # noqa: BLE001
+        return None
+    if not running:
+        return None
+    if tip:
+        try:
+            from openprogram.runtime.jobs.store import list_jobs
+            from openprogram.runtime.jobs.types import JobStatus, branch_nodes
+            running_ids = {ex.execution_id for ex in running}
+            for job in sorted(list_jobs(run_session), key=lambda j: j.created_at or 0, reverse=True):
+                if job.id in running_ids and job.status in (JobStatus.RUNNING, JobStatus.QUEUED) and tip in branch_nodes(job):
+                    return job.id
+        except Exception:  # noqa: BLE001
+            pass
+    return running[-1].execution_id
+
+
+__all__ = ["AGENT_ORIGIN", "active_steerable_execution", "spawned_running_job", "submit", "taken"]

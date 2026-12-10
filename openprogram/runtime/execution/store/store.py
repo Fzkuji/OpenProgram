@@ -582,6 +582,62 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
             })
         return child
 
+    def clone_execution_input(
+        self,
+        *,
+        source_execution_id: str,
+        child_execution_id: str,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Clone an execution's immutable input record (plus merged overrides) for a forked child."""
+        self.tables.ensure_execution(source_execution_id)
+        self.tables.ensure_execution(child_execution_id)
+        override_map = dict(overrides or {})
+        now = time.time()
+        with self._transaction() as connection:
+            row = connection.get("execution_inputs", source_execution_id)
+            if row is None:
+                return {"cloned": False, "overrides": override_map}
+            existing_child = connection.get("execution_inputs", child_execution_id)
+            if existing_child is None:
+                source = self._execution_input(row)
+                child_input = ExecutionInputRecord(
+                    execution_id=child_execution_id,
+                    input_ref=source.input_ref,
+                    input_hash=source.input_hash,
+                    entrypoint=source.entrypoint,
+                    session_id=source.session_id,
+                    user_message_id=source.user_message_id,
+                    assistant_message_id=f"{child_execution_id}_reply",
+                    trusted_actor=source.trusted_actor,
+                    config_snapshot_ref=source.config_snapshot_ref,
+                    created_at=now,
+                )
+                self._insert_execution_input(connection, child_input)
+            agent_row = connection.get("execution_agent_turn_inputs", source_execution_id)
+            merged_payload: dict[str, Any] | None = None
+            if agent_row is not None:
+                raw_json = str(agent_row["payload_json"])
+                if hashlib.sha256(raw_json.encode("utf-8")).hexdigest() != str(agent_row["content_hash"]):
+                    raise ExecutionConflict(
+                        "agent_input_hash_mismatch",
+                        "branch source Agent input failed integrity validation",
+                    )
+                parsed = json.loads(raw_json)
+                merged_payload = dict(parsed) if isinstance(parsed, dict) else {}
+                for k, v in override_map.items():
+                    if v is not None:
+                        merged_payload[k] = v
+                if connection.get("execution_agent_turn_inputs", child_execution_id) is None:
+                    encoded = json.dumps(merged_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                    connection.insert("execution_agent_turn_inputs", {
+                        "execution_id": child_execution_id,
+                        "payload_json": encoded,
+                        "content_hash": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+                        "created_at": now,
+                    })
+            return {"cloned": True, "overrides": override_map, "agent_turn_input": merged_payload}
+
 
     @staticmethod
     def _insert_execution_input(

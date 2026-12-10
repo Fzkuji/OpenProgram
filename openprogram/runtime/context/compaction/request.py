@@ -221,13 +221,16 @@ class RequestCompactor:
         # A checkpoint is invocation-local and valid only for the same model
         # and exact source prefix, including user instructions.
         raw_messages = list(messages)
+        prev_replacement_len = 0
         if self._checkpoint is not None:
-            prior_model, hashes, replacement = self._checkpoint
+            prior_model, hashes, replacement, repl_hashes = self._checkpoint
             if (prior_model == fingerprint and len(messages) >= len(hashes)
                     and self._hashes(messages[:len(hashes)]) == hashes):
                 messages = [*replacement, *messages[len(hashes):]]
+                prev_replacement_len = len(replacement)
             elif not (prior_model == fingerprint
-                      and self._hashes(messages[:len(replacement)]) == self._hashes(replacement)):
+                      and len(messages) >= len(repl_hashes)
+                      and self._hashes(messages[:len(repl_hashes)]) == repl_hashes):
                 # Default provider dispatch budgets the prepared view again.
                 # Recognize our own projection instead of invalidating the
                 # original-prefix cache before the next tool continuation.
@@ -237,9 +240,25 @@ class RequestCompactor:
         if options.signal is not None and options.signal.is_set():
             raise asyncio.CancelledError()
 
+        def _remember_projection(retained: list, rest: list, pre_cut_idx: int) -> None:
+            if len(rest) > len(raw_messages):
+                return
+            if prev_replacement_len and pre_cut_idx < prev_replacement_len:
+                return
+            raw_cut = len(raw_messages) - len(rest)
+            if raw_cut > 0 and retained:
+                self._checkpoint = (
+                    fingerprint,
+                    self._hashes(raw_messages[:raw_cut]),
+                    retained,
+                    self._hashes(retained),
+                )
+
         # 1. Media before the turn's own message.
-        messages, _ = _without_media(messages, _turn_start(messages))
+        turn0 = _turn_start(messages)
+        messages, _ = _without_media(messages, turn0)
         if fits(messages):
+            _remember_projection(messages[:turn0], messages[turn0:], turn0)
             _expect_break()
             return prepared(messages)
 
@@ -252,8 +271,7 @@ class RequestCompactor:
                 messages = [*retained, *rest]
                 if fits(messages):
                     # Map the projected prefix back to the original request.
-                    raw_cut = len(raw_messages) - len(rest)
-                    self._checkpoint = (fingerprint, self._hashes(raw_messages[:raw_cut]), retained)
+                    _remember_projection(retained, rest, cut)
                     _expect_break()
                     return prepared(messages)
 
@@ -261,14 +279,17 @@ class RequestCompactor:
         # 3. Earlier tool results keep their head and tail.
         messages, _ = _shorten_results(messages, 0, turn)
         if fits(messages):
+            _remember_projection(messages[:turn], messages[turn:], turn)
             _expect_break()
             return prepared(messages)
 
         # 4. The oldest whole steps before the turn's message.
         base = messages
         for _, stop in _steps(base, 0, turn):
-            messages = [_left_out_note(stop), *base[stop:]]
+            note = _left_out_note(stop)
+            messages = [note, *base[stop:]]
             if fits(messages):
+                _remember_projection([note], base[stop:], stop)
                 _expect_break()
                 return prepared(messages)
 

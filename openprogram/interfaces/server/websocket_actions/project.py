@@ -168,10 +168,17 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
             current_project_id = cur.id if cur else None
         if not local_only:
             # Each connected remote OpenProgram machine's projects, under ids of their own.
-            from openprogram.interfaces.server.remote_machines import links
-            projects += links.remote_projects(alive)
+            from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+            legacy_projs = links.remote_projects(alive)
+            legacy_nodes = {str(p.get("machine_id")) for p in legacy_projs if p.get("machine_id")}
+            mesh_projs = mesh_bridge.mesh_remote_projects(alive, exclude_node_ids=legacy_nodes)
+            projects += [*legacy_projs, *mesh_projs]
             if session_id and session_id not in alive:
-                current_project_id = links.remote_project_for(session_id) or current_project_id
+                current_project_id = (
+                    links.remote_project_for(session_id)
+                    or mesh_bridge.mesh_project_for(session_id)
+                    or current_project_id
+                )
         return {"projects": projects, "current_project_id": current_project_id,
                 "status": "ready", "error_code": None, "error": None}
     except Exception:

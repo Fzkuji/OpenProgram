@@ -121,11 +121,50 @@ def _resolve_target(to: str, sid: str) -> tuple[str, object]:
     return resolve_existing_target(f"{target['id']}:{head}", sid)
 
 
+def _extract_execution_id(text: str) -> str | None:
+    import re
+    match = re.search(r"\bexecution_id=([^\s\n]+)", text or "")
+    return match.group(1) if match else None
+
+
+def _await_inline_reply(
+    execution_id: str,
+    run_session: str,
+    target_tip: str,
+    *,
+    timeout_seconds: int,
+    initial_output: str,
+) -> str:
+    """Wait up to ``timeout_seconds`` for a delivered turn and return its reply inline."""
+    from openprogram.runtime.jobs import agent_result, get_runner, notices
+    from openprogram.runtime.jobs.types import is_terminal
+
+    timeout = max(5, min(int(timeout_seconds), 1800))
+    runner = get_runner()
+    job = runner.await_job(execution_id, timeout=float(timeout))
+    if job is None or not is_terminal(job.status):
+        return (
+            f"{initial_output}\n[timed out waiting {timeout}s — still running in the "
+            "background; the reply will still arrive automatically when finished.]"
+        )
+    try:
+        notices.consume(job)
+    except Exception:  # noqa: BLE001
+        _log.debug("inline reply notice consume skipped for %s", job.id, exc_info=True)
+    rendered = agent_result.render(job)
+    head = job.head_id or target_tip or ""
+    addr = f"{run_session}:{head}" if head else run_session
+    return f"[reply] execution_id={job.id} target={addr}\n{rendered}"
+
+
 def _send_message_impl(
     message: str,
     to: str = "",
     agent_id: str = "",
     notify_when_idle: bool = False,
+    steer: bool = False,
+    wait_for_reply: bool = False,
+    timeout_seconds: int = 300,
 ) -> str:
     """Implementation body, pulled out of the @function binding so tests
     can drive it with their own ContextVars."""
@@ -141,16 +180,15 @@ def _send_message_impl(
     caller_authority = authority_from_message(sid, aid)
 
     # Chain budget: the older message budget when someone set it, and the
-    # hop limit (4) taken over from handoff. A message creates no agent, so
-    # the generation count travels through untouched.
+    # hop limit taken over from handoff (wider for orchestrator Agents).
     messages = current_chain_messages()
     generations = current_chain_generations()
     limit = max_messages()
     if limit and messages >= limit:
         raise refusal.agent_budget("send_message", "messages", limit,
                                    "finish the work here instead of delegating further")
-    if not hops_left():
-        raise refusal.agent_budget("send_message", "hops", max_hops(),
+    if not hops_left(agent_id=parent_agent):
+        raise refusal.agent_budget("send_message", "hops", max_hops(agent_id=parent_agent),
                                    "finish the work here and answer with what you have")
 
     chosen_agent = (agent_id or "").strip() or parent_agent or "main"
@@ -199,8 +237,8 @@ def _send_message_impl(
         return _watch(sid, aid, parent_agent or chosen_agent, run_session, branch_from,
                       messages, generations, caller_authority)
 
-    if not claim_send(sid):
-        raise refusal.agent_budget("send_message", "sends this hour", max_sends_per_hour(),
+    if not claim_send(sid, agent_id=parent_agent):
+        raise refusal.agent_budget("send_message", "sends this hour", max_sends_per_hour(agent_id=parent_agent),
                                    "wait, or finish the work here")
     from openprogram.runtime.conversation.peer_agents.dispatch import deliver
     # Who waits on the message from here on: this chain's waiters and,
@@ -212,10 +250,18 @@ def _send_message_impl(
         message=message, sid=sid, aid=aid, parent_agent=parent_agent,
         chosen_agent=chosen_agent, run_session=run_session, target_tip=branch_from,
         caller_authority=caller_authority, messages=messages, generations=generations,
-        ancestors=ancestors,
+        ancestors=ancestors, steer=bool(steer),
     )
     if out.startswith("[send_message error]") or out.startswith("[send_message] duplicate"):
         release_send(sid)
+        return out
+    if wait_for_reply and (out.startswith("[delivered]") or out.startswith("[queued]")):
+        exec_id = _extract_execution_id(out)
+        if exec_id:
+            return _await_inline_reply(
+                exec_id, run_session, branch_from,
+                timeout_seconds=timeout_seconds, initial_output=out,
+            )
     return out
 
 
@@ -250,9 +296,13 @@ def send_message(
     to: str,
     message: str = "",
     notify_when_idle: bool = False,
+    steer: bool = False,
+    wait_for_reply: bool = False,
+    timeout_seconds: int = 300,
 ) -> str:
     """Send a message to an existing agent; its reply comes back to the
-    sender automatically when the target finishes.
+    sender automatically when the target finishes, or inline when
+    ``wait_for_reply=True``.
 
     Args:
         to: Who to reach: a saved Agent's name (reaches its conversation),
@@ -263,9 +313,18 @@ def send_message(
         notify_when_idle: With an empty message, send nothing and get
             one notice carrying the target's latest reply when it next
             goes idle (it answers at once if the target is idle now).
+        steer: When true and the target is busy on a steerable engine
+            (Codex, Claude Code, native OpenProgram), inject into its
+            live turn instead of waiting in the inbox.
+        wait_for_reply: Block up to ``timeout_seconds`` and return the
+            target's reply inline instead of waiting for an async notice.
+        timeout_seconds: Maximum wait when ``wait_for_reply=True`` (5..1800).
     """
     return _send_message_impl(
         message=message,
         to=to,
         notify_when_idle=notify_when_idle,
+        steer=steer,
+        wait_for_reply=wait_for_reply,
+        timeout_seconds=timeout_seconds,
     )

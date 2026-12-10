@@ -32,6 +32,35 @@ MEMORY_DIR_MODE = 0o700
 _HINT_REFS = 12
 
 
+_INSTALL_RELATIVES: tuple[Path, ...] = (
+    Path("topics"),
+    Path("timeline"),
+    Path("recent_events.jsonl"),
+    Path("relations.json"),
+    Path("core.md"),
+    Path(memory_guide.GUIDE_FILE),
+)
+
+
+def recover_stranded_install_backup(memory_dir: Path) -> bool:
+    """Restore any live memory state stranded in ``*-block-backup`` after a crash."""
+    rt_name = runtime_dir(memory_dir).name
+    backup = memory_dir / f"{rt_name}-block-backup"
+    if not backup.is_dir():
+        return False
+    relatives = (*_INSTALL_RELATIVES, Path(rt_name) / "runtime.json")
+    restored = False
+    for relative in relatives:
+        saved = backup / relative
+        destination = memory_dir / relative
+        if saved.exists() and not destination.exists():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            replace_file(saved, destination)
+            restored = True
+    shutil.rmtree(backup, ignore_errors=True)
+    return restored
+
+
 class BlockViewsMixin:
     def _synchronize(self) -> str:
         from ..policy import commit_guard
@@ -387,18 +416,11 @@ class BlockViewsMixin:
 
         # Whose each committed file was, before this install replaces them.
         owned_before = ownership.snapshot(self.memory_dir / "topics")
+        recover_stranded_install_backup(self.memory_dir)
         backup = self.memory_dir / f"{runtime_dir(self.memory_dir).name}-block-backup"
-        if backup.exists():
-            shutil.rmtree(backup)
         backup.mkdir()
         relatives = (
-            Path("topics"),
-            Path("timeline"),
-            Path("recent_events.jsonl"),
-            Path("relations.json"),
-            # The old root core.md: listed so installing removes it.
-            Path("core.md"),
-            Path(memory_guide.GUIDE_FILE),
+            *_INSTALL_RELATIVES,
             Path(runtime_dir(self.memory_dir).name) / "runtime.json",
         )
         moved: list[Path] = []

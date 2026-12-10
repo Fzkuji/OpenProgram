@@ -17,7 +17,7 @@ MAX_INPUT_BYTES = 64 * 1024
 LIVE = frozenset({"starting", "running", "stopping"})
 ACTIVE = LIVE | {"unknown"}
 TERMINAL = frozenset({"exited", "stopped", "failed"})
-COMMAND_KINDS = frozenset({"stop", "write", "interrupt"})
+COMMAND_KINDS = frozenset({"stop", "write", "interrupt", "resize"})
 # A finished record, with its output, is kept this long after it ends; one
 # whose supervisor ended without saying how the command ended, this long
 # after that (``lost_at``).
@@ -103,6 +103,9 @@ class ProcessStore:
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA busy_timeout=15000")
             with db:
                 yield db
         finally:
@@ -171,13 +174,13 @@ class ProcessStore:
     def list(self, session_id=None, execution_ids=()):
         with self.connect() as db:
             if session_id is None:
-                rows = db.execute("SELECT id FROM processes ORDER BY rowid DESC").fetchall()
+                rows = db.execute("SELECT record FROM processes ORDER BY rowid DESC").fetchall()
             else:
                 ids = tuple(execution_ids)
                 suffix = " OR execution_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
-                rows = db.execute("SELECT id FROM processes WHERE session_id=?" + suffix + " ORDER BY rowid DESC",
+                rows = db.execute("SELECT record FROM processes WHERE session_id=?" + suffix + " ORDER BY rowid DESC",
                                   (session_id, *ids)).fetchall()
-        return [record for row in rows if (record := self.get(row[0])) is not None]
+        return [json.loads(row[0]) for row in rows]
 
     def live_count(self, session_id):
         with self.connect() as db:
@@ -258,15 +261,6 @@ class ProcessStore:
             raise ValueError("invalid process control")
         if text is not None and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise ValueError("process input exceeds 64 KiB")
-        record = self.get(process_id)
-        if record is None:
-            raise KeyError("managed process not found")
-        if record["status"] == "unknown":
-            raise RuntimeError("process supervisor unavailable; process exit is unconfirmed")
-        if record["status"] not in LIVE:
-            if kind == "stop":
-                return None
-            raise RuntimeError("managed process is not running")
         command_id = uuid.uuid4().hex
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")

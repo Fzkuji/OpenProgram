@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import math
 import threading
 import uuid
@@ -25,6 +26,9 @@ from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.runtime.execution.control import ObservedCancelSubmission, submit_observed_cancel
 from openprogram.interfaces.mcp_server.tools import json_result, prompt_result, to_mcp_content
 from openprogram.models.providers.types import TextContent
+
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -330,6 +334,7 @@ class MCPService:
         self._registered_requests: dict[str, ActiveMCPRequest] = {}
         self._cleaning_sessions: set[str] = set()
         self._closed = False
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._unsubscribe_questions = self._event_bus.subscribe(
             self._on_question_asked, types={"question.asked"}
         )
@@ -365,6 +370,7 @@ class MCPService:
                     ), None,
                 )
             except Exception:
+                _log.debug("question registry lookup failed for %s", session_id, exc_info=True)
                 return
             registry_owner = getattr(pending, "execution_id", "") or ""
             if not registry_owner or registry_owner != record.execution_id:
@@ -375,41 +381,58 @@ class MCPService:
                 and payload_execution_id != registry_owner
             ):
                 return
+            wait_generation = int(getattr(pending, "wait_generation", 0))
+            thread_cancel = record.thread_cancel
             try:
-                owns_session = self._acquire_cancel_cleanup(
-                    session_id, record.thread_cancel
-                )
+                owns_session = self._acquire_cancel_cleanup(session_id, thread_cancel)
             except Exception:
                 owns_session = False
             if not owns_session:
                 return
+
+            async def _submit_decline() -> None:
+                try:
+                    from openprogram.runtime.execution import (
+                        default_control_service, default_store, submit_wait_command,
+                    )
+                    execution = default_store().get_execution(registry_owner)
+                    if execution is None:
+                        return
+                    actor = dict(self.context.authority)
+                    actor.update({
+                        "project_ids": ["default"],
+                        "session_ids": [session_id],
+                        "execution_actions": ["execution.wait.decline"],
+                    })
+                    await submit_wait_command(
+                        default_control_service(), action="execution.wait.decline",
+                        command_id=f"mcp-wait:{uuid.uuid4().hex}",
+                        execution_id=registry_owner,
+                        expected_version=execution.status_version,
+                        actor=actor, wait_id=question_id,
+                        generation=wait_generation,
+                    )
+                except Exception:
+                    _log.warning("failed to decline question %s for %s", question_id, session_id, exc_info=True)
+                finally:
+                    _best_effort(self._release_cancel_cleanup, session_id, thread_cancel)
+
+            running_loop: asyncio.AbstractEventLoop | None = None
             try:
-                from openprogram.runtime.execution import (
-                    default_control_service, default_store, submit_wait_command,
-                )
-                execution = default_store().get_execution(registry_owner)
-                if execution is None:
-                    return
-                actor = dict(self.context.authority)
-                actor.update({
-                    "project_ids": ["default"],
-                    "session_ids": [session_id],
-                    "execution_actions": ["execution.wait.decline"],
-                })
-                asyncio.run(submit_wait_command(
-                    default_control_service(), action="execution.wait.decline",
-                    command_id=f"mcp-wait:{uuid.uuid4().hex}",
-                    execution_id=registry_owner,
-                    expected_version=execution.status_version,
-                    actor=actor, wait_id=question_id,
-                    generation=int(getattr(pending, "wait_generation", 0)),
-                ))
-            except Exception:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+
+            if running_loop is None:
+                try:
+                    asyncio.run(_submit_decline())
+                except Exception:
+                    _log.warning("sync decline failed for %s", session_id, exc_info=True)
+                    _best_effort(self._release_cancel_cleanup, session_id, thread_cancel)
                 return
-            finally:
-                _best_effort(
-                    self._release_cancel_cleanup, session_id, record.thread_cancel
-                )
+
+        task = running_loop.create_task(_submit_decline())
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
 
     def _unregister_once(self, record: ActiveMCPRequest) -> None:
         with self._active_lock:
@@ -610,6 +633,7 @@ class MCPService:
         session_id: str | None,
         request_id: str,
     ) -> AgentToolResult:
+        self._loop = asyncio.get_running_loop()
         from openprogram.runtime.agent.turns.request import TurnRequest
         from openprogram.runtime.permissions.rule import load_merged_rules
 

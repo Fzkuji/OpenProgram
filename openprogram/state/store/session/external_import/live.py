@@ -41,9 +41,11 @@ from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, DEEPSE
 _log = logging.getLogger(__name__)
 
 #: How long file notices are gathered before a wake.
-DEBOUNCE_MS = 50
+DEBOUNCE_MS = 250
 #: How often the files being written now are looked at.
-HOT_SECONDS = 0.25
+HOT_SECONDS = 1.0
+#: Minimum spacing between consecutive wakes when files stream continuously.
+MIN_WAKE_INTERVAL_SECONDS = 1.0
 #: How long a file counts as being written after its last change.
 HOT_WINDOW_SECONDS = 600.0
 #: How often everything is read again, for whatever every notice missed.
@@ -299,10 +301,19 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
     watcher: Optional[asyncio.Task] = None
     last_full = 0.0
     last_notice = 0.0
+    last_wake = 0.0
     owed = False
     projects_owed = False
     try:
         while not stop.is_set():
+            if last_wake > 0.0:
+                since_wake = time.monotonic() - last_wake
+                if since_wake < MIN_WAKE_INTERVAL_SECONDS:
+                    try:
+                        await asyncio.wait_for(stop.wait(), timeout=MIN_WAKE_INTERVAL_SECONDS - since_wake)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
             now = time.monotonic()
             everything = now - last_full >= RECONCILE_SECONDS
             if everything:
@@ -314,6 +325,7 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
                     roots = current
                     watcher = asyncio.create_task(_watch(roots, wake, stop)) if roots else None
             wake.clear()
+            last_wake = time.monotonic()
             try:
                 changed, activity = await asyncio.to_thread(follower.wake, everything)
                 if activity is not None:

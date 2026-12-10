@@ -26,7 +26,7 @@ from typing import Any, Optional
 from openprogram.state import paths
 from openprogram.state.worktree.types import Worktree, WorktreeStatus
 from openprogram.host._platform import locking
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, sync_directory
 
 
 _FILE_LOCK = threading.RLock()
@@ -58,17 +58,19 @@ def _worktrees_lock():
 
 def _load_raw() -> dict[str, dict[str, Any]]:
     path = _store_path()
-    if not path.exists():
-        return {}
     try:
-        blob = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    if not isinstance(blob, dict):
-        return {}
-    rows = blob.get("worktrees")
-    if not isinstance(rows, dict):
-        return {}
+    except OSError as exc:
+        raise RuntimeError(f"failed to read worktree registry {path}: {exc}") from exc
+    try:
+        blob = json.loads(raw_text)
+    except ValueError as exc:
+        raise RuntimeError(f"corrupt worktree registry {path}: {exc}") from exc
+    if not isinstance(blob, dict) or not isinstance(blob.get("worktrees"), dict):
+        raise RuntimeError(f"invalid worktree registry schema in {path}")
+    rows = blob["worktrees"]
     changed = False
     for row in rows.values():
         if isinstance(row, dict) and "parent_task" in row:
@@ -101,6 +103,7 @@ def _write_raw(rows: dict[str, dict[str, Any]]) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         replace_file(tmp_path, path)
+        sync_directory(path.parent)
         tmp_path = None
     finally:
         if tmp_path is not None:

@@ -319,6 +319,38 @@ class ProgramContext:
         self._record("apis", api)
         return self.effect(lambda: api_registry.unregister_api_provider(api), f"api {api}")
 
+    def lsp_server(self, language_id: str, config: dict[str, Any]) -> Callable[[], None]:
+        """Register a language server spec for the lifetime of this plugin/context."""
+        from openprogram.host.lsp import ServerSpec, register_server_spec, unregister_server_spec
+
+        lang = str(language_id).strip()
+        if not lang:
+            raise ValueError("LSP language_id must not be empty")
+        if not isinstance(config, dict):
+            raise ValueError(f"LSP config for {lang!r} must be a dict")
+        binary = str(config.get("binary") or config.get("command") or "").strip()
+        if not binary:
+            raise ValueError(f"LSP server {lang!r} requires a non-empty binary/command")
+        raw_exts = config.get("extensions")
+        if not isinstance(raw_exts, (list, tuple)) or not raw_exts:
+            raise ValueError(f"LSP server {lang!r} requires non-empty extensions")
+        extensions = tuple(str(ext).strip() for ext in raw_exts if str(ext).strip())
+        if not extensions or any(not ext.startswith(".") for ext in extensions):
+            raise ValueError(f"LSP server {lang!r} extensions must start with '.'")
+        raw_args = config.get("arguments") if config.get("arguments") is not None else config.get("args")
+        arguments = tuple(str(arg) for arg in (raw_args or ()))
+        install_hint = str(config.get("install_hint") or f"install {binary}")
+        spec = ServerSpec(
+            language_id=lang,
+            binary=binary,
+            arguments=arguments,
+            install_hint=install_hint,
+            extensions=extensions,
+        )
+        register_server_spec(spec)
+        self._record("lspServers", lang)
+        return self.effect(lambda: unregister_server_spec(lang), f"lsp {lang}")
+
 
 def normalize_mcp_entry(config: dict[str, Any]) -> dict[str, Any]:
     """Accept the Claude Code / ``.mcp.json`` shape as well as ours.

@@ -145,6 +145,8 @@ def main():
     stdin_writer = None
     stop_members = None
     pending_write = None
+    selector = None
+    ctl_w = None
     read_error = []
     wake = _Wake()
     bell = Doorbell()
@@ -165,11 +167,22 @@ def main():
         # The command gets its own process group; stopping the managed shell
         # also stops its ordinary descendants, without signalling the worker.
         if os.name == "posix":
-            proc = subprocess.Popen(
-                [sys.executable, str(Path(__file__).with_name("group_guard.py"))],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, bufsize=0, start_new_session=True,
-            )
+            popen_kwargs: dict = {}
+            ctl_r = None
+            if launch.get("_tty"):
+                ctl_r, ctl_w = os.pipe()
+                launch["_ctl_fd"] = ctl_r
+                popen_kwargs["pass_fds"] = (ctl_r,)
+            try:
+                proc = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).with_name("group_guard.py"))],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, bufsize=0, start_new_session=True,
+                    **popen_kwargs,
+                )
+            finally:
+                if ctl_r is not None:
+                    os.close(ctl_r)
             proc.stdin.write((json.dumps(launch) + "\n").encode("utf-8"))
             proc.stdin.flush()
         else:
@@ -231,6 +244,18 @@ def main():
                                 os.killpg(proc.pid, signal.SIGINT)
                             else:
                                 tree.terminate_members()
+                    elif command["kind"] == "resize":
+                        if ctl_w is None:
+                            raise RuntimeError("managed process is not attached to a terminal")
+                        payload = json.loads(command["input"] or "{}")
+                        rows = int(payload.get("rows", 0))
+                        cols = int(payload.get("cols", 0))
+                        if not (1 <= rows <= 500 and 1 <= cols <= 1000):
+                            raise ValueError("rows must be 1..500 and cols 1..1000")
+                        os.write(
+                            ctl_w,
+                            (json.dumps({"op": "resize", "rows": rows, "cols": cols}) + "\n").encode("utf-8"),
+                        )
                     else:
                         if stdin_writer is not None and pending_write is not None and pending_write.command_id == command["id"]:
                             if not pending_write.done.is_set():
@@ -344,9 +369,21 @@ def main():
                 confirmed_exit = False
         elif proc is not None:
             if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            confirmed_exit = True
+                if os.name == "posix":
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+            confirmed_exit = proc.poll() is not None
         store.append_output(process_id, f"\n[supervisor failed: {type(exc).__name__}]\n".encode())
         store.update(process_id, status="failed" if confirmed_exit else "unknown",
                      ended_at=time.time() if confirmed_exit else None,
@@ -358,6 +395,16 @@ def main():
             stop_members()
         if stdin_writer is not None:
             stdin_writer.close()
+        if ctl_w is not None:
+            try:
+                os.close(ctl_w)
+            except OSError:
+                pass
+        if selector is not None:
+            try:
+                selector.close()
+            except OSError:
+                pass
         if proc is not None:
             # Closing a descriptor under a still-blocked Windows write can
             # itself block. Process teardown owns that final exceptional case.
@@ -365,6 +412,11 @@ def main():
                 proc.stdin.close()
             if proc.stdout:
                 proc.stdout.close()
+        if os.name == "posix":
+            try:
+                signal.set_wakeup_fd(-1)
+            except (ValueError, OSError):
+                pass
         # Waiters read the connection's end as the supervisor's.
         bell.close()
         wake.close()

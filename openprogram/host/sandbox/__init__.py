@@ -852,9 +852,7 @@ def _regexes_for(patterns: tuple[str, ...]) -> list[str]:
 
 
 def _concrete_paths(patterns: tuple[str, ...]) -> list[str]:
-    """Wildcard-free paths, for bubblewrap — it mounts over a path and has
-    no glob matcher, so patterns like ``**/.env`` have no Linux equivalent
-    and are dropped."""
+    """Wildcard-free paths resolved on the host."""
     out: list[str] = []
     for pattern in patterns:
         p = pattern[:-3] if pattern.endswith("/**") else pattern
@@ -863,6 +861,79 @@ def _concrete_paths(patterns: tuple[str, ...]) -> list[str]:
         real = os.path.realpath(os.path.expanduser(p))
         if real not in out:
             out.append(real)
+    return out
+
+
+_SKIP_GLOB_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".pytest_cache"})
+
+
+def _glob_anchor(pattern: str) -> str | None:
+    raw = os.path.expanduser(pattern)
+    first_glob = min((idx for ch in "*?[" if (idx := raw.find(ch)) >= 0), default=-1)
+    if first_glob <= 0:
+        return None
+    prefix = raw[:first_glob].rstrip("/\\")
+    if not prefix:
+        return None
+    base = prefix if raw[first_glob - 1] in ("/", "\\") else os.path.dirname(prefix)
+    return base or None
+
+
+def _is_fs_root(path: str) -> bool:
+    return path == "/" or os.path.dirname(path) == path
+
+
+def _expand_deny_read_globs(
+    policy: SandboxPolicy,
+    cwd: str,
+    *,
+    max_depth: int = 4,
+    max_matches: int = 128,
+) -> list[str]:
+    """Concrete paths plus bounded expansion of wildcard ``deny_read`` patterns.
+
+    Respects ``allow_read`` specificity overrides via :func:`read_is_denied`.
+    """
+    out = _concrete_paths(policy.deny_read)
+    seen = set(out)
+    wildcard_patterns = [p for p in policy.deny_read if any(c in p for c in "*?[")]
+    if not wildcard_patterns:
+        return out
+
+    search_roots: list[str] = []
+    for base in (cwd, *_writable_roots(cwd, policy)):
+        real_base = os.path.realpath(base)
+        if not _is_fs_root(real_base) and real_base not in search_roots and os.path.isdir(real_base):
+            search_roots.append(real_base)
+    for pattern in wildcard_patterns:
+        anchor = _glob_anchor(pattern)
+        if anchor is not None and os.path.isdir(anchor):
+            real_anchor = os.path.realpath(anchor)
+            if not _is_fs_root(real_anchor) and real_anchor not in search_roots:
+                search_roots.append(real_anchor)
+
+    matches = 0
+    for root in search_roots:
+        if matches >= max_matches:
+            break
+        root_depth = root.rstrip(os.sep).count(os.sep)
+        for cur, dirs, files in os.walk(root):
+            depth = cur.rstrip(os.sep).count(os.sep) - root_depth
+            dirs[:] = sorted(d for d in dirs if d not in _SKIP_GLOB_DIRS)
+            if depth >= max_depth:
+                dirs[:] = []
+            for name in (*dirs, *files):
+                candidate = os.path.join(cur, name)
+                real = os.path.realpath(candidate)
+                for target in (candidate, real):
+                    if target in seen:
+                        continue
+                    if read_is_denied(target, policy):
+                        seen.add(target)
+                        out.append(target)
+                        matches += 1
+                        if matches >= max_matches:
+                            return out
     return out
 
 
@@ -1089,12 +1160,12 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
     # --perms 0000 on the tmpfs matters because --cap-drop ALL takes
     # DAC_OVERRIDE away, so the mode is enforced even when the child is
     # root inside a container.
-    for path in _concrete_paths(policy.deny_read):
+    for path in _expand_deny_read_globs(policy, cwd):
         if not read_is_denied(path, policy):
             continue
-        if os.path.isdir(path):
+        if os.path.isdir(path) and not os.path.islink(path):
             args += ["--perms", "0000", "--tmpfs", path]
-        elif os.path.exists(path):
+        elif os.path.lexists(path):
             args += ["--ro-bind", "/dev/null", path]
     for path in _concrete_paths(policy.allow_read):
         if read_is_denied(path, policy) or not os.path.exists(path):
@@ -1165,10 +1236,45 @@ def _wsl_bwrap_args(
     for root in protected_writes.nested_roots(roots) if protect else ():
         args += ["--bind", translated(root), translated(root)]
 
-    for path in _concrete_paths(policy.deny_read):
+    _KNOWN_SECRET_DIR_NAMES = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".npm"})
+    emitted_wsl: set[str] = set()
+    wsl_native_deny = tuple(
+        raw_pattern
+        for raw_pattern in policy.deny_read
+        if (
+            raw_pattern.startswith("/")
+            and not raw_pattern.startswith("//")
+            and not any(c in raw_pattern for c in "*?[")
+            and (sys.platform == "win32" or os.name == "nt" or not os.path.exists(raw_pattern))
+            and read_is_denied(raw_pattern, policy)
+        )
+    )
+    wsl_kinds = platform_environment.wsl_path_kinds(wsl_native_deny) if wsl_native_deny else None
+    for raw_pattern in wsl_native_deny:
+        if raw_pattern in emitted_wsl:
+            continue
+        kind = wsl_kinds.get(raw_pattern) if wsl_kinds is not None else None
+        if kind == "missing":
+            continue
+        emitted_wsl.add(raw_pattern)
+        stripped = raw_pattern.rstrip("/")
+        if kind == "dir" or (
+            kind is None
+            and (
+                raw_pattern.endswith("/")
+                or os.path.basename(stripped) in _KNOWN_SECRET_DIR_NAMES
+            )
+        ):
+            args += ["--perms", "0000", "--tmpfs", stripped or raw_pattern]
+        else:
+            args += ["--ro-bind-try", "/dev/null", raw_pattern]
+    for path in _expand_deny_read_globs(policy, cwd):
         if not read_is_denied(path, policy) or not os.path.exists(path):
             continue
         wsl_path = translated(path)
+        if wsl_path in emitted_wsl:
+            continue
+        emitted_wsl.add(wsl_path)
         if os.path.isdir(path):
             args += ["--perms", "0000", "--tmpfs", wsl_path]
         else:

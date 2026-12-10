@@ -22,12 +22,13 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from openprogram.state import paths as state_paths
 from openprogram.state.worktree.include_sync import sync_include_files
 from openprogram.state.worktree.pull_request_reference import PrRefError, fetch_pr_branch, parse_pr_ref
 from openprogram.state.worktree.store import (
+    _worktrees_lock,
     find_active_for_session,
     list_worktrees as _store_list,
     load_worktree,
@@ -267,6 +268,7 @@ class WorktreeManager:
             branch = (branch_name or "").strip() or f"op/wt/{slug}-{wt_id[3:9]}"
         _validate_ref(branch, "branch_name")
 
+        fetch_ref: str | None = None
         if pr_number is not None:
             # Fetch the PR head into a throwaway local ref first, then
             # point ``git worktree add`` at it below via base_ref —
@@ -280,73 +282,89 @@ class WorktreeManager:
             except PrRefError as e:
                 raise WorktreeError(f"pr_ref_error: {e}") from e
             base_ref = fetch_ref
-        _validate_ref(base_ref, "base_ref")
-        # Final worktree path lives outside both source_repo and
-        # the chat store so neither can accidentally pick up its files.
-        path = Path(destination) if destination else _worktrees_root() / f"{wt_id}-{slug}"
-        if _is_inside_sessions_dir(path):
-            raise WorktreeError(
-                "worktree_in_sessions_dir: worktree path would land in "
-                f"{_sessions_git_root()}"
-            )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            raise WorktreeError(
-                f"worktree_exists: path {path} already exists; "
-                "pass a different label or remove the directory first."
-            )
+        worktree_added = False
+        branch_created = False
+        path: Path | None = None
+        try:
+            _validate_ref(base_ref, "base_ref")
+            # Final worktree path lives outside both source_repo and
+            # the chat store so neither can accidentally pick up its files.
+            path = Path(destination) if destination else _worktrees_root() / f"{wt_id}-{slug}"
+            if _is_inside_sessions_dir(path):
+                raise WorktreeError(
+                    "worktree_in_sessions_dir: worktree path would land in "
+                    f"{_sessions_git_root()}"
+                )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                raise WorktreeError(
+                    f"worktree_exists: path {path} already exists; "
+                    "pass a different label or remove the directory first."
+                )
 
-        # Reject duplicate branch refs on the source_repo — git would
-        # also reject, but we surface a clean error string.
-        rc, _, _ = _run_git(
-            "rev-parse", "--verify", f"refs/heads/{branch}",
-            cwd=source_repo,
-        )
-        if rc == 0:
-            raise WorktreeError(
-                f"worktree_exists: branch {branch!r} already exists in "
-                f"{source_repo}; pass a unique branch_name."
+            # Reject duplicate branch refs on the source_repo — git would
+            # also reject, but we surface a clean error string.
+            rc, _, _ = _run_git(
+                "rev-parse", "--verify", f"refs/heads/{branch}",
+                cwd=source_repo,
             )
+            if rc == 0:
+                raise WorktreeError(
+                    f"worktree_exists: branch {branch!r} already exists in "
+                    f"{source_repo}; pass a unique branch_name."
+                )
 
-        rc, out, err = _run_git(
-            "worktree", "add", str(path), "-b", branch, base_ref,
-            cwd=source_repo,
-        )
-        if rc != 0:
-            raise WorktreeError(
-                f"git worktree add failed (rc={rc}): {err.strip() or out.strip()}"
+            rc, out, err = _run_git(
+                "worktree", "add", str(path), "-b", branch, base_ref,
+                cwd=source_repo,
             )
-        if pr_number is not None:
-            # base_ref (the temp fetch ref) is now redundant — `branch`
-            # was created pointing at the same commit via `-b`.
-            _run_git("branch", "-D", base_ref, cwd=source_repo)
+            if rc != 0:
+                raise WorktreeError(
+                    f"git worktree add failed (rc={rc}): {err.strip() or out.strip()}"
+                )
+            worktree_added = True
+            branch_created = True
+            if fetch_ref is not None:
+                # fetch_ref (the temp fetch ref) is now redundant — `branch`
+                # was created pointing at the same commit via `-b`.
+                _run_git("branch", "-D", fetch_ref, cwd=source_repo)
+                fetch_ref = None
 
-        # .worktreeinclude: copy untracked local-only files (.env,
-        # certs, etc.) the fresh checkout never got. No-op when the
-        # manifest doesn't exist. Every create_worktree caller (the
-        # worktree_create tool, job/plan-mode fan-out) routes through
-        # here, so this is the one place that needs the hook.
-        include_result = sync_include_files(source_repo, str(path))
-        rc_base, base_out, _ = _run_git("rev-parse", "HEAD", cwd=str(path))
-        base_sha = base_out.strip() if rc_base == 0 and base_out.strip() else None
+            # .worktreeinclude: copy untracked local-only files (.env,
+            # certs, etc.) the fresh checkout never got. No-op when the
+            # manifest doesn't exist. Every create_worktree caller (the
+            # worktree_create tool, job/plan-mode fan-out) routes through
+            # here, so this is the one place that needs the hook.
+            include_result = sync_include_files(source_repo, str(path))
+            rc_base, base_out, _ = _run_git("rev-parse", "HEAD", cwd=str(path))
+            base_sha = base_out.strip() if rc_base == 0 and base_out.strip() else None
 
-        wt = Worktree(
-            id=wt_id,
-            source_repo=source_repo,
-            worktree_path=str(path),
-            branch_name=branch,
-            base_ref=base_ref,
-            status=WorktreeStatus.ACTIVE,
-            parent_session=parent_session,
-            parent_job=parent_job,
-            parent_branch=parent_branch,
-            base_sha=base_sha,
-            ephemeral=ephemeral,
-            pr_number=pr_number,
-            include_synced=include_result.copied,
-            include_failed=[f"{p}: {reason}" for p, reason in include_result.failed],
-        )
-        save_worktree(wt)
+            wt = Worktree(
+                id=wt_id,
+                source_repo=source_repo,
+                worktree_path=str(path),
+                branch_name=branch,
+                base_ref=base_ref,
+                status=WorktreeStatus.ACTIVE,
+                parent_session=parent_session,
+                parent_job=parent_job,
+                parent_branch=parent_branch,
+                base_sha=base_sha,
+                ephemeral=ephemeral,
+                pr_number=pr_number,
+                include_synced=include_result.copied,
+                include_failed=[f"{p}: {reason}" for p, reason in include_result.failed],
+            )
+            save_worktree(wt)
+        except BaseException:
+            if worktree_added and path is not None:
+                _run_git("worktree", "remove", "--force", str(path), cwd=source_repo)
+                _run_git("worktree", "prune", cwd=source_repo)
+            if branch_created:
+                _run_git("branch", "-D", branch, cwd=source_repo)
+            if fetch_ref is not None:
+                _run_git("branch", "-D", fetch_ref, cwd=source_repo)
+            raise
         # First-time appearance — `_transition` is only called on
         # subsequent state changes, so we have to push the initial
         # row explicitly. Right-rail panel relies on this to surface
@@ -677,6 +695,152 @@ class WorktreeManager:
         self._transition(wt, WorktreeStatus.KEPT)
         return wt
 
+    def gc_abandoned_worktrees(
+        self,
+        *,
+        max_age_seconds: float = 86400.0,
+        now: float | None = None,
+    ) -> list[str]:
+        """Discard stale unowned non-terminal worktrees older than ``max_age_seconds``."""
+        cutoff_s = max(0.0, float(max_age_seconds))
+        current_ts = time.time() if now is None else float(now)
+        reclaimed: list[str] = []
+        for wt in _store_list():
+            if is_terminal(wt.status):
+                continue
+            if _owner_check is not None:
+                try:
+                    if _owner_check(wt) is not None:
+                        continue
+                except Exception:
+                    logger.debug("owner check failed for worktree %s", wt.id, exc_info=True)
+                    continue
+            last_ts = float(wt.created_at or 0.0)
+            wt_path = Path(wt.worktree_path) if wt.worktree_path else None
+            if wt_path is not None and wt_path.exists():
+                try:
+                    last_ts = max(last_ts, float(wt_path.stat().st_mtime))
+                except OSError:
+                    pass
+            if last_ts > 0 and (current_ts - last_ts) >= cutoff_s:
+                try:
+                    self.discard_worktree(wt.id, delete_branch=True)
+                    reclaimed.append(wt.id)
+                except Exception:
+                    logger.debug("failed reclaiming abandoned worktree %s", wt.id, exc_info=True)
+        return reclaimed
+
+    def prepare_and_open_pr(
+        self,
+        worktree_id: str,
+        *,
+        title: str,
+        body: str = "",
+        base_branch: str | None = None,
+        draft: bool = False,
+        commit_message: str | None = None,
+        allow_dirty: bool = True,
+        preflight_gate: Callable[[Worktree], dict[str, Any] | bool] | None = None,
+        summary_builder: Callable[[Worktree], str] | None = None,
+        push: bool = True,
+        gh_runner: Callable[..., Any] | None = None,
+    ) -> dict[str, Any]:
+        """Run optional pre-PR gates, commit/push cleanly, and open a GitHub PR via ``gh``."""
+        wt = load_worktree(worktree_id)
+        if wt is None:
+            raise WorktreeError(f"unknown worktree {worktree_id!r}")
+        if wt.status != WorktreeStatus.ACTIVE:
+            raise WorktreeError(
+                f"worktree {worktree_id!r} must be active to open PR (got {wt.status.value})"
+            )
+        wt_dir = Path(wt.worktree_path)
+        if not wt_dir.is_dir():
+            raise WorktreeError(f"worktree directory missing: {wt.worktree_path!r}")
+
+        if preflight_gate is not None:
+            gate_res = preflight_gate(wt)
+            if isinstance(gate_res, bool):
+                gate_dict: dict[str, Any] = {"passed": gate_res}
+            elif isinstance(gate_res, dict):
+                gate_dict = dict(gate_res)
+            else:
+                gate_dict = {"passed": bool(getattr(gate_res, "passed", False))}
+            if not bool(gate_dict.get("passed", False)):
+                return {
+                    "opened": False,
+                    "blocked_by_gate": True,
+                    "worktree_id": wt.id,
+                    "branch": wt.branch_name,
+                    "gate": gate_dict,
+                }
+        else:
+            gate_dict = {"passed": True}
+
+        pr_body = str(body or "").strip()
+        if summary_builder is not None:
+            try:
+                extra = str(summary_builder(wt) or "").strip()
+            except Exception:
+                logger.debug("summary_builder failed for %s", wt.id, exc_info=True)
+                extra = ""
+            if extra:
+                pr_body = f"{pr_body}\n\n{extra}".strip() if pr_body else extra
+
+        rc, st_out, st_err = _run_git("status", "--porcelain", cwd=wt.worktree_path)
+        if rc != 0:
+            raise WorktreeError(f"git status failed: {st_err or st_out}")
+        if st_out.strip():
+            if commit_message:
+                add_rc, _, add_err = _run_git("add", "--all", cwd=wt.worktree_path)
+                if add_rc != 0:
+                    raise WorktreeError(f"git add failed: {add_err}")
+                cm_rc, _, cm_err = _run_git("commit", "-m", str(commit_message), cwd=wt.worktree_path)
+                if cm_rc != 0:
+                    raise WorktreeError(f"git commit failed: {cm_err}")
+            elif not allow_dirty:
+                raise WorktreeError("worktree has uncommitted changes and commit_message was not provided")
+
+        if push:
+            push_rc, _, push_err = _run_git("push", "-u", "origin", "--", wt.branch_name, cwd=wt.worktree_path)
+            if push_rc != 0:
+                raise WorktreeError(f"git push failed: {push_err}")
+
+        cmd = ["gh", "pr", "create", "--title", str(title), "--body", pr_body, "--head", wt.branch_name]
+        if base_branch:
+            cmd += ["--base", str(base_branch)]
+        if draft:
+            cmd.append("--draft")
+        run_gh = gh_runner or subprocess.run
+        from openprogram.host._platform.process_ownership import no_window_creation_flags
+        try:
+            proc = run_gh(
+                cmd,
+                cwd=wt.worktree_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                creationflags=no_window_creation_flags(),
+            )
+        except FileNotFoundError as exc:
+            raise WorktreeError(f"gh CLI not found: {exc}") from exc
+        if getattr(proc, "returncode", 1) != 0:
+            raise WorktreeError(
+                f"gh pr create failed: {(getattr(proc, 'stderr', '') or getattr(proc, 'stdout', '')).strip()}"
+            )
+        pr_url = (getattr(proc, "stdout", "") or "").strip().splitlines()[-1].strip() if getattr(proc, "stdout", "").strip() else ""
+        return {
+            "opened": True,
+            "blocked_by_gate": False,
+            "worktree_id": wt.id,
+            "branch": wt.branch_name,
+            "base_branch": base_branch or wt.base_ref,
+            "pr_url": pr_url,
+            "gate": gate_dict,
+            "body": pr_body,
+        }
+
     # Internals
 
     def _transition(
@@ -684,18 +848,22 @@ class WorktreeManager:
         wt: Worktree,
         new_status: WorktreeStatus,
     ) -> Worktree:
-        """Validate + apply a state change, then persist."""
-        with self._lock:
-            changed = wt.status != new_status
+        """Validate + apply a state change via CAS under cross-process lock, then persist."""
+        with self._lock, _worktrees_lock():
+            live = load_worktree(wt.id)
+            current_status = live.status if live is not None else wt.status
+            changed = current_status != new_status
             if changed:
-                if not can_transition(wt.status, new_status):
+                if not can_transition(current_status, new_status):
                     raise WorktreeError(
-                        f"illegal worktree transition {wt.status.value} → "
+                        f"illegal worktree transition {current_status.value} → "
                         f"{new_status.value} (worktree {wt.id})"
                     )
                 wt.status = new_status
                 if is_terminal(new_status) and wt.completed_at is None:
                     wt.completed_at = time.time()
+            else:
+                wt.status = current_status
             save_worktree(wt)
         # Broadcast outside the lock — the WS server has its own
         # synchronisation, and we don't want a slow socket fan-out

@@ -6,10 +6,9 @@
 const { execFile: nodeExecFile } = require("node:child_process");
 const { systemDarkArgument } = require("./system-appearance");
 
-const GUTTER = 24;
-const WIDTH = 600 + GUTTER * 2;
-const COLLAPSED_HEIGHT = 172 + GUTTER * 2;
-const EXPANDED_HEIGHT = 380 + GUTTER * 2;
+const WIDTH = 600;
+const COLLAPSED_HEIGHT = 172;
+const EXPANDED_HEIGHT = 376;
 const CONTEXT_TIMEOUT_MS = 600;
 const BLUR_GRACE_MS = 250;
 
@@ -115,6 +114,7 @@ function createQuickEntry({
       opacity: 0,
       frame: false,
       transparent: true,
+      backgroundColor: "#00000000",
       alwaysOnTop: false,
       minimizable: false,
       maximizable: false,
@@ -122,7 +122,8 @@ function createQuickEntry({
       skipTaskbar: true,
       resizable: false,
       movable: true,
-      hasShadow: false,
+      hasShadow: true,
+      roundedCorners: true,
       ...(platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: {
         contextIsolation: true,

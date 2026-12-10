@@ -14,7 +14,11 @@ from mcp.shared.exceptions import McpError
 
 from openprogram.runtime.permissions.authority import mcp_client_authority
 from openprogram.interfaces.mcp_server.auth import MCPTokenError, authenticate_from_environment
-from openprogram.interfaces.mcp_server.contracts import get_mcp_tools, validate_tool_call
+from openprogram.interfaces.mcp_server.contracts import (
+    build_structured_content,
+    get_mcp_tools,
+    validate_tool_call,
+)
 from openprogram.interfaces.mcp_server.service import MCPClientContext, MCPService
 from openprogram.interfaces.mcp_server.tools import to_mcp_content
 
@@ -24,10 +28,15 @@ _log = logging.getLogger(__name__)
 _PROGRESS_DRAIN_TIMEOUT_S = 0.1
 
 
-def _wire_result(result) -> mcp_types.ServerResult:
+def _wire_result(result, tool_name: str | None = None) -> mcp_types.ServerResult:
     try:
         content = to_mcp_content(result)
-        converted = mcp_types.CallToolResult(content=content, isError=result.is_error)
+        structured = build_structured_content(tool_name, result) if tool_name else None
+        converted = mcp_types.CallToolResult(
+            content=content,
+            structuredContent=structured,
+            isError=result.is_error,
+        )
     except Exception:
         converted = mcp_types.CallToolResult(
             content=[
@@ -169,7 +178,7 @@ def build_server(context: MCPClientContext) -> Server:
                     raise
         if failed:
             return _application_error()
-        return _wire_result(result)
+        return _wire_result(result, tool_name=name)
 
     server.request_handlers[mcp_types.CallToolRequest] = call_tool
     return server

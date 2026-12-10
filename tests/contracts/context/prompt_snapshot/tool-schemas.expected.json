@@ -1,7 +1,7 @@
 [
   {
     "name": "agent",
-    "description": "Start a new agent for a bounded task and get its result. Returns the agent's result when it finishes (run_in_background=false, default), or an execution_id at once (run_in_background=true); a background agent's result comes back to you automatically as a notice, so end your turn or keep working instead of waiting. Every result has the same shape: <agent name id status> with the final reply, the files it changed when it had its own worktree, and usage (time, tool calls, tokens, cost). This tool only creates agents; to give more work to an agent that already exists, use send_message.\n\nstart_from — what the new agent sees:\n  fresh (DEFAULT): only your prompt. Write a self-contained brief: the goal, what you already know, file paths, what to return. Never write 'based on your findings' or refer to things it cannot see.\n  fork: a copy of this conversation up to now, sharing its cached prompt, so it is cheap to start; only with your own Agent. A forked agent cannot start agents of its own.\n  'SID:MSG_ID': forks off that exact node of any conversation.\n\nisolation: 'worktree' gives the agent its own git worktree, so its file changes stay out of the checkout until merged; 'none' shares this folder. Left empty, a background agent that can edit files gets its own worktree in a git repository and every other agent shares the folder. Before merging a worktree, review its diff and run the tests, then call worktree_merge.\n\nIf an agent fails, retry narrower with send_message to the same agent, or tell the user; do not silently redo its work.\n\nArgs:\n  prompt: the task. With start_from='fresh' this is ALL the agent sees.\n  description: short name (a few words), shown as written; send_message(to=...) reaches the agent by it.\n  agent: the saved Agent to run, by name or id (see the list below). Defaults to your own Agent. Its model and tools come from that Agent.\n  start_from: 'fresh' (default), 'fork', or 'SID:MSG_ID'.\n  run_in_background: true returns at once; the result is pushed to you.\n  isolation: 'worktree', 'none', or empty for the default rule.\n  archive_when_done: true archives the agent once its result is back; otherwise it stays for follow-up messages.",
+    "description": "Start a new agent for a bounded task and get its result. Returns the agent's result when it finishes (run_in_background=false, default), or an execution_id at once (run_in_background=true); a background agent's result comes back to you automatically as a notice, so end your turn or keep working instead of waiting. Every result has the same shape: <agent name id status> with the final reply, the files it changed when it had its own worktree, and usage (time, tool calls, tokens, cost). This tool only creates agents; to give more work to an agent that already exists, use send_message.\n\nstart_from — what the new agent sees:\n  fresh (DEFAULT): only your prompt. Write a self-contained brief: the goal, what you already know, file paths, what to return. Never write 'based on your findings' or refer to things it cannot see.\n  fork: a copy of this conversation up to now, sharing its cached prompt, so it is cheap to start; only with your own Agent. A forked agent cannot start agents of its own.\n  'SID:MSG_ID': forks off that exact node of any conversation.\n\nisolation: 'worktree' gives the agent its own git worktree, so its file changes stay out of the checkout until merged; 'none' shares this folder. Left empty, a background agent that can edit files gets its own worktree in a git repository and every other agent shares the folder. Before merging a worktree, review its diff and run the tests, then call worktree_merge.\n\nIf an agent fails, retry narrower with send_message to the same agent, or tell the user; do not silently redo its work.\n\nArgs:\n  prompt: the task. With start_from='fresh' this is ALL the agent sees.\n  description: short name (a few words), shown as written; send_message(to=...) reaches the agent by it.\n  agent: a saved Agent or installed external harness ('codex', 'claude-code', 'antigravity', 'cursor', 'gemini-cli', 'deepseek-harness', 'hermes'); defaults to your own Agent.\n  start_from: 'fresh' (default), 'fork', or 'SID:MSG_ID'.\n  run_in_background: true returns at once; the result is pushed to you.\n  isolation: 'worktree', 'none', or empty for the default rule.\n  archive_when_done: true archives the agent once its result is back; otherwise it stays for follow-up messages.\n  new_session: true creates a standalone managed session (shown in the sidebar and list_agents scope='all', addressable via send_message).\n  working_dir: optional folder for a standalone session (with new_session=true).\n\nAgents you can start with agent=…:\n- Codex (codex) — OpenAI Codex CLI on this computer with the person's sign-in: runs a self-contained task or standalone session in the target folder\n- Cursor (cursor) — Cursor's cursor-agent CLI on this computer with the person's sign-in: runs a self-contained task or standalone session in the target folder\n- DeepSeek Harness (deepseek-harness) — DeepSeek Harness CLI on this computer: runs a self-contained task or standalone session in the target folder\n- Gemini CLI (gemini-cli) — Google Gemini CLI on this computer with the person's sign-in or key: runs a self-contained task or standalone session in the target folder",
     "parameters": {
       "type": "object",
       "properties": {
@@ -50,6 +50,20 @@
             "null"
           ],
           "description": "True archives the agent once its result is back."
+        },
+        "new_session": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "True creates a standalone managed session (visible in the sidebar and list_agents scope='all') instead of a sub-branch of this session."
+        },
+        "working_dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional working folder for a standalone session (requires new_session=true)."
         }
       },
       "required": [
@@ -404,7 +418,7 @@
   },
   {
     "name": "list_agents",
-    "description": "List the agents you can talk to. An agent's conversation is stored as a branch in the session DAG; each line gives a ready-to-use `to=\"SID:HEAD\"` address for send_message, the branch name (if any — a «name» works directly as `to` too), the scheduled task the branch works on (if any), busy/idle status, and turn count / approximate size so you can pick a sensible `max_chars` before read_conversation. Default scope=\"session\" shows only the current session's branches — the agents spawned here. Pass scope=\"all\" to find agents in OTHER sessions: every session is listed, most recently active first, without previews (limit defaults to 20). The session view also lists running and queued work with its execution_id. Archived agents (close_agent / agent(archive_when_done=true)) are hidden from both; scope=\"archived\" lists exactly them — still readable with read_conversation, no longer addressable. To CREATE a new agent, use the `agent` tool instead.",
+    "description": "List the agents and sessions you can talk to or manage. Each session line shows `SID  [agent | harness]  title [busy/idle]  dir=...`, and its branches give a ready-to-use `to=\"SID:HEAD\"` (or `to=\"SID\"` when empty) for send_message, plus branch «name» (which works directly as `to` too), any scheduled task, and turn count / approximate size before read_conversation. Default scope=\"session\" shows only the current session's branches and its running/queued jobs. Pass scope=\"all\" to discover and manage EVERY other session across native OpenProgram and external harnesses (codex, claude-code, antigravity, cursor, gemini-cli, deepseek-harness, hermes), most recently active first, optionally filtered by harness=, status= ('busy'/'idle'), or query=. Archived agents/sessions are hidden from both; scope=\"archived\" lists this session's retired branches. To CREATE a new agent or standalone session, use the `agent` tool instead.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -429,6 +443,42 @@
         "source": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "include_preview": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "include_archived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sync": {
+          "type": [
+            "boolean",
             "null"
           ]
         }

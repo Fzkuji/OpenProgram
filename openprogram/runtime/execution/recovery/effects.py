@@ -168,6 +168,27 @@ class EffectStore:
                         f"effect_id was already used for different work: {effect_id}",
                     )
                 return self._record(row)
+            meta_json = _json(metadata)
+            if idempotency_key:
+                for existing in connection.rows(
+                    "effects",
+                    order=("created_at", "effect_id"),
+                    execution_id=execution_id,
+                ):
+                    if existing.get("idempotency_key") != idempotency_key:
+                        continue
+                    if existing.get("status") == EffectStatus.NOT_COMMITTED.value:
+                        continue
+                    if (
+                        existing.get("action_id") != action_id
+                        or existing.get("classification") != classification.value
+                        or existing.get("metadata_json") != meta_json
+                    ):
+                        raise EffectConflict(
+                            "idempotency_collision",
+                            f"idempotency_key already used for different work: {idempotency_key}",
+                        )
+                    return self._record(existing)
             execution = self.executions._require_execution(connection, execution_id)
             _require_effect_admission(execution)
             now = self._clock()
@@ -304,6 +325,69 @@ class EffectStore:
         with closing(self.executions._connect()) as connection:
             row = connection.get("effects", effect_id)
             return self._record(row) if row is not None else None
+
+    def find_by_idempotency_key(self, execution_id: str, idempotency_key: str) -> EffectRecord | None:
+        """Return the active/committed effect matching *(execution_id, idempotency_key)*."""
+        if not idempotency_key:
+            return None
+        with closing(self.executions._connect()) as connection:
+            for row in connection.rows(
+                "effects",
+                order=("created_at", "effect_id"),
+                execution_id=execution_id,
+            ):
+                if (
+                    row.get("idempotency_key") == idempotency_key
+                    and row.get("status") != EffectStatus.NOT_COMMITTED.value
+                ):
+                    return self._record(row)
+        return None
+
+    def list_committed_for_execution(self, execution_id: str) -> list[EffectRecord]:
+        """Return all COMMITTED effects for ``execution_id`` ordered by creation time."""
+        with closing(self.executions._connect()) as connection:
+            return [
+                self._record(row)
+                for row in connection.rows(
+                    "effects",
+                    order=("created_at", "effect_id"),
+                    execution_id=execution_id,
+                )
+                if row.get("status") == EffectStatus.COMMITTED.value
+            ]
+
+    def compensate(
+        self,
+        effect_id: str,
+        *,
+        receipt: Mapping[str, Any] | None = None,
+    ) -> EffectRecord:
+        """Transition a COMMITTED effect to COMPENSATED after Saga rollback."""
+        with self.executions._transaction() as connection:
+            current = self._require(connection, effect_id)
+            if current.status is EffectStatus.COMPENSATED:
+                return current
+            if current.status is not EffectStatus.COMMITTED:
+                raise EffectConflict(
+                    "invalid_transition",
+                    f"only committed effects can be compensated (found {current.status.value})",
+                )
+            now = self._clock()
+            merged_receipt = {**current.receipt, **dict(receipt or {})}
+            connection.update(
+                "effects",
+                {
+                    "status": EffectStatus.COMPENSATED.value,
+                    "receipt_json": _json(merged_receipt),
+                    "updated_at": now,
+                    "resolved_at": now,
+                },
+                effect_id=effect_id,
+            )
+            updated = self._require(connection, effect_id)
+            execution = self.executions._require_execution(connection, updated.execution_id)
+            self._append_event(connection, execution.status_version, updated, now)
+            return updated
 
     def list_unresolved(self, execution_id: str) -> list[EffectRecord]:
         values = tuple(status.value for status in UNRESOLVED_EFFECT_STATUSES)

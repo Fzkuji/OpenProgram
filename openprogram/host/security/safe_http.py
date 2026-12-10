@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-
+import importlib.util
 import math
 import os
 import re
@@ -11,7 +11,7 @@ import socket
 import ssl
 import tempfile
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from contextvars import ContextVar
 from contextlib import contextmanager
@@ -54,6 +54,11 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _SUPPORTED_ENCODINGS = frozenset({"identity", "gzip", "deflate"})
 _ASCII_DECIMAL = re.compile(r"[0-9]+", re.ASCII)
 AUDIT_EVENT_CAPACITY = 256
+_HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
+_MAX_CACHED_POOLS = 16
+_POOL_KEEPALIVE_EXPIRY = 30.0
+_MAX_POOL_CONNECTIONS = 16
+_MAX_POOL_KEEPALIVE = 8
 
 
 class SDKDisposition(str, Enum):
@@ -1160,6 +1165,17 @@ class _ManagedTransportBase:
         extensions.pop("sni_hostname", None)
         return headers, extensions
 
+    def _pool_cache_key(self, decision: URLDecision, route_tag: str, extra: Any = None) -> tuple:
+        return (
+            route_tag,
+            decision.origin,
+            tuple(sorted(str(ip) for ip in decision.resolved_ips)),
+            _HTTP2_AVAILABLE,
+            self._security.local_address,
+            bool(self._ssl_context),
+            extra,
+        )
+
 
 class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
     def __init__(
@@ -1177,12 +1193,41 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             security=security,
         )
         self._active_pools: set[httpcore.ConnectionPool] = set()
+        self._pool_cache: OrderedDict[tuple, httpcore.ConnectionPool] = OrderedDict()
+        self._pool_keys: dict[httpcore.ConnectionPool, tuple] = {}
+        self._pool_leases: dict[httpcore.ConnectionPool, int] = {}
+        self._evicted_pools: set[httpcore.ConnectionPool] = set()
         self._pools_lock = threading.Lock()
+        self._reuse_pools = self._consumer.startswith("provider.")
+
+    def _checkout_cached(self, cache_key: tuple) -> httpcore.ConnectionPool | None:
+        if not self._reuse_pools:
+            return None
+        with self._pools_lock:
+            cached = self._pool_cache.get(cache_key)
+            if cached is not None:
+                self._pool_cache.move_to_end(cache_key)
+                self._pool_leases[cached] = self._pool_leases.get(cached, 0) + 1
+                return cached
+        return None
 
     def _pool(self, decision: URLDecision) -> httpcore.ConnectionPool:
         service_proxy = self._service_proxy(decision)
+        evicted: list[httpcore.ConnectionPool] = []
+        cache_key: tuple | None = None
         if service_proxy is not None:
             proxy, proxy_decision = service_proxy
+            cache_key = self._pool_cache_key(
+                decision,
+                "service_proxy",
+                (
+                    str(proxy.url),
+                    proxy_decision.origin,
+                    tuple(sorted(str(ip) for ip in proxy_decision.resolved_ips)),
+                ),
+            )
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             kwargs = dict(
                 proxy_url=str(proxy.url),
                 proxy_auth=proxy.raw_auth,
@@ -1202,15 +1247,34 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
         elif decision.requires_proxy:
             self._require_proxy_route(decision)
         elif self._security.policy_proxy is None:
+            cache_key = self._pool_cache_key(decision, "direct")
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             pool = httpcore.ConnectionPool(
                 ssl_context=self._ssl_context,
                 retries=self._security.retries,
                 network_backend=DecisionNetworkBackend(decision),
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
+                http1=True,
+                http2=_HTTP2_AVAILABLE,
+                max_connections=_MAX_POOL_CONNECTIONS,
+                max_keepalive_connections=_MAX_POOL_KEEPALIVE,
+                keepalive_expiry=_POOL_KEEPALIVE_EXPIRY,
             )
         else:
             proxy = self._evaluate_proxy()
+            cache_key = self._pool_cache_key(
+                decision,
+                "policy_proxy",
+                (
+                    proxy.normalized_url,
+                    proxy.origin,
+                    tuple(sorted(str(ip) for ip in proxy.resolved_ips)),
+                ),
+            )
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             pool = httpcore.HTTPProxy(
                 proxy_url=proxy.normalized_url,
                 ssl_context=self._ssl_context,
@@ -1224,10 +1288,71 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             )
         with self._pools_lock:
             self._active_pools.add(pool)
+            self._pool_leases[pool] = self._pool_leases.get(pool, 0) + 1
+            if self._reuse_pools and cache_key is not None:
+                self._pool_cache[cache_key] = pool
+                self._pool_keys[pool] = cache_key
+                self._pool_cache.move_to_end(cache_key)
+                while len(self._pool_cache) > _MAX_CACHED_POOLS:
+                    _, old_pool = self._pool_cache.popitem(last=False)
+                    self._pool_keys.pop(old_pool, None)
+                    if self._pool_leases.get(old_pool, 0) <= 0:
+                        self._pool_leases.pop(old_pool, None)
+                        self._evicted_pools.discard(old_pool)
+                        self._active_pools.discard(old_pool)
+                        evicted.append(old_pool)
+                    else:
+                        self._evicted_pools.add(old_pool)
+        for old_pool in evicted:
+            old_pool.close()
         return pool
+
+    def _release_pool(self, pool: httpcore.ConnectionPool) -> None:
+        close_now = False
+        with self._pools_lock:
+            remaining = max(0, self._pool_leases.get(pool, 0) - 1)
+            if remaining > 0:
+                self._pool_leases[pool] = remaining
+                return
+            self._pool_leases.pop(pool, None)
+            if self._reuse_pools and pool in self._pool_keys and pool not in self._evicted_pools:
+                return
+            self._evicted_pools.discard(pool)
+            cache_key = self._pool_keys.pop(pool, None)
+            if cache_key is not None and self._pool_cache.get(cache_key) is pool:
+                self._pool_cache.pop(cache_key, None)
+            if pool in self._active_pools:
+                self._active_pools.remove(pool)
+                close_now = True
+        if close_now:
+            pool.close()
+
+    def _release_on_error(self, pool: httpcore.ConnectionPool) -> None:
+        close_now = False
+        with self._pools_lock:
+            cache_key = self._pool_keys.pop(pool, None)
+            if cache_key is not None and self._pool_cache.get(cache_key) is pool:
+                self._pool_cache.pop(cache_key, None)
+            remaining = max(0, self._pool_leases.get(pool, 0) - 1)
+            if remaining > 0:
+                self._pool_leases[pool] = remaining
+                self._evicted_pools.add(pool)
+                return
+            self._pool_leases.pop(pool, None)
+            self._evicted_pools.discard(pool)
+            if pool in self._active_pools:
+                self._active_pools.remove(pool)
+                close_now = True
+        if close_now:
+            pool.close()
 
     def _close_pool(self, pool: httpcore.ConnectionPool) -> None:
         with self._pools_lock:
+            cache_key = self._pool_keys.pop(pool, None)
+            if cache_key is not None and self._pool_cache.get(cache_key) is pool:
+                self._pool_cache.pop(cache_key, None)
+            self._pool_leases.pop(pool, None)
+            self._evicted_pools.discard(pool)
             if pool not in self._active_pools:
                 return
             self._active_pools.remove(pool)
@@ -1274,7 +1399,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             with _map_httpcore_exceptions():
                 response = pool.handle_request(core_request)
         except BaseException:
-            self._close_pool(pool)
+            self._release_on_error(pool)
             raise
         extensions = dict(response.extensions)
         extensions["url_decision"] = decision
@@ -1285,7 +1410,7 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
             return _LimitedResponse(
                 status_code=response.status,
                 headers=response.headers,
-                stream=_ResponseStream(response.stream, lambda: self._close_pool(pool)),
+                stream=_ResponseStream(response.stream, lambda: self._release_pool(pool)),
                 extensions=extensions,
                 max_decoded_body_bytes=spec.max_decoded_body_bytes,
                 deadline=deadline,
@@ -1297,13 +1422,17 @@ class ManagedHTTPTransport(_ManagedTransportBase, httpx.BaseTransport):
                 self._record(exc.reason, exc.safe_url)
             with _map_httpcore_exceptions():
                 response.stream.close()
-            self._close_pool(pool)
+            self._release_on_error(pool)
             raise
 
     def close(self) -> None:
         with self._pools_lock:
             pools = tuple(self._active_pools)
             self._active_pools.clear()
+            self._pool_cache.clear()
+            self._pool_keys.clear()
+            self._pool_leases.clear()
+            self._evicted_pools.clear()
         for pool in pools:
             pool.close()
 
@@ -1324,11 +1453,39 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             security=security,
         )
         self._active_pools: set[httpcore.AsyncConnectionPool] = set()
+        self._pool_cache: OrderedDict[tuple, httpcore.AsyncConnectionPool] = OrderedDict()
+        self._pool_keys: dict[httpcore.AsyncConnectionPool, tuple] = {}
+        self._pool_leases: dict[httpcore.AsyncConnectionPool, int] = {}
+        self._evicted_pools: set[httpcore.AsyncConnectionPool] = set()
+        self._retired_pools: list[httpcore.AsyncConnectionPool] = []
+        self._reuse_pools = self._consumer.startswith("provider.")
+
+    def _checkout_cached(self, cache_key: tuple) -> httpcore.AsyncConnectionPool | None:
+        if not self._reuse_pools:
+            return None
+        cached = self._pool_cache.get(cache_key)
+        if cached is not None:
+            self._pool_cache.move_to_end(cache_key)
+            self._pool_leases[cached] = self._pool_leases.get(cached, 0) + 1
+            return cached
+        return None
 
     def _pool(self, decision: URLDecision) -> httpcore.AsyncConnectionPool:
         service_proxy = self._service_proxy(decision)
+        cache_key: tuple | None = None
         if service_proxy is not None:
             proxy, proxy_decision = service_proxy
+            cache_key = self._pool_cache_key(
+                decision,
+                "service_proxy",
+                (
+                    str(proxy.url),
+                    proxy_decision.origin,
+                    tuple(sorted(str(ip) for ip in proxy_decision.resolved_ips)),
+                ),
+            )
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             kwargs = dict(
                 proxy_url=str(proxy.url),
                 proxy_auth=proxy.raw_auth,
@@ -1348,15 +1505,34 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
         elif decision.requires_proxy:
             self._require_proxy_route(decision)
         elif self._security.policy_proxy is None:
+            cache_key = self._pool_cache_key(decision, "direct")
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             pool = httpcore.AsyncConnectionPool(
                 ssl_context=self._ssl_context,
                 retries=self._security.retries,
                 network_backend=AsyncDecisionNetworkBackend(decision),
                 local_address=self._security.local_address,
                 socket_options=self._security.socket_options or None,
+                http1=True,
+                http2=_HTTP2_AVAILABLE,
+                max_connections=_MAX_POOL_CONNECTIONS,
+                max_keepalive_connections=_MAX_POOL_KEEPALIVE,
+                keepalive_expiry=_POOL_KEEPALIVE_EXPIRY,
             )
         else:
             proxy = self._evaluate_proxy()
+            cache_key = self._pool_cache_key(
+                decision,
+                "policy_proxy",
+                (
+                    proxy.normalized_url,
+                    proxy.origin,
+                    tuple(sorted(str(ip) for ip in proxy.resolved_ips)),
+                ),
+            )
+            if (cached := self._checkout_cached(cache_key)) is not None:
+                return cached
             pool = httpcore.AsyncHTTPProxy(
                 proxy_url=proxy.normalized_url,
                 ssl_context=self._ssl_context,
@@ -1369,9 +1545,55 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
                 socket_options=self._security.socket_options or None,
             )
         self._active_pools.add(pool)
+        self._pool_leases[pool] = self._pool_leases.get(pool, 0) + 1
+        if self._reuse_pools and cache_key is not None:
+            self._pool_cache[cache_key] = pool
+            self._pool_keys[pool] = cache_key
+            self._pool_cache.move_to_end(cache_key)
+            while len(self._pool_cache) > _MAX_CACHED_POOLS:
+                _, old_pool = self._pool_cache.popitem(last=False)
+                self._pool_keys.pop(old_pool, None)
+                if self._pool_leases.get(old_pool, 0) <= 0:
+                    self._pool_leases.pop(old_pool, None)
+                    self._evicted_pools.discard(old_pool)
+                    self._active_pools.discard(old_pool)
+                    self._retired_pools.append(old_pool)
+                else:
+                    self._evicted_pools.add(old_pool)
         return pool
 
+    async def _release_pool(self, pool: httpcore.AsyncConnectionPool) -> None:
+        remaining = max(0, self._pool_leases.get(pool, 0) - 1)
+        if remaining > 0:
+            self._pool_leases[pool] = remaining
+            return
+        self._pool_leases.pop(pool, None)
+        if self._reuse_pools and pool in self._pool_keys and pool not in self._evicted_pools:
+            return
+        self._evicted_pools.discard(pool)
+        await self._close_pool(pool)
+
+    async def _release_on_error(self, pool: httpcore.AsyncConnectionPool) -> None:
+        cache_key = self._pool_keys.pop(pool, None)
+        if cache_key is not None and self._pool_cache.get(cache_key) is pool:
+            self._pool_cache.pop(cache_key, None)
+        remaining = max(0, self._pool_leases.get(pool, 0) - 1)
+        if remaining > 0:
+            self._pool_leases[pool] = remaining
+            self._evicted_pools.add(pool)
+            return
+        self._pool_leases.pop(pool, None)
+        self._evicted_pools.discard(pool)
+        if pool in self._active_pools:
+            self._active_pools.remove(pool)
+            await pool.aclose()
+
     async def _close_pool(self, pool: httpcore.AsyncConnectionPool) -> None:
+        cache_key = self._pool_keys.pop(pool, None)
+        if cache_key is not None and self._pool_cache.get(cache_key) is pool:
+            self._pool_cache.pop(cache_key, None)
+        self._pool_leases.pop(pool, None)
+        self._evicted_pools.discard(pool)
         if pool not in self._active_pools:
             return
         self._active_pools.remove(pool)
@@ -1398,6 +1620,17 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
         return response
 
     async def _send(self, request: httpx.Request, clock: _NetClock | None = None) -> httpx.Response:
+        if self._retired_pools:
+            drain: list[httpcore.AsyncConnectionPool] = []
+            keep: list[httpcore.AsyncConnectionPool] = []
+            for retired in self._retired_pools:
+                if self._pool_leases.get(retired, 0) <= 0:
+                    drain.append(retired)
+                else:
+                    keep.append(retired)
+            self._retired_pools = keep
+            for retired in drain:
+                await retired.aclose()
         checked = monotonic()
         decision = self._evaluate(request.method, str(request.url))
         headers, extensions = self._request_metadata(request, decision)
@@ -1418,7 +1651,7 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
             with _map_httpcore_exceptions():
                 response = await pool.handle_async_request(core_request)
         except BaseException:
-            await self._close_pool(pool)
+            await self._release_on_error(pool)
             raise
         extensions = dict(response.extensions)
         extensions["url_decision"] = decision
@@ -1430,7 +1663,7 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
                 status_code=response.status,
                 headers=response.headers,
                 stream=_AsyncResponseStream(
-                    response.stream, lambda: self._close_pool(pool)
+                    response.stream, lambda: self._release_pool(pool)
                 ),
                 extensions=extensions,
                 max_decoded_body_bytes=spec.max_decoded_body_bytes,
@@ -1443,12 +1676,17 @@ class AsyncManagedHTTPTransport(_ManagedTransportBase, httpx.AsyncBaseTransport)
                 self._record(exc.reason, exc.safe_url)
             with _map_httpcore_exceptions():
                 await response.stream.aclose()
-            await self._close_pool(pool)
+            await self._release_on_error(pool)
             raise
 
     async def aclose(self) -> None:
-        pools = tuple(self._active_pools)
+        pools = list(dict.fromkeys([*self._active_pools, *self._retired_pools]))
         self._active_pools.clear()
+        self._pool_cache.clear()
+        self._pool_keys.clear()
+        self._pool_leases.clear()
+        self._evicted_pools.clear()
+        self._retired_pools.clear()
         for pool in pools:
             await pool.aclose()
 

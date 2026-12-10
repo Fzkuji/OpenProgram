@@ -235,22 +235,82 @@ def _pump_terminal(master, target, finished):
         pass  # EIO once every terminal descriptor of the command is closed
 
 
-def _spawn_in_terminal(launch, pending_input):
+def resize_pty_fd(fd: int, rows: int, cols: int, *, pid: int | None = None) -> None:
+    """Update the window size on PTY ``fd`` and deliver SIGWINCH to ``pid`` if provided."""
     import fcntl
-    import pty
     import struct
     import termios
 
+    r = int(rows)
+    c = int(cols)
+    if not (1 <= r <= 500 and 1 <= c <= 1000):
+        raise ValueError("rows must be 1..500 and cols 1..1000")
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0))
+    if pid is not None and pid > 0:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGWINCH)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGWINCH)
+            except OSError:
+                _log.debug("SIGWINCH skipped for pid %s", pid, exc_info=True)
+
+
+def _spawn_in_terminal(launch, pending_input):
+    import pty
+
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+    ctl_fd = launch.pop("_ctl_fd", None)
+    init_rows = int(launch.pop("_rows", 30) or 30)
+    init_cols = int(launch.pop("_cols", 120) or 120)
+    resize_pty_fd(slave, init_rows, init_cols)
+    import fcntl
+    import termios
     # This leader started a session of its own and has no controlling
     # terminal yet; its group becomes the terminal's foreground group.
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
     os.tcsetpgrp(slave, os.getpgrp())
     env = dict(launch.pop("env", None) or os.environ)
     env.setdefault("TERM", "xterm-256color")
-    proc = subprocess.Popen(**launch, env=env, stdin=slave, stdout=slave, stderr=slave)
+    try:
+        proc = subprocess.Popen(**launch, env=env, stdin=slave, stdout=slave, stderr=slave)
+    except Exception:
+        for fd in (slave, master):
+            try:
+                os.close(fd)
+            except OSError:
+                _log.debug("fd close failed on spawn error", exc_info=True)
+        if isinstance(ctl_fd, int) and ctl_fd >= 0:
+            try:
+                os.close(ctl_fd)
+            except OSError:
+                _log.debug("ctl_fd close failed on spawn error", exc_info=True)
+        raise
     os.close(slave)
+    if isinstance(ctl_fd, int) and ctl_fd >= 0:
+        def _watch_ctl(ctrl_fd: int) -> None:
+            try:
+                with os.fdopen(ctrl_fd, "r", encoding="utf-8", errors="replace") as stream:
+                    for raw in stream:
+                        line = raw.strip()
+                        if not line:
+                            continue
+                        try:
+                            cmd = json.loads(line)
+                            if isinstance(cmd, dict) and cmd.get("op") == "resize":
+                                alive_pid = proc.pid if proc.poll() is None else None
+                                resize_pty_fd(
+                                    master,
+                                    int(cmd["rows"]),
+                                    int(cmd["cols"]),
+                                    pid=alive_pid,
+                                )
+                        except Exception:
+                            _log.debug("pty control command ignored", exc_info=True)
+            except OSError:
+                _log.debug("pty control channel closed", exc_info=True)
+
+        threading.Thread(target=_watch_ctl, args=(ctl_fd,), daemon=True).start()
     finished, group_gone = os.pipe()
     output = threading.Thread(target=_pump_terminal,
                               args=(master, sys.stdout.fileno(), finished), daemon=True)

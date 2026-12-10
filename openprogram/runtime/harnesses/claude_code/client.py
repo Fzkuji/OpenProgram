@@ -123,9 +123,25 @@ def _login_dirs() -> list[str]:
         at, dirs = _login
         if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
             return dirs
-        dirs = _registry_path() if sys.platform == "win32" else _shell_path()
-        _login = (time.monotonic(), dirs)
-        return dirs
+    resolved = _registry_path() if sys.platform == "win32" else _shell_path()
+    with _login_lock:
+        at, dirs = _login
+        if at and time.monotonic() - at < LOGIN_PATH_SECONDS:
+            return dirs
+        _login = (time.monotonic(), resolved)
+        return resolved
+
+
+def which_in_login_shell(name: str) -> Optional[str]:
+    """Locate ``name`` on the cached login shell PATH (macOS/Linux) without spawning
+    a fresh login shell per harness."""
+    import sys
+    if sys.platform == "win32" or not os.environ.get("SHELL"):
+        return None
+    dirs = _login_dirs()
+    if not dirs:
+        return None
+    return shutil.which(name, path=os.pathsep.join(dirs))
 
 
 def _shell_path() -> list[str]:
@@ -408,6 +424,7 @@ class ClaudeProcess:
         self._stderr: deque[str] = deque(maxlen=40)
         self._ids = itertools.count(1)
         self._answers: dict[str, "queue.Queue[dict]"] = {}
+        self._answers_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self.exited = threading.Event()
         self.withdrawn: set[str] = set()  # requests Claude Code took back (``control_cancel_request``)
@@ -447,9 +464,11 @@ class ClaudeProcess:
         """Send a control request and wait for its answer."""
         request_id = f"op_{next(self._ids)}"
         answer: "queue.Queue[dict]" = queue.Queue()
-        self._answers[request_id] = answer
+        with self._answers_lock:
+            self._answers[request_id] = answer
         if self.exited.is_set():
-            self._answers.pop(request_id, None)
+            with self._answers_lock:
+                self._answers.pop(request_id, None)
             raise ClaudeError("Claude Code stopped", exited=True)
         try:
             self.send({"type": "control_request", "request_id": request_id, "request": request})
@@ -458,7 +477,8 @@ class ClaudeProcess:
             except queue.Empty:
                 raise ClaudeError(f"Claude Code did not answer {request.get('subtype')}") from None
         finally:
-            self._answers.pop(request_id, None)
+            with self._answers_lock:
+                self._answers.pop(request_id, None)
         if response.get("subtype") == "error":
             raise ClaudeError(str(response.get("error") or "Claude Code refused the request"),
                               exited=bool(response.get("exited")))
@@ -479,6 +499,19 @@ class ClaudeProcess:
         except OSError:
             pass
 
+    @staticmethod
+    def _close_pipes(process: Any) -> None:
+        for stream in (
+            getattr(process, "stdin", None),
+            getattr(process, "stdout", None),
+            getattr(process, "stderr", None),
+        ):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
     def close(self, wait: float = 3.0) -> None:
         self.end_input()
         if self._process is None:
@@ -487,17 +520,20 @@ class ClaudeProcess:
             self._process.wait(timeout=wait)
         except subprocess.TimeoutExpired:
             self.kill()
+        self._close_pipes(self._process)
 
     def kill(self) -> None:
         process = self._process
-        if process is None or process.poll() is not None:
+        if process is None:
             return
-        from openprogram.host._platform.processes import kill_process_tree
-        kill_process_tree(process.pid)
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        if process.poll() is None:
+            from openprogram.host._platform.processes import kill_process_tree
+            kill_process_tree(process.pid)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        self._close_pipes(process)
 
     def drop_pending(self) -> None:
         """Forget messages no turn is waiting for (a turn starts on an empty queue)."""
@@ -526,7 +562,8 @@ class ClaudeProcess:
                     continue
                 if message.get("type") == "control_response":
                     response = message.get("response") or {}
-                    waiting = self._answers.get(str(response.get("request_id")))
+                    with self._answers_lock:
+                        waiting = self._answers.get(str(response.get("request_id")))
                     if waiting is not None:
                         waiting.put(response)
                     continue
@@ -541,15 +578,24 @@ class ClaudeProcess:
             if reader is not None and reader is not threading.current_thread():
                 reader.join(timeout=1)
             self.exited.set()
-            for waiting in list(self._answers.values()):
+            with self._answers_lock:
+                waiters = list(self._answers.values())
+                self._answers.clear()
+            for waiting in waiters:
                 waiting.put({"subtype": "error", "error": "Claude Code stopped", "exited": True})
             self.messages.put({"type": "openprogram/exited"})
 
     def _read_stderr(self) -> None:
-        assert self._process is not None and self._process.stderr is not None
-        for line in self._process.stderr:
-            if line.strip():
-                self._stderr.append(line.rstrip())
+        process = self._process
+        stderr = process.stderr if process is not None else None
+        if stderr is None:
+            return
+        try:
+            for line in stderr:
+                if line.strip():
+                    self._stderr.append(line.rstrip())
+        except (OSError, ValueError, RuntimeError):
+            pass
 
 
 def stream_args(binary: str) -> list[str]:
@@ -619,6 +665,7 @@ class Pool:
         # session another process still holds is resumed as a copy under a new id.
         self._closing: dict[str, set[threading.Thread]] = {}
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
         self._reaper: Optional[threading.Thread] = None
 
     def _close_later(self, key: str, close: Callable[[], None]) -> None:
@@ -709,6 +756,7 @@ class Pool:
             live.process.kill()
 
     def close_all(self) -> None:
+        self._stop_event.set()
         with self._lock:
             entries = list(self._entries.values()) + list(self._loose)
             self._entries.clear()
@@ -717,8 +765,7 @@ class Pool:
             live.process.close()
 
     def _reap_loop(self) -> None:
-        while True:
-            time.sleep(30)
+        while not self._stop_event.wait(30.0):
             now = time.monotonic()
             with self._lock:
                 idle = [key for key, live in self._entries.items()
@@ -728,12 +775,15 @@ class Pool:
 
 
 _pool: Optional[Pool] = None
+_pool_lock = threading.Lock()
 
 
 def pool() -> Pool:
     global _pool
     if _pool is None:
-        _pool = Pool()
-        import atexit
-        atexit.register(_pool.close_all)
+        with _pool_lock:
+            if _pool is None:
+                _pool = Pool()
+                import atexit
+                atexit.register(_pool.close_all)
     return _pool

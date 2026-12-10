@@ -155,6 +155,13 @@ def control(store, process_id, kind, text=None, *, wait=True):
     raise RuntimeError("process control is pending; inspect status before retrying")
 
 
+def resize(store, process_id: str, rows: int, cols: int, *, wait: bool = True):
+    """Resize the PTY attached to ``process_id`` and deliver SIGWINCH."""
+    if type(rows) is not int or type(cols) is not int or not (1 <= rows <= 500 and 1 <= cols <= 1000):
+        raise ValueError("rows must be 1..500 and cols 1..1000")
+    return control(store, process_id, "resize", json.dumps({"rows": rows, "cols": cols}), wait=wait)
+
+
 def scoped_records(store, session_id):
     from openprogram.host import runtime_facts
     return store.list(session_id, runtime_facts.conversation_execution_ids(session_id))

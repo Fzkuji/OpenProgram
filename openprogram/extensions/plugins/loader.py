@@ -278,6 +278,17 @@ def _mcp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
     return {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
 
 
+def _lsp_entries(plugin: Plugin, value: Any) -> dict[str, dict[str, Any]]:
+    """``lspServers`` inline or as a plugin-relative JSON file."""
+    if isinstance(value, str):
+        value = json.loads(_rel(plugin, value).read_text(encoding="utf-8"))
+    if isinstance(value, dict) and isinstance(value.get("lspServers"), dict):
+        value = value["lspServers"]
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
+
+
 def _activate(plugin: Plugin) -> None:
     """Mount the plugin's manifest contents through its context.
 
@@ -311,6 +322,8 @@ def _activate(plugin: Plugin) -> None:
             _hooks.mount(ctx, hook)
         for server, entry in _mcp_entries(plugin, ep.get("mcpServers")).items():
             ctx.mcp_server(server, entry)
+        for lang_id, entry in _lsp_entries(plugin, ep.get("lspServers")).items():
+            ctx.lsp_server(lang_id, entry)
         if isinstance(ep.get("providers"), str) and _rel(plugin, ep["providers"]).is_dir():
             ctx.provider_root(ep["providers"])
         if ep.get("agents"):

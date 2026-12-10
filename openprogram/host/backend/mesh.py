@@ -1,0 +1,604 @@
+"""Transparent N-Computer MeshExecutionBackend & mesh:// URI parser for unified remote execution."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import hashlib
+import ipaddress
+import logging
+import re
+import shlex
+import threading
+from typing import Any, Callable
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from openprogram.host.backend.base import Backend, RunResult, running_on
+from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
+from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
+from openprogram.state.paths import get_state_dir
+
+_MAX_MESH_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB response cap
+_METADATA_NETS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("fd00:ec2::/32"),
+)
+
+_SAFE_MESH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_log = logging.getLogger(__name__)
+_BLOCKED_HOSTS = frozenset({
+    "metadata",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
+    "metadata.goog",
+})
+_BLOCKED_IPS = frozenset({
+    ipaddress.ip_address("100.100.100.200"),
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("fd00:ec2::254"),
+})
+
+# Signature: (node_id, method, path, body, timeout_s) -> (status_code, json_dict) | None
+MeshRelayRpcHook = Callable[
+    [str, str, str, dict[str, Any] | None, float],
+    tuple[int, dict[str, Any]] | None,
+]
+# Signature: (node_id, prompt, session_id, project_id, agent_name) -> dict
+MeshSubagentRunnerHook = Callable[
+    [str, str, str, str, str],
+    dict[str, Any],
+]
+
+_RPC_HOOK_LOCK = threading.Lock()
+_RELAY_RPC_HOOK: MeshRelayRpcHook | None = None
+_SUBAGENT_RUNNER_HOOK: MeshSubagentRunnerHook | None = None
+
+
+def register_mesh_relay_rpc_hook(hook: MeshRelayRpcHook | None) -> None:
+    """Register (or clear) an optional E2EE NAT relay RPC fallback hook for offline/NAT peers."""
+    global _RELAY_RPC_HOOK
+    with _RPC_HOOK_LOCK:
+        _RELAY_RPC_HOOK = hook
+
+
+def get_mesh_relay_rpc_hook() -> MeshRelayRpcHook | None:
+    """Return the process-wide E2EE NAT relay RPC fallback hook, if configured."""
+    with _RPC_HOOK_LOCK:
+        return _RELAY_RPC_HOOK
+
+
+def register_mesh_subagent_runner(hook: MeshSubagentRunnerHook | None) -> None:
+    """Register (or clear) the cross-computer subagent turn runner hook."""
+    global _SUBAGENT_RUNNER_HOOK
+    with _RPC_HOOK_LOCK:
+        _SUBAGENT_RUNNER_HOOK = hook
+
+
+def get_mesh_subagent_runner() -> MeshSubagentRunnerHook | None:
+    """Return the registered cross-computer subagent runner hook, if any."""
+    with _RPC_HOOK_LOCK:
+        return _SUBAGENT_RUNNER_HOOK
+
+
+_MESH_SYNC_TRIGGER: Callable[[str], None] | None = None
+
+
+def register_mesh_sync_trigger(hook: Callable[[str], None] | None) -> None:
+    """Register an operation-layer callback notified when local workspace files are mutated."""
+    global _MESH_SYNC_TRIGGER
+    with _RPC_HOOK_LOCK:
+        _MESH_SYNC_TRIGGER = hook
+
+
+def notify_local_workspace_mutated(file_path: str) -> bool:
+    """Notify the registered mesh workspace watcher about a local file edit (non-throwing)."""
+    with _RPC_HOOK_LOCK:
+        hook = _MESH_SYNC_TRIGGER
+    if hook is None:
+        return False
+    try:
+        hook(str(file_path))
+        return True
+    except Exception:
+        return False
+
+
+@dataclass(frozen=True)
+class MeshTarget:
+    """Parsed ``mesh://<node_id>/<project_id>[/<rel_path>]`` target descriptor."""
+
+    node_id: str
+    project_id: str
+    rel_path: str = ""
+
+
+def _validate_mesh_segment(val: str, name: str) -> str:
+    clean = str(val or "").strip()
+    if not clean or ".." in clean or not _SAFE_MESH_SEGMENT_RE.fullmatch(clean):
+        raise ValueError(f"invalid mesh {name}: {val!r}")
+    return clean
+
+
+def _validate_rel_path(rel_path: str) -> str:
+    raw = str(rel_path or "").strip()
+    if not raw or raw == ".":
+        return ""
+    if "\x00" in raw or "\\" in raw or raw.startswith("/"):
+        raise ValueError(f"forbidden mesh relative path: {rel_path!r}")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"path traversal forbidden in mesh URI: {rel_path!r}")
+    return "/".join(parts)
+
+
+def parse_mesh_uri(uri: str) -> MeshTarget:
+    """Parse ``mesh://<node_id>/<project_id>[/<rel_path>]`` with strict path safety."""
+    raw = str(uri or "").strip()
+    if not raw.startswith("mesh://"):
+        raise ValueError(f"URI must start with mesh://: {uri!r}")
+    parsed = urlsplit(raw)
+    if parsed.scheme != "mesh" or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError(f"invalid mesh URI authority: {uri!r}")
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"query and fragment are forbidden in mesh URI: {uri!r}")
+    node_id = _validate_mesh_segment(parsed.netloc, "node_id")
+    raw_path = parsed.path.lstrip("/")
+    if not raw_path:
+        return MeshTarget(node_id=node_id, project_id="default", rel_path="")
+    if "/" in raw_path:
+        proj_part, rel_part = raw_path.split("/", 1)
+    else:
+        proj_part, rel_part = raw_path, ""
+    project_id = _validate_mesh_segment(proj_part, "project_id")
+    rel_path = _validate_rel_path(rel_part)
+    return MeshTarget(node_id=node_id, project_id=project_id, rel_path=rel_path)
+
+
+def format_mesh_uri(node_id: str, project_id: str, rel_path: str = "") -> str:
+    """Build a canonical, validated ``mesh://<node_id>/<project_id>[/<rel_path>]`` URI."""
+    nid = _validate_mesh_segment(node_id, "node_id")
+    pid = _validate_mesh_segment(project_id, "project_id")
+    clean_rel = _validate_rel_path(rel_path)
+    return f"mesh://{nid}/{pid}/{clean_rel}" if clean_rel else f"mesh://{nid}/{pid}"
+
+
+def _validate_peer_origin(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("empty peer route")
+    parsed_raw = urlsplit(text)
+    if parsed_raw.query or parsed_raw.fragment or parsed_raw.path not in ("", "/"):
+        raise ValueError(f"mesh peer route must be bare origin: {raw!r}")
+    try:
+        norm = normalize_url(text)
+    except URLPolicyError as exc:
+        raise ValueError(f"invalid mesh peer route ({exc.reason}): {raw!r}") from exc
+    if norm.hostname in _BLOCKED_HOSTS or norm.hostname.startswith("metadata."):
+        raise ValueError(f"metadata host forbidden in mesh route: {norm.hostname!r}")
+    try:
+        addr = ipaddress.ip_address(norm.hostname)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        canon = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None else addr
+        if canon in _BLOCKED_IPS or canon.is_link_local or canon.is_multicast or canon.is_unspecified:
+            raise ValueError(f"forbidden IP in mesh route: {raw!r}")
+    else:
+        try:
+            port = norm.port or (443 if norm.scheme == "https" else 80)
+            for item in resolve_all(norm.hostname, port):
+                raw_addr = str(item[4][0]) if isinstance(item, (tuple, list)) else str(item)
+                r_ip = ipaddress.ip_address(raw_addr.split("%", 1)[0])
+                canon = r_ip.ipv4_mapped if isinstance(r_ip, ipaddress.IPv6Address) and r_ip.ipv4_mapped is not None else r_ip
+                if canon in _BLOCKED_IPS or any(canon in net for net in _METADATA_NETS):
+                    raise ValueError(f"metadata-resolved IP forbidden in mesh route: {raw!r}")
+        except (URLPolicyError, OSError, ValueError) as exc:
+            if isinstance(exc, ValueError) and "metadata-resolved" in str(exc):
+                raise
+    return norm.origin
+
+
+class MeshExecutionBackend(Backend):
+    """Unified N-computer execution backend speaking mesh HTTP APIs with E2EE relay RPC fallback."""
+
+    backend_id = "mesh"
+
+    def __init__(
+        self,
+        node_id: str,
+        project_id: str = "default",
+        *,
+        route: str | None = None,
+        token: str | None = None,
+        timeout_s: float = 30.0,
+        store: MeshStateStore | None = None,
+        transport: httpx.BaseTransport | None = None,
+        rpc_fallback: MeshRelayRpcHook | None = None,
+        machine_id: str | None = None,
+    ) -> None:
+        self.node_id = _validate_mesh_segment(node_id, "node_id")
+        self.project_id = _validate_mesh_segment(project_id or "default", "project_id")
+        self._explicit_route = _validate_peer_origin(route) if route else None
+        self._explicit_token = str(token or "").strip() or None
+        self.timeout_s = max(1.0, float(timeout_s))
+        self._store = store
+        self._transport = transport
+        self._rpc_fallback = rpc_fallback
+        self.machine_id = str(machine_id or f"mesh:{self.node_id}")
+
+    def _get_store(self) -> MeshStateStore:
+        return self._store if self._store is not None else get_mesh_state_store()
+
+    def _resolve_routes_and_token(self) -> tuple[list[str], str]:
+        from openprogram.state import mesh_state as _mesh_state
+        from openprogram.state.relational import configured_relational_dialect
+
+        if (
+            self._store is not None
+            or _mesh_state._DEFAULT_STORE is not None
+            or configured_relational_dialect() == "postgres"
+            or (get_state_dir() / "agents" / "mesh_federation.db").exists()
+        ):
+            st_check = self._get_store()
+            if st_check.is_revoked(self.node_id):
+                raise PermissionError(f"mesh node {self.node_id!r} is revoked")
+            peer_check = st_check.get_peer(self.node_id)
+            if peer_check is not None and peer_check.status == "revoked":
+                raise PermissionError(f"mesh peer {self.node_id!r} is revoked")
+        if self._explicit_route and self._explicit_token:
+            return [self._explicit_route], self._explicit_token
+        st = self._get_store()
+        if st.is_revoked(self.node_id):
+            raise PermissionError(f"mesh node {self.node_id!r} is revoked")
+        peer = st.get_peer(self.node_id)
+        if peer is None:
+            raise ConnectionError(f"mesh peer {self.node_id!r} is not paired")
+        if peer.status == "revoked":
+            raise PermissionError(f"mesh peer {self.node_id!r} is revoked")
+        token = self._explicit_token or str(peer.outbound_token or "").strip()
+        if not token:
+            raise PermissionError(f"mesh peer {self.node_id!r} has no outbound credential")
+        raw_routes = [self._explicit_route] if self._explicit_route else [peer.active_route, *peer.routes]
+        clean_routes: list[str] = []
+        for r in raw_routes:
+            if not r:
+                continue
+            try:
+                canon = _validate_peer_origin(r)
+            except ValueError:
+                continue
+            if canon not in clean_routes:
+                clean_routes.append(canon)
+        return clean_routes, token
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        routes, token = self._resolve_routes_and_token()
+        eff_timeout = max(1.0, float(timeout_s if timeout_s is not None else self.timeout_s))
+
+        last_exc: Exception | None = None
+        for route in routes:
+            try:
+                with httpx.Client(
+                    transport=self._transport,
+                    base_url=route,
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=eff_timeout,
+                    follow_redirects=False,
+                ) as client:
+                    resp = client.request(method.upper(), path, json=body)
+                data: dict[str, Any] = {}
+                if resp.content:
+                    if len(resp.content) > _MAX_MESH_RESPONSE_BYTES:
+                        raise ConnectionError(f"mesh response exceeds {_MAX_MESH_RESPONSE_BYTES} byte limit")
+                    try:
+                        parsed = resp.json()
+                        if isinstance(parsed, dict):
+                            data = parsed
+                    except ValueError:
+                        data = {"raw": resp.text[:512]}
+                return int(resp.status_code), data
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                continue
+
+        hook = self._rpc_fallback if self._rpc_fallback is not None else get_mesh_relay_rpc_hook()
+        if hook is not None:
+            relayed = hook(self.node_id, method.upper(), path, body, eff_timeout)
+            if relayed is not None:
+                return int(relayed[0]), dict(relayed[1] or {})
+
+        detail = f": {last_exc}" if last_exc is not None else ""
+        raise ConnectionError(f"mesh node {self.node_id!r} unreachable across direct & relay routes{detail}")
+
+    def run(self, command: str, timeout: float = 30.0, cwd: str | None = None) -> RunResult:
+        """Execute shell *command* inside ``project_id`` on ``self.node_id`` without falling back locally."""
+        eff_cmd = str(command or "")
+        if cwd:
+            try:
+                rel_cwd = _validate_rel_path(cwd)
+            except ValueError as exc:
+                return RunResult(exit_code=1, stdout="", stderr=str(exc))
+            if rel_cwd:
+                eff_cmd = f"cd -- {shlex.quote(rel_cwd)} && {eff_cmd}"
+
+        eff_timeout = min(120.0, max(1.0, float(timeout)))
+        path = f"/api/mesh/nodes/{quote(self.node_id, safe='')}/exec"
+        payload = {
+            "project_id": self.project_id,
+            "command": ["/bin/sh", "-lc", eff_cmd],
+            "timeout_s": eff_timeout,
+        }
+        with running_on(self.machine_id):
+            try:
+                status, data = self._request_json("POST", path, payload, timeout_s=eff_timeout + 5.0)
+            except Exception as exc:
+                return RunResult(exit_code=1, stdout="", stderr=f"mesh exec error: {exc}")
+
+        if status >= 400:
+            return RunResult(
+                exit_code=1,
+                stdout="",
+                stderr=str(data.get("error") or f"mesh exec HTTP {status}"),
+            )
+        job = data.get("job") if isinstance(data.get("job"), dict) else data
+        return RunResult(
+            exit_code=int(job.get("exit_code") if job.get("exit_code") is not None else (0 if job.get("status") == "completed" else 1)),
+            stdout=str(job.get("stdout") or ""),
+            stderr=str(job.get("stderr") or ""),
+            timed_out=str(job.get("status") or "") == "timed_out",
+        )
+
+    def run_bytes(
+        self,
+        command: str,
+        data: bytes | None = None,
+        timeout: float = 60.0,
+    ) -> tuple[int, bytes, bytes]:
+        """Binary-safe command shim enabling ``RemoteFS`` to operate transparently on paired peers."""
+        marker_b64 = "__OP_BYTES_B64__:"
+        inner = str(command or "")
+        if data is not None:
+            b64_in = base64.b64encode(data).decode("ascii")
+            eff_inner = f"printf '%s' {shlex.quote(b64_in)} | base64 -d | /bin/sh -lc {shlex.quote(inner)}"
+        else:
+            eff_inner = f"/bin/sh -lc {shlex.quote(inner)}"
+        py_code = (
+            "import base64,subprocess,sys;"
+            "p=subprocess.run(sys.argv[2],shell=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE);"
+            "sys.stdout.write(sys.argv[1]+base64.b64encode(p.stdout).decode()+chr(10));"
+            "sys.stderr.buffer.write(p.stderr);"
+            "sys.exit(p.returncode)"
+        )
+        py_wrapper = f"python3 -c {shlex.quote(py_code)} {shlex.quote(marker_b64)} {shlex.quote(eff_inner)}"
+        res = self.run(py_wrapper, timeout=timeout)
+        out_txt = res.stdout or ""
+        idx = out_txt.rfind(marker_b64)
+        if idx != -1:
+            payload = out_txt[idx + len(marker_b64) :].strip()
+            try:
+                return res.exit_code, base64.b64decode(payload.encode("ascii"), validate=True), res.stderr.encode("utf-8")
+            except (ValueError, UnicodeEncodeError):
+                return res.exit_code, out_txt.encode("utf-8"), res.stderr.encode("utf-8")
+        return res.exit_code, out_txt.encode("utf-8"), res.stderr.encode("utf-8")
+
+    def _file_op(
+        self,
+        action: str,
+        rel_path: str = "",
+        *,
+        content: str | None = None,
+        pattern: str | None = None,
+        max_bytes: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean_rel = _validate_rel_path(rel_path) if rel_path else ""
+        body: dict[str, Any] = {"project_id": self.project_id, "path": clean_rel}
+        if content is not None:
+            body["content"] = content
+        if pattern is not None:
+            body["pattern"] = pattern
+        if max_bytes is not None:
+            body["max_bytes"] = int(max_bytes)
+        if options:
+            body["options"] = dict(options)
+        path = f"/api/mesh/nodes/{quote(self.node_id, safe='')}/files/{quote(action, safe='')}"
+        status, data = self._request_json("POST", path, body)
+        if status == 403:
+            raise PermissionError(str(data.get("error") or "forbidden"))
+        if status == 404:
+            raise FileNotFoundError(str(data.get("error") or f"not found: {clean_rel}"))
+        if status >= 400:
+            raise RuntimeError(str(data.get("error") or f"mesh file {action} HTTP {status}"))
+        return data
+
+    def read_file_result(self, rel_path: str, *, max_bytes: int = 262_144) -> dict[str, Any]:
+        return self._file_op("read", rel_path, max_bytes=max_bytes)
+
+    def read_file(self, rel_path: str, *, max_bytes: int = 262_144) -> str:
+        res = self.read_file_result(rel_path, max_bytes=max_bytes)
+        return str(res.get("content") or "")
+
+    def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
+        return self._file_op("write", rel_path, content=content)
+
+    def delete_file(self, rel_path: str) -> dict[str, Any]:
+        return self._file_op("delete", rel_path)
+
+    def list_files(self, rel_path: str = "") -> list[dict[str, Any]]:
+        res = self._file_op("list", rel_path)
+        entries = res.get("entries")
+        return list(entries) if isinstance(entries, list) else []
+
+    def stat_file(self, rel_path: str) -> dict[str, Any]:
+        return self._file_op("stat", rel_path)
+
+    def grep_files(
+        self,
+        pattern: str,
+        rel_path: str = "",
+        **options: Any,
+    ) -> list[dict[str, Any]]:
+        res = self._file_op("grep", rel_path, pattern=pattern, options=options or None)
+        matches = res.get("matches")
+        return list(matches) if isinstance(matches, list) else []
+
+    def code_graph(
+        self,
+        cg_action: str,
+        query: str = "",
+        *,
+        rel_path: str = "",
+        kind: str | None = None,
+        depth: int = 2,
+        limit: int = 50,
+        changed_files: list[str] | None = None,
+    ) -> dict[str, Any]:
+        opts: dict[str, Any] = {
+            "cg_action": cg_action,
+            "query": query,
+            "depth": int(depth),
+            "limit": int(limit),
+        }
+        if kind is not None:
+            opts["kind"] = kind
+        if changed_files is not None:
+            opts["changed_files"] = list(changed_files)
+        return self._file_op("code-graph", rel_path, pattern=query, options=opts)
+
+    def lsp_query(
+        self,
+        lsp_action: str,
+        rel_path: str,
+        *,
+        line: int = 1,
+        column: int = 1,
+        query: str = "",
+    ) -> dict[str, Any]:
+        return self._file_op(
+            "lsp",
+            rel_path,
+            pattern=query,
+            options={"lsp_action": lsp_action, "line": int(line), "column": int(column), "query": query},
+        )
+
+    def diff(self) -> list[dict[str, str]]:
+        res = self._file_op("diff", "")
+        raw_patch = str(res.get("patch") or res.get("diff") or "")
+        if not raw_patch.strip():
+            return []
+        return [{"path": self.project_id, "patch": raw_patch}]
+
+    def pty_stream_spec(
+        self,
+        command: str = "/bin/sh",
+        *,
+        cols: int = 120,
+        rows: int = 36,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        del cwd
+        argv = shlex.split(command) if command else ["/bin/sh"]
+        path = f"/api/mesh/nodes/{quote(self.node_id, safe='')}/pty"
+        status, data = self._request_json(
+            "POST",
+            path,
+            {"project_id": self.project_id, "cols": int(cols), "rows": int(rows), "command": argv},
+        )
+        if status >= 400:
+            raise RuntimeError(str(data.get("error") or f"mesh pty spawn HTTP {status}"))
+        return data
+
+    def forward_port(self, container_port: int, host_port: int | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "target_node_id": self.node_id,
+            "remote_port": int(container_port),
+        }
+        if host_port is not None:
+            body["local_port"] = int(host_port)
+        status, data = self._request_json("POST", "/api/mesh/tunnels", body)
+        if status >= 400:
+            raise RuntimeError(str(data.get("error") or f"mesh port tunnel HTTP {status}"))
+        return data
+
+
+def _checkpoint_inspect_mesh(uri: str) -> dict[str, Any]:
+    target = parse_mesh_uri(uri)
+    if not target.rel_path:
+        return {"kind": "unavailable"}
+    backend = MeshExecutionBackend(target.node_id, target.project_id)
+    try:
+        st = backend.stat_file(target.rel_path)
+    except FileNotFoundError:
+        return {"kind": "mesh_absent"}
+    if not st.get("exists", False):
+        return {"kind": "mesh_absent"}
+    if st.get("is_dir"):
+        return {"kind": "unavailable"}
+    res = backend.read_file_result(target.rel_path)
+    if bool(res.get("truncated")):
+        return {"kind": "unavailable"}
+    content_str = str(res.get("content") or "")
+    raw_bytes = content_str.encode("utf-8")
+    expected_bytes = res.get("bytes")
+    if (
+        isinstance(expected_bytes, int) and expected_bytes != len(raw_bytes)
+    ) or ("\ufffd" in content_str and expected_bytes is not None):
+        return {"kind": "unavailable"}
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    return {
+        "kind": "mesh_file",
+        "digest": f"sha256:{digest}",
+        "size": len(raw_bytes),
+        "raw_bytes": raw_bytes,
+    }
+
+
+def _checkpoint_apply_mesh(uri: str, payload: bytes | None) -> None:
+    target = parse_mesh_uri(uri)
+    if not target.rel_path:
+        raise OSError(f"mesh URI missing file path: {uri!r}")
+    backend = MeshExecutionBackend(target.node_id, target.project_id)
+    if payload is None:
+        backend.delete_file(target.rel_path)
+        return
+    backend.write_file(target.rel_path, payload.decode("utf-8", errors="replace"))
+
+
+def _install_checkpoint_mesh_io() -> None:
+    try:
+        from openprogram.state.store.snapshot.checkpoint.store import register_checkpoint_mesh_io
+
+        register_checkpoint_mesh_io({"inspect": _checkpoint_inspect_mesh, "apply": _checkpoint_apply_mesh})
+    except Exception:
+        _log.debug("checkpoint mesh IO registration skipped", exc_info=True)
+
+
+_install_checkpoint_mesh_io()
+
+
+__all__ = [
+    "MeshExecutionBackend",
+    "MeshRelayRpcHook",
+    "MeshSubagentRunnerHook",
+    "MeshTarget",
+    "format_mesh_uri",
+    "get_mesh_relay_rpc_hook",
+    "get_mesh_subagent_runner",
+    "notify_local_workspace_mutated",
+    "parse_mesh_uri",
+    "register_mesh_relay_rpc_hook",
+    "register_mesh_subagent_runner",
+    "register_mesh_sync_trigger",
+]

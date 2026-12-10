@@ -37,11 +37,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
-import random
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Optional
+from urllib.parse import unquote, urlsplit
 
 from openprogram.models.auth.selection import (
     QUOTA_HOLD_MS,
@@ -173,7 +175,123 @@ def _quota_until(provider: str, cred: Credential, outcome: Outcome) -> int:
 _REASON_TEXT = {
     "rate_limit": "hit a rate limit", "quota": "used up its quota",
     "auth": "was refused", "model": "cannot use this model",
+    "server": "returned a server error", "network": "was unreachable",
 }
+
+_MESH_METADATA_NETS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("fd00:ec2::/32"),
+)
+_STATUS_IN_MSG_RE = re.compile(r"\b(401|402|403|429|500|502|503|504|529)\b")
+
+
+def _is_verified_mesh_inference_url(dep: Any, base_url: str) -> bool:
+    """Allow pinned peer mesh inference URLs while failing closed on metadata/DNS tricks."""
+    from openprogram.host.security.url_policy import URLPolicyError, resolve_all
+
+    dep_id = str(getattr(dep, "deployment_id", "") or "")
+    secret_name = str(getattr(dep, "secret_name", "") or "")
+    if not (dep_id.startswith("mesh_inf_") and secret_name.startswith("MESH_INF_TOK_")):
+        return False
+    parsed = urlsplit(str(base_url or "").strip())
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not host:
+        return False
+    decoded_path = unquote(parsed.path)
+    if ".." in decoded_path.split("/") or "\\" in decoded_path or "\x00" in decoded_path:
+        return False
+
+    def _bad_addr(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        canon = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None else addr
+        return bool(canon.is_unspecified or canon.is_multicast or any(canon in net for net in _MESH_METADATA_NETS))
+
+    try:
+        ip_lit = ipaddress.ip_address(host)
+    except ValueError:
+        ip_lit = None
+
+    is_loopback = (
+        (ip_lit is not None and ip_lit.is_loopback)
+        or host in {"localhost"}
+        or host.endswith(".localhost")
+    )
+    if ip_lit is not None:
+        if _bad_addr(ip_lit):
+            return False
+        if not ip_lit.is_loopback and not (
+            parsed.path.startswith("/api/mesh/inference/proxy/")
+            or parsed.path.startswith("/api/mesh/nodes/")
+        ):
+            return False
+        return True
+
+    if not is_loopback:
+        if not (
+            parsed.path.startswith("/api/mesh/inference/proxy/")
+            or parsed.path.startswith("/api/mesh/nodes/")
+        ):
+            return False
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            answers = resolve_all(host, port)
+            addrs = [ipaddress.ip_address(str(item[4][0]).split("%", 1)[0]) for item in answers]
+        except (URLPolicyError, ValueError, OSError):
+            return False
+        if not addrs or any(_bad_addr(addr) for addr in addrs):
+            return False
+    return True
+
+
+def _classify_stream_error_event(final: Any) -> Outcome:
+    """Classify a yielded ``EventError`` payload into a credential failover ``Outcome``."""
+    from openprogram.models.providers.failures.errors import (
+        _PERMANENT_MARKERS_QUOTA,
+        ErrorReason,
+        LLMError,
+        is_billing_exhausted,
+    )
+
+    err_msg = str(getattr(final, "error_message", "") or "")
+    low = err_msg.lower()
+    status = getattr(final, "error_http_status", None)
+    if not (isinstance(status, int) and not isinstance(status, bool)):
+        m = _STATUS_IN_MSG_RE.search(err_msg)
+        status = int(m.group(1)) if m else None
+    retry_after = getattr(final, "error_retry_after_s", None)
+    if not (isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool)):
+        retry_after = None
+
+    cred_or_quota_issue = (
+        status in (401, 402, 403)
+        or is_billing_exhausted(low)
+        or any(marker in low for marker in _PERMANENT_MARKERS_QUOTA)
+        or any(marker in low for marker in _KEY_REFUSED_MARKERS)
+        or any(marker in low for marker in _MODEL_MARKERS)
+    )
+    if getattr(final, "error_retryable", None) is False and not cred_or_quota_issue:
+        return Outcome("other", status, text=err_msg)
+
+    reason = ErrorReason.UNKNOWN
+    if status == 429 or "rate limit" in low or "too many requests" in low:
+        reason = ErrorReason.RATE_LIMIT
+    elif status in (500, 502, 503, 504, 529) or "overloaded" in low or "service unavailable" in low:
+        reason = ErrorReason.PROVIDER_INTERNAL
+    elif any(tok in low for tok in ("connection", "timeout", "unreachable", "econnreset", "refused")):
+        reason = ErrorReason.TRANSPORT
+    elif status in (401, 403) or "unauthorized" in low or "invalid api key" in low:
+        reason = ErrorReason.AUTHENTICATION
+
+    synthetic = LLMError(
+        message=err_msg,
+        reason=reason,
+        retryable=bool(getattr(final, "error_retryable", False)),
+        http_status=status,
+        retry_after_s=float(retry_after) if retry_after is not None else None,
+    )
+    return classify(synthetic)
 
 
 def _kind_of(event: Any) -> Optional[str]:
@@ -216,11 +334,295 @@ def with_credential(model: Any, opts: Any,
     credential chain) is passed through unchanged."""
     provider = canonical_provider(getattr(model, "provider", "") or "")
     model_id = getattr(model, "id", "") or ""
+    if getattr(opts, "credential", None) is None:
+        from openprogram.models.auth.tenant_resolver import TenantByokPolicyError, resolve_tenant_pool
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+        from openprogram.models.providers.usage_port import call_context
+
+        ctx = call_context()
+        org_id = getattr(ctx, "org_id", None) if ctx is not None else None
+        ws_id = (getattr(ctx, "workspace_id", None) or getattr(ctx, "tenant_id", None)) if ctx is not None else None
+        if org_id or ws_id:
+            try:
+                deps, byok_only = resolve_tenant_pool(provider, org_id=org_id, workspace_id=ws_id)
+            except TenantByokPolicyError as err:
+                raise LLMError(
+                    message=str(err),
+                    reason=ErrorReason.AUTHENTICATION,
+                    retryable=False,
+                    provider=provider,
+                    model=model_id,
+                ) from err
+            if deps or byok_only:
+                return _TenantPoolRun(
+                    provider,
+                    model,
+                    model_id,
+                    opts,
+                    attempt,
+                    org_id=org_id,
+                    workspace_id=ws_id,
+                    byok_only=byok_only,
+                ).events()
     store = get_store()
     if getattr(opts, "credential", None) is not None or not store.get(provider).credentials:
         return attempt(opts)
     run = _Run(provider, model, model_id, opts, attempt)
     return run.events()
+
+
+def ensure_not_blocked_by_byok_only(model: Any, opts: Any) -> None:
+    """Reject pre-supplied platform API keys when the active tenant mandates ``byok_only``."""
+    if getattr(opts, "credential", None) is not None:
+        return
+    from openprogram.models.auth.tenant_resolver import TenantByokPolicyError, resolve_tenant_pool
+    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+    from openprogram.models.providers.usage_port import call_context
+
+    provider = canonical_provider(getattr(model, "provider", "") or "")
+    model_id = getattr(model, "id", "") or ""
+    ctx = call_context()
+    org_id = getattr(ctx, "org_id", None) if ctx is not None else None
+    ws_id = (getattr(ctx, "workspace_id", None) or getattr(ctx, "tenant_id", None)) if ctx is not None else None
+    if not (org_id or ws_id):
+        return
+    try:
+        _, byok_only = resolve_tenant_pool(provider, org_id=org_id, workspace_id=ws_id)
+    except TenantByokPolicyError as err:
+        raise LLMError(
+            message=str(err),
+            reason=ErrorReason.AUTHENTICATION,
+            retryable=False,
+            provider=provider,
+            model=model_id,
+        ) from err
+    if byok_only:
+        raise LLMError(
+            message=f"tenant BYOK-only policy active for provider {provider!r}; caller API key override denied",
+            reason=ErrorReason.AUTHENTICATION,
+            retryable=False,
+            provider=provider,
+            model=model_id,
+        )
+
+
+class _TenantPoolRun:
+    """Failover loop across tenant-scoped BYOK/dedicated upstream deployments."""
+
+    def __init__(
+        self,
+        provider: str,
+        model: Any,
+        model_id: str,
+        opts: Any,
+        attempt: Callable[[Any], AsyncIterator[Any]],
+        *,
+        org_id: str | None,
+        workspace_id: str | None,
+        byok_only: bool,
+    ) -> None:
+        self.provider = provider
+        self.model = model
+        self.model_id = model_id
+        self.opts = opts
+        self.attempt = attempt
+        self.org_id = org_id
+        self.workspace_id = workspace_id
+        self.byok_only = byok_only
+        self.tried: set[str] = set()
+        self.started = False
+        self.notices = 0
+
+    async def events(self):
+        from openprogram.host.security.url_policy import URLPolicyError, URLTrustClass, evaluate_url
+        from openprogram.models.auth.selection import MODEL_BLOCK_MS
+        from openprogram.models.auth.tenant_resolver import (
+            TenantByokPolicyError,
+            get_deployment_rate_tracker,
+            select_tenant_deployment,
+        )
+        from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+
+        def _record_tenant_failure(dep_id: str, outcome: Outcome) -> None:
+            now = _now_ms()
+            if outcome.kind == "rate_limit":
+                until = now + int((outcome.retry_after_s or 60.0) * 1000)
+                tracker.record_cooldown(dep_id, until)
+            elif outcome.kind == "quota":
+                until = int(outcome.resets_at * 1000) if outcome.resets_at else now + QUOTA_HOLD_MS
+                tracker.record_cooldown(dep_id, until)
+            elif outcome.kind in {"auth", "model"}:
+                tracker.record_cooldown(dep_id, now + MODEL_BLOCK_MS)
+            elif outcome.kind in {"server", "network"}:
+                from ..failures.circuit_breaker import get_circuit_breaker
+
+                get_circuit_breaker().record_failure(self.provider, self.model_id)
+                tracker.record_cooldown(dep_id, now + 15_000)
+
+        tracker = get_deployment_rate_tracker()
+        last_exc: BaseException | None = None
+        last_error_event: Any = None
+        last_cred_label: str | None = None
+        last_outcome: Outcome | None = None
+
+        while True:
+            try:
+                resolved = await asyncio.to_thread(
+                    select_tenant_deployment,
+                    self.provider,
+                    org_id=self.org_id,
+                    workspace_id=self.workspace_id,
+                    exclude=frozenset(self.tried),
+                )
+            except TenantByokPolicyError as err:
+                raise LLMError(
+                    message=str(err),
+                    reason=ErrorReason.AUTHENTICATION,
+                    retryable=False,
+                    provider=self.provider,
+                    model=self.model_id,
+                ) from err
+
+            if resolved is None:
+                if not self.byok_only and not self.started and get_store().get(self.provider).credentials:
+                    async for event in _Run(
+                        self.provider, self.model, self.model_id, self.opts, self.attempt
+                    ).events():
+                        yield event
+                    return
+                if last_error_event is not None and last_exc is None:
+                    yield last_error_event
+                    return
+                if last_exc is not None:
+                    raise last_exc
+                raise LLMError(
+                    message=f"no usable tenant credential for provider {self.provider!r}",
+                    reason=ErrorReason.AUTHENTICATION,
+                    retryable=False,
+                    provider=self.provider,
+                    model=self.model_id,
+                )
+
+            dep = resolved.deployment
+            cred = resolved.credential
+            if resolved.base_url:
+                mesh_url_ok = await asyncio.to_thread(_is_verified_mesh_inference_url, dep, resolved.base_url)
+            else:
+                mesh_url_ok = True
+            if resolved.base_url and not mesh_url_ok:
+                try:
+                    await asyncio.to_thread(
+                        evaluate_url,
+                        "tenant_provider_pool",
+                        "POST",
+                        resolved.base_url,
+                        trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+                        allowed_schemes=frozenset({"https"}),
+                        allowed_methods=frozenset({"POST"}),
+                    )
+                except URLPolicyError as uerr:
+                    self.tried.add(dep.deployment_id)
+                    last_exc = LLMError(
+                        message=f"tenant deployment base_url rejected by URL policy: {uerr}",
+                        reason=ErrorReason.AUTHENTICATION,
+                        retryable=False,
+                        provider=self.provider,
+                        model=self.model_id,
+                    )
+                    last_cred_label = cred.display_label()
+                    last_outcome = None
+                    continue
+
+            if tracker.try_reserve(dep) is None:
+                self.tried.add(dep.deployment_id)
+                last_cred_label = cred.display_label()
+                last_outcome = None
+                continue
+
+            if last_cred_label and last_outcome is not None:
+                from openprogram.models.providers.types import AssistantMessage, EventStart
+
+                self.notices += 1
+                if not self.started:
+                    self.started = True
+                    yield EventStart(partial=AssistantMessage.empty(self.model))
+                yield _notice(
+                    self.notices,
+                    "credential",
+                    f"Switched to {cred.display_label()}: {last_cred_label} "
+                    f"{_REASON_TEXT.get(last_outcome.kind, 'failed')}",
+                    credential={
+                        "to": cred.display_label(),
+                        "from": last_cred_label,
+                        "cause": last_outcome.kind,
+                    },
+                )
+
+            sent_lease = lease(cred)
+            eff_opts = self.opts.model_copy(
+                update={"api_key": sent_lease.auth_value, "credential": sent_lease}
+            )
+            shown = False
+            failed_over = False
+            try:
+                async for event in self.attempt(eff_opts):
+                    kind = _kind_of(event)
+                    final = _final_of(event)
+                    if kind == "start":
+                        if self.started:
+                            continue
+                        self.started = True
+                    elif kind not in {"retry", "error"}:
+                        shown = True
+                    if kind == "error" and final is not None and not shown and not _cancelled(self.opts):
+                        outcome = _classify_stream_error_event(final)
+                        if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
+                            _record_tenant_failure(dep.deployment_id, outcome)
+                            self.tried.add(dep.deployment_id)
+                            last_error_event = event
+                            last_exc = None
+                            last_cred_label = cred.display_label()
+                            last_outcome = outcome
+                            failed_over = True
+                            break
+                    if final is not None:
+                        try:
+                            final.credential_id = sent_lease.credential_id
+                            final.billing_mode = resolved.billing_mode
+                            final.markup_bps = int(resolved.markup_bps)
+                        except (AttributeError, ValueError):
+                            pass
+                        if kind == "done":
+                            from ..failures.circuit_breaker import get_circuit_breaker
+
+                            get_circuit_breaker().record_success(self.provider, self.model_id)
+                            tracker.clear_cooldown(dep.deployment_id)
+                            u = getattr(final, "usage", None)
+                            if u is not None:
+                                toks = int(getattr(u, "total_tokens", 0) or 0) or (
+                                    int(getattr(u, "input", 0) or 0)
+                                    + int(getattr(u, "output", 0) or 0)
+                                    + int(getattr(u, "cache_read", 0) or 0)
+                                    + int(getattr(u, "cache_write", 0) or 0)
+                                )
+                                if toks > 0:
+                                    tracker.record_tokens(dep.deployment_id, toks)
+                    yield event
+                if not failed_over:
+                    return
+            except Exception as exc:
+                if _cancelled(self.opts) or shown:
+                    raise
+                outcome = classify(exc)
+                if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
+                    _record_tenant_failure(dep.deployment_id, outcome)
+                else:
+                    raise
+                self.tried.add(dep.deployment_id)
+                last_exc = exc
+                last_error_event = None
+                last_cred_label = cred.display_label()
+                last_outcome = outcome
 
 
 class _Run:
@@ -386,6 +788,8 @@ class _Run:
                         except (AttributeError, ValueError):
                             pass
                         if kind == "done":
+                            from ..failures.circuit_breaker import get_circuit_breaker
+                            get_circuit_breaker().record_success(self.provider, self.model_id)
                             await asyncio.to_thread(succeeded, self.provider, cred.id)
                     yield event
                 return
@@ -401,7 +805,13 @@ class _Run:
                     raise
                 if action == "same":
                     rate_retry_used = True
-                    await asyncio.sleep(outcome.retry_after_s or 0)
+                    from ..http_transport.deadline import expired, remaining
+                    from ..streams.stream_retry import _sleep_unless_aborted
+                    wait_s = outcome.retry_after_s or 0.0
+                    left = remaining()
+                    if expired() or (left is not None and left <= wait_s):
+                        raise
+                    await _sleep_unless_aborted(wait_s, lambda: _cancelled(self.opts))
                     self.lease, self.inner = self._start(cred)
                 elif action == "refreshed":
                     refresh_used = True
@@ -412,8 +822,14 @@ class _Run:
                 elif action == "server":
                     if governed or server_tries >= SERVER_RETRIES:
                         raise
+                    from ..http_transport.deadline import expired, remaining
+                    from ..streams.stream_retry import _sleep_unless_aborted, stream_backoff_seconds
                     server_tries += 1
-                    await asyncio.sleep(min(8.0, (2 ** server_tries) * 0.5 + random.random()))
+                    wait_s = min(8.0, stream_backoff_seconds(server_tries - 1))
+                    left = remaining()
+                    if expired() or (left is not None and left <= wait_s):
+                        raise
+                    await _sleep_unless_aborted(wait_s, lambda: _cancelled(self.opts))
                     self.lease, self.inner = self._start(cred)
                 else:  # next
                     rate_retry_used = refresh_used = False
@@ -493,6 +909,8 @@ class _Run:
             block_model(provider, cred.id, self.model_id, message=outcome.text)
             return "next"
         if outcome.kind == "server":
+            from ..failures.circuit_breaker import get_circuit_breaker
+            get_circuit_breaker().record_failure(provider, self.model_id)
             return "server"
         return "raise"
 

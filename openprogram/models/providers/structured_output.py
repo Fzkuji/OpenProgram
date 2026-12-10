@@ -201,6 +201,85 @@ def _bounded_pointer(pointer: str, max_length: int = 512) -> str:
     return pointer if len(pointer) <= max_length else ""
 
 
+def _strip_trailing_commas(raw: str) -> str:
+    """Remove trailing commas before `}` or `]` outside JSON string literals."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    n = len(raw)
+    i = 0
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and raw[j] in " \t\r\n":
+                j += 1
+            if j < n and raw[j] in ("}", "]"):
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def repair_json_candidate(raw_text: str) -> str:
+    """Deterministic zero-cost JSON normalization before falling back to LLM repair."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return text
+    # 1) Strip fenced markdown blocks like ```json ... ```
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
+    if fence:
+        text = fence.group(1).strip()
+    # 2) Check fast path before heuristic slicing
+    candidate = text
+    # 3) If surrounded by prose, extract outermost {...} or [...]
+    if not (candidate.startswith("{") and candidate.endswith("}")) and not (
+        candidate.startswith("[") and candidate.endswith("]")
+    ):
+        obj_start, obj_end = candidate.find("{"), candidate.rfind("}")
+        arr_start, arr_end = candidate.find("["), candidate.rfind("]")
+        if obj_start != -1 and obj_end > obj_start and (arr_start == -1 or obj_start < arr_start):
+            candidate = candidate[obj_start : obj_end + 1]
+        elif arr_start != -1 and arr_end > arr_start:
+            candidate = candidate[arr_start : arr_end + 1]
+    # 4) Remove trailing commas before closing '}' or ']' outside string literals
+    cleaned = _strip_trailing_commas(candidate)
+    try:
+        json.loads(cleaned, parse_constant=_reject_constant)
+        return cleaned
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return text
+
+
+def parse_and_validate_json_with_repair(raw: str, output: JsonSchemaOutput) -> Any:
+    """Parse JSON with deterministic zero-cost repair first, then schema validate."""
+    try:
+        return parse_and_validate_json(raw, output)
+    except StructuredOutputValidationError as exc:
+        if exc.code != "invalid_json":
+            raise
+        repaired = repair_json_candidate(raw)
+        if repaired == raw:
+            raise
+        return parse_and_validate_json(repaired, output)
+
+
 def parse_and_validate_json(raw: str, output: JsonSchemaOutput) -> Any:
     """Parse one complete JSON value and validate it against the original schema."""
     try:

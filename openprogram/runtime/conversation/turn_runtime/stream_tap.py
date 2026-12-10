@@ -187,6 +187,18 @@ def make_stream_tap(
     # every delta made a long reply's log grow with the square of its size.
     persisted: dict = {"written": False, "count": 0, "tail": None, "output": "", "changed_from": None,
                        "split": None}
+    block_utf16_lens: list[int] = [utf16_length(b.get("text") or "") for b in blocks]
+    block_item_ids: list[str] = [block_item_id(blocks, i) for i in range(len(blocks))]
+    open_has_bracket: list[bool] = ["[" in (b.get("text") or "") for b in blocks]
+    extra_dirty_chars = 0
+    fast_append_delta: str | None = None
+
+    def _sync_block_caches_on_append() -> None:
+        blk = blocks[-1]
+        text = blk.get("text") or ""
+        block_utf16_lens.append(utf16_length(text) if text else 0)
+        block_item_ids.append(block_item_id(blocks, len(blocks) - 1))
+        open_has_bracket.append("[" in text)
 
     def _changed(index: int) -> None:
         """Block ``index`` changed other than by text added to the open block."""
@@ -231,10 +243,16 @@ def make_stream_tap(
         count, length = response_start
         changed = len(blocks) > count
         del blocks[count:]
+        del block_utf16_lens[count:]
+        del block_item_ids[count:]
+        del open_has_bracket[count:]
         if count and blocks[count - 1].get("type") in ("text", "thinking"):
             text = blocks[count - 1]["text"]
             if len(text) > length:
-                blocks[count - 1]["text"] = text[:length]
+                truncated = text[:length]
+                blocks[count - 1]["text"] = truncated
+                block_utf16_lens[count - 1] = utf16_length(truncated)
+                open_has_bracket[count - 1] = "[" in truncated
                 changed = True
         if changed:
             _changed(max(count - 1, 0))
@@ -271,20 +289,27 @@ def make_stream_tap(
             segment_due.clear()
 
     def flush(*, quiet: bool = False) -> None:
-        nonlocal dirty
+        nonlocal dirty, extra_dirty_chars, fast_append_delta
         if not dirty or not placeholder_inserted:
             return
         try:
             # A marker the model wrote is not a file the turn attached
             # (those are added at the end, send_file.with_attachments);
             # a reply cut off here (a worker restart) keeps this text.
-            output = markers_as_names(reply_text(blocks))
+            if fast_append_delta is not None and persisted["written"]:
+                output = persisted["output"] + fast_append_delta
+            else:
+                output = markers_as_names(reply_text(blocks))
+            fast_append_delta = None
             fields = {
                 "output": output,
-                "metadata": {**_memory_stamp(req), "extra": json.dumps({
-                    **extra,
-                    "blocks": blocks, "stream_seq": stream_seq,
-                }, default=str)},
+                "metadata": {
+                    **_memory_stamp(req),
+                    "extra": json.dumps({
+                        **extra,
+                        "blocks": blocks, "stream_seq": stream_seq,
+                    }, default=str),
+                },
             }
             if persisted["written"]:
                 store.update_stream_progress(req.session_id, assistant_msg_id, change=_stream_change(output),
@@ -296,6 +321,8 @@ def make_stream_tap(
             _remember(output)
             dirty = False
         except Exception:
+            fast_append_delta = None
+            _changed(max(len(blocks) - 1, 0))
             _log.warning("failed to persist chat progress for session %s", req.session_id, exc_info=True)
 
     def _owns(payload: dict) -> bool:
@@ -325,7 +352,7 @@ def make_stream_tap(
         on_event(env)
 
     def _persist(env: dict) -> None:
-        nonlocal dirty, response_start
+        nonlocal dirty, response_start, extra_dirty_chars, fast_append_delta
         if not placeholder_inserted:
             return
         try:
@@ -338,6 +365,7 @@ def make_stream_tap(
                 if not any(b.get("type") == "steering" and b.get("message_id") == payload.get("msg_id") for b in blocks):
                     blocks.append({"type":"steering", "message_id":payload["msg_id"],
                                    "text":payload.get("content", ""), "timestamp":payload.get("timestamp")})
+                    _sync_block_caches_on_append()
                     response_start = _tail()
                     dirty = True
                     flush()
@@ -371,13 +399,16 @@ def make_stream_tap(
                         break
                 return
             if etype in {"thinking", "text", "tool_use", "tool_result"}:
+                fast_append_delta = None
                 if etype in {"thinking", "text"}:
                     delta = evt.get("text") or ""
-                    if blocks and blocks[-1].get("type") == etype:
-                        offset = utf16_length(blocks[-1]["text"])
+                    was_open = bool(blocks and blocks[-1].get("type") == etype)
+                    if was_open:
+                        offset = block_utf16_lens[-1]
                     else:
                         offset = 0
                         blocks.append({"type": etype, "text": "", **owner})
+                        _sync_block_caches_on_append()
                     if etype == "text" and delta and not blocks[-1]["text"]:
                         # The first text of a passage after a tool call,
                         # reasoning or a steering message: a client that
@@ -386,10 +417,21 @@ def make_stream_tap(
                         separator = opening_separator(blocks, len(blocks) - 1, delta)
                         if separator:
                             evt["separator"] = separator
-                    blocks[-1]["text"] += delta
+                    prev_text = blocks[-1]["text"]
+                    blocks[-1]["text"] = prev_text + delta
+                    if delta:
+                        block_utf16_lens[-1] += utf16_length(delta)
+                        if "[" in delta:
+                            open_has_bracket[-1] = True
+                        extra_dirty_chars += len(delta)
+                    if persisted["written"] and persisted["changed_from"] is None and was_open and persisted["count"] == len(blocks):
+                        if etype == "thinking":
+                            fast_append_delta = fast_append_delta if fast_append_delta is not None else ""
+                        elif prev_text and not open_has_bracket[-1]:
+                            fast_append_delta = (fast_append_delta or "") + delta
                     payload.update(
                         row_id=assistant_msg_id,
-                        item_id=block_item_id(blocks, len(blocks) - 1),
+                        item_id=block_item_ids[-1],
                         item_index=len(blocks) - 1,
                         offset=offset,
                         **{key: blocks[-1][key] for key in ("task", "step") if blocks[-1].get(key)},
@@ -406,6 +448,7 @@ def make_stream_tap(
                         if evt.get("provider_executed"):
                             card["provider_executed"] = True
                         blocks.append(card)
+                        _sync_block_caches_on_append()
                         if evt.get("task_effect") is not None:
                             # Its ``task_progress`` moved the reply before it ran.
                             _apply_effect(len(blocks) - 1, evt["task_effect"])
@@ -444,6 +487,7 @@ def make_stream_tap(
                                 "is_error": bool(evt.get("is_error")),
                                 "outcome": evt.get("outcome"), **owner,
                             })
+                            _sync_block_caches_on_append()
                 if etype in {"tool_use", "tool_result"} and not evt.get("provider_executed"):
                     # Local tools run after a response ended; the next one starts here.
                     response_start = _tail()
@@ -454,7 +498,7 @@ def make_stream_tap(
                     if blocks[index].get("type") == "text":
                         blocks[index]["citations"] = list(evt["citations"])
                         _changed(index)
-                        payload.update(row_id=assistant_msg_id, item_id=block_item_id(blocks, index))
+                        payload.update(row_id=assistant_msg_id, item_id=block_item_ids[index])
                         dirty = True
                         flush()
                         break

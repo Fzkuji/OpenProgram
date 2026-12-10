@@ -65,7 +65,7 @@ def register(app):
     watch_config()
 
     @app.get("/api/system/version")
-    async def get_system_version_api():
+    def get_system_version_api():
         from openprogram.operations.self_update.github_release import availability
         from openprogram.operations.self_update.github_release.detect import detect_install_method, update_route
 
@@ -114,9 +114,9 @@ def register(app):
             return JSONResponse(content={"error": "session not found"}, status_code=404)
         # Authority comes from the authenticated connection only. A body-supplied
         # "authority" is a forgery attempt and is refused, never merged in.
-        auth_state = getattr(request.app.state, "owner_auth", None)
-        authority = getattr(auth_state, "authority", None)
-        if authority is None or set(body) != {"limits", "base_revision"}:
+        req_state = request.scope.get("state") if isinstance(request.scope, dict) else None
+        authority = req_state.get("authority") if isinstance(req_state, dict) else None
+        if authority is None or authority.get("speaker_kind") == "api_key" or set(body) != {"limits", "base_revision"}:
             return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403)
         try:
             from openprogram.runtime.jobs.resource_governance import save_session_resource_limits
@@ -137,7 +137,7 @@ def register(app):
             return JSONResponse(content={"error": str(exc)}, status_code=400)
 
     @app.get("/api/config")
-    async def get_config():
+    def get_config():
         from openprogram.models.auth.services import SERVICES, stored_key
         masked = {}
         for svc in SERVICES:
@@ -149,7 +149,7 @@ def register(app):
     # /api/settings — the schema-driven settings the TUI panel + `openprogram
     # config` use, mirrored over REST so the web pages render the SAME source.
     @app.get("/api/settings")
-    async def get_settings_api(scope: str = ""):
+    def get_settings_api(scope: str = ""):
         from openprogram.state.settings import get_settings
         # A page reads only its own rows: Memory, or the editor rows the
         # prompt inputs follow (``editor.vim_mode``).
@@ -239,7 +239,7 @@ def register(app):
             )
 
         from openprogram.models.auth.services import remove_key
-        remove_key(env_var)
+        await asyncio.to_thread(remove_key, env_var)
         return Response(status_code=204)
 
     @app.post("/api/config/verify")

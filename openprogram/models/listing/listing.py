@@ -254,6 +254,8 @@ def _list_providers() -> list[dict[str, Any]]:
         synthesized_env_var,
     )
     from .setup_hints import _setup_hint
+    from openprogram.models.providers.catalog.local import is_local_provider
+    from openprogram.models.providers.catalog.remote_port import is_remote
     from openprogram.models.providers.catalog.sources import models_dev
     from openprogram.models.providers.settings.storage import _read_providers_cfg
     from .fetchers import _load_fetcher
@@ -273,8 +275,6 @@ def _list_providers() -> list[dict[str, Any]]:
         it into tier 1; a custom provider's registered rows do the same), so
         any field computed per-tier eventually diverges — that's the bug class
         62483bac fixed twice and this helper closes for good."""
-        from openprogram.models.providers.catalog.local import is_local_provider
-        from openprogram.models.providers.catalog.remote_port import is_remote
         local = is_local_provider(pid)
         custom = pcfg.get("source") == "custom"
         e: dict[str, Any] = {

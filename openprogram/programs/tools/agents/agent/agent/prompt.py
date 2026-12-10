@@ -42,13 +42,17 @@ DESCRIPTION = (
     "  prompt: the task. With start_from='fresh' this is ALL the agent sees.\n"
     "  description: short name (a few words), shown as written; "
     "send_message(to=...) reaches the agent by it.\n"
-    "  agent: the saved Agent to run, by name or id (see the list below). "
-    "Defaults to your own Agent. Its model and tools come from that Agent.\n"
+    "  agent: a saved Agent or installed external harness ('codex', 'claude-code', "
+    "'antigravity', 'cursor', 'gemini-cli', 'deepseek-harness', 'hermes'); "
+    "defaults to your own Agent.\n"
     "  start_from: 'fresh' (default), 'fork', or 'SID:MSG_ID'.\n"
     "  run_in_background: true returns at once; the result is pushed to you.\n"
     "  isolation: 'worktree', 'none', or empty for the default rule.\n"
     "  archive_when_done: true archives the agent once its result is back; "
-    "otherwise it stays for follow-up messages."
+    "otherwise it stays for follow-up messages.\n"
+    "  new_session: true creates a standalone managed session (shown in the "
+    "sidebar and list_agents scope='all', addressable via send_message).\n"
+    "  working_dir: optional folder for a standalone session (with new_session=true)."
 )
 
 

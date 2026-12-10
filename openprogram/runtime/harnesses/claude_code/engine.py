@@ -153,6 +153,7 @@ class ClaudeCodeEngine:
 
     provider = PROVIDER
     label = "Claude Code"
+    keeps_helper_threads_apart = True
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:
@@ -202,6 +203,7 @@ class ClaudeTurn:
         self.held_id: Optional[str] = None  # the last message sent mid-turn that Claude Code took
         self.inited = False  # the process announced its session
         self.fresh = False  # the session could not be resumed: this turn starts a new one
+        self.thread_key = handoff.thread_key(req, history)
 
     # -- frames and blocks ------------------------------------------------
 
@@ -290,7 +292,7 @@ class ClaudeTurn:
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = handoff.branch_key(self.req)
+        key = self.thread_key
         records = handoff.read_records(db, self.req.session_id, PROVIDER)
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         if self.fresh:
@@ -361,7 +363,7 @@ class ClaudeTurn:
         return model[len(GATEWAY_PREFIX):] if model.startswith(GATEWAY_PREFIX) else None
 
     def _chat_key(self) -> str:
-        return f"{self.req.session_id}:{handoff.branch_key(self.req)}"
+        return f"{self.req.session_id}:{self.thread_key}"
 
     @staticmethod
     def _tiers() -> dict:
@@ -492,7 +494,7 @@ class ClaudeTurn:
     def _open(self, binary: str) -> tuple[client.Live, Optional[str]]:
         """The conversation's running Claude Code, started or reused, and the handoff."""
         identity, session_args, note = self._plan()
-        key = f"{self.req.session_id}:{handoff.branch_key(self.req)}"
+        key = f"{self.req.session_id}:{self.thread_key}"
         # on OpenProgram's model the launch file blanks any key of its own;
         # the marker restarts a process moving onto, off or along the gateway
         env = self._gateway_marker() if self._gateway_ref() else _key_env(self.config_dir)
@@ -575,7 +577,7 @@ class ClaudeTurn:
         if binary is None:
             raise LLMError(message="Claude Code is not installed on this computer.",
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
-        key = f"{self.req.session_id}:{handoff.branch_key(self.req)}"
+        key = f"{self.req.session_id}:{self.thread_key}"
         client.pool().wait_closed(key, self.cancel_event)
         self._wait_for_app()
         if self.cancel_event.is_set():
@@ -739,7 +741,7 @@ class ClaudeTurn:
         try:
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
-            key = handoff.branch_key(self.req)
+            key = self.thread_key
             record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}
             own = list(record.get("own_turns") or []) if record.get("thread_id") == self.session_id else []
             own = (own + [u for u in self.own if u not in own])[-_OWN_TURNS_KEPT:]

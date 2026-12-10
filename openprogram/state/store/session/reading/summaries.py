@@ -27,7 +27,9 @@ def summary_covers_ids(node: "Call") -> Optional[list[str]]:
 
 def active_summary_for_chain(graph: "Graph | Iterable[Call]",
                              chain_ids: Iterable[str],
-                             retracted: Optional[Iterable[str]] = None) -> Optional["Call"]:
+                             retracted: Optional[Iterable[str]] = None,
+                             *,
+                             max_seq: Optional[int] = None) -> Optional["Call"]:
     """The summary a chain reads in place of the turns it covers, or None.
 
     The one rule every reader of "which summary is in effect" calls:
@@ -60,6 +62,8 @@ def active_summary_for_chain(graph: "Graph | Iterable[Call]",
     best = None
     best_key = None
     for node in nodes:
+        if max_seq is not None and node.seq > max_seq:
+            continue
         if node.id in gone or node.id in position:
             continue
         covers = summary_covers_ids(node)

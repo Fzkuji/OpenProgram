@@ -9,7 +9,7 @@ import argparse
 
 
 def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
-    """Register ``projects``, ``harnesses``, ``models``, and ``scheduler`` subparsers."""
+    """Register ``projects``, ``harnesses``, ``models``, ``scheduler``, and ``mesh`` subparsers."""
     # ---- projects ----------------------------------------------------------
     p_projects = sub.add_parser(
         "projects",
@@ -189,7 +189,60 @@ def add_core_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
     p_s_remove.add_argument("task_id", help="Scheduled task ID")
     p_s_remove.add_argument("--json", action="store_true", help="Emit JSON")
 
-    return (p_projects, p_harnesses, p_models, p_scheduler)
+    # ---- mesh --------------------------------------------------------------
+    p_mesh = sub.add_parser(
+        "mesh",
+        help="Manage serverless P2P multi-computer mesh networking, sync, tunnels, and remote exec",
+    )
+    mesh_sub = p_mesh.add_subparsers(dest="mesh_verb", metavar="verb")
+
+    p_ms_status = mesh_sub.add_parser("status", help="Show local node identity, peer counts, and P2P UDP status")
+    p_ms_status.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_peers = mesh_sub.add_parser("peers", help="List paired mesh peers and active routes")
+    p_ms_peers.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_invite = mesh_sub.add_parser("invite", help="Create a serverless op2p://v1 invite URI")
+    p_ms_invite.add_argument("--ttl", type=float, default=600.0, help="Invite validity in seconds (default: 600)")
+    p_ms_invite.add_argument("--probe", action="store_true", help="Run STUN/IPv6 NAT probe before minting candidates")
+    p_ms_invite.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_join = mesh_sub.add_parser("join", help="Join a peer via op2p:// URI, pairing link, or URL")
+    p_ms_join.add_argument("target", help="op2p://v1/... invite URI or remote URL/link")
+    p_ms_join.add_argument("--code", default=None, help="Pairing code when joining via HTTP URL")
+    p_ms_join.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_sync = mesh_sub.add_parser("sync", help="Trigger delta sync with one or all mesh peers")
+    p_ms_sync.add_argument("--peer", default=None, help="Specific peer node_id to sync")
+    p_ms_sync.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_exec = mesh_sub.add_parser("exec", help="Execute a command on a local or paired remote computer")
+    p_ms_exec.add_argument("--node", default=None, help="Target peer node_id (defaults to local node)")
+    p_ms_exec.add_argument("--project", default="default", help="Project ID (default: default)")
+    p_ms_exec.add_argument("--timeout", type=float, default=30.0, help="Command timeout in seconds (default: 30)")
+    p_ms_exec.add_argument("--json", action="store_true", help="Emit JSON")
+    p_ms_exec.add_argument("command", nargs=argparse.REMAINDER, help="Command tokens to execute")
+
+    p_ms_handoff = mesh_sub.add_parser("handoff", help="Transfer a live session and working diff to another computer")
+    p_ms_handoff.add_argument("session_id", help="Session ID to transfer")
+    p_ms_handoff.add_argument("target_node_id", help="Destination peer node_id")
+    p_ms_handoff.add_argument("--no-diff", action="store_true", help="Skip exporting current git diff patch")
+    p_ms_handoff.add_argument("--apply-patch", action="store_true", help="Apply git patch automatically on destination")
+    p_ms_handoff.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_models = mesh_sub.add_parser("models", help="List shared LLM/GPU models advertised across the mesh")
+    p_ms_models.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_tunnels = mesh_sub.add_parser("tunnels", help="List E2EE mesh port tunnels")
+    p_ms_tunnels.add_argument("--all", action="store_true", help="Include closed tunnels")
+    p_ms_tunnels.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ms_revoke = mesh_sub.add_parser("revoke", help="Revoke and disconnect a paired mesh peer")
+    p_ms_revoke.add_argument("node_id", help="Peer node_id to revoke")
+    p_ms_revoke.add_argument("--reason", default="", help="Audit reason for revocation")
+    p_ms_revoke.add_argument("--json", action="store_true", help="Emit JSON")
+
+    return (p_projects, p_harnesses, p_models, p_scheduler, p_mesh)
 
 
 def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...]:
@@ -400,4 +453,154 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
     p_v_rm = v_sub.add_parser("remove-models", help="Delete downloaded local voice models")
     p_v_rm.add_argument("--json", action="store_true", help="Emit JSON")
 
-    return (p_usage, p_gateway, p_worktrees, p_goals, p_remote, p_voice)
+    # ---- approvals ---------------------------------------------------------
+    p_approvals = sub.add_parser(
+        "approvals",
+        help="Inspect and decide pending approval waits",
+    )
+    app_sub = p_approvals.add_subparsers(dest="approvals_verb", metavar="verb")
+
+    p_ap_pending = app_sub.add_parser("pending", help="List open approval waits")
+    p_ap_pending.add_argument("--session", dest="session_id", default=None, help="Filter by session ID")
+    p_ap_pending.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_ap_decide = app_sub.add_parser("decide", help="Approve or deny an open wait")
+    p_ap_decide.add_argument("wait_id", help="Wait ID")
+    p_ap_decide.add_argument("--decision", choices=["approve", "deny"], required=True, help="Approval decision")
+    p_ap_decide.add_argument("--scope", choices=["once", "session", "always"], default="once", help="Approval grant scope")
+    p_ap_decide.add_argument("--reason", default="", help="Optional decision reason")
+    p_ap_decide.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- analytics ---------------------------------------------------------
+    p_analytics = sub.add_parser(
+        "analytics",
+        help="Inspect recorded traces, prompt versions, and model health",
+    )
+    an_sub = p_analytics.add_subparsers(dest="analytics_verb", metavar="verb")
+
+    p_an_traces = an_sub.add_parser("traces", help="Query persisted execution traces")
+    p_an_traces.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_an_traces.add_argument("--model", default=None, help="Filter by model ID")
+    p_an_traces.add_argument("--prompt-version", default=None, help="Filter by prompt version")
+    p_an_traces.add_argument("--limit", type=int, default=50, help="Max traces to return")
+    p_an_traces.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_an_prompts = an_sub.add_parser("prompts", help="List registered prompt versions")
+    p_an_prompts.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_an_prompts.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_an_cmp = an_sub.add_parser("compare", help="Compare trace metrics between two prompt versions")
+    p_an_cmp.add_argument("baseline", help="Baseline prompt version or hash")
+    p_an_cmp.add_argument("candidate", help="Candidate prompt version or hash")
+    p_an_cmp.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_an_cmp.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_an_health = an_sub.add_parser("models-health", help="Show adaptive model router health stats")
+    p_an_health.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- compliance --------------------------------------------------------
+    p_compliance = sub.add_parser(
+        "compliance",
+        help="Generate compliance evidence and manage WORM retention locks",
+    )
+    comp_sub = p_compliance.add_subparsers(dest="compliance_verb", metavar="verb")
+
+    p_c_ev = comp_sub.add_parser("evidence", help="Build a signed compliance evidence bundle")
+    p_c_ev.add_argument("--framework", choices=["soc2", "iso27001", "all"], default="all", help="Compliance framework scope")
+    p_c_ev.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_c_ev.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_c_rl = comp_sub.add_parser("retention-list", help="List workspace WORM retention locks")
+    p_c_rl.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_c_rs = comp_sub.add_parser("retention-set", help="Set a workspace WORM retention lock")
+    p_c_rs.add_argument("workspace_id", help="Workspace ID")
+    p_c_rs.add_argument("--retain-until", type=float, required=True, help="Unix timestamp until deletion is blocked")
+    p_c_rs.add_argument("--legal-hold", action="store_true", help="Enable indefinite legal hold")
+    p_c_rs.add_argument("--reason", default="", help="Retention or legal hold justification")
+    p_c_rs.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- routing -----------------------------------------------------------
+    p_routing = sub.add_parser("routing", help="Manage gateway routing policy, shadow mirrors & cache")
+    rt_sub = p_routing.add_subparsers(dest="routing_verb", metavar="verb")
+
+    p_rt_get = rt_sub.add_parser("policy-get", help="Show workspace routing policy")
+    p_rt_get.add_argument("--workspace", dest="workspace_id", default="default", help="Workspace ID")
+    p_rt_get.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rt_set = rt_sub.add_parser("policy-set", help="Upsert workspace routing policy")
+    p_rt_set.add_argument("--workspace", dest="workspace_id", default="default", help="Workspace ID")
+    p_rt_set.add_argument("--soft-budget-ratio", type=float, default=None, help="Soft budget threshold ratio")
+    p_rt_set.add_argument("--downgrade-json", default=None, help="JSON map of primary->downgrade model")
+    p_rt_set.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rt_sh = rt_sub.add_parser("shadow-summary", help="Show shadow canary comparison metrics")
+    p_rt_sh.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_rt_sh.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rt_cs = rt_sub.add_parser("cache-stats", help="Show gateway response cache stats")
+    p_rt_cs.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_rt_cs.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_rt_ci = rt_sub.add_parser("cache-invalidate", help="Invalidate cached gateway responses for workspace")
+    p_rt_ci.add_argument("--workspace", dest="workspace_id", default="default", help="Workspace ID")
+    p_rt_ci.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- policies ----------------------------------------------------------
+    p_policies = sub.add_parser("policies", help="Inspect, simulate & delete declarative ABAC policies")
+    pol_sub = p_policies.add_subparsers(dest="policies_verb", metavar="verb")
+
+    p_pol_ls = pol_sub.add_parser("list", help="List ABAC policy rules")
+    p_pol_ls.add_argument("--workspace", dest="workspace_id", default=None, help="Filter by workspace ID")
+    p_pol_ls.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_pol_sim = pol_sub.add_parser("simulate", help="Simulate ABAC policy decision")
+    p_pol_sim.add_argument("action", help="Action string to evaluate (e.g. workflow:run)")
+    p_pol_sim.add_argument("--workspace", dest="workspace_id", default="default", help="Workspace ID")
+    p_pol_sim.add_argument("--role", default="member", help="Simulated actor role")
+    p_pol_sim.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_pol_del = pol_sub.add_parser("delete", help="Delete ABAC policy rule by ID")
+    p_pol_del.add_argument("policy_id", help="Policy ID")
+    p_pol_del.add_argument("--json", action="store_true", help="Emit JSON")
+
+    # ---- quotas ------------------------------------------------------------
+    p_quotas = sub.add_parser("quotas", help="Manage dynamic tenant rate limits & USD spend quotas")
+    qt_sub = p_quotas.add_subparsers(dest="quotas_verb", metavar="verb")
+
+    p_qt_ls = qt_sub.add_parser("list", help="List dynamic tenant quotas")
+    p_qt_ls.add_argument("--org", dest="org_id", default=None, help="Filter by organization ID")
+    p_qt_ls.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_qt_get = qt_sub.add_parser("get", help="Get tenant quota by tenant/workspace ID")
+    p_qt_get.add_argument("tenant_id", help="Tenant or workspace ID")
+    p_qt_get.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_qt_set = qt_sub.add_parser("set", help="Create or update tenant rate-limit & budget quota")
+    p_qt_set.add_argument("tenant_id", help="Tenant or workspace ID")
+    p_qt_set.add_argument("--rpm", type=int, default=120, help="Requests per minute limit")
+    p_qt_set.add_argument("--burst", type=int, default=30, help="Burst token capacity")
+    p_qt_set.add_argument("--max-concurrent", type=int, default=16, help="Max concurrent requests")
+    p_qt_set.add_argument("--tpm", type=int, default=0, help="Tokens per minute limit")
+    p_qt_set.add_argument("--spend-cap", dest="spend_cap_usd", type=float, default=None, help="Rolling window spend cap USD")
+    p_qt_set.add_argument("--soft-budget-ratio", type=float, default=0.80, help="Soft budget warning/downgrade ratio")
+    p_qt_set.add_argument("--json", action="store_true", help="Emit JSON")
+
+    p_qt_del = qt_sub.add_parser("delete", help="Delete tenant quota override")
+    p_qt_del.add_argument("tenant_id", help="Tenant or workspace ID")
+    p_qt_del.add_argument("--json", action="store_true", help="Emit JSON")
+
+    return (
+        p_usage,
+        p_gateway,
+        p_worktrees,
+        p_goals,
+        p_remote,
+        p_voice,
+        p_approvals,
+        p_analytics,
+        p_compliance,
+        p_routing,
+        p_policies,
+        p_quotas,
+    )

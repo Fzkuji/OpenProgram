@@ -491,6 +491,34 @@ async def stream_simple(
     if service_tier:
         params["service_tier"] = service_tier
 
+    # Prompt-cache routing & extended retention for OpenAI / OpenRouter / vLLM / SGLang.
+    import os as _os
+
+    prov_low = str(getattr(model, "provider", None) or "").strip().lower()
+    url_low = str(configured_url or getattr(model, "base_url", None) or "").strip().lower()
+    raw_cache_ret = opts.get("cache_retention")
+    if raw_cache_ret:
+        eff_cache_ret = str(raw_cache_ret).strip().lower()
+    elif _os.environ.get("PI_CACHE_RETENTION", "").strip().lower() == "long":
+        eff_cache_ret = "long"
+    else:
+        eff_cache_ret = "short"
+    is_openai_ep = prov_low == "openai" or "api.openai.com" in url_low
+    if eff_cache_ret != "none" and (is_openai_ep or prov_low in {"openrouter", "vllm", "sglang"}):
+        sess_key = opts.get("session_id")
+        if not sess_key:
+            from openprogram.models.providers.shared.cache_key import prefix_cache_key
+
+            sess_key = prefix_cache_key(
+                getattr(model, "provider", None),
+                getattr(model, "id", None),
+                getattr(context, "system_prompt", None),
+                [getattr(t, "name", "") for t in (getattr(context, "tools", None) or ())],
+            )
+        params["prompt_cache_key"] = sess_key
+        if is_openai_ep and eff_cache_ret == "long":
+            params["prompt_cache_retention"] = "24h"
+
     partial = AssistantMessage.empty(model)
     content_blocks: list[Any] = []
     text_index = -1
@@ -737,14 +765,20 @@ async def stream_simple(
                 if committed or not retryable or answered or _user_cancelled():
                     raise
                 from ...failures.recovery import reserve_recovery, current_recovery
+                from ...http_transport.deadline import expired as _dl_expired, remaining as _dl_remaining
                 from ...streams.stream_retry import (
                     _sleep_unless_aborted,
                     is_network_unreachable,
                     network_wait_allowed,
                     network_wait_delay,
                     network_wait_started,
+                    retry_after_beyond_cap,
                     retry_error_text,
                 )
+                retry_after = getattr(e, "retry_after_s", None) or None
+                if _dl_expired() or retry_after_beyond_cap(retry_after):
+                    e.transport_exhausted = True
+                    raise
                 unreachable = is_network_unreachable(e)
                 if network_wait is not None and not unreachable:
                     # The network answered: the outage spent those retries,
@@ -783,12 +817,14 @@ async def stream_simple(
                         error=retry_error_text(e),
                     )
                 else:
+                    sleep_s = stream_backoff_seconds(_attempt, retry_after)
+                    left = _dl_remaining()
+                    if left is not None and left <= sleep_s:
+                        e.transport_exhausted = True
+                        raise
                     recovery = current_recovery.get()
                     if recovery is not None:
                         recovery.started(provider=model.provider, model=model.id, retry_reason="transport")
-                    sleep_s = stream_backoff_seconds(
-                        _attempt, getattr(e, "retry_after_s", None) or None,
-                    )
                     retry_event = EventRetry(
                         attempt=_attempt + 2, max_attempts=attempts,
                         reason="transport", delay_ms=round(sleep_s * 1000),

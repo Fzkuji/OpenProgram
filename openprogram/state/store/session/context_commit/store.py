@@ -10,10 +10,44 @@ list_commits 接受 SessionStore.
 from __future__ import annotations
 
 import json
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
 
+from openprogram.state.store.session.files.atomic_file import atomic_write_text
+
 from .types import ContextItem, ContextCommit
+
+_COMMIT_CACHE_LOCK = threading.Lock()
+_COMMIT_CACHE: OrderedDict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = OrderedDict()
+_COMMIT_CACHE_MAX = 1024
+
+
+def _read_commit_payload(path: Path) -> dict[str, Any] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _COMMIT_CACHE_LOCK:
+        cached = _COMMIT_CACHE.get(path)
+        if cached is not None and cached[0] == sig:
+            _COMMIT_CACHE.move_to_end(path)
+            return cached[1]
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    with _COMMIT_CACHE_LOCK:
+        _COMMIT_CACHE[path] = (sig, payload)
+        _COMMIT_CACHE.move_to_end(path)
+        while len(_COMMIT_CACHE) > _COMMIT_CACHE_MAX:
+            _COMMIT_CACHE.popitem(last=False)
+    return payload
 
 if TYPE_CHECKING:
     from openprogram.state.store import SessionStore
@@ -52,7 +86,7 @@ def save_commit(store: "SessionStore", commit: ContextCommit) -> None:
         return
     payload = commit.to_dict()
     commit_path = _commit_dir(session_log) / f"{commit.id}.json"
-    commit_path.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
+    atomic_write_text(commit_path, json.dumps(payload, ensure_ascii=False, default=str))
 
 
 def load_commit(store: "SessionStore", commit_id: str, *, session_id: Optional[str] = None) -> Optional[ContextCommit]:
@@ -79,9 +113,8 @@ def _load_commit_in_session(store: "SessionStore", session_id: str, commit_id: s
     p = _commit_dir(session_log) / f"{commit_id}.json"
     if not p.exists():
         return None
-    try:
-        payload = json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    payload = _read_commit_payload(p)
+    if payload is None:
         return None
     return _payload_to_commit(payload)
 
@@ -152,9 +185,8 @@ def load_commit_for_head(
         return None
     best: Optional[ContextCommit] = None
     for fpath in sdir.glob("*.json"):
-        try:
-            payload = json.loads(fpath.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        payload = _read_commit_payload(fpath)
+        if payload is None:
             continue
         if (payload.get("head_node_id") or "") not in ancestors:
             continue
@@ -181,9 +213,8 @@ def list_commits(store: "SessionStore", session_id: str, *, limit: int = 50) -> 
         return []
     snaps: list[ContextCommit] = []
     for fpath in sdir.glob("*.json"):
-        try:
-            payload = json.loads(fpath.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        payload = _read_commit_payload(fpath)
+        if payload is None:
             continue
         commit = _payload_to_commit(payload)
         if commit:

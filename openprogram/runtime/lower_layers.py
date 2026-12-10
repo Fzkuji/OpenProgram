@@ -413,8 +413,67 @@ def _claude_process_error():
     return client.ClaudeError
 
 
+async def _dispatch_trigger_swarm(
+    *,
+    project_id: str,
+    session_id: str,
+    workspace_id: str,
+    tasks: list[dict],
+    max_concurrency: int = 2,
+    total_budget_usd: float | None = None,
+    swarm_orchestrator=None,
+    swarm_executor=None,
+) -> str:
+    from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import (
+        SwarmTaskSpec,
+        get_swarm_orchestrator,
+    )
+
+    orch = swarm_orchestrator or get_swarm_orchestrator()
+    specs = [
+        SwarmTaskSpec(
+            task_id=str(item.get("task_id") or f"t_{idx + 1}"),
+            title=str(item.get("title") or f"Trigger task {idx + 1}"),
+            prompt=str(item.get("prompt") or ""),
+            role=str(item.get("role") or "implementer"),
+            depends_on=tuple(str(d) for d in (item.get("depends_on") or ())),
+        )
+        for idx, item in enumerate(tasks)
+    ]
+    swarm = orch.create_swarm(
+        project_id=project_id,
+        session_id=session_id,
+        workspace_id=workspace_id,
+        tasks=specs,
+        max_concurrency=max_concurrency,
+        total_budget_usd=total_budget_usd,
+    )
+    if swarm_executor is not None:
+        await orch.run_swarm(swarm.swarm_id, executor=swarm_executor)
+    return swarm.swarm_id
+
+
+def _distill_speculative_run(
+    search_id: str,
+    workspace_id: str,
+    org_id: str | None,
+    speculative_store,
+):
+    from openprogram.runtime.evals.playbook_distiller import PlaybookDistiller
+
+    return PlaybookDistiller().distill_from_speculative_run(
+        search_id,
+        workspace_id=workspace_id,
+        org_id=org_id,
+        speculative_store=speculative_store,
+    )
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, harness_link, scheduler_link
+    from openprogram.runtime.execution.speculative_search import register_speculative_distiller
+
+    register_speculative_distiller(_distill_speculative_run)
 
     conversation_link.register(
         agent_driver=_agent_driver,
@@ -429,6 +488,7 @@ def _register_runtime_parts() -> None:
         subscribe_idle=_subscribe_idle,
         attach_card=_attach_card,
         write_attach_placeholder=_write_attach_placeholder,
+        dispatch_trigger_swarm=_dispatch_trigger_swarm,
     )
     scheduler_link.register(
         run_ended=_run_ended,

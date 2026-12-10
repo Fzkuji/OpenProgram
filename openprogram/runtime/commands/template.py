@@ -71,13 +71,22 @@ def render(
         else:
             named[name] = ""
 
-    text = body.replace("$ARGUMENTS", raw_args.strip())
+    _COMBINED_RE = re.compile(
+        r"\$ARGUMENTS|\$(\d)|\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}|\$\{([A-Z][A-Z0-9_]*)\}"
+    )
+    args_str = raw_args.strip()
 
-    def _pos(m: re.Match) -> str:
-        idx = int(m.group(1))
-        return positional[idx] if idx < len(positional) else ""
+    def _replace(match: re.Match) -> str:
+        if match.group(0) == "$ARGUMENTS":
+            return args_str
+        pos_idx = match.group(1)
+        if pos_idx is not None:
+            idx = int(pos_idx)
+            return positional[idx] if idx < len(positional) else ""
+        named_key = match.group(2)
+        if named_key is not None:
+            return named.get(named_key, "")
+        env_key = match.group(3)
+        return env.get(env_key, "") if env_key is not None else ""
 
-    text = _POS_RE.sub(_pos, text)
-    text = _NAMED_RE.sub(lambda m: named.get(m.group(1), ""), text)
-    text = _ENV_RE.sub(lambda m: env.get(m.group(1), ""), text)
-    return text
+    return _COMBINED_RE.sub(_replace, body)

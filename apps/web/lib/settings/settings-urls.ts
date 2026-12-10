@@ -50,18 +50,18 @@ export function harnessSessionUrl(agent: string, id: string): string {
   return `/api/usage/harnesses/session?agent=${encodeURIComponent(agent)}&id=${encodeURIComponent(id)}`;
 }
 
-/** Every page's reads, started as Settings opens: one task per address, for
- *  the opening to run at idle (lib/settings/idle-slices.ts) after the page is
- *  drawn. Import is left out: it scans the disk for other agents'
- *  conversations, so it reads on its own page only. */
-export function settingsPrefetchReads(now = Date.now()): Array<() => void> {
+/** Every page's reads, started as Settings opens: one task per address, ordered
+ *  lightweight-first so bounded prefetching warms quick tabs first without
+ *  clogging the Worker or browser connection pool. Import is left out: it
+ *  scans the disk for other agents' conversations, so it reads on its own
+ *  page only. */
+export function settingsPrefetchReads(now = Date.now()): Array<() => Promise<void>> {
   const usage = usageUrls(now);
   return [
-    PROVIDER_STATUS_URL, PROVIDERS_DETECTED_URL, PROVIDERS_CATALOGUE_URL,
-    SETTINGS_URL, MEMORY_STATUS_URL,
-    SEARCH_PROVIDERS_URL, VOICE_STATUS_URL, FEATURES_URL,
+    SETTINGS_URL, SYSTEM_VERSION_URL, FEATURES_URL,
+    PROVIDER_STATUS_URL, PROVIDERS_CATALOGUE_URL, PROVIDERS_DETECTED_URL,
     CHANNEL_ACCOUNTS_URL, CHANNEL_BINDINGS_URL, CHANNEL_ACCESS_URL,
-    SYSTEM_VERSION_URL,
+    SEARCH_PROVIDERS_URL, MEMORY_STATUS_URL, VOICE_STATUS_URL,
     usage.summary, usage.call_kind,
   ].map((url) => () => prefetchSettings(url));
 }

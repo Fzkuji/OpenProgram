@@ -11,6 +11,7 @@ background rebuild when needed. HTTP reads never scan or rebuild the tree.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -46,19 +47,19 @@ def _site_dir() -> Path:
 
 
 def _newest_mtime(root: Path, *, skip: set[str]) -> float:
-    """Newest mtime of any .md/.html under root, skipping named subdirs."""
+    """Newest mtime of any .md/.html under root, pruning named subdirs."""
     newest = 0.0
-    for p in root.rglob("*"):
-        if p.suffix not in (".md", ".html"):
-            continue
-        if any(part in skip for part in p.relative_to(root).parts):
-            continue
-        try:
-            m = p.stat().st_mtime
-        except OSError:
-            continue
-        if m > newest:
-            newest = m
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for filename in filenames:
+            if not filename.endswith((".md", ".html")):
+                continue
+            try:
+                m = os.stat(os.path.join(dirpath, filename)).st_mtime
+            except OSError:
+                continue
+            if m > newest:
+                newest = m
     return newest
 
 
@@ -104,18 +105,29 @@ def _maybe_rebuild() -> None:
     if now - _LAST_CHECK < _CHECK_INTERVAL:
         return
     _LAST_CHECK = now
-    docs = _docs_dir()
-    site = _site_dir()
-    src_mtime = _newest_mtime(
-        docs, skip={"_site", "_site.tmp", "_site.old", "images", "slides"})
-    # Compare against the built index.html (always regenerated on each build).
-    index = site / "index.html"
-    try:
-        out_mtime = index.stat().st_mtime
-    except OSError:
-        out_mtime = 0.0
-    if src_mtime > out_mtime:
-        _rebuild_in_background()
+    if not _REBUILD_LOCK.acquire(blocking=False):
+        return
+
+    def check_and_rebuild() -> None:
+        try:
+            docs = _docs_dir()
+            site = _site_dir()
+            src_mtime = _newest_mtime(
+                docs, skip={"_site", "_site.tmp", "_site.old", "images", "slides"})
+            # Compare against the built index.html (always regenerated on each build).
+            index = site / "index.html"
+            try:
+                out_mtime = index.stat().st_mtime
+            except OSError:
+                out_mtime = 0.0
+            if src_mtime > out_mtime:
+                _rebuild()
+        except Exception as e:  # never let a build error 500 the whole route
+            _log.warning("auto-rebuild failed: %s", e, exc_info=True)
+        finally:
+            _REBUILD_LOCK.release()
+
+    threading.Thread(target=check_and_rebuild, name="docs-mtime-check", daemon=True).start()
 
 
 def register(app) -> None:

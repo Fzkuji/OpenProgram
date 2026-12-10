@@ -52,6 +52,58 @@ async def _handle_chat(ws, cmd: dict):
     req = await _parse_chat_command(ws, cmd)
     if req is None:
         return
+    from openprogram.state.session_collab import (
+        get_session_collab_store,
+        has_initialized_collab_store,
+    )
+
+    if has_initialized_collab_store():
+        from openprogram.state.session_collab import STEER_ELIGIBLE_ROLES
+
+        scope_state = getattr(ws, "scope", {}).get("state") if hasattr(ws, "scope") else {}
+        auth_obj = scope_state.get("authority") if isinstance(scope_state, dict) else None
+        principal_id = (
+            str(auth_obj.get("principal_id") or "").strip()
+            if isinstance(auth_obj, dict) and auth_obj.get("principal_id")
+            else None
+        )
+        raw_ft = cmd.get("fencing_token") if isinstance(cmd, dict) else None
+        ft: int | None = None
+        if raw_ft is not None and not isinstance(raw_ft, bool):
+            try:
+                ft = int(raw_ft)
+            except (TypeError, ValueError):
+                await _send_chat_error(
+                    ws,
+                    req.session_id,
+                    "invalid_fencing_token",
+                    "fencing_token must be an integer.",
+                )
+                return
+        collab_store = get_session_collab_store()
+        if principal_id:
+            collab = collab_store.get_collaborator(req.session_id, principal_id)
+            if collab is not None and collab["role"] not in STEER_ELIGIBLE_ROLES:
+                await _send_chat_error(
+                    ws,
+                    req.session_id,
+                    "steering_role_forbidden",
+                    f"Collaborator role {collab['role']!r} cannot steer or submit turns.",
+                )
+                return
+        ok_lease, lease_reason = collab_store.verify_steering_authorization(
+            req.session_id,
+            principal_id=principal_id,
+            fencing_token=ft,
+        )
+        if not ok_lease:
+            await _send_chat_error(
+                ws,
+                req.session_id,
+                "steering_lease_conflict",
+                f"Turn rejected by collaborative steering lease ({lease_reason}).",
+            )
+            return
     from openprogram.interfaces.server.branch_settings import check_branch
     from openprogram.state.store.session.branch_config import BranchConfigConflict
     try:

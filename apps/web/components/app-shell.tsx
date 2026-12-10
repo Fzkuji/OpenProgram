@@ -32,7 +32,6 @@ import {
 import { ToastHost } from "./ui/toast-host";
 import { ZoomIndicator } from "./ui/zoom-indicator";
 import { ConnectionBanner } from "./ui/connection-banner";
-import { VersionNotices } from "./settings/version-notices";
 import { Composer } from "./chat/composer";
 import { LegacyTopbarBridge } from "./chat/top-bar";
 import { WelcomeScreen } from "./chat/welcome/welcome-screen";
@@ -152,6 +151,7 @@ function preloadDeferredPanes(): void {
     import("./center-tabs/window/window-tab-pane"),
     import("./center-tabs/pages/agent-terminal-tab"),
     import("./center-tabs/pages/application-tab-pane"),
+    import("./center-tabs/files/persistent-file-panes"),
     import("./center-tabs/files/file-tab-pane"),
     import("./center-tabs/review/review-tab-pane"),
     import("./center-tabs/files/files-page"),
@@ -164,10 +164,16 @@ function preloadDeferredPanes(): void {
   }
 }
 
-import { PersistentFilePanes } from "./center-tabs/files/persistent-file-panes";
-
 // Heavy overlay / secondary surfaces load in separate chunks so first shell
 // paint stays focused on core chat & navigation.
+const PersistentFilePanes = dynamic(
+  () => import("./center-tabs/files/persistent-file-panes").then((m) => m.PersistentFilePanes),
+  { ssr: false },
+);
+const VersionNotices = dynamic(
+  () => import("./settings/version-notices").then((m) => m.VersionNotices),
+  { ssr: false },
+);
 const CodeRainArrivals = dynamic(
   () => import("./chat/welcome/code-rain-arrivals").then((m) => m.CodeRainArrivals),
   { ssr: false },
@@ -560,6 +566,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       : -1;
   const showChat = isChatRoute(pathname);
   const paintRows = hostPaintsRows(showChat, sessionPaneIndex, activeTabDagView);
+  const hasFileTab = tabs.some((tab) => tab.kind === "file");
+  const [mountFilePanes, setMountFilePanes] = useState(hasFileTab);
+  useEffect(() => {
+    if (hasFileTab && !mountFilePanes) setMountFilePanes(true);
+  }, [hasFileTab, mountFilePanes]);
   // Paint-gate treats ancestor `display:none` (split / non-chat route) as
   // hidden. DagView only flushes on `visible`, which stays true across
   // those. Flush here when the host is actually on screen.
@@ -765,7 +776,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 );
               })
             : null}
-          <PersistentFilePanes tabs={tabs} layouts={new Map(panes.flatMap((pane, index) => pane.kind === "session" ? [] : [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }]]))} activeFileIds={new Set(panes.flatMap((pane) => pane.kind === "session" ? [] : tabs.find((tab) => tab.id === pane.tabId)?.kind === "file" ? [pane.tabId] : []))} />
+          {mountFilePanes ? (
+            <PersistentFilePanes tabs={tabs} layouts={new Map(panes.flatMap((pane, index) => pane.kind === "session" ? [] : [[pane.tabId, { className: centerPaneClassName(index), style: centerPaneStyle(index) }]]))} activeFileIds={new Set(panes.flatMap((pane) => pane.kind === "session" ? [] : tabs.find((tab) => tab.id === pane.tabId)?.kind === "file" ? [pane.tabId] : []))} />
+          ) : null}
           {showChat && (startupSettled || hasWebTabPip) ? <WebTabPip /> : null}
           {showChat && startupSettled ? <AppPreviewPip /> : null}
           {showChat && tabs.length === 0 ? <EmptyCenter /> : null}

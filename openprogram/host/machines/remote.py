@@ -96,15 +96,23 @@ class RemoteFS:
         return RemoteStat(True, size=size)
 
     def read_bytes(self, path: str) -> bytes:
-        info = self.stat(path)
-        if not info.exists:
-            raise FileNotFoundError(path)
-        if info.is_dir:
+        qp = _q(path)
+        code, out, err = self._run(
+            f"if [ -d {qp} ]; then exit 21; "
+            f"elif [ ! -e {qp} ]; then exit 22; fi; "
+            f"sz=$(wc -c < {qp}) || exit 23; "
+            f"sz=$(printf '%s' \"$sz\" | tr -d '[:space:]'); "
+            f"if [ \"$sz\" -gt {MAX_READ_BYTES} ]; then echo \"$sz\" >&2; exit 24; fi; "
+            f"cat -- {qp}",
+            timeout=120,
+        )
+        if code == 21:
             raise IsADirectoryError(path)
-        if info.size > MAX_READ_BYTES:
-            raise OSError(f"{path} is {info.size} bytes; the remote read limit is "
-                          f"{MAX_READ_BYTES} bytes")
-        code, out, err = self._run(f"cat -- {_q(path)}", timeout=120)
+        if code == 22:
+            raise FileNotFoundError(path)
+        if code == 24:
+            size_str = err.decode("utf-8", "replace").strip() or f">{MAX_READ_BYTES}"
+            raise OSError(f"{path} is {size_str} bytes; the remote read limit is {MAX_READ_BYTES} bytes")
         if code != 0:
             raise OSError(err.decode("utf-8", "replace").strip() or f"cat exited {code}")
         return out

@@ -171,6 +171,11 @@ def test_the_server_answers_only_its_signed_in_page(server):
     assert folder in policy["script-src"] and folder in policy["style-src"] and folder in policy["font-src"]
     assert policy["frame-ancestors"] == "'self' http://127.0.0.1:8123"
     assert client.get("/api/standalone", headers={"host": "attacker.example"}).status_code == 403
+    assert client.post(
+        "/api/standalone/sign-in",
+        json={"token": token},
+        headers={"origin": "http://localhost:3000", "sec-fetch-site": "same-site"},
+    ).status_code == 403
     assert client.get("/api/applications").status_code == 200  # signed in: the App's routes
 
 

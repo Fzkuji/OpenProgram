@@ -5,6 +5,8 @@ consumes only the resolved wait for the exact session, execution and tool call.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
 from typing import Any, Callable
 import logging
 
@@ -99,6 +101,7 @@ ESCALATION_SUFFIX = "sandbox-escalation"
 # memory, so a worker restart asks again. Never written as a permission rule,
 # because an allow rule would also skip the sandbox's own approval.
 _session_escalations: dict[str, set[str]] = {}
+_session_escalations_lock = threading.Lock()
 
 
 def _escalation_needed(tool_name: str, args) -> bool:
@@ -123,12 +126,16 @@ def _escalation_args(args: dict) -> dict:
 
 
 def _escalation_granted(session_id: str, args: dict) -> bool:
-    return str(args.get("command") or "") in _session_escalations.get(session_id or "", set())
+    cmd = str(args.get("command") or "")
+    with _session_escalations_lock:
+        return cmd in _session_escalations.get(session_id or "", set())
 
 
 def _grant_escalation(session_id: str, args: dict) -> None:
     if session_id:
-        _session_escalations.setdefault(session_id, set()).add(str(args.get("command") or ""))
+        cmd = str(args.get("command") or "")
+        with _session_escalations_lock:
+            _session_escalations.setdefault(session_id, set()).add(cmd)
 
 
 def wrap_with_approval(
@@ -160,17 +167,22 @@ def wrap_with_approval(
 
     orig_execute = agent_tool.execute
     name = agent_tool.name
-    prepared = None
+    prepared_by_call: OrderedDict[str, Any] = OrderedDict()
 
     async def _permission_preflight(call_id, args, *, operation_id=None):
-        nonlocal prepared
+        ckey = str(call_id)
         if program_host.host().call_problem(name, args):
-            prepared = None
+            prepared_by_call.pop(ckey, None)
             return
         from openprogram.runtime.permissions.auto_mode.auto_review import prepare_review
-        prepared = await prepare_review(agent_tool, req, call_id, args, operation_id=operation_id)
+        review = await prepare_review(agent_tool, req, call_id, args, operation_id=operation_id)
+        prepared_by_call[ckey] = review
+        prepared_by_call.move_to_end(ckey)
+        while len(prepared_by_call) > 256:
+            prepared_by_call.popitem(last=False)
 
     def _fallback(call_id, args):
+        prepared = prepared_by_call.get(str(call_id))
         return bool(prepared is not None and prepared.matches(call_id, args)
                     and prepared.verdict.code == "AUTO_CLASSIFIER_DENY"
                     and prepared.record and prepared.record["fallback"] and can_approve(req))
@@ -404,58 +416,65 @@ def wrap_with_approval(
             if not _persist_session_allow_rule(req.session_id, name, args):
                 return _denied(refusal.stale("APPROVAL_RULE_SAVE_FAILED",
                                              "Could not save the conversation approval rule, so the operation was not executed. Ask again."))
-        if _fallback(call_id, args) and prepared.history is not None:
+        prepared = prepared_by_call.get(str(call_id))
+        if _fallback(call_id, args) and prepared is not None and prepared.history is not None:
             prepared.history.record(blocked=False, reason="owner approved operation",
                                code="AUTO_OWNER_APPROVED", approved=True)
         return await _run_original(call_id, args, cancel, on_update)
 
     async def _decide_then_run(call_id, args, cancel, on_update):
-        verdict = permission_decision(agent_tool, req, args)
-        if verdict.outcome == "deny":
-            return _denied(verdict.refusal, rule=verdict.rule, authority=verdict.authority)
-        if not can_approve(req):
-            from openprogram.host.system_access import missing_access_error
-            missing = missing_access_error(name, args, _access_found)
-            if missing:
-                # Waiting would park this run forever: the wait has no timeout.
-                return _malformed(program_host.host().CallProblem("PERMISSION_MISSING", missing))
-        if _escalation_needed(name, args):
-            # The escalation card is the one approval: it also covers what
-            # an ordinary "ask" would have asked.
-            return await _escalate_then_run(call_id, args, cancel, on_update)
-        if verdict.outcome == "ask":
-            return await _approve_then_run(call_id, args, cancel, on_update, layer=verdict.layer)
-        if verdict.outcome == "auto":
-            if prepared is None or not prepared.matches(call_id, args):
-                await _permission_preflight(call_id, args)
-            if not prepared.matches(call_id, args):
-                return _denied(refusal.stale("PERMISSION_REVIEW_STALE", "The operation changed during review; submit it again."))
-            from openprogram.runtime.permissions.approvals.file_state import validate
-            import os
-            from openprogram.state.worktree.context import current_worktree_path
-            if prepared.working_dir != (current_worktree_path() or os.getcwd()):
-                return _denied(refusal.stale("PERMISSION_REVIEW_STALE", "The working directory changed during review; submit the operation again."))
-            try:
-                validate(prepared.files)
-            except (OSError, ValueError) as exc:
-                return _denied(refusal.stale("PERMISSION_REVIEW_STALE", str(exc)))
-            if _fallback(call_id, args):
-                return await _approve_then_run(call_id, args, cancel, on_update)
-            blocked, reason = prepared.verdict
-            if blocked:
-                code = prepared.verdict.code
-                return _denied(refusal.stale(code, f"{reason}; submit the operation again.")
-                               if code == "PERMISSION_REVIEW_STALE"
-                               else refusal.auto(
-                                   name,
-                                   args,
-                                   code,
-                                   reason,
-                                   standalone_mcp=bool(
-                                       getattr(agent_tool, "_openprogram_mcp_standalone", False)
-                                   ),
-                               ))
-        return await _run_original(call_id, args, cancel, on_update)
+        ckey = str(call_id)
+        try:
+            verdict = permission_decision(agent_tool, req, args)
+            if verdict.outcome == "deny":
+                return _denied(verdict.refusal, rule=verdict.rule, authority=verdict.authority)
+            if not can_approve(req):
+                from openprogram.host.system_access import missing_access_error
+                missing = missing_access_error(name, args, _access_found)
+                if missing:
+                    # Waiting would park this run forever: the wait has no timeout.
+                    return _malformed(program_host.host().CallProblem("PERMISSION_MISSING", missing))
+            if _escalation_needed(name, args):
+                # The escalation card is the one approval: it also covers what
+                # an ordinary "ask" would have asked.
+                return await _escalate_then_run(call_id, args, cancel, on_update)
+            if verdict.outcome == "ask":
+                return await _approve_then_run(call_id, args, cancel, on_update, layer=verdict.layer)
+            if verdict.outcome == "auto":
+                prepared = prepared_by_call.get(ckey)
+                if prepared is None or not prepared.matches(call_id, args):
+                    await _permission_preflight(call_id, args)
+                    prepared = prepared_by_call.get(ckey)
+                if prepared is None or not prepared.matches(call_id, args):
+                    return _denied(refusal.stale("PERMISSION_REVIEW_STALE", "The operation changed during review; submit it again."))
+                from openprogram.runtime.permissions.approvals.file_state import validate
+                import os
+                from openprogram.state.worktree.context import current_worktree_path
+                if prepared.working_dir != (current_worktree_path() or os.getcwd()):
+                    return _denied(refusal.stale("PERMISSION_REVIEW_STALE", "The working directory changed during review; submit the operation again."))
+                try:
+                    validate(prepared.files)
+                except (OSError, ValueError) as exc:
+                    return _denied(refusal.stale("PERMISSION_REVIEW_STALE", str(exc)))
+                if _fallback(call_id, args):
+                    return await _approve_then_run(call_id, args, cancel, on_update)
+                blocked, reason = prepared.verdict
+                if blocked:
+                    code = prepared.verdict.code
+                    return _denied(refusal.stale(code, f"{reason}; submit the operation again.")
+                                   if code == "PERMISSION_REVIEW_STALE"
+                                   else refusal.auto(
+                                       name,
+                                       args,
+                                       code,
+                                       reason,
+                                       standalone_mcp=bool(
+                                           getattr(agent_tool, "_openprogram_mcp_standalone", False)
+                                       ),
+                                   ))
+            return await _run_original(call_id, args, cancel, on_update)
+        finally:
+            prepared_by_call.pop(ckey, None)
 
     async def _gated_execute(call_id, args, cancel, on_update):
         problem = program_host.host().call_problem(name, args)
@@ -479,7 +498,7 @@ def wrap_with_approval(
     for _attr in (
         "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
         "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
-        "_openprogram_mcp_standalone",
+        "_openprogram_mcp_standalone", "_sends_on_behalf", "_mcp_annotations",
     ):
         setattr(wrapped, _attr, getattr(agent_tool, _attr, None))
     object.__setattr__(wrapped, "_permission_managed", True)
@@ -506,17 +525,11 @@ def _asker_metadata(req) -> dict:
 
 
 def _risk_level(tool_name: str, args: dict) -> str:
-    """审批卡片的危险分级 "low"|"medium"|"high"，驱动前端高亮。
-    完整规则集见 file_safety.py（S13）；这里是基础判定。"""
-    name = tool_name.lower()
-    if name in RISKY_TOOLS:
-        cmd = str((args or {}).get("command", "")).lower()
-        if any(p in cmd for p in ("rm -rf", "sudo", "mkfs", ":(){", "| sh", "| bash", "curl", "wget")):
-            return "high"
-        return "medium"
-    if any(k in name for k in ("write", "edit", "apply_patch", "delete", "remove")):
-        return "medium"
-    return "low"
+    """审批卡片的危险分级 "low"|"medium"|"high"，驱动前端高亮。"""
+    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+
+    tier = assess_tool_risk(tool_name, args).tier
+    return "high" if tier in {"high", "critical"} else tier
 
 
 def _self_update_retry(tool_name: str, args) -> bool:

@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import logging
 import abc
+import concurrent.futures
 import contextlib
 import threading
 import time
+import weakref
 from collections import deque
 from dataclasses import dataclass
 from typing import Optional
@@ -198,9 +200,70 @@ class Channel(abc.ABC):
     的 channel 名一致 — "telegram" / "discord" / "slack" / "wechat").
     """
     platform_id: str = ""
+    MAX_DISPATCH_WORKERS: int = 16
+    MAX_COMMAND_WORKERS: int = 4
+    _FALLBACK_EXECUTOR_LOCK = threading.Lock()
 
-    def __init__(self, account_id: str = "default") -> None:
+    def __init__(self, account_id: str = "default", *,
+                 max_dispatch_workers: int | None = None) -> None:
         self.account_id = account_id
+        self._max_dispatch_workers = (
+            max(1, int(max_dispatch_workers))
+            if max_dispatch_workers is not None
+            else self.MAX_DISPATCH_WORKERS
+        )
+        self._executor_lock = threading.Lock()
+        self._dispatch_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._command_executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._closed = False
+
+    def _exec_lock(self) -> threading.Lock:
+        lock = getattr(self, "_executor_lock", None)
+        if lock is not None:
+            return lock
+        with Channel._FALLBACK_EXECUTOR_LOCK:
+            lock = getattr(self, "_executor_lock", None)
+            if lock is None:
+                lock = threading.Lock()
+                self._executor_lock = lock
+            return lock
+
+    def _get_executor(self, *, command: bool = False) -> concurrent.futures.ThreadPoolExecutor:
+        with self._exec_lock():
+            if getattr(self, "_closed", False):
+                raise RuntimeError("channel adapter is closed")
+            attr = "_command_executor" if command else "_dispatch_executor"
+            executor = getattr(self, attr, None)
+            if executor is None:
+                workers = (
+                    self.MAX_COMMAND_WORKERS
+                    if command
+                    else max(1, int(getattr(self, "_max_dispatch_workers", self.MAX_DISPATCH_WORKERS)))
+                )
+                kind = "cmd" if command else "dispatch"
+                prefix = f"channel-{kind}-{getattr(self, 'platform_id', '') or 'adapter'}"
+                executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=workers,
+                    thread_name_prefix=prefix,
+                )
+                weakref.finalize(self, executor.shutdown, wait=False, cancel_futures=False)
+                setattr(self, attr, executor)
+            return executor
+
+    def _get_dispatch_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        return self._get_executor(command=False)
+
+    def shutdown_executor(self, *, wait: bool = False) -> None:
+        """Shut down the bounded inbound dispatch and control executors."""
+        with self._exec_lock():
+            self._closed = True
+            dispatch_exec = getattr(self, "_dispatch_executor", None)
+            command_exec = getattr(self, "_command_executor", None)
+            self._dispatch_executor = None
+            self._command_executor = None
+        for executor in (dispatch_exec, command_exec):
+            if executor is not None:
+                executor.shutdown(wait=wait, cancel_futures=False)
 
     #: dispatch_inbound 的 progress_stream 参数. WeChat 关掉 (iLink 不能
     #: edit, 占位消息会变成孤儿"⏳"残留), 其他 platform 默认开.
@@ -255,30 +318,33 @@ class Channel(abc.ABC):
         """
         tag = f"{self.platform_id}:{self.account_id}"
         backoff = self.RESTART_BACKOFF
-        while not stop.is_set():
-            started = time.time()
-            try:
-                self.run(stop)
-            except Exception as e:  # noqa: BLE001
-                _log.error("[%s] adapter crashed: %s: %s", tag, type(e).__name__, e,
-                           exc_info=True)
-            else:
-                if not stop.is_set():
-                    _log.error("[%s] adapter exited on its own — not restarting "
-                               "(operator action needed)", tag)
-                return
-            if stop.is_set():
-                return
-            if time.time() - started >= self.HEALTHY_RUN_SECONDS:
-                backoff = self.RESTART_BACKOFF
-            _log.info("[%s] reconnecting in %.0fs", tag, backoff)
-            _heartbeats.record_retry(
-                self.platform_id, self.account_id,
-                backoff + self.HEALTHY_RUN_SECONDS,
-            )
-            if stop.wait(backoff):
-                return
-            backoff = min(backoff * 2, self.RESTART_BACKOFF_MAX)
+        try:
+            while not stop.is_set():
+                started = time.time()
+                try:
+                    self.run(stop)
+                except Exception as e:  # noqa: BLE001
+                    _log.error("[%s] adapter crashed: %s: %s", tag, type(e).__name__, e,
+                               exc_info=True)
+                else:
+                    if not stop.is_set():
+                        _log.error("[%s] adapter exited on its own — not restarting "
+                                   "(operator action needed)", tag)
+                    return
+                if stop.is_set():
+                    return
+                if time.time() - started >= self.HEALTHY_RUN_SECONDS:
+                    backoff = self.RESTART_BACKOFF
+                _log.info("[%s] reconnecting in %.0fs", tag, backoff)
+                _heartbeats.record_retry(
+                    self.platform_id, self.account_id,
+                    backoff + self.HEALTHY_RUN_SECONDS,
+                )
+                if stop.wait(backoff):
+                    return
+                backoff = min(backoff * 2, self.RESTART_BACKOFF_MAX)
+        finally:
+            self.shutdown_executor(wait=False)
 
     # ------------------------------------------------------------------
     # 入站统一处理 — adapter parse 完调这个, 不再各抄一遍线程+降级逻辑
@@ -309,18 +375,16 @@ class Channel(abc.ABC):
         """
         from openprogram.interfaces.channels.inbound import _room
 
+        is_cmd = bool(_room.command_verb(ch_msg.text))
         ticket = None
-        if not _room.command_verb(ch_msg.text):
+        if not is_cmd:
             ticket = _INBOUND_ORDER.enter(
                 (self.platform_id, self.account_id, self.peer_id_for(ch_msg)),
             )
-        worker = threading.Thread(
-            target=self._dispatch_in_order, args=(ch_msg, ticket), daemon=True,
-        )
         try:
-            worker.start()
+            self._get_executor(command=is_cmd).submit(self._dispatch_in_order, ch_msg, ticket)
         except BaseException:
-            # 线程没起来就没人还这个号, 这个 peer 后面的消息会一直等下去.
+            # 提交失败就没人还这个号, 这个 peer 后面的消息会一直等下去.
             if ticket is not None:
                 ticket.leave()
             raise

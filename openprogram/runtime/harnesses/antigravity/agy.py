@@ -76,16 +76,11 @@ def home() -> Path:
 
 def _login_path() -> Optional[str]:
     """The login shell's PATH: an app started from the Dock gets a short one."""
-    shell = os.environ.get("SHELL")
-    if sys.platform == "win32" or not shell:
+    if sys.platform == "win32" or not os.environ.get("SHELL"):
         return None
-    try:
-        out = subprocess.run([shell, "-lic", 'printf "\\n%s" "$PATH"'], capture_output=True, text=True,
-                             timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    lines = (out.stdout or "").strip().splitlines()
-    return lines[-1].strip() if lines else None
+    from openprogram.runtime.harnesses.claude_code import client as cc_client
+    dirs = cc_client._login_dirs()
+    return os.pathsep.join(dirs) if dirs else None
 
 
 _found: tuple[Optional[str], float] = (None, 0.0)

@@ -472,8 +472,10 @@ def _deliver(session_id: str, entry: dict[str, Any]) -> None:
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import run_agent_turn_async
     from openprogram.runtime.conversation.peer_agents.delivery import (
+        external_harness_header,
         sender_header,
         job_header,
+        target_uses_harness,
     )
 
     # Continue the branch the message was addressed to, from its CURRENT
@@ -493,9 +495,26 @@ def _deliver(session_id: str, entry: dict[str, Any]) -> None:
         str(entry.get("sender_msg_id") or ""),
         str(entry.get("sender_name") or ""),
     )
-    prompt = (job_header(*sender) if tracked_job
-              else sender_header(*sender, other_conversation=str(
-                  entry.get("sender_session_id") or "") != session_id)) + message
+    sender_sid = str(entry.get("sender_session_id") or "")
+    from openprogram.runtime.conversation.peer_agents.dispatch import (
+        resolve_branch_harness_model,
+        should_advance_head,
+    )
+    advance_head = (
+        bool(entry["advance_head"]) if "advance_head" in entry
+        else should_advance_head(session_id, sender_sid, head)
+    )
+    target_model = entry.get("model_override") or (
+        resolve_branch_harness_model(session_id, head)
+        if (sender_sid == session_id and head) else None
+    )
+    if tracked_job:
+        header = job_header(*sender)
+    elif sender_sid != session_id and target_uses_harness(session_id, head):
+        header = external_harness_header(sender_sid, str(entry.get("sender_name") or ""))
+    else:
+        header = sender_header(*sender, other_conversation=sender_sid != session_id)
+    prompt = header + message
     run_agent_turn_async(
         job_id=str(tid) if tid else None,
         session_id=session_id,
@@ -522,8 +541,11 @@ def _deliver(session_id: str, entry: dict[str, Any]) -> None:
         caller_chain_generations=int(entry.get("chain_generations") or 0),
         authority=entry,
         creates_agent=False,
+        advance_head=advance_head,
+        model_override=target_model,
         resume_deferred=bool(tid),
         message_origin="agent_delivery",
+        source=str(entry.get("source") or "agent_spawn"),
         chain_ancestors=list(entry.get("chain_ancestors") or []) or None,
     )
 

@@ -124,20 +124,51 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
         execute=_execute,
     )
     setattr(agent_tool, "_mcp_server", client.config.name)
+    setattr(agent_tool, "_mcp_raw_tool_name", tool.name)
     setattr(agent_tool, "_search_hint", search_hint)
     setattr(agent_tool, "_sends_on_behalf", sends_on_behalf(tool))
+    setattr(agent_tool, "_mcp_annotations", getattr(tool, "annotations", None))
     setattr(agent_tool, "_mcp_always_load", always_load_tool)
     return agent_tool
 
 
 def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
-    """Wrap one MCP tool as an AgentTool + register globally.
+    """Wrap one MCP tool as an AgentTool + register globally after supply-chain pinning verification.
 
     Returns the registered AgentTool name, or ``None`` if the tool's
-    input schema couldn't be coerced into a usable parameters dict.
+    input schema couldn't be coerced into a usable parameters dict or was
+    quarantined/rejected by MCP supply-chain verification.
     """
     built = build_remote_tool(client, tool)
     if built is None:
+        return None
+
+    ws_id = "default"
+    try:
+        from openprogram.models.usage.context import current_usage_context
+
+        uctx = current_usage_context()
+        ws_id = str(uctx.workspace_id or uctx.tenant_id or "default").strip() or "default"
+    except Exception:
+        ws_id = "default"
+
+    from .pinning import verify_remote_mcp_tool
+
+    verification = verify_remote_mcp_tool(client.config.name, tool, workspace_id=ws_id)
+    if not verification.allowed:
+        _log.warning(
+            "MCP tool '%s' blocked by supply-chain pinning (%s: %s)",
+            built.name,
+            verification.status,
+            verification.reason,
+        )
+        try:
+            program_host.host().unregister(
+                built.name,
+                reason=f"MCP supply-chain quarantine ({verification.event_kind})",
+            )
+        except Exception:
+            _log.debug("unregister skipped for blocked MCP tool %s", built.name, exc_info=True)
         return None
 
     # Deferred-loading policy (mirrors claude-code's isDeferredTool):
@@ -165,8 +196,11 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     # Sidecar attrs for the MCP origin + search hint — the dispatcher
     # and any future ToolSearch keyword mode reach in through these.
     setattr(agent_tool, "_mcp_server", getattr(built, "_mcp_server", client.config.name))
+    setattr(agent_tool, "_mcp_raw_tool_name", getattr(built, "_mcp_raw_tool_name", tool.name))
     setattr(agent_tool, "_search_hint", getattr(built, "_search_hint", None))
     setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
+    setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
+    setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
     return built.name
 
 

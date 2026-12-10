@@ -33,13 +33,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.models.auth.credentials import is_redacted_value as _is_redacted
-from openprogram.extensions.mcp import (
-    add_server,
-    get_server,
-    remove_server,
-    restart_server,
-    server_status,
-)
 from openprogram.extensions.mcp.config import (
     MCPServerConfig,
     load_configs,
@@ -48,6 +41,31 @@ from openprogram.extensions.mcp.config import (
     save_configs_revision,
 )
 from openprogram.state.private_files import PrivateAtomicWriteError
+
+
+async def add_server(*args, **kwargs):
+    from openprogram.extensions.mcp import add_server as _impl
+    return await _impl(*args, **kwargs)
+
+
+def get_server(*args, **kwargs):
+    from openprogram.extensions.mcp import get_server as _impl
+    return _impl(*args, **kwargs)
+
+
+async def remove_server(*args, **kwargs):
+    from openprogram.extensions.mcp import remove_server as _impl
+    return await _impl(*args, **kwargs)
+
+
+async def restart_server(*args, **kwargs):
+    from openprogram.extensions.mcp import restart_server as _impl
+    return await _impl(*args, **kwargs)
+
+
+def server_status(*args, **kwargs):
+    from openprogram.extensions.mcp import server_status as _impl
+    return _impl(*args, **kwargs)
 
 _log = logging.getLogger(__name__)
 

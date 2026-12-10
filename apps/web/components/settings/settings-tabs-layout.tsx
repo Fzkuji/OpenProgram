@@ -24,9 +24,10 @@ import styles from "./settings-page.module.css";
 import { useTranslation } from "@/lib/i18n";
 import { ensureMachines } from "@/lib/machines/store";
 import { mobileBridge } from "@/lib/mobile/bridge";
-import { runInIdleSlices } from "@/lib/settings/idle-slices";
-import { settingsPrefetchReads } from "@/lib/settings/settings-urls";
+import { runPrefetchQueue } from "@/lib/settings/idle-slices";
+import { SETTINGS_URL, settingsPrefetchReads } from "@/lib/settings/settings-urls";
 import { prefetchSystemPage } from "@/lib/settings/system-page-queries";
+import { prefetchSettings } from "@/lib/prefs/settings-cache";
 import { versionsQuery } from "@/lib/settings/versions";
 import { ChromeIcon } from "../animated-icons";
 import { ManagePageHeader } from "../ui/manage-page";
@@ -58,15 +59,16 @@ export function SettingsTabsLayout({
   // Every tab's data is read as Settings opens, so clicking a tab finds its
   // answer already kept and the page appears filled. The open tab's own reads
   // start at once (a child's effects run before this one); the rest wait for
-  // idle time after the page is drawn, a few per slice, since twenty fetch
-  // calls in the opening task held its first paint. The slowest read (this
-  // computer's system access) goes first.
-  useEffect(() => runInIdleSlices([
-    () => prefetchSystemPage(queryClient),
+  // a brief settle window and run with bounded concurrency (2 in flight) so
+  // they never saturate the Worker or the browser's 6-connection pool.
+  // The slowest read (this computer's system access probe) runs last.
+  useEffect(() => runPrefetchQueue([
+    () => prefetchSettings(SETTINGS_URL),
+    () => queryClient.prefetchQuery(versionsQuery),
     ...settingsPrefetchReads(),
-    () => { void queryClient.prefetchQuery(versionsQuery); },
-    () => { void ensureMachines().catch(() => {}); },
-  ]), [queryClient]);
+    () => ensureMachines().then(() => {}, () => {}),
+    () => prefetchSystemPage(queryClient),
+  ], { concurrency: 2, initialDelayMs: 200 }), [queryClient]);
 
   // Derive the active tab from the current URL instead of taking it
   // as a prop. Each page now only renders the section body; the

@@ -343,19 +343,21 @@ class MessagesOperations:
         session_id: str,
         patches: dict[str, dict[str, shared.Any]],
     ) -> None:
-        """Merge one session's node metadata with one index open."""
+        """Merge one session's node metadata with one index open and one file lock."""
+        if not patches:
+            return
         pair = self._open(session_id)
         if pair is None:
             return
         session_log, idx = pair
-        for node_id, patch in patches.items():
-            node = idx.nodes_by_id.get(node_id)
-            if node is None:
-                continue
-            current = node.metadata if isinstance(node.metadata, dict) else {}
-            node.metadata = {**current, **patch}
-            idx.metadata_patched(node)
-            with self._head_file_lock(session_log):
+        with self._head_file_lock(session_log):
+            for node_id, patch in patches.items():
+                node = idx.nodes_by_id.get(node_id)
+                if node is None:
+                    continue
+                current = node.metadata if isinstance(node.metadata, dict) else {}
+                node.metadata = {**current, **patch}
+                idx.metadata_patched(node)
                 session_log.patch_node(node_id, {}, patch)
 
 

@@ -9,9 +9,13 @@ recently used one outside the eight most recent.
 """
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 import json
+import logging
 import time
+
+_log = logging.getLogger(__name__)
 
 from openprogram.host.processes import ProcessStore, channel, control, scoped_records, start
 from openprogram.host.processes.store import LIVE, TERMINAL
@@ -106,7 +110,7 @@ def clamp_write_yield(value, chars: str) -> int:
 
 
 def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float, *,
-            stop_on_cancel: bool = False) -> Reply:
+            stop_on_cancel: bool = False, on_update=None, stream_interval_s: float = 0.1) -> Reply:
     """Unread output until the command ends or the yield time passes.
 
     The wait sleeps until the supervisor rings (new output, a status), the
@@ -123,6 +127,29 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
     dropped = 0
     note = ""
     deadline = started + yield_ms / 1000
+    pending_stream = bytearray()
+    stream_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    last_emit_at = 0.0
+    max_stream_chunk = 8192
+
+    def _flush_stream(*, force: bool = False) -> None:
+        nonlocal last_emit_at
+        if on_update is None or (not pending_stream and not force):
+            return
+        now = time.monotonic()
+        if not force and (now - last_emit_at) < stream_interval_s and len(pending_stream) < max_stream_chunk:
+            return
+        raw = bytes(pending_stream)
+        pending_stream.clear()
+        text = stream_decoder.decode(raw, final=force)
+        if not text:
+            return
+        last_emit_at = now
+        try:
+            on_update(text)
+        except Exception:
+            _log.debug("bash live stream callback raised", exc_info=True)
+
     # Subscribed before the first read, so no ring between them is missed.
     with channel.Watch(store.get(process_id)) as watch:
         stop_waking = on_cancel(watch.wake)
@@ -139,6 +166,9 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
                     deadline = time.monotonic() + 5
                 chunk, lost = store.take(process_id)
                 buffer.push(chunk)
+                if chunk and on_update is not None:
+                    pending_stream.extend(chunk)
+                    _flush_stream(force=False)
                 dropped += lost
                 record = store.get(process_id)
                 if record["status"] in LIVE and watch.ended and record.get("supervisor_pid"):
@@ -149,13 +179,18 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
                     # The supervisor appends the last output before the final status.
                     chunk, lost = store.take(process_id)
                     buffer.push(chunk)
+                    if chunk and on_update is not None:
+                        pending_stream.extend(chunk)
+                    _flush_stream(force=True)
                     dropped += lost
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or (watch.ended and record["status"] == "unknown"):
+                    _flush_stream(force=True)
                     break
                 watch.wait(min(remaining, channel.RESYNC_SECONDS))
         finally:
+            _flush_stream(force=True)
             stop_waking()
     fields = {"last_used": time.time()}
     if record["status"] in TERMINAL:
@@ -180,7 +215,7 @@ def make_room(store: ProcessStore, session_id: str) -> str:
 
 
 def run(command: str, *, cwd: str | None, run_command: str, tty: bool, yield_ms: int,
-        shown_cwd: str | None = None, title: str | None = None) -> Reply:
+        shown_cwd: str | None = None, title: str | None = None, on_update=None) -> Reply:
     from openprogram.host.processes import current_owner
 
     session_id, _, _ = current_owner()
@@ -194,7 +229,7 @@ def run(command: str, *, cwd: str | None, run_command: str, tty: bool, yield_ms:
         store.update(record["id"], cwd=shown_cwd)
     if isinstance(title, str) and title.strip():
         store.update(record["id"], title=title.strip()[:120])
-    reply = collect(store, record["id"], yield_ms, started, stop_on_cancel=True)
+    reply = collect(store, record["id"], yield_ms, started, stop_on_cancel=True, on_update=on_update)
     if reply.running:
         reply.record = store.update(record["id"], background=True)
     else:

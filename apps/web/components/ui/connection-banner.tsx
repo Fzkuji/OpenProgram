@@ -1,11 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { RefreshCw } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { toastCentreX } from "./toast-anchor";
+import styles from "./connection-banner.module.css";
 
 const OFFLINE_GRACE_MS = 2500;
+
+function visibleCenterColumn(doc: Document): HTMLElement | null {
+  if (doc.documentElement.hasAttribute("data-canvas-fullscreen")) return null;
+  for (const el of doc.querySelectorAll<HTMLElement>(".center-col")) {
+    const box = el.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0) return el;
+  }
+  return null;
+}
 
 /**
  * Calm status pill surfaced after the Worker WebSocket stays disconnected past
@@ -13,9 +25,10 @@ const OFFLINE_GRACE_MS = 2500;
  * healthy startup) and allows immediate manual reconnection via
  * `op:ws-reconnect-now`.
  */
-export function ConnectionBanner() {
+export function ConnectionBanner({ graceMs = OFFLINE_GRACE_MS }: { graceMs?: number } = {}) {
   const { text } = useTranslation();
   const [offline, setOffline] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -33,7 +46,7 @@ export function ConnectionBanner() {
         timer = setTimeout(() => {
           timer = null;
           setOffline(true);
-        }, OFFLINE_GRACE_MS);
+        }, graceMs);
       }
     };
     window.addEventListener("op:browser-connection", onConnection);
@@ -41,69 +54,63 @@ export function ConnectionBanner() {
       window.removeEventListener("op:browser-connection", onConnection);
       if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [graceMs]);
 
-  if (!offline) return null;
+  useEffect(() => {
+    if (!offline) return;
+    const host = hostRef.current;
+    if (!host) return;
+    const anchor = visibleCenterColumn(document);
+    const place = () => {
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      if (!viewportWidth) return;
+      const currentAnchor = anchor?.isConnected ? anchor : visibleCenterColumn(document);
+      const box = currentAnchor?.isConnected ? currentAnchor.getBoundingClientRect() : null;
+      const bubbleWidth = host.offsetWidth || host.getBoundingClientRect().width;
+      const x = toastCentreX(box, viewportWidth, bubbleWidth);
+      host.style.left = `${x}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : null;
+    if (observer) {
+      if (anchor) observer.observe(anchor);
+      else observer.observe(document.documentElement);
+      observer.observe(host);
+    }
+    window.addEventListener("resize", place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [offline]);
 
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        position: "fixed",
-        top: 10,
-        left: "50%",
-        transform: "translateX(-50%)",
-        zIndex: 1200,
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "6px 12px",
-        borderRadius: "var(--radius-full)",
-        background: "var(--bg-surface, var(--surface))",
-        border: "1px solid var(--border)",
-        color: "var(--text-primary)",
-        boxShadow: "var(--shadow-popover)",
-        fontSize: "var(--fs-xs)",
-        lineHeight: 1.2,
-        whiteSpace: "nowrap",
-      }}
-    >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: "var(--radius-full)",
-          background: "var(--accent-yellow)",
-          flex: "0 0 auto",
-        }}
-      />
-      <span>
-        {text(
-          "Disconnected from Worker — reconnecting…",
-          "与后端服务断开连接，正在重连…",
-        )}
-      </span>
-      <button
-        type="button"
-        onClick={() => window.dispatchEvent(new CustomEvent("op:ws-reconnect-now"))}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 4,
-          padding: "2px 8px",
-          borderRadius: "var(--radius-full)",
-          border: "1px solid var(--border)",
-          background: "transparent",
-          color: "var(--text-primary)",
-          fontSize: "inherit",
-          cursor: "pointer",
-        }}
+  if (!offline || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div ref={hostRef} className={styles.host}>
+      <div
+        role="status"
+        aria-live="polite"
+        data-connection-banner=""
+        className={styles.banner}
       >
-        <RefreshCw size={12} aria-hidden="true" />
-        <span>{text("Retry", "立即重连")}</span>
-      </button>
-    </div>
+        <span aria-hidden="true" className={styles.dot} />
+        <span className={styles.label}>
+          {text(
+            "Disconnected from Worker — reconnecting…",
+            "与后端服务断开连接，正在重连…",
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("op:ws-reconnect-now"))}
+          className={styles.retry}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          <span>{text("Retry", "立即重连")}</span>
+        </button>
+      </div>
+    </div>,
+    document.body,
   );
 }

@@ -126,6 +126,7 @@ class CodexEngine:
 
     provider = PROVIDER
     label = "Codex"
+    keeps_helper_threads_apart = True
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:
@@ -176,7 +177,8 @@ class CodexTurn:
         self.last_error: Optional[dict] = None
         self.context_window = DEFAULT_CONTEXT_WINDOW
         self.server: Optional[AppServer] = None
-        self.pool_key = f"{req.session_id}:{handoff.branch_key(req)}"
+        self.thread_key = handoff.thread_key(req, history)
+        self.pool_key = f"{req.session_id}:{self.thread_key}"
 
     # -- frames and blocks ------------------------------------------------
 
@@ -383,7 +385,7 @@ class CodexTurn:
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = handoff.branch_key(self.req)
+        key = self.thread_key
         records = handoff.read_records(db, self.req.session_id, PROVIDER)
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         own = records.get(key) if isinstance(records, dict) else None
@@ -565,7 +567,7 @@ class CodexTurn:
         try:
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
-            key = handoff.branch_key(self.req)
+            key = self.thread_key
             own = list((handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}).get("own_turns") or [])
             own = (own + [t for t in self.turn_ids if t not in own])[-_OWN_TURNS_KEPT:]
             values: dict = {"thread_id": self.thread_id, "own_turns": own}

@@ -318,7 +318,82 @@ def run_agent_turn(
     from openprogram.runtime.jobs import get_runner
     from openprogram.runtime.jobs.types import JobStatus, is_terminal, mint_job_id
     from openprogram.host.worker.lock import WorkerLock
+    from openprogram.state.trace_context import new_child_span
 
+    with new_child_span():
+        return _run_agent_turn_locked(
+            session_id=session_id,
+            prompt=prompt,
+            agent_id=agent_id,
+            branch_from=branch_from,
+            label=label,
+            spawn_caller=spawn_caller,
+            advance_head=advance_head,
+            tools_override=tools_override,
+            render_range=render_range,
+            authority=authority,
+            creates_agent=creates_agent,
+            parent_job_id=parent_job_id,
+            caller_msg_id=caller_msg_id,
+            caller_session_id=caller_session_id,
+            chain_messages=chain_messages,
+            chain_generations=chain_generations,
+            caller_chain_generations=caller_chain_generations,
+            archive_when_done=archive_when_done,
+            on_accepted=on_accepted,
+            attach_pointer_id=attach_pointer_id,
+            model_override=model_override,
+            thinking_effort=thinking_effort,
+            source=source,
+            profile_snapshot=profile_snapshot,
+            response_format=response_format,
+            job_id=job_id,
+            worktree_id=worktree_id,
+            tool_call_id=tool_call_id,
+            get_runner=get_runner,
+            JobStatus=JobStatus,
+            is_terminal=is_terminal,
+            mint_job_id=mint_job_id,
+            WorkerLock=WorkerLock,
+        )
+
+
+def _run_agent_turn_locked(
+    *,
+    session_id: str,
+    prompt: str,
+    agent_id: str,
+    branch_from: Optional[str],
+    label: Optional[str],
+    spawn_caller: Optional[str],
+    advance_head: bool,
+    tools_override: Optional[list[str]],
+    render_range: Optional[dict[str, int]],
+    authority: Optional[dict[str, Any]],
+    creates_agent: bool,
+    parent_job_id: Optional[str],
+    caller_msg_id: Optional[str],
+    caller_session_id: Optional[str],
+    chain_messages: int,
+    chain_generations: int,
+    caller_chain_generations: int,
+    archive_when_done: bool,
+    on_accepted: Any,
+    attach_pointer_id: Optional[str],
+    model_override: Optional[str],
+    thinking_effort: Optional[str],
+    source: str,
+    profile_snapshot: Optional[dict[str, Any]],
+    response_format: Optional[dict[str, Any]],
+    job_id: Optional[str],
+    worktree_id: Optional[str],
+    tool_call_id: Optional[str],
+    get_runner: Any,
+    JobStatus: Any,
+    is_terminal: Any,
+    mint_job_id: Any,
+    WorkerLock: Any,
+) -> AgentTurnResult:
     runner = get_runner()
     borrow_current_claim = runner.can_borrow_current_claim(session_id)
     job_id = job_id or mint_job_id()
@@ -697,6 +772,7 @@ def run_agent_turn_async(
     tool_call_id: Optional[str] = None,
     chain_ancestors: Optional[list[str]] = None,
     model_override: Optional[str] = None,
+    source: str = "agent_spawn",
 ) -> str:
     """Submit an agent turn to the job runner, return ``job_id``.
 
@@ -747,4 +823,5 @@ def run_agent_turn_async(
         tool_call_id=tool_call_id,
         chain_ancestors=chain_ancestors,
         model_override=model_override,
+        source=source,
     )

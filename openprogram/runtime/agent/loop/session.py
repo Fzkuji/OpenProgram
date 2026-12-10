@@ -28,6 +28,8 @@ from openprogram.runtime.agent.loop.retry import (
     DEFAULT_RETRY_SETTINGS,
     RetrySettings,
     compute_backoff_ms,
+    compute_retry_delay_ms,
+    extract_retry_after_ms,
     is_retryable_error,
 )
 from openprogram.runtime.agent.loop.types import AgentMessage, ThinkingLevel
@@ -207,7 +209,17 @@ class AgentSession:
 
             attempt += 1
             self._retry_attempt = attempt
-            delay_ms = compute_backoff_ms(attempt, self._retry.base_delay_ms)
+            raw_backoff_ms = compute_backoff_ms(attempt, self._retry.base_delay_ms)
+            if raw_backoff_ms <= 0 and self._retry.base_delay_ms > 0:
+                delay_ms = 0
+            else:
+                delay_ms = compute_retry_delay_ms(
+                    attempt,
+                    self._retry.base_delay_ms,
+                    max_delay_ms=self._retry.max_delay_ms,
+                    retry_after_ms=extract_retry_after_ms(last),
+                    jitter_ratio=self._retry.jitter_ratio,
+                )
 
 
             msgs = self._agent.state.messages

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any
 
 
@@ -81,8 +82,143 @@ async def handle_git_create_worktree(ws, cmd: dict) -> None:
     })
 
 
+def _ws_authority(ws: Any) -> dict[str, Any] | None:
+    scope = getattr(ws, "scope", None)
+    if not isinstance(scope, dict):
+        return None
+    req_state = scope.get("state")
+    if not isinstance(req_state, dict):
+        return None
+    auth = req_state.get("authority")
+    return auth if isinstance(auth, dict) else None
+
+
+def _worktree_allowed_for_authority(wt: Any, auth: dict[str, Any] | None) -> bool:
+    if not auth:
+        return True
+    bound_session = auth.get("session_id")
+    if isinstance(bound_session, str) and bound_session:
+        wt_session = getattr(wt, "parent_session", None)
+        if wt_session != bound_session:
+            return False
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    if auth.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+        wt_session = getattr(wt, "parent_session", None)
+        if not wt_session:
+            return False
+    return True
+
+
 async def handle_git_create_pr(ws, cmd: dict) -> None:
+    from openprogram.runtime.verification.gates import (
+        open_verified_worktree_pr,
+        verify_repo_for_pr,
+    )
     from openprogram.state.worktree import folder_git
+    from openprogram.state.worktree.folder_git import FolderGitError
+    from openprogram.state.worktree.manager import get_manager
+
+    path = cmd.get("path")
+    verified = (
+        bool(cmd.get("verified"))
+        or os.environ.get("OPENPROGRAM_VERIFIED_PR_GATE", "").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    if verified:
+        worktree_id = cmd.get("worktree_id")
+        if isinstance(worktree_id, str) and worktree_id.strip():
+            mgr = get_manager()
+            wt = await asyncio.to_thread(mgr.get_worktree, worktree_id.strip())
+            if wt is not None and not _worktree_allowed_for_authority(wt, _ws_authority(ws)):
+                await _reply(
+                    ws,
+                    "git_pr_created",
+                    {
+                        "path": path,
+                        "ok": False,
+                        "code": "forbidden",
+                        "error": "worktree does not belong to caller",
+                    },
+                )
+                return
+            try:
+                res = await asyncio.to_thread(
+                    open_verified_worktree_pr,
+                    mgr,
+                    worktree_id.strip(),
+                    title=str(cmd.get("title") or "Verified PR"),
+                    body=str(cmd.get("body") or ""),
+                    base_branch=cmd.get("base"),
+                    draft=bool(cmd.get("draft")),
+                )
+            except Exception as exc:
+                await _reply(
+                    ws,
+                    "git_pr_created",
+                    {
+                        "path": path,
+                        "ok": False,
+                        "code": "verification_failed",
+                        "error": str(exc),
+                    },
+                )
+                return
+            if not res.get("opened"):
+                await _reply(
+                    ws,
+                    "git_pr_created",
+                    {
+                        "path": path,
+                        "ok": False,
+                        "code": "verification_failed",
+                        "error": "PR verification gates failed",
+                        "verification": res.get("gate") or {},
+                    },
+                )
+                return
+            await _reply(
+                ws,
+                "git_pr_created",
+                {
+                    "path": path,
+                    "ok": True,
+                    "url": res.get("pr_url"),
+                    "verification": res.get("gate") or {"passed": True},
+                    **res,
+                },
+            )
+            return
+
+        if isinstance(path, str) and path.strip():
+            try:
+                repo_root = await asyncio.to_thread(folder_git._require_repo, path)
+            except FolderGitError as exc:
+                await _reply(ws, "git_pr_created", {"path": path, "ok": False, **exc.as_dict()})
+                return
+            preflight = await asyncio.to_thread(
+                verify_repo_for_pr,
+                repo_root,
+                base_branch=cmd.get("base") if isinstance(cmd.get("base"), str) else None,
+            )
+            if not preflight.get("passed"):
+                await _reply(
+                    ws,
+                    "git_pr_created",
+                    {
+                        "path": path,
+                        "ok": False,
+                        "code": "verification_failed",
+                        "error": "PR verification gates failed",
+                        "verification": preflight,
+                    },
+                )
+                return
+            await _mutation(ws, cmd, "git_pr_created", lambda: {
+                **folder_git.create_pull_request(cmd.get("path"), base=cmd.get("base")),
+                "verification": preflight,
+            })
+            return
 
     await _mutation(ws, cmd, "git_pr_created", lambda: folder_git.create_pull_request(
         cmd.get("path"), base=cmd.get("base"),

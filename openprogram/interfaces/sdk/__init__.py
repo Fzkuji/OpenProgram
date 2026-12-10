@@ -35,6 +35,7 @@ from openprogram.interfaces.sdk.errors import (
     TurnRefused,
     WorkerNotFound,
 )
+from openprogram.interfaces.sdk.middleware import SDKMiddleware
 from openprogram.interfaces.sdk.events import (
     AgentInfo,
     ApprovalRequest,
@@ -61,7 +62,7 @@ __all__ = [
     "AgentInfo", "App", "ApprovalRequest", "AsyncOpenProgram", "AsyncProgramRun", "AsyncSession", "AsyncTurn",
     "AuthenticationError", "CommandRejected", "ConnectionLost", "Event", "Message", "ModelInfo",
     "OpenProgram", "OpenProgramError", "OtherEvent", "ProgramFailed", "ProgramNotFound", "ProgramResult",
-    "ProgramRun", "Question", "RequestError", "Session", "SessionInfo", "StatusChanged", "TextDelta",
+    "ProgramRun", "Question", "RequestError", "SDKMiddleware", "Session", "SessionInfo", "StatusChanged", "TextDelta",
     "ThinkingDelta", "ToolCall", "ToolResult", "Turn", "TurnFailed", "TurnRefused", "TurnResult",
     "TurnStarted", "Usage", "UsageUpdate", "WorkerNotFound",
 ]

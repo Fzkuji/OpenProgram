@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from typing import Any
 
 from openprogram.host._platform.asyncio import run_in_background
@@ -31,6 +32,8 @@ _log = logging.getLogger(__name__)
 
 #: Seconds between attempts while a machine cannot be reached.
 RETRY_SECONDS = 5.0
+#: Graceful stale-while-reconnecting window before clearing cached peer catalogs.
+FORGET_GRACE_SECONDS = 25.0
 #: Seconds a burst of change notices waits before the lists are asked for again.
 REFRESH_DELAY_SECONDS = 0.4
 #: Frames from the other computer that mean its lists changed and need a re-ask.
@@ -213,6 +216,16 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
                 _owner[str(row["id"])] = machine_id
         else:
             _projects[machine_id] = items
+    try:
+        from openprogram.state.mesh_state import get_mesh_state_store
+
+        mstore = get_mesh_state_store()
+        if kind == "sessions":
+            mstore.upsert_sessions(machine_id, [r for r in items if isinstance(r, dict)])
+        else:
+            mstore.upsert_projects(machine_id, [p for p in items if isinstance(p, dict)])
+    except Exception:
+        _log.debug("mesh catalog sync skipped for %s", machine_id, exc_info=True)
     _lists_changed()
 
 
@@ -301,6 +314,37 @@ def _apply_remote_batch_deleted(machine_id: str, data: dict) -> None:
 # ---- the connection --------------------------------------------------------------
 
 
+def _is_local_route(route: str) -> bool:
+    """Return True if *route* targets loopback, RFC1918 LAN, link-local, or `.local` mDNS."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(route).hostname or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        return addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified
+    except ValueError:
+        return False
+
+
+def _ws_proxy_for(route: str) -> str | None:
+    """Bypass HTTP proxies for local/LAN routes; honor system/policy proxy for public routes."""
+    if _is_local_route(route):
+        return None
+    from openprogram.host.security.http_proxy import proxy_for_url
+
+    return proxy_for_url(ws_url(route))
+
+
+async def _close_quietly(socket: Any) -> None:
+    try:
+        await socket.close()
+    except Exception:
+        _log.debug("error closing superseded remote WebSocket", exc_info=True)
+
+
 def ws_url(route: str) -> str:
     return ("wss://" + route[len("https://"):] if route.startswith("https://")
             else "ws://" + route[len("http://"):]) + "/ws"
@@ -310,8 +354,102 @@ async def open_socket(route: str, token: str):
     """A WebSocket to another computer's Worker, signed in as this paired computer."""
     from websockets.asyncio.client import connect
 
-    return await connect(ws_url(route), additional_headers={"Authorization": f"Bearer {token}"},
-                         open_timeout=8, max_size=None, proxy=None, ping_interval=20)
+    is_local = _is_local_route(route)
+    proxy_url = _ws_proxy_for(route)
+    return await connect(
+        ws_url(route),
+        additional_headers={"Authorization": f"Bearer {token}"},
+        open_timeout=5.0 if is_local else 15.0,
+        max_size=None,
+        proxy=proxy_url,
+        ping_interval=15,
+        ping_timeout=20,
+    )
+
+
+async def open_best_socket(
+    routes: list[str],
+    token: str,
+    *,
+    preferred: str = "",
+    local_prefer_s: float = 0.3,
+) -> tuple[str, Any]:
+    """Race all routes concurrently (Happy Eyeballs) preferring local/LAN within *local_prefer_s*."""
+    ordered = list(dict.fromkeys([r for r in ([preferred] + list(routes)) if r]))
+    if not ordered:
+        raise ValueError("no routes available")
+    if len(ordered) == 1:
+        return ordered[0], await open_socket(ordered[0], token)
+
+    local_routes = [r for r in ordered if _is_local_route(r)]
+
+    async def _attempt(route: str) -> tuple[str, Any]:
+        return route, await open_socket(route, token)
+
+    pending: dict[asyncio.Task[tuple[str, Any]], str] = {
+        asyncio.create_task(_attempt(r)): r for r in ordered
+    }
+    remote_winner: tuple[str, Any] | None = None
+    last_exc: Exception | None = None
+    revoked_exc: Exception | None = None
+    deadline_local: float | None = None
+
+    try:
+        while pending:
+            timeout: float | None = None
+            if deadline_local is not None:
+                rem = deadline_local - time.monotonic()
+                if rem <= 0.0:
+                    break
+                timeout = rem
+            done, _ = await asyncio.wait(
+                pending.keys(),
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+            for t in done:
+                route = pending.pop(t)
+                try:
+                    win_route, sock = t.result()
+                except Exception as exc:
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    if status in (401, 403) and revoked_exc is None:
+                        revoked_exc = exc
+                    if last_exc is None:
+                        last_exc = exc
+                    continue
+
+                if _is_local_route(win_route):
+                    if remote_winner is not None:
+                        await _close_quietly(remote_winner[1])
+                    return win_route, sock
+
+                if remote_winner is None:
+                    remote_winner = (win_route, sock)
+                    has_pending_local = any(r in local_routes for r in pending.values())
+                    if not has_pending_local:
+                        return remote_winner
+                    deadline_local = time.monotonic() + max(0.05, float(local_prefer_s))
+                else:
+                    await _close_quietly(sock)
+
+        if remote_winner is not None:
+            return remote_winner
+        if revoked_exc is not None:
+            raise revoked_exc
+        if last_exc is not None:
+            raise last_exc
+        raise ConnectionError("all remote routes failed")
+    finally:
+        for t in list(pending):
+            t.cancel()
+        if pending:
+            results = await asyncio.gather(*pending.keys(), return_exceptions=True)
+            for item in results:
+                if isinstance(item, tuple) and len(item) == 2 and hasattr(item[1], "close"):
+                    await _close_quietly(item[1])
 
 
 def _machine(machine_id: str):
@@ -349,8 +487,31 @@ async def _session(machine_id: str, socket) -> None:
                 run_in_background(ask(), what="asking a remote machine for its lists")
             pending = loop.call_later(REFRESH_DELAY_SECONDS, fire)
 
+    async def _iter_frames():
+        try:
+            from websockets.exceptions import ConnectionClosed as _WSConnectionClosed
+        except ImportError:
+            _WSConnectionClosed = ()  # type: ignore[misc, assignment]
+        if hasattr(socket, "recv"):
+            while True:
+                try:
+                    yield await asyncio.wait_for(socket.recv(), timeout=35.0)
+                except TimeoutError:
+                    if hasattr(socket, "ping"):
+                        pong = await socket.ping()
+                        if asyncio.iscoroutine(pong) or isinstance(pong, asyncio.Future):
+                            await asyncio.wait_for(pong, timeout=10.0)
+                    else:
+                        await ask()
+                        yield await asyncio.wait_for(socket.recv(), timeout=10.0)
+                except (StopAsyncIteration, _WSConnectionClosed):
+                    return
+        else:
+            async for raw in socket:
+                yield raw
+
     try:
-        async for text in socket:
+        async for text in _iter_frames():
             try:
                 frame = json.loads(text)
             except (TypeError, ValueError):
@@ -394,39 +555,59 @@ async def _session(machine_id: str, socket) -> None:
 
 
 async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> None:
+    import random
+    import time as _time
     from openprogram.host.machines.peer import credential
 
+    retry_attempt = 0
+    disconnected_since: float | None = None
     while not stop.is_set():
         machine = _machine(machine_id)
         if machine is None:
             return
         routes, token = credential(machine)
         reason = "not paired"
-        for route in routes if token else []:
+        revoked = False
+        if token and routes:
             try:
-                socket = await open_socket(route, token)
+                route, socket = await open_best_socket(routes, token, preferred=route_of(machine_id))
+                with _lock:
+                    _route[machine_id] = route
+                retry_attempt = 0
+                disconnected_since = None
+                try:
+                    async with socket:
+                        await _session(machine_id, socket)
+                    reason = "the connection closed"
+                except Exception as exc:
+                    reason = f"{route}: {exc.__class__.__name__}"
+                if disconnected_since is None:
+                    disconnected_since = _time.monotonic()
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
-                reason = ("the other computer revoked this one; pair again" if status in (401, 403)
-                          else f"{route}: {exc.__class__.__name__}")
-                continue
-            with _lock:
-                _route[machine_id] = route
-            try:
-                async with socket:
-                    await _session(machine_id, socket)
-                reason = "the connection closed"
-            except Exception as exc:
-                reason = f"{route}: {exc.__class__.__name__}"
-            break
+                if status in (401, 403):
+                    revoked = True
+                    reason = "the other computer revoked this one; pair again"
+                else:
+                    reason = f"{exc.__class__.__name__}: {exc}"
+                if disconnected_since is None:
+                    disconnected_since = _time.monotonic()
+        else:
+            revoked = True
+
         machine = _machine(machine_id)
-        _forget(machine_id)
         if machine is None:
+            _forget(machine_id)
             return
+        if revoked or (disconnected_since is not None and (_time.monotonic() - disconnected_since) >= FORGET_GRACE_SECONDS):
+            _forget(machine_id)
         _note(machine, False, reason)
         wake.clear()
+        base_delay = min(15.0, 0.5 * (2 ** min(6, retry_attempt)))
+        delay = max(0.2, base_delay * (1.0 + random.uniform(-0.2, 0.2)))
+        retry_attempt += 1
         try:
-            await asyncio.wait_for(wake.wait(), RETRY_SECONDS)
+            await asyncio.wait_for(wake.wait(), delay)
         except asyncio.TimeoutError:
             pass
     _forget(machine_id)
@@ -444,12 +625,17 @@ def sync() -> None:
     loop.call_soon_threadsafe(_sync_on_loop)
 
 
-def _sync_on_loop() -> None:
+def _wanted_machine_ids() -> set[str]:
     from openprogram.host.machines import list_machines
     from openprogram.host.machines.peer import is_paired
+    return {machine.id for machine in list_machines() if machine.enabled and is_paired(machine)}
+
+
+def _sync_on_loop(wanted: set[str] | None = None) -> None:
     if _stop is None or _stop.is_set():
         return
-    wanted = {machine.id for machine in list_machines() if machine.enabled and is_paired(machine)}
+    if wanted is None:
+        wanted = _wanted_machine_ids()
     for machine_id, task in list(_tasks.items()):
         if task.done() or machine_id not in wanted:
             task.cancel()
@@ -471,7 +657,8 @@ async def run_remote_machines(stop: asyncio.Event) -> None:
     global _stop
     _stop = stop
     try:
-        _sync_on_loop()
+        wanted = await asyncio.to_thread(_wanted_machine_ids)
+        _sync_on_loop(wanted)
         await stop.wait()
     finally:
         for task in list(_tasks.values()):
@@ -485,11 +672,13 @@ async def run_remote_machines(stop: asyncio.Event) -> None:
 
 
 __all__ = [
+    "FORGET_GRACE_SECONDS",
     "claim",
     "claim_command",
     "claim_execution",
     "command_owner",
     "execution_owner",
+    "open_best_socket",
     "open_socket",
     "owner_of",
     "project_key",

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
-from .prompt_checkpoints import PromptCheckpoints, writers_after
+from .prompt_checkpoints import PromptCheckpoints, current_mutation_sequence, writers_after
 from .store import CheckpointStore
 
 _log = logging.getLogger(__name__)
@@ -221,3 +223,308 @@ def checkpoint_abort_edit(abs_path: str, error: str | None = None) -> None:
         store, turn_id, shim = active
         store.abort_edit(turn_id, abs_path, error)
         _register(shim, turn_id, propagate=False)
+
+
+_BASH_SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".file-recovery", "dist", "build",
+})
+_BASH_MAX_FILE_BYTES = 512 * 1024
+
+
+def _read_regular_nofollow(fp: Path, st: os.stat_result) -> bytes | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(fp, flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_nlink != 1
+            or fst.st_dev != st.st_dev
+            or fst.st_ino != st.st_ino
+            or fst.st_size > _BASH_MAX_FILE_BYTES
+        ):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _BASH_MAX_FILE_BYTES:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _scan_bash_workdir_meta(
+    workdir: str | Path,
+    *,
+    max_files: int = 4096,
+    max_total_bytes: int = 4 * 1024 * 1024,
+    read_contents: bool = True,
+) -> tuple[dict[str, tuple[int, int, str, bytes | None]], bool]:
+    root = Path(workdir)
+    if not root.is_dir():
+        return {}, False
+    try:
+        root_real = root.resolve()
+    except OSError:
+        return {}, False
+    snapshot: dict[str, tuple[int, int, str, bytes | None]] = {}
+    total_bytes = 0
+    truncated = False
+    for cur_dir, dirnames, filenames in os.walk(root_real, followlinks=False):
+        rel_parts = Path(cur_dir).relative_to(root_real).parts
+        if len(rel_parts) >= 4:
+            dirnames[:] = []
+        else:
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in _BASH_SKIP_DIRS and not (Path(cur_dir) / d).is_symlink()
+            )
+        for fname in sorted(filenames):
+            if len(snapshot) >= max_files:
+                truncated = True
+                return snapshot, truncated
+            fp = Path(cur_dir) / fname
+            if fp.is_symlink():
+                continue
+            try:
+                st = os.lstat(fp)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                continue
+            size = int(st.st_size)
+            if size > _BASH_MAX_FILE_BYTES:
+                continue
+            mode_str = f"{stat.S_IMODE(st.st_mode):04o}"
+            payload: bytes | None = None
+            if read_contents and (total_bytes + size) <= max_total_bytes:
+                payload = _read_regular_nofollow(fp, st)
+                if payload is None:
+                    continue
+                total_bytes += len(payload)
+            snapshot[str(fp)] = (int(st.st_mtime_ns), size, mode_str, payload)
+    return snapshot, truncated
+
+
+def _scan_bash_workdir(
+    workdir: str | Path,
+    *,
+    max_files: int = 4096,
+    max_total_bytes: int = 4 * 1024 * 1024,
+    read_contents: bool = True,
+) -> dict[str, tuple[int, int, bytes | None]]:
+    files_meta, _trunc = _scan_bash_workdir_meta(
+        workdir,
+        max_files=max_files,
+        max_total_bytes=max_total_bytes,
+        read_contents=read_contents,
+    )
+    return {k: (v[0], v[1], v[3]) for k, v in files_meta.items()}
+
+
+def prepare_bash_checkpoint(
+    workdir: str | Path | None,
+    *,
+    max_files: int = 4096,
+    max_total_bytes: int = 4 * 1024 * 1024,
+) -> dict[str, Any] | None:
+    """Capture bounded pre-bash file bytes when an active session turn can record rewind history."""
+    if not workdir or os.environ.get("OPENPROGRAM_BASH_CHECKPOINT", "1").strip() == "0":
+        return None
+    try:
+        from openprogram.state.store import _current_turn_id, _store
+
+        if _checkpoint_owner.get() is None and (_store.get() is None or not _current_turn_id.get()):
+            return None
+        files_meta, truncated = _scan_bash_workdir_meta(
+            workdir,
+            max_files=max_files,
+            max_total_bytes=max_total_bytes,
+            read_contents=True,
+        )
+        return {
+            "workdir": str(Path(workdir).resolve()),
+            "files": files_meta,
+            "truncated": truncated,
+        }
+    except Exception:
+        _log.debug("prepare_bash_checkpoint skipped", exc_info=True)
+        return None
+
+
+def record_bash_mutations(workdir: str | Path | None, pre_state: dict[str, Any] | None) -> list[str]:
+    """Detect files created/modified/deleted by bash and persist exact rewind entries."""
+    if not pre_state or not workdir:
+        return []
+    recorded: list[str] = []
+    try:
+        after_meta, after_truncated = _scan_bash_workdir_meta(workdir, read_contents=False)
+        before_files: dict[str, Any] = pre_state.get("files") or {}
+        before_truncated = bool(pre_state.get("truncated"))
+        all_paths = sorted(set(before_files) | set(after_meta))
+        mutations: list[tuple[str, bytes | None, bytes | None, str]] = []
+        after_bytes_total = 0
+        max_after_bytes = 4 * 1024 * 1024
+        for fpath in all_paths:
+            b_ent = before_files.get(fpath)
+            a_ent = after_meta.get(fpath)
+            b_mode = b_ent[2] if (b_ent is not None and len(b_ent) >= 4) else "0644"
+            b_bytes = b_ent[3] if (b_ent is not None and len(b_ent) >= 4) else (b_ent[2] if b_ent is not None else None)
+            if b_ent is not None and a_ent is not None:
+                if (b_ent[0], b_ent[1]) == (a_ent[0], a_ent[1]):
+                    continue
+                if b_bytes is None:
+                    continue
+                if after_bytes_total + a_ent[1] > max_after_bytes:
+                    continue
+                try:
+                    st = os.lstat(fpath)
+                except OSError:
+                    continue
+                a_bytes = _read_regular_nofollow(Path(fpath), st)
+                if a_bytes is None:
+                    continue
+                if a_bytes == b_bytes:
+                    continue
+                after_bytes_total += len(a_bytes)
+                mutations.append((fpath, b_bytes, a_bytes, b_mode))
+            elif b_ent is None and a_ent is not None:
+                if before_truncated:
+                    # Do not treat a pre-existing file beyond cap as newly created.
+                    continue
+                if after_bytes_total + a_ent[1] > max_after_bytes:
+                    continue
+                try:
+                    st = os.lstat(fpath)
+                except OSError:
+                    continue
+                a_bytes = _read_regular_nofollow(Path(fpath), st)
+                if a_bytes is None:
+                    continue
+                after_bytes_total += len(a_bytes)
+                mutations.append((fpath, None, a_bytes, "0644"))
+            elif b_ent is not None and a_ent is None and b_bytes is not None:
+                if after_truncated and Path(fpath).exists():
+                    continue
+                mutations.append((fpath, b_bytes, None, b_mode))
+        if not mutations:
+            return []
+        with _locked_checkpoint() as active:
+            if active is None:
+                return []
+            store, turn_id, shim = active
+            follows = _prompt_lineage(shim)
+            checkpoints = PromptCheckpoints(store.session_dir)
+            for fpath, b_bytes, a_bytes, b_mode in mutations[:64]:
+                try:
+                    if b_bytes is None:
+                        snap = {"kind": "absent", "captured_sequence": current_mutation_sequence()}
+                    else:
+                        digest = checkpoints.store_bytes_blob(b_bytes)
+                        snap = {
+                            "kind": "regular",
+                            "digest": f"sha256:{digest}",
+                            "mode": b_mode or "0644",
+                            "size": len(b_bytes),
+                            "captured_sequence": current_mutation_sequence(),
+                        }
+                    checkpoints.track_snapshot(
+                        fpath,
+                        snap,
+                        turn_id=turn_id,
+                        written_since=_written_by_another_prompt(store, fpath, follows),
+                    )
+                    store.record_external_mutation(
+                        turn_id,
+                        fpath,
+                        before_bytes=b_bytes,
+                        after_bytes=a_bytes,
+                        is_mesh=False,
+                        operation="bash",
+                        project_locator=_project_locator(shim, fpath),
+                    )
+                    recorded.append(fpath)
+                except Exception:
+                    _log.debug("bash mutation record skipped for %s", fpath, exc_info=True)
+            if recorded:
+                _register(shim, turn_id, propagate=False)
+    except Exception:
+        _log.debug("record_bash_mutations failed", exc_info=True)
+    return recorded
+
+
+def checkpoint_before_mesh_edit(uri: str, before_bytes: bytes | None) -> bool:
+    """Track pre-edit ``mesh://`` file state in PromptCheckpoints before remote write."""
+    if not str(uri).startswith("mesh://"):
+        return False
+    try:
+        with _locked_checkpoint() as active:
+            if active is None:
+                return False
+            store, turn_id, shim = active
+            follows = _prompt_lineage(shim)
+            checkpoints = PromptCheckpoints(store.session_dir)
+            seq = current_mutation_sequence()
+            if before_bytes is None:
+                snap = {"kind": "mesh_absent", "captured_sequence": seq}
+            else:
+                digest = checkpoints.store_bytes_blob(before_bytes)
+                snap = {
+                    "kind": "mesh_file",
+                    "digest": f"sha256:{digest}",
+                    "size": len(before_bytes),
+                    "captured_sequence": seq,
+                }
+            checkpoints.track_snapshot(
+                uri,
+                snap,
+                turn_id=turn_id,
+                written_since=_written_by_another_prompt(store, uri, follows),
+            )
+            return True
+    except Exception:
+        _log.debug("checkpoint_before_mesh_edit skipped for %s", uri, exc_info=True)
+        return False
+
+
+def checkpoint_after_mesh_edit(
+    uri: str,
+    *,
+    before_bytes: bytes | None,
+    after_bytes: bytes | None,
+    operation: str = "modify",
+) -> bool:
+    """Commit remote ``mesh://`` mutation into CheckpointStore for unified rewind recovery."""
+    if not str(uri).startswith("mesh://"):
+        return False
+    try:
+        with _locked_checkpoint() as active:
+            if active is None:
+                return False
+            store, turn_id, shim = active
+            store.record_external_mutation(
+                turn_id,
+                uri,
+                before_bytes=before_bytes,
+                after_bytes=after_bytes,
+                is_mesh=True,
+                operation=operation,
+            )
+            _register(shim, turn_id, propagate=False)
+            return True
+    except Exception:
+        _log.debug("checkpoint_after_mesh_edit skipped for %s", uri, exc_info=True)
+        return False

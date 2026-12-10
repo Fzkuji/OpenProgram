@@ -225,8 +225,11 @@ def test_failed_shared_client_construction_restores_capacity(monkeypatch):
             for index in range(hc._MAX_SHARED_CLIENTS_PER_LOOP)
         ]
         assert len(clients) == hc._MAX_SHARED_CLIENTS_PER_LOOP
-        with pytest.raises(RuntimeError, match="cache limit"):
-            hc.get_shared_async_client("overflow", **_SCOPE)
+        overflow_client = hc.get_shared_async_client("overflow", **_SCOPE)
+        await asyncio.sleep(0)
+        assert overflow_client is not None
+        assert len(hc._shared) == hc._MAX_SHARED_CLIENTS_PER_LOOP
+        assert clients[0].closed is True
 
     asyncio.run(_body())
 
@@ -326,12 +329,43 @@ def test_shared_cache_cap_ignores_closed_entries_and_rejects_open_overflow():
         assert client is not None
 
         hc._shared.clear()
+        seeded = []
         for index in range(hc._MAX_SHARED_CLIENTS_PER_LOOP):
-            hc._shared[("open", index, loop)] = _FakeAsyncClient()
-        with pytest.raises(RuntimeError, match="cache limit"):
-            hc.get_shared_async_client("overflow", **_SCOPE)
+            c = _FakeAsyncClient()
+            hc._shared[("open", index, loop)] = c
+            seeded.append(c)
+        overflow = hc.get_shared_async_client("overflow", **_SCOPE)
+        await asyncio.sleep(0)
+        assert overflow is not None
+        assert len(hc._shared) == hc._MAX_SHARED_CLIENTS_PER_LOOP
+        assert seeded[0].closed is True
 
     asyncio.run(_body())
+
+
+def test_concurrent_same_key_cold_miss_does_not_leak_losing_client(monkeypatch):
+    built = []
+    reentered = []
+
+    def _reentrant_build(**kwargs):
+        c = _FakeAsyncClient(**kwargs)
+        built.append(c)
+        if len(built) == 1:
+            # Simulate a second caller populating the same key mid-construction.
+            reentered.append(hc.get_shared_async_client("same-cold", **_SCOPE))
+        return c
+
+    monkeypatch.setattr(hc, "build_async_client", _reentrant_build)
+
+    async def _same_loop_race():
+        winner_or_loser = hc.get_shared_async_client("same-cold", **_SCOPE)
+        await asyncio.sleep(0)
+        assert len(built) == 2
+        assert winner_or_loser is reentered[0]
+        assert built[0].closed is True
+        assert built[1].closed is False
+
+    asyncio.run(_same_loop_race())
 
 
 def test_hand_driven_loop_shutdown_reaps_before_close(monkeypatch):

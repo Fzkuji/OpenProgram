@@ -50,9 +50,12 @@ class ResourceUseStore:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("PRAGMA busy_timeout=15000")
             with db:
                 yield db
         finally:
@@ -87,16 +90,24 @@ class ResourceUseStore:
                               " ORDER BY started_at DESC", (session_id, *ids)).fetchall()
         owners = {}
         result = []
+        stale: list[tuple[str, str, str | None]] = []
         for row in rows:
             pid = row["owner_pid"]
             if pid not in owners:
                 owners[pid] = process_identity(pid)
             if owners[pid] != row["owner_identity"]:
-                self.remove(row["id"])
+                stale.append((row["id"], row["session_id"], row["execution_id"]))
                 continue
             result.append({key: row[key] for key in (
                 "id", "session_id", "execution_id", "kind", "title", "target", "started_at",
             )})
+        if stale:
+            stale_ids = [item[0] for item in stale]
+            placeholders = ",".join("?" for _ in stale_ids)
+            with self.connect() as db:
+                db.execute(f"DELETE FROM resource_uses WHERE id IN ({placeholders})", stale_ids)
+            for sid, eid in {(item[1], item[2]) for item in stale}:
+                _changed(sid, eid)
         return result
 
 

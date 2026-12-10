@@ -57,20 +57,9 @@ class CursorError(Exception):
 # -- the program ------------------------------------------------------------
 
 def _login_shell_which(name: str) -> Optional[str]:
-    """``command -v name`` in the person's login shell: an app started from the Dock gets a short PATH."""
-    shell = os.environ.get("SHELL")
-    if sys.platform == "win32" or not shell:
-        return None
-    try:
-        out = subprocess.run([shell, "-lic", f"command -v {name}"], capture_output=True, text=True,
-                             timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in reversed((out.stdout or "").strip().splitlines()):
-        line = line.strip()
-        if line.startswith("/") and os.access(line, os.X_OK):
-            return line
-    return None
+    """Locate ``name`` on the person's cached login shell PATH: an app started from the Dock gets a short PATH."""
+    from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
+    return which_in_login_shell(name)
 
 
 _found: tuple[Optional[str], float] = (None, 0.0)

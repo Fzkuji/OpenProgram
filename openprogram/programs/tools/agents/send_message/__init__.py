@@ -12,5 +12,6 @@ from .send_message import send_message
 from .list_agents import list_agents
 from .archive_agent import archive_agent
 from .close_agent import close_agent
+from .manage_session import manage_session
 
-__all__ = ["send_message", "list_agents", "archive_agent", "close_agent"]
+__all__ = ["send_message", "list_agents", "archive_agent", "close_agent", "manage_session"]

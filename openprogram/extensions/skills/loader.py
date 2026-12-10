@@ -36,7 +36,7 @@ from typing import Iterable
 from openprogram.state import frontmatter as _h
 
 
-SOURCES = ("remote-cache", "plugin", "user", "project")
+SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")
 
 # Discovery listings quote at most this much of a description. Long
 # SKILL.md descriptions run to several hundred words; the listing only
@@ -252,12 +252,55 @@ def _iter_source_skills(source: str, root: Path) -> Iterable[Skill]:
                       triggers=dict(skill.triggers), aliases=list(skill.aliases))
 
 
-def list_skills(cwd: str | os.PathLike | None = None) -> list[Skill]:
+def _iter_distilled_playbook_skills(workspace_id: str = "default") -> Iterable[Skill]:
+    """Yield promoted distilled playbooks as lowest-precedence skills without touching uninitialized DBs."""
+    from openprogram.state.playbook_store import (
+        get_playbook_store,
+        has_initialized_playbook_store,
+        render_skill_markdown,
+    )
+
+    if not has_initialized_playbook_store():
+        return
+    try:
+        rows = get_playbook_store().list_playbooks(
+            workspace_id=workspace_id, status="promoted", limit=100
+        )
+    except Exception:
+        return
+    for pb in rows:
+        slug = str(pb.get("slug") or pb.get("playbook_id") or "").strip()
+        if not slug:
+            continue
+        desc = str(pb.get("description") or pb.get("title") or "").strip()
+        yield Skill(
+            name=f"playbook/{slug}",
+            description=desc,
+            category="playbook",
+            optional=False,
+            allowed_tools=list(pb.get("allowed_tools") or ()),
+            triggers={"keywords": list(pb.get("trigger_keywords") or ())},
+            version=str(pb.get("version") or "1"),
+            source="playbook",
+            path=f"playbook://{workspace_id}/{pb['playbook_id']}",
+            body=render_skill_markdown(pb),
+            aliases=[slug],
+        )
+
+
+def list_skills(
+    cwd: str | os.PathLike | None = None,
+    *,
+    workspace_id: str | None = None,
+) -> list[Skill]:
     """Return merged list of skills from all sources.
 
     Later sources override earlier ones on name conflict.
     """
     by_name: dict[str, Skill] = {}
+    eff_ws = str(workspace_id or "default").strip() or "default"
+    for skill in _iter_distilled_playbook_skills(workspace_id=eff_ws):
+        by_name[skill.name] = skill
     for source, root in _source_dirs(cwd):
         for skill in _iter_source_skills(source, root):
             by_name[skill.name] = skill

@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from openprogram.interfaces.sdk.errors import (
     AuthenticationError,
@@ -24,6 +25,8 @@ from openprogram.interfaces.sdk.errors import (
     RequestError,
     WorkerNotFound,
 )
+
+_log = logging.getLogger(__name__)
 
 #: The name the SDK gives itself in a ``chat`` command (``handshake.client_identity``).
 CLIENT_NAME = "openprogram-sdk"
@@ -107,23 +110,51 @@ class _Listener:
 class Connection:
     """The socket, its reader and the HTTP requests, on one event loop."""
 
-    def __init__(self, endpoint: Endpoint) -> None:
+    def __init__(self, endpoint: Endpoint, *,
+                 auto_reconnect: bool = False,
+                 max_reconnect_attempts: int = 5,
+                 reconnect_base_delay_s: float = 0.25,
+                 sleep_fn: Callable[[float], Awaitable[Any]] | None = None) -> None:
         self.endpoint = endpoint
         self.server: dict = {}
         self.capabilities: frozenset[str] = frozenset()
+        self._auto_reconnect = bool(auto_reconnect)
+        self._max_reconnect_attempts = max(1, int(max_reconnect_attempts))
+        self._reconnect_base_delay_s = max(0.0, float(reconnect_base_delay_s))
+        self._sleep_fn = sleep_fn
         self._ws = None
         self._reader: asyncio.Task | None = None
         self._listeners: list[_Listener] = []
         self._closed: ConnectionLost | None = None
+        self._closing = False
+        self._connected_event: asyncio.Event | None = None
+        self._last_seq: int = 0
+
+    @property
+    def last_seq(self) -> int:
+        """Latest broadcast sequence cursor observed on this connection."""
+        return self._last_seq
+
+    def _track_seq(self, frame: dict) -> None:
+        raw_seq = frame.get("seq")
+        if raw_seq is None:
+            raw_seq = frame.get("replay_seq")
+        if isinstance(raw_seq, int) and raw_seq > self._last_seq:
+            self._last_seq = raw_seq
+        elif frame.get("type") == "frames_replayed":
+            data = frame.get("data")
+            if isinstance(data, dict) and isinstance(data.get("latest_seq"), int):
+                if data.get("truncated") or data["latest_seq"] > self._last_seq:
+                    self._last_seq = data["latest_seq"]
 
     # -- the socket ----------------------------------------------------------
 
-    async def connect(self) -> None:
+    async def _open_ws(self) -> Any:
         from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidStatus, WebSocketException
 
         try:
-            self._ws = await connect(
+            return await connect(
                 self.endpoint.websocket_url,
                 additional_headers={"Authorization": f"Bearer {self.endpoint.token}",
                                     "Origin": self.endpoint.origin},
@@ -137,13 +168,23 @@ class Connection:
             raise WorkerNotFound(f"the Worker refused the connection (HTTP {status})") from exc
         except (OSError, TimeoutError, WebSocketException) as exc:
             raise WorkerNotFound(f"cannot reach the Worker at {self.endpoint.origin}: {exc}") from exc
+
+    async def connect(self) -> None:
+        self._ws = await self._open_ws()
+        self._closed = None
+        self._closing = False
+        self._connected_event = asyncio.Event()
         ready = self.listen(lambda frame: frame.get("type") == _READY_FRAME)
         self._reader = asyncio.create_task(self._read(), name="openprogram-sdk-reader")
         try:
             frame = await self.next(ready, timeout=_CONNECT_TIMEOUT_S)
-        finally:
+        except BaseException:
             self.unlisten(ready)
+            await self.close()
+            raise
+        self.unlisten(ready)
         self._note_server(frame)
+        self._connected_event.set()
 
     def _note_server(self, frame: dict) -> None:
         server = frame.get("server") if isinstance(frame.get("server"), dict) else {}
@@ -152,34 +193,111 @@ class Connection:
         self.server = server
         self.capabilities = frozenset(names)
 
+    async def _await_ready_frame(self, ws: Any) -> dict | None:
+        async for raw in ws:
+            try:
+                frame = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(frame, dict) and frame.get("type") == _READY_FRAME:
+                return frame
+        return None
+
+    async def _reconnect(self) -> bool:
+        if self._connected_event is not None:
+            self._connected_event.clear()
+        sleep = self._sleep_fn or asyncio.sleep
+        for attempt in range(self._max_reconnect_attempts):
+            if self._closing:
+                return False
+            delay = min(self._reconnect_base_delay_s * (2 ** attempt), 8.0)
+            if delay > 0:
+                await sleep(delay)
+            if self._closing:
+                return False
+            ws = None
+            try:
+                ws = await self._open_ws()
+                ready_frame = await asyncio.wait_for(
+                    self._await_ready_frame(ws),
+                    timeout=_CONNECT_TIMEOUT_S,
+                )
+                if ready_frame is None:
+                    await ws.close()
+                    continue
+                self._ws = ws
+                self._note_server(ready_frame)
+                self._closed = None
+                if self._last_seq > 0:
+                    try:
+                        await self._ws.send(json.dumps({
+                            "action": "replay_frames",
+                            "after_seq": self._last_seq,
+                        }))
+                    except Exception as replay_exc:
+                        _log.debug("failed requesting replay_frames on reconnect: %s", replay_exc)
+                if self._connected_event is not None:
+                    self._connected_event.set()
+                return True
+            except AuthenticationError:
+                if ws is not None:
+                    await ws.close()
+                return False
+            except asyncio.CancelledError:
+                if ws is not None:
+                    try:
+                        await ws.close()
+                    except Exception as close_exc:
+                        _log.debug("failed closing websocket on reconnect cancel: %s", close_exc)
+                raise
+            except Exception:
+                if ws is not None:
+                    try:
+                        await ws.close()
+                    except Exception as close_exc:
+                        _log.debug("failed closing websocket after reconnect error: %s", close_exc)
+                continue
+        return False
+
     async def _read(self) -> None:
         from websockets.exceptions import ConnectionClosed
 
         reason = "the Worker closed the connection"
         try:
-            async for raw in self._ws:
+            while True:
                 try:
-                    frame = json.loads(raw)
-                except (TypeError, ValueError):
-                    continue
-                if not isinstance(frame, dict):
-                    continue
-                if frame.get("type") == _READY_FRAME:
-                    self._note_server(frame)
-                for listener in list(self._listeners):
-                    try:
-                        wanted = listener.wants(frame)
-                    except Exception:  # noqa: BLE001 - a malformed frame is no one's
-                        wanted = False
-                    if wanted:
-                        listener.queue.put_nowait(frame)
-        except ConnectionClosed as exc:
-            reason = f"the Worker closed the connection ({exc})"
+                    async for raw in self._ws:
+                        try:
+                            frame = json.loads(raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if not isinstance(frame, dict):
+                            continue
+                        self._track_seq(frame)
+                        if frame.get("type") == _READY_FRAME:
+                            self._note_server(frame)
+                        for listener in list(self._listeners):
+                            try:
+                                wanted = listener.wants(frame)
+                            except Exception:  # noqa: BLE001 - a malformed frame is no one's
+                                wanted = False
+                            if wanted:
+                                listener.queue.put_nowait(frame)
+                    if self._closing or not self._auto_reconnect:
+                        break
+                except ConnectionClosed as exc:
+                    reason = f"the Worker closed the connection ({exc})"
+                    if self._closing or not self._auto_reconnect:
+                        break
+                if not await self._reconnect():
+                    break
         except asyncio.CancelledError:
             reason = "the client closed the connection"
             raise
         finally:
             self._closed = ConnectionLost(reason)
+            if self._connected_event is not None:
+                self._connected_event.set()
             for listener in list(self._listeners):
                 listener.queue.put_nowait(self._closed)
 
@@ -213,10 +331,24 @@ class Connection:
 
         if self._closed is not None:
             raise ConnectionLost(str(self._closed))
-        try:
-            await self._ws.send(json.dumps(command, ensure_ascii=False))
-        except ConnectionClosed as exc:
-            raise ConnectionLost(f"the Worker closed the connection ({exc})") from exc
+        wait_timeout = max(_CONNECT_TIMEOUT_S, 15.0)
+        payload = json.dumps(command, ensure_ascii=False)
+        attempts = 2 if self._auto_reconnect else 1
+        for attempt in range(attempts):
+            if self._connected_event is not None and not self._connected_event.is_set() and self._auto_reconnect:
+                try:
+                    await asyncio.wait_for(self._connected_event.wait(), timeout=wait_timeout)
+                except asyncio.TimeoutError:
+                    raise ConnectionLost("reconnect timed out") from None
+                if self._closed is not None:
+                    raise ConnectionLost(str(self._closed))
+            try:
+                await self._ws.send(payload)
+                return
+            except ConnectionClosed as exc:
+                if not self._auto_reconnect or attempt + 1 >= attempts:
+                    raise ConnectionLost(f"the Worker closed the connection ({exc})") from exc
+                await asyncio.sleep(0)
 
     async def ask(self, command: dict, answers: Callable[[dict], bool], *,
                   timeout: float = _REQUEST_TIMEOUT_S) -> dict:
@@ -247,6 +379,7 @@ class Connection:
         return frame
 
     async def close(self) -> None:
+        self._closing = True
         if self._ws is not None:
             await self._ws.close()
         if self._reader is not None:
@@ -254,6 +387,13 @@ class Connection:
             # The reader ends cancelled; what it raised on the way is the
             # closed socket's, already told to every listener.
             await asyncio.gather(self._reader, return_exceptions=True)
+
+    async def replay_execution(self, execution_id: str, *, after_sequence: int = 0) -> dict:
+        """Fetch replayable events and snapshot for ``execution_id`` over HTTP."""
+        encoded = urllib.parse.quote(execution_id, safe="")
+        seq = max(0, int(after_sequence))
+        result = await self.http("GET", f"/api/execution/{encoded}/events?after_sequence={seq}")
+        return result if isinstance(result, dict) else {}
 
     # -- HTTP ----------------------------------------------------------------
 
@@ -275,6 +415,9 @@ class Connection:
         try:
             with opener.open(request, timeout=_REQUEST_TIMEOUT_S * 4) as response:
                 text = response.read().decode("utf-8")
+                ctype = (response.headers.get("Content-Type") or "").lower()
+                if "x-ndjson" in ctype or (ctype and "json" not in ctype):
+                    return text
                 return json.loads(text) if text else None
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8", errors="replace")

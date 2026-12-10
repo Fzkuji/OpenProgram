@@ -37,9 +37,9 @@ DEFAULT_REL_PATH = "scheduler/tasks.json"
 TOPIC = "schedule.entries"
 
 _STORE_THREAD_LOCK = threading.RLock()
-# What a task runs when it fires: an agent turn, a shell command, or a
-# reminder shown to the user (and optionally handed to the agent).
-EXECUTION_KINDS = ("prompt", "command", "reminder")
+# What a task runs when it fires: an agent turn, a shell command, a
+# reminder shown to the user, or a registered durable workflow.
+EXECUTION_KINDS = ("prompt", "command", "reminder", "workflow")
 
 
 def _valid_cron(expr: str) -> bool:
@@ -223,6 +223,7 @@ def _build_execution_spec(
     authority: dict[str, Any], memory_refs: list[dict[str, str]] | None = None,
     wake: bool = False, origin: tuple[str, str] | None = None,
     watch: str | None = None,
+    input_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     spec: dict[str, Any] = {
         "version": 2,
@@ -234,6 +235,8 @@ def _build_execution_spec(
     if watch:
         # The check command is code that runs on every tick: signed like the body.
         spec["watch"] = watch
+    if kind == "workflow" and input_data:
+        spec["input_data"] = dict(input_data)
     job_authority: dict[str, Any] = {
         "version": 1,
         "principal_id": authority["principal_id"],
@@ -264,6 +267,8 @@ def _build_execution_spec(
         if wake and not session_id:
             raise ValueError("a reminder that wakes the agent must be set from a conversation")
         spec.update({"session_id": session_id, "agent_id": agent_id, "wake": bool(wake)})
+    elif kind == "workflow":
+        spec["session_id"] = session_id or f"workflow-{entry_id}"
     spec["spec_hash"] = _json_hash(spec)
     spec["signature"] = _signature(spec, create_key=True)
     return spec
@@ -300,9 +305,11 @@ def _verify_execution_spec(
         return None, "execution spec owner signature mismatch"
     kind = value.get("kind")
     if kind not in EXECUTION_KINDS:
-        return None, "execution spec kind must be command, prompt, or reminder"
+        return None, "execution spec kind must be command, prompt, reminder, or workflow"
     if not isinstance(value.get(kind), str) or not value[kind].strip():
         return None, f"execution spec {kind} is empty"
+    if kind == "workflow" and "input_data" in value and not isinstance(value["input_data"], dict):
+        return None, "workflow execution spec input_data must be a mapping"
     if "watch" in value and not (isinstance(value["watch"], str) and value["watch"].strip()):
         return None, "execution spec watch is empty"
     cwd = value.get("cwd")

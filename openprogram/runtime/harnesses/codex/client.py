@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -80,23 +80,14 @@ def binary_path() -> Optional[str]:
 
 
 def _login_shell_codex() -> Optional[str]:
-    """``command -v codex`` in the user's login shell (macOS and Linux)."""
-    shell = os.environ.get("SHELL")
-    if sys.platform == "win32" or not shell:
-        return None
-    try:
-        out = subprocess.run([shell, "-lic", "command -v codex"], capture_output=True, text=True,
-                             timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    for line in reversed((out.stdout or "").strip().splitlines()):
-        line = line.strip()
-        if line.startswith("/") and os.access(line, os.X_OK):
-            return line
-    return None
+    """Locate ``codex`` on the user's cached login shell PATH (macOS and Linux)."""
+    from openprogram.runtime.harnesses.claude_code.client import which_in_login_shell
+    return which_in_login_shell("codex")
 
 
-_versions: dict[tuple[str, float, int], str] = {}
+_versions: OrderedDict[tuple[str, float, int], str] = OrderedDict()
+_versions_lock = threading.Lock()
+_MAX_VERSIONS = 64
 
 
 def binary_version(binary: str) -> str:
@@ -106,8 +97,11 @@ def binary_version(binary: str) -> str:
     except OSError:
         return ""
     key = (binary, stat.st_mtime, stat.st_size)
-    if key in _versions:
-        return _versions[key]
+    with _versions_lock:
+        cached = _versions.get(key)
+        if cached is not None:
+            _versions.move_to_end(key)
+            return cached
     version = ""
     try:
         from openprogram.host._platform.process_ownership import no_window_creation_flags
@@ -117,7 +111,11 @@ def binary_version(binary: str) -> str:
         version = lines[0].split()[-1] if lines else ""
     except (OSError, subprocess.TimeoutExpired):
         version = ""
-    _versions[key] = version
+    with _versions_lock:
+        _versions[key] = version
+        _versions.move_to_end(key)
+        while len(_versions) > _MAX_VERSIONS:
+            _versions.popitem(last=False)
     return version
 
 
@@ -183,6 +181,19 @@ class AppServer:
     def stderr_tail(self) -> str:
         return "\n".join(self._stderr)
 
+    @staticmethod
+    def _close_pipes(process: Any) -> None:
+        for stream in (
+            getattr(process, "stdin", None),
+            getattr(process, "stdout", None),
+            getattr(process, "stderr", None),
+        ):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError, RuntimeError):
+                    pass
+
     def close(self, grace: float = 2.0) -> None:
         """Stop the process and every command it started: its input is closed and it
         gets ``grace`` seconds to finish what it writes before it is ended."""
@@ -204,6 +215,7 @@ class AppServer:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+        self._close_pipes(process)
         self._closed()
 
     def kill(self) -> None:
@@ -216,6 +228,8 @@ class AppServer:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+        if process is not None:
+            self._close_pipes(process)
         self._closed()
 
     def _closed(self) -> None:
@@ -230,11 +244,11 @@ class AppServer:
     # -- protocol ---------------------------------------------------------
 
     def _write(self, message: Message) -> None:
-        process = self._process
-        if process is None or process.stdin is None or not self.alive:
-            raise AppServerError(f"{self.label} is not running", exited=True)
         line = json.dumps(message, ensure_ascii=False) + "\n"
         with self._write_lock:
+            process = self._process
+            if process is None or process.stdin is None or not self.alive:
+                raise AppServerError(f"{self.label} is not running", exited=True)
             try:
                 process.stdin.write(line.encode("utf-8"))
                 process.stdin.flush()

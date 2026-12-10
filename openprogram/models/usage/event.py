@@ -34,6 +34,7 @@ CALL_KIND_TITLE = "title"
 CALL_KIND_PREDICTION = "prediction"  # suggested next message in the composer
 CALL_KIND_PERMISSION = "permission"  # safety check on a tool call
 CALL_KIND_DIRECT = "direct"        # code called a model with no turn or Runtime around it
+CALL_KIND_BATCH = "batch"          # /v1/batches asynchronous job item (50% pricing tier)
 
 
 class UsageEvent(BaseModel):
@@ -60,6 +61,11 @@ class UsageEvent(BaseModel):
     goal_revision: Optional[int] = None
     goal_session_id: Optional[str] = None
     execution_id: Optional[str] = None
+    principal_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+    org_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    billing_mode: str = "platform"  # platform | byok
     tokens_known: bool = True
 
     # model, and the provider credential that answered (its id in the
@@ -82,6 +88,7 @@ class UsageEvent(BaseModel):
     cost_cache_read: float = 0.0
     cost_cache_write: float = 0.0
     cost_total: float = 0.0
+    base_cost_total: Optional[float] = None
     cost_source: str = "unknown"  # model_catalog | configured | provider_reported | unknown
 
     # latency: time to the reply's first content and first text (ms)
@@ -112,4 +119,5 @@ __all__ = [
     "CALL_KIND_CHAT", "CALL_KIND_EXEC", "CALL_KIND_COMPACTION",
     "CALL_KIND_SUMMARIZE", "CALL_KIND_MEMORY", "CALL_KIND_SUBAGENT",
     "CALL_KIND_TOOL", "CALL_KIND_TITLE", "CALL_KIND_PERMISSION", "CALL_KIND_DIRECT",
+    "CALL_KIND_BATCH",
 ]

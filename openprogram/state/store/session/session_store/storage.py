@@ -139,12 +139,14 @@ class StorageOperations:
     def _open(self, session_id: str, *, create_if_missing: bool = False) -> shared.Optional[tuple[shared.SessionLog, shared.SessionMemoryIndex]]:
         """Return (log, idx). Loads from disk on first access. None if
         session doesn't exist and ``create_if_missing`` is False."""
-        if not create_if_missing and (
+        if (
             not isinstance(session_id, str)
             or not session_id
             or session_id in {".", ".."}
+            or ".." in session_id
             or "/" in session_id
             or "\\" in session_id
+            or "\x00" in session_id
         ):
             return None
         if create_if_missing and shared.is_deleted(self.root_path, session_id):

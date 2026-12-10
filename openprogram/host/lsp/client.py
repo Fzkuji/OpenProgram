@@ -17,6 +17,7 @@ import atexit
 import json
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -66,14 +67,80 @@ SERVERS: tuple[ServerSpec, ...] = (
         install_hint="npm install -g typescript-language-server typescript",
         extensions=(".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"),
     ),
+    ServerSpec(
+        language_id="go",
+        binary="gopls",
+        arguments=("serve",),
+        install_hint="go install golang.org/x/tools/gopls@latest",
+        extensions=(".go",),
+    ),
+    ServerSpec(
+        language_id="rust",
+        binary="rust-analyzer",
+        arguments=(),
+        install_hint="rustup component add rust-analyzer",
+        extensions=(".rs",),
+    ),
+    ServerSpec(
+        language_id="cpp",
+        binary="clangd",
+        arguments=("--background-index=false",),
+        install_hint="brew install llvm  # or apt install clangd",
+        extensions=(".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx"),
+    ),
+    ServerSpec(
+        language_id="java",
+        binary="jdtls",
+        arguments=(),
+        install_hint="brew install jdtls",
+        extensions=(".java",),
+    ),
 )
+
+_custom_specs: dict[str, ServerSpec] = {}
+
+
+def _evict_language_servers(language_id: str) -> list[LanguageServer]:
+    removed: list[LanguageServer] = []
+    for key in [k for k in _servers if k[0] == language_id]:
+        removed.append(_servers.pop(key))
+    return removed
+
+
+def register_server_spec(spec: ServerSpec) -> None:
+    """Register or override an LSP :class:`ServerSpec` at runtime (thread-safe)."""
+    with _servers_lock:
+        _custom_specs[spec.language_id] = spec
+        evicted = _evict_language_servers(spec.language_id)
+    for server in evicted:
+        server.stop()
+
+
+def unregister_server_spec(language_id: str) -> bool:
+    """Remove a custom LSP :class:`ServerSpec` override if registered."""
+    with _servers_lock:
+        removed = _custom_specs.pop(language_id, None) is not None
+        evicted = _evict_language_servers(language_id) if removed else []
+    for server in evicted:
+        server.stop()
+    return removed
+
+
+def list_server_specs() -> tuple[ServerSpec, ...]:
+    """Return all active custom and built-in language server specs (custom overrides first)."""
+    with _servers_lock:
+        custom = tuple(_custom_specs.values())
+        builtins = tuple(s for s in SERVERS if s.language_id not in _custom_specs)
+        return custom + builtins
 
 
 def spec_for_file(file_path: str) -> ServerSpec | None:
     """Return the server spec covering ``file_path``'s extension."""
     extension = os.path.splitext(file_path)[1].lower()
-    for spec in SERVERS:
-        if extension in spec.extensions:
+    if not extension:
+        return None
+    for spec in list_server_specs():
+        if extension in {ext.lower() for ext in spec.extensions}:
             return spec
     return None
 
@@ -106,6 +173,7 @@ class LanguageServer:
         self._opened: set[str] = set()
         self._versions: dict[str, int] = {}
         self._closed = False
+        self.last_used_at: float = time.monotonic()
         self._reader = threading.Thread(
             target=self._read_forever, name=f"lsp-{spec.language_id}",
             daemon=True,
@@ -115,6 +183,7 @@ class LanguageServer:
     # -- wire format ----------------------------------------------------
 
     def _send(self, message: dict) -> None:
+        self.touch()
         body = json.dumps(message, ensure_ascii=False).encode("utf-8")
         frame = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
         stdin = self.process.stdin
@@ -185,12 +254,16 @@ class LanguageServer:
                 result = None
             self._send({"jsonrpc": "2.0", "id": message["id"], "result": result})
 
+    def touch(self) -> None:
+        self.last_used_at = time.monotonic()
+
     def request(self, method: str, params: dict,
                 timeout: float = REQUEST_TIMEOUT) -> Any:
         # String ids, so ours can never collide with the integer ids the
         # server picks for its own requests. Pyright numbers its
         # ``workspace/configuration`` requests from 0 and exits when a
         # client request reuses one of those ids.
+        self.touch()
         with self._response_arrived:
             self._next_id += 1
             request_id = f"op-{self._next_id}"
@@ -229,16 +302,91 @@ class LanguageServer:
                 "textDocument": {
                     "publishDiagnostics": {"relatedInformation": False},
                     "definition": {"linkSupport": True},
+                    "implementation": {"linkSupport": True},
+                    "hover": {"contentFormat": ["markdown", "plaintext"]},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+                    "callHierarchy": {},
+                    "codeAction": {},
                     "references": {},
                 },
-                "workspace": {"workspaceFolders": True, "configuration": True},
+                "workspace": {
+                    "workspaceFolders": True,
+                    "configuration": True,
+                    "symbol": {},
+                },
             },
         })
         self.notify("initialized", {})
 
+    def close_document(self, file_path: str) -> None:
+        uri = path_to_uri(file_path)
+        with self._response_arrived:
+            if uri not in self._opened:
+                return
+            self._opened.discard(uri)
+            self._versions.pop(uri, None)
+            self._diagnostics.pop(uri, None)
+            self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+        self.touch()
+
+    def hover(self, uri: str, pos: dict) -> Any:
+        return self.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": pos})
+
+    def document_symbols(self, uri: str) -> list[dict]:
+        res = self.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        return list(res) if isinstance(res, list) else []
+
+    def workspace_symbols(self, query: str) -> list[dict]:
+        res = self.request("workspace/symbol", {"query": str(query)})
+        return list(res) if isinstance(res, list) else []
+
+    def implementation(self, uri: str, pos: dict) -> list[dict]:
+        res = self.request("textDocument/implementation", {"textDocument": {"uri": uri}, "position": pos})
+        if isinstance(res, dict):
+            return [res]
+        return list(res) if isinstance(res, list) else []
+
+    def call_hierarchy(
+        self,
+        uri: str,
+        pos: dict,
+        *,
+        direction: str = "incoming",
+    ) -> list[dict]:
+        items = self.request(
+            "textDocument/prepareCallHierarchy",
+            {"textDocument": {"uri": uri}, "position": pos},
+        )
+        if not isinstance(items, list) or not items:
+            return []
+        method = (
+            "callHierarchy/outgoingCalls"
+            if direction == "outgoing"
+            else "callHierarchy/incomingCalls"
+        )
+        res = self.request(method, {"item": items[0]})
+        return list(res) if isinstance(res, list) else []
+
+    def code_actions(
+        self,
+        uri: str,
+        range_dict: dict,
+        diagnostics: list[dict] | None = None,
+    ) -> list[dict]:
+        res = self.request(
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": uri},
+                "range": range_dict,
+                "context": {"diagnostics": list(diagnostics or ())},
+            },
+        )
+        return list(res) if isinstance(res, list) else []
+
     def open_file(self, file_path: str) -> str:
         """Send the file's current on-disk text, so answers reflect the
         working tree rather than whatever the server last indexed."""
+        self.touch()
         uri = path_to_uri(file_path)
         with open(file_path, "r", encoding="utf-8", errors="replace") as handle:
             text = handle.read()
@@ -261,6 +409,19 @@ class LanguageServer:
             self._opened.add(uri)
             self._versions[uri] = version
         return uri
+
+    def close_file(self, file_path: str) -> bool:
+        """Notify the server that an open document was closed or deleted."""
+        self.touch()
+        uri = path_to_uri(file_path)
+        with self._response_arrived:
+            was_open = uri in self._opened
+            if was_open:
+                self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            self._opened.discard(uri)
+            self._versions.pop(uri, None)
+            self._diagnostics.pop(uri, None)
+        return was_open
 
     def wait_for_diagnostics(self, uri: str,
                              timeout: float = DIAGNOSTICS_TIMEOUT) -> list[dict]:
@@ -304,8 +465,11 @@ _atexit_registered = False
 
 def find_workspace(file_path: str) -> str:
     """Nearest ancestor holding a project marker, else the file's directory."""
-    markers = ("pyproject.toml", "setup.py", "package.json", "tsconfig.json",
-               ".git")
+    markers = (
+        "pyproject.toml", "setup.py", "package.json", "tsconfig.json",
+        "go.mod", "Cargo.toml", "pom.xml", "build.gradle",
+        "CMakeLists.txt", "compile_commands.json", ".git",
+    )
     directory = os.path.dirname(os.path.abspath(file_path))
     current = directory
     while True:
@@ -317,6 +481,14 @@ def find_workspace(file_path: str) -> str:
         current = parent
 
 
+def _touch_server(server: Any) -> None:
+    touch_fn = getattr(server, "touch", None)
+    if callable(touch_fn):
+        touch_fn()
+    else:
+        server.last_used_at = time.monotonic()
+
+
 def get_server(file_path: str) -> LanguageServer:
     """Return the running server for ``file_path``, starting it if needed.
 
@@ -325,9 +497,10 @@ def get_server(file_path: str) -> LanguageServer:
     """
     spec = spec_for_file(file_path)
     if spec is None:
+        supported = ", ".join(s.language_id for s in list_server_specs())
         raise ServerUnavailable(
             f"no language server configured for {os.path.basename(file_path)} "
-            "— supported: Python (.py), TypeScript/JavaScript (.ts/.tsx/.js/.jsx)"
+            f"— supported: {supported}"
         )
     if shutil.which(spec.binary) is None:
         raise ServerUnavailable(
@@ -338,14 +511,27 @@ def get_server(file_path: str) -> LanguageServer:
     with _servers_lock:
         server = _servers.get(key)
         if server is not None and server.process.poll() is None:
+            _touch_server(server)
             return server
-        server = _start(spec, workspace)
-        _servers[key] = server
-        global _atexit_registered
-        if not _atexit_registered:
-            atexit.register(shutdown_all)
-            _atexit_registered = True
-        return server
+
+    started = _start(spec, workspace)
+    duplicate_to_stop: LanguageServer | None = None
+    with _servers_lock:
+        existing = _servers.get(key)
+        if existing is not None and existing.process.poll() is None:
+            _touch_server(existing)
+            duplicate_to_stop = started
+            result = existing
+        else:
+            _servers[key] = started
+            global _atexit_registered
+            if not _atexit_registered:
+                atexit.register(shutdown_all)
+                _atexit_registered = True
+            result = started
+    if duplicate_to_stop is not None:
+        duplicate_to_stop.stop()
+    return result
 
 
 def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
@@ -356,7 +542,7 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
     from openprogram.host.backend.local import _invocation
     from openprogram.host._platform.process_ownership import no_window_creation_flags
 
-    command = " ".join([spec.binary, *spec.arguments])
+    command = shlex.join([spec.binary, *spec.arguments])
     try:
         args, use_shell, env, _sandboxed = _invocation(command, cwd=workspace)
         process = subprocess.Popen(
@@ -379,6 +565,103 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
         raise ServerUnavailable(
             f"{spec.binary} failed to initialize: {exc}") from exc
     return server
+
+
+def get_warm_diagnostics(path: str | Path, *, wait_s: float = 0.0) -> list[dict[str, Any]]:
+    """Return cached LSP diagnostics for ``path`` from already-warm servers (never spawns cold processes)."""
+    try:
+        uri = Path(path).resolve().as_uri()
+    except OSError:
+        return []
+    with _servers_lock:
+        servers = list(_servers.values())
+    budget = min(max(0.0, float(wait_s)), 0.5)
+    deadline = time.monotonic() + budget if budget > 0.0 else 0.0
+    for server in servers:
+        proc = getattr(server, "process", None)
+        if proc is not None and proc.poll() is not None:
+            continue
+        cond = getattr(server, "_response_arrived", None)
+        lock_ctx = cond if cond is not None else getattr(server, "_lock", _servers_lock)
+        with lock_ctx:
+            diags_map = getattr(server, "_diagnostics", None)
+            if isinstance(diags_map, dict) and uri in diags_map:
+                return list(diags_map[uri] or ())
+            if (
+                budget > 0.0
+                and cond is not None
+                and not getattr(server, "_closed", False)
+                and uri in getattr(server, "_opened", ())
+            ):
+                while (
+                    isinstance(diags_map, dict)
+                    and uri not in diags_map
+                    and not getattr(server, "_closed", False)
+                ):
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        break
+                    cond.wait(timeout=rem)
+                if isinstance(diags_map, dict) and uri in diags_map:
+                    return list(diags_map[uri] or ())
+    return []
+
+
+def sync_warm_file(file_path: str | Path, *, deleted: bool = False) -> int:
+    """Push ``didOpen``/``didChange``/``didClose`` + watched-file notifications to warm LSP servers only."""
+    try:
+        raw = Path(file_path)
+        resolved = raw.parent.resolve() / raw.name
+        ext = resolved.suffix.lower()
+        uri = resolved.as_uri()
+    except OSError:
+        return 0
+    if not ext:
+        return 0
+    with _servers_lock:
+        servers = list(_servers.values())
+    synced = 0
+    for server in servers:
+        try:
+            proc = getattr(server, "process", None)
+            if proc is not None and proc.poll() is not None:
+                continue
+            spec = getattr(server, "spec", None)
+            exts = {e.lower() for e in getattr(spec, "extensions", ())} if spec is not None else set()
+            if ext not in exts:
+                continue
+            ws_raw = getattr(server, "workspace", "")
+            if not ws_raw:
+                continue
+            ws_root = Path(ws_raw).resolve()
+            if not (resolved == ws_root or resolved.is_relative_to(ws_root)):
+                continue
+            if deleted:
+                server.close_file(str(resolved))
+            else:
+                server.open_file(str(resolved))
+            server.notify(
+                "workspace/didChangeWatchedFiles",
+                {"changes": [{"uri": uri, "type": 3 if deleted else 2}]},
+            )
+            synced += 1
+        except Exception as exc:
+            log.debug("warm LSP sync failed for %s: %s", file_path, exc)
+    return synced
+
+
+def shutdown_idle_servers(max_idle_s: float) -> list[tuple[str, str]]:
+    """Stop cached language servers idle for at least ``max_idle_s`` seconds."""
+    cutoff = max(0.0, float(max_idle_s))
+    now = time.monotonic()
+    evicted: list[tuple[tuple[str, str], LanguageServer]] = []
+    with _servers_lock:
+        for key, server in list(_servers.items()):
+            if (now - getattr(server, "last_used_at", now)) >= cutoff:
+                evicted.append((key, _servers.pop(key)))
+    for _key, server in evicted:
+        server.stop()
+    return [key for key, _server in evicted]
 
 
 def shutdown_all() -> None:

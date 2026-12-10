@@ -112,17 +112,30 @@ def forget(session_id: Optional[str] = None) -> None:
 
 
 def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
-                prompt: str, output_tokens: int) -> Optional[ForkSource]:
+                prompt: str, output_tokens: int,
+                covered_ids: Optional[Iterable[str]] = None) -> Optional[ForkSource]:
     """The remembered request a summary of this chain may fork, or None."""
     from openprogram.runtime.context.scope import memory_readable
     if not memory_readable():
         # The forked request carries recalled memory; with memory off the
         # summary is built from a render that leaves it out.
         return None
-    chain = set(chain_ids)
+    chain_list = list(chain_ids)
+    chain = set(chain_list)
+    pos = {nid: idx for idx, nid in enumerate(chain_list)}
+    min_pos = -1
+    if covered_ids is not None:
+        covered_positions = [pos[cid] for cid in covered_ids if cid in pos]
+        if covered_positions:
+            min_pos = max(covered_positions)
     with _lock:
         per = list((_requests.get(session_id) or {}).values())
-    candidates = [s for s in per if s.anchor_id in chain and s.model_key == model_key(model)]
+    candidates = [
+        s for s in per
+        if s.anchor_id in chain
+        and s.model_key == model_key(model)
+        and (min_pos < 0 or pos.get(s.anchor_id, -1) >= min_pos)
+    ]
     if not candidates:
         return None
     source = max(candidates, key=lambda s: s.recorded_at)

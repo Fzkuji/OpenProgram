@@ -237,4 +237,27 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{provider, credential, detail: dict} — none of a "
                     "provider's keys or sign-ins can take a request now",
     ),
+    "tool.failed": EventSpec(
+        kind="notify",
+        payload_doc="{tool: str, tool_call_id: str, args: dict, error_text: str} — "
+                    "a tool call returned is_error=True or failed execution",
+    ),
+    "subagent.start": EventSpec(
+        kind="gate",
+        payload_doc="{agent: str, description: str, budget: dict | None} — "
+                    "a subagent spawn is about to launch; a deny reason blocks it",
+    ),
+    "subagent.stop": EventSpec(
+        kind="notify",
+        payload_doc="{agent: str, execution_id: str | None, snapshot: dict | None} — "
+                    "a subagent execution finished",
+    ),
+    "context.pre_compact": EventSpec(
+        kind="gate",
+        payload_doc="{session_id: str, tokens: int} — context compaction is about to run",
+    ),
+    "notification.emit": EventSpec(
+        kind="notify",
+        payload_doc="{title: str, message: str, level: str} — structured notification event",
+    ),
 }

@@ -28,7 +28,9 @@ whole catalogue leaves ``auth/`` as it was.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -147,6 +149,26 @@ def company_credential(provider_id: str, entry: dict) -> Credential:
     return row
 
 
+_MAX_CACHED_PROVIDERS = 256
+_MAX_CACHED_COMPANY_KEYS = 64
+
+
+def _file_stat_sig(path: Path) -> Optional[tuple[int, int, int]]:
+    """Cheap atomic-replace detector: ``(ino, mtime_ns, size)`` or None."""
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _bounded_set(mapping: OrderedDict, key, value, limit: int) -> None:
+    mapping[key] = value
+    mapping.move_to_end(key)
+    while len(mapping) > limit:
+        mapping.popitem(last=False)
+
+
 class AuthStore:
     """In-memory + on-disk credential lists, one per provider."""
 
@@ -155,11 +177,17 @@ class AuthStore:
         it, leaving its old layout for that instance to carry over."""
         self._root = root or default_root()
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._pools: dict[str, CredentialPool] = {}
-        self._revisions: dict[str, str] = {}
-        self._usage_revisions: dict[str, str] = {}
+        self._pools: OrderedDict[str, CredentialPool] = OrderedDict()
+        self._revisions: OrderedDict[str, str] = OrderedDict()
+        self._usage_revisions: OrderedDict[str, str] = OrderedDict()
+        self._pool_stats: OrderedDict[
+            str, tuple[Optional[tuple[int, int, int]], Optional[tuple[int, int, int]]]
+        ] = OrderedDict()
+        self._company_keys: OrderedDict[
+            str, tuple[Optional[tuple[int, int, int]], list[dict]]
+        ] = OrderedDict()
         self._sync_lock = threading.RLock()
-        self._async_locks: dict[str, asyncio.Lock] = {}
+        self._async_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
         self._listeners: list[AuthEventListener] = []
         if carry_over:
             from .provider_port import local_catalogue
@@ -213,7 +241,9 @@ class AuthStore:
         return _unsub
 
     def emit(self, event: AuthEvent) -> None:
-        for lst in list(self._listeners):
+        with self._sync_lock:
+            listeners = list(self._listeners)
+        for lst in listeners:
             try:
                 lst(event)
             except Exception:
@@ -237,8 +267,20 @@ class AuthStore:
             if pool is None:
                 pool = self._load(provider_id) or CredentialPool(provider_id=provider_id)
                 self._overlay_usage(pool)
-                self._pools[provider_id] = pool
+                _bounded_set(self._pools, provider_id, pool, _MAX_CACHED_PROVIDERS)
+                _bounded_set(
+                    self._pool_stats,
+                    provider_id,
+                    (_file_stat_sig(self.pool_file(provider_id)), _file_stat_sig(self.usage_file(provider_id))),
+                    _MAX_CACHED_PROVIDERS,
+                )
+            else:
+                self._pools.move_to_end(provider_id)
             return pool
+
+    def has_credentials(self, provider_id: str) -> bool:
+        """Return whether ``provider_id`` has any configured credential."""
+        return bool(self.get(provider_id).credentials)
 
     def get(self, provider_id: str) -> CredentialPool:
         """The list a request chooses from: stored rows and company keys,
@@ -388,14 +430,32 @@ class AuthStore:
     def company_keys(self, company: str) -> list[dict]:
         """``company``'s keys, secrets included (``company_keys.py``)."""
         path = self.keys_file(company)
-        if not path.exists():
+        sig = _file_stat_sig(path)
+        if sig is None:
+            with self._sync_lock:
+                self._company_keys.pop(company, None)
             return []
+        with self._sync_lock:
+            cached = self._company_keys.get(company)
+            if cached is not None and cached[0] == sig:
+                self._company_keys.move_to_end(company)
+                return [dict(item) for item in cached[1]]
         from openprogram.state.private_files import _private_file_lock, _read_private_bytes
         from .company_keys import parse
 
-        with _private_file_lock(path, root=self._root, timeout=FILE_LOCK_TIMEOUT_SECONDS):
-            raw = _read_private_bytes(path, root=self._root)
-        return parse(raw, path)
+        with self._sync_lock:
+            with _private_file_lock(path, root=self._root, timeout=FILE_LOCK_TIMEOUT_SECONDS):
+                raw = _read_private_bytes(path, root=self._root)
+                sig_after = _file_stat_sig(path)
+            parsed = parse(raw, path)
+            if sig_after is not None:
+                _bounded_set(
+                    self._company_keys,
+                    company,
+                    (sig_after, [dict(item) for item in parsed]),
+                    _MAX_CACHED_COMPANY_KEYS,
+                )
+            return [dict(item) for item in parsed]
 
     def _keys_of(self, provider_id: str) -> list[dict]:
         from .company_keys import company_for, takes_company_keys
@@ -421,6 +481,7 @@ class AuthStore:
         self._private_folder(path)
         with self._sync_lock:
             _private_atomic_update(path, _update, root=self._root, lock_timeout=FILE_LOCK_TIMEOUT_SECONDS)
+            self._company_keys.pop(company, None)
         result = box.get("result")
         return None if result is UNCHANGED else result
 
@@ -483,8 +544,14 @@ class AuthStore:
 
     def _company_changed(self, company: str, key_id: str, kind: AuthEventType) -> None:
         from .company_keys import key_ways
-        for way in key_ways(company) or [company]:
-            self._pools.pop(canonical_provider(way), None)
+        ways = key_ways(company) or [company]
+        with self._sync_lock:
+            self._company_keys.pop(company, None)
+            for way in ways:
+                canon = canonical_provider(way)
+                self._pools.pop(canon, None)
+                self._pool_stats.pop(canon, None)
+        for way in ways:
             self.emit(AuthEvent(type=kind, provider_id=canonical_provider(way), credential_id=key_id,
                                 detail={"kind": "api_key", "company": company}))
             self.changed(way)
@@ -571,6 +638,9 @@ class AuthStore:
                     _private_unlink(leftover, root=self._root, lock_timeout=FILE_LOCK_TIMEOUT_SECONDS)
                 self._pools.pop(provider_id, None)
                 self._revisions.pop(provider_id, None)
+                self._usage_revisions.pop(provider_id, None)
+                self._pool_stats.pop(provider_id, None)
+                self._async_locks.pop(provider_id, None)
             folder = path.parent
             # Old per-account files a carry-over could not take yet must not
             # bring these keys back on a later run.
@@ -656,13 +726,39 @@ class AuthStore:
         self._write_usage(provider_id, path, _set)
 
     def _write_usage(self, provider_id: str, path: Path, updater) -> None:
-        from openprogram.state.private_files import _private_atomic_update
+        from openprogram.state.private_files import _private_atomic_update, _revision
+
+        canonical = canonical_provider(provider_id)
+        written: dict[str, bytes] = {}
+
+        def _capturing_updater(raw: Optional[bytes]) -> bytes:
+            out = updater(raw)
+            written["bytes"] = out
+            return out
 
         self._private_folder(path)
         with self._sync_lock:
-            _private_atomic_update(path, updater, root=self._root,
+            _private_atomic_update(path, _capturing_updater, root=self._root,
                                    lock_timeout=FILE_LOCK_TIMEOUT_SECONDS)
-            self._pools.pop(canonical_provider(provider_id), None)
+            raw_written = written.get("bytes")
+            pool = self._pools.get(canonical)
+            if pool is not None and raw_written is not None:
+                try:
+                    doc = _usage_doc(path, raw_written)
+                    _apply_usage(pool, doc)
+                    _bounded_set(self._usage_revisions, canonical, _revision(raw_written), _MAX_CACHED_PROVIDERS)
+                    _bounded_set(
+                        self._pool_stats,
+                        canonical,
+                        (_file_stat_sig(self.pool_file(canonical)), _file_stat_sig(path)),
+                        _MAX_CACHED_PROVIDERS,
+                    )
+                except Exception:
+                    self._pools.pop(canonical, None)
+                    self._pool_stats.pop(canonical, None)
+            else:
+                self._pools.pop(canonical, None)
+                self._pool_stats.pop(canonical, None)
 
     def _read_usage(self, provider_id: str) -> tuple[dict, str]:
         path = self.usage_file(provider_id)
@@ -681,7 +777,7 @@ class AuthStore:
 
     def _overlay_usage(self, pool: CredentialPool) -> None:
         doc, revision = self._read_usage(pool.provider_id)
-        self._usage_revisions[pool.provider_id] = revision
+        _bounded_set(self._usage_revisions, pool.provider_id, revision, _MAX_CACHED_PROVIDERS)
         _apply_usage(pool, doc)
 
     # -- locks ----------------------------------------------------------------
@@ -693,7 +789,9 @@ class AuthStore:
             lock = self._async_locks.get(key)
             if lock is None:
                 lock = asyncio.Lock()
-                self._async_locks[key] = lock
+                _bounded_set(self._async_locks, key, lock, _MAX_CACHED_PROVIDERS)
+            else:
+                self._async_locks.move_to_end(key)
             return lock
 
     # -- persistence internals -----------------------------------------------
@@ -707,19 +805,32 @@ class AuthStore:
 
     def _persist(self, pool: CredentialPool) -> None:
         path = self.pool_file(pool.provider_id)
-        data = json.dumps(pool.to_dict(), indent=2, ensure_ascii=False)
+        data_bytes = json.dumps(pool.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+        from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
         from openprogram.state.private_files import _private_atomic_write
 
+        if encrypt_secrets_enabled():
+            env = encrypt_bytes(data_bytes, state_dir=self._root)
+            wire_bytes = json.dumps(env, indent=2, ensure_ascii=False).encode("utf-8")
+        else:
+            wire_bytes = data_bytes
         result = _private_atomic_write(
             path,
-            lambda handle: handle.write(data.encode("utf-8")),
+            lambda handle: handle.write(wire_bytes),
             root=self._root,
             lock_timeout=FILE_LOCK_TIMEOUT_SECONDS,
         )
-        self._revisions[pool.provider_id] = result.revision
+        _bounded_set(self._revisions, pool.provider_id, result.revision, _MAX_CACHED_PROVIDERS)
+        _bounded_set(
+            self._pool_stats,
+            pool.provider_id,
+            (_file_stat_sig(path), _file_stat_sig(self.usage_file(pool.provider_id))),
+            _MAX_CACHED_PROVIDERS,
+        )
 
     def _load(self, provider_id: str) -> Optional[CredentialPool]:
         path = self.pool_file(provider_id)
+        from openprogram.state.envelope import decrypt_bytes, is_envelope
         from openprogram.state.private_files import (
             _private_file_lock,
             _read_private_bytes,
@@ -734,40 +845,63 @@ class AuthStore:
                     raw_bytes = _read_private_bytes(path, root=self._root)
             except FileNotFoundError:
                 raw_bytes = None
-        self._revisions[provider_id] = _revision(raw_bytes)
+        _bounded_set(self._revisions, provider_id, _revision(raw_bytes), _MAX_CACHED_PROVIDERS)
         if raw_bytes is None:
             return None
         try:
             d = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        except (UnicodeDecodeError, ValueError) as e:
             # Unreadable is unknown, not empty: read the last good copy.
             from openprogram.state.last_good import load_json
 
             d = load_json(path, raw_bytes)
+            if isinstance(d, dict) and is_envelope(d):
+                try:
+                    d = json.loads(decrypt_bytes(d, state_dir=self._root).decode("utf-8"))
+                except ValueError as dec_err:
+                    raise AuthCorruptCredentialError(
+                        f"{path} backup envelope decryption failed: {dec_err}",
+                        provider_id=provider_id,
+                    ) from dec_err
             if not isinstance(d, dict):
                 raise AuthCorruptCredentialError(
                     f"{path} is not valid JSON: {e}", provider_id=provider_id,
                 ) from e
+        if is_envelope(d):
+            try:
+                d = json.loads(decrypt_bytes(d, state_dir=self._root).decode("utf-8"))
+            except ValueError as dec_err:
+                raise AuthCorruptCredentialError(
+                    f"{path} envelope decryption failed: {dec_err}",
+                    provider_id=provider_id,
+                ) from dec_err
         return CredentialPool.from_dict(d)
 
     def _reload_if_disk_changed(self, provider_id: str) -> None:
         from openprogram.state.private_files import _revision, private_file_revision
 
-        if not self.pool_file(provider_id).parent.is_dir():
+        pool_path = self.pool_file(provider_id)
+        usage_path = self.usage_file(provider_id)
+        stat_pair = (_file_stat_sig(pool_path), _file_stat_sig(usage_path))
+        if provider_id in self._pools and self._pool_stats.get(provider_id) == stat_pair:
+            return
+        if not pool_path.parent.is_dir():
             current = usage = _revision(None)
         else:
             current = private_file_revision(
-                self.pool_file(provider_id), root=self._root,
+                pool_path, root=self._root,
                 lock_timeout=FILE_LOCK_TIMEOUT_SECONDS,
             )
             usage = private_file_revision(
-                self.usage_file(provider_id), root=self._root,
+                usage_path, root=self._root,
                 lock_timeout=FILE_LOCK_TIMEOUT_SECONDS,
             )
         if self._revisions.get(provider_id) == current \
                 and self._usage_revisions.get(provider_id) == usage:
+            _bounded_set(self._pool_stats, provider_id, stat_pair, _MAX_CACHED_PROVIDERS)
             return
         self._pools.pop(provider_id, None)
+        self._pool_stats.pop(provider_id, None)
 
 
 def _is_company_key(cred: Credential) -> bool:

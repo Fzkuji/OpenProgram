@@ -5,6 +5,7 @@ from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.code.lsp.shared import (
     MAX_LOCATIONS,
     format_location,
+    mesh_lsp_query,
     position,
     prepare,
     read_line,
@@ -15,6 +16,9 @@ from openprogram.programs.tools.code.lsp.shared import (
 def _definition_impl(file: str, line: int, column: int) -> str:
     """The tool's body, callable as plain Python (the @function wrapper
     below is the LLM-facing dispatch surface)."""
+    mesh_res = mesh_lsp_query("definition", file, line=line, column=column)
+    if mesh_res is not None:
+        return mesh_res
     server, uri, error = prepare(file)
     if error:
         return error

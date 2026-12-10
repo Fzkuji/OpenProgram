@@ -406,20 +406,17 @@ extension TelegramWorld {
         return self.chats(with: agent).map({ (chat: $0, top: self.top(of: $0, .agent)) }).max(by: { $0.top < $1.top }).map { self.topic($0.chat, .agent) }
     }
 
-    /// The chat with an agent as a row of the chat list, with the message
-    /// shown under it; nil while the agent has no chat.
-    func dialog(_ agent: Agent) -> (dialog: Api.Dialog, top: Api.Message)? {
+    /// The chat with an agent as a row of the Agents list (`folder_id == 1`).
+    func dialog(_ agent: Agent) -> (dialog: Api.Dialog, top: Api.Message?) {
         let chats = self.chats(with: agent)
         // Telegram takes a chat's top message for its highest id: the last
         // message written in any of the chats.
-        guard let last = chats.map({ (chat: $0, top: self.top(of: $0, .agent)) }).max(by: { $0.top < $1.top }) else {
-            return nil
-        }
-        let top = self.last(of: last.chat, .agent)
+        let last = chats.map({ (chat: $0, top: self.top(of: $0, .agent)) }).max(by: { $0.top < $1.top })
+        let top = last.map { self.last(of: $0.chat, .agent) }
         let unread = Int32(chats.filter(\.unread).count)
-        let highest = top.id
-        let dialog = Api.Dialog.dialog(.init(flags: 0, peer: .peerUser(.init(userId: agent.user)), topMessage: top.id, readInboxMaxId: unread == 0 ? highest : 0, readOutboxMaxId: highest, unreadCount: unread, unreadMentionsCount: 0, unreadReactionsCount: 0, unreadPollVotesCount: 0, notifySettings: noNotifySettings, pts: nil, draft: nil, folderId: nil, ttlPeriod: nil))
-        return (dialog, top.message)
+        let highest = top?.id ?? 0
+        let dialog = Api.Dialog.dialog(.init(flags: bits(4), peer: .peerUser(.init(userId: agent.user)), topMessage: top?.id ?? 0, readInboxMaxId: unread == 0 ? highest : 0, readOutboxMaxId: highest, unreadCount: unread, unreadMentionsCount: 0, unreadReactionsCount: 0, unreadPollVotesCount: 0, notifySettings: noNotifySettings, pts: nil, draft: nil, folderId: 1, ttlPeriod: nil))
+        return (dialog, top?.message)
     }
 
     /// A project's row of the chat list, with the message shown under it.

@@ -129,7 +129,7 @@ HELPER_SPAWN_SOURCE = "agent_spawn"
 
 def _keeps_helper_threads_apart(engine: Any) -> bool:
     """Whether ``engine`` keeps a helper's thread under a key of its own, apart from the branch
-    its caller is on. ``AntigravityEngine`` does (``agent:<the helper's first message>``)."""
+    its caller is on (``handoff.thread_key`` stores helper threads under ``agent:<root_msg_id>``)."""
     return bool(getattr(engine, "keeps_helper_threads_apart", False))
 
 
@@ -140,15 +140,16 @@ def _harness_provider(req: Any) -> Optional[str]:
     which enforces the allowlist.
 
     A turn that does not advance the head (``advance_head=False``) runs beside the
-    conversation the person is on: an always-on check-in, a scheduled run, or a
-    helper the ``agent`` tool started. Only a helper reaches a harness, and only
-    where the engine keeps a helper's thread apart from the branch's, so it can
-    neither resume nor overwrite the thread the conversation is on.
+    conversation the person is on: an always-on check-in, a scheduled run, a
+    helper the ``agent`` tool started, or a ``send_message`` delivery to an
+    existing helper/branch (``message_origin="agent_delivery"``). Only a helper or
+    an agent-delivered message reaches a harness, and only where the engine keeps
+    helper threads apart from the caller's branch thread.
     """
     if _has_explicit_tool_restriction(_field(req, "tools_override")):
         return None
     beside = _field(req, "advance_head", True) is False
-    if beside and _field(req, "source") != HELPER_SPAWN_SOURCE:
+    if beside and _field(req, "source") != HELPER_SPAWN_SOURCE and _field(req, "message_origin") != "agent_delivery":
         return None
     provider = turn_provider(req)
     if not is_harness_provider(provider):

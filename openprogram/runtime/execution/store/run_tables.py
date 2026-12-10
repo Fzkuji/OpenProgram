@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.locking import advisory_lock
 
 from .._schema import TABLES
 from ..model import TERMINAL_EXECUTION_STATUSES
@@ -83,14 +84,30 @@ def _decode(value: Any) -> Any:
     return base64.b64decode(value["$bytes"]) if isinstance(value, dict) and "$bytes" in value else value
 
 
-def _append_line(path: Path, value: dict) -> None:
+def _append_lines(path: Path, values: Iterable[dict]) -> None:
+    chunks = [
+        (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        for value in values
+    ]
+    if not chunks:
+        return
+    data = b"".join(chunks)
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
     try:
-        os.write(descriptor, data)
+        view = memoryview(data)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise OSError("short write appending run log")
+            view = view[written:]
+        os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _append_line(path: Path, value: dict) -> None:
+    _append_lines(path, (value,))
 
 
 def _line_execution(line: dict) -> Any:
@@ -188,8 +205,21 @@ class RunLogFiles:
                 continue
         return entries, max(0, offset) + consumed
 
+    def _index_lock_path(self) -> Path:
+        return self.index_path.with_name(self.index_path.name + ".lock")
+
     def add_to_index(self, execution_id: str, session_id: str) -> None:
-        _append_line(self.index_path, {"e": execution_id, "s": session_id})
+        self.index_path.parent.mkdir(parents=True, exist_ok=True)
+        with advisory_lock(self._index_lock_path()):
+            _append_line(self.index_path, {"e": execution_id, "s": session_id})
+
+    def add_many_to_index(self, entries: Iterable[tuple[str, str]]) -> None:
+        items = [{"e": eid, "s": sid} for eid, sid in entries]
+        if not items:
+            return
+        self.index_path.parent.mkdir(parents=True, exist_ok=True)
+        with advisory_lock(self._index_lock_path()):
+            _append_lines(self.index_path, items)
 
     def set_active(self, session_id: str, active: bool) -> None:
         marker = self.active_dir / _file_name(session_id)
@@ -280,9 +310,10 @@ class TableHandle:
 
     def rows(self, table: str, *, where=None, order=None, limit=None, offset: int = 0, **equals) -> list[dict]:
         with self.tables.lock:
-            found = [dict(row) for row in self.tables.matching(table, equals, where)]
-        found = _sorted_rows(found, order)[offset:]
-        return found if limit is None else found[:limit]
+            matched = list(self.tables.matching(table, equals, where))
+            ordered = _sorted_rows(matched, order)[offset:]
+            sliced = ordered if limit is None else ordered[:limit]
+            return [dict(row) for row in sliced]
 
     def first(self, table: str, *, where=None, order=None, **equals) -> dict | None:
         found = self.rows(table, where=where, order=order, limit=1, **equals)
@@ -396,26 +427,38 @@ class RunTables:
                     gone_cache[session_id] = cached
                 return cached
 
-            kept_index = {
-                eid: sid for eid, sid in self._index.items()
-                if not _is_gone(sid)
-            }
-            index_pruned = len(self._index) - len(kept_index)
-            if self.log.index_path.exists():
-                raw_lines = sum(1 for _ in _read_lines(self.log.index_path))
-                if index_pruned > 0 or raw_lines > len(kept_index):
-                    self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
-                    fd, tmp = tempfile.mkstemp(prefix=self.log.index_path.name + ".", dir=self.log.index_path.parent)
-                    try:
-                        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                            for eid, sid in kept_index.items():
-                                handle.write(json.dumps({"e": eid, "s": sid}, ensure_ascii=False, separators=(",", ":")) + "\n")
-                        replace_file(tmp, self.log.index_path)
-                    finally:
-                        if os.path.exists(tmp):
-                            os.unlink(tmp)
-                    self._index = kept_index
-                    self._index_read_at = self._index_size()
+            def _compact_index_file() -> int:
+                self._read_newer_index()
+                kept_index = {
+                    eid: sid for eid, sid in self._index.items()
+                    if not _is_gone(sid)
+                }
+                pruned = len(self._index) - len(kept_index)
+                if self.log.index_path.exists():
+                    raw_lines = sum(1 for _ in _read_lines(self.log.index_path))
+                    if pruned > 0 or raw_lines > len(kept_index):
+                        self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
+                        fd, tmp = tempfile.mkstemp(prefix=self.log.index_path.name + ".", dir=self.log.index_path.parent)
+                        try:
+                            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                                for eid, sid in kept_index.items():
+                                    handle.write(json.dumps({"e": eid, "s": sid}, ensure_ascii=False, separators=(",", ":")) + "\n")
+                                handle.flush()
+                                os.fsync(handle.fileno())
+                            replace_file(tmp, self.log.index_path)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.unlink(tmp)
+                        self._index = kept_index
+                        self._index_read_at = self._index_size()
+                return pruned
+
+            if isinstance(getattr(self.log, "index_path", None), Path):
+                self.log.index_path.parent.mkdir(parents=True, exist_ok=True)
+                with advisory_lock(self.log.index_path.with_name(self.log.index_path.name + ".lock")):
+                    index_pruned = _compact_index_file()
+            else:
+                index_pruned = _compact_index_file()
 
             budget_victims = [
                 (tuple(row[col] for col in TABLES["budget_scopes"].key), row.get("session_id"))
@@ -439,14 +482,30 @@ class RunTables:
     def matching(self, table: str, equals: dict, where) -> Iterator[dict]:
         rows = self.stored[table]
         lookups = self._lookup[table]
-        candidates: Iterable[dict] = rows.values()
+        unique_maps = self._unique[table]
+        best_keys: set[tuple] | None = None
         for column, wanted in equals.items():
+            key_set: set[tuple] | None = None
             if column in lookups:
                 index = lookups[column]
-                keys = (key for value in wanted for key in index.get(value, ())) if _is_many(wanted) \
-                    else index.get(wanted, ())
-                candidates = [rows[key] for key in keys]
-                break
+                key_set = (
+                    {key for value in wanted for key in index.get(value, ())}
+                    if _is_many(wanted)
+                    else set(index.get(wanted, ()))
+                )
+            elif (column,) in unique_maps:
+                umap = unique_maps[(column,)]
+                if _is_many(wanted):
+                    if all(v is not None for v in wanted):
+                        key_set = {umap[(v,)] for v in wanted if (v,) in umap}
+                elif wanted is not None:
+                    k = umap.get((wanted,))
+                    key_set = {k} if k is not None else set()
+            if key_set is not None:
+                best_keys = key_set if best_keys is None else (best_keys & key_set)
+                if not best_keys:
+                    return
+        candidates: Iterable[dict] = (rows[k] for k in best_keys) if best_keys is not None else rows.values()
         tests = [(column, set(wanted) if _is_many(wanted) else None, wanted) for column, wanted in equals.items()]
         for row in candidates:
             if all(row[column] in many if many is not None else row[column] == wanted
@@ -582,13 +641,11 @@ class RunTables:
     # Reading a session in
 
     def ensure_session(self, session_id: str) -> None:
-        self._asked_at[session_id] = time.time()
-        if session_id in self._loaded:
-            return
-        batches = list(self.log.read(session_id))
         with self.lock:
+            self._asked_at[session_id] = time.time()
             if session_id in self._loaded:
                 return
+            batches = list(self.log.read(session_id))
             self._loaded.add(session_id)
             from openprogram.state.store.session.session_store.shared import opening_call
             self._loaded_by[session_id] = opening_call("/runtime/execution/store/")
@@ -605,7 +662,7 @@ class RunTables:
             if row is not None:
                 self._asked_at[row["session_id"]] = time.time()
                 return
-        session_id = self._index.get(execution_id) or self._read_newer_index().get(execution_id)
+            session_id = self._index.get(execution_id) or self._read_newer_index().get(execution_id)
         if session_id is None:
             return
         if session_id not in self._loaded:
@@ -841,10 +898,18 @@ class RunTables:
                 self.log.append(session_id, rows)
         added_index: list[str] = []
         try:
-            for execution_id, session_id in new_executions:
-                self.log.add_to_index(execution_id, session_id)
-                self._index[execution_id] = session_id
-                added_index.append(execution_id)
+            if new_executions:
+                add_many = getattr(self.log, "add_many_to_index", None)
+                if callable(add_many):
+                    add_many(new_executions)
+                    for execution_id, session_id in new_executions:
+                        self._index[execution_id] = session_id
+                        added_index.append(execution_id)
+                else:
+                    for execution_id, session_id in new_executions:
+                        self.log.add_to_index(execution_id, session_id)
+                        self._index[execution_id] = session_id
+                        added_index.append(execution_id)
         except BaseException:
             for execution_id in added_index:
                 self._index.pop(execution_id, None)

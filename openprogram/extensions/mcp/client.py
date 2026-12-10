@@ -22,7 +22,8 @@ import datetime
 import os
 import shlex
 import threading
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Optional
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
@@ -65,7 +66,11 @@ _SESSION_EXPIRED_HINTS = (
 
 
 def _is_session_expired(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
     text = f"{type(exc).__name__}: {exc}".lower()
+    if "timeout" in text or "timed out" in text:
+        return True
     return any(h.lower() in text for h in _SESSION_EXPIRED_HINTS)
 
 
@@ -108,11 +113,13 @@ _log_subscribers_lock = threading.Lock()
 # something useful. 200 lines × N servers ≈ a few KB; small.
 _log_history: list[dict] = []
 _log_history_max = 200
+_log_history_lock = threading.Lock()
 
 
 def get_log_history() -> list[dict]:
     """Snapshot of recent log entries across all servers."""
-    return list(_log_history)
+    with _log_history_lock:
+        return list(_log_history)
 
 
 # MCP's syslog-style levels mapped onto ``logging``'s.
@@ -155,9 +162,10 @@ async def _handle_log_notification(server: str, params) -> None:  # noqa: ANN001
         "data": data,
         "ts": _now_ts(),
     }
-    _log_history.append(entry)
-    if len(_log_history) > _log_history_max:
-        del _log_history[: len(_log_history) - _log_history_max]
+    with _log_history_lock:
+        _log_history.append(entry)
+        if len(_log_history) > _log_history_max:
+            del _log_history[: len(_log_history) - _log_history_max]
 
     # Fan out to live subscribers (webui streams).
     with _log_subscribers_lock:
@@ -216,12 +224,20 @@ class MCPClient:
     """Holds one MCP server connection for the worker's lifetime."""
 
     def __init__(self, config: MCPServerConfig, *, force_sandbox: bool = False,
-                 sandbox_cwd: str | None = None) -> None:
+                 sandbox_cwd: str | None = None,
+                 first_boot_transient_retries: int = 1,
+                 reconnect_backoff_s: float = 1.0) -> None:
         self.config = config
         self.force_sandbox = force_sandbox
         self.sandbox_cwd = sandbox_cwd
         self.tools: list[Tool] = []
         self.error: Optional[str] = None
+        self.last_used_at: float = time.monotonic()
+        self._first_boot_transient_retries = max(0, int(first_boot_transient_retries))
+        self._reconnect_backoff_s = max(0.0, float(reconnect_backoff_s))
+        self._tools_changed_callbacks: list[Callable[[list[Tool]], Any]] = []
+        self._refresh_lock = asyncio.Lock()
+        self._inflight_calls: int = 0
         # Coarse classifier for the UI / management API:
         #   None             — healthy or never connected
         #   "transient"      — connection / session dropped; supervisor
@@ -230,11 +246,15 @@ class MCPClient:
         #                      has stopped, user must clear tokens and
         #                      restart the server (the management UI
         #                      surfaces a Re-authenticate button)
+        #   "circuit_open"   — transient budget exhausted; supervisor is
+        #                      backing off cleanly and will auto-probe
         #   "fatal"          — non-recoverable startup failure (bad
-        #                      command, unreachable URL, etc.)
+        #                      command, etc.)
         self.error_kind: Optional[str] = None
         self._last_error: Optional[str] = None
+        self._circuit_next_retry_at: float = 0.0
         self._session: Optional[ClientSession] = None
+        self._session_generation: int = 0
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
         # Fires when call_tool / etc. notice the session is stale —
@@ -242,19 +262,53 @@ class MCPClient:
         # outer retry loop reconnects on the next iteration.
         self._reconnect_signal = asyncio.Event()
         self._supervisor_task: Optional[asyncio.Task] = None
-        # Serialise tool calls per server. The MCP SDK's ClientSession
-        # is single-flight by default; concurrent call_tool on the same
-        # session would interleave JSON-RPC requests. Cheap to hold a
-        # lock when most servers will see one call at a time anyway.
-        self._call_lock = asyncio.Lock()
+        default_conc = 2 if config.type == LOCAL else 4
+        raw_conc = os.environ.get("OPENPROGRAM_MCP_MAX_CONCURRENCY", "").strip()
+        try:
+            eff_conc = max(1, min(16, int(raw_conc))) if raw_conc else default_conc
+        except ValueError:
+            eff_conc = default_conc
+        self._call_sem = asyncio.Semaphore(eff_conc)
+        # Alias preserved for callers accessing _call_lock as an async context manager.
+        self._call_lock = self._call_sem
 
     @property
     def is_ready(self) -> bool:
         return self._session is not None and self.error is None
 
+    def touch(self) -> None:
+        """Record recent client activity for idle lifecycle tracking."""
+        self.last_used_at = time.monotonic()
+
+    def on_tools_changed(self, callback: Callable[[list[Tool]], Any]) -> None:
+        """Register a sync or async callback invoked after ``tools/list`` refresh."""
+        self._tools_changed_callbacks.append(callback)
+
+    async def refresh_tools(self) -> list[Tool]:
+        """Re-fetch ``tools/list`` on the live session and notify listeners."""
+        if self._session is None:
+            return list(self.tools)
+        async with self._refresh_lock:
+            if self._session is None:
+                return list(self.tools)
+            async with self._call_lock:
+                result = await self._session.list_tools()
+            snapshot = list(result.tools)
+            self.tools = snapshot
+            self.touch()
+            for cb in list(self._tools_changed_callbacks):
+                try:
+                    outcome = cb(list(snapshot))
+                    if asyncio.iscoroutine(outcome) or isinstance(outcome, asyncio.Future):
+                        await outcome
+                except Exception:  # noqa: BLE001
+                    _log.warning("on_tools_changed callback failed for %s", self.config.name, exc_info=True)
+        self._announce()
+        return list(snapshot)
+
     def _connection_failure(self, kind: str | None = None) -> RuntimeError:
         stable_kind = kind or self.error_kind or "fatal"
-        if stable_kind not in {"needs_reauth", "transient", "fatal", "timeout"}:
+        if stable_kind not in {"needs_reauth", "transient", "fatal", "timeout", "circuit_open"}:
             stable_kind = "fatal"
         return RuntimeError(f"mcp_server_unavailable:{stable_kind}")
 
@@ -320,12 +374,56 @@ class MCPClient:
         return [r.model_dump(mode="json", exclude_none=True)
                 for r in result.resources if not str(r.uri).startswith("ui://")]
 
+    async def _run_with_reconnect(self, op_fn: Callable[[ClientSession], Any]):
+        remote_error: RuntimeError | None = None
+        for attempt in range(2):
+            probe_timeout = (
+                min(15.0, max(3.0, float(self.config.timeout_seconds)))
+                if self.error_kind == "circuit_open" and time.monotonic() >= self._circuit_next_retry_at
+                else 0.0
+            )
+            await self._await_session_ready(timeout=probe_timeout)
+            retry = False
+            session = self._session
+            stale_generation = self._session_generation
+            if session is None:
+                raise self._connection_failure()
+            try:
+                self.touch()
+                self._inflight_calls += 1
+                async with self._call_sem:
+                    return await op_fn(session)
+            except Exception as e:  # noqa: BLE001
+                if attempt == 0 and _is_session_expired(e):
+                    retry = True
+                elif self.config.is_remote:
+                    remote_error = RuntimeError(_supervisor_error(self.config, e))
+                else:
+                    raise
+            finally:
+                self._inflight_calls = max(0, self._inflight_calls - 1)
+                self.touch()
+            if retry:
+                has_supervisor = self._supervisor_task is not None and not self._supervisor_task.done()
+                self._signal_reconnect(expected_generation=stale_generation)
+                await self._await_session_ready(
+                    timeout=15,
+                    after_generation=stale_generation if has_supervisor else None,
+                )
+                continue
+            if remote_error is not None:
+                break
+        if remote_error is not None:
+            raise remote_error from None
+        raise RuntimeError("unreachable")
+
     async def read_resource(self, uri: str) -> list[dict]:
         """Server's resources/read response — list of content blocks."""
-        if self._session is None:
-            raise self._connection_failure()
         from pydantic import AnyUrl
-        result = await self._session.read_resource(AnyUrl(uri))
+
+        result = await self._run_with_reconnect(
+            lambda session: session.read_resource(AnyUrl(uri)),
+        )
         return [c.model_dump(mode="json", exclude_none=True)
                 for c in result.contents]
 
@@ -346,9 +444,9 @@ class MCPClient:
     async def get_prompt(self, name: str,
                          arguments: Optional[dict] = None) -> dict:
         """Server's prompts/get response — rendered messages."""
-        if self._session is None:
-            raise self._connection_failure()
-        result = await self._session.get_prompt(name, arguments or {})
+        result = await self._run_with_reconnect(
+            lambda session: session.get_prompt(name, arguments or {}),
+        )
         return result.model_dump(mode="json", exclude_none=True)
 
     async def complete_argument(self, *,
@@ -367,8 +465,6 @@ class MCPClient:
         """
         from mcp.types import PromptReference, ResourceTemplateReference
 
-        if self._session is None:
-            raise self._connection_failure()
         if ref_kind == "prompt":
             ref: Any = PromptReference(type="ref/prompt", name=ref_name)
         elif ref_kind == "resource":
@@ -381,10 +477,12 @@ class MCPClient:
             )
 
         try:
-            result = await self._session.complete(
-                ref,
-                argument={"name": arg_name, "value": arg_value},
-                context_arguments=context_arguments,
+            result = await self._run_with_reconnect(
+                lambda session: session.complete(
+                    ref,
+                    argument={"name": arg_name, "value": arg_value},
+                    context_arguments=context_arguments,
+                ),
             )
         except Exception:  # noqa: BLE001 — server may not support it
             return {"completion": {"values": [], "total": 0, "hasMore": False}}
@@ -392,69 +490,73 @@ class MCPClient:
 
     async def call_tool(self, tool_name: str,
                         arguments: Optional[dict]) -> CallToolResult:
-        """Dispatch a ``tools/call`` to the server.
-
-        Auto-reconnects once if the call fails with a session-expired
-        error. Beyond that, propagates. Raises :class:`RuntimeError`
-        if the session can't be re-established within a short window.
-        """
+        """Dispatch a ``tools/call`` to the server with timeout/drop auto-reconnect."""
         timeout_delta = datetime.timedelta(seconds=self.config.timeout_seconds)
-        remote_error: RuntimeError | None = None
-        for attempt in range(2):
-            await self._await_session_ready()
-            retry = False
-            try:
-                async with self._call_lock:
-                    return await self._session.call_tool(
-                        tool_name,
-                        arguments=arguments or {},
-                        read_timeout_seconds=timeout_delta,
-                    )
-            except Exception as e:  # noqa: BLE001
-                if attempt == 0 and _is_session_expired(e):
-                    retry = True
-                elif self.config.is_remote:
-                    remote_error = RuntimeError(_supervisor_error(self.config, e))
-                else:
-                    raise
-            if retry:
-                # Tell the supervisor to bounce — it'll re-init the session,
-                # and the next loop iteration uses the fresh one. This runs
-                # outside the caught peer exception so a reconnect failure
-                # cannot retain peer text in its implicit context.
-                self._signal_reconnect()
-                await self._await_session_ready(timeout=15)
-                continue
-            if remote_error is not None:
-                break
-        if remote_error is not None:
-            raise remote_error from None
-        raise RuntimeError("unreachable")
+        return await self._run_with_reconnect(
+            lambda session: session.call_tool(
+                tool_name,
+                arguments=arguments or {},
+                read_timeout_seconds=timeout_delta,
+            ),
+        )
 
-    async def _await_session_ready(self, *, timeout: float = 0.0) -> None:
+    async def _await_session_ready(
+        self, *, timeout: float = 0.0, after_generation: int | None = None,
+    ) -> None:
         """Wait until ``self._session`` is populated by the supervisor.
 
         ``timeout=0`` (default) returns immediately — caller already
-        checked. After a reconnect we pass a short timeout so callers
-        don't race the supervisor.
+        checked. After a reconnect we pass a short timeout and
+        ``after_generation`` so callers wait for a fresh session.
         """
-        if self._session is not None and self.error_kind != "needs_reauth":
+        if (
+            self._session is not None
+            and self.error_kind != "needs_reauth"
+            and (after_generation is None or self._session_generation > after_generation)
+        ):
             return
         if self.error_kind in ("needs_reauth", "fatal"):
             raise self._connection_failure()
+        if self.error_kind == "circuit_open":
+            now_m = time.monotonic()
+            if timeout > 0 and now_m >= self._circuit_next_retry_at:
+                # Atomically push retry deadline forward so concurrent callers
+                # do not stampede reconnect probes on an open circuit.
+                self._circuit_next_retry_at = now_m + min(5.0, float(timeout))
+                after_generation = self._session_generation
+                self._reconnect_signal.set()
+            else:
+                raise self._connection_failure()
         if timeout <= 0:
             raise self._connection_failure()
-        # Wait for the supervisor to set _ready again after a reconnect.
-        self._ready.clear()
-        try:
-            await asyncio.wait_for(self._ready.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            raise self._connection_failure("timeout") from None
-        if self.error_kind in ("needs_reauth", "fatal"):
-            raise self._connection_failure()
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            if (
+                self._session is not None
+                and self.error_kind != "needs_reauth"
+                and (after_generation is None or self._session_generation > after_generation)
+            ):
+                return
+            if self.error_kind in ("needs_reauth", "fatal"):
+                raise self._connection_failure()
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise self._connection_failure("timeout")
+            try:
+                await asyncio.wait_for(self._ready.wait(), timeout=min(0.25, rem))
+            except asyncio.TimeoutError:
+                continue
+            if self.error_kind == "circuit_open" and (after_generation is None or self._session_generation <= after_generation):
+                if time.monotonic() >= self._circuit_next_retry_at:
+                    raise self._connection_failure()
 
-    def _signal_reconnect(self) -> None:
+    def _signal_reconnect(self, *, expected_generation: int | None = None) -> None:
         """Notify the supervisor to drop + rebuild the session."""
+        if expected_generation is not None and self._session_generation != expected_generation:
+            return
+        if self._supervisor_task is not None and not self._supervisor_task.done():
+            self._session = None
+            self._ready.clear()
         self._reconnect_signal.set()
 
     # -- supervisor ---------------------------------------------------
@@ -481,9 +583,12 @@ class MCPClient:
         except Exception:  # noqa: BLE001
             _REAUTH_ERRORS = ()
 
-        backoff = 1.0
+        backoff = self._reconnect_backoff_s
         attempt = 0
         max_transient_attempts = 6     # ~63s cumulative across the back-offs
+        ever_healthy = False
+        first_boot_attempt = 0
+        cb_delay = 15.0
 
         while not self._shutdown.is_set():
             try:
@@ -508,7 +613,8 @@ class MCPClient:
                 # Otherwise it was a reconnect request — reset the
                 # backoff (this isn't a failure) and loop to reconnect.
                 attempt = 0
-                backoff = 1.0
+                backoff = self._reconnect_backoff_s
+                cb_delay = 15.0
                 self.error = None
                 self.error_kind = None
                 continue
@@ -523,14 +629,29 @@ class MCPClient:
                 self._ready.set()
                 return
             except Exception as exc:  # noqa: BLE001
-                # First-attempt failure on startup is fatal — the
-                # config is probably wrong (bad command, dead URL,
-                # missing API key). Don't auto-retry: noisy and
-                # misleading. Mid-life failures (we were healthy then
-                # dropped) are transient until ``max_transient_attempts``.
-                healthy_before = self._ready.is_set() and self._session is not None
+                if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
+                    ever_healthy = True
                 self._session = None
-                if healthy_before and attempt < max_transient_attempts:
+                first_boot_retry = (
+                    not ever_healthy
+                    and isinstance(exc, (ConnectionError, TimeoutError))
+                    and first_boot_attempt < self._first_boot_transient_retries
+                )
+                if first_boot_retry:
+                    first_boot_attempt += 1
+                    _log.info(
+                        "'%s' first-boot transient failure (%s; attempt %s/%s)",
+                        self.config.name, type(exc).__name__,
+                        first_boot_attempt, self._first_boot_transient_retries,
+                    )
+                    if backoff > 0:
+                        try:
+                            await asyncio.wait_for(self._shutdown.wait(), timeout=backoff)
+                            return
+                        except asyncio.TimeoutError:
+                            pass
+                    continue
+                if ever_healthy and attempt < max_transient_attempts:
                     self.error = "mcp_connection_transient"
                     self.error_kind = "transient"
                     self._announce()
@@ -545,15 +666,46 @@ class MCPClient:
                         return  # stop() arrived mid-backoff
                     except asyncio.TimeoutError:
                         pass
-                    backoff = min(backoff * 2, 30.0)
+                    backoff = min(backoff * 2, 30.0) if backoff > 0 else 0.0
                     continue
-                # First-attempt failure or transient-retry budget
-                # exhausted — record + stop.
+                # Local missing binary cannot self-heal without config change.
+                if not ever_healthy and self.config.type == LOCAL and isinstance(exc, FileNotFoundError):
+                    self._last_error = _supervisor_error(self.config, exc)
+                    self.error = "mcp_server_unavailable"
+                    self.error_kind = "fatal"
+                    self._ready.set()
+                    return
+                # Transient budget exhausted — enter circuit_open backoff so
+                # background recovery + on-demand probe remain alive.
                 self._last_error = _supervisor_error(self.config, exc)
-                self.error = "mcp_server_unavailable"
-                self.error_kind = "fatal"
+                self.error = "mcp_circuit_open"
+                self.error_kind = "circuit_open"
+                self._circuit_next_retry_at = time.monotonic() + cb_delay
                 self._ready.set()
-                return
+                self._announce()
+                wait_sh = asyncio.create_task(self._shutdown.wait())
+                wait_rc = asyncio.create_task(self._reconnect_signal.wait())
+                try:
+                    done, pending = await asyncio.wait(
+                        {wait_sh, wait_rc},
+                        timeout=cb_delay,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for pt in pending:
+                        pt.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                finally:
+                    for t in (wait_sh, wait_rc):
+                        if not t.done():
+                            t.cancel()
+                if self._shutdown.is_set():
+                    return
+                self._reconnect_signal.clear()
+                cb_delay = min(120.0, cb_delay * 2.0)
+                attempt = max(0, max_transient_attempts - 1)
+                backoff = self._reconnect_backoff_s
+                continue
             finally:
                 # Session reference is cleared when the ``async with``
                 # exits; defensive nil-out so callers don't see a
@@ -569,18 +721,23 @@ class MCPClient:
             await self._run_session(read, write)
 
     def _local_parameters(self) -> StdioServerParameters:
+        from openprogram.host import sandbox
+
         cmd = self.config.command
         if not self.force_sandbox:
+            safe_env = {
+                k: v for k, v in os.environ.items()
+                if not sandbox._SECRET_NAME.search(k)
+            }
             params = StdioServerParameters(
                 command=cmd[0],
                 args=cmd[1:],
-                env={**os.environ, **self.config.env},
+                env={**safe_env, **self.config.env},
             )
         else:
-            from openprogram.host import sandbox
             from openprogram.host.backend.local import _invocation
 
-            policy = sandbox.resolve_policy(required=True)
+            policy = sandbox.resolve_policy(session_enabled=True) or sandbox.SandboxPolicy()
             reason = sandbox.unavailable_reason()
             if reason is not None:
                 raise sandbox.SandboxUnavailable(f"a one-shot MCP test runs only in the sandbox: {reason}")
@@ -680,6 +837,7 @@ class MCPClient:
 
     async def _run_session(self, read, write) -> None:
         from mcp.types import SamplingCapability
+        from .elicitation import elicitation_callback
         from .sampling import sampling_callback
 
         # Bind the server name into the logging callback so log lines
@@ -690,17 +848,42 @@ class MCPClient:
         async def _logging_callback(params) -> None:
             await _handle_log_notification(server_name, params)
 
+        refresh_tasks: set[asyncio.Task] = set()
+
+        async def _message_handler(message: Any) -> None:
+            root = getattr(message, "root", message)
+            method = getattr(root, "method", None)
+            is_tools_changed = method == "notifications/tools/list_changed"
+            if not is_tools_changed:
+                try:
+                    from mcp.types import ToolListChangedNotification
+                    is_tools_changed = isinstance(root, ToolListChangedNotification)
+                except ImportError:
+                    is_tools_changed = False
+            if is_tools_changed:
+                task = asyncio.create_task(
+                    self.refresh_tools(),
+                    name=f"mcp-refresh-tools:{server_name}",
+                )
+                refresh_tasks.add(task)
+                task.add_done_callback(refresh_tasks.discard)
+
         async with AppsClientSession(
             read, write,
             list_roots_callback=_list_roots_callback,
             sampling_callback=sampling_callback,
             sampling_capabilities=SamplingCapability(),
+            elicitation_callback=elicitation_callback,
             logging_callback=_logging_callback,
+            message_handler=_message_handler,
         ) as session:
             await session.initialize()
             result = await session.list_tools()
             self._session = session
+            self._session_generation += 1
+            session_gen = self._session_generation
             self.tools = list(result.tools)
+            self.touch()
             # Once we've reached this point at least once, clear any
             # leftover transient-error message so a successful
             # reconnection stops surfacing the prior failure to the UI.
@@ -714,17 +897,47 @@ class MCPClient:
             # caught a session-expired error and wants the supervisor
             # to drop + rebuild). Either way, returning here exits the
             # ``async with`` and closes the underlying session.
+            async def _ping_watchdog() -> None:
+                interval_s = min(30.0, max(10.0, float(self.config.timeout_seconds)))
+                consecutive_fails = 0
+                while not self._shutdown.is_set() and not self._reconnect_signal.is_set():
+                    await asyncio.sleep(interval_s)
+                    if self._shutdown.is_set() or self._reconnect_signal.is_set():
+                        return
+                    if self._inflight_calls > 0 or not hasattr(session, "send_ping"):
+                        consecutive_fails = 0
+                        continue
+                    try:
+                        async with self._call_sem:
+                            await asyncio.wait_for(session.send_ping(), timeout=10.0)
+                        consecutive_fails = 0
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        consecutive_fails += 1
+                        if consecutive_fails >= 2:
+                            _log.info(
+                                "'%s' failed %s idle health pings; reconnecting",
+                                server_name,
+                                consecutive_fails,
+                            )
+                            self._signal_reconnect(expected_generation=session_gen)
+                            return
+
             shutdown_task = asyncio.create_task(self._shutdown.wait())
             reconnect_task = asyncio.create_task(self._reconnect_signal.wait())
+            ping_task = asyncio.create_task(_ping_watchdog(), name=f"mcp-ping:{server_name}")
             try:
                 done, _ = await asyncio.wait(
                     {shutdown_task, reconnect_task},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
             finally:
-                for t in (shutdown_task, reconnect_task):
+                all_tasks = (shutdown_task, reconnect_task, ping_task, *list(refresh_tasks))
+                for t in all_tasks:
                     if not t.done():
                         t.cancel()
+                await asyncio.gather(*all_tasks, return_exceptions=True)
             # Either way, exit the with-block so the session closes
             # cleanly. The supervisor's outer loop reads the events
             # to decide whether to retry or stop.

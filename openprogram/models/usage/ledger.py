@@ -45,7 +45,8 @@ _COLUMNS = [
     "schema_version", "job_id", "budget_scope_id", "reservation_id",
     "request_id", "goal_id", "goal_revision", "goal_session_id", "execution_id", "tokens_known",
     "first_token_ms", "first_text_ms", "prefix_hash", "break_at", "break_cause", "expected",
-    "credential_id",
+    "credential_id", "principal_id", "tenant_id", "org_id", "workspace_id", "billing_mode",
+    "base_cost_total",
 ]
 
 _BOOTSTRAP_BUSY_TIMEOUT_MS = 2_000
@@ -93,6 +94,12 @@ CREATE TABLE IF NOT EXISTS usage_events (
     ,break_cause TEXT
     ,expected TEXT
     ,credential_id TEXT
+    ,principal_id TEXT
+    ,tenant_id TEXT
+    ,org_id TEXT
+    ,workspace_id TEXT
+    ,billing_mode TEXT DEFAULT 'platform'
+    ,base_cost_total REAL
 );
 CREATE INDEX IF NOT EXISTS ix_usage_ts       ON usage_events(ts);
 CREATE INDEX IF NOT EXISTS ix_usage_model_ts ON usage_events(model_id, ts);
@@ -104,6 +111,10 @@ CREATE INDEX IF NOT EXISTS ix_usage_execution ON usage_events(execution_id);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_usage_request ON usage_events(request_id) WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_usage_reservation ON usage_events(reservation_id);
 CREATE INDEX IF NOT EXISTS ix_usage_budget_scope ON usage_events(budget_scope_id);
+CREATE INDEX IF NOT EXISTS ix_usage_principal ON usage_events(principal_id);
+CREATE INDEX IF NOT EXISTS ix_usage_workspace ON usage_events(workspace_id);
+CREATE INDEX IF NOT EXISTS ix_usage_org ON usage_events(org_id);
+CREATE INDEX IF NOT EXISTS ix_usage_billing_mode ON usage_events(billing_mode);
 
 -- Every event summed into its UTC hour, by the columns panels group and
 -- filter by. Events are never changed once written, so the trigger keeps it
@@ -264,6 +275,12 @@ _GROUP_EXPR = {
     "session_id": "session_id",
     "agent_id": "agent_id",
     "credential_id": "credential_id",
+    "principal_id": "principal_id",
+    "tenant_id": "tenant_id",
+    "org_id": "org_id",
+    "workspace_id": "workspace_id",
+    "billing_mode": "billing_mode",
+    "cost_source": "cost_source",
     "day": "CAST(ts / 86400 AS INTEGER)",
     "hour": "CAST(ts / 3600 AS INTEGER)",
 }
@@ -460,9 +477,16 @@ class UsageLedger:
             columns = {name: "TEXT" for name in (
                 "job_id", "budget_scope_id", "reservation_id", "request_id", "goal_id",
                 "goal_session_id", "execution_id", "prefix_hash", "break_cause", "expected",
-                "credential_id")}
-            columns.update(goal_revision="INTEGER", tokens_known="INTEGER NOT NULL DEFAULT 1",
-                           first_token_ms="INTEGER", first_text_ms="INTEGER", break_at="INTEGER")
+                "credential_id", "principal_id", "tenant_id", "org_id", "workspace_id")}
+            columns.update(
+                goal_revision="INTEGER",
+                tokens_known="INTEGER NOT NULL DEFAULT 1",
+                first_token_ms="INTEGER",
+                first_text_ms="INTEGER",
+                break_at="INTEGER",
+                billing_mode="TEXT DEFAULT 'platform'",
+                base_cost_total="REAL",
+            )
             for name, definition in columns.items():
                 if existing and name not in existing:
                     conn.execute(f"ALTER TABLE usage_events ADD COLUMN {name} {definition}")
@@ -908,6 +932,42 @@ class UsageLedger:
         where_sql = (" WHERE " + " AND ".join(where)) if where else ""
         return f"SELECT {select}{_HOURLY_SUMS} FROM usage_hourly{where_sql}{clause}", params
 
+    def query_events(
+        self,
+        *,
+        since: Optional[float] = None,
+        until: Optional[float] = None,
+        workspace_id: Optional[str] = None,
+        principal_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Return ordered raw usage event rows for export or audit reconciliation."""
+        where: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            where.append("ts >= ?")
+            params.append(float(since))
+        if until is not None:
+            where.append("ts < ?")
+            params.append(float(until))
+        if workspace_id is not None:
+            where.append("workspace_id = ?")
+            params.append(workspace_id)
+        if principal_id is not None:
+            where.append("principal_id = ?")
+            params.append(principal_id)
+        if tenant_id is not None:
+            where.append("tenant_id = ?")
+            params.append(tenant_id)
+        where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+        params.append(max(1, min(int(limit), 50_000)))
+        sql = f"SELECT {', '.join(_COLUMNS)} FROM usage_events{where_sql} ORDER BY ts DESC LIMIT ?"
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [{col: r[col] for col in _COLUMNS} for r in rows]
+
     def append_route_event(
         self,
         *,
@@ -1231,6 +1291,265 @@ class UsageLedger:
             "queue_position": queue_position,
             "reserved_tokens": sum(int(item["reserved_tokens"] or 0) for item in reservations),
             "reserved_cost_microusd": sum(int(item["reserved_cost_microusd"] or 0) for item in reservations),
+        }
+
+    def cache_health_summary(
+        self,
+        *,
+        since: float | None = None,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Summarize prompt prefix-cache efficiency and observed break causes."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            clauses.append("ts >= ?")
+            params.append(float(since))
+        if workspace_id is not None:
+            clauses.append("(workspace_id = ? OR tenant_id = ?)")
+            params.extend((workspace_id, workspace_id))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        break_causes: dict[str, int] = {}
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS reqs,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                       COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens
+                  FROM usage_events {where}
+                """,
+                tuple(params),
+            ).fetchone()
+            break_clause = f"{where} AND break_cause IS NOT NULL AND break_cause != ''" if where else "WHERE break_cause IS NOT NULL AND break_cause != ''"
+            cause_rows = conn.execute(
+                f"""
+                SELECT break_cause AS cause, COUNT(*) AS cnt
+                  FROM usage_events {break_clause}
+                 GROUP BY break_cause
+                """,
+                tuple(params),
+            ).fetchall()
+            break_causes = {str(r["cause"]): int(r["cnt"]) for r in cause_rows}
+
+        reqs = int(row["reqs"] or 0) if row is not None else 0
+        inp = int(row["input_tokens"] or 0) if row is not None else 0
+        c_read = int(row["cache_read_tokens"] or 0) if row is not None else 0
+        c_write = int(row["cache_write_tokens"] or 0) if row is not None else 0
+        denom = max(1, inp + c_read + c_write)
+        return {
+            "total_requests": reqs,
+            "input_tokens": inp,
+            "cache_read_tokens": c_read,
+            "cache_write_tokens": c_write,
+            "cache_hit_ratio": round(c_read / denom, 4),
+            "break_causes": break_causes,
+        }
+
+    def reconcile_workspace_invoice(
+        self,
+        workspace_id: str,
+        *,
+        period_start: float | None = None,
+        period_end: float | None = None,
+    ) -> dict[str, Any]:
+        """Compute itemized billing reconciliation for ``workspace_id`` and flag unknown costs."""
+        ws = str(workspace_id or "").strip()
+        if not ws:
+            raise ValueError("workspace_id is required")
+        clauses = ["(workspace_id = ? OR tenant_id = ?)"]
+        params: list[Any] = [ws, ws]
+        if period_start is not None:
+            clauses.append("ts >= ?")
+            params.append(float(period_start))
+        if period_end is not None:
+            clauses.append("ts <= ?")
+            params.append(float(period_end))
+        where = f"WHERE {' AND '.join(clauses)}"
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(
+                f"""
+                SELECT COALESCE(provider, 'unknown') AS provider,
+                       COALESCE(model_id, 'unknown') AS model_id,
+                       COALESCE(call_kind, 'unknown') AS call_kind,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                       COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(cost_total), 0.0) AS cost_usd,
+                       COALESCE(SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0) AS unknown_cost_events,
+                       COUNT(*) AS events
+                  FROM usage_events {where}
+                 GROUP BY provider, model_id, call_kind
+                 ORDER BY cost_usd DESC, events DESC
+                """,
+                tuple(params),
+            ).fetchall()
+        line_items = [
+            {
+                "provider": str(r["provider"]),
+                "model_id": str(r["model_id"]),
+                "call_kind": str(r["call_kind"]),
+                "input_tokens": int(r["input_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "cache_read_tokens": int(r["cache_read_tokens"] or 0),
+                "cache_write_tokens": int(r["cache_write_tokens"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 8),
+                "unknown_cost_events": int(r["unknown_cost_events"] or 0),
+                "events": int(r["events"] or 0),
+            }
+            for r in rows
+        ]
+        total_cost = round(sum(item["cost_usd"] for item in line_items), 8)
+        total_events = sum(item["events"] for item in line_items)
+        unknown_events = sum(item["unknown_cost_events"] for item in line_items)
+        return {
+            "workspace_id": ws,
+            "period_start": period_start,
+            "period_end": period_end,
+            "currency": "USD",
+            "total_cost_usd": total_cost,
+            "total_events": total_events,
+            "unknown_cost_events": unknown_events,
+            "reconciled": unknown_events == 0,
+            "line_items": line_items,
+        }
+
+    def chargeback_report(
+        self,
+        *,
+        group_by: str = "workspace",
+        since: float | None = None,
+        until: float | None = None,
+        org_id: str | None = None,
+        workspace_id: str | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        """Aggregate spend split across platform, BYOK passthrough, and markup revenue."""
+        group_exprs = {
+            "org": "COALESCE(NULLIF(org_id, ''), '')",
+            "workspace": "COALESCE(NULLIF(workspace_id, ''), COALESCE(NULLIF(tenant_id, ''), 'default'))",
+            "cost_source": "COALESCE(NULLIF(cost_source, ''), 'unknown')",
+            "billing_mode": (
+                "COALESCE(NULLIF(billing_mode, ''), "
+                "CASE WHEN (credential_id LIKE 'byok:%' OR credential_id LIKE 'pool:byok:%') "
+                "THEN 'byok' ELSE 'platform' END)"
+            ),
+            "provider": "COALESCE(NULLIF(provider, ''), 'unknown')",
+            "model": "COALESCE(NULLIF(model_id, ''), 'unknown')",
+        }
+        gb = str(group_by or "workspace").strip().lower()
+        if gb not in group_exprs:
+            raise ValueError(f"unsupported group_by {group_by!r}; expected one of {sorted(group_exprs)}")
+        eff_limit = max(1, min(5000, int(limit)))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            clauses.append("ts >= ?")
+            params.append(float(since))
+        if until is not None:
+            clauses.append("ts <= ?")
+            params.append(float(until))
+        if org_id is not None and str(org_id).strip():
+            oid = str(org_id).strip()
+            child_ws_ids: list[str] = []
+            try:
+                from openprogram.state import org_hierarchy
+                from openprogram.state.paths import get_state_dir
+                from openprogram.state.relational import configured_relational_dialect
+
+                db_exists = (
+                    org_hierarchy._DEFAULT_HIERARCHY is not None
+                    or configured_relational_dialect() == "postgres"
+                    or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+                )
+                if db_exists:
+                    child_ws_ids = [
+                        w.workspace_id
+                        for w in org_hierarchy.get_org_hierarchy_store().list_workspaces(org_id=oid)
+                        if w.workspace_id
+                    ]
+            except Exception:
+                child_ws_ids = []
+            if child_ws_ids:
+                ph = ",".join("?" for _ in child_ws_ids)
+                clauses.append(f"(org_id = ? OR ((org_id IS NULL OR org_id = '') AND workspace_id IN ({ph})))")
+                params.append(oid)
+                params.extend(child_ws_ids)
+            else:
+                clauses.append("org_id = ?")
+                params.append(oid)
+        if workspace_id is not None and str(workspace_id).strip():
+            ws = str(workspace_id).strip()
+            clauses.append("(workspace_id = ? OR ((workspace_id IS NULL OR workspace_id = '') AND tenant_id = ?))")
+            params.extend((ws, ws))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        mode_expr = group_exprs["billing_mode"]
+        base_expr = (
+            "CASE WHEN COALESCE(base_cost_total, cost_total, 0.0) < COALESCE(cost_total, 0.0) "
+            "THEN COALESCE(base_cost_total, cost_total, 0.0) ELSE COALESCE(cost_total, 0.0) END"
+        )
+        markup_expr = (
+            "CASE WHEN COALESCE(cost_total, 0.0) > COALESCE(base_cost_total, cost_total, 0.0) "
+            "THEN COALESCE(cost_total, 0.0) - COALESCE(base_cost_total, cost_total, 0.0) ELSE 0.0 END"
+        )
+        key_expr = group_exprs[gb]
+        sql = f"""
+            SELECT {key_expr} AS grp_key,
+                   COALESCE(SUM(CASE WHEN ({mode_expr}) = 'byok' THEN 0.0 ELSE {base_expr} END), 0.0) AS platform_cost_usd,
+                   COALESCE(SUM(CASE WHEN ({mode_expr}) = 'byok' THEN {base_expr} ELSE 0.0 END), 0.0) AS byok_passthrough_usd,
+                   COALESCE(SUM({markup_expr}), 0.0) AS markup_revenue_usd,
+                   COALESCE(SUM(cost_total), 0.0) AS total_cost_usd,
+                   COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                   COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                   COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                   COALESCE(SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0) AS unknown_cost_events,
+                   COUNT(*) AS events
+              FROM usage_events {where}
+             GROUP BY grp_key
+             ORDER BY total_cost_usd DESC, events DESC
+             LIMIT ?
+        """
+        params.append(eff_limit + 1)
+        with self._lock:
+            rows = self._connect().execute(sql, tuple(params)).fetchall()
+
+        truncated = len(rows) > eff_limit
+        rows = rows[:eff_limit]
+        items = [
+            {
+                "key": str(r["grp_key"] or ""),
+                "platform_cost_usd": round(float(r["platform_cost_usd"] or 0.0), 8),
+                "byok_passthrough_usd": round(float(r["byok_passthrough_usd"] or 0.0), 8),
+                "markup_revenue_usd": round(float(r["markup_revenue_usd"] or 0.0), 8),
+                "total_cost_usd": round(float(r["total_cost_usd"] or 0.0), 8),
+                "input_tokens": int(r["input_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "unknown_cost_events": int(r["unknown_cost_events"] or 0),
+                "events": int(r["events"] or 0),
+            }
+            for r in rows
+        ]
+        return {
+            "group_by": gb,
+            "since": since,
+            "until": until,
+            "currency": "USD",
+            "limit": eff_limit,
+            "truncated": truncated,
+            "platform_cost_usd": round(sum(i["platform_cost_usd"] for i in items), 8),
+            "byok_passthrough_usd": round(sum(i["byok_passthrough_usd"] for i in items), 8),
+            "markup_revenue_usd": round(sum(i["markup_revenue_usd"] for i in items), 8),
+            "total_cost_usd": round(sum(i["total_cost_usd"] for i in items), 8),
+            "total_tokens": sum(i["total_tokens"] for i in items),
+            "total_events": sum(i["events"] for i in items),
+            "unknown_cost_events": sum(i["unknown_cost_events"] for i in items),
+            "rows": items,
         }
 
     def close(self) -> None:

@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+from array import array
+import hashlib
+import logging
+import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from .bm25 import (
+    _DATE_RE,
     MemoryEvent,
     _event_overlaps_window,
     _indexable_files,
     _query_time_window,
     _normalize_path_prefix,
     event_matches_path_prefix,
+    recency_boost,
     source_line,
     topic_events,
 )
+from ..workspace_layout import runtime_dir
+
+_log = logging.getLogger(__name__)
 from .embedding_model import load_encoder
 _default_encoder: Any | None = None
 _default_encoder_lock = threading.RLock()
@@ -46,8 +56,90 @@ def default_model_is_available() -> bool:
     return True
 
 
+def _cache_key(model_id: str, text: str, file_sig: str = "") -> str:
+    return hashlib.sha256(f"{model_id}\0{file_sig}\0{text}".encode("utf-8")).hexdigest()
+
+
+def _file_sig(memory_dir: Path, rel_path: str) -> str:
+    if not rel_path:
+        return ""
+    try:
+        st = (memory_dir / rel_path).stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
+
+
+class _DiskEmbeddingCache:
+    """Content-addressed SQLite WAL cache storing float32 document embeddings."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS embeddings (
+                cache_key TEXT PRIMARY KEY,
+                model_id TEXT NOT NULL,
+                dim INTEGER NOT NULL,
+                vec BLOB NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        return conn
+
+    def get_many(self, keys: list[str]) -> dict[str, bytes]:
+        if not keys or not self.db_path.exists():
+            return {}
+        found: dict[str, bytes] = {}
+        try:
+            conn = self._connect()
+            try:
+                for start in range(0, len(keys), 500):
+                    chunk = keys[start : start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT cache_key, vec FROM embeddings WHERE cache_key IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    for k, blob in rows:
+                        found[str(k)] = bytes(blob)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            _log.debug("disk embedding cache lookup skipped: %s", exc)
+        return found
+
+    def put_many(self, entries: list[tuple[str, str, int, bytes]]) -> None:
+        if not entries:
+            return
+        now = time.time()
+        try:
+            conn = self._connect()
+            try:
+                with conn:
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO embeddings (cache_key, model_id, dim, vec, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        [(k, model_id, dim, blob, now) for k, model_id, dim, blob in entries],
+                    )
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            _log.debug("disk embedding cache write skipped: %s", exc)
+
+
 class MemoryEmbeddingIndex:
-    """Rebuild an in-memory embedding index from Topic and Source files."""
+    """Rebuild an embedding index from Topic files with content-addressed disk caching."""
 
     def __init__(
         self,
@@ -55,11 +147,21 @@ class MemoryEmbeddingIndex:
         *,
         encoder: Any | None = None,
         files: list[Path] | tuple[Path, ...] | None = None,
+        enable_disk_cache: bool = True,
+        cache_path: str | Path | None = None,
+        recency_half_life_days: float | None = None,
     ):
         self.memory_dir = Path(memory_dir).resolve()
         self.topics_dir = self.memory_dir / "topics"
         self._visible_files = None if files is None else tuple(files)
         self._encoder = encoder
+        self._enable_disk_cache = bool(enable_disk_cache)
+        self._cache_path = (
+            Path(cache_path)
+            if cache_path
+            else (runtime_dir(self.memory_dir) / "embeddings.sqlite")
+        )
+        self._recency_half_life_days = recency_half_life_days
         self._events_cache: list[MemoryEvent] | None = None
         self._document_vectors: Any | None = None
         self._lock = threading.RLock()
@@ -89,6 +191,74 @@ class MemoryEmbeddingIndex:
         headings = " ".join(event.headings)
         return f"{event.content} {event.path} {headings} {event.date}"
 
+    def _model_id(self) -> str:
+        enc = self.encoder
+        return str(
+            getattr(enc, "model_name", None)
+            or getattr(enc, "model_id", None)
+            or getattr(type(enc), "__name__", "default")
+        )
+
+    def _encode_with_cache(self, events: list[MemoryEvent], documents: list[str]):
+        import numpy as np
+
+        if not self._enable_disk_cache:
+            return np.asarray(self.encoder.encode(documents), dtype=float)
+
+        cache = _DiskEmbeddingCache(self._cache_path)
+        model_id = self._model_id()
+        keys = [
+            _cache_key(model_id, doc, _file_sig(self.memory_dir, event.path))
+            for event, doc in zip(events, documents)
+        ]
+        cached_blobs = cache.get_many(keys)
+
+        vectors: list[list[float] | None] = [None] * len(documents)
+        miss_indices: list[int] = []
+        expected_dim: int | None = None
+        for idx, key in enumerate(keys):
+            blob = cached_blobs.get(key)
+            if blob is None or len(blob) % 4 != 0 or not blob:
+                miss_indices.append(idx)
+                continue
+            arr = array("f")
+            arr.frombytes(blob)
+            dim = len(arr)
+            if expected_dim is None:
+                expected_dim = dim
+            elif dim != expected_dim:
+                miss_indices.append(idx)
+                continue
+            vectors[idx] = list(arr)
+
+        if miss_indices:
+            miss_docs = [documents[idx] for idx in miss_indices]
+            encoded = np.asarray(self.encoder.encode(miss_docs), dtype=float)
+            enc_dim = int(encoded.shape[1]) if encoded.ndim == 2 and encoded.shape[0] > 0 else None
+            if enc_dim is not None and expected_dim is not None and enc_dim != expected_dim:
+                # Re-encode everything cleanly if cached dimensions differ from live encoder.
+                encoded_all = np.asarray(self.encoder.encode(documents), dtype=float)
+                all_rows = [
+                    (
+                        keys[i],
+                        model_id,
+                        len(encoded_all[i]),
+                        array("f", [float(x) for x in encoded_all[i]]).tobytes(),
+                    )
+                    for i in range(len(documents))
+                ]
+                cache.put_many(all_rows)
+                return encoded_all
+            to_store: list[tuple[str, str, int, bytes]] = []
+            for local_i, doc_idx in enumerate(miss_indices):
+                row_vals = [float(x) for x in encoded[local_i]]
+                vectors[doc_idx] = row_vals
+                arr = array("f", row_vals)
+                to_store.append((keys[doc_idx], model_id, len(row_vals), arr.tobytes()))
+            cache.put_many(to_store)
+
+        return np.asarray(vectors, dtype=float)
+
     def search(
         self,
         query: str,
@@ -97,6 +267,8 @@ class MemoryEmbeddingIndex:
         date_from: str | None = None,
         date_to: str | None = None,
         path_prefix: str | None = None,
+        min_similarity: float = 0.25,
+        recency_half_life_days: float | None = None,
     ) -> list[dict[str, Any]]:
         query = str(query).strip()
         events = self._events()
@@ -109,9 +281,7 @@ class MemoryEmbeddingIndex:
             with self._lock:
                 if self._document_vectors is None:
                     documents = [self._search_text(event) for event in events]
-                    self._document_vectors = np.asarray(
-                        self.encoder.encode(documents), dtype=float
-                    )
+                    self._document_vectors = self._encode_with_cache(events, documents)
         time_window = _query_time_window(date_from, date_to)
         candidate_indices = [
             index
@@ -142,19 +312,34 @@ class MemoryEmbeddingIndex:
             where=denominators != 0,
         )
 
-        results = [
-            {
-                "event": event.event_id,
-                "path": event.path,
-                "line": event.line,
-                "date": event.date,
-                "content": event.content,
-                "refs": event.refs,
-                "origin": event.origin,
-                "similarity": float(similarity),
-            }
-            for event, similarity in zip(candidate_events, similarities)
-        ]
+        half_life = (
+            recency_half_life_days
+            if recency_half_life_days is not None
+            else self._recency_half_life_days
+        )
+        results = []
+        for event, similarity in zip(candidate_events, similarities):
+            sim = float(similarity)
+            if sim < min_similarity:
+                continue
+            if half_life is not None and half_life > 0:
+                eff_date = event.date
+                if not eff_date:
+                    m = _DATE_RE.search(event.content) or _DATE_RE.search(" ".join(event.headings))
+                    eff_date = m.group(0) if m else ""
+                sim += recency_boost(eff_date, half_life_days=float(half_life), max_bonus=0.08)
+            results.append(
+                {
+                    "event": event.event_id,
+                    "path": event.path,
+                    "line": event.line,
+                    "date": event.date,
+                    "content": event.content,
+                    "refs": event.refs,
+                    "origin": event.origin,
+                    "similarity": sim,
+                }
+            )
         results.sort(
             key=lambda row: (
                 -row["similarity"], row["path"], row["line"], row["event"]

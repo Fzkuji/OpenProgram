@@ -13,13 +13,23 @@ applies.
 """
 from __future__ import annotations
 
+from collections import deque
+from contextvars import ContextVar
+from dataclasses import dataclass
+import fnmatch
 import os
 import posixpath
 import re
 import shlex
 import tempfile
-from typing import Optional
+from typing import Callable, Optional
 
+from openprogram.host.backend.mesh import (
+    MeshExecutionBackend,
+    MeshTarget,
+    format_mesh_uri,
+    parse_mesh_uri,
+)
 from openprogram.host.machines.remote import (
     FRESH,
     RemoteFS,
@@ -149,12 +159,17 @@ def edit(fs: RemoteFS, file_path: str, old_string: str, new_string: str,
             return refusal
         assert current is not None
         text = current.decode("utf-8", "replace")
-        from ._edit_match import plan_edit
+        from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
         match = plan_edit(text, old_string, new_string, replace_all)
         if match.status == "not_found":
-            return f"Error: old_string not found in {path}"
+            diag = format_not_found_diagnostic(text, old_string)
+            base_err = f"Error: old_string not found in {path}"
+            return f"{base_err}\n{diag}" if diag else base_err
         if match.status == "ambiguous":
-            return (f"Error: old_string occurs {match.count} times in {path}. "
+            where = (f" after normalizing {' and '.join(match.normalizations)}"
+                     if match.normalizations else "")
+            at_lines = format_line_list(match.line_numbers, match.count)
+            return (f"Error: old_string occurs {match.count} times in {path}{at_lines}{where}. "
                     "Add surrounding context to make it unique, or set replace_all=true.")
         new_text = match.new_text or ""
         payload = new_text.encode("utf-8")
@@ -181,8 +196,10 @@ def apply_patch(fs: RemoteFS, sections: list[tuple[str, str, list[str]]]) -> str
                 continue
             path = posixpath.normpath(raw_path)
             if path not in originals:
-                info = fs.stat(path)
-                originals[path] = fs.read_bytes(path) if info.exists and not info.is_dir else None
+                try:
+                    originals[path] = fs.read_bytes(path)
+                except FileNotFoundError:
+                    originals[path] = None
                 drafts[path] = (originals[path].decode("utf-8", "replace")
                                 if originals[path] is not None else None)
             if op == "add":
@@ -272,15 +289,18 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out) + r"\Z")
 
 
-def _find_files(fs: RemoteFS, root: str) -> tuple[list[tuple[float, str]], Optional[str]]:
+def _find_files(fs: RemoteFS, root: str, *, include_ignored: bool = False) -> tuple[list[tuple[float, str]], Optional[str]]:
     q = shlex.quote(root)
-    prune = r"\( -name .git -o -name node_modules -o -name .venv \) -prune -o"
+    prune = "" if include_ignored else r"\( -name .git -o -name node_modules -o -name .venv \) -prune -o "
     command = (
+        f"if [ ! -d {q} ]; then exit 21; fi; "
         f"if find / -maxdepth 0 -printf '' >/dev/null 2>&1; then "
-        f"find {q} {prune} -type f -printf '%T@\\t%p\\n'; "
-        f"else find {q} {prune} -type f -exec stat -f '%m%t%N' {{}} +; fi"
+        f"find {q} {prune}-type f -printf '%T@\\t%p\\n'; "
+        f"else find {q} {prune}-type f -exec stat -f '%m%t%N' {{}} +; fi"
     )
     code, out, err = fs.shell(command, timeout=120)
+    if code == 21:
+        return [], f"not a directory: {root}"
     if code not in (0, 1) and not out:
         return [], err.strip() or f"find exited {code}"
     rows: list[tuple[float, str]] = []
@@ -293,7 +313,7 @@ def _find_files(fs: RemoteFS, root: str) -> tuple[list[tuple[float, str]], Optio
     return rows, None
 
 
-def glob(fs: RemoteFS, pattern: str, path: str | None) -> str:
+def glob(fs: RemoteFS, pattern: str, path: str | None, *, include_ignored: bool = False) -> str:
     root, err = resolve_remote(path)
     if err:
         return err
@@ -305,10 +325,7 @@ def glob(fs: RemoteFS, pattern: str, path: str | None) -> str:
         return (f"Error: refusing recursive glob over {root!r}. Scope `path` "
                 "to the specific project directory instead.")
     try:
-        info = fs.stat(root)
-        if not info.is_dir:
-            return f"Error: not a directory: {root}"
-        rows, error = _find_files(fs, root)
+        rows, error = _find_files(fs, root, include_ignored=include_ignored)
     except ConnectionError as exc:
         return f"Error: {exc}"
     if error:
@@ -326,8 +343,23 @@ def glob(fs: RemoteFS, pattern: str, path: str | None) -> str:
     return f"# {len(paths)} matches\n" + "\n".join(paths)
 
 
-def grep(fs: RemoteFS, pattern: str, path: str | None, glob_filter: str | None,
-         output_mode: str, case_insensitive: bool) -> str:
+def grep(
+    fs: RemoteFS,
+    pattern: str,
+    path: str | None,
+    glob_filter: str | None,
+    output_mode: str,
+    case_insensitive: bool,
+    *,
+    file_type: str | None = None,
+    context_lines: int | None = None,
+    before_context: int | None = None,
+    after_context: int | None = None,
+    multiline: bool = False,
+    fixed_strings: bool = False,
+    head_limit: int | None = None,
+    offset: int = 0,
+) -> str:
     root, err = resolve_remote(path)
     if err:
         return err
@@ -337,9 +369,28 @@ def grep(fs: RemoteFS, pattern: str, path: str | None, glob_filter: str | None,
     if case_insensitive:
         rg.append("-i")
         gr.append("-i")
+    if fixed_strings:
+        rg.append("-F")
+        gr.append("-F")
+    if multiline:
+        rg.extend(["-U", "--multiline-dotall"])
+    if file_type:
+        rg.extend(["-t", file_type])
     if output_mode == "content":
-        rg.append("-n")
+        rg.extend(["-n", "--max-columns", "500", "--max-columns-preview"])
         gr.append("-n")
+        if before_context is not None:
+            b_val = str(max(0, int(before_context)))
+            rg.extend(["-B", b_val])
+            gr.extend(["-B", b_val])
+        if after_context is not None:
+            a_val = str(max(0, int(after_context)))
+            rg.extend(["-A", a_val])
+            gr.extend(["-A", a_val])
+        if context_lines is not None and before_context is None and after_context is None:
+            c_val = str(max(0, int(context_lines)))
+            rg.extend(["-C", c_val])
+            gr.extend(["-C", c_val])
     elif output_mode == "count":
         rg.append("-c")
         gr.append("-c")
@@ -353,20 +404,31 @@ def grep(fs: RemoteFS, pattern: str, path: str | None, glob_filter: str | None,
     gr += ["-e", pattern, "--", root]
     rg_cmd = " ".join(shlex.quote(a) for a in rg)
     gr_cmd = " ".join(shlex.quote(a) for a in gr)
-    command = (f"if command -v rg >/dev/null 2>&1; then {rg_cmd}; "
-               f"else {gr_cmd}; fi | head -n 2000")
+    max_lines = max(1, int(offset) + (500 if head_limit is None else max(1, int(head_limit))))
+    command = (
+        f"if command -v rg >/dev/null 2>&1; then {rg_cmd}; else {gr_cmd}; fi; "
+        "rc=$?; exit $rc"
+    )
+    if max_lines <= 10000:
+        command = (
+            f"out=$(if command -v rg >/dev/null 2>&1; then {rg_cmd}; else {gr_cmd}; fi); "
+            f"rc=$?; [ -n \"$out\" ] && printf '%s\\n' \"$out\" | head -n {max_lines}; exit $rc"
+        )
     try:
         code, out, errtext = fs.shell(command, timeout=120)
     except ConnectionError as exc:
         return f"Error: {exc}"
-    lines = [ln for ln in out.splitlines() if ln]
+    if code not in (0, 1):
+        return f"Error: {errtext.strip() or f'grep exited {code}'}"
+    lines = [ln for ln in out.split("\n") if ln]
     if output_mode == "count":
         lines = [ln for ln in lines if not ln.endswith(":0")]
-    if not lines:
-        if errtext.strip() and code not in (0, 1):
-            return f"Error: {errtext.strip()}"
+    start = max(0, int(offset))
+    cap = 500 if head_limit is None else max(1, int(head_limit))
+    paged = lines[start : start + cap]
+    if not paged:
         return "No matches"
-    return "\n".join(lines[:500])
+    return "\n".join(paged)
 
 
 def list_dir(fs: RemoteFS, path: str, show_hidden: bool) -> str:
@@ -411,14 +473,428 @@ def list_dir(fs: RemoteFS, path: str, show_hidden: bool) -> str:
     return "\n".join(rows)
 
 
+# ---- native mesh:// URI dispatch across paired computers -----------------
+
+
+_MESH_BACKEND_FACTORY: ContextVar[Optional[Callable[[MeshTarget], MeshExecutionBackend]]] = ContextVar(
+    "openprogram_mesh_backend_factory",
+    default=None,
+)
+_MESH_URI_AUTH_CONTEXT: ContextVar[Optional[dict[str, object]]] = ContextVar(
+    "openprogram_mesh_uri_auth_context",
+    default=None,
+)
+
+
+def set_mesh_backend_factory(
+    factory: Optional[Callable[[MeshTarget], MeshExecutionBackend]],
+) -> None:
+    """Bind or clear an override factory constructing ``MeshExecutionBackend`` for ``mesh://`` URIs."""
+    _MESH_BACKEND_FACTORY.set(factory)
+
+
+def set_mesh_uri_auth_context(ctx: Optional[dict[str, object]]) -> None:
+    """Bind or clear caller authority/taint context for ``mesh://`` URI checks."""
+    _MESH_URI_AUTH_CONTEXT.set(ctx)
+
+
+def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
+    """Require host-owner authority and non-tainted session context for native ``mesh://`` operations."""
+    if os.environ.get("OPENPROGRAM_ALLOW_SCOPED_MESH_URI", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    auth_ctx = _MESH_URI_AUTH_CONTEXT.get()
+    if auth_ctx is None and _MESH_BACKEND_FACTORY.get() is not None:
+        return
+    if isinstance(auth_ctx, dict):
+        tier = str(auth_ctx.get("authority_tier") or "owner").strip().lower()
+        sp_kind = str(auth_ctx.get("speaker_kind") or "").strip().lower()
+        taint = str(auth_ctx.get("taint_tier") or "trusted_owner").strip().lower()
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        if tier != "owner" or sp_kind in SCOPED_SPEAKER_KINDS:
+            raise PermissionError(f"mesh_uri_unauthorized: scoped or non-owner authority cannot access {uri!r}")
+        if taint == "suspicious_injection" or (write and taint == "untrusted_external"):
+            raise PermissionError(f"mesh_uri_blocked_by_taint: taint tier {taint!r} blocks {uri!r}")
+        return
+
+    try:
+        from openprogram.runtime.permissions import session_facts
+        from openprogram.state import taint_ledger as _taint
+        from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
+        from openprogram.state.paths import get_run_state_path, get_state_dir
+
+        sf = session_facts.facts()
+        exec_id = sf.current_execution_id()
+        sid = sf.current_session_id()
+        if exec_id:
+            from openprogram.runtime.execution.store import ExecutionStore
+
+            estore = ExecutionStore(get_run_state_path())
+            exec_rec = estore.get_execution(exec_id)
+            if exec_rec is not None:
+                req = sf.turn_request_for(estore, exec_rec)
+                if req is not None:
+                    req_tier = str(getattr(req, "authority_tier", "") or "").strip().lower()
+                    req_kind = str(getattr(req, "speaker_kind", "") or "").strip().lower()
+                    req_spid = str(getattr(req, "speaker_id", "") or "").strip()
+                    if (req_tier and req_tier != "owner") or req_kind in SCOPED_SPEAKER_KINDS or (
+                        req_spid and req_spid != LOCAL_OWNER_SPEAKER
+                    ):
+                        raise PermissionError(f"mesh_uri_unauthorized: non-owner turn cannot access {uri!r}")
+        if sid and (
+            _taint._DEFAULT_LEDGER is not None
+            or (get_state_dir() / "security" / "taint_ledger.sqlite").exists()
+        ):
+            rec = _taint.get_taint_ledger().get_session(sid)
+            if rec is not None and (
+                rec.tier == "suspicious_injection" or (write and rec.tier == "untrusted_external")
+            ):
+                raise PermissionError(f"mesh_uri_blocked_by_taint: session taint {rec.tier!r} blocks {uri!r}")
+    except PermissionError:
+        raise
+    except Exception as exc:
+        raise PermissionError(f"mesh_uri_security_check_failed: {exc}") from exc
+
+
+def is_mesh_uri(path: str | None) -> bool:
+    """Return True when *path* targets a paired mesh computer via ``mesh://<node>/<project>[/<path>]``."""
+    return isinstance(path, str) and path.strip().startswith("mesh://")
+
+
+@dataclass(frozen=True)
+class _MeshMachineRef:
+    id: str
+
+
+def _mesh_backend(uri: str, *, write: bool = False) -> tuple[MeshExecutionBackend, MeshTarget, str]:
+    _assert_mesh_uri_authorized(uri, write=write)
+    target = parse_mesh_uri(uri)
+    factory = _MESH_BACKEND_FACTORY.get()
+    backend = factory(target) if factory is not None else MeshExecutionBackend(target.node_id, target.project_id)
+    canon = format_mesh_uri(target.node_id, target.project_id, target.rel_path)
+    return backend, target, canon
+
+
+def mesh_read(uri: str, offset: int, limit: int) -> str:
+    """Read a file on a paired mesh computer via ``mesh://<node>/<project>/<path>``."""
+    from . import read as local
+
+    try:
+        backend, target, canon = _mesh_backend(uri)
+        if not target.rel_path:
+            return f"Error: {canon} is a project root, not a file"
+        text = backend.read_file(target.rel_path)
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error reading {uri}: {exc}"
+
+    data = text.encode("utf-8", "replace")
+    mark_seen(_MeshMachineRef(backend.machine_id), canon, data)
+    lines = text.splitlines()
+    return local.numbered_page(lines, offset, limit, shown=canon, path=target.rel_path)
+
+
+def mesh_write(uri: str, content: str) -> str:
+    """Write a file on a paired mesh computer enforcing read-before-edit on existing files."""
+    try:
+        backend, target, canon = _mesh_backend(uri, write=True)
+        if not target.rel_path:
+            return f"Error: mesh write URI must include a file path: {uri!r}"
+        mref = _MeshMachineRef(backend.machine_id)
+        exists = False
+        try:
+            info = backend.stat_file(target.rel_path)
+            exists = bool(info.get("exists", True))
+            if exists and info.get("is_dir"):
+                return f"Error: {canon} is a directory, not a file"
+        except FileNotFoundError:
+            exists = False
+        before_bytes: bytes | None = None
+        if exists:
+            if hasattr(backend, "read_file_result"):
+                res = backend.read_file_result(target.rel_path)
+                if bool(res.get("truncated")):
+                    return f"Error: refusing to overwrite truncated remote file {canon} (> 256 KiB limit)"
+                cur_text = str(res.get("content") or "")
+                expected_b = res.get("bytes")
+                cand_bytes = cur_text.encode("utf-8", "replace")
+                if isinstance(expected_b, int) and expected_b != len(cand_bytes):
+                    return f"Error: refusing to overwrite DLP-redacted or binary remote file {canon}"
+                before_bytes = cand_bytes
+            else:
+                cur_text = backend.read_file(target.rel_path)
+                before_bytes = cur_text.encode("utf-8", "replace")
+            state = check_fresh(mref, canon, before_bytes)
+            if state != FRESH:
+                return stale_message(canon, state)
+        from openprogram.state.store.snapshot.checkpoint.helpers import (
+            checkpoint_after_mesh_edit,
+            checkpoint_before_mesh_edit,
+        )
+
+        checkpoint_before_mesh_edit(canon, before_bytes)
+        backend.write_file(target.rel_path, content)
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error writing {uri}: {exc}"
+
+    payload = content.encode("utf-8")
+    checkpoint_after_mesh_edit(
+        canon,
+        before_bytes=before_bytes,
+        after_bytes=payload,
+        operation="create" if before_bytes is None else "modify",
+    )
+    mark_seen(mref, canon, payload)
+    _emit(canon, "write")
+    return f"Wrote {len(payload)} bytes to {canon}"
+
+
+def mesh_edit(
+    uri: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> str:
+    """Edit a file on a paired mesh computer enforcing read-before-edit freshness."""
+    if old_string == new_string:
+        return "Error: old_string and new_string are identical — nothing to change"
+    try:
+        backend, target, canon = _mesh_backend(uri, write=True)
+        if not target.rel_path:
+            return f"Error: mesh edit URI must include a file path: {uri!r}"
+        mref = _MeshMachineRef(backend.machine_id)
+        if hasattr(backend, "read_file_result"):
+            res = backend.read_file_result(target.rel_path)
+            if bool(res.get("truncated")):
+                return f"Error: refusing to edit truncated remote file {canon} (> 256 KiB limit)"
+            text = str(res.get("content") or "")
+        else:
+            text = backend.read_file(target.rel_path)
+        cur_bytes = text.encode("utf-8", "replace")
+        state = check_fresh(mref, canon, cur_bytes)
+        if state != FRESH:
+            return stale_message(canon, state)
+
+        from ._edit_match import format_line_list, format_not_found_diagnostic, plan_edit
+
+        match = plan_edit(text, old_string, new_string, replace_all)
+        if match.status == "not_found":
+            diag = format_not_found_diagnostic(text, old_string)
+            base_err = f"Error: old_string not found in {canon}"
+            return f"{base_err}\n{diag}" if diag else base_err
+        if match.status == "ambiguous":
+            where = f" after normalizing {' and '.join(match.normalizations)}" if match.normalizations else ""
+            at_lines = format_line_list(match.line_numbers, match.count)
+            return (
+                f"Error: old_string occurs {match.count} times in {canon}{at_lines}{where}. "
+                "Add surrounding context to make it unique, or set replace_all=true."
+            )
+        assert match.new_text is not None
+        from openprogram.state.store.snapshot.checkpoint.helpers import (
+            checkpoint_after_mesh_edit,
+            checkpoint_before_mesh_edit,
+        )
+
+        checkpoint_before_mesh_edit(canon, cur_bytes)
+        backend.write_file(target.rel_path, match.new_text)
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error editing {uri}: {exc}"
+
+    new_payload = match.new_text.encode("utf-8")
+    checkpoint_after_mesh_edit(
+        canon,
+        before_bytes=cur_bytes,
+        after_bytes=new_payload,
+        operation="modify",
+    )
+    mark_seen(mref, canon, new_payload)
+    _emit(canon, "edit")
+    replaced = match.count
+    return f"Edited {canon} ({replaced} replacement{'s' if replaced != 1 else ''}{match.note()})"
+
+
+def mesh_list_dir(uri: str, show_hidden: bool = False) -> str:
+    """List directory contents on a paired mesh computer via ``mesh://`` URI."""
+    from .list import _fmt_size
+
+    try:
+        backend, target, _canon = _mesh_backend(uri)
+        entries = backend.list_files(target.rel_path)
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error listing {uri}: {exc}"
+
+    rows: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "")
+        if not name or (not show_hidden and name.startswith(".")):
+            continue
+        if entry.get("is_dir"):
+            rows.append(f"{name}/")
+        else:
+            size = int(entry.get("size") or 0)
+            rows.append(f"{name}  {_fmt_size(size)}")
+    rows.sort(key=lambda r: r.rstrip("/").split("  ")[0])
+    if not rows:
+        return f"(empty{' — pass show_hidden=true to include dotfiles' if not show_hidden else ''})"
+    return "\n".join(rows)
+
+
+def mesh_grep(
+    pattern: str,
+    uri: str,
+    glob_filter: str | None = None,
+    output_mode: str = "files_with_matches",
+    case_insensitive: bool = False,
+    *,
+    file_type: str | None = None,
+    fixed_strings: bool = False,
+    context_lines: int = 0,
+    head_limit: int | None = None,
+    offset: int = 0,
+) -> str:
+    """Search files inside a paired mesh project via ``mesh://`` URI."""
+    from .grep import _matches_file_type
+
+    try:
+        backend, target, canon = _mesh_backend(uri)
+        eff_pat = str(pattern)
+        matches = backend.grep_files(
+            eff_pat,
+            target.rel_path,
+            fixed_strings=bool(fixed_strings),
+            case_insensitive=bool(case_insensitive),
+            glob_filter=str(glob_filter or ""),
+            file_type=str(file_type or ""),
+            context_lines=max(0, min(10, int(context_lines or 0))),
+        )
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error grepping {uri}: {exc}"
+
+    filtered: list[tuple[str, int, str, str]] = []
+    for m in matches:
+        if not isinstance(m, dict):
+            continue
+        rel = str(m.get("path") or "").lstrip("/")
+        if glob_filter and not (
+            fnmatch.fnmatch(rel, glob_filter) or fnmatch.fnmatch(posixpath.basename(rel), glob_filter)
+        ):
+            continue
+        if file_type and not _matches_file_type(posixpath.basename(rel), file_type):
+            continue
+        try:
+            m_uri = format_mesh_uri(target.node_id, target.project_id, rel)
+        except ValueError:
+            continue
+        mkind = str(m.get("kind") or "match")
+        filtered.append((m_uri, int(m.get("line") or 0), str(m.get("text") or ""), mkind))
+
+    if not filtered:
+        return "No matches"
+    start = max(0, int(offset))
+    cap = 500 if head_limit is None else max(1, int(head_limit))
+    if output_mode == "content":
+        rows = [
+            f"{m_uri}-{ln}-{txt}" if mkind == "context" else f"{m_uri}:{ln}:{txt}"
+            for m_uri, ln, txt, mkind in filtered
+        ]
+        paged = rows[start : start + cap]
+        return "\n".join(paged) if paged else "No matches"
+    if output_mode == "count":
+        counts: dict[str, int] = {}
+        for m_uri, _ln, _txt, mkind in filtered:
+            if mkind == "context":
+                continue
+            counts[m_uri] = counts.get(m_uri, 0) + 1
+        rows = [f"{m_uri}:{cnt}" for m_uri, cnt in counts.items()]
+        paged = rows[start : start + cap]
+        return "\n".join(paged) if paged else "No matches"
+    seen_files = list(dict.fromkeys(m_uri for m_uri, _ln, _txt, mkind in filtered if mkind != "context"))
+    if not seen_files:
+        seen_files = list(dict.fromkeys(m_uri for m_uri, _ln, _txt, _mk in filtered))
+    paged = seen_files[start : start + cap]
+    return "\n".join(paged) if paged else "No matches"
+
+
+def mesh_glob(pattern: str, uri: str, *, include_ignored: bool = False) -> str:
+    """Match files under a paired mesh directory via ``mesh://`` URI."""
+    raw_pat = str(pattern or "").strip()
+    if raw_pat.startswith("/") or ".." in raw_pat.replace("\\", "/").split("/"):
+        return (
+            f"Error: pattern must be relative to `path` and must not escape it, got {pattern!r}"
+        )
+    try:
+        backend, target, canon = _mesh_backend(uri)
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error globbing {uri}: {exc}"
+
+    regex = _glob_regex(raw_pat)
+    base_rel = target.rel_path
+    q: deque[tuple[str, int]] = deque([(base_rel, 0)])
+    matched_uris: list[str] = []
+    dirs_visited = 0
+
+    try:
+        while q and dirs_visited < 500:
+            cur_dir, depth = q.popleft()
+            dirs_visited += 1
+            entries = backend.list_files(cur_dir)
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("name") or "")
+                skip_names = {".", ".."} if include_ignored else {".", "..", ".git", "node_modules", ".venv"}
+                if (
+                    not name
+                    or name in skip_names
+                    or "/" in name
+                    or "\\" in name
+                    or name.startswith("/")
+                ):
+                    continue
+                child_rel = f"{cur_dir}/{name}" if cur_dir else name
+                if entry.get("is_dir"):
+                    if depth < 8:
+                        q.append((child_rel, depth + 1))
+                    continue
+                rel_to_base = (
+                    child_rel[len(base_rel) + 1 :]
+                    if base_rel and child_rel.startswith(f"{base_rel}/")
+                    else child_rel
+                )
+                if regex.match(rel_to_base):
+                    try:
+                        matched_uris.append(format_mesh_uri(target.node_id, target.project_id, child_rel))
+                    except ValueError:
+                        continue
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error globbing {uri}: {exc}"
+
+    matched_uris = sorted(set(matched_uris))
+    if not matched_uris:
+        return f"No matches for {pattern!r} under {canon}"
+    if len(matched_uris) > 500:
+        return f"# {len(matched_uris)} matches (showing 500)\n" + "\n".join(matched_uris[:500])
+    return f"# {len(matched_uris)} matches\n" + "\n".join(matched_uris)
+
+
 __all__ = [
     "apply_patch",
     "edit",
     "glob",
     "grep",
+    "is_mesh_uri",
     "list_dir",
+    "mesh_edit",
+    "mesh_glob",
+    "mesh_grep",
+    "mesh_list_dir",
+    "mesh_read",
+    "mesh_write",
     "read",
     "remote_target",
     "resolve_remote",
+    "set_mesh_backend_factory",
+    "set_mesh_uri_auth_context",
     "write",
 ]

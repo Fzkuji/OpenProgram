@@ -27,6 +27,7 @@ enum OpenProgramHooksSetup {
             }
             return (
                 id: snapshot.id,
+                about: snapshot.about,
                 alwaysOn: snapshot.alwaysOn,
                 avatarKind: snapshot.avatarKind,
                 avatarShape: snapshot.avatarShape,

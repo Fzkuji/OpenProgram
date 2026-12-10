@@ -74,16 +74,21 @@ def retry_sharing_violation(operation):
             delay = min(delay * 2, 0.05)
 
 
-def replace_file(source, target) -> None:
+def replace_file(source, target, *, src_dir_fd=None, dst_dir_fd=None) -> None:
     """Atomically publish ``source`` as ``target``, on every platform.
 
     ``os.replace`` with the retry Windows needs while ``target`` is open
     elsewhere. Every temp-file-then-rename write of profile state goes
     through here, so a concurrent reader delays a save instead of failing it.
     """
-    native_source = filesystem_path(source)
-    native_target = filesystem_path(target)
-    retry_sharing_violation(lambda: os.replace(native_source, native_target))
+    fd_kwargs: dict[str, int] = {}
+    if src_dir_fd is not None:
+        fd_kwargs["src_dir_fd"] = src_dir_fd
+    if dst_dir_fd is not None:
+        fd_kwargs["dst_dir_fd"] = dst_dir_fd
+    native_source = source if fd_kwargs else filesystem_path(source)
+    native_target = target if fd_kwargs else filesystem_path(target)
+    retry_sharing_violation(lambda: os.replace(native_source, native_target, **fd_kwargs))
 
 
 def write_json_atomic(

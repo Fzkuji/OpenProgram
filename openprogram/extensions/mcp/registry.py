@@ -20,8 +20,10 @@ endpoints):
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
+import time
 from typing import Any, Optional
 
 from openprogram.host._platform.changes import publish, signal
@@ -45,6 +47,19 @@ _clients: dict[str, MCPClient] = {}
 _registered_tool_names: dict[str, list[str]] = {}
 _loaded = False
 _loaded_lock = threading.Lock()
+_lifecycle_lock: asyncio.Lock | None = None
+_lifecycle_lock_loop: asyncio.AbstractEventLoop | None = None
+_lifecycle_gen = 0
+
+
+def _get_lifecycle_lock() -> asyncio.Lock:
+    global _lifecycle_lock, _lifecycle_lock_loop
+    loop = asyncio.get_running_loop()
+    with _loaded_lock:
+        if _lifecycle_lock is None or _lifecycle_lock_loop is not loop:
+            _lifecycle_lock = asyncio.Lock()
+            _lifecycle_lock_loop = loop
+        return _lifecycle_lock
 
 
 def get_client(name: str) -> Optional[MCPClient]:
@@ -134,6 +149,8 @@ def _public_error_kind(client: MCPClient) -> str | None:
     if not client.error:
         return None
     kind = str(client.error_kind or "fatal").lower()
+    if kind == "circuit_open":
+        return "transient"
     return kind if kind in {"needs_reauth", "transient", "fatal"} else "fatal"
 
 
@@ -152,54 +169,63 @@ async def load_mcp_servers() -> None:
     is opt-in; the platform stays usable without it.
     """
     global _loaded
-    with _loaded_lock:
-        if _loaded:
+    async with _get_lifecycle_lock():
+        with _loaded_lock:
+            if _loaded:
+                return
+            _loaded = True
+            start_gen = _lifecycle_gen
+
+        from .oauth_flow import unattended
+        attended = unattended.set(True)
+        try:
+            initial = load_configs(include_disabled=True)
+            seen_names: set[str] = set()
+            targets: list[MCPServerConfig] = []
+            for queued in initial:
+                if queued.name in seen_names or queued.name in _clients:
+                    continue
+                seen_names.add(queued.name)
+                targets.append(queued)
+
+            if targets:
+                boot_sem = asyncio.Semaphore(6)
+
+                async def _spawn_one(cfg: MCPServerConfig) -> None:
+                    async with boot_sem:
+                        if _lifecycle_gen != start_gen or cfg.name in _clients:
+                            return
+                        await _spawn_and_register(cfg)
+                        if _lifecycle_gen != start_gen and cfg.name in _clients:
+                            await _stop_and_unregister(cfg.name)
+
+                await asyncio.gather(*(_spawn_one(cfg) for cfg in targets), return_exceptions=True)
+        finally:
+            unattended.reset(attended)
+
+        if _lifecycle_gen != start_gen:
             return
-        _loaded = True
-
-    # Include disabled entries — they still need to appear in the
-    # management UI's left nav so users can re-enable them. The
-    # ``_spawn_and_register`` helper handles the "disabled" branch:
-    # marks the client with ``error='disabled'``, skips ``start()``.
-    # Nobody is waiting on these connections: a server that needs a sign-in
-    # keeps its link pending and opens no browser (oauth_flow.unattended).
-    from .oauth_flow import unattended
-    attended = unattended.set(True)
-    try:
-        for queued in load_configs(include_disabled=True):
-            # Management may delete, disable or replace later entries while an
-            # earlier connection awaits transport or consent. Do not replay its
-            # stale startup configuration over the owner's current state.
-            if queued.name in _clients:
-                continue
-            current = next((cfg for cfg in load_configs(include_disabled=True)
-                            if cfg.name == queued.name), None)
-            if current is not None:
-                await _spawn_and_register(current)
-    finally:
-        unattended.reset(attended)
-
-    # Fold every connected server's prompts into the unified
-    # slash-command registry so users see them in the composer
-    # alongside user / project / plugin commands.
-    try:
-        from openprogram.runtime.commands.registry import sync_mcp_prompts
-        await sync_mcp_prompts(list_clients())
-    except Exception:
-        # Prompt sync is optional: the servers stay usable, only their
-        # slash commands are missing until the next sync.
-        _log.warning("MCP prompt sync into slash commands failed",
-                     exc_info=True)
+        try:
+            from openprogram.runtime.commands.registry import sync_mcp_prompts
+            await sync_mcp_prompts(list_clients())
+        except Exception:
+            _log.warning("MCP prompt sync into slash commands failed",
+                         exc_info=True)
 
 
 async def shutdown_mcp_servers() -> None:
     """Tear down every server. Safe to call multiple times."""
-    global _loaded
-    for name in list(_clients.keys()):
-        await _stop_and_unregister(name)
-    _clients.clear()
-    _registered_tool_names.clear()
-    _loaded = False
+    global _loaded, _lifecycle_gen
+    with _loaded_lock:
+        _lifecycle_gen += 1
+        _loaded = False
+    async with _get_lifecycle_lock():
+        for name in list(_clients.keys()):
+            await _stop_and_unregister(name)
+        _clients.clear()
+        _registered_tool_names.clear()
+        with _loaded_lock:
+            _loaded = False
 
 
 async def add_server(cfg: MCPServerConfig) -> dict[str, Any]:
@@ -259,6 +285,34 @@ async def restart_server(name: str,
     return _status_dict(cfg.name, _clients[cfg.name])
 
 
+def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
+    """Synchronize registered AgentTool names with ``client.tools`` in place."""
+    if _clients.get(name) is not client:
+        return []
+    previous = _registered_tool_names.get(name, [])
+    updated: list[str] = []
+    for tool in client.tools:
+        registered = register_remote_tool(client, tool)
+        if registered:
+            updated.append(registered)
+    removed = [tname for tname in previous if tname not in updated]
+    if removed:
+        from openprogram.runtime import program_host
+        host = program_host.host()
+        for tname in removed:
+            host.unregister(tname, reason=f"MCP server '{name}' removed tool '{tname}'")
+    _registered_tool_names[name] = updated
+    return updated
+
+
+def resync_server_tools(name: str) -> list[str]:
+    """Re-verify and re-synchronize live registered tools for a connected MCP server."""
+    client = _clients.get(name)
+    if client is None or not client.is_ready:
+        return []
+    return _sync_client_tools(name, client)
+
+
 async def _spawn_and_register(cfg: MCPServerConfig) -> None:
     """Internal helper — spawn + register tools + log."""
     try:
@@ -272,6 +326,7 @@ async def _spawn(cfg: MCPServerConfig) -> None:
     # Pending clients must remain visible to management and shutdown.
     _clients[cfg.name] = client
     _registered_tool_names.setdefault(cfg.name, [])
+    client.on_tools_changed(lambda _tools, srv=cfg.name, cli=client: _sync_client_tools(srv, cli))
     if not cfg.enabled:
         # Track but don't start, so the UI can flip it back on later.
         client.error = "disabled"
@@ -291,14 +346,25 @@ async def _spawn(cfg: MCPServerConfig) -> None:
         _registered_tool_names.setdefault(cfg.name, [])
         return
 
-    names: list[str] = []
-    for tool in client.tools:
-        registered = register_remote_tool(client, tool)
-        if registered:
-            names.append(registered)
-    _registered_tool_names[cfg.name] = names
+    _sync_client_tools(cfg.name, client)
 
     _log.info("server '%s' ready — %s tool(s)", cfg.name, len(client.tools))
+
+
+async def disconnect_idle_servers(max_idle_s: float) -> list[str]:
+    """Stop and unregister ready MCP servers idle for at least ``max_idle_s``."""
+    cutoff = max(0.0, float(max_idle_s))
+    now = time.monotonic()
+    idle_names = [
+        name
+        for name, client in list(_clients.items())
+        if client.is_ready
+        and getattr(client, "_inflight_calls", 0) == 0
+        and (now - client.last_used_at) >= cutoff
+    ]
+    for name in idle_names:
+        await _stop_and_unregister(name)
+    return idle_names
 
 
 async def _stop_and_unregister(name: str) -> None:

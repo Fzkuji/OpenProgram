@@ -6,19 +6,36 @@ question is open, answered, declined, expired, or cancelled.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import logging
 import math
 import time
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from openprogram.host._platform import changes as _changes
 
 from .model import CommandKind, CommandStatus, ControlCommand, ExecutionStatus, _json
 from .store import ExecutionConflict, ExecutionStore
+
+_log = logging.getLogger(__name__)
+_APPROVAL_WAIT_ON_OPEN: Callable[..., None] | None = None
+_APPROVAL_WAIT_ON_RESOLVE: Callable[..., None] | None = None
+
+
+def register_approval_wait_hooks(
+    *,
+    on_open: Callable[..., None] | None = None,
+    on_resolve: Callable[..., None] | None = None,
+) -> None:
+    """Register lifecycle hooks for approval wait creation and resolution."""
+    global _APPROVAL_WAIT_ON_OPEN, _APPROVAL_WAIT_ON_RESOLVE
+    _APPROVAL_WAIT_ON_OPEN = on_open
+    _APPROVAL_WAIT_ON_RESOLVE = on_resolve
 
 
 #: A conversation's open system-access waits changed. A wait opens and closes
@@ -43,7 +60,8 @@ class WaitStatus(str, Enum):
 _TERMINAL_WAIT_STATUSES = frozenset({
     WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED,
 })
-_WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access"})
+_WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "system_access", "human_takeover"})
+_HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
 _MAX_WAIT_ANSWER_BYTES = 64 * 1024
 _APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
@@ -128,9 +146,76 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
         **({"write_root": request["write_root"]} if request.get("write_root") else {}),
         # A foreground sub-agent's card in its caller's conversation names it.
         **({"asked_by": request["asked_by"]} if request.get("asked_by") else {}),
+        **({"visual_id": request["visual_id"]} if request.get("visual_id") else {}),
+        **({"takeover_url": request["takeover_url"]} if request.get("takeover_url") else {}),
+        **({"takeover_reason": request["takeover_reason"]} if request.get("takeover_reason") else {}),
         "created_at": wait.created_at,
         "expires_at": wait.expires_at,
     }
+
+
+def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None) -> str:
+    """Resolve canonical workspace_id for *wait_rec*: ``wait.request['workspace_id']`` -> exec -> session project."""
+    req = getattr(wait_rec, "request", None) if wait_rec is not None else None
+    if isinstance(req, Mapping):
+        req_ws = str(req.get("workspace_id") or "").strip()
+        if req_ws:
+            return req_ws
+    if exec_rec is not None:
+        ew = str(getattr(exec_rec, "workspace_id", "") or "").strip()
+        if ew:
+            return ew
+        sid = getattr(exec_rec, "session_id", None)
+        if sid:
+            with contextlib.suppress(Exception):
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                pws = str(project_id_for_session(sid) or "").strip()
+                if pws:
+                    return pws
+    if isinstance(req, Mapping):
+        sid = req.get("asked_in_session") or req.get("session_id")
+        if sid:
+            with contextlib.suppress(Exception):
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                pws = str(project_id_for_session(str(sid)) or "").strip()
+                if pws:
+                    return pws
+    return "default"
+
+
+def resolve_wait_requester_actor(wait_rec: Any, fallback_actor: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Return original requester actor attributes from *wait_rec.request* for ABAC quorum checks."""
+    req = getattr(wait_rec, "request", None) if wait_rec is not None else None
+    if isinstance(req, Mapping):
+        for key in ("requester_actor", "actor"):
+            candidate = req.get(key)
+            if isinstance(candidate, Mapping) and candidate:
+                return dict(candidate)
+        if req.get("requester_principal_id") or req.get("requester_role") or req.get("requester_kind"):
+            return {
+                "kind": str(req.get("requester_kind") or "agent"),
+                "principal_id": str(req.get("requester_principal_id") or ""),
+                "role": str(req.get("requester_role") or ""),
+            }
+    return dict(fallback_actor) if isinstance(fallback_actor, Mapping) else {}
+
+
+def _extract_abac_quorum_min(abac_decision: Any) -> int:
+    if getattr(abac_decision, "effect", None) != "require_approval":
+        return 1
+    req_n = 1
+    for matched in getattr(abac_decision, "matched_rules", ()) or ():
+        reason = str(matched.get("reason") or "")
+        if "quorum=" in reason:
+            tail = reason.split("quorum=", 1)[1].split()[0].strip(",;")
+            if tail.isdigit():
+                req_n = max(req_n, max(2, min(int(tail), 10)))
+    dec_reason = str(getattr(abac_decision, "reason", "") or "").lower()
+    if req_n < 2 and ("four_eyes" in dec_reason or "quorum" in dec_reason):
+        req_n = 2
+    return req_n
 
 
 class DurableWaitStore:
@@ -163,6 +248,7 @@ class DurableWaitStore:
                           generation=None, producer_id=None, wait_id=None):
         """Close one exited producer's waits, or all orphaned live waits."""
         closed = []
+        closed_approvals = []
         now = time.time()
         with self.executions._transaction() as connection:
             rows = connection.rows("execution_waits", status=["open", "claimed"])
@@ -198,6 +284,18 @@ class DurableWaitStore:
                     payload={"wait_id": row["wait_id"], "reason": "live_owner_ended"}, created_at=now,
                 )
                 closed.append(row["wait_id"])
+                if row["kind"] == "approval":
+                    closed_approvals.append(row["wait_id"])
+        if closed_approvals and _APPROVAL_WAIT_ON_RESOLVE is not None:
+            for wid in closed_approvals:
+                try:
+                    _APPROVAL_WAIT_ON_RESOLVE(
+                        wid,
+                        decision="cancelled",
+                        resolved_by="live_owner_ended",
+                    )
+                except Exception:
+                    _log.debug("approval escalation cancel sync skipped", exc_info=True)
         return tuple(closed)
 
     def open_wait(
@@ -228,6 +326,16 @@ class DurableWaitStore:
             )
         record = self.get_wait(wait_id)
         assert record is not None
+        if record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None:
+            try:
+                session_id = str(record.request.get("asked_in_session") or "")
+                if not session_id:
+                    exec_rec = self.executions.get_execution(record.execution_id)
+                    if exec_rec is not None:
+                        session_id = str(exec_rec.session_id or "")
+                _APPROVAL_WAIT_ON_OPEN(record, session_id=session_id)
+            except Exception:
+                _log.debug("approval escalation on_open failed for %s", wait_id, exc_info=True)
         return record
 
     def _open_in_transaction(
@@ -450,6 +558,17 @@ class DurableWaitStore:
             return
         if kind == "system_access":
             raise cls._invalid_answer("system access waits cannot be answered")
+        if kind == "human_takeover":
+            if not isinstance(answer, Mapping):
+                raise cls._invalid_answer("human_takeover answer must be an object")
+            action = answer.get("action")
+            if not isinstance(action, str) or action not in _HUMAN_TAKEOVER_ACTIONS:
+                raise cls._invalid_answer("human_takeover action is invalid")
+            if "note" in answer and answer["note"] is not None and not isinstance(answer["note"], str):
+                raise cls._invalid_answer("human_takeover note must be a string")
+            if "actor" in answer and answer["actor"] is not None and not isinstance(answer["actor"], str):
+                raise cls._invalid_answer("human_takeover actor must be a string")
+            return
         raise cls._invalid_answer("unsupported wait kind")
 
     def _record(self, row) -> WaitRecord:
@@ -724,16 +843,76 @@ class DurableWaitStore:
             )
         return self.get_wait(wait_id)
 
+    def _enforce_quorum_before_answer(self, wait_id: str, *, actor: Mapping[str, Any]) -> None:
+        from openprogram.state.abac_policy import get_abac_policy_engine
+        from openprogram.state.session_collab import (
+            get_session_collab_store,
+            has_initialized_collab_store,
+        )
+
+        quorum: dict[str, Any] | None = None
+        if has_initialized_collab_store():
+            quorum = get_session_collab_store().get_quorum(wait_id)
+            if quorum is not None and quorum.get("status") != "approved":
+                raise PermissionError(
+                    f"quorum_approval_required: wait {wait_id!r} requires "
+                    f"{quorum['required_approvals']} distinct approvals (status={quorum['status']})"
+                )
+
+        abac = get_abac_policy_engine()
+        if not abac.has_active_policies():
+            return
+        wrec = self.get_wait(wait_id)
+        if wrec is None or wrec.kind not in {"approval", "confirm"}:
+            return
+        exec_rec = self.executions.get_execution(wrec.execution_id)
+        ws = resolve_wait_workspace_id(wrec, exec_rec)
+        req_doc = dict(wrec.request) if isinstance(wrec.request, Mapping) else {}
+        action_name = str(req_doc.get("tool") or req_doc.get("action") or wrec.kind)
+        try:
+            dec = abac.evaluate(
+                actor=resolve_wait_requester_actor(wrec, actor),
+                action=action_name,
+                resource=req_doc,
+                workspace_id=ws,
+            )
+        except Exception:
+            _log.debug("quorum ABAC pre-answer check failed for %s", wait_id, exc_info=True)
+            return
+        req_n = _extract_abac_quorum_min(dec)
+        if req_n < 2:
+            return
+        if quorum is None:
+            raise PermissionError(
+                f"quorum_approval_required: ABAC policy requires {req_n} distinct approvals for wait {wait_id!r}"
+            )
+        distinct_approvals = {
+            str(v.get("principal_id") or "")
+            for v in (quorum.get("votes") or ())
+            if isinstance(v, Mapping) and v.get("decision") == "approve" and str(v.get("principal_id") or "")
+        }
+        if (
+            not bool(quorum.get("distinct_principals_only"))
+            or int(quorum.get("required_approvals") or 0) < req_n
+            or len(distinct_approvals) < req_n
+        ):
+            raise PermissionError(
+                f"quorum_approval_required: quorum for wait {wait_id!r} does not satisfy ABAC minimum {req_n} distinct approvals"
+            )
+
     def resolve_with_command(
         self,
         *, command_id: str, execution_id: str, expected_version: int,
         actor: Mapping[str, Any], kind: CommandKind, wait_id: str,
         generation: int, answer: Any = None,
+        bypass_quorum_check: bool = False,
     ) -> tuple[ControlCommand, WaitRecord, bool]:
         if kind not in {CommandKind.WAIT_ANSWER, CommandKind.WAIT_DECLINE}:
             raise ExecutionConflict("invalid_wait_command", "unsupported wait command")
         if not wait_id or type(generation) is not int:
             raise ExecutionConflict("invalid_wait", "wait id and generation are required")
+        if kind is CommandKind.WAIT_ANSWER and not bypass_quorum_check:
+            self._enforce_quorum_before_answer(wait_id, actor=actor)
         payload: dict[str, Any] = {"wait_id": wait_id, "generation": generation}
         if kind is CommandKind.WAIT_ANSWER:
             payload["answer"] = answer
@@ -836,7 +1015,30 @@ class DurableWaitStore:
                     result_command = self.executions._transition_command(connection, command_id, expected_status=CommandStatus.APPLYING, target=CommandStatus.APPLIED, result_version=execution.status_version, receipt={"wait_id": wait_id, "outcome": outcome})
         record = self.get_wait(wait_id)
         assert record is not None and result_command is not None
+        if (
+            record.kind == "approval"
+            and _APPROVAL_WAIT_ON_RESOLVE is not None
+            and record.status in {
+                WaitStatus.RESOLVED,
+                WaitStatus.DECLINED,
+                WaitStatus.EXPIRED,
+            }
+        ):
+            try:
+                if record.status is WaitStatus.RESOLVED:
+                    decision = "approve"
+                elif record.status is WaitStatus.EXPIRED:
+                    decision = "expired"
+                else:
+                    decision = "deny"
+                _APPROVAL_WAIT_ON_RESOLVE(
+                    wait_id,
+                    decision=decision,
+                    resolved_by=str(actor.get("principal_id") or actor.get("id") or "command"),
+                )
+            except Exception:
+                _log.debug("approval escalation on_resolve failed for %s", wait_id, exc_info=True)
         return result_command, record, resolved_duplicate
 
 
-__all__ = ["DurableWaitStore", "WaitRecord", "WaitStatus"]
+__all__ = ["DurableWaitStore", "WaitRecord", "WaitStatus", "register_approval_wait_hooks"]

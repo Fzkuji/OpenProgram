@@ -263,8 +263,21 @@ def _build_params(
     }
 
     session_id = opts.get("session_id")
-    if session_id:
-        params["prompt_cache_key"] = session_id
+    cache_ret = opts.get("cache_retention")
+    if cache_ret != "none":
+        if session_id:
+            params["prompt_cache_key"] = session_id
+        else:
+            from openprogram.models.providers.shared.cache_key import prefix_cache_key
+
+            params["prompt_cache_key"] = prefix_cache_key(
+                getattr(model, "provider", None),
+                getattr(model, "id", None),
+                getattr(context, "system_prompt", None),
+                [getattr(t, "name", "") for t in (getattr(context, "tools", None) or ())],
+            )
+        if getattr(model, "provider", None) != "xai-subscription" and _resolve_cache_retention(cache_ret) == "long":
+            params["prompt_cache_retention"] = "24h"
 
     if opts.get("max_tokens"):
         params["max_output_tokens"] = opts["max_tokens"]

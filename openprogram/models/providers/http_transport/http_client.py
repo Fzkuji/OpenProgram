@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+from collections import OrderedDict
 import logging
 import os
 import socket
@@ -20,6 +22,7 @@ from openprogram.host.security.safe_http import (
     safe_async_client,
 )
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
+from openprogram.state.trace_context import current_traceparent
 from . import timeouts as _timeouts
 
 _log = logging.getLogger(__name__)
@@ -67,6 +70,21 @@ def _timeout_identity(timeout: Any) -> tuple[float | None, ...]:
     )
 
 
+def inject_trace_headers(headers: dict[str, str] | None = None) -> dict[str, str]:
+    """Attach active W3C ``traceparent`` header to outbound provider headers if absent."""
+    merged = dict(headers or {})
+    tp = current_traceparent()
+    if tp and "traceparent" not in {k.lower() for k in merged}:
+        merged["traceparent"] = tp
+    return merged
+
+
+async def _attach_trace_hook(request: Any) -> None:
+    tp = current_traceparent()
+    if tp and "traceparent" not in request.headers:
+        request.headers["traceparent"] = tp
+
+
 def build_async_client(
     *,
     consumer: str,
@@ -98,6 +116,9 @@ def build_async_client(
             socket_options=_keepalive_socket_options(),
         )
     _sign_for_bedrock(client, configured_origin)
+    hooks = dict(client.event_hooks)
+    hooks["request"] = [*hooks.get("request", []), _attach_trace_hook]
+    client.event_hooks = hooks
     return client
 
 
@@ -119,12 +140,15 @@ def _sign_for_bedrock(client: SafeAsyncClient, configured_origin: str) -> None:
         bedrock_auth.mantle_reroutes(client)
 
 
-_shared: dict[tuple[Any, ...], SafeAsyncClient] = {}
+_shared: OrderedDict[tuple[Any, ...], SafeAsyncClient] = OrderedDict()
 _MAX_SHARED_CLIENTS_PER_LOOP = 32
 _MAX_SHARED_CLIENTS_TOTAL = 32
 _loop_cleanup_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task[None]] = {}
-_shared_reservations: set[tuple[Any, ...]] = set()
+_shared_reservations: dict[tuple[Any, ...], int] = {}
 _shared_lock = threading.Lock()
+_shared_sync: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+_MAX_SHARED_SYNC_CLIENTS = 16
+_shared_sync_lock = threading.Lock()
 
 
 async def _close_client(client: SafeAsyncClient) -> None:
@@ -147,7 +171,11 @@ def register_loop_closer(closer: Callable[[], Awaitable[None]]) -> None:
 
 
 async def _close_loop_clients(loop: asyncio.AbstractEventLoop) -> None:
-    if asyncio.get_running_loop() is not loop:
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if running is not loop:
         raise RuntimeError("shared provider clients must close on their owner loop")
     with _shared_lock:
         cache_keys = [key for key in _shared if key[-1] is loop]
@@ -189,9 +217,23 @@ async def _cleanup_loop(loop: asyncio.AbstractEventLoop) -> None:
     try:
         await asyncio.Future()
     finally:
-        await _close_loop_clients(loop)
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop and not loop.is_closed():
+            await _close_loop_clients(loop)
+        else:
+            with _shared_lock:
+                for cached_key in [k for k in _shared if k[-1] is loop]:
+                    _shared.pop(cached_key, None)
+                _loop_cleanup_tasks.pop(loop, None)
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
         with _shared_lock:
-            if _loop_cleanup_tasks.get(loop) is asyncio.current_task():
+            if current is None or _loop_cleanup_tasks.get(loop) is current:
                 _loop_cleanup_tasks.pop(loop, None)
 
 
@@ -265,17 +307,23 @@ def get_shared_async_client(
         ]:
             retired_clients.append(_shared.pop(stale_policy_key))
         client = _shared.get(cache_key)
-        if client is None or client.is_closed:
-            loop_entries = sum(
-                1
-                for cached_key in (*_shared, *_shared_reservations)
-                if cached_key[-1] is loop
-            )
-            if loop_entries >= _MAX_SHARED_CLIENTS_PER_LOOP:
-                raise RuntimeError("shared provider client cache limit exceeded")
-            if len(_shared) + len(_shared_reservations) >= _MAX_SHARED_CLIENTS_TOTAL:
-                raise RuntimeError("shared provider client cache limit exceeded")
-            _shared_reservations.add(cache_key)
+        if client is not None and not client.is_closed:
+            _shared.move_to_end(cache_key)
+        else:
+            loop_keys = [k for k in _shared if k[-1] is loop]
+            loop_reserved = sum(count for k, count in _shared_reservations.items() if k[-1] is loop)
+            total_reserved = sum(_shared_reservations.values())
+            if len(loop_keys) + loop_reserved >= _MAX_SHARED_CLIENTS_PER_LOOP:
+                if loop_keys:
+                    retired_clients.append(_shared.pop(loop_keys[0]))
+                else:
+                    raise RuntimeError("shared provider client cache limit exceeded")
+            elif len(_shared) + total_reserved >= _MAX_SHARED_CLIENTS_TOTAL:
+                if loop_keys:
+                    retired_clients.append(_shared.pop(loop_keys[0]))
+                else:
+                    raise RuntimeError("shared provider client cache limit exceeded")
+            _shared_reservations[cache_key] = _shared_reservations.get(cache_key, 0) + 1
     for retired_client in retired_clients:
         run_in_background(_close_client(retired_client), what="closing a retired http client")
     if client is not None and not client.is_closed:
@@ -291,12 +339,82 @@ def get_shared_async_client(
         )
     except BaseException:
         with _shared_lock:
-            _shared_reservations.discard(cache_key)
+            rem = _shared_reservations.get(cache_key, 0) - 1
+            if rem > 0:
+                _shared_reservations[cache_key] = rem
+            else:
+                _shared_reservations.pop(cache_key, None)
         raise
+    duplicate: SafeAsyncClient | None = None
     with _shared_lock:
-        _shared_reservations.discard(cache_key)
-        _shared[cache_key] = client
-        _ensure_loop_cleanup_locked(loop)
+        rem = _shared_reservations.get(cache_key, 0) - 1
+        if rem > 0:
+            _shared_reservations[cache_key] = rem
+        else:
+            _shared_reservations.pop(cache_key, None)
+        existing = _shared.get(cache_key)
+        if existing is not None and not existing.is_closed:
+            _shared.move_to_end(cache_key)
+            duplicate = client
+            client = existing
+        else:
+            _shared[cache_key] = client
+            _shared.move_to_end(cache_key)
+            _ensure_loop_cleanup_locked(loop)
+    if duplicate is not None:
+        run_in_background(_close_client(duplicate), what="closing duplicate shared http client")
+    return client
+
+
+def _close_shared_sync_clients() -> None:
+    with _shared_sync_lock:
+        clients = list(_shared_sync.values())
+        _shared_sync.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            _log.debug("shared sync http client close failed", exc_info=True)
+
+
+atexit.register(_close_shared_sync_clients)
+
+
+def _get_shared_sync_client(
+    *,
+    consumer: str,
+    configured_origin: str,
+    owner_exception: OwnerURLException | None = None,
+    timeout: Any = None,
+    overall_timeout: float | None = None,
+):
+    origin = normalize_origin(configured_origin)
+    security = _configured_security(consumer, origin, owner_exception)
+    cache_key = (consumer, origin, owner_exception, _timeout_identity(timeout), overall_timeout, security)
+    evicted = None
+    with _shared_sync_lock:
+        existing = _shared_sync.get(cache_key)
+        if existing is not None and not getattr(existing, "is_closed", False):
+            _shared_sync.move_to_end(cache_key)
+            return existing
+        if cache_key in _shared_sync:
+            _shared_sync.pop(cache_key, None)
+        client = configured_safe_client(
+            consumer,
+            origin,
+            owner_exception=owner_exception,
+            timeout=timeout,
+            overall_timeout=overall_timeout,
+        )
+        _shared_sync[cache_key] = client
+        _shared_sync.move_to_end(cache_key)
+        if len(_shared_sync) > _MAX_SHARED_SYNC_CLIENTS:
+            _, evicted = _shared_sync.popitem(last=False)
+    if evicted is not None:
+        try:
+            evicted.close()
+        except Exception:
+            _log.debug("evicted sync http client close failed", exc_info=True)
     return client
 
 
@@ -309,22 +427,23 @@ def build_google_http_options(
     """Build Google GenAI options with managed sync and async HTTPX clients."""
     from google.genai.types import HttpOptions
 
+    timeout = _timeouts.build_httpx_timeout()
     return HttpOptions(
         base_url=configured_origin,
         retry_options=retry_options,
-        httpx_client=configured_safe_client(
-            "provider.google.sdk",
-            configured_origin,
+        httpx_client=_get_shared_sync_client(
+            consumer="provider.google.sdk",
+            configured_origin=configured_origin,
             owner_exception=owner_exception,
-            timeout=_timeouts.build_httpx_timeout(),
+            timeout=timeout,
             overall_timeout=_timeouts.STREAM_TOTAL_TIMEOUT_S,
         ),
-        httpx_async_client=configured_safe_async_client(
-            "provider.google.sdk",
-            configured_origin,
+        httpx_async_client=get_shared_async_client(
+            "google-sdk",
+            consumer="provider.google.sdk",
+            configured_origin=configured_origin,
             owner_exception=owner_exception,
-            timeout=_timeouts.build_httpx_timeout(),
-            overall_timeout=_timeouts.STREAM_TOTAL_TIMEOUT_S,
+            timeout=timeout,
         ),
     )
 

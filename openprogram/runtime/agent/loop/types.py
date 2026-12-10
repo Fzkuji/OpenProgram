@@ -131,6 +131,12 @@ class AgentContext(BaseModel):
     # The text of the user message this turn's prefix block went into, and the
     # block recalled for it, so later rounds put the same block in the same place.
     _prefetch_anchor: Any = PrivateAttr(default=None)
+    # Active Wave 21E/22B contextual bandit routing decision stashed per turn
+    # so post-turn tool execution & mechanical verifiers can submit rewards.
+    _active_bandit_decision: Any = PrivateAttr(default=None)
+    # Wave 23E turn deduplication hashes for extracted KG facts & cache hit provenance.
+    _extracted_kg_hashes: set[str] = PrivateAttr(default_factory=set)
+    _last_cache_hit: Any = PrivateAttr(default=None)
     memory_prefetch: str | None = None
     # Told to the model beside this turn's message: a scheduled run's last
     # result and how to answer. Not memory, so memory settings do not touch it.

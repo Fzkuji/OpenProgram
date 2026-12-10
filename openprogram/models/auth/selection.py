@@ -27,6 +27,7 @@ Every change of a credential's state is saved and announced as
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import contextlib
 import logging
 import re
@@ -108,8 +109,17 @@ def state_of(cred: Credential, now_ms: Optional[int] = None) -> str:
 # Conversation binding and pin
 # ---------------------------------------------------------------------------
 
-_bindings: dict[tuple[str, str], str] = {}
+_MAX_BINDINGS = 2048
+_MAX_ROOTS = 2048
+_bindings: OrderedDict[tuple[str, str], str] = OrderedDict()
 _bindings_lock = threading.Lock()
+
+
+def _lru_put(mapping: OrderedDict, key, value, limit: int) -> None:
+    mapping[key] = value
+    mapping.move_to_end(key)
+    while len(mapping) > limit:
+        mapping.popitem(last=False)
 
 
 def conversation_of(session_id: Optional[str]) -> str:
@@ -133,7 +143,7 @@ def conversation_of(session_id: Optional[str]) -> str:
     return _root_conversation(found)
 
 
-_roots: dict[str, str] = {}
+_roots: OrderedDict[str, str] = OrderedDict()
 
 
 def _root_conversation(session_id: str) -> str:
@@ -142,6 +152,8 @@ def _root_conversation(session_id: str) -> str:
         return ""
     with _bindings_lock:
         held = _roots.get(session_id)
+        if held is not None:
+            _roots.move_to_end(session_id)
     if held is not None:
         return held
     current, seen = session_id, {session_id}
@@ -152,7 +164,7 @@ def _root_conversation(session_id: str) -> str:
         seen.add(parent)
         current = parent
     with _bindings_lock:
-        _roots[session_id] = current
+        _lru_put(_roots, session_id, current, _MAX_ROOTS)
     return current
 
 
@@ -199,12 +211,14 @@ def bound(session_id: str, provider: str) -> str:
     provider = canonical_provider(provider)
     with _bindings_lock:
         held = _bindings.get((session_id, provider))
+        if held is not None:
+            _bindings.move_to_end((session_id, provider))
     if held is not None:
         return held
     meta = _session_meta(session_id) or {}
     found = str((meta.get(BINDING_KEY) or {}).get(provider) or "")
     with _bindings_lock:
-        _bindings[(session_id, provider)] = found
+        _lru_put(_bindings, (session_id, provider), found, _MAX_BINDINGS)
     return found
 
 
@@ -214,8 +228,9 @@ def bind(session_id: str, provider: str, credential_id: str) -> None:
     provider = canonical_provider(provider)
     with _bindings_lock:
         if _bindings.get((session_id, provider)) == credential_id:
+            _bindings.move_to_end((session_id, provider))
             return
-        _bindings[(session_id, provider)] = credential_id
+        _lru_put(_bindings, (session_id, provider), credential_id, _MAX_BINDINGS)
     _write_session_map(session_id, BINDING_KEY, provider, credential_id)
 
 
@@ -519,6 +534,9 @@ class Lease:
     auth_value: str
     base_url: Optional[str]
     headers: dict
+    model_alias: Optional[str] = None
+    billing_mode: Optional[str] = None
+    markup_bps: int = 0
 
 
 def lease(cred: Credential) -> Lease:
@@ -528,8 +546,22 @@ def lease(cred: Credential) -> Lease:
     if conn is None:
         raise AuthConfigError(f"the {cred.provider_id} credential {cred.display_label()} has no usable "
                               "secret", provider_id=cred.provider_id)
-    return Lease(cred.provider_id, cred.id, cred.display_label(), conn.kind, conn.auth_value,
-                 conn.base_url, dict(conn.headers or {}))
+    meta = dict(cred.metadata or {}) if isinstance(cred.metadata, dict) else {}
+    raw_alias = meta.get("model_alias")
+    raw_bmode = meta.get("billing_mode")
+    raw_markup = meta.get("markup_bps")
+    return Lease(
+        cred.provider_id,
+        cred.id,
+        cred.display_label(),
+        conn.kind,
+        conn.auth_value,
+        conn.base_url,
+        dict(conn.headers or {}),
+        model_alias=str(raw_alias).strip() if isinstance(raw_alias, str) and raw_alias.strip() else None,
+        billing_mode=str(raw_bmode).strip().lower() if isinstance(raw_bmode, str) and raw_bmode.strip() else None,
+        markup_bps=int(raw_markup or 0),
+    )
 
 
 __all__ = [

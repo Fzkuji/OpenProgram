@@ -10,6 +10,7 @@ Mirrors amazon-bedrock.ts
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import contextvars
 import os
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from openprogram.models.providers.catalog.models import calculate_cost
 from openprogram.models.providers.streams.event_stream import EventStream
-from openprogram.models.providers.streams.json_parse import parse_streaming_json
+from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 
@@ -170,6 +171,7 @@ def stream_bedrock(
                 getattr(context, "tools", None),
                 opts.get("tool_choice"),
                 model,
+                cache_retention=cache_retention,
             )
             add_fields = _build_additional_model_request_fields(model, opts)
 
@@ -193,6 +195,7 @@ def stream_bedrock(
             capture_request(model, request, wire=BEDROCK)
 
             _sig = opts.get("signal")
+            tool_accums: dict[int, StreamingJsonAccumulator] = {}
             async with contextlib.aclosing(_converse_events(client, request)) as items:
                 async for item in items:
                     # Caller cancel (Stop button) — polled per event; raising
@@ -203,11 +206,11 @@ def stream_bedrock(
                     if "messageStart" in item:
                         ev_stream.push({"type": "start", "partial": output})
                     elif "contentBlockStart" in item:
-                        _handle_block_start_bedrock(item["contentBlockStart"], blocks, output, ev_stream)
+                        _handle_block_start_bedrock(item["contentBlockStart"], blocks, output, ev_stream, tool_accums)
                     elif "contentBlockDelta" in item:
-                        _handle_block_delta_bedrock(item["contentBlockDelta"], blocks, output, ev_stream)
+                        _handle_block_delta_bedrock(item["contentBlockDelta"], blocks, output, ev_stream, tool_accums)
                     elif "contentBlockStop" in item:
-                        _handle_block_stop_bedrock(item["contentBlockStop"], blocks, output, ev_stream)
+                        _handle_block_stop_bedrock(item["contentBlockStop"], blocks, output, ev_stream, tool_accums)
                     elif "messageStop" in item:
                         output["stop_reason"] = _map_stop_reason_bedrock(item["messageStop"].get("stopReason"))
                     elif "metadata" in item:
@@ -357,9 +360,11 @@ def stream_simple_bedrock(
     base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
     if base.response_format is not None:
         base_dict["response_format"] = base.response_format
+    from openprogram.models.providers.types import is_reasoning_enabled
+
     reasoning = getattr(options, "reasoning", None) if options else None
 
-    if not reasoning:
+    if not is_reasoning_enabled(reasoning):
         base_dict.pop("reasoning", None)
         return stream_bedrock(model, context, base_dict)
 
@@ -523,20 +528,23 @@ def _build_system_prompt_bedrock(
     return blocks
 
 
-def _create_image_block_bedrock(mime_type: str, data: str) -> dict[str, Any]:
+def _create_image_block_bedrock(mime_type: str, data: str | bytes) -> dict[str, Any]:
     fmt_map = {
         "image/jpeg": "jpeg", "image/jpg": "jpeg",
         "image/png": "png", "image/gif": "gif",
         "image/webp": "webp",
     }
     fmt = fmt_map.get(mime_type.lower(), "jpeg")
-    return {"format": fmt, "source": {"bytes": data}}
+    raw_bytes = data if isinstance(data, (bytes, bytearray)) else base64.b64decode(data)
+    return {"format": fmt, "source": {"bytes": bytes(raw_bytes)}}
 
 
 def _convert_tool_config_bedrock(
     tools: list | None,
     tool_choice: Any,
     model: "Model | None" = None,
+    *,
+    cache_retention: "CacheRetention" = "short",
 ) -> dict[str, Any] | None:
     if not tools or tool_choice == "none":
         return None
@@ -547,7 +555,7 @@ def _convert_tool_config_bedrock(
     from openprogram.models.providers.schema import normalize_for
     api = getattr(model, "api", None)
     mid = getattr(model, "id", None)
-    bedrock_tools = [
+    bedrock_tools: list[dict[str, Any]] = [
         {
             "toolSpec": {
                 "name": t.name,
@@ -557,6 +565,11 @@ def _convert_tool_config_bedrock(
         }
         for t in tools
     ]
+    if cache_retention != "none" and model is not None and _supports_prompt_caching(model) and bedrock_tools:
+        cache_point: dict[str, Any] = {"type": "default"}
+        if cache_retention == "long":
+            cache_point["ttl"] = "ONE_HOUR"
+        bedrock_tools.append({"cachePoint": cache_point})
     config: dict[str, Any] = {"tools": bedrock_tools}
     if tool_choice == "auto" or tool_choice is None:
         config["toolChoice"] = {"auto": {}}
@@ -571,8 +584,10 @@ def _build_additional_model_request_fields(
     model: "Model",
     opts: dict[str, Any],
 ) -> dict[str, Any] | None:
+    from openprogram.models.providers.types import is_reasoning_enabled
+
     reasoning = opts.get("reasoning")
-    if not reasoning:
+    if not is_reasoning_enabled(reasoning):
         return None
     model_id = model.id
     if "anthropic.claude" not in model_id and "anthropic/claude" not in model_id:
@@ -598,6 +613,7 @@ def _handle_block_start_bedrock(
     blocks: list[dict[str, Any]],
     output: dict[str, Any],
     ev_stream: EventStream,
+    tool_accums: dict[int, StreamingJsonAccumulator] | None = None,
 ) -> None:
     index = event.get("contentBlockIndex", 0)
     start = event.get("start", {})
@@ -610,6 +626,8 @@ def _handle_block_start_bedrock(
             "partial_json": "",
             "index": index,
         }
+        if tool_accums is not None:
+            tool_accums[id(block)] = StreamingJsonAccumulator()
         output["content"].append(block)
         ev_stream.push({"type": "toolcall_start", "content_index": len(blocks) - 1, "partial": output})
 
@@ -619,6 +637,7 @@ def _handle_block_delta_bedrock(
     blocks: list[dict[str, Any]],
     output: dict[str, Any],
     ev_stream: EventStream,
+    tool_accums: dict[int, StreamingJsonAccumulator] | None = None,
 ) -> None:
     content_block_index = event.get("contentBlockIndex", 0)
     delta = event.get("delta", {})
@@ -638,8 +657,13 @@ def _handle_block_delta_bedrock(
             ev_stream.push({"type": "text_delta", "content_index": idx, "delta": delta["text"], "partial": output})
 
     elif delta.get("toolUse") and block and block.get("type") == "toolCall":
-        block["partial_json"] = (block.get("partial_json") or "") + (delta["toolUse"].get("input") or "")
-        block["arguments"] = parse_streaming_json(block["partial_json"])
+        chunk = delta["toolUse"].get("input") or ""
+        acc = tool_accums.get(id(block)) if tool_accums is not None else None
+        if acc is not None:
+            block["arguments"] = acc.feed(chunk)
+        else:
+            block["partial_json"] = (block.get("partial_json") or "") + chunk
+            block["arguments"] = parse_streaming_json(block["partial_json"])
         ev_stream.push({"type": "toolcall_delta", "content_index": idx, "delta": delta["toolUse"].get("input", ""), "partial": output})
 
     elif delta.get("reasoningContent"):
@@ -663,6 +687,7 @@ def _handle_block_stop_bedrock(
     blocks: list[dict[str, Any]],
     output: dict[str, Any],
     ev_stream: EventStream,
+    tool_accums: dict[int, StreamingJsonAccumulator] | None = None,
 ) -> None:
     content_block_index = event.get("contentBlockIndex", 0)
     idx = next((i for i, b in enumerate(blocks) if b.get("index") == content_block_index), -1)
@@ -677,7 +702,11 @@ def _handle_block_stop_bedrock(
     elif btype == "thinking":
         ev_stream.push({"type": "thinking_end", "content_index": idx, "content": block.get("thinking", ""), "partial": output})
     elif btype == "toolCall":
-        block["arguments"] = parse_streaming_json(block.get("partial_json", ""))
+        acc = tool_accums.pop(id(block), None) if tool_accums is not None else None
+        if acc is not None:
+            block["arguments"] = acc.finalize()
+        else:
+            block["arguments"] = parse_streaming_json(block.get("partial_json", ""))
         block.pop("partial_json", None)
         ev_stream.push({"type": "toolcall_end", "content_index": idx, "tool_call": block, "partial": output})
 

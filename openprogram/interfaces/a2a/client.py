@@ -1,0 +1,294 @@
+"""Outbound SSRF-safe A2A v0.3/v1.0 agent card discovery & RPC/SSE client."""
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from typing import Any, AsyncIterator
+
+import httpcore
+import httpx
+
+from openprogram.host.security.safe_http_network import AsyncDecisionNetworkBackend
+from openprogram.host.security.url_policy import (
+    URLDecision,
+    URLPolicyError,
+    URLTrustClass,
+    evaluate_url,
+    normalize_url,
+)
+
+_MAX_CARD_BYTES = 524_288
+_MAX_RPC_BYTES = 2_097_152
+_MAX_SSE_LINE_BYTES = 262_144
+_MAX_SSE_EVENTS = 10_000
+
+
+class A2AClientError(RuntimeError):
+    """Raised when an outbound A2A discovery or invocation fails or violates SSRF policy."""
+
+    def __init__(self, message: str, *, is_ssrf_blocked: bool = False) -> None:
+        super().__init__(message)
+        self.is_ssrf_blocked = is_ssrf_blocked
+
+
+class PinnedDecisionTransport(httpx.AsyncHTTPTransport):
+    """Async httpx transport pinning TCP sockets strictly to ``decision.resolved_ips``."""
+
+    def __init__(self, decision: URLDecision) -> None:
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(verify=True, trust_env=False),
+            network_backend=AsyncDecisionNetworkBackend(decision),
+            http1=True,
+            max_connections=8,
+            max_keepalive_connections=4,
+        )
+
+
+async def evaluate_a2a_url(
+    raw_url: str,
+    *,
+    consumer: str = "a2a_outbound",
+    method: str = "POST",
+    allow_private: bool = False,
+) -> URLDecision:
+    url = str(raw_url or "").strip()
+    if not url:
+        raise A2AClientError("target URL must not be empty")
+    try:
+        norm = normalize_url(url)
+        if allow_private:
+            return await asyncio.to_thread(
+                evaluate_url,
+                consumer,
+                method,
+                url,
+                trust_class=URLTrustClass.LOOPBACK_CALLBACK,
+                allowed_methods=frozenset({method}),
+                allowed_ports=None,
+                callback_origin=norm.origin,
+            )
+        return await asyncio.to_thread(
+            evaluate_url,
+            consumer,
+            method,
+            url,
+            trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+            allowed_methods=frozenset({method}),
+        )
+    except URLPolicyError as exc:
+        raise A2AClientError(f"SSRF policy rejected {url!r}: {exc}", is_ssrf_blocked=True) from exc
+
+
+def _coerce_message(
+    text_or_message: str | dict[str, Any],
+    *,
+    context_id: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    if isinstance(text_or_message, dict):
+        msg = dict(text_or_message)
+        msg.setdefault("kind", "message")
+        msg.setdefault("role", "user")
+        msg.setdefault("messageId", f"msg_{secrets.token_urlsafe(8)}")
+    else:
+        msg = {
+            "kind": "message",
+            "messageId": f"msg_{secrets.token_urlsafe(8)}",
+            "role": "user",
+            "parts": [{"kind": "text", "text": str(text_or_message)}],
+        }
+    if context_id:
+        msg["contextId"] = context_id
+    if task_id:
+        msg["taskId"] = task_id
+    return msg
+
+
+async def _read_bounded_json_response(resp: httpx.Response, *, max_bytes: int, label: str) -> Any:
+    raw_len = resp.headers.get("content-length")
+    if raw_len is not None:
+        try:
+            if int(raw_len) > max_bytes:
+                raise A2AClientError(f"{label} exceeded {max_bytes} byte limit")
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.aiter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise A2AClientError(f"{label} exceeded {max_bytes} byte limit")
+        chunks.append(chunk)
+    try:
+        return json.loads(b"".join(chunks))
+    except ValueError as exc:
+        raise A2AClientError(f"invalid {label} JSON: {exc}") from exc
+
+
+class A2AClient:
+    """Async client for discovering and calling external A2A agents."""
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout_s: float = 15.0,
+    ) -> None:
+        self._transport = transport
+        self._timeout_s = max(1.0, float(timeout_s))
+
+    def _client(
+        self,
+        *,
+        decision: URLDecision | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.AsyncClient:
+        transport = (
+            self._transport
+            if self._transport is not None
+            else (PinnedDecisionTransport(decision) if decision is not None else None)
+        )
+        return httpx.AsyncClient(
+            transport=transport,
+            timeout=self._timeout_s,
+            follow_redirects=False,
+            headers=dict(headers or {}),
+        )
+
+    async def discover_agent_card(
+        self,
+        base_url: str,
+        *,
+        allow_private: bool = False,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        decision = await evaluate_a2a_url(base_url, method="GET", allow_private=allow_private)
+        safe_base = decision.normalized_url.rstrip("/")
+        async with self._client(decision=decision, headers=headers) as client:
+            last_err: str | None = None
+            for suffix in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
+                target = safe_base if safe_base.endswith(suffix) else f"{safe_base}{suffix}"
+                try:
+                    async with client.stream("GET", target) as resp:
+                        if resp.status_code == 200:
+                            card = await _read_bounded_json_response(
+                                resp, max_bytes=_MAX_CARD_BYTES, label="AgentCard"
+                            )
+                            if not isinstance(card, dict) or not card.get("name") or not card.get("url"):
+                                raise A2AClientError("remote AgentCard missing required name or url")
+                            return card
+                        last_err = f"HTTP {resp.status_code}"
+                except httpx.HTTPError as exc:
+                    last_err = str(exc)
+                    continue
+        raise A2AClientError(f"failed to discover A2A AgentCard from {safe_base}: {last_err}")
+
+    async def _post_rpc(
+        self,
+        agent_url: str,
+        req: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> Any:
+        decision = await evaluate_a2a_url(agent_url, method="POST", allow_private=allow_private)
+        async with self._client(decision=decision, headers=headers) as client:
+            async with client.stream("POST", decision.normalized_url, json=req) as resp:
+                resp.raise_for_status()
+                body = await _read_bounded_json_response(
+                    resp, max_bytes=_MAX_RPC_BYTES, label="A2A RPC response"
+                )
+        if isinstance(body, dict) and body.get("error"):
+            raise A2AClientError(f"A2A RPC error: {body['error']}")
+        return body.get("result") if isinstance(body, dict) else {}
+
+    async def send_message(
+        self,
+        agent_url: str,
+        text_or_message: str | dict[str, Any],
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "message/send",
+            "params": {"message": _coerce_message(text_or_message, context_id=context_id, task_id=task_id)},
+        }
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def stream_message(
+        self,
+        agent_url: str,
+        text_or_message: str | dict[str, Any],
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        decision = await evaluate_a2a_url(agent_url, method="POST", allow_private=allow_private)
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "message/stream",
+            "params": {"message": _coerce_message(text_or_message, context_id=context_id, task_id=task_id)},
+        }
+        deadline = time.monotonic() + max(5.0, self._timeout_s * 4.0)
+        events_seen = 0
+        async with self._client(
+            decision=decision,
+            headers={**dict(headers or {}), "Accept": "text/event-stream"},
+        ) as client:
+            async with client.stream("POST", decision.normalized_url, json=req) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if time.monotonic() > deadline:
+                        raise A2AClientError("A2A stream exceeded overall timeout")
+                    if len(line.encode("utf-8")) > _MAX_SSE_LINE_BYTES:
+                        raise A2AClientError("A2A SSE line exceeded maximum size limit")
+                    clean = line.strip()
+                    if not clean.startswith("data:"):
+                        continue
+                    data_str = clean[5:].strip()
+                    if not data_str:
+                        continue
+                    events_seen += 1
+                    if events_seen > _MAX_SSE_EVENTS:
+                        raise A2AClientError("A2A stream exceeded maximum event limit")
+                    try:
+                        parsed = json.loads(data_str)
+                    except ValueError as exc:
+                        raise A2AClientError(f"invalid A2A SSE JSON frame: {exc}") from exc
+                    if isinstance(parsed, dict) and "result" in parsed:
+                        yield parsed["result"]
+
+    async def get_task(
+        self,
+        agent_url: str,
+        task_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {"jsonrpc": "2.0", "id": secrets.token_hex(6), "method": "tasks/get", "params": {"id": task_id}}
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def cancel_task(
+        self,
+        agent_url: str,
+        task_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {"jsonrpc": "2.0", "id": secrets.token_hex(6), "method": "tasks/cancel", "params": {"id": task_id}}
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+
+__all__ = ["A2AClient", "A2AClientError", "PinnedDecisionTransport", "evaluate_a2a_url"]

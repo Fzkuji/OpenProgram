@@ -15,6 +15,7 @@ state machine is testable with a fake refresh.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import threading
 import time
 from dataclasses import dataclass
@@ -193,12 +194,15 @@ def get_provider_config(provider_id: str) -> ProviderAuthConfig:
 # CredentialProvider
 # ---------------------------------------------------------------------------
 
+_MAX_CREDENTIAL_LOCKS = 512
+
+
 class CredentialProvider:
     """Makes a chosen credential ready to send. One per process."""
 
     def __init__(self, store: Optional[AuthStore] = None) -> None:
         self._store = store
-        self._locks: dict[tuple[str, str], threading.Lock] = {}
+        self._locks: OrderedDict[tuple[str, str], threading.Lock] = OrderedDict()
         self._locks_guard = threading.Lock()
 
     @property
@@ -208,7 +212,19 @@ class CredentialProvider:
     def _lock(self, cred: Credential) -> threading.Lock:
         key = (cred.provider_id, cred.id)
         with self._locks_guard:
-            return self._locks.setdefault(key, threading.Lock())
+            existing = self._locks.get(key)
+            if existing is not None:
+                self._locks.move_to_end(key)
+                return existing
+            lock = threading.Lock()
+            self._locks[key] = lock
+            if len(self._locks) > _MAX_CREDENTIAL_LOCKS:
+                for old_key, old_lock in list(self._locks.items()):
+                    if len(self._locks) <= _MAX_CREDENTIAL_LOCKS:
+                        break
+                    if old_key != key and not old_lock.locked():
+                        self._locks.pop(old_key, None)
+            return lock
 
     # -- what request paths call ----------------------------------------------
 

@@ -19,7 +19,10 @@ from typing import Any
 
 _behaviours: dict[str, Callable[..., Any]] = {}
 
-BEHAVIOURS = frozenset({"web_search", "web_fetch", "browsers", "browser", "runtime_tools", "call_runtime_tool"})
+BEHAVIOURS = frozenset({
+    "web_search", "web_fetch", "browsers", "browser", "runtime_tools", "call_runtime_tool",
+    "sessions_list", "session_send", "session_create", "session_manage", "session_stop",
+})
 
 
 def register(**behaviours: Callable[..., Any]) -> None:
@@ -82,5 +85,28 @@ async def call_runtime_tool(client: str, name: str, arguments: dict[str, Any]) -
     return await _get("call_runtime_tool")(client, name, arguments)
 
 
-__all__ = ["BEHAVIOURS", "browser", "browsers", "call_runtime_tool", "has", "register", "runtime_tools", "web_fetch",
-           "web_search"]
+def sessions_list(**kwargs: Any) -> str:
+    return str(_get("sessions_list")(**kwargs))
+
+
+def session_send(**kwargs: Any) -> str:
+    return str(_get("session_send")(**kwargs))
+
+
+def session_create(**kwargs: Any) -> str:
+    return str(_get("session_create")(**kwargs))
+
+
+def session_manage(**kwargs: Any) -> str:
+    return str(_get("session_manage")(**kwargs))
+
+
+def session_stop(**kwargs: Any) -> str:
+    return str(_get("session_stop")(**kwargs))
+
+
+__all__ = [
+    "BEHAVIOURS", "browser", "browsers", "call_runtime_tool", "has", "register",
+    "runtime_tools", "session_create", "session_manage", "session_send",
+    "session_stop", "sessions_list", "web_fetch", "web_search",
+]

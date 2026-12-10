@@ -74,6 +74,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         # startup, kept in sync by create/update/delete/append_message.
         # list_sessions reads only this — no disk I/O.
         self._index: dict[str, dict[str, shared.Any]] = {}
+        self._pruned_ids: set[str] = set()
         self._index_dirty = False
         self._index_timer: shared.Optional[shared.threading.Timer] = None
         self._index_flush_threads: set[shared.threading.Timer] = set()

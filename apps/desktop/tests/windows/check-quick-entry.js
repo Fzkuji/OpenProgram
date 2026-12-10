@@ -99,9 +99,11 @@ async function main() {
   assert.ok(overlay, "overlay window created and loaded quick-entry route");
   assert.equal(overlay.visible, true);
   assert.equal(overlay.opacity, 1);
-  assert.equal(overlay.bounds.x, 396); // (1440 - 648) / 2
-  assert.equal(overlay.bounds.height, 220);
+  assert.equal(overlay.bounds.x, 420); // (1440 - 600) / 2
+  assert.equal(overlay.bounds.height, 172);
   assert.equal(overlay.opts.type, "panel");
+  assert.equal(overlay.opts.backgroundColor, "#00000000");
+  assert.equal(overlay.opts.hasShadow, true);
   assert.deepEqual(overlay.alwaysOnTop, [true, "screen-saver"]);
   assert.deepEqual(overlay.workspaces, [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
   assert.equal(overlay.menuBarVisible, false);
@@ -111,12 +113,12 @@ async function main() {
 
   // 3. Resize downward preserves top-left (x, y) and rejects stranger sender
   const initY = overlay.bounds.y;
-  onHandlers.get("quick-entry:resize")({ sender: strangerSender }, 428);
-  assert.equal(overlay.bounds.height, 220);
-  onHandlers.get("quick-entry:resize")({ sender: overlay.webContents }, 428);
-  assert.equal(overlay.bounds.x, 396);
+  onHandlers.get("quick-entry:resize")({ sender: strangerSender }, 376);
+  assert.equal(overlay.bounds.height, 172);
+  onHandlers.get("quick-entry:resize")({ sender: overlay.webContents }, 376);
+  assert.equal(overlay.bounds.x, 420);
   assert.equal(overlay.bounds.y, initY);
-  assert.equal(overlay.bounds.height, 428);
+  assert.equal(overlay.bounds.height, 376);
 
   // 4. Toggle hides cleanly and strips opacity/alwaysOnTop/allWorkspaces
   assert.equal(await qe.toggle(), false);

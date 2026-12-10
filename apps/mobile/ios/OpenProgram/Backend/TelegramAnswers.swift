@@ -158,12 +158,13 @@ extension TelegramServer {
                 }
             }
             for agent in agents {
-                if let (dialog, top) = world.dialog(agent) {
-                    dialogs.append(dialog)
+                let (dialog, top) = world.dialog(agent)
+                dialogs.append(dialog)
+                if let top {
                     messages.append(top)
-                    if let topic = world.topic(under: agent) {
-                        topics.append(topic)
-                    }
+                }
+                if let topic = world.topic(under: agent) {
+                    topics.append(topic)
                 }
             }
             return (dialogs, messages, projects.map(world.channel), topics)
@@ -171,12 +172,19 @@ extension TelegramServer {
 
         self.on("messages.getDialogs") { [weak self] request, reply in
             world.whenReady {
-                // The whole list is one page; the archive folder is empty.
-                // Projects tab shows project forums only (agents live in Contacts/Agents).
-                let first = request.int32("offset_date") == 0 && request.int32("offset_id") == 0 && request.int32("folder_id") == 0
-                let (dialogs, messages, chats, topics) = dialogs(of: first ? world.projects : [], [])
-                reply(value(Api.messages.Dialogs.dialogs(.init(flags: bits(0), topics: topics, dialogs: dialogs, messages: messages, chats: chats, users: world.users))))
-                if first {
+                // Folder 0 is Projects; folder 1 (archive) is Agents.
+                let folderId = request.int32("folder_id")
+                let first = request.int32("offset_date") == 0 && request.int32("offset_id") == 0
+                let res: (dialogs: [Api.Dialog], messages: [Api.Message], chats: [Api.Chat], topics: [Api.ForumTopic])
+                if first && folderId == 0 {
+                    res = dialogs(of: world.projects, [])
+                } else if first && folderId == 1 {
+                    res = dialogs(of: [], world.agents)
+                } else {
+                    res = ([], [], [], [])
+                }
+                reply(value(Api.messages.Dialogs.dialogs(.init(flags: bits(0), topics: res.topics, dialogs: res.dialogs, messages: res.messages, chats: res.chats, users: world.users))))
+                if first && folderId == 0 {
                     // After the answer, which says where each forum stands.
                     self?.pushGoneWhileAway()
                 }
@@ -198,6 +206,10 @@ extension TelegramServer {
                             agents.append(agent)
                         case nil:
                             break
+                        }
+                    } else if let input = input as? Api.InputDialogPeer, case let .inputDialogPeerFolder(folderData) = input, folderData.folderId == 1 {
+                        for agent in world.agents where !agents.contains(where: { $0.id == agent.id }) {
+                            agents.append(agent)
                         }
                     }
                 }

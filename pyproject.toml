@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.11.0"
+version = "1.12.0"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -223,6 +223,23 @@ channels = [
 # browser binary (~150MB, into ~/Library/Caches/ms-playwright/ on macOS).
 browser = [
     "playwright>=1.45.0",
+]
+# Optional horizontal HA / production database, coordination & object-storage backends.
+postgres = [
+    "psycopg[binary]>=3.2.0",
+    "psycopg_pool>=3.2.0",
+]
+redis = [
+    "redis>=5.0.0",
+]
+storage = [
+    "boto3>=1.34.0",
+]
+ha = [
+    "psycopg[binary]>=3.2.0",
+    "psycopg_pool>=3.2.0",
+    "redis>=5.0.0",
+    "boto3>=1.34.0",
 ]
 all = [
     # LLM provider SDKs are in base `dependencies` now — not repeated here.

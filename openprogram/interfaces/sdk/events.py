@@ -176,6 +176,7 @@ class TurnResult:
     msg_id: str | None = None
     reply_id: str | None = None
     structured_output: Any = None
+    parsed: Any = None
     tool_calls: tuple[ToolCall, ...] = ()
     usage: Usage | None = None
     local_command: str | None = None

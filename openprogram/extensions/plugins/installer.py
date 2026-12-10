@@ -54,6 +54,8 @@ def install(source: str, spec: str, ref: str | None = None, upgrade: bool = Fals
 
 
 def _install_npm(spec: str) -> dict[str, Any]:
+    if not isinstance(spec, str) or not spec.strip() or spec.lstrip().startswith("-") or "\x00" in spec:
+        return {"success": False, "log": f"invalid npm spec: {spec!r}"}
     if not shutil.which("npm"):
         return {"success": False, "log": "npm not found in PATH"}
     prefix = str(paths.npm_root())
@@ -64,7 +66,10 @@ def _install_npm(spec: str) -> dict[str, Any]:
     # node_tool_cmd routes npm.cmd through cmd.exe on Windows (a .cmd
     # shim can't be exec'd by CreateProcess with shell=False).
     from openprogram.host._platform.terminal import node_tool_cmd
-    ok, log = _run(node_tool_cmd(["npm", "install", "--prefix", prefix, spec]))
+    ok, log = _run(node_tool_cmd([
+        "npm", "install", "--ignore-scripts", "--no-audit", "--no-fund",
+        "--prefix", prefix, spec,
+    ]))
     if ok:
         name = spec.rsplit("@", 1)[0] if spec.count("@") > (1 if spec.startswith("@") else 0) else spec
         refusal = _refused(paths.npm_modules_dir() / name)
@@ -75,6 +80,10 @@ def _install_npm(spec: str) -> dict[str, Any]:
 
 
 def _install_git(url: str, ref: str | None) -> dict[str, Any]:
+    if not isinstance(url, str) or not url.strip() or url.lstrip().startswith("-") or "\x00" in url:
+        return {"success": False, "log": f"invalid git url: {url!r}"}
+    if ref is not None and (not isinstance(ref, str) or not ref.strip() or ref.lstrip().startswith("-") or "\x00" in ref):
+        return {"success": False, "log": f"invalid git ref: {ref!r}"}
     if not shutil.which("git"):
         return {"success": False, "log": "git not found in PATH"}
     # 名字取 url 末段
@@ -88,11 +97,15 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
     dest = paths.plugins_dir() / name
     if dest.exists():
         return {"success": False, "log": f"{dest} already exists"}
-    ok, log = _run(["git", "clone", url, str(dest)])
+    ok, log = _run([
+        "git", "-c", "core.hooksPath=/dev/null",
+        "clone", "--no-recurse-submodules", "--", url, str(dest),
+    ])
     if ok and ref:
         ok2, log2 = _run(["git", "checkout", ref], cwd=str(dest))
         log += "\n" + log2
         if not ok2:
+            shutil.rmtree(dest, ignore_errors=True)
             return {"success": False, "log": log}
     refusal = _refused(dest) if ok else ""
     if refusal:

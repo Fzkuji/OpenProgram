@@ -79,7 +79,8 @@ def _text(result) -> str:
 
 def test_each_server_initializes_and_lists_its_tools(client) -> None:
     expected = {"memory": ["memory_search", "memory_save", "memory_forget", "memory_context"],
-                "sessions": ["search_sessions", "read_session"],
+                "sessions": ["search_sessions", "read_session", "list_sessions",
+                             "send_to_session", "create_session", "manage_session", "stop_session"],
                 "settings": ["get_config", "list_models", "list_settings", "set_setting", "set_agent_model"],
                 "artifacts": ["publish_artifact", "artifact_guide", "read_artifact", "list_artifacts",
                               "open_artifact", "artifact_data", "delete_artifact"]}

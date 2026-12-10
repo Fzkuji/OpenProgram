@@ -38,7 +38,8 @@ What the boundary is for every available platform backend:
 
 ## Files in this directory
 
-- **`network_policy.py`** — Destination policy for managed sandbox HTTP proxies
+- **`credential_proxy.py`** — Zero-secret-exposure credential placeholder injection & egress exfiltration guard
+- **`network_policy.py`** — Destination policy and declarative egress evaluator for managed sandboxes
 - **`network_runner.py`** — Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots
 - **`recoverable_delete.py`** — Recoverable deletion for agent commands, kept per run

@@ -26,6 +26,30 @@ _SAFE_AUDIT_KEYS = (
 )
 
 
+def _record_chain(
+    *,
+    action: str,
+    outcome: str = "denied",
+    session_id: str | None = None,
+    resource: str | None = None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    try:
+        from openprogram.state.audit_chain import get_audit_chain_store
+
+        get_audit_chain_store().append(
+            category="security",
+            action=action,
+            outcome=outcome,
+            resource=resource,
+            metadata={"session_id": session_id or "", **(metadata or {})},
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("audit chain mirror append failed", exc_info=True)
+
+
 def log_delegated_risky_tool(
     session_id: str,
     tool_name: str,
@@ -46,6 +70,13 @@ def log_delegated_risky_tool(
         },
         metadata={"session": session_id} if session_id else None,
     )
+    _record_chain(
+        action="security.risky_tool_delegated",
+        outcome="allowed",
+        session_id=session_id,
+        resource=tool_name,
+        metadata={"source": source, "authority": authority_tier},
+    )
 
 
 def log_path_safety_violation(
@@ -65,6 +96,13 @@ def log_path_safety_violation(
             "reason": violation_reason,
         },
         metadata={"session": session_id} if session_id else None,
+    )
+    _record_chain(
+        action="security.path_violation",
+        outcome="denied",
+        session_id=session_id,
+        resource=tool_name,
+        metadata={"reason": violation_reason},
     )
 
 
@@ -87,6 +125,13 @@ def log_permission_denied(
             "reason_code": reason_code,
         },
         metadata={"session": session_id} if session_id else None,
+    )
+    _record_chain(
+        action="security.permission_denied",
+        outcome="denied",
+        session_id=session_id,
+        resource=tool_name,
+        metadata={"layer": layer, "reason_code": reason_code},
     )
 
 

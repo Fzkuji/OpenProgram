@@ -17,10 +17,18 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import hashlib
 import logging
 import os
+import time
 from typing import Any, Callable, Optional
 
+from ..streaming.routing import (
+    AdaptiveModelRouter,
+    ModelRouteCandidate,
+    get_adaptive_model_router,
+)
+from .circuit_breaker import get_circuit_breaker
 from .errors import ErrorReason, classify_error
 
 _log = logging.getLogger(__name__)
@@ -234,6 +242,48 @@ def resolve_fallback_models(primary_model: Any) -> list[Any]:
     return out
 
 
+def _resolve_prefix_key(context: Any, options: Any) -> str | None:
+    cache_key = getattr(options, "cache_key", None) if options is not None else None
+    session_id = getattr(options, "session_id", None) if options is not None else None
+    if not cache_key and not session_id:
+        try:
+            from openprogram.models.providers.usage_port import call_context
+
+            u_ctx = call_context()
+            if u_ctx is not None:
+                session_id = getattr(u_ctx, "session_id", None)
+        except Exception:
+            session_id = None
+    base = str(cache_key or session_id or "").strip()
+    if not base:
+        return None
+    sys_prompt = getattr(context, "system_prompt", None) if context is not None else None
+    if isinstance(sys_prompt, str) and sys_prompt:
+        digest = hashlib.sha256(sys_prompt.encode("utf-8")).hexdigest()[:12]
+        return f"{base}:{digest}"
+    return base
+
+
+def _rank_models_with_router(
+    router: AdaptiveModelRouter,
+    models: list[Any],
+    *,
+    prefix_key: str | None = None,
+) -> list[Any]:
+    """Order ``models`` by EWMA route health, breaking ties via original list order."""
+    if len(models) <= 1:
+        return list(models)
+    buckets: dict[tuple[str, str, int], Any] = {}
+    specs: list[ModelRouteCandidate] = []
+    for idx, cand in enumerate(models):
+        prov = str(getattr(cand, "provider", "") or "")
+        mid = str(getattr(cand, "id", "") or "")
+        buckets[(prov, mid, idx)] = cand
+        specs.append(ModelRouteCandidate(provider=prov, model_id=mid, priority=idx))
+    ranked = router.rank_candidates(specs, prefix_key=prefix_key)
+    return [buckets[(r.provider, r.model_id, r.priority)] for r in ranked]
+
+
 def stream_with_failover(
     base_stream_fn: Callable[..., Any],
     model: Any,
@@ -254,7 +304,33 @@ def stream_with_failover(
     from ..streams.event_stream import AssistantMessageEventStream, close_stream
 
     out = AssistantMessageEventStream()
-    candidates = [model] + list(fallback_models)
+    breaker = get_circuit_breaker()
+    router = get_adaptive_model_router()
+    prefix_key = _resolve_prefix_key(context, options)
+    raw_candidates = [model] + list(fallback_models)
+    if len(raw_candidates) > 1:
+        healthy = [
+            c for c in raw_candidates
+            if breaker.is_available(getattr(c, "provider", "") or "", getattr(c, "id", "") or "")
+        ]
+        degraded = [c for c in raw_candidates if c not in healthy]
+        adaptive_enabled = os.environ.get("OPENPROGRAM_ADAPTIVE_ROUTING", "").strip().lower() in {"1", "true", "yes"}
+        prim_prov = str(getattr(model, "provider", "") or "")
+        prim_id = str(getattr(model, "id", "") or "")
+        prim_healthy = model in healthy
+        if prim_healthy and not adaptive_enabled and not router.is_degraded(prim_prov, prim_id, min_samples=3):
+            fallbacks_healthy = _rank_models_with_router(
+                router,
+                [c for c in healthy if c is not model],
+                prefix_key=prefix_key,
+            )
+            ranked_healthy = [model, *fallbacks_healthy]
+        else:
+            ranked_healthy = _rank_models_with_router(router, healthy, prefix_key=prefix_key)
+        ranked_degraded = _rank_models_with_router(router, degraded, prefix_key=prefix_key)
+        candidates = [*ranked_healthy, *ranked_degraded] if ranked_healthy else ranked_degraded
+    else:
+        candidates = raw_candidates
 
     async def _run() -> None:
         started_forwarded = False
@@ -264,6 +340,18 @@ def stream_with_failover(
             committed = False
             is_last = idx == len(candidates) - 1
             inner = None
+            cand_prov = str(getattr(cand, "provider", "") or "")
+            cand_id = str(getattr(cand, "id", "") or "")
+            if not breaker.allow_request(cand_prov, cand_id) and not is_last:
+                skipped.append({
+                    "provider": cand_prov,
+                    "model": cand_id,
+                    "reason": "circuit_open",
+                })
+                _record_switch(skipped[-1], candidates[idx + 1])
+                continue
+            probe_settled = False
+            attempt_started = time.monotonic()
             try:
                 inner = base_stream_fn(cand, context, options)
                 async for ev in inner:
@@ -280,10 +368,21 @@ def stream_with_failover(
                         # The candidate re-sends its request and the consumer
                         # drops what it streamed: nothing is committed again.
                         committed = False
-                    elif etype == "done" and skipped:
-                        message = getattr(ev, "message", None)
-                        if message is not None and hasattr(message, "failover"):
-                            message.failover = list(skipped)
+                    elif etype == "done":
+                        breaker.record_success(cand_prov, cand_id)
+                        router.record_outcome(
+                            cand_prov,
+                            cand_id,
+                            latency_ms=(time.monotonic() - attempt_started) * 1000.0,
+                            ok=True,
+                        )
+                        if prefix_key:
+                            router.record_prefix_affinity(prefix_key, cand_prov, cand_id)
+                        probe_settled = True
+                        if skipped:
+                            message = getattr(ev, "message", None)
+                            if message is not None and hasattr(message, "failover"):
+                                message.failover = list(skipped)
                     out.push(ev)
                     if etype in ("done", "error"):
                         return  # terminal event already ends `out`
@@ -293,12 +392,27 @@ def stream_with_failover(
             except BaseException as exc:  # noqa: BLE001
                 last_exc = exc
                 if isinstance(exc, asyncio.CancelledError):
+                    breaker.release_probe(cand_prov, cand_id)
+                    probe_settled = True
                     # A stop: the candidate's provider request ends with it.
                     out.fail(exc)
                     await close_stream(inner, timeout=0.5)
                     raise
                 # Switch models only when nothing streamed yet, the failure is
                 # failover-worthy, and another candidate remains.
+                if should_failover(exc):
+                    breaker.record_failure(cand_prov, cand_id)
+                    router.record_outcome(
+                        cand_prov,
+                        cand_id,
+                        latency_ms=(time.monotonic() - attempt_started) * 1000.0,
+                        ok=False,
+                    )
+                    if failover_category(exc).value == "rate_limit":
+                        raw_ra = getattr(exc, "retry_after", None)
+                        ra_s = float(raw_ra) if isinstance(raw_ra, (int, float)) and raw_ra > 0 else 30.0
+                        router.record_rate_limit(cand_prov, cand_id, retry_after_s=ra_s)
+                    probe_settled = True
                 if committed or is_last or not should_failover(exc):
                     out.fail(exc)
                     return
@@ -316,6 +430,9 @@ def stream_with_failover(
                     getattr(nxt, "provider", "?"), getattr(nxt, "id", "?"),
                 )
                 continue
+            finally:
+                if not probe_settled:
+                    breaker.release_probe(cand_prov, cand_id)
         if last_exc is not None:
             out.fail(last_exc)
 
@@ -343,10 +460,32 @@ def _record_switch(skipped: dict[str, str], nxt: Any) -> None:
 
 def failover_stream_fn(base_stream_fn: Callable[..., Any], fallback_models: list[Any]):
     """Wrap a ``stream_fn`` (``(model, context, options) -> EventStream``) so it
-    fails over across ``fallback_models``. Returns ``base_stream_fn`` unchanged
-    when there are no fallbacks (so the default path is never wrapped)."""
+    fails over across ``fallback_models`` and records AdaptiveModelRouter telemetry."""
     if not fallback_models:
-        return base_stream_fn
+        from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+
+        def _single_fn(model: Any, context: Any, options: Any):
+            prov = str(getattr(model, "provider", "") or "")
+            mid = str(getattr(model, "id", "") or "")
+            t0 = time.monotonic()
+            ok = False
+            try:
+                stream = base_stream_fn(model, context, options)
+                ok = True
+                return stream
+            finally:
+                if prov or mid:
+                    try:
+                        get_adaptive_model_router().record_outcome(
+                            prov,
+                            mid,
+                            latency_ms=(time.monotonic() - t0) * 1000.0,
+                            ok=ok,
+                        )
+                    except Exception:
+                        _log.debug("AdaptiveModelRouter.record_outcome failed", exc_info=True)
+
+        return _single_fn
 
     def _fn(model: Any, context: Any, options: Any):
         return stream_with_failover(base_stream_fn, model, context, options, fallback_models)

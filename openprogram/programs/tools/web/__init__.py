@@ -1,7 +1,7 @@
-"""Web retrieval, image, and PDF functions."""
+"""Web retrieval, image, dependency docs, and PDF functions."""
 
-from . import image_analyze, image_generate, pdf, web_fetch, web_search
+from . import dependency_docs, image_analyze, image_generate, pdf, web_fetch, web_search
 
 __all__ = [
-    "image_analyze", "image_generate", "pdf", "web_fetch", "web_search",
+    "dependency_docs", "image_analyze", "image_generate", "pdf", "web_fetch", "web_search",
 ]

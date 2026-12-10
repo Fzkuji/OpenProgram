@@ -18,6 +18,7 @@ under the running worker, so open pages can reload onto the new export.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -136,19 +137,43 @@ def _accepts_gzip(value: str) -> bool:
     return bool(selected and max(selected) > 0.0)
 
 
+def _scandir_max_mtime(path: Path) -> float:
+    newest = 0.0
+    stack = [os.fspath(path)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            mtime = entry.stat(follow_symlinks=False).st_mtime
+                            if mtime > newest:
+                                newest = mtime
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return newest
+
+
 def _newest_source_mtime(wd: Path) -> float:
     newest = 0.0
     for name in _SOURCE_ROOTS:
         p = wd / name
+        try:
+            st = p.stat()
+        except OSError:
+            continue
         if p.is_file():
-            newest = max(newest, p.stat().st_mtime)
+            if st.st_mtime > newest:
+                newest = st.st_mtime
         elif p.is_dir():
-            for f in p.rglob("*"):
-                try:
-                    if f.is_file():
-                        newest = max(newest, f.stat().st_mtime)
-                except OSError:
-                    continue
+            sub = _scandir_max_mtime(p)
+            if sub > newest:
+                newest = sub
     return newest
 
 
@@ -240,7 +265,7 @@ def mount_frontend(app) -> None:
 
     class _MimeAwareGZipMiddleware(GZipMiddleware):
         async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
-            if scope["type"] != "http":
+            if scope["type"] != "http" or (scope.get("path") or "").startswith("/_next/static/"):
                 await self.app(scope, receive, send)
                 return
             headers = Headers(scope=scope)
@@ -257,13 +282,15 @@ def mount_frontend(app) -> None:
     app.add_middleware(_MimeAwareGZipMiddleware, minimum_size=500, compresslevel=1)
 
     out = out_dir()
+    out_resolved = out.resolve()
+    mimetypes.add_type("font/woff2", ".woff2")
     _cache_extensions = frozenset({".js", ".css", ".json", ".svg", ".txt", ".map"})
     _cache_min_bytes = 500
     _cache_max_file_bytes = 4 * 1024 * 1024
-    _cache_max_entries = 128
-    _cache_max_total_bytes = 16 * 1024 * 1024
-    _gzip_cache: OrderedDict[tuple[str, int, int], tuple[bytes, str]] = OrderedDict()
-    _gzip_cache_bytes = 0
+    _cache_max_entries = 384
+    _cache_max_total_bytes = 32 * 1024 * 1024
+    _static_cache: OrderedDict[tuple[str, int, int, str], tuple[bytes, str]] = OrderedDict()
+    _static_cache_bytes = 0
 
     def _compress_static_file(path: Path) -> bytes:
         return gzip.compress(path.read_bytes(), compresslevel=1)
@@ -277,44 +304,50 @@ def mount_frontend(app) -> None:
         return {"Cache-Control": "no-cache"}
 
     async def _file_response(path: Path, request: Request | None = None):
-        nonlocal _gzip_cache_bytes
+        nonlocal _static_cache_bytes
         headers = _file_headers(path)
         if (
             request is not None
             and request.method == "GET"
             and "/_next/static/" in path.as_posix()
-            and path.suffix.lower() in _cache_extensions
-            and _accepts_gzip(request.headers.get("Accept-Encoding", ""))
         ):
             try:
                 stat = path.stat()
             except OSError:
                 stat = None
-            if stat is not None and _cache_min_bytes <= stat.st_size <= _cache_max_file_bytes:
-                key = (str(path), stat.st_mtime_ns, stat.st_size)
-                entry = _gzip_cache.get(key)
+            if stat is not None and 0 < stat.st_size <= _cache_max_file_bytes:
+                use_gzip = (
+                    path.suffix.lower() in _cache_extensions
+                    and stat.st_size >= _cache_min_bytes
+                    and _accepts_gzip(request.headers.get("Accept-Encoding", ""))
+                )
+                encoding = "gzip" if use_gzip else "raw"
+                key = (str(path), stat.st_mtime_ns, stat.st_size, encoding)
+                entry = _static_cache.get(key)
                 if entry is not None:
-                    _gzip_cache.move_to_end(key)
-                    compressed, media_type = entry
+                    _static_cache.move_to_end(key)
+                    payload, media_type = entry
                 else:
-                    compressed = await asyncio.to_thread(_compress_static_file, path)
+                    loader = _compress_static_file if use_gzip else Path.read_bytes
+                    payload = await asyncio.to_thread(loader, path)
                     media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-                    _gzip_cache[key] = (compressed, media_type)
-                    _gzip_cache_bytes += len(compressed)
+                    _static_cache[key] = (payload, media_type)
+                    _static_cache_bytes += len(payload)
                     while (
-                        len(_gzip_cache) > _cache_max_entries
-                        or _gzip_cache_bytes > _cache_max_total_bytes
-                    ) and len(_gzip_cache) > 1:
-                        _, (dropped, _) = _gzip_cache.popitem(last=False)
-                        _gzip_cache_bytes -= len(dropped)
+                        len(_static_cache) > _cache_max_entries
+                        or _static_cache_bytes > _cache_max_total_bytes
+                    ) and len(_static_cache) > 1:
+                        _, (dropped, _) = _static_cache.popitem(last=False)
+                        _static_cache_bytes -= len(dropped)
+                resp_headers = (
+                    {**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+                    if use_gzip
+                    else headers
+                )
                 return Response(
-                    content=compressed,
+                    content=payload,
                     media_type=media_type,
-                    headers={
-                        **headers,
-                        "Content-Encoding": "gzip",
-                        "Vary": "Accept-Encoding",
-                    },
+                    headers=resp_headers,
                 )
         return FileResponse(path, headers=headers)
 
@@ -356,7 +389,7 @@ def mount_frontend(app) -> None:
         target = (out / rel) if rel else (out / "index.html")
         try:
             resolved = target.resolve()
-            resolved.relative_to(out.resolve())  # path-traversal guard
+            resolved.relative_to(out_resolved)  # path-traversal guard
         except (OSError, ValueError):
             return _spa_fallback("")
         if resolved.is_file():

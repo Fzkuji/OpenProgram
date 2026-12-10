@@ -898,7 +898,17 @@ def _dispatch_sessions_command(args) -> None:
 def _dispatch_execution_command(args) -> None:
     """Run the execution and jobs commands."""
     if args.command == "execution":
-        from openprogram.interfaces.cli.commands.conversations.execution import _cmd_execution_control, _cmd_execution_wait
+        from openprogram.interfaces.cli.commands.conversations.execution import (
+            _cmd_execution_cache_health,
+            _cmd_execution_control,
+            _cmd_execution_counterfactual,
+            _cmd_execution_fork_live,
+            _cmd_execution_invoices,
+            _cmd_execution_signal,
+            _cmd_execution_trajectory,
+            _cmd_execution_wait,
+            _cmd_execution_workspace_purge,
+        )
 
         verb = getattr(args, "execution_verb", None)
         if verb in {"pause", "continue", "step", "steer", "cancel", "fork", "retry"}:
@@ -926,6 +936,72 @@ def _dispatch_execution_command(args) -> None:
                 expected_version=args.expected_version, command_id=args.command_id,
                 wait_id=args.wait_id, generation=args.generation,
                 value=args.wait_value,
+            ))
+        if verb == "trajectory":
+            sys.exit(_cmd_execution_trajectory(
+                args.execution_id,
+                fmt=args.format,
+                include_audit=args.include_audit,
+            ))
+        if verb == "counterfactual":
+            sys.exit(_cmd_execution_counterfactual(
+                args.execution_id,
+                fork_at_step=args.fork_at_step,
+                override_model=args.override_model,
+                override_prompt=args.override_prompt,
+                override_tool_results_json=args.override_tool_results,
+            ))
+        if verb == "signal":
+            sys.exit(_cmd_execution_signal(
+                args.execution_id,
+                signal_key=args.signal_key,
+                payload_json=args.payload,
+            ))
+        if verb == "fork-live":
+            sys.exit(_cmd_execution_fork_live(
+                args.execution_id,
+                fork_at_step=args.fork_at_step,
+                override_model=args.override_model,
+                override_prompt=args.override_prompt,
+                override_tool_results_json=args.override_tool_results,
+            ))
+        if verb == "cache-health":
+            sys.exit(_cmd_execution_cache_health(workspace_id=args.workspace_id, since=args.since))
+        if verb == "invoices":
+            sys.exit(_cmd_execution_invoices(
+                workspace_id=args.workspace_id,
+                period_start=args.period_start,
+                period_end=args.period_end,
+            ))
+        if verb == "workspace-purge":
+            sys.exit(_cmd_execution_workspace_purge(
+                args.workspace_id,
+                delete_sessions=not args.no_delete_sessions,
+                anonymize_audit=not args.no_anonymize_audit,
+                dry_run=args.dry_run,
+            ))
+        _need_subcommand(args._cmd_parser)
+
+    if args.command == "evals":
+        from openprogram.interfaces.cli.commands.conversations.execution import (
+            _cmd_evals_diff,
+            _cmd_evals_list,
+            _cmd_evals_matrix,
+            _cmd_evals_run,
+        )
+
+        verb = getattr(args, "evals_verb", None)
+        if verb == "list":
+            sys.exit(_cmd_evals_list(limit=args.limit))
+        if verb == "run":
+            sys.exit(_cmd_evals_run(args.suite_id, version=args.version))
+        if verb == "diff":
+            sys.exit(_cmd_evals_diff(args.baseline_id, args.candidate_id))
+        if verb == "matrix":
+            sys.exit(_cmd_evals_matrix(
+                args.suite_id,
+                variants_json=args.variants,
+                version=args.version,
             ))
         _need_subcommand(args._cmd_parser)
 
@@ -1395,6 +1471,9 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "scheduler":
         from openprogram.interfaces.cli.commands.background_processes.scheduler import dispatch_scheduler
         sys.exit(dispatch_scheduler(args, args._cmd_parser))
+    if args.command == "mesh":
+        from openprogram.interfaces.cli.commands.capabilities.mesh import dispatch_mesh
+        sys.exit(dispatch_mesh(args, args._cmd_parser))
     if args.command == "usage":
         from openprogram.interfaces.cli.commands.maintenance.usage import dispatch_usage
         sys.exit(dispatch_usage(args, args._cmd_parser))
@@ -1413,6 +1492,24 @@ def _dispatch_domain_command(args) -> None:
     if args.command == "voice":
         from openprogram.interfaces.cli.commands.capabilities.voice import dispatch_voice
         sys.exit(dispatch_voice(args, args._cmd_parser))
+    if args.command == "approvals":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_approvals
+        sys.exit(dispatch_approvals(args, args._cmd_parser))
+    if args.command == "analytics":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_analytics
+        sys.exit(dispatch_analytics(args, args._cmd_parser))
+    if args.command == "compliance":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_compliance
+        sys.exit(dispatch_compliance(args, args._cmd_parser))
+    if args.command == "routing":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_routing
+        sys.exit(dispatch_routing(args, args._cmd_parser))
+    if args.command == "policies":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_policies
+        sys.exit(dispatch_policies(args, args._cmd_parser))
+    if args.command == "quotas":
+        from openprogram.interfaces.cli.commands.maintenance.enterprise import dispatch_quotas
+        sys.exit(dispatch_quotas(args, args._cmd_parser))
 
 
 # Subcommand name -> the helper that runs its family.
@@ -1421,12 +1518,19 @@ _COMMAND_DISPATCH = {
     "harnesses": _dispatch_domain_command,
     "models": _dispatch_domain_command,
     "scheduler": _dispatch_domain_command,
+    "mesh": _dispatch_domain_command,
     "usage": _dispatch_domain_command,
     "gateway": _dispatch_domain_command,
     "worktrees": _dispatch_domain_command,
     "goals": _dispatch_domain_command,
     "remote-access": _dispatch_domain_command,
     "voice": _dispatch_domain_command,
+    "approvals": _dispatch_domain_command,
+    "analytics": _dispatch_domain_command,
+    "compliance": _dispatch_domain_command,
+    "routing": _dispatch_domain_command,
+    "policies": _dispatch_domain_command,
+    "quotas": _dispatch_domain_command,
     "transcript": _dispatch_transcript_command,
     "trace": _dispatch_trace_command,
     "rescue": _dispatch_maintenance_command,
@@ -1450,6 +1554,7 @@ _COMMAND_DISPATCH = {
     "references": _dispatch_catalog_command,
     "sessions": _dispatch_sessions_command,
     "execution": _dispatch_execution_command,
+    "evals": _dispatch_execution_command,
     "jobs": _dispatch_execution_command,
     "web": _dispatch_settings_command,
     "ports": _dispatch_settings_command,

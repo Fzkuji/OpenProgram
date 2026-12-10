@@ -1,0 +1,376 @@
+"""Session-scoped provenance & prompt-injection taint firewall for tool outputs."""
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import logging
+from typing import Any, Literal
+
+import threading
+
+from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
+from openprogram.state.taint_ledger import (
+    TIER_RANK,
+    TaintTier,
+    contains_secret_material,
+    extract_taint_fingerprints,
+    get_taint_ledger,
+    max_tier,
+)
+
+_log = logging.getLogger(__name__)
+
+TrustLevel = Literal["untrusted", "suspicious", "secret", "workspace"]
+MAX_TAINT_SESSIONS = 512
+_MAX_SCAN_CHARS = 256 * 1024
+_EXTERNAL_TOOLS = frozenset({"web_fetch", "web_search"})
+_SENSITIVE_ORIGIN_HINTS = (
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "credentials",
+    ".pem",
+    ".key",
+    ".p12",
+    "secrets.",
+    "secret.",
+)
+
+
+@dataclass(frozen=True)
+class TaintRecord:
+    source_tool: str
+    trust: TrustLevel
+    patterns: tuple[str, ...] = ()
+    origin: str = ""
+    tier: TaintTier | None = None
+    secret_bearing: bool = False
+    fingerprints: tuple[dict[str, str], ...] = ()
+
+    def effective_tier(self) -> TaintTier:
+        if self.tier and self.tier in TIER_RANK:
+            base = self.tier
+        elif self.trust == "suspicious":
+            base = "suspicious_injection"
+        elif self.trust == "secret" or self.secret_bearing:
+            base = "secret_bearing"
+        elif self.trust == "workspace":
+            base = "workspace_file"
+        else:
+            base = "untrusted_external"
+        if self.trust == "suspicious":
+            return "suspicious_injection"
+        if self.secret_bearing:
+            return max_tier(base, "secret_bearing")
+        return base
+
+
+@dataclass(frozen=True)
+class TaintSummary:
+    tainted: bool = False
+    suspicious: bool = False
+    sources: tuple[str, ...] = ()
+    patterns: tuple[str, ...] = ()
+    tier: TaintTier = "trusted_owner"
+    secret_bearing: bool = False
+    fingerprints: tuple[dict[str, str], ...] = ()
+    inherited_from: str | None = None
+
+
+@dataclass
+class _SessionTaintState:
+    tainted: bool = False
+    suspicious: bool = False
+    secret_bearing: bool = False
+    tier: TaintTier = "trusted_owner"
+    sources: list[str] = field(default_factory=list)
+    patterns: list[str] = field(default_factory=list)
+    fingerprints: list[dict[str, str]] = field(default_factory=list)
+    inherited_from: str | None = None
+
+
+_LOCK = threading.Lock()
+_SESSIONS: OrderedDict[str, _SessionTaintState] = OrderedDict()
+
+
+def _merge_cache_fps(existing: list[dict[str, str]], new_fps: tuple[dict[str, str], ...]) -> None:
+    seen = {(str(f.get("kind") or ""), str(f.get("value") or "")) for f in existing}
+    for item in new_fps:
+        kind = str(item.get("kind") or "")
+        val = str(item.get("value") or "")
+        if not kind or not val:
+            continue
+        if (kind, val) in seen:
+            continue
+        seen.add((kind, val))
+        existing.append(dict(item))
+        if len(existing) >= 128:
+            break
+
+
+def record_taint(
+    session_id: str | None,
+    record: TaintRecord,
+    *,
+    workspace_id: str | None = None,
+    org_id: str | None = None,
+) -> None:
+    """Record an untrusted, secret-bearing, or suspicious observation for *session_id*."""
+    if not session_id:
+        return
+    eff_tier = record.effective_tier()
+    is_suspicious = eff_tier == "suspicious_injection" or record.trust == "suspicious"
+    is_secret = bool(record.secret_bearing or eff_tier == "secret_bearing" or record.trust == "secret")
+    is_tainted = (
+        TIER_RANK[eff_tier] >= TIER_RANK["untrusted_external"]
+        or is_suspicious
+        or is_secret
+    )
+    persisted_rec = None
+    try:
+        persisted_rec = get_taint_ledger().record_observation(
+            str(session_id),
+            tier=eff_tier,
+            source_tool=record.source_tool,
+            origin=record.origin,
+            patterns=record.patterns,
+            fingerprints=record.fingerprints,
+            secret_bearing=is_secret,
+            workspace_id=workspace_id,
+            org_id=org_id,
+        )
+    except Exception:
+        _log.debug("failed persisting taint observation for %s", session_id, exc_info=True)
+
+    with _LOCK:
+        state = _SESSIONS.get(session_id)
+        if state is None:
+            state = _SessionTaintState(sources=[], patterns=[], fingerprints=[])
+            _SESSIONS[session_id] = state
+        _SESSIONS.move_to_end(session_id)
+        while len(_SESSIONS) > MAX_TAINT_SESSIONS:
+            _SESSIONS.popitem(last=False)
+        if persisted_rec is not None:
+            # Hydrate cache monotonically from persistent ledger so eviction cannot downgrade taint!
+            state.tier = max_tier(state.tier, persisted_rec.tier)
+            state.tainted = bool(state.tainted or persisted_rec.tainted or is_tainted)
+            state.suspicious = bool(state.suspicious or persisted_rec.suspicious or is_suspicious)
+            state.secret_bearing = bool(state.secret_bearing or persisted_rec.secret_bearing or is_secret)
+            if not state.inherited_from:
+                state.inherited_from = persisted_rec.inherited_from
+            for s in persisted_rec.sources:
+                if s not in state.sources and len(state.sources) < 32:
+                    state.sources.append(s)
+            for p in persisted_rec.patterns:
+                if p not in state.patterns and len(state.patterns) < 32:
+                    state.patterns.append(p)
+            _merge_cache_fps(state.fingerprints, persisted_rec.fingerprints)
+        else:
+            state.tier = max_tier(state.tier, eff_tier)
+            if is_tainted:
+                state.tainted = True
+            if is_suspicious:
+                state.suspicious = True
+            if is_secret:
+                state.secret_bearing = True
+            if record.source_tool and record.source_tool not in state.sources and len(state.sources) < 32:
+                state.sources.append(record.source_tool)
+            for pat in record.patterns:
+                if pat not in state.patterns and len(state.patterns) < 32:
+                    state.patterns.append(pat)
+            _merge_cache_fps(state.fingerprints, record.fingerprints)
+
+
+def session_taint(session_id: str | None) -> TaintSummary:
+    """Return cumulative taint summary for *session_id* (checking persistent ledger on cache miss)."""
+    if not session_id:
+        return TaintSummary()
+    sid = str(session_id)
+    try:
+        from openprogram.state.relational import configured_relational_dialect
+
+        authoritative_db = configured_relational_dialect() == "postgres"
+    except Exception:
+        authoritative_db = False
+
+    if not authoritative_db:
+        with _LOCK:
+            state = _SESSIONS.get(sid)
+            if state is not None:
+                return TaintSummary(
+                    tainted=state.tainted,
+                    suspicious=state.suspicious,
+                    sources=tuple(state.sources),
+                    patterns=tuple(state.patterns),
+                    tier=state.tier,
+                    secret_bearing=state.secret_bearing,
+                    fingerprints=tuple(dict(f) for f in state.fingerprints),
+                    inherited_from=state.inherited_from,
+                )
+    try:
+        persisted = get_taint_ledger().get_session(sid)
+    except Exception:
+        persisted = None
+    if persisted is None:
+        return TaintSummary()
+    with _LOCK:
+        cached = _SessionTaintState(
+            tainted=persisted.tainted,
+            suspicious=persisted.suspicious,
+            secret_bearing=persisted.secret_bearing,
+            tier=persisted.tier,
+            sources=list(persisted.sources),
+            patterns=list(persisted.patterns),
+            fingerprints=[dict(f) for f in persisted.fingerprints],
+            inherited_from=persisted.inherited_from,
+        )
+        _SESSIONS[sid] = cached
+        _SESSIONS.move_to_end(sid)
+        while len(_SESSIONS) > MAX_TAINT_SESSIONS:
+            _SESSIONS.popitem(last=False)
+        return TaintSummary(
+            tainted=cached.tainted,
+            suspicious=cached.suspicious,
+            sources=tuple(cached.sources),
+            patterns=tuple(cached.patterns),
+            tier=cached.tier,
+            secret_bearing=cached.secret_bearing,
+            fingerprints=tuple(dict(f) for f in cached.fingerprints),
+            inherited_from=cached.inherited_from,
+        )
+
+
+def clear_session_taint(session_id: str | None) -> None:
+    if not session_id:
+        return
+    sid = str(session_id)
+    with _LOCK:
+        _SESSIONS.pop(sid, None)
+    try:
+        get_taint_ledger().clear_session(sid)
+    except Exception:
+        _log.debug("failed clearing persisted taint for %s", sid, exc_info=True)
+
+
+def inherit_session_taint(
+    parent_session_id: str | None,
+    child_session_id: str | None,
+    *,
+    workspace_id: str | None = None,
+    org_id: str | None = None,
+) -> TaintSummary:
+    """Propagate cumulative taint monotonically from parent session to child session/workflow."""
+    if not parent_session_id or not child_session_id:
+        return TaintSummary()
+    pid = str(parent_session_id).strip()
+    cid = str(child_session_id).strip()
+    if not pid or not cid or pid == cid:
+        return session_taint(cid)
+    parent = session_taint(pid)
+    if not (parent.tainted or parent.suspicious or parent.secret_bearing):
+        return session_taint(cid)
+    with _LOCK:
+        child_state = _SESSIONS.get(cid)
+        if child_state is None:
+            child_state = _SessionTaintState(sources=[], patterns=[], fingerprints=[])
+            _SESSIONS[cid] = child_state
+        _SESSIONS.move_to_end(cid)
+        while len(_SESSIONS) > MAX_TAINT_SESSIONS:
+            _SESSIONS.popitem(last=False)
+        child_state.tier = max_tier(child_state.tier, parent.tier)
+        child_state.tainted = bool(child_state.tainted or parent.tainted)
+        child_state.suspicious = bool(child_state.suspicious or parent.suspicious)
+        child_state.secret_bearing = bool(child_state.secret_bearing or parent.secret_bearing)
+        if not child_state.inherited_from:
+            child_state.inherited_from = pid
+        for s in parent.sources:
+            if s not in child_state.sources and len(child_state.sources) < 32:
+                child_state.sources.append(s)
+        for p in parent.patterns:
+            if p not in child_state.patterns and len(child_state.patterns) < 32:
+                child_state.patterns.append(p)
+        _merge_cache_fps(child_state.fingerprints, parent.fingerprints)
+    try:
+        get_taint_ledger().inherit_taint(
+            pid,
+            cid,
+            workspace_id=workspace_id,
+            org_id=org_id,
+        )
+    except Exception:
+        _log.debug("failed persisting inherited taint %s -> %s", pid, cid, exc_info=True)
+    return session_taint(cid)
+
+
+def _looks_like_sensitive_origin(origin: str) -> bool:
+    low = origin.lower()
+    return any(hint in low for hint in _SENSITIVE_ORIGIN_HINTS)
+
+
+def inspect_tool_output(
+    tool_name: str,
+    args: dict[str, Any] | None,
+    text: str,
+) -> TaintRecord | None:
+    """Classify provenance, secret bearing status, and injection risk of tool output."""
+    origin = ""
+    if isinstance(args, dict):
+        origin = str(args.get("url") or args.get("file_path") or args.get("path") or "")[:200]
+    scan_sample = text[:_MAX_SCAN_CHARS] if text else ""
+    patterns = tuple(detect_injection_patterns(scan_sample)[:8]) if scan_sample else ()
+    name_str = str(tool_name or "")
+    is_external = (
+        name_str in _EXTERNAL_TOOLS
+        or name_str.startswith("mcp__")
+        or name_str.startswith("a2a_")
+    )
+    has_secret = bool(
+        (scan_sample and contains_secret_material(scan_sample))
+        or (origin and _looks_like_sensitive_origin(origin) and bool(scan_sample.strip()))
+    )
+    if not patterns and not is_external and not has_secret:
+        return None
+
+    fps = extract_taint_fingerprints(scan_sample, source=name_str, origin=origin)
+    if patterns:
+        return TaintRecord(
+            source_tool=name_str,
+            trust="suspicious",
+            patterns=patterns,
+            origin=origin,
+            tier="suspicious_injection",
+            secret_bearing=has_secret,
+            fingerprints=fps,
+        )
+    if has_secret:
+        return TaintRecord(
+            source_tool=name_str,
+            trust="secret",
+            patterns=(),
+            origin=origin,
+            tier="secret_bearing",
+            secret_bearing=True,
+            fingerprints=fps,
+        )
+    return TaintRecord(
+        source_tool=name_str,
+        trust="untrusted",
+        patterns=(),
+        origin=origin,
+        tier="untrusted_external",
+        secret_bearing=False,
+        fingerprints=fps,
+    )
+
+
+__all__ = [
+    "MAX_TAINT_SESSIONS",
+    "TaintRecord",
+    "TaintSummary",
+    "TrustLevel",
+    "clear_session_taint",
+    "inherit_session_taint",
+    "inspect_tool_output",
+    "record_taint",
+    "session_taint",
+]

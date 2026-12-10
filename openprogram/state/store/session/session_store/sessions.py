@@ -18,6 +18,16 @@ class SessionsOperations:
         peer_id: shared.Optional[str] = None,
         **other_fields: shared.Any,
     ) -> None:
+        if (
+            not isinstance(session_id, str)
+            or not session_id
+            or session_id in {".", ".."}
+            or ".." in session_id
+            or "/" in session_id
+            or "\\" in session_id
+            or "\x00" in session_id
+        ):
+            raise ValueError(f"invalid session_id: {session_id!r}")
         # Pull out the project hints BEFORE opening the repo, because
         # they decide WHERE the repo lives (home vs inside a project).
         project_id = other_fields.pop("project_id", None)

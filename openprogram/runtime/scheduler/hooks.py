@@ -9,8 +9,6 @@ a woken conversation runs it under approvals (``owner_turn``).
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import secrets
@@ -18,9 +16,14 @@ import threading
 import time
 from typing import Any, Mapping
 
+from openprogram.host.security.webhook_signatures import (
+    GITHUB_SIGNATURE_HEADER,
+    KEY_HEADER,
+    authorized_key_or_github,
+    verify_provider_signature,
+)
+
 PATH_PREFIX = "/hooks/"
-KEY_HEADER = "x-openprogram-key"
-GITHUB_SIGNATURE_HEADER = "x-hub-signature-256"
 BODY_MAX = 64 * 1024
 EVENT_TEXT_MAX = 8000
 # One task fires at most once in this many seconds; extra calls get 429.
@@ -51,16 +54,17 @@ def url(task_id: str) -> str:
 
 def authorized(key: str, headers: Mapping[str, str], body: bytes) -> bool:
     """The request carries the task's key, or a GitHub signature made with it."""
-    if not key:
-        return False
-    given = headers.get(KEY_HEADER) or ""
-    if given and hmac.compare_digest(given.encode(), key.encode()):
-        return True
-    signature = headers.get(GITHUB_SIGNATURE_HEADER) or ""
-    if signature.startswith("sha256="):
-        expected = "sha256=" + hmac.new(key.encode(), body, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(signature.encode(), expected.encode())
-    return False
+    return authorized_key_or_github(key, headers, body)
+
+
+__all__ = [
+    "BODY_MAX",
+    "GITHUB_SIGNATURE_HEADER",
+    "KEY_HEADER",
+    "PATH_PREFIX",
+    "authorized",
+    "verify_provider_signature",
+]
 
 
 def event_text(headers: Mapping[str, str], body: bytes) -> str:

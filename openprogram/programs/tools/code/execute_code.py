@@ -96,15 +96,13 @@ def execute(
         read_int_param(kw, "timeout") or (timeout if timeout is not None else DEFAULT_TIMEOUT)
     )
     cwd = cwd or read_string_param(kw, "cwd", "working_dir")
-    python = python or read_string_param(kw, "python", "interpreter") or sys.executable
+    python = python or read_string_param(kw, "python", "interpreter")
 
     if not code:
         return "Error: `code` is required."
     timeout = max(1.0, min(timeout, MAX_TIMEOUT))
     if cwd and not os.path.isabs(cwd):
         return f"Error: cwd must be absolute, got {cwd!r}."
-    if cwd and not os.path.isdir(cwd):
-        return f"Error: cwd does not exist: {cwd}"
 
     # Pick execution path based on the active backend. Local gets the
     # tempfile treatment so stack traces name a real filename (``-c``
@@ -112,30 +110,55 @@ def execute(
     # back to ``python -`` + stdin since the tempfile lives on the
     # host filesystem and isn't reachable from docker/ssh.
     from openprogram.host.backend import LocalBackend
+    from openprogram.host.backend.workdir import prepare_command
     from openprogram.host.machines import get_active_backend
+    from openprogram.host.sandbox import SandboxPathDenied
+    from openprogram.runtime.permissions import refusal
+    from openprogram.state.worktree.context import current_worktree_path
 
     backend = get_active_backend()
+    if not python:
+        python = sys.executable if isinstance(backend, LocalBackend) else "python3"
     started = time.time()
     sandbox_error = None
 
     if isinstance(backend, LocalBackend):
-        # The script has to live where the sandboxed child can read it.
-        # The host TMPDIR is not that place: bubblewrap mounts a fresh
-        # tmpfs over /tmp, so a NamedTemporaryFile written here is simply
-        # absent inside the sandbox ("can't open file /tmp/tmpXXX.py").
-        # The execution directory is always a writable root, on both
-        # backends, so the script goes there.
+        if cwd and not os.path.isdir(cwd):
+            return f"Error: cwd does not exist: {cwd}"
+        worktree = current_worktree_path()
+        try:
+            _, run_cwd, _ = prepare_command(
+                "",
+                cwd,
+                backend_id=backend.backend_id,
+                worktree=worktree,
+            )
+        except SandboxPathDenied as exc:
+            raise refusal.sandbox("execute_code", exc.violation) from exc
+        except (OSError, ValueError, RuntimeError) as exc:
+            return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
+
+        # Stage the script inside the validated workspace root (run_cwd) rather
+        # than an unvalidated caller-supplied cwd, so sandboxed execution never
+        # triggers unsandboxed host writes outside the workspace.
+        stage_dir = run_cwd or os.getcwd()
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", prefix=".openprogram-execute-",
-            dir=cwd or os.getcwd(), delete=False, encoding="utf-8",
+            dir=stage_dir, delete=False, encoding="utf-8",
         ) as f:
             f.write(code)
             script_path = f.name
         try:
-            completed = backend.run(
+            inner_cmd, run_cwd, _ = prepare_command(
                 f"{shlex.quote(python)} {shlex.quote(script_path)}",
+                cwd,
+                backend_id=backend.backend_id,
+                worktree=worktree,
+            )
+            completed = backend.run(
+                inner_cmd,
                 timeout=timeout,
-                cwd=cwd,
+                cwd=run_cwd,
             )
             if completed.timed_out:
                 elapsed = time.time() - started
@@ -161,16 +184,34 @@ def execute(
         # which is fine for the combined display below.
         shell_cmd = f"{shlex.quote(python)} -"
         if cwd:
-            shell_cmd = f"cd {shlex.quote(cwd)} && {shell_cmd}"
+            try:
+                shell_cmd, _, _ = prepare_command(
+                    shell_cmd,
+                    cwd,
+                    backend_id=backend.backend_id,
+                    worktree=current_worktree_path(),
+                )
+            except SandboxPathDenied as exc:
+                raise refusal.sandbox("execute_code", exc.violation) from exc
+            except (OSError, ValueError, RuntimeError) as exc:
+                return ToolReturn(text=f"Error: invalid cwd: {exc}", is_error=True)
         proc = backend.spawn(shell_cmd)
         try:
             stdout_text, _ = proc.communicate(input=code, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             try:
                 proc.kill()
+                proc.wait(timeout=5)
             except Exception:
                 # The process may have exited at the deadline; partial output is still returned.
                 _log.debug("timed-out code process not killed", exc_info=True)
+            finally:
+                for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
             partial = (e.stdout or "") if isinstance(e.stdout, str) \
                       else (e.stdout or b"").decode("utf-8", errors="replace")
             elapsed = time.time() - started
@@ -228,6 +269,7 @@ function(
     parameters=SPEC["parameters"],
     toolset=['core'],
     unsafe_in=["plan"],
+    path_params={},
 )(execute)
 
 __all__ = ["NAME", "SPEC", "execute", "DESCRIPTION"]

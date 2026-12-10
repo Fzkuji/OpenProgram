@@ -183,12 +183,21 @@ class ShadowGitStore:
 
     AGENT_NAME = "OpenProgram Agent"
     AGENT_EMAIL = "agent@openprogram.local"
+    MAX_TRACKED_FILE_BYTES = 10 * 1024 * 1024
+    _GIT_ADD_BATCH = 200
+    _GC_INTERVAL = 50
 
     def __init__(self, project_path: str):
         self.project_path = Path(project_path).expanduser().resolve()
         self.repo_path = _repo_dir_for(str(self.project_path))
         self._lock = _repo_locks(str(self.repo_path))
         self._initialized = False
+        self._commits_since_gc = 0
+
+    def _batched_git_add(self, rel_paths: list[str]) -> None:
+        for i in range(0, len(rel_paths), self._GIT_ADD_BATCH):
+            chunk = rel_paths[i : i + self._GIT_ADD_BATCH]
+            self._git("add", "-A", "--", *chunk)
 
     def _repo_lock(self):
         return _lock_for_repo(self.repo_path)
@@ -259,31 +268,36 @@ class ShadowGitStore:
             if not self._ensure_init():
                 return None
             try:
-                copied = 0
+                copied_rels: list[str] = []
                 for abs_path in changed_files:
                     src = Path(abs_path)
-                    if not src.is_file():
-                        rel = _safe_rel(src, self.project_path)
-                        if rel is None:
-                            continue
-                        shadow_path = self.repo_path / rel
-                        if shadow_path.exists():
-                            shadow_path.unlink()
-                            self._git("add", str(rel))
-                            copied += 1
-                        continue
                     rel = _safe_rel(src, self.project_path)
                     if rel is None:
                         continue
                     shadow_path = self.repo_path / rel
+                    if not src.is_file():
+                        if shadow_path.exists():
+                            shadow_path.unlink()
+                            copied_rels.append(str(rel))
+                        continue
+                    try:
+                        size = src.stat().st_size
+                    except OSError:
+                        continue
+                    if size > self.MAX_TRACKED_FILE_BYTES:
+                        logger.debug(
+                            "shadow-git skipping oversized file %s (%d bytes > %d)",
+                            rel, size, self.MAX_TRACKED_FILE_BYTES,
+                        )
+                        continue
                     shadow_path.parent.mkdir(parents=True, exist_ok=True)
                     _mirror(str(src), shadow_path)
-                    self._git("add", str(rel))
-                    copied += 1
+                    copied_rels.append(str(rel))
 
-                if copied == 0:
+                if not copied_rels:
                     return None
 
+                self._batched_git_add(copied_rels)
                 staged = self._git("diff", "--cached", "--name-only").strip()
                 if not staged:
                     return None
@@ -291,6 +305,10 @@ class ShadowGitStore:
                 label = message or f"turn {turn_id[:8]}"
                 self._git("commit", "-m", f"[{turn_id[:8]}] {label}", "--quiet")
                 sha = self._git("rev-parse", "HEAD").strip()
+                self._commits_since_gc += 1
+                if self._commits_since_gc >= self._GC_INTERVAL:
+                    self._commits_since_gc = 0
+                    self._git("gc", "--auto", "--quiet", check=False)
                 logger.debug("shadow-git commit %s for turn %s", sha[:8], turn_id[:8])
                 return sha
             except Exception:
@@ -314,20 +332,26 @@ class ShadowGitStore:
             if not self._ensure_init():
                 return False
             try:
-                staged = 0
+                staged_rels: list[str] = []
                 for abs_path, backup_src in items:
                     rel = _safe_rel(Path(abs_path), self.project_path)
                     if rel is None:
                         continue
                     shadow_path = self.repo_path / rel
-                    if shadow_path.exists() or not Path(backup_src).is_file():
+                    backup = Path(backup_src)
+                    if shadow_path.exists() or not backup.is_file():
+                        continue
+                    try:
+                        if backup.stat().st_size > self.MAX_TRACKED_FILE_BYTES:
+                            continue
+                    except OSError:
                         continue
                     shadow_path.parent.mkdir(parents=True, exist_ok=True)
                     _mirror(backup_src, shadow_path)
-                    self._git("add", str(rel))
-                    staged += 1
-                if staged == 0:
+                    staged_rels.append(str(rel))
+                if not staged_rels:
                     return False
+                self._batched_git_add(staged_rels)
                 if not self._git("diff", "--cached", "--name-only").strip():
                     return False
                 self._git("commit", "-m", "[baseline] pre-turn images", "--quiet")
@@ -339,12 +363,13 @@ class ShadowGitStore:
 
     def head_sha(self) -> Optional[str]:
         """Current HEAD sha, or None if the repo has no commits / failed."""
-        if not self._ensure_init():
-            return None
-        try:
-            return self._git("rev-parse", "HEAD").strip() or None
-        except Exception:
-            return None
+        with self._repo_lock():
+            if not self._ensure_init():
+                return None
+            try:
+                return self._git("rev-parse", "HEAD").strip() or None
+            except Exception:
+                return None
 
     def diff(self, sha1: str, sha2: str = "HEAD", path: str = "",
              extra_paths: "list[str] | None" = None) -> str:
@@ -354,27 +379,29 @@ class ShadowGitStore:
         more pathspecs — a rename needs BOTH sides in the filter for
         ``-M`` to pair them into one rename diff.
         """
-        if not self._ensure_init():
-            return ""
-        args = ["diff", "-M", sha1, sha2]
-        paths = [p for p in ([path] + list(extra_paths or [])) if p]
-        if paths:
-            args += ["--", *paths]
-        try:
-            return self._git(*args)
-        except Exception:
-            return ""
+        with self._repo_lock():
+            if not self._ensure_init():
+                return ""
+            args = ["diff", "-M", sha1, sha2]
+            paths = [p for p in ([path] + list(extra_paths or [])) if p]
+            if paths:
+                args += ["--", *paths]
+            try:
+                return self._git(*args)
+            except Exception:
+                return ""
 
     def name_status(self, sha1: str, sha2: str = "HEAD") -> list[dict]:
         """``[{"status", "rel", "old_rel"}]`` between two commits, with
         rename detection: status is one of ``A``/``D``/``M``/``R``
         (copies map to A); ``old_rel`` is set only for renames."""
-        if not self._ensure_init():
-            return []
-        try:
-            out = self._git("diff", "--name-status", "-M", sha1, sha2)
-        except Exception:
-            return []
+        with self._repo_lock():
+            if not self._ensure_init():
+                return []
+            try:
+                out = self._git("diff", "--name-status", "-M", sha1, sha2)
+            except Exception:
+                return []
         rows: list[dict] = []
         for line in out.splitlines():
             parts = line.split("\t")
@@ -394,12 +421,13 @@ class ShadowGitStore:
 
         Binary files report ``-``/``-`` in numstat; they map to (0, 0).
         """
-        if not self._ensure_init():
-            return {}
-        try:
-            out = self._git("diff", "--numstat", "-M", sha1, sha2)
-        except Exception:
-            return {}
+        with self._repo_lock():
+            if not self._ensure_init():
+                return {}
+            try:
+                out = self._git("diff", "--numstat", "-M", sha1, sha2)
+            except Exception:
+                return {}
         result: dict[str, tuple[int, int]] = {}
         for line in out.splitlines():
             parts = line.split("\t")
@@ -427,48 +455,50 @@ class ShadowGitStore:
         ``file_path`` is relative to the project root.
         Returns True on success.
         """
-        if not self._ensure_init():
-            return False
-        try:
-            # Bytes, not text: the file may be binary or in another
-            # encoding, and its line endings are part of it.
-            content = self._git_bytes("show", f"{sha}:{file_path}")
-            dest_path = Path(dest)
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            dest_path.write_bytes(content)
-            return True
-        except Exception:
-            logger.debug("shadow-git restore failed: %s@%s → %s",
-                         file_path, sha[:8], dest, exc_info=True)
-            return False
+        with self._repo_lock():
+            if not self._ensure_init():
+                return False
+            try:
+                # Bytes, not text: the file may be binary or in another
+                # encoding, and its line endings are part of it.
+                content = self._git_bytes("show", f"{sha}:{file_path}")
+                dest_path = Path(dest)
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                dest_path.write_bytes(content)
+                return True
+            except Exception:
+                logger.debug("shadow-git restore failed: %s@%s → %s",
+                             file_path, sha[:8], dest, exc_info=True)
+                return False
 
     def log(self, n: int = 10) -> list[dict]:
         """Recent commits: ``[{sha, short_sha, timestamp, message}]``."""
-        if not self._ensure_init():
-            return []
-        try:
-            out = self._git(
-                "log", f"--max-count={n}",
-                "--pretty=format:%H\t%h\t%at\t%s",
-            )
-            result: list[dict] = []
-            for line in out.splitlines():
-                parts = line.split("\t", 3)
-                if len(parts) != 4:
-                    continue
-                try:
-                    ts = float(parts[2])
-                except ValueError:
-                    ts = 0.0
-                result.append({
-                    "sha": parts[0],
-                    "short_sha": parts[1],
-                    "timestamp": ts,
-                    "message": parts[3],
-                })
-            return result
-        except Exception:
-            return []
+        with self._repo_lock():
+            if not self._ensure_init():
+                return []
+            try:
+                out = self._git(
+                    "log", f"--max-count={n}",
+                    "--pretty=format:%H\t%h\t%at\t%s",
+                )
+            except Exception:
+                return []
+        result: list[dict] = []
+        for line in out.splitlines():
+            parts = line.split("\t", 3)
+            if len(parts) != 4:
+                continue
+            try:
+                ts = float(parts[2])
+            except ValueError:
+                ts = 0.0
+            result.append({
+                "sha": parts[0],
+                "short_sha": parts[1],
+                "timestamp": ts,
+                "message": parts[3],
+            })
+        return result
 
     def _git_bytes(self, *args: str) -> bytes:
         cmd = ["git", *_GIT_CONFIG, "-C", str(self.repo_path), *args]

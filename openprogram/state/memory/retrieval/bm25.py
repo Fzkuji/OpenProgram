@@ -27,6 +27,7 @@ from ..markdown.parser import read_topic_file, settle_ids, topic_files
 from ..workspace_layout import runtime_dir
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_CAMEL_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
 # Scripts written without spaces, where a whole run would otherwise become one
 # token: CJK ideographs (plus extensions A/B and compatibility), hiragana,
 # katakana and hangul syllables.
@@ -57,17 +58,19 @@ class MemoryEvent:
 def tokenize(text: str) -> list[str]:
     """Tokenize lexical text without language-model dependencies.
 
-    Space-delimited scripts split on word boundaries. Scripts written without
-    spaces are additionally indexed per character and as adjacent pairs: a run
-    like "成本是怎么回事" is one word-boundary token, so a query for "成本"
-    would never match it, making such memory findable only by repeating the
-    whole run verbatim. Emitting the run, its characters and its bigrams keeps
-    exact-run matches ranked highest while making substrings retrievable.
+    Space-delimited scripts split on word boundaries; mixed-case identifiers
+    (``camelCase`` / ``PascalCase``) additionally emit sub-tokens while keeping
+    the folded whole token first. Scripts written without spaces are additionally
+    indexed per character and as adjacent pairs.
     """
     tokens = []
     for token in _WORD_RE.findall(text):
         folded = token.casefold()
         tokens.append(folded)
+        if token.isascii() and any("A" <= ch <= "Z" for ch in token) and any("a" <= ch <= "z" for ch in token):
+            parts = _CAMEL_SPLIT_RE.findall(token)
+            if len(parts) >= 2:
+                tokens.extend(part.casefold() for part in parts if part)
         characters = _UNSEGMENTED_RE.findall(folded)
         if len(characters) < 2 or len(characters) != len(folded):
             continue
@@ -77,6 +80,25 @@ def tokenize(text: str) -> list[str]:
             for first, second in zip(characters, characters[1:])
         )
     return tokens
+
+
+def recency_boost(
+    event_date: str,
+    *,
+    reference_date: date | None = None,
+    half_life_days: float = 30.0,
+    max_bonus: float = 0.10,
+) -> float:
+    """Compute bounded exponential recency decay bonus for an ISO date string."""
+    if not event_date or half_life_days <= 0 or max_bonus <= 0:
+        return 0.0
+    try:
+        parsed = date.fromisoformat(str(event_date)[:10])
+    except ValueError:
+        return 0.0
+    ref = reference_date or date.today()
+    age_days = max(0, (ref - parsed).days)
+    return float(max_bonus * (0.5 ** (age_days / float(half_life_days))))
 
 
 def bm25plus_scores(
@@ -117,6 +139,8 @@ def bm25plus_scores(
         idf = math.log((total + 1) / found)
         for index, counts in enumerate(frequencies):
             frequency = counts.get(term, 0)
+            if frequency <= 0:
+                continue
             scores[index] += idf * (delta + frequency * (k1 + 1) / (norms[index] + frequency))
     return scores
 
@@ -366,19 +390,26 @@ def _indexable_files(
 
 
 class MemoryBM25Index:
-    """Incrementally parsed local Topic BM25 index."""
+    """Incrementally parsed local Topic BM25 index with inverted posting lists."""
 
     def __init__(
         self,
         memory_dir: str | Path,
         *,
         files: list[Path] | tuple[Path, ...] | None = None,
+        recency_half_life_days: float | None = None,
     ):
         self.memory_dir = Path(memory_dir).resolve()
         self.topics_dir = self.memory_dir / "topics"
         self._visible_files = None if files is None else tuple(files)
+        self._recency_half_life_days = recency_half_life_days
         self._lock = threading.RLock()
         self.events: list[MemoryEvent] = []
+        self._doc_tokens: list[list[str]] = []
+        self._doc_token_sets: list[set[str]] = []
+        self._doc_lengths: list[int] = []
+        self._postings: dict[str, list[tuple[int, int]]] = {}
+        self._date_postings: dict[str, list[int]] = {}
         # A per-file cache from before the one reader; reading the whole
         # tree costs tens of milliseconds, and ``inspect`` keeps the index
         # until the workspace changes.
@@ -396,6 +427,31 @@ class MemoryBM25Index:
                 self.memory_dir,
                 _indexable_files(self.memory_dir, self._visible_files),
             )
+            self._build_inverted_index()
+
+    def _build_inverted_index(self) -> None:
+        doc_tokens: list[list[str]] = []
+        doc_token_sets: list[set[str]] = []
+        doc_lengths: list[int] = []
+        postings: dict[str, list[tuple[int, int]]] = {}
+        date_postings: dict[str, list[int]] = {}
+        for idx, event in enumerate(self.events):
+            tokens = tokenize(self._search_text(event))
+            doc_tokens.append(tokens)
+            doc_token_sets.append(set(tokens))
+            doc_lengths.append(len(tokens))
+            counts: dict[str, int] = {}
+            for tok in tokens:
+                counts[tok] = counts.get(tok, 0) + 1
+            for tok, freq in counts.items():
+                postings.setdefault(tok, []).append((idx, freq))
+            if event.date:
+                date_postings.setdefault(event.date, []).append(idx)
+        self._doc_tokens = doc_tokens
+        self._doc_token_sets = doc_token_sets
+        self._doc_lengths = doc_lengths
+        self._postings = postings
+        self._date_postings = date_postings
 
     @staticmethod
     def _search_text(event: MemoryEvent) -> str:
@@ -443,6 +499,7 @@ class MemoryBM25Index:
         date_to: str | None = None,
         rerank: bool = True,
         refresh_index: bool = True,
+        recency_half_life_days: float | None = None,
     ) -> list[dict[str, Any]]:
         if refresh_index:
             self.refresh()
@@ -451,27 +508,76 @@ class MemoryBM25Index:
             return []
 
         time_window = _query_time_window(date_from, date_to)
-        candidates = []
-        for event in self.events:
-            if path_prefix:
-                normalized = _normalize_path_prefix(path_prefix)
-                if not event_matches_path_prefix(event.path, normalized):
-                    continue
+        normalized_prefix = _normalize_path_prefix(path_prefix) if path_prefix else None
+        with self._lock:
+            events = self.events
+            doc_lengths = self._doc_lengths
+            doc_token_sets = self._doc_token_sets
+            postings = self._postings
+            date_postings = self._date_postings
+
+        allowed_indices: list[int] = []
+        allowed_set: set[int] = set()
+        for idx, event in enumerate(events):
+            if normalized_prefix and not event_matches_path_prefix(event.path, normalized_prefix):
+                continue
             if not _event_overlaps_window(event, time_window):
                 continue
-            candidates.append(event)
-        if not candidates:
+            allowed_indices.append(idx)
+            allowed_set.add(idx)
+        if not allowed_indices:
             return []
 
-        corpus = [tokenize(self._search_text(event)) for event in candidates]
-        scores = bm25plus_scores(corpus, query_tokens)
-        max_positive = max((float(score) for score in scores if score > 0), default=0.0)
-        coverage = _coverage(content_terms(query), corpus)
+        total = len(allowed_indices)
+        average = (sum(doc_lengths[idx] for idx in allowed_indices) / total) or 1.0
+        k1, b, delta = 1.5, 0.75, 1.0
+
+        raw_scores: dict[int, float] = {}
+        for term in query_tokens:
+            term_postings = postings.get(term)
+            if not term_postings:
+                continue
+            filtered = [(idx, freq) for idx, freq in term_postings if idx in allowed_set]
+            if not filtered:
+                continue
+            idf = math.log((total + 1) / len(filtered))
+            for idx, frequency in filtered:
+                norm = k1 * (1 - b + b * doc_lengths[idx] / average)
+                raw_scores[idx] = raw_scores.get(idx, 0.0) + idf * (
+                    delta + frequency * (k1 + 1) / (norm + frequency)
+                )
+
+        # Include any non-lexical matches that match exact query dates when reranking.
+        candidate_hit_ids = set(raw_scores.keys())
+        if rerank:
+            for dstr in _DATE_RE.findall(query):
+                for idx in date_postings.get(dstr, ()):
+                    if idx in allowed_set:
+                        candidate_hit_ids.add(idx)
+
+        max_positive = max((score for score in raw_scores.values() if score > 0), default=0.0)
+        q_terms = content_terms(query)
+        coverage_fn = _coverage_from_sets(q_terms, [doc_token_sets[idx] for idx in allowed_indices], allowed_indices)
+        half_life = (
+            recency_half_life_days
+            if recency_half_life_days is not None
+            else self._recency_half_life_days
+        )
         results = []
-        for index, (event, raw_score) in enumerate(zip(candidates, scores)):
-            raw = float(raw_score)
+        for idx in candidate_hit_ids:
+            event = events[idx]
+            raw = float(raw_scores.get(idx, 0.0))
             lexical = raw / max_positive if max_positive else 0.0
             adjustment, reasons = self._rule_adjustment(event, query, query_tokens) if rerank else (0.0, [])
+            if half_life is not None and half_life > 0:
+                eff_date = event.date
+                if not eff_date:
+                    m = _DATE_RE.search(event.content) or _DATE_RE.search(" ".join(event.headings))
+                    eff_date = m.group(0) if m else ""
+                rec_bonus = recency_boost(eff_date, half_life_days=float(half_life))
+                if rec_bonus > 0:
+                    adjustment += rec_bonus
+                    reasons = [*reasons, f"recency={rec_bonus:.3f}"]
             final = lexical + adjustment
             if lexical <= 0 and adjustment <= 0.02:
                 continue
@@ -481,12 +587,37 @@ class MemoryBM25Index:
                 "lexical_score": round(lexical, 6),
                 "rule_adjustment": round(adjustment, 6),
                 "final_score": round(final, 6),
-                "coverage": round(coverage(index), 4),
+                "coverage": round(coverage_fn(idx), 4),
                 "rule_features": reasons,
             })
 
         results.sort(key=lambda row: (-row["final_score"], row["path"], row["line"], row["event_id"]))
         return results[: max(1, min(int(top_k), 50))]
+
+
+def _coverage_from_sets(
+    terms: list[str],
+    documents: list[set[str]],
+    doc_indices: list[int],
+):
+    total = len(documents)
+    weights = {}
+    for term in terms:
+        frequency = sum(term in document for document in documents)
+        if frequency:
+            weights[term] = math.log(1 + total / frequency)
+    whole = sum(weights.values())
+    doc_by_idx = dict(zip(doc_indices, documents))
+
+    def share(doc_index: int) -> float:
+        if not whole:
+            return 0.0
+        document = doc_by_idx.get(doc_index)
+        if not document:
+            return 0.0
+        return sum(w for term, w in weights.items() if term in document) / whole
+
+    return share
 
 
 def _coverage(terms: list[str], corpus: list[list[str]]):

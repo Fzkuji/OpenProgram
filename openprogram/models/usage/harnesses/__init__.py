@@ -44,7 +44,7 @@ def store() -> Store:
     return _store
 
 
-def scan() -> None:
+def scan(yield_s: float = 0.0) -> None:
     """Read every file that changed since the last scan."""
     global _last_scan
     with _scan_lock:
@@ -53,7 +53,7 @@ def scan() -> None:
         with st.connection() as conn:
             for reader in READERS:
                 try:
-                    _scan_reader(st, conn, reader, began)
+                    _scan_reader(st, conn, reader, began, yield_s=yield_s)
                 except Exception:
                     _log.warning("reading %s sessions failed", reader.LABEL, exc_info=True)
             st.prune(conn, began)
@@ -64,7 +64,7 @@ def scan() -> None:
             _log.info("third-party harness scan took %.1f s", took)
 
 
-def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
+def _scan_reader(st: Store, conn, reader: ModuleType, now: float, *, yield_s: float = 0.0) -> None:
     """Each changed file's new lines into the index. A reader with its own ``read`` (one
     whose file is rewritten, or counts what other files say: Antigravity's) decides what
     changed and hands its lines whole."""
@@ -93,6 +93,8 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
             batch = Batch(agent=reader.AGENT)
             reader.parse(path, read.lines, state, batch, main)
             st.apply(conn, batch, path, read.mark, state)
+            if yield_s > 0:
+                time.sleep(yield_s)
         names = getattr(reader, "titles", None)
         if names is not None:
             _apply_titles(st, conn, reader, home)
@@ -147,7 +149,10 @@ def start_warm_scan() -> None:
 
 def _warm() -> None:
     try:
-        scan()
+        time.sleep(5.0)
+        if time.time() - _last_scan < FRESH_S:
+            return
+        scan(yield_s=0.005)
     except Exception:
         _log.warning("third-party harness scan failed", exc_info=True)
 

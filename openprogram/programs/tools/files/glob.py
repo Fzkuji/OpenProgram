@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
-import glob as _glob
 import os
+import shutil
+import subprocess
 
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
+
+_SKIP_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+})
 
 
 _DESCRIPTION = (
@@ -15,6 +31,8 @@ _DESCRIPTION = (
     "\n"
     "- Use this instead of `find` or `ls` for file discovery.\n"
     "- Supports recursive `**` and standard glob syntax.\n"
+    "- Respects `.gitignore` and skips build/vendor dirs (`node_modules`, `.venv`, `.git`) "
+    "by default; pass `include_ignored=true` to include ignored/hidden files.\n"
     "- `path` defaults to cwd.\n"
     "- ALWAYS scope `path` to the smallest known project / target "
     "root. Do not glob `$HOME` or `/` — recursive `**` over a home "
@@ -39,6 +57,55 @@ def _is_dangerous_root(root: str) -> bool:
     return False
 
 
+def _safe_mtime(path: str) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
+def _discover_with_rg(root: str, pattern: str, *, include_ignored: bool) -> list[str] | None:
+    if not shutil.which("rg"):
+        return None
+    cmd = ["rg", "--files", "--color=never"]
+    if include_ignored:
+        cmd.extend(["--no-ignore", "--hidden"])
+    cmd.extend(["--glob", pattern, "--", root])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    out: list[str] = []
+    for line in proc.stdout.splitlines():
+        if not line:
+            continue
+        out.append(line if os.path.isabs(line) else os.path.join(root, line))
+    return out
+
+
+def _discover_with_walk(root: str, pattern: str, *, include_ignored: bool) -> list[str]:
+    from ._remote import _glob_regex
+
+    pat_norm = pattern.replace("\\", "/")
+    pat_parts = set(pat_norm.split("/"))
+    regex = _glob_regex(pat_norm)
+    matches: list[str] = []
+    for cur_root, dirs, files in os.walk(root):
+        if not include_ignored:
+            dirs[:] = [
+                d for d in dirs
+                if d in pat_parts or d not in _SKIP_DIRS
+            ]
+        for fname in files:
+            fp = os.path.join(cur_root, fname)
+            rel = os.path.relpath(fp, root).replace(os.sep, "/")
+            if regex.match(rel):
+                matches.append(fp)
+    return matches
+
+
 @function(
     name="glob",
     accept_edits_safe=True,   # acceptEdits 档下自动放行（只读）
@@ -46,18 +113,26 @@ def _is_dangerous_root(root: str) -> bool:
     toolset=["core", "research"],
     path_params={"path": "read"},
 )
-def glob_tool(pattern: str, path: str | None = None) -> str:
+def glob_tool(
+    pattern: str,
+    path: str | None = None,
+    include_ignored: bool = False,
+) -> str:
     """Find files matching a glob pattern.
 
     Args:
         pattern: Glob pattern, e.g. "**/*.py" or "src/*.ts".
         path: Directory to search in. Absolute path. Defaults to cwd.
+        include_ignored: Include gitignored and hidden files. Default false.
     """
-    from ._remote import remote_target
+    from ._remote import is_mesh_uri, mesh_glob, remote_target
     _remote_fs = remote_target()
     if _remote_fs is not None:
         from . import _remote
-        return _remote.glob(_remote_fs, pattern, path)
+        return _remote.glob(_remote_fs, pattern, path, include_ignored=include_ignored)
+    if is_mesh_uri(path):
+        assert path is not None
+        return mesh_glob(pattern, path, include_ignored=include_ignored)
     from openprogram.state.worktree.path_resolve import resolve_root
     root, outside_warning = resolve_root(path)
     if not os.path.isabs(root):
@@ -93,22 +168,26 @@ def glob_tool(pattern: str, path: str | None = None) -> str:
             f"escape it, got {pattern!r}"
         )
 
-    full_pattern = os.path.join(root, pattern)
-    matches = _glob.glob(full_pattern, recursive=True)
+    matches = _discover_with_rg(root, pattern, include_ignored=include_ignored)
+    if matches is None:
+        matches = _discover_with_walk(root, pattern, include_ignored=include_ignored)
     root_real = os.path.realpath(root)
     inside = []
     for m in matches:
         if not os.path.isfile(m):
             continue
         real = os.path.realpath(m)
-        if real == root_real or real.startswith(root_real + os.sep):
-            inside.append(m)
+        try:
+            if os.path.commonpath([root_real, real]) == root_real:
+                inside.append(m)
+        except ValueError:
+            continue
     matches = inside
     # A filename list is itself the leak for `~/.ssh/**` and friends.
     denied = read_denier()
     if denied is not None:
         matches = [m for m in matches if not denied(m)]
-    matches.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    matches.sort(key=_safe_mtime, reverse=True)
 
     lead = f"{outside_warning}\n" if outside_warning else ""
     if not matches:

@@ -112,3 +112,130 @@ def truncate(lines: list[str], limit: int, noun: str) -> str:
         return "\n".join(lines)
     remainder = len(lines) - limit
     return "\n".join(lines[:limit] + [f"... {remainder} more {noun} not shown"])
+
+
+_MESH_SYMBOL_KIND = {
+    1: "File", 2: "Module", 3: "Namespace", 4: "Package", 5: "Class",
+    6: "Method", 7: "Property", 8: "Field", 9: "Constructor", 10: "Enum",
+    11: "Interface", 12: "Function", 13: "Variable", 14: "Constant",
+    15: "String", 16: "Number", 17: "Boolean", 18: "Array", 19: "Object",
+    20: "Key", 21: "Null", 22: "EnumMember", 23: "Struct", 24: "Event",
+    25: "Operator", 26: "TypeParameter",
+}
+_MESH_SEVERITY = {1: "error", 2: "warning", 3: "info", 4: "hint"}
+
+
+def _flatten_mesh_doc_symbols(items: list[dict], *, depth: int = 0) -> list[str]:
+    lines: list[str] = []
+    indent = "  " * depth
+    for sym in items:
+        if not isinstance(sym, dict):
+            continue
+        name = str(sym.get("name") or "?")
+        kind = _MESH_SYMBOL_KIND.get(int(sym.get("kind") or 0), "Symbol")
+        if "selectionRange" in sym or "range" in sym:
+            span = sym.get("selectionRange") or sym.get("range") or {}
+            line_num = int((span.get("start") or {}).get("line", 0)) + 1
+            detail = f" — {sym['detail']}" if sym.get("detail") else ""
+            lines.append(f"{indent}[{kind}] {name} (line {line_num}){detail}")
+            children = sym.get("children") or []
+            if isinstance(children, list) and children:
+                lines.extend(_flatten_mesh_doc_symbols(children, depth=depth + 1))
+        else:
+            loc = sym.get("location") or {}
+            line_num = int(((loc.get("range") or {}).get("start") or {}).get("line", 0)) + 1
+            lines.append(f"[{kind}] {name} (line {line_num})")
+    return lines
+
+
+def mesh_lsp_query(
+    lsp_action: str,
+    file_uri: str,
+    *,
+    line: int = 1,
+    column: int = 1,
+    query: str = "",
+) -> str | None:
+    """Execute an LSP query over a ``mesh://`` URI via the remote node's warm LanguageServer."""
+    if not isinstance(file_uri, str) or not file_uri.strip().startswith("mesh://"):
+        return None
+    from openprogram.host.backend.mesh import format_mesh_uri
+    from openprogram.programs.tools.files._remote import _mesh_backend
+
+    try:
+        backend, target, canon = _mesh_backend(file_uri)
+        if not target.rel_path:
+            return f"Error: mesh LSP URI must include a file path: {file_uri!r}"
+        res = backend.lsp_query(
+            lsp_action,
+            target.rel_path,
+            line=line,
+            column=column,
+            query=query,
+        )
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error: {exc}"
+
+    if res.get("unavailable"):
+        return str(res["unavailable"])
+
+    act = str(lsp_action).strip().lower()
+    if act in {"definition", "references"}:
+        locs = res.get("locations") or []
+        if not locs:
+            noun = "definition" if act == "definition" else "references"
+            return f"No {noun} found for the symbol at {canon}:{line}:{column}"
+        rows: list[str] = []
+        for loc in locs:
+            if not isinstance(loc, dict):
+                continue
+            rel = str(loc.get("path") or "").strip()
+            try:
+                loc_str = format_mesh_uri(target.node_id, target.project_id, rel) if rel else "?"
+            except ValueError:
+                loc_str = rel or "?"
+            rows.append(f"{loc_str}:{int(loc.get('line') or 1)}:{int(loc.get('column') or 1)}")
+        if act == "references":
+            hdr = f"{len(rows)} reference{'s' if len(rows) != 1 else ''}"
+            return hdr + "\n" + truncate(rows, MAX_LOCATIONS, "references")
+        return truncate(rows, MAX_LOCATIONS, "definitions")
+
+    if act == "diagnostics":
+        diags = res.get("diagnostics") or []
+        name = os.path.basename(target.rel_path) or target.rel_path
+        if not diags:
+            return f"No diagnostics for {name}"
+        lines = []
+        for d in diags:
+            if not isinstance(d, dict):
+                continue
+            sev = _MESH_SEVERITY.get(int(d.get("severity") or 1), "error")
+            src = str(d.get("source") or "").strip()
+            suffix = f" [{src}]" if src else ""
+            lines.append(
+                f"{int(d.get('line') or 1)}:{int(d.get('column') or 1)} "
+                f"{sev}: {str(d.get('message') or '')}{suffix}"
+            )
+        hdr = f"{name}: {len(lines)} diagnostic{'s' if len(lines) != 1 else ''}"
+        return hdr + "\n" + truncate(lines, MAX_DIAGNOSTICS, "diagnostics")
+
+    if act == "hover":
+        txt = str(res.get("hover") or "").strip()
+        return txt if txt else f"No hover info at {canon}:{line}:{column}"
+
+    if str(query or "").strip():
+        syms = res.get("symbols") or []
+        if not syms:
+            return f"No workspace symbols matching {query!r}"
+        entries = []
+        for s in syms:
+            if not isinstance(s, dict):
+                continue
+            kind = _MESH_SYMBOL_KIND.get(int(s.get("kind") or 0), "Symbol")
+            entries.append(f"[{kind}] {s.get('name') or '?'} — {s.get('path') or '?'}:{int(s.get('line') or 1)}")
+        return truncate(entries, MAX_LOCATIONS, "symbols")
+
+    doc_syms = res.get("document_symbols") or []
+    if not doc_syms:
+        return f"No symbols found in {canon}"
+    return truncate(_flatten_mesh_doc_symbols(doc_syms), MAX_LOCATIONS, "symbols")

@@ -37,6 +37,45 @@ def branch_key(req: Any) -> str:
     return str(getattr(req, "branch_id", None) or "main")
 
 
+def _is_helper_root_message(message: Any, *, session_id: str = "") -> bool:
+    """Whether ``message`` opened a same-session helper branch via ``agent()``.
+
+    Cross-session ``send_message`` turns land with ``origin == "agent_delivery"``,
+    and standalone sessions created via ``agent(new_session=True)`` start their
+    own session root from another session with no predecessor; both continue
+    the target conversation's branch rather than opening an isolated helper.
+    """
+    if not isinstance(message, dict) or not message.get("id"):
+        return False
+    origin = message.get("origin") or message.get("message_origin")
+    if origin == "agent_delivery":
+        return False
+    if message.get("spawn_branch_root"):
+        return True
+    if message.get("source") == "agent_spawn":
+        from_session = str(message.get("spawned_from_session") or "")
+        pred = message.get("predecessor")
+        if from_session and session_id and from_session != session_id and pred in (None, "", "ROOT"):
+            return False
+        return True
+    return False
+
+
+def thread_key(req: Any, history: list[dict] | None) -> str:
+    """Where the turn's harness thread is kept: its branch, or ``agent:<root_msg_id>``
+    for a helper started beside its caller's branch via the ``agent`` tool."""
+    sid = str(getattr(req, "session_id", None) or "")
+    spawned = [m for m in (history or []) if _is_helper_root_message(m, session_id=sid)]
+    if spawned:
+        return f"agent:{spawned[-1]['id']}"
+    if (getattr(req, "advance_head", True) is False
+            and getattr(req, "source", None) == "agent_spawn"
+            and getattr(req, "message_origin", None) != "agent_delivery"
+            and getattr(req, "user_msg_id", None)):
+        return f"agent:{req.user_msg_id}"
+    return branch_key(req)
+
+
 def _ids(history: list[dict]) -> list[str]:
     return [str(message.get("id") or "") for message in history]
 

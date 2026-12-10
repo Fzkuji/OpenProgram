@@ -13,18 +13,31 @@ from typing import Any, Awaitable, Callable
 
 def trusted_runtime_actor(scope, *, surface: str | None = None) -> dict | None:
     """Resolve runtime-control authority from authenticated transport state."""
-    from openprogram.state.authority import normalize_authority
+    from openprogram.state.authority import authority_has_scope, normalize_authority
 
     state = scope.get("state") if isinstance(scope, dict) else None
     authority = state.get("authority") if isinstance(state, dict) else None
     actor = normalize_authority(authority)
-    if not actor or actor.get("authority_tier") != "owner":
+    if not actor:
+        return None
+    if isinstance(authority, dict) and authority.get("speaker_kind") == "api_key":
+        if not authority_has_scope(authority, "executions:write"):
+            return None
+    elif actor.get("authority_tier") != "owner":
         return None
     if isinstance(authority, dict):
         for field in ("project_ids", "session_ids", "execution_actions"):
             value = authority.get(field)
             if isinstance(value, (list, tuple, frozenset, set)):
                 actor[field] = tuple(str(item) for item in value)
+        ws_id = authority.get("workspace_id")
+        if isinstance(ws_id, str) and ws_id.strip():
+            ws_norm = ws_id.strip()
+            existing = actor.get("project_ids")
+            if existing is None:
+                actor["project_ids"] = (ws_norm,)
+            else:
+                actor["project_ids"] = tuple(p for p in existing if p == ws_norm)
     if surface is not None:
         actor["surface"] = surface
     return actor

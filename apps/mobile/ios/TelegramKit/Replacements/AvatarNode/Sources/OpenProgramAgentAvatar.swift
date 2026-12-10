@@ -5,6 +5,7 @@ import TelegramCore
 
 public struct OpenProgramAgentAvatarSnapshot: Equatable {
     public let id: String
+    public let about: String
     public let alwaysOn: Bool
     public let avatarKind: String?
     public let avatarShape: String?
@@ -13,6 +14,7 @@ public struct OpenProgramAgentAvatarSnapshot: Equatable {
 
     public init(
         id: String,
+        about: String = "",
         alwaysOn: Bool,
         avatarKind: String?,
         avatarShape: String?,
@@ -20,6 +22,7 @@ public struct OpenProgramAgentAvatarSnapshot: Equatable {
         avatarFile: String?
     ) {
         self.id = id
+        self.about = about
         self.alwaysOn = alwaysOn
         self.avatarKind = avatarKind
         self.avatarShape = avatarShape
@@ -35,6 +38,7 @@ public enum OpenProgramBotAvatarContent: Equatable {
 
 public struct OpenProgramBotAvatarSpec: Equatable {
     public let agentId: String
+    public let about: String
     public let alwaysOn: Bool
     public let content: OpenProgramBotAvatarContent
 }
@@ -239,6 +243,7 @@ public enum OpenProgramAgentAvatar {
             if snapshot.avatarKind == "upload", let file = snapshot.avatarFile, !file.isEmpty {
                 return OpenProgramBotAvatarSpec(
                     agentId: snapshot.id,
+                    about: snapshot.about,
                     alwaysOn: snapshot.alwaysOn,
                     content: .upload(file: file)
                 )
@@ -249,6 +254,7 @@ public enum OpenProgramAgentAvatar {
             let colorHex = self.colors[colorKey] ?? self.colors["blue"]!
             return OpenProgramBotAvatarSpec(
                 agentId: snapshot.id,
+                about: snapshot.about,
                 alwaysOn: snapshot.alwaysOn,
                 content: .character(shape: shape, colorHex: colorHex)
             )
@@ -257,6 +263,7 @@ public enum OpenProgramAgentAvatar {
         let look = self.defaultLook(for: fallbackId)
         return OpenProgramBotAvatarSpec(
             agentId: fallbackId,
+            about: "",
             alwaysOn: false,
             content: .character(shape: look.shape, colorHex: self.colors[look.color] ?? self.colors["blue"]!)
         )
@@ -310,9 +317,14 @@ public enum OpenProgramAgentAvatar {
         let (x0, y0, x1, y1) = extent
         let width = max((x1 - x0) / 100.0, 0.01)
         let height = max((y1 - y0) / 100.0, 0.01)
-        let opticalSide: CGFloat = 0.8
-        let maxSide: CGFloat = 0.94
-        let scale = min(opticalSide / sqrt(width * height), maxSide / max(width, height))
+        let diagonal = max(hypot(width, height), 0.01)
+        let opticalSide: CGFloat = 0.64
+        let maxSide: CGFloat = 0.78
+        let maxDiagonal: CGFloat = 0.90
+        let scale = min(
+            opticalSide / sqrt(width * height),
+            min(maxSide / max(width, height), maxDiagonal / diagonal)
+        )
         let left = 0.5 - scale * (x0 + x1) / 200.0
         let top = 0.5 - scale * (y0 + y1) / 200.0
         let slot = min(bounds.width, bounds.height)
@@ -652,7 +664,7 @@ public final class OpenProgramBotAvatarLayer: CALayer {
         case let .upload(file):
             if let image = OpenProgramAgentAvatar.cachedUploadImage(for: file) {
                 let minSide = min(bounds.width, bounds.height)
-                let radius: CGFloat = minSide >= 36.0 ? 10.0 : (minSide >= 28.0 ? 8.0 : 5.0)
+                let radius: CGFloat = minSide * 0.5
                 self.uploadLayer.frame = bounds
                 self.uploadLayer.cornerRadius = radius
                 self.uploadLayer.contents = image.cgImage

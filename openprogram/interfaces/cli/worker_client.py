@@ -52,7 +52,15 @@ def request(endpoint, method: str, path: str,
     try:
         with opener.open(req, timeout=120) as resp:
             text = resp.read().decode("utf-8")
-            return resp.status, (json.loads(text) if text else None)
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "ndjson" in ctype or "text/plain" in ctype or "text/csv" in ctype:
+                return resp.status, text
+            if not text:
+                return resp.status, None
+            try:
+                return resp.status, json.loads(text)
+            except json.JSONDecodeError:
+                return resp.status, text
     except urllib.error.HTTPError as e:
         text = e.read().decode("utf-8", errors="replace")
         try:

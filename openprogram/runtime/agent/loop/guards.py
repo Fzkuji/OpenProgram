@@ -97,19 +97,47 @@ class _RepeatedTextGuard:
         self._pending_check_bytes = 0
 
     def _is_repeated_suffix(self) -> bool:
-        tail_bytes = len(self._tail.encode("utf-8"))
-        if tail_bytes < self._min_total_bytes:
+        tail = self._tail
+        n = len(tail)
+        if n < self._min_period_chars * self._min_count:
             return False
-        max_period = min(self._max_period_chars, len(self._tail) // self._min_count)
+        rev = tail[::-1]
+        max_period = min(self._max_period_chars, n // self._min_count)
+        if max_period < self._min_period_chars:
+            return False
+
+        # Z-algorithm on reversed tail: z[p] is the LCP of rev and rev[p:],
+        # so tail ends with a period of length p repeated (1 + z[p] // p) times.
+        z = [0] * n
+        left = right = 0
+        for i in range(1, n):
+            if i < right:
+                z[i] = min(right - i, z[i - left])
+            while i + z[i] < n and rev[z[i]] == rev[i + z[i]]:
+                z[i] += 1
+            if i + z[i] > right:
+                left, right = i, i + z[i]
+
+        is_ascii = rev.isascii()
+        if is_ascii:
+            if n < self._min_total_bytes:
+                return False
+            for period_chars in range(self._min_period_chars, max_period + 1):
+                reps = 1 + z[period_chars] // period_chars
+                if reps >= self._min_count and reps * period_chars >= self._min_total_bytes:
+                    return True
+            return False
+
+        pref = [0] * (max_period + 1)
+        acc = 0
+        for idx in range(max_period):
+            ch = rev[idx]
+            acc += 1 if ord(ch) < 0x80 else len(ch.encode("utf-8"))
+            pref[idx + 1] = acc
         for period_chars in range(self._min_period_chars, max_period + 1):
-            unit = self._tail[-period_chars:]
-            previous = self._tail[-2 * period_chars : -period_chars]
-            if unit != previous:
-                continue
-            unit_bytes = len(unit.encode("utf-8"))
-            count = max(self._min_count, (self._min_total_bytes + unit_bytes - 1) // unit_bytes)
-            repeated = unit * count
-            if len(repeated.encode("utf-8")) >= self._min_total_bytes and self._tail.endswith(repeated):
+            unit_bytes = pref[period_chars]
+            reps = 1 + z[period_chars] // period_chars
+            if reps >= self._min_count and reps * unit_bytes >= self._min_total_bytes:
                 return True
         return False
 

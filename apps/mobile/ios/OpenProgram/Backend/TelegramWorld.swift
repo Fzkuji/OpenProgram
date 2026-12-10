@@ -27,8 +27,9 @@ final class TelegramWorld {
         var avatarFile: String?
     }
 
-    struct AgentSnapshot {
+    struct AgentSnapshot: Codable, Equatable {
         let id: String
+        let about: String
         let alwaysOn: Bool
         let avatarKind: String?
         let avatarShape: String?
@@ -37,29 +38,58 @@ final class TelegramWorld {
     }
 
     private static let agentSnapshotLock = NSLock()
+    private static let agentSnapshotsDefaultsKey = "openprogram.agentSnapshots.v1"
+    private static var agentSnapshotsLoaded = false
     private static var cachedAgentSnapshots: [Int64: AgentSnapshot] = [:]
+
+    private static func ensureAgentSnapshotsLoadedLocked() {
+        guard !self.agentSnapshotsLoaded else {
+            return
+        }
+        self.agentSnapshotsLoaded = true
+        guard let data = UserDefaults.standard.data(forKey: self.agentSnapshotsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: AgentSnapshot].self, from: data) else {
+            return
+        }
+        var map: [Int64: AgentSnapshot] = [:]
+        for (key, value) in decoded {
+            if let userId = Int64(key) {
+                map[userId] = value
+            }
+        }
+        self.cachedAgentSnapshots = map
+    }
 
     static func agentSnapshot(userId: Int64) -> AgentSnapshot? {
         self.agentSnapshotLock.lock()
         defer { self.agentSnapshotLock.unlock() }
+        self.ensureAgentSnapshotsLoadedLocked()
         return self.cachedAgentSnapshots[userId]
     }
 
     private static func updateAgentSnapshotCache(_ agents: [Agent]) {
         var map: [Int64: AgentSnapshot] = [:]
+        var encodedMap: [String: AgentSnapshot] = [:]
         for agent in agents {
-            map[agent.user] = AgentSnapshot(
+            let snapshot = AgentSnapshot(
                 id: agent.id,
+                about: agent.about,
                 alwaysOn: agent.alwaysOn,
                 avatarKind: agent.avatarKind,
                 avatarShape: agent.avatarShape,
                 avatarColor: agent.avatarColor,
                 avatarFile: agent.avatarFile
             )
+            map[agent.user] = snapshot
+            encodedMap[String(agent.user)] = snapshot
         }
         self.agentSnapshotLock.lock()
+        self.agentSnapshotsLoaded = true
         self.cachedAgentSnapshots = map
         self.agentSnapshotLock.unlock()
+        if let data = try? JSONEncoder().encode(encodedMap) {
+            UserDefaults.standard.set(data, forKey: self.agentSnapshotsDefaultsKey)
+        }
     }
 
     struct Row {
@@ -548,6 +578,15 @@ final class TelegramWorld {
             }
             self.agentsRead = true
             self.rebuild()
+            if !self.agents.isEmpty {
+                let nowSec = Int32(Date().timeIntervalSince1970)
+                let onlineExpiry = nowSec + 365 * 24 * 3600
+                let statusUpdates: [Api.Update] = self.agents.map { agent in
+                    let status: Api.UserStatus = agent.alwaysOn ? .userStatusOnline(.init(expires: onlineExpiry)) : .userStatusEmpty
+                    return .updateUserStatus(.init(userId: agent.user, status: status))
+                }
+                self.changed?(.updates(.init(updates: statusUpdates, users: self.users, chats: [], date: nowSec, seq: 0)))
+            }
         }
     }
 

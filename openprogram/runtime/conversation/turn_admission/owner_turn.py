@@ -60,6 +60,7 @@ def start_owner_turn(
     authority: dict[str, Any] | None = None,
     unattended: bool = False,
     on_event: Callable[[dict], None] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> str:
     """Admit the turn now and run it in the background; return its execution id.
 
@@ -98,6 +99,7 @@ def start_owner_turn(
             authority=authority, unattended=unattended,
             run_config=("thinking_effort", "additional_working_dirs"),
             tools_override=tools, quiet_finish=quiet_finish, automation=automation,
+            attachments=attachments,
         )
 
         def sink(frame: dict) -> None:
@@ -113,8 +115,13 @@ def start_owner_turn(
         run_slot.release(session_id, msg_id)
         raise
 
+    from openprogram.models.usage.context import apply_snapshot, reset_snapshot, snapshot
+
+    usage_ctx_snapshot = snapshot()
+
     def activate():
         result = None
+        usage_token = apply_snapshot(usage_ctx_snapshot)
         try:
             activated = asyncio.run(adapter.activate(admission))
             # ``None``: a stop reached the turn before it ran; no result.
@@ -122,6 +129,7 @@ def start_owner_turn(
         except Exception:
             adapter.fail_admission(admission, reason_code=reason_code)
         finally:
+            reset_snapshot(usage_token)
             run_slot.finish(session_id, msg_id, execution_id=admission.execution_id)
         if on_done is not None:
             on_done(result)

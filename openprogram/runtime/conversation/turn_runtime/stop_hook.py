@@ -44,6 +44,8 @@ def continue_stop_hook_turns(
     run_turn: Callable,
     on_event: Optional[Callable] = None,
     cancel_event: Any = None,
+    execution_context: dict | None = None,
+    max_continuations: int | None = None,
 ) -> Any:
     """Ask the ``turn.stop`` gate; while denied, run one more turn via
     ``run_turn`` (the dispatcher's single-turn primitive) and ask again.
@@ -55,7 +57,13 @@ def continue_stop_hook_turns(
     prev_req = req
     used = 0
     while True:
-        if getattr(result, "failed", False):
+        if (
+            getattr(result, "failed", False)
+            or getattr(result, "stopped", False)
+            or getattr(result, "_execution_safe_point_handoff", False)
+        ):
+            return result
+        if max_continuations is not None and used >= max_continuations:
             return result
         if _is_cancelled(prev_req.session_id, cancel_event):
             return result
@@ -90,7 +98,15 @@ def continue_stop_hook_turns(
             detached=detached_from_window(prev_req),
             **runtime_authority(prev_req, "hook_continue"),
         )
-        result = run_turn(next_req, on_event=on_event,
-                          cancel_event=cancel_event)
+        turn_kwargs: dict[str, Any] = {
+            "on_event": on_event,
+            "cancel_event": cancel_event,
+        }
+        if execution_context is not None:
+            hook = execution_context.get("safe_point_hook")
+            if hook is not None and callable(getattr(hook, "reset_turn", None)):
+                hook.reset_turn()
+            turn_kwargs["execution_context"] = execution_context
+        result = run_turn(next_req, **turn_kwargs)
         used += 1
         prev_req = next_req

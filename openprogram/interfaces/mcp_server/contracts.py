@@ -30,12 +30,24 @@ def _object(
     return schema
 
 
-_RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    ("sessions_list", "List recent OpenProgram sessions.", _object({})),
+_RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any], dict[str, Any], dict[str, bool]], ...] = (
+    (
+        "sessions_list",
+        "List recent OpenProgram sessions.",
+        _object({}),
+        {
+            "type": "object",
+            "properties": {"sessions": {"type": "array"}},
+            "required": ["sessions"],
+        },
+        {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
+    ),
     (
         "session_get",
         "Read the active branch of one OpenProgram session.",
         _object({"session_id": _NON_BLANK_STRING}, ["session_id"]),
+        {"type": "object"},
+        {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
     ),
     (
         "prompt_send",
@@ -44,13 +56,36 @@ _RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             {"prompt": _NON_BLANK_STRING, "session_id": _NON_BLANK_STRING},
             ["prompt"],
         ),
+        {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string"},
+                "text": {"type": "string"},
+                "assistant_msg_id": {"type": "string"},
+                "failed": {"type": "boolean"},
+            },
+            "required": ["session_id", "text", "assistant_msg_id", "failed"],
+        },
+        {"readOnlyHint": False, "idempotentHint": False, "openWorldHint": True},
     ),
     (
         "prompt_cancel",
         "Cancel an active MCP-owned prompt.",
         _object({"session_id": _NON_BLANK_STRING}, ["session_id"]),
+        {"type": "object"},
+        {"readOnlyHint": False, "idempotentHint": True, "openWorldHint": False},
     ),
-    ("tools_list", "List Runtime tools exposed to this MCP client.", _object({})),
+    (
+        "tools_list",
+        "List Runtime tools exposed to this MCP client.",
+        _object({}),
+        {
+            "type": "object",
+            "properties": {"tools": {"type": "array"}},
+            "required": ["tools"],
+        },
+        {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
+    ),
     (
         "tool_call",
         "Call one Runtime tool exposed to this MCP client.",
@@ -61,24 +96,33 @@ _RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             },
             ["name"],
         ),
+        {"type": "object"},
+        {"readOnlyHint": False, "idempotentHint": False, "openWorldHint": True},
     ),
 )
 
 _TOOL_DEFINITIONS = tuple(
-    (name, description, json.dumps(schema, separators=(",", ":")))
-    for name, description, schema in _RAW_TOOL_DEFINITIONS
+    (
+        name,
+        description,
+        json.dumps(schema, separators=(",", ":")),
+        json.dumps(output_schema, separators=(",", ":")),
+        annotations,
+    )
+    for name, description, schema, output_schema, annotations in _RAW_TOOL_DEFINITIONS
 )
 del _RAW_TOOL_DEFINITIONS
 
 _VALIDATORS = MappingProxyType(
     {
         name: Draft202012Validator(json.loads(schema_json))
-        for name, _, schema_json in _TOOL_DEFINITIONS
+        for name, _, schema_json, _, _ in _TOOL_DEFINITIONS
     }
 )
 
-for _, _, _schema_json in _TOOL_DEFINITIONS:
+for _, _, _schema_json, _out_schema_json, _ in _TOOL_DEFINITIONS:
     Draft202012Validator.check_schema(json.loads(_schema_json))
+    Draft202012Validator.check_schema(json.loads(_out_schema_json))
 
 
 def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
@@ -87,9 +131,34 @@ def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
             name=name,
             description=description,
             inputSchema=json.loads(schema_json),
+            outputSchema=json.loads(out_schema_json),
+            annotations=mcp_types.ToolAnnotations(**annotations),
         )
-        for name, description, schema_json in _TOOL_DEFINITIONS
+        for name, description, schema_json, out_schema_json, annotations in _TOOL_DEFINITIONS
     )
+
+
+def build_structured_content(tool_name: str, result: Any) -> dict[str, Any] | None:
+    """Project valid JSON tool output into an MCP 2025-11-25 ``structuredContent`` object."""
+    if getattr(result, "is_error", False):
+        return None
+    content = getattr(result, "content", None) or ()
+    if not content:
+        return None
+    raw_text = getattr(content[0], "text", None)
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        return None
+    if tool_name == "sessions_list" and isinstance(parsed, list):
+        return {"sessions": parsed}
+    if tool_name == "tools_list" and isinstance(parsed, list):
+        return {"tools": parsed}
+    if isinstance(parsed, dict):
+        return parsed
+    return {"value": parsed}
 
 
 def _error(code: int, message: str) -> McpError:
@@ -158,4 +227,4 @@ def validate_tool_call(
     return normalized
 
 
-__all__ = ["get_mcp_tools", "validate_tool_call"]
+__all__ = ["build_structured_content", "get_mcp_tools", "validate_tool_call"]

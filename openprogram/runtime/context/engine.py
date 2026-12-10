@@ -382,6 +382,7 @@ class DefaultContextEngine(ContextEngine):
         model: Any,
         window: int,
         trigger: str,
+        cut_idx: int,
         keep_recent_tokens: Optional[int],
         cancel_event: Optional[threading.Event],
         held_as: Any,
@@ -396,12 +397,14 @@ class DefaultContextEngine(ContextEngine):
             from openprogram.runtime.context.compaction.fork import fork_source
             from openprogram.runtime.context.compaction.prompts import FORK_SUMMARY_PROMPT
             cap = int(getattr(self.summarizer, "max_summary_tokens", 0) or 20_000)
+            covered_for_fork = covered_chain_ids(history[:cut_idx]) if cut_idx > 0 else ()
             fork = fork_source(
                 session_id,
                 getattr(view, "rendered_ids", None) or (),
                 model,
                 prompt=FORK_SUMMARY_PROMPT,
                 output_tokens=min(cap, int(getattr(model, "max_tokens", 0) or cap)),
+                covered_ids=covered_for_fork,
             )
 
         try:
@@ -470,6 +473,7 @@ class DefaultContextEngine(ContextEngine):
     def _persist_compaction_outcome(
         self,
         *,
+        db: Any = None,
         session_id: str,
         model: Any,
         history: list[dict],
@@ -508,6 +512,7 @@ class DefaultContextEngine(ContextEngine):
                 "render_role": "user",
             },
             context_window=window,
+            db=db,
             **restored,
         )
         if not summary_id:
@@ -629,7 +634,7 @@ class DefaultContextEngine(ContextEngine):
 
         summary, early = await self._run_compaction_summary(
             session_id=session_id, history=history, view=view, model=model, window=window,
-            trigger=trigger, keep_recent_tokens=keep_recent_tokens, cancel_event=cancel_event,
+            trigger=trigger, cut_idx=cut, keep_recent_tokens=keep_recent_tokens, cancel_event=cancel_event,
             held_as=held_as, default_hold=default_hold, started=started,
             tokens_before=tokens_before, reason=reason,
         )
@@ -651,7 +656,7 @@ class DefaultContextEngine(ContextEngine):
             )
 
         return self._persist_compaction_outcome(
-            session_id=session_id, model=model, history=history, summary=summary,
+            db=db, session_id=session_id, model=model, history=history, summary=summary,
             covers=covers, restored=restored, saved=saved, window=window, trigger=trigger,
             reason=reason, user_initiated=user_initiated, tokens_before=tokens_before,
             started=started, held_as=held_as, default_hold=default_hold, branch=branch,

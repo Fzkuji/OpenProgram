@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from dataclasses import replace
@@ -48,6 +49,11 @@ from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
 
 #: Compactions one turn may run to recover from a context overflow.
 OVERFLOW_COMPACTIONS_PER_TURN = 2
+#: Minimum tool rounds between automatic durable mid-turn compactions so prompt
+#: cache prefixes stay hot instead of compacting on every step.
+MID_TURN_COMPACT_COOLDOWN_ROUNDS = 6
+#: Maximum durable mid-turn compactions permitted in a single long autonomous turn.
+MAX_MID_TURN_COMPACTIONS_PER_TURN = 8
 #: Maximum automatic continuations when a turn repeatedly ends at max_tokens
 #: (stop_reason == "length") without tool calls on uncapped chat turns.
 MAX_LENGTH_CONTINUATIONS = 5
@@ -221,11 +227,12 @@ async def _run_loop_with_recovery(
     # help cannot loop (Codex's "retry once per model step").
     overflow_compactions = 0
     retrying_after_overflow = False
-    mid_turn_compacted = False
+    mid_turn_compactions = 0
+    rounds_since_mid_turn_compact = MID_TURN_COMPACT_COOLDOWN_ROUNDS
 
     async def recover_from_overflow() -> bool:
         """Compact and replace the loop's messages; whether to send again."""
-        nonlocal overflow_compactions, retrying_after_overflow
+        nonlocal overflow_compactions, retrying_after_overflow, rounds_since_mid_turn_compact
         if (config.compact_turn is None or structured_plan is not None
                 or retrying_after_overflow
                 or overflow_compactions >= OVERFLOW_COMPACTIONS_PER_TURN):
@@ -240,6 +247,7 @@ async def _run_loop_with_recovery(
         if current_context._request_compactor is not None:
             current_context._request_compactor.reset_anchors()
         retrying_after_overflow = True
+        rounds_since_mid_turn_compact = 0
         return True
 
     while True:
@@ -252,6 +260,27 @@ async def _run_loop_with_recovery(
         length_continuations = 0
 
         while has_more_tool_calls or len(pending_messages) > 0:
+            from openprogram.state.subagent_envelope import (
+                current_subagent_envelope,
+                get_envelope_tracker,
+            )
+
+            env_tracker = current_subagent_envelope()
+            if env_tracker is None:
+                try:
+                    from openprogram.runtime.execution.run_control import get_current_execution_id
+
+                    exec_id = get_current_execution_id()
+                    if exec_id:
+                        env_tracker = get_envelope_tracker(str(exec_id))
+                except Exception:
+                    env_tracker = None
+            if env_tracker is not None:
+                env_reason = env_tracker.try_consume_turn()
+                if env_reason is not None:
+                    error = RuntimeError(f"Subagent budget envelope exhausted: {env_reason}")
+                    error.retryable = False
+                    raise error
             inner_iterations += 1
             if iteration_cap is not None and inner_iterations > iteration_cap:
                 if pending_validation_error is not None:
@@ -409,6 +438,17 @@ async def _run_loop_with_recovery(
                 has_more_tool_calls = True
                 continue
 
+            if env_tracker is not None and getattr(message, "usage", None) is not None:
+                usage_obj = message.usage
+                raw_tokens = getattr(usage_obj, "total_tokens", None)
+                if raw_tokens is None:
+                    raw_tokens = int(getattr(usage_obj, "input", 0) or 0) + int(
+                        getattr(usage_obj, "output", 0) or 0
+                    )
+                cost_obj = getattr(usage_obj, "cost", None)
+                cost_val = float(getattr(cost_obj, "total", 0.0) or 0.0) if cost_obj is not None else 0.0
+                env_tracker.record_usage(tokens=int(raw_tokens or 0), cost_usd=cost_val)
+
             if (not steered_response and message.stop_reason == "error"
                     and is_context_overflow(message)):
                 # The overflowed response is not part of the turn: it leaves
@@ -539,14 +579,16 @@ async def _run_loop_with_recovery(
                         continue
                     raise error
                 if submit_calls:
-                    from openprogram.models.providers.structured_output import parse_and_validate_json
+                    from openprogram.models.providers.structured_output import (
+                        parse_and_validate_json_with_repair,
+                    )
 
                     validation_output = replace(
                         config.response_format,
                         schema=structured_plan.original_schema,
                     )
                     try:
-                        value = parse_and_validate_json(
+                        value = parse_and_validate_json_with_repair(
                             json.dumps(submit_calls[0].arguments, ensure_ascii=False),
                             validation_output,
                         )
@@ -585,7 +627,9 @@ async def _run_loop_with_recovery(
                 and structured_plan.mode in ("native", "prompt")
                 and not tool_calls
             ):
-                from openprogram.models.providers.structured_output import parse_and_validate_json
+                from openprogram.models.providers.structured_output import (
+                    parse_and_validate_json_with_repair,
+                )
 
                 raw = "".join(
                     block.text for block in message.content
@@ -596,7 +640,7 @@ async def _run_loop_with_recovery(
                     schema=structured_plan.original_schema,
                 )
                 try:
-                    value = parse_and_validate_json(raw, validation_output)
+                    value = parse_and_validate_json_with_repair(raw, validation_output)
                 except Exception as error:
                     if await schedule_structured_repair(error, message):
                         continue
@@ -647,6 +691,10 @@ async def _run_loop_with_recovery(
                 ))
 
             if stop_at_safe_point:
+                with contextlib.suppress(Exception):
+                    from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
+
+                    finalize_turn_bandit_feedback(current_context, final_message=message, tool_results=[])
                 ev_stream.push(AgentEventTurnEnd(message=message, tool_results=[]))
                 ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                 ev_stream.end(new_messages)
@@ -654,6 +702,18 @@ async def _run_loop_with_recovery(
 
             tool_results: list[ToolResultMessage] = []
             if has_more_tool_calls:
+                ctx_window = getattr(config.model, "context_window", None)
+                occupancy_ratio: float | None = None
+                if isinstance(ctx_window, (int, float)) and ctx_window > 0:
+                    try:
+                        from openprogram.runtime.context.token_accounting.tokens import (
+                            estimate_history_tokens,
+                        )
+
+                        est_tokens = estimate_history_tokens(list(current_context.messages))
+                    except Exception:  # noqa: BLE001
+                        est_tokens = sum(len(str(m)) // 4 for m in current_context.messages)
+                    occupancy_ratio = min(1.0, max(0.0, float(est_tokens) / float(ctx_window)))
                 execution = await _execute_tool_calls(
                     current_context.tools,
                     message,
@@ -663,9 +723,10 @@ async def _run_loop_with_recovery(
                     repeat_failures,
                     config.safe_point_hook,
                     round_id=f"turn:{inner_iterations}",
-                    context_window=getattr(config.model, "context_window", None),
+                    context_window=ctx_window,
                     tool_output_weight=getattr(config.model, "tool_output_weight", None),
                     history=current_context.messages,
+                    occupancy_ratio=occupancy_ratio,
                 )
                 tool_results.extend(execution["tool_results"])
                 steering_after_tools = execution.get("steering_messages")
@@ -674,12 +735,41 @@ async def _run_loop_with_recovery(
                     current_context.messages.append(result)
                     new_messages.append(result)
 
-                if execution.get("stop_at_safe_point"):
+                if execution.get("stop_at_safe_point") or execution.get("hook_stop"):
+                    with contextlib.suppress(Exception):
+                        from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
+
+                        finalize_turn_bandit_feedback(
+                            current_context,
+                            final_message=message,
+                            tool_results=tool_results,
+                        )
                     ev_stream.push(AgentEventTurnEnd(message=message, tool_results=tool_results))
                     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
                     ev_stream.end(new_messages)
                     return
 
+            with contextlib.suppress(Exception):
+                from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
+
+                finalize_turn_bandit_feedback(
+                    current_context,
+                    final_message=message,
+                    tool_results=tool_results,
+                )
+            if not has_more_tool_calls and getattr(current_context, "_last_cache_hit", None) is None:
+                with contextlib.suppress(Exception):
+                    from openprogram.runtime.agent.loop.memory_cache_hook import (
+                        extract_and_persist_turn_knowledge,
+                    )
+
+                    await asyncio.to_thread(
+                        extract_and_persist_turn_knowledge,
+                        current_context,
+                        config,
+                        final_message=message,
+                        tool_results=tool_results,
+                    )
             ev_stream.push(AgentEventTurnEnd(message=message, tool_results=tool_results))
 
             if config.stop_after_tool_round and tool_results:
@@ -695,48 +785,64 @@ async def _run_loop_with_recovery(
                 if config.get_steering_messages:
                     pending_messages = await config.get_steering_messages()
 
-            if (config.compact_turn is not None and tool_results and not mid_turn_compacted
-                    and structured_plan is None):
+            if (
+                config.compact_turn is not None
+                and tool_results
+                and structured_plan is None
+            ):
                 # A step boundary: every result of this step is in. When the
-                # next request would pass the automatic threshold, the turn's
-                # history is compacted for good now, once per turn, instead of
-                # being summarised again on every request (Codex's MidTurn).
-                replaced = await config.compact_turn(list(current_context.messages), "mid_turn")
-                if replaced is not None:
-                    current_context.messages = replaced
-                    if current_context._request_compactor is not None:
-                        current_context._request_compactor.reset_anchors()
-                    mid_turn_compacted = True
+                # next request would pass the automatic threshold, compact
+                # durably subject to a round cooldown so prompt-cache prefixes
+                # are preserved between spaced checkpoints on long turns.
+                if (
+                    mid_turn_compactions < MAX_MID_TURN_COMPACTIONS_PER_TURN
+                    and rounds_since_mid_turn_compact >= MID_TURN_COMPACT_COOLDOWN_ROUNDS
+                ):
+                    replaced = await config.compact_turn(list(current_context.messages), "mid_turn")
+                    if replaced is not None:
+                        current_context.messages = replaced
+                        if current_context._request_compactor is not None:
+                            current_context._request_compactor.reset_anchors()
+                        mid_turn_compactions += 1
+                        rounds_since_mid_turn_compact = 0
+                    else:
+                        rounds_since_mid_turn_compact += 1
+                else:
+                    rounds_since_mid_turn_compact += 1
 
+            # Anything the user says mid-turn is progress; otherwise emit a
+            # mid-streak self-correction nudge or end the turn when stuck.
             if pending_messages:
                 quiet.reset()
-            elif config.progress_notes and tool_results and (note := quiet.observe(message)):
-                # For this turn only: it goes to the model after the results and is not kept.
-                current_context.messages.append(
-                    UserMessage(content=note, synthetic_note=True, timestamp=int(time.time() * 1000))
-                )
-
-            # Anything the user says mid-turn is progress; otherwise a round
-            # that repeats the last ones exactly ends the turn with a notice.
-            if pending_messages:
                 tool_loop.reset()
-            elif tool_results and (stuck := tool_loop.observe(message, tool_results)):
-                notice = AssistantMessage(
-                    content=[],
-                    api=config.model.api,
-                    provider=config.model.provider,
-                    model=config.model.id,
-                    stop_reason="error",
-                    error_message=stuck.notice(),
-                    error_retryable=False,
-                    timestamp=int(time.time() * 1000),
-                )
-                ev_stream.push(AgentEventMessageStart(message=notice))
-                ev_stream.push(AgentEventMessageEnd(message=notice))
-                new_messages.append(notice)
-                ev_stream.push(AgentEventAgentEnd(messages=new_messages))
-                ev_stream.end(new_messages)
-                return
+            elif tool_results:
+                if stuck := tool_loop.observe(message, tool_results):
+                    notice = AssistantMessage(
+                        content=[],
+                        api=config.model.api,
+                        provider=config.model.provider,
+                        model=config.model.id,
+                        stop_reason="error",
+                        error_message=stuck.notice(),
+                        error_retryable=False,
+                        timestamp=int(time.time() * 1000),
+                    )
+                    ev_stream.push(AgentEventMessageStart(message=notice))
+                    ev_stream.push(AgentEventMessageEnd(message=notice))
+                    new_messages.append(notice)
+                    ev_stream.push(AgentEventAgentEnd(messages=new_messages))
+                    ev_stream.end(new_messages)
+                    return
+                if loop_warn := tool_loop.pop_warning():
+                    quiet.reset()
+                    current_context.messages.append(
+                        UserMessage(content=loop_warn, synthetic_note=True, timestamp=int(time.time() * 1000))
+                    )
+                elif config.progress_notes and (note := quiet.observe(message)):
+                    # For this turn only: it goes to the model after the results and is not kept.
+                    current_context.messages.append(
+                        UserMessage(content=note, synthetic_note=True, timestamp=int(time.time() * 1000))
+                    )
 
         # Check for follow-up messages
         follow_up_messages: list[AgentMessage] = []
@@ -744,6 +850,8 @@ async def _run_loop_with_recovery(
             follow_up_messages = await config.get_follow_up_messages()
 
         if follow_up_messages:
+            current_context._prefetch_anchor = None
+            current_context._last_cache_hit = None
             pending_messages = follow_up_messages
             continue
 

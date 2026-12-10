@@ -115,6 +115,16 @@ def config_limit(key: str, default: int) -> int:
         return default
 
 
+def _explicit_config_limit(key: str) -> int | None:
+    """Return ``agent.<key>`` when explicitly set in config.json, else None."""
+    try:
+        from openprogram.state import config as user_config
+        v = (user_config.read_config().get("agent") or {}).get(key)
+        return max(0, int(v)) if v not in (None, "") else None
+    except Exception:
+        return None
+
+
 def max_messages() -> int:
     return config_limit("max_messages", MAX_MESSAGES)
 
@@ -232,6 +242,9 @@ def set_forked_turn(value: bool):
 MAX_HOPS = 4
 MAX_SENDS_PER_HOUR = 20
 SEND_WINDOW_S = 3600.0
+ORCHESTRATOR_AGENTS = frozenset({"session-manager", "planner", "chief-of-staff", "butler"})
+ORCHESTRATOR_MAX_HOPS = 24
+ORCHESTRATOR_SENDS_PER_HOUR = 120
 
 _send_lock = threading.Lock()
 # Sender sessions whose window was read from disk; ``_sends`` then holds it.
@@ -239,17 +252,29 @@ _sends: dict[str, list[float]] = {}
 _SENDS_FILE = "sends.json"
 
 
-def max_hops() -> int:
+def max_hops(*, agent_id: str | None = None) -> int:
+    if agent_id in ORCHESTRATOR_AGENTS and _explicit_config_limit("max_hops") is None:
+        return ORCHESTRATOR_MAX_HOPS
     return config_limit("max_hops", MAX_HOPS)
 
 
-def max_sends_per_hour() -> int:
+def max_sends_per_hour(*, agent_id: str | None = None) -> int:
+    if agent_id in ORCHESTRATOR_AGENTS and _explicit_config_limit("max_sends_per_hour") is None:
+        return ORCHESTRATOR_SENDS_PER_HOUR
     return config_limit("max_sends_per_hour", MAX_SENDS_PER_HOUR)
 
 
-def hops_left() -> bool:
-    """Whether this chain may pass one more message on."""
-    return budget_left(current_chain_messages(), max_hops())
+def hops_left(*, agent_id: str | None = None) -> bool:
+    """Whether this chain may pass one more message on.
+
+    Transitive nesting across distinct sessions (``len(ancestors)``) is still
+    bounded by the tighter ``max_hops()``, while orchestrator agents may run
+    more back-and-forth management rounds before hitting ``max_hops``.
+    """
+    transitive_limit = max_hops()
+    if transitive_limit and len(current_chain_ancestors()) >= transitive_limit:
+        return False
+    return budget_left(current_chain_messages(), max_hops(agent_id=agent_id))
 
 
 def _sends_path(sender_session_id: str):
@@ -298,12 +323,17 @@ def _write_window(sender_session_id: str, times: list[float]) -> None:
         _log.warning("send window of %s not saved", sender_session_id, exc_info=True)
 
 
-def claim_send(sender_session_id: str, *, now: float | None = None) -> bool:
+def claim_send(
+    sender_session_id: str,
+    *,
+    now: float | None = None,
+    agent_id: str | None = None,
+) -> bool:
     """Count one send for ``sender_session_id``; False when the hour's
     allowance is spent (nothing is counted then). The window is saved in
     the sender's session folder (``sends.json``), so a Worker restart keeps
     the hour it is in."""
-    limit = max_sends_per_hour()
+    limit = max_sends_per_hour(agent_id=agent_id)
     if not limit:
         return True
     at = time.time() if now is None else now

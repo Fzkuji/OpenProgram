@@ -336,6 +336,21 @@ def _broadcast_job_status(job: Job, resource: dict | None = None) -> None:
             {"job_id": job.id, "status": job.status.value, "error": job.error},
             {"session": job.parent_session_id},
         )
+        from openprogram.state.subagent_envelope import get_envelope_tracker
+
+        env_tracker = get_envelope_tracker(job.id)
+        if env_tracker is not None:
+            env_tracker.mark_finished()
+        emit_safe(
+            "subagent.stop",
+            "agent",
+            {
+                "agent": job.agent_id,
+                "execution_id": job.id,
+                "snapshot": env_tracker.snapshot() if env_tracker is not None else None,
+            },
+            {"session": job.parent_session_id},
+        )
 
 
 _runner_lock = threading.Lock()

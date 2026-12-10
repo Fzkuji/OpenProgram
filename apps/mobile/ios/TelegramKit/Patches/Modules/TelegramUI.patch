@@ -139,3 +139,65 @@ thread flow and UI. Nothing else differs from Telegram's files.
                  topicId: chatPresentationInterfaceState.chatLocation.threadId,
                  controller: { [weak interfaceInteraction] in
                      return interfaceInteraction?.chatController()
+--- a/Sources/TelegramRootController.swift
++++ b/Sources/TelegramRootController.swift
+@@ -81,6 +81,7 @@
+     
+     public var contactsController: ContactsController?
+     private weak var pushedContactsController: ContactsController?
++    public var agentsChatListController: ChatListController?
+     public var callListController: CallListController?
+     public var chatListController: ChatListController?
+     public var accountSettingsController: PeerInfoScreen?
+@@ -155,6 +156,9 @@
+     }
+     
+     public func getContactsController() -> ViewController? {
++        if let agentsChatListController = self.agentsChatListController, let rootTabController = self.rootTabController, rootTabController.controllers.contains(where: { $0 === agentsChatListController }) {
++            return agentsChatListController
++        }
+         if let contactsController = self.contactsController, let rootTabController = self.rootTabController, rootTabController.controllers.contains(where: { $0 === contactsController }) {
+             return contactsController
+         }
+@@ -228,8 +232,9 @@
+         contactsController.switchToChatsController = {  [weak self] in
+             self?.openChatsController(activateSearch: false)
+         }
++        let agentsChatListController = self.context.sharedContext.makeChatListController(context: self.context, location: .chatList(groupId: .archive), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: !GlobalExperimentalSettings.isAppStoreBuild, isSideList: false)
+         if !showNewsTab {
+-            controllers.append(contactsController)
++            controllers.append(agentsChatListController)
+         }
+         
+         if showCallsTab {
+@@ -273,19 +278,20 @@
+         tabBarController.setControllers(controllers, selectedIndex: restoreSettignsController != nil ? (controllers.count - 1) : chatsIndex)
+         
+         self.contactsController = contactsController
++        self.agentsChatListController = agentsChatListController
+         self.callListController = callListController
+         self.newsController = newsController
+         self.chatListController = chatListController
+         self.accountSettingsController = accountSettingsController
+         self.rootTabController = tabBarController
+         self.pushViewController(tabBarController, animated: false)
+     }
+         
+     public func updateRootControllers(showCallsTab: Bool, showNewsTab: Bool) {
+         guard let rootTabController = self.rootTabController as? TabBarControllerImpl else {
+             return
+         }
+         var controllers: [ViewController] = []
+         if !showNewsTab {
+-            controllers.append(self.contactsController!)
++            controllers.append(self.agentsChatListController ?? self.contactsController!)
+         }
+@@ -945,7 +951,7 @@
+         
+         self.popToRoot(animated: false)
+     
+-        if let index = rootTabController.controllers.firstIndex(where: { $0 is ContactsController }) {
++        if let index = rootTabController.controllers.firstIndex(where: { $0 === self.agentsChatListController || $0 is ContactsController }) {
+             rootTabController.selectedIndex = index
+             return
+         }

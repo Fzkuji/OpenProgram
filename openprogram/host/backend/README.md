@@ -27,11 +27,18 @@ know nothing of configured machines.
 ## Files in this directory
 
 - **`base.py`** — Backend ABC + shared RunResult type
+- **`cloud_sandboxes.py`** — Cloud sandbox drivers for E2B and Firecracker MicroVM control planes
 - **`docker.py`** — Docker backend
+- **`env_image_builder.py`** — Content-Addressed Declarative Sandbox Environment Image Builder with Merkle layer caching
 - **`local.py`** — Local backend
+- **`memory_checkpoint.py`** — Unified Live Memory + Filesystem Sandbox Hibernation & Restore helpers
+- **`mesh.py`** — Transparent N-Computer MeshExecutionBackend & mesh:// URI parser for unified remote execution
 - **`process.py`** — Collect a local command with execution cancellation and child cleanup
+- **`remote_sandbox.py`** — HTTP client backend driver for remote/cloud execution sandboxes (Modal/Firecracker/worker)
+- **`sandbox_snapshots.py`** — CoW sandbox snapshot registry, APFS/reflink local snapshots, and async PTY streaming
 - **`ssh.py`** — SSH backend
 - **`ssh_config.py`** — The hosts named in the user's SSH configuration, for Add device → SSH server
+- **`visual_runtime.py`** — Headless Chromium CDP, Xvfb virtual desktop & deterministic VirtualViewport visual runtime
 - **`workdir.py`** — Resolve a one-shot shell location without changing worktree or process state
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

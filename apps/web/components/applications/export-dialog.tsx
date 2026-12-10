@@ -136,20 +136,17 @@ export function ExportDialog({ row, onClose, pickFolder }: {
               {presets.map(preset => {
                 const active = folder.trim() === preset.path;
                 return (
-                  <button
+                  <Button
                     key={preset.path}
                     type="button"
+                    variant="elevated"
+                    size="xs"
+                    aria-pressed={active}
                     disabled={busy}
                     onClick={() => setFolder(preset.path)}
-                    className="cursor-pointer rounded-sm border px-[8px] py-[2px] text-[length:var(--fs-xs)] transition-colors"
-                    style={{
-                      borderColor: active ? "var(--accent-blue)" : "var(--border)",
-                      background: active ? "color-mix(in srgb, var(--accent-blue) 12%, transparent)" : "var(--bg-secondary)",
-                      color: active ? "var(--text-primary)" : "var(--text-muted)",
-                    }}
                   >
                     {preset.label} ({preset.path})
-                  </button>
+                  </Button>
                 );
               })}
             </div>

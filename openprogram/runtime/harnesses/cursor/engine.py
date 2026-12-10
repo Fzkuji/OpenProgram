@@ -56,6 +56,7 @@ class CursorEngine:
 
     provider = PROVIDER
     label = LABEL
+    keeps_helper_threads_apart = True
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:
@@ -109,6 +110,7 @@ class CursorTurn:
         self.taken = False  # cursor-agent took the message: its chat holds it
         self.open_cards: dict[str, dict] = {}
         self.run_: Optional[client.Run] = None
+        self.thread_key = handoff.thread_key(req, history)
 
     # -- frames and blocks ------------------------------------------------
 
@@ -191,7 +193,7 @@ class CursorTurn:
         """The branch's chat (a new one when it has none, or ``start_over``), its folder, and
         the message to send it; the record of it kept."""
         import os
-        key = handoff.branch_key(self.req)
+        key = self.thread_key
         records = handoff.read_records(db, self.req.session_id, PROVIDER)
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         if start_over:
@@ -390,7 +392,7 @@ class CursorTurn:
 
     def _remember(self, db, *, seen: bool) -> None:
         try:
-            key = handoff.branch_key(self.req)
+            key = self.thread_key
             before = set(self.before)
             ran = [t for t in self._turn_ids() if t not in before]
             record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}

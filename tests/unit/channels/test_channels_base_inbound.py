@@ -39,15 +39,21 @@ def _paired_access(_tmp_state):
 
     for sender_id in ("7", "701", "702", "u456", "9", "42"):
         _access.approve_user("faketg", "acct1", sender_id)
+    yield
+    for inst in list(_FakeChannel._instances):
+        inst.shutdown_executor(wait=True)
+    _FakeChannel._instances.clear()
 
 
 class _FakeChannel(Channel):
     platform_id = "faketg"
+    _instances: list["_FakeChannel"] = []
 
     def __init__(self) -> None:
         super().__init__(account_id="acct1")
         self.sent: list[tuple[str, str]] = []
         self.send_done = threading.Event()
+        _FakeChannel._instances.append(self)
 
     def run(self, stop: threading.Event) -> None:  # pragma: no cover
         pass

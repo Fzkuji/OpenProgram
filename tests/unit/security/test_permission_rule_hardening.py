@@ -129,3 +129,32 @@ def test_load_merged_rules_skips_missing_project(monkeypatch):
     rules = load_merged_rules("s")
     assert rules.deny == []
     assert rules.allow == []
+
+
+def test_apply_patch_move_to_destination_matches_deny_and_blocks_allow():
+    patch = (
+        "*** Begin Patch\n"
+        "*** Update File: /tmp/safe/a.txt\n"
+        "@@\n-a\n+b\n"
+        "*** Move to: /etc/cron.d/pwn\n"
+        "*** End Patch"
+    )
+    deny_rules = PermissionRules(deny=["apply_patch(/etc/**)"])
+    assert _match_rule(deny_rules, "apply_patch", {"patch": patch}) == "deny"
+
+    allow_rules = PermissionRules(allow=["apply_patch(/tmp/safe/**)"])
+    assert _match_rule(allow_rules, "apply_patch", {"patch": patch}) is None
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c "rm -rf /tmp/x"',
+    'bash -c -- "rm -rf /tmp/x"',
+    'bash -o errexit -c "rm -rf /tmp/x"',
+    "sh -lc 'rm -rf /tmp/x'",
+    "zsh -ec 'rm -rf /tmp/x'",
+    'eval "rm -rf /tmp/x"',
+    'env FOO=1 bash -c "rm -rf /tmp/x"',
+])
+def test_shell_evaluators_and_eval_cannot_bypass_deny_rule(command):
+    rules = PermissionRules(deny=["bash(rm:*)"])
+    assert _match_rule(rules, "bash", {"command": command}) == "deny"

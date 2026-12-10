@@ -73,24 +73,24 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
     Directories are judged below the deepest of ``within`` that holds the
     path, so a project that itself lives under ``.claude`` stays readable.
 
-    ``unwatched_read`` is a read nobody is watching, which has to match what
-    the disk opens: letter case counts for nothing, as on macOS and Windows,
-    a symlink also answers for the file it points to, and every profile's
-    data folder is protected.
+    Case folding, symlink-target basename inspection, and profile directory
+    protection apply unconditionally so macOS/Windows case-insensitivity and
+    workspace symlinks cannot bypass protected-file checks.
     """
     if not path:
         return None
-    named = os.path.normpath(path) if unwatched_read else path
+    del unwatched_read  # retained in signature for backward compatibility
+    named = os.path.normpath(path)
 
     # Windows 绕过（在 realpath 之前查原始字符串——realpath 会规范化掉手法）。
     if _WIN_BYPASS.search(named):
         return f"path uses a Windows filename bypass: {path}"
 
     ap = os.path.realpath(path)
-    fold = str.casefold if unwatched_read else str
+    fold = str.casefold
 
     # 危险配置文件（按 basename）。
-    names = (named, ap) if unwatched_read else (path,)
+    names = (named, ap)
 
     def _is_dangerous_file(basename: str) -> bool:
         folded = fold(basename)
@@ -108,7 +108,7 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
     # 危险目录（路径任一段命中）。
     def protected(part: str) -> bool:
         part = fold(part)
-        return part in DANGEROUS_DIRECTORIES or (unwatched_read and part.startswith(_PROFILE_DIRECTORY_PREFIX))
+        return part in DANGEROUS_DIRECTORIES or part.startswith(_PROFILE_DIRECTORY_PREFIX)
 
     hit = next((p for p in below.split(os.sep) if protected(p)), None)
     if hit:

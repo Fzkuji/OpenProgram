@@ -24,7 +24,7 @@ const {
   writeAll,
 } = require("../../main/self-update/update-service");
 const { POSIX_SWAP_SCRIPT, WINDOWS_SWAP_SCRIPT, shellSwap, stagingRoot } = require("../../main/self-update/app-replace");
-const { readRunningBuild } = require("../../main/self-update/running-build");
+const { clearRunningBuildCache, readRunningBuild, versionRelease } = require("../../main/self-update/running-build");
 const { spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 
@@ -253,6 +253,8 @@ assert.match(String(desktopUpdateFetch), /\bfetch\(/);
 assert.doesNotMatch(String(desktopUpdateFetch), /net\.fetch/);
 assert.match(mainSource, /ipcMain\.handle\("updates:get-state"/);
 assert.match(mainSource, /ipcMain\.handle\("updates:check"/);
+assert.match(mainSource, /function ensureDesktopUpdates\(\)/);
+assert.match(mainSource, /ipcMain\.handle\("updates:check",[\s\S]{0,160}ensureDesktopUpdates\(\)/);
 assert.match(mainSource, /UPDATE_INITIAL_DELAY_MS = 30_000/);
 assert.match(mainSource, /UPDATE_CHECK_INTERVAL_MS = 3600_000/);
 assert.match(mainSource, /setInterval\(run, UPDATE_CHECK_INTERVAL_MS\)/);
@@ -1967,13 +1969,108 @@ async function checkChromiumRequest() {
   }
 }
 
+async function checkNonBlockingAndRunningBuildCache() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-check-fast-"));
+  try {
+    clearRunningBuildCache();
+    const versionId = "20261210T010000Z-111111111111";
+    const versionDir = path.join(root, "versions", versionId);
+    const distInfo = path.join(versionDir, "venv", "lib", "python3.13", "site-packages", "openprogram-1.11.0.dist-info");
+    fs.mkdirSync(distInfo, { recursive: true });
+    fs.writeFileSync(path.join(distInfo, "METADATA"), "Metadata-Version: 2.4\nName: openprogram\nVersion: 1.11.0\n");
+    fs.writeFileSync(path.join(root, "current"), `version=${versionId}\n`);
+    fs.writeFileSync(path.join(versionDir, "version.json"), JSON.stringify({
+      id: versionId,
+      commit: "a".repeat(40),
+      shell_compat: 1,
+      parent: null,
+    }));
+
+    assert.equal(versionRelease(root, versionId), "1.11.0");
+    // Cached result survives even if METADATA directory scan is skipped on repeat calls.
+    fs.rmSync(path.join(versionDir, "venv"), { recursive: true, force: true });
+    assert.equal(versionRelease(root, versionId), "1.11.0");
+
+    const buildA = readRunningBuild(root, versionId, { min: 1, max: 1 });
+    assert.equal(buildA.commit, "a".repeat(40));
+    // Rewriting version.json invalidates the readRunningBuild cache via file stamp.
+    fs.writeFileSync(path.join(versionDir, "version.json"), JSON.stringify({
+      id: versionId,
+      commit: "b".repeat(40),
+      shell_compat: 1,
+      parent: null,
+    }));
+    const buildB = readRunningBuild(root, versionId, { min: 1, max: 1 });
+    assert.equal(buildB.commit, "b".repeat(40));
+
+    // runCheck emits "checking" synchronously before async state persistence and network fetch.
+    const events = [];
+    const statePath = path.join(root, "update-state.json");
+    const service = new DesktopUpdateService({
+      currentVersion: "1.11.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath,
+      now: () => 42_000,
+      emit: (state) => events.push(state.status),
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+      fetchImpl: async () => {
+        events.push("fetch");
+        return new Response(JSON.stringify({
+          tag_name: "v1.11.0",
+          draft: false,
+          prerelease: false,
+          html_url: "https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0",
+          published_at: "2026-12-09T14:33:19Z",
+          name: "OpenProgram 1.11.0",
+          body: "",
+          assets: [
+            { name: "release-manifest.json", size: 10 },
+            { name: "OpenProgram-1.11.0-mac-arm64.dmg", size: 100 },
+          ],
+        }), { status: 200 });
+      },
+    });
+    // Override resolveStable just to isolate check() emit ordering cleanly without extra manifest fetch.
+    service.resolveStable = async () => {
+      events.push("resolve");
+      return {
+        source: { repository: "Fzkuji/OpenProgram", webRoot: "https://github.com", hasApi: true, allowedHosts: new Set(["github.com"]) },
+        release: {
+          status: "up-to-date",
+          currentVersion: "1.11.0",
+          latestVersion: "1.11.0",
+          publishedAt: "2026-12-09T14:33:19Z",
+          releaseName: "OpenProgram 1.11.0",
+          releaseNotes: "",
+          releaseUrl: "https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0",
+          artifactKind: "dmg",
+          asset: null,
+        },
+      };
+    };
+    const promise = service.check();
+    assert.equal(events[0], "checking", "checking state is emitted immediately before async persist/fetch");
+    await promise;
+    assert.deepEqual(events, ["checking", "resolve", "up-to-date"]);
+    assert.equal(readStateFile(statePath).lastSuccessAt, 42_000);
+  } finally {
+    clearRunningBuildCache();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 checkAssetNames();
 
 const watchdog = setTimeout(() => {
   console.error("desktop update network checks timed out");
   process.exit(1);
 }, 10_000);
-checkNetworkBoundaries().then(checkPlatformsAndFallbacks).then(
+checkNetworkBoundaries()
+  .then(checkPlatformsAndFallbacks)
+  .then(checkNonBlockingAndRunningBuildCache)
+  .then(
   () => {
     clearTimeout(watchdog);
     console.log("desktop update network checks passed");

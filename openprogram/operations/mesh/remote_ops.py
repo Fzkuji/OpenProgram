@@ -1,0 +1,1205 @@
+"""Project-confined multi-computer filesystem ops, audited remote exec & atomic session handoff."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+from typing import Any
+
+from openprogram.host._platform.filesystem import replace_file
+from openprogram.operations.mesh.coordinator import _MAX_HOPS, MeshCoordinator, MeshCoordinatorError
+from openprogram.state.mesh_state import MeshStateStore
+
+_log = logging.getLogger(__name__)
+
+_MAX_READ_BYTES = 524_288  # 512 KiB
+_MAX_WRITE_BYTES = 524_288  # 512 KiB
+_MAX_LIST_ENTRIES = 500
+_MAX_GREP_FILES = 200
+_MAX_GREP_MATCHES = 100
+_MAX_EXEC_OUTPUT_BYTES = 131_072  # 128 KiB
+_MAX_PATCH_BYTES = 524_288  # 512 KiB
+_MAX_GREP_PATTERN_LEN = 256
+_MAX_HANDOFF_MESSAGES = 500
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\s*\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\d+)"
+)
+_GIT_HARDENING_FLAGS = (
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "diff.external=",
+)
+_SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "LANG", "TERM", "TMPDIR", "TEMP", "TMP", "USER", "LOGNAME", "SHELL"})
+
+
+def _audit_event(
+    *,
+    action: str,
+    outcome: str = "success",
+    actor_principal: str | None = None,
+    resource: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    try:
+        from openprogram.state.audit_chain import get_audit_chain_store
+
+        get_audit_chain_store().append(
+            category="mesh",
+            action=action,
+            outcome=outcome,
+            actor_principal=actor_principal,
+            workspace_id="default",
+            resource=resource,
+            metadata=metadata or {},
+        )
+    except Exception:
+        _log.debug("mesh audit chain write skipped", exc_info=True)
+
+
+def audit_denied_remote_op(kind: str, *, origin_node_id: str, detail: str) -> None:
+    """Record a hash-chained security audit entry when a mesh peer lacks permission."""
+    _audit_event(
+        action=f"mesh.{kind}",
+        outcome="denied",
+        actor_principal=f"peer/{origin_node_id}",
+        resource=detail[:256],
+        metadata={"origin_node_id": origin_node_id, "detail": detail[:256]},
+    )
+
+
+def _scrub_dlp(text: str, *, allow_block: bool = True) -> str:
+    try:
+        from openprogram.state.dlp import get_dlp_engine
+
+        dec = get_dlp_engine().inspect_text(text, workspace_id="default")
+        if allow_block and dec.blocked:
+            raise PermissionError("mesh output blocked by workspace DLP policy")
+        return dec.sanitized_text
+    except PermissionError:
+        raise
+    except Exception:
+        return text
+
+
+def _scrubbed_exec_env() -> dict[str, str]:
+    clean: dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in _SAFE_ENV_KEYS or ku.startswith("LC_"):
+            clean[k] = v
+    return clean
+
+
+def _resolve_local_project_root(store: MeshStateStore, project_id: str) -> tuple[dict[str, Any], Path]:
+    proj = store.get_local_project(project_id)
+    if proj is None:
+        raise FileNotFoundError(f"local project not found: {project_id!r}")
+    workdir = str(proj.get("workdir") or "").strip()
+    if not workdir:
+        raise PermissionError(f"local project {project_id!r} has no configured workdir")
+    root = Path(workdir)
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"project workdir does not exist: {workdir!r}")
+    return proj, root.resolve(strict=True)
+
+
+def _resolve_confined_path(root_real: Path, rel_path: str, *, allow_missing_leaf: bool = False) -> Path:
+    raw = str(rel_path or "").strip()
+    if "\x00" in raw:
+        raise PermissionError("NUL byte forbidden in mesh file path")
+    if not raw or raw == ".":
+        return root_real
+    rel = Path(raw)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise PermissionError(f"path traversal outside project root is forbidden: {rel_path!r}")
+
+    cur = root_real
+    parts = rel.parts
+    for idx, part in enumerate(parts):
+        if part in ("", "."):
+            continue
+        if part == ".." or part.lower() == ".git":
+            raise PermissionError(f"forbidden path component in mesh file path: {rel_path!r}")
+        cur = cur / part
+        if cur.is_symlink():
+            raise PermissionError(f"symlink escape check blocked symlink component: {rel_path!r}")
+        is_last = idx == len(parts) - 1
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                raise PermissionError(f"symlink escape check blocked symlink component: {rel_path!r}")
+            resolved = cur.resolve(strict=True)
+            if resolved != root_real and root_real not in resolved.parents:
+                raise PermissionError(f"resolved path escapes project root: {rel_path!r}")
+        elif not (allow_missing_leaf and is_last):
+            if not allow_missing_leaf:
+                raise FileNotFoundError(f"path not found: {rel_path!r}")
+    resolved_final = cur.resolve(strict=False)
+    if resolved_final != root_real and root_real not in resolved_final.parents:
+        raise PermissionError(f"resolved path escapes project root: {rel_path!r}")
+    return cur
+
+
+def _atomic_write_text_confined(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = f".{target.name}.{secrets.token_hex(6)}.tmp"
+    tmp_path = target.parent / tmp_name
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        view = memoryview(data)
+        sent = 0
+        while sent < len(view):
+            sent += os.write(fd, view[sent:])
+    finally:
+        os.close(fd)
+    try:
+        if target.is_symlink():
+            raise PermissionError("cannot overwrite symlink target via mesh write")
+        replace_file(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+_SAFE_GREP_FILETYPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+
+
+def _grep_with_rg(
+    root_real: Path,
+    target: Path,
+    pattern: str,
+    *,
+    fixed_strings: bool = False,
+    case_insensitive: bool = False,
+    glob_filter: str = "",
+    file_type: str = "",
+    context_lines: int = 0,
+    head_limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]] | None:
+    rg_bin = shutil.which("rg")
+    if not rg_bin:
+        return None
+    cmd = [
+        rg_bin,
+        "--json",
+        "--line-number",
+        "--color",
+        "never",
+        "--max-columns",
+        "500",
+    ]
+    if fixed_strings:
+        cmd.append("-F")
+    if case_insensitive:
+        cmd.append("-i")
+    if context_lines > 0:
+        cmd.extend(["-C", str(min(10, int(context_lines)))])
+    clean_glob = str(glob_filter or "").strip()
+    if clean_glob and not clean_glob.startswith("/") and ".." not in clean_glob.replace("\\", "/").split("/"):
+        cmd.extend(["--glob", clean_glob])
+    clean_ft = str(file_type or "").strip()
+    if clean_ft and _SAFE_GREP_FILETYPE_RE.fullmatch(clean_ft):
+        cmd.extend(["--type", clean_ft])
+    cmd.extend(["--", pattern, str(target)])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=_scrubbed_exec_env(),
+            timeout=15.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+
+    cap = _MAX_GREP_MATCHES if head_limit is None else max(1, min(_MAX_GREP_MATCHES, int(head_limit)))
+    start = max(0, int(offset))
+    collected: list[dict[str, Any]] = []
+    for raw_line in (proc.stdout or "").splitlines():
+        if not raw_line:
+            continue
+        try:
+            ev = json.loads(raw_line)
+        except ValueError:
+            continue
+        etype = ev.get("type")
+        if etype not in {"match", "context"}:
+            continue
+        data = ev.get("data") or {}
+        path_txt = str(((data.get("path") or {}).get("text")) or "").strip()
+        if not path_txt:
+            continue
+        try:
+            rel_p = Path(path_txt).resolve()
+            if not rel_p.is_relative_to(root_real):
+                continue
+            rel_str = rel_p.relative_to(root_real).as_posix()
+        except (OSError, ValueError):
+            continue
+        if any(part == ".git" for part in Path(rel_str).parts):
+            continue
+        line_no = int(data.get("line_number") or 0)
+        line_txt = str(((data.get("lines") or {}).get("text")) or "").rstrip("\r\n")
+        collected.append({
+            "path": rel_str,
+            "line": line_no,
+            "kind": etype,
+            "text": _scrub_dlp(line_txt[:240], allow_block=False),
+        })
+        if len(collected) >= start + cap:
+            break
+    return collected[start : start + cap]
+
+
+def _safe_mesh_lsp_rel(raw_uri: str, root_real: Path) -> str:
+    if not raw_uri:
+        return "?"
+    if str(raw_uri).startswith("file:"):
+        try:
+            from openprogram.host.lsp.client import uri_to_path
+
+            resolved = Path(uri_to_path(raw_uri)).resolve()
+            if resolved.is_relative_to(root_real):
+                return resolved.relative_to(root_real).as_posix()
+            return resolved.name
+        except Exception:
+            return Path(raw_uri).name
+    return str(raw_uri)
+
+
+def execute_local_code_graph_op(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    cg_action: str,
+    query: str = "",
+    path: str = "",
+    kind: str | None = None,
+    depth: int = 2,
+    limit: int = 50,
+    changed_files: list[str] | tuple[str, ...] | None = None,
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Run project-confined RepoCodeIndex symbol/call-graph/semantic queries on the owning host."""
+    from openprogram.state.code_index import get_pooled_repo_index
+
+    act = str(cg_action or "search_symbols").strip().lower()
+    if act not in {
+        "search_symbols",
+        "hybrid_search",
+        "semantic_search",
+        "find_references",
+        "call_graph",
+        "impact_analysis",
+        "refresh",
+        "repo_map",
+    }:
+        raise ValueError(f"unsupported mesh code_graph action: {act!r}")
+
+    proj, root_real = _resolve_local_project_root(store, project_id)
+    target_root = _resolve_confined_path(root_real, path) if str(path or "").strip() else root_real
+    if not target_root.is_dir():
+        target_root = target_root.parent
+    eff_limit = max(1, min(100, int(limit or 50)))
+    eff_depth = max(1, min(5, int(depth or 2)))
+
+    idx = get_pooled_repo_index(target_root, refresh=(act != "refresh"), max_files=500)
+    ident = store.get_identity()
+    actor = origin_node_id or ident.node_id
+
+    result: dict[str, Any]
+    if act == "refresh":
+        result = {"action": act, **idx.refresh()}
+    elif act == "repo_map":
+        rendered = idx.render_repo_map(max_tokens=max(200, min(4000, eff_limit * 40)))
+        result = {"action": act, "repo_map": _scrub_dlp(rendered)}
+    elif act == "search_symbols":
+        matches = idx.search_symbols(query, kind=kind, limit=eff_limit)
+        result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
+    elif act == "hybrid_search":
+        matches = idx.hybrid_search(query, kind=kind, limit=eff_limit)
+        result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
+    elif act == "semantic_search":
+        matches = idx.semantic_search(query, kind=kind, limit=eff_limit)
+        result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
+    elif act == "find_references":
+        refs = idx.find_references(query, limit=eff_limit)
+        result = {"action": act, "symbol": query, "count": len(refs), "references": refs}
+    elif act == "impact_analysis":
+        raw_files = list(changed_files) if changed_files is not None else [s.strip() for s in str(query or "").split(",") if s.strip()]
+        safe_rels: list[str] = []
+        for rf in raw_files[:32]:
+            conf = _resolve_confined_path(root_real, str(rf), allow_missing_leaf=True)
+            safe_rels.append(conf.relative_to(root_real).as_posix())
+        imp = idx.impact_analysis(safe_rels, depth=eff_depth, max_impacted=eff_limit)
+        result = {"action": act, **imp}
+    else:
+        cg = idx.call_graph(query, depth=eff_depth)
+        result = {"action": act, **cg}
+
+    _audit_event(action="mesh.code_graph", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{act}")
+    return {"ok": True, "node_id": ident.node_id, **result}
+
+
+def execute_local_lsp_op(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    lsp_action: str,
+    path: str,
+    line: int = 1,
+    column: int = 1,
+    query: str = "",
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Run project-confined warm LanguageServer query locally for a paired mesh peer."""
+    from openprogram.host.lsp import ServerUnavailable, get_server
+
+    act = str(lsp_action or "definition").strip().lower()
+    if act not in {"definition", "references", "diagnostics", "hover", "symbols"}:
+        raise ValueError(f"unsupported mesh lsp action: {act!r}")
+
+    proj, root_real = _resolve_local_project_root(store, project_id)
+    target = _resolve_confined_path(root_real, path)
+    if not target.is_file() or target.is_symlink():
+        raise FileNotFoundError(f"file not found: {path!r}")
+
+    ident = store.get_identity()
+    actor = origin_node_id or ident.node_id
+    rel_file = target.relative_to(root_real).as_posix()
+
+    try:
+        server = get_server(str(target))
+        uri = server.open_file(str(target))
+    except ServerUnavailable as exc:
+        return {"ok": True, "node_id": ident.node_id, "action": act, "unavailable": str(exc)}
+
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    line_idx = max(0, int(line or 1) - 1)
+    col_idx = max(0, int(column or 1) - 1)
+    src_line = lines[line_idx] if line_idx < len(lines) else ""
+    utf16_char = len(src_line[:col_idx].encode("utf-16-le")) // 2
+    pos = {"line": line_idx, "character": utf16_char}
+
+    def _convert_locs(raw_locs: Any) -> list[dict[str, Any]]:
+        seq = [raw_locs] if isinstance(raw_locs, dict) else (list(raw_locs) if isinstance(raw_locs, list) else [])
+        out: list[dict[str, Any]] = []
+        for loc in seq[:50]:
+            if not isinstance(loc, dict):
+                continue
+            l_uri = str(loc.get("uri") or loc.get("targetUri") or "")
+            span = loc.get("range") or loc.get("targetSelectionRange") or loc.get("targetRange") or {}
+            st = span.get("start") or {}
+            ln0 = max(0, int(st.get("line", 0)))
+            ch0 = max(0, int(st.get("character", 0)))
+            rel_loc = _safe_mesh_lsp_rel(l_uri, root_real)
+            out.append({
+                "path": rel_loc,
+                "line": ln0 + 1,
+                "column": ch0 + 1,
+            })
+        return out
+
+    payload: dict[str, Any] = {"ok": True, "node_id": ident.node_id, "action": act, "path": rel_file}
+    if act == "definition":
+        res = server.request("textDocument/definition", {"textDocument": {"uri": uri}, "position": pos})
+        payload["locations"] = _convert_locs(res)
+    elif act == "references":
+        res = server.request(
+            "textDocument/references",
+            {"textDocument": {"uri": uri}, "position": pos, "context": {"includeDeclaration": True}},
+        )
+        payload["locations"] = _convert_locs(res)
+    elif act == "diagnostics":
+        diags = server.wait_for_diagnostics(uri)
+        items: list[dict[str, Any]] = []
+        for d in list(diags or [])[:50]:
+            if not isinstance(d, dict):
+                continue
+            st = ((d.get("range") or {}).get("start") or {})
+            items.append({
+                "line": int(st.get("line", 0)) + 1,
+                "column": int(st.get("character", 0)) + 1,
+                "severity": int(d.get("severity") or 1),
+                "source": str(d.get("source") or ""),
+                "message": _scrub_dlp(" ".join(str(d.get("message") or "").split())),
+            })
+        payload["diagnostics"] = items
+    elif act == "hover":
+        res = server.hover(uri, pos)
+        contents = res.get("contents") if isinstance(res, dict) else None
+        txt = ""
+        if isinstance(contents, str):
+            txt = contents
+        elif isinstance(contents, dict):
+            txt = str(contents.get("value") or "")
+        elif isinstance(contents, list):
+            txt = "\n\n".join(str(c.get("value") if isinstance(c, dict) else c) for c in contents if c)
+        payload["hover"] = _scrub_dlp(txt.strip()[:4096])
+    else:
+        q = str(query or "").strip()
+        if q:
+            raw = server.workspace_symbols(q)
+            syms_out: list[dict[str, Any]] = []
+            for s in list(raw or [])[:50]:
+                if not isinstance(s, dict):
+                    continue
+                loc = s.get("location") or {}
+                l_uri = str(loc.get("uri") or "")
+                ln0 = int(((loc.get("range") or {}).get("start") or {}).get("line", 0))
+                syms_out.append({
+                    "name": str(s.get("name") or "?"),
+                    "kind": int(s.get("kind") or 0),
+                    "path": _safe_mesh_lsp_rel(l_uri, root_real),
+                    "line": ln0 + 1,
+                })
+            payload["symbols"] = syms_out
+        else:
+            raw = server.document_symbols(uri)
+            payload["document_symbols"] = list(raw or [])[:80]
+
+    _audit_event(action="mesh.lsp_query", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{rel_file}")
+    return payload
+
+
+def execute_local_file_op(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    action: str,
+    path: str = "",
+    content: str | None = None,
+    pattern: str | None = None,
+    max_bytes: int = 262_144,
+    options: dict[str, Any] | None = None,
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Execute one project-confined filesystem, code-graph, or LSP operation locally with DLP & audit logging."""
+    act = str(action or "").strip().lower()
+    if act == "code-graph":
+        opts = dict(options or {})
+        return execute_local_code_graph_op(
+            store,
+            project_id=project_id,
+            cg_action=str(opts.get("cg_action") or "search_symbols"),
+            query=str(pattern or opts.get("query") or ""),
+            path=path,
+            kind=str(opts["kind"]) if opts.get("kind") is not None else None,
+            depth=int(opts.get("depth") or 2),
+            limit=int(opts.get("limit") or 50),
+            changed_files=opts.get("changed_files") if isinstance(opts.get("changed_files"), list) else None,
+            origin_node_id=origin_node_id,
+        )
+    if act == "lsp":
+        opts = dict(options or {})
+        return execute_local_lsp_op(
+            store,
+            project_id=project_id,
+            lsp_action=str(opts.get("lsp_action") or "definition"),
+            path=path,
+            line=int(opts.get("line") or 1),
+            column=int(opts.get("column") or 1),
+            query=str(pattern or opts.get("query") or ""),
+            origin_node_id=origin_node_id,
+        )
+    if act not in {"read", "write", "delete", "list", "stat", "grep", "diff"}:
+        raise ValueError(f"unsupported mesh file action: {act!r}")
+    proj, root_real = _resolve_local_project_root(store, project_id)
+    ident = store.get_identity()
+    actor = origin_node_id or ident.node_id
+
+    if act == "diff":
+        proc = subprocess.run(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "diff", "--no-ext-diff", "HEAD"],
+            capture_output=True,
+            text=True,
+            env=_scrubbed_exec_env(),
+            timeout=10.0,
+            check=False,
+        )
+        diff_txt = _scrub_dlp((proc.stdout or "")[:262_144])
+        _audit_event(action="mesh.file_diff", actor_principal=f"peer/{actor}", resource=proj["mesh_project_id"])
+        return {"ok": True, "node_id": ident.node_id, "action": "diff", "diff": diff_txt}
+
+    target = _resolve_confined_path(root_real, path, allow_missing_leaf=(act in {"write", "delete"}))
+
+    if act == "stat":
+        exists = target.exists()
+        st = target.stat() if exists else None
+        return {
+            "ok": True,
+            "node_id": ident.node_id,
+            "action": "stat",
+            "path": str(path or "."),
+            "exists": exists,
+            "is_dir": target.is_dir() if exists else False,
+            "is_file": target.is_file() if exists else False,
+            "size": int(st.st_size) if st is not None else 0,
+            "mtime": float(st.st_mtime) if st is not None else 0.0,
+        }
+
+    if act == "list":
+        if not target.is_dir():
+            raise FileNotFoundError(f"directory not found: {path!r}")
+        entries: list[dict[str, Any]] = []
+        for child in sorted(target.iterdir(), key=lambda p: p.name):
+            if child.name == ".git" or child.is_symlink():
+                continue
+            try:
+                st = child.stat()
+                entries.append({
+                    "name": child.name,
+                    "is_dir": child.is_dir(),
+                    "size": int(st.st_size) if child.is_file() else 0,
+                })
+            except OSError:
+                continue
+            if len(entries) >= _MAX_LIST_ENTRIES:
+                break
+        _audit_event(action="mesh.file_list", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+        return {"ok": True, "node_id": ident.node_id, "action": "list", "path": str(path or "."), "entries": entries}
+
+    if act == "read":
+        if not target.is_file():
+            raise FileNotFoundError(f"file not found: {path!r}")
+        cap = max(1, min(_MAX_READ_BYTES, int(max_bytes)))
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(target, flags)
+        try:
+            raw_bytes = os.read(fd, cap + 1)
+        finally:
+            os.close(fd)
+        truncated = len(raw_bytes) > cap
+        text = _scrub_dlp(raw_bytes[:cap].decode("utf-8", errors="replace"))
+        _audit_event(action="mesh.file_read", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+        return {
+            "ok": True,
+            "node_id": ident.node_id,
+            "action": "read",
+            "path": str(path),
+            "content": text,
+            "bytes": len(raw_bytes[:cap]),
+            "truncated": truncated,
+        }
+
+    if act == "write":
+        if content is None:
+            raise ValueError("content is required for file write")
+        safe_text = _scrub_dlp(str(content))
+        data = safe_text.encode("utf-8")
+        if len(data) > _MAX_WRITE_BYTES:
+            raise ValueError(f"write content exceeds {_MAX_WRITE_BYTES} bytes limit")
+        _atomic_write_text_confined(target, data)
+        _audit_event(action="mesh.file_write", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+        return {"ok": True, "node_id": ident.node_id, "action": "write", "path": str(path), "bytes": len(data)}
+
+    if act == "delete":
+        existed = False
+        if target.exists():
+            if target.is_symlink() or target.is_dir():
+                raise ValueError(f"refusing to delete non-regular path: {path!r}")
+            target.unlink()
+            existed = True
+        _audit_event(action="mesh.file_delete", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+        return {"ok": True, "node_id": ident.node_id, "action": "delete", "path": str(path), "deleted": existed}
+
+    # act == "grep"
+    opts = dict(options or {})
+    pat_raw = str(pattern or "").strip()
+    if not pat_raw:
+        raise ValueError("pattern is required for grep")
+    fixed_strings = bool(opts.get("fixed_strings", False))
+    case_insensitive = bool(opts.get("case_insensitive", False))
+    if not fixed_strings:
+        if len(pat_raw) > _MAX_GREP_PATTERN_LEN or _NESTED_QUANTIFIER_RE.search(pat_raw):
+            raise ValueError("grep pattern too long or unsafe nested quantifier")
+        try:
+            rx = re.compile(pat_raw, re.IGNORECASE if case_insensitive else 0)
+        except re.error as exc:
+            raise ValueError(f"invalid grep regex: {exc}") from exc
+    else:
+        rx = re.compile(re.escape(pat_raw), re.IGNORECASE if case_insensitive else 0)
+
+    rg_matches = _grep_with_rg(
+        root_real,
+        target,
+        pat_raw,
+        fixed_strings=fixed_strings,
+        case_insensitive=case_insensitive,
+        glob_filter=str(opts.get("glob_filter") or ""),
+        file_type=str(opts.get("file_type") or ""),
+        context_lines=int(opts.get("context_lines") or 0),
+        head_limit=int(opts["head_limit"]) if opts.get("head_limit") is not None else None,
+        offset=int(opts.get("offset") or 0),
+    )
+    if rg_matches is not None:
+        _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+        return {"ok": True, "node_id": ident.node_id, "action": "grep", "engine": "rg", "matches": rg_matches}
+
+    matches: list[dict[str, Any]] = []
+    scanned = 0
+    search_files = [target] if target.is_file() else []
+    if target.is_dir():
+        for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+            dirnames[:] = [d for d in sorted(dirnames) if d.lower() != ".git" and not (Path(dirpath) / d).is_symlink()]
+            for fn in sorted(filenames):
+                fp = Path(dirpath) / fn
+                if fp.is_symlink():
+                    continue
+                search_files.append(fp)
+                scanned += 1
+                if scanned >= _MAX_GREP_FILES:
+                    break
+            if scanned >= _MAX_GREP_FILES:
+                break
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    for fp in search_files:
+        try:
+            fd = os.open(fp, open_flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                raw_chunk = os.read(fd, 65_536)
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+        if b"\x00" in raw_chunk:
+            continue
+        rel_str = str(fp.relative_to(root_real))
+        for lineno, line in enumerate(raw_chunk.decode("utf-8", errors="replace").splitlines(), 1):
+            if rx.search(line):
+                matches.append({
+                    "path": rel_str,
+                    "line": lineno,
+                    "text": _scrub_dlp(line[:240], allow_block=False),
+                })
+                if len(matches) >= _MAX_GREP_MATCHES:
+                    break
+        if len(matches) >= _MAX_GREP_MATCHES:
+            break
+    _audit_event(action="mesh.file_grep", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{path}")
+    return {"ok": True, "node_id": ident.node_id, "action": "grep", "matches": matches}
+
+
+async def _read_stream_capped(stream: asyncio.StreamReader | None, cap: int) -> bytes:
+    if stream is None:
+        return b""
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            break
+        if len(buf) < cap:
+            room = cap - len(buf)
+            buf.extend(chunk[:room])
+    return bytes(buf)
+
+
+def _kill_proc_group(proc: asyncio.subprocess.Process) -> None:
+    try:
+        if os.name == "posix" and proc.pid:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+    except OSError:
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+
+
+async def execute_local_command(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    command: list[str],
+    timeout_s: float = 30.0,
+    session_id: str | None = None,
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Execute one scrubbed, audited, durable command inside a local registered project."""
+    if not isinstance(command, list) or not command or len(command) > 64:
+        raise ValueError("command must be a non-empty list of 1..64 strings")
+    clean_cmd = [str(part) for part in command if isinstance(part, str)]
+    if len(clean_cmd) != len(command) or not clean_cmd[0].strip():
+        raise ValueError("invalid command elements")
+    eff_timeout = max(1.0, min(120.0, float(timeout_s)))
+
+    proj, root_real = await asyncio.to_thread(_resolve_local_project_root, store, project_id)
+    ident = await asyncio.to_thread(store.get_identity)
+    actor_nid = origin_node_id or ident.node_id
+    audit_hash = hashlib.sha256(
+        json.dumps([actor_nid, ident.node_id, proj["mesh_project_id"], clean_cmd], separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    job = await asyncio.to_thread(
+        store.record_exec_job,
+        origin_node_id=actor_nid,
+        target_node_id=ident.node_id,
+        project_id=proj["project_id"],
+        command=clean_cmd,
+        audit_hash=audit_hash,
+        session_id=session_id,
+    )
+
+    clean_env = _scrubbed_exec_env()
+    out_b = b""
+    err_b = b""
+    status = "completed"
+    exit_code: int | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *clean_cmd,
+            cwd=str(root_real),
+            env=clean_env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError as exc:
+        err_msg = _scrub_dlp(f"{type(exc).__name__}: {exc}", allow_block=False)
+        updated = await asyncio.to_thread(
+            store.update_exec_job,
+            job["job_id"],
+            status="failed",
+            exit_code=-1,
+            stdout="",
+            stderr=err_msg,
+        )
+        return updated or job
+
+    try:
+        out_task = asyncio.create_task(_read_stream_capped(proc.stdout, _MAX_EXEC_OUTPUT_BYTES))
+        err_task = asyncio.create_task(_read_stream_capped(proc.stderr, _MAX_EXEC_OUTPUT_BYTES))
+        await asyncio.wait_for(proc.wait(), timeout=eff_timeout)
+        out_b = await out_task
+        err_b = await err_task
+        exit_code = int(proc.returncode if proc.returncode is not None else 0)
+        if exit_code != 0:
+            status = "failed"
+    except asyncio.TimeoutError:
+        status = "timed_out"
+        _kill_proc_group(proc)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except Exception:
+            _log.debug("wait after killpg failed", exc_info=True)
+        for t in (out_task, err_task):
+            t.cancel()
+        err_b = b"command timed out"
+
+    stdout_txt = _scrub_dlp(out_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
+    stderr_txt = _scrub_dlp(err_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
+    updated = await asyncio.to_thread(
+        store.update_exec_job,
+        job["job_id"],
+        status=status,
+        exit_code=exit_code,
+        stdout=stdout_txt,
+        stderr=stderr_txt,
+    )
+    await asyncio.to_thread(
+        _audit_event,
+        action="mesh.remote_exec",
+        outcome="success" if status == "completed" else status,
+        actor_principal=f"peer/{actor_nid}",
+        resource=f"{proj['mesh_project_id']}:{clean_cmd[0]}",
+        metadata={"job_id": job["job_id"], "exit_code": exit_code, "audit_hash": audit_hash},
+    )
+    return updated or job
+
+
+async def dispatch_node_file_op(
+    coord: MeshCoordinator,
+    *,
+    node_id: str,
+    action: str,
+    project_id: str,
+    path: str = "",
+    content: str | None = None,
+    pattern: str | None = None,
+    max_bytes: int = 262_144,
+    options: dict[str, Any] | None = None,
+    visited_path: tuple[str, ...] = (),
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Run or relay a remote project-confined filesystem, code-graph, or LSP operation across N nodes."""
+    st = coord.store()
+    ident = await asyncio.to_thread(st.get_identity)
+    if ident.node_id in visited_path or len(visited_path) >= _MAX_HOPS:
+        raise MeshCoordinatorError("forwarding loop detected in X-OpenProgram-Mesh-Path")
+    target_nid = str(node_id or "").strip() or ident.node_id
+    if target_nid == ident.node_id:
+        return await asyncio.to_thread(
+            execute_local_file_op,
+            st,
+            project_id=project_id,
+            action=action,
+            path=path,
+            content=content,
+            pattern=pattern,
+            max_bytes=max_bytes,
+            options=options,
+            origin_node_id=origin_node_id or ident.node_id,
+        )
+    peer = await asyncio.to_thread(st.get_peer, target_nid)
+    if peer is None:
+        raise MeshCoordinatorError(f"unknown target node {target_nid!r}")
+    body: dict[str, Any] = {
+        "project_id": project_id,
+        "path": path,
+        "max_bytes": max_bytes,
+    }
+    if content is not None:
+        body["content"] = content
+    if pattern is not None:
+        body["pattern"] = pattern
+    if isinstance(options, dict) and options:
+        body["options"] = options
+    res = await coord._post_to_peer_or_relay(
+        peer,
+        f"/api/mesh/nodes/{target_nid}/files/{action}",
+        body,
+        visited=visited_path,
+    )
+    if res is None:
+        raise MeshCoordinatorError(f"target node {target_nid!r} unreachable or denied file op")
+    return res
+
+
+async def dispatch_node_exec(
+    coord: MeshCoordinator,
+    *,
+    node_id: str,
+    project_id: str,
+    command: list[str],
+    timeout_s: float = 30.0,
+    session_id: str | None = None,
+    visited_path: tuple[str, ...] = (),
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Run or relay an audited command execution on any connected mesh computer."""
+    st = coord.store()
+    ident = await asyncio.to_thread(st.get_identity)
+    if ident.node_id in visited_path or len(visited_path) >= _MAX_HOPS:
+        raise MeshCoordinatorError("forwarding loop detected in X-OpenProgram-Mesh-Path")
+    target_nid = str(node_id or "").strip() or ident.node_id
+    if target_nid == ident.node_id:
+        job = await execute_local_command(
+            st,
+            project_id=project_id,
+            command=command,
+            timeout_s=timeout_s,
+            session_id=session_id,
+            origin_node_id=origin_node_id or ident.node_id,
+        )
+        return {"job": job}
+    peer = await asyncio.to_thread(st.get_peer, target_nid)
+    if peer is None:
+        raise MeshCoordinatorError(f"unknown target node {target_nid!r}")
+    res = await coord._post_to_peer_or_relay(
+        peer,
+        f"/api/mesh/nodes/{target_nid}/exec",
+        {
+            "project_id": project_id,
+            "command": command,
+            "timeout_s": timeout_s,
+            "session_id": session_id,
+        },
+        visited=visited_path,
+    )
+    if res is None:
+        raise MeshCoordinatorError(f"target node {target_nid!r} unreachable or denied remote_exec")
+    return res
+
+
+def _extract_git_patch(workdir: str | None) -> str | None:
+    if not workdir:
+        return None
+    root = Path(workdir)
+    if not root.is_dir() or not (root / ".git").exists():
+        return None
+    proc = subprocess.run(
+        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "diff", "--no-ext-diff", "HEAD"],
+        capture_output=True,
+        text=True,
+        env=_scrubbed_exec_env(),
+        timeout=10.0,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    raw = proc.stdout[:_MAX_PATCH_BYTES]
+    return _scrub_dlp(raw)
+
+
+def _validate_safe_git_patch(patch_text: str) -> None:
+    encoded = patch_text.encode("utf-8", errors="ignore")
+    if len(encoded) > _MAX_PATCH_BYTES:
+        raise PermissionError(f"git patch exceeds {_MAX_PATCH_BYTES} byte limit")
+    if "GIT binary patch" in patch_text:
+        raise PermissionError("binary git patches are forbidden in session handoffs")
+    for line in patch_text.splitlines():
+        if line.startswith(("new file mode 120", "old mode 120", "new mode 120")):
+            raise PermissionError("symlink git patches (mode 120000) are forbidden")
+        if line.startswith(("--- ", "+++ ", "diff --git ")):
+            tokens = line.split()
+            for tok in tokens[1:]:
+                cleaned = tok.removeprefix("a/").removeprefix("b/").strip("\"'")
+                parts = [p.lower() for p in Path(cleaned).parts]
+                if ".." in parts or ".git" in parts or cleaned.startswith("/"):
+                    raise PermissionError(f"unsafe path in git patch header: {tok!r}")
+
+
+def _apply_git_patch(workdir: str | None, patch_text: str | None) -> bool:
+    if not workdir or not patch_text:
+        return False
+    _validate_safe_git_patch(patch_text)
+    root = Path(workdir)
+    if not root.is_dir() or not (root / ".git").exists():
+        return False
+    safe_env = _scrubbed_exec_env()
+    chk = subprocess.run(
+        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "apply", "--check", "-"],
+        input=patch_text,
+        capture_output=True,
+        text=True,
+        env=safe_env,
+        timeout=10.0,
+        check=False,
+    )
+    if chk.returncode != 0:
+        return False
+    app = subprocess.run(
+        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root), "apply", "-"],
+        input=patch_text,
+        capture_output=True,
+        text=True,
+        env=safe_env,
+        timeout=10.0,
+        check=False,
+    )
+    return app.returncode == 0
+
+
+async def accept_session_handoff(
+    coord: MeshCoordinator,
+    *,
+    session_id: str,
+    from_node_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Receive session state, message history & optional git patch on the new owner node."""
+    st = coord.store()
+    ident = await asyncio.to_thread(st.get_identity)
+    sid = str(session_id or "").strip()
+    if not sid:
+        raise MeshCoordinatorError("session_id is required")
+    existing = await asyncio.to_thread(st.get_session, sid)
+    if existing is not None and existing["owner_node_id"] == ident.node_id:
+        return {"ok": True, "already_owner": True, "session": existing, "patch_applied": False}
+    if existing is not None and existing["owner_node_id"] != from_node_id:
+        raise PermissionError(f"session {sid!r} is owned by {existing['owner_node_id']!r}, not {from_node_id!r}")
+
+    repo_fp = str(payload.get("repo_fingerprint") or "").strip() or None
+    local_proj = await asyncio.to_thread(st.find_local_project_by_fingerprint, repo_fp) if repo_fp else None
+    new_mpid = local_proj["mesh_project_id"] if local_proj else None
+
+    patch_applied = False
+    patch_text = str(payload.get("patch_text") or "") or None
+    if bool(payload.get("apply_patch", False)) and patch_text and local_proj is not None:
+        patch_applied = await asyncio.to_thread(_apply_git_patch, local_proj.get("workdir"), patch_text)
+
+    raw_msgs = payload.get("messages") or ()
+    if not isinstance(raw_msgs, (list, tuple)):
+        raise ValueError("messages must be a list")
+    for msg in list(raw_msgs)[:_MAX_HANDOFF_MESSAGES]:
+        if not isinstance(msg, dict) or not msg.get("client_msg_id"):
+            continue
+        raw_lts = msg.get("lamport_ts")
+        safe_lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else None
+        await asyncio.to_thread(
+            st.record_message,
+            str(msg["client_msg_id"]),
+            session_id=sid,
+            owner_node_id=ident.node_id,
+            origin_node_id=str(msg.get("origin_node_id") or from_node_id),
+            role=str(msg.get("role") or "user"),
+            content=str(msg.get("content") or ""),
+            status=str(msg.get("status") or "delivered"),
+            reply_text=msg.get("reply_text"),
+            lamport_ts=safe_lts,
+            mesh_project_id=new_mpid,
+        )
+
+    sess_meta = payload.get("session") if isinstance(payload.get("session"), dict) else {}
+    transferred = await asyncio.to_thread(
+        st.transfer_session_owner,
+        sid,
+        ident.node_id,
+        mesh_project_id=new_mpid,
+        title=str(sess_meta.get("title") or "") or None,
+        expected_prev_owner_node_id=from_node_id if existing is not None else None,
+    )
+    ss = coord.get_session_store()
+    if ss is not None:
+        from openprogram.operations.mesh.session_sync import hydrate_mesh_session_into_store
+
+        await asyncio.to_thread(hydrate_mesh_session_into_store, sid, mesh_store=st, session_store=ss)
+    handoff = await asyncio.to_thread(
+        st.record_handoff,
+        session_id=sid,
+        from_node_id=from_node_id,
+        to_node_id=ident.node_id,
+        repo_fingerprint=repo_fp,
+        patch_text=patch_text[:4096] if patch_text else None,
+        summary=f"Accepted handoff from {from_node_id} (patch_applied={patch_applied})",
+    )
+    await coord.broadcast_event_to_peers(
+        {
+            "type": "mesh.session_handed_off",
+            "session_id": sid,
+            "from_node_id": from_node_id,
+            "to_node_id": ident.node_id,
+            "mesh_project_id": new_mpid,
+            "lamport_ts": handoff["lamport_ts"],
+        },
+        exclude_node_ids={from_node_id},
+    )
+    return {"ok": True, "session": transferred, "handoff": handoff, "patch_applied": patch_applied}
+
+
+async def handoff_session(
+    coord: MeshCoordinator,
+    *,
+    session_id: str,
+    target_node_id: str,
+    include_git_diff: bool = True,
+    apply_patch: bool = False,
+) -> dict[str, Any]:
+    """Atomically transfer a session + git diff patch from the current owner computer to *target_node_id*."""
+    st = coord.store()
+    ident = await asyncio.to_thread(st.get_identity)
+    sid = str(session_id or "").strip()
+    target_nid = str(target_node_id or "").strip()
+    if not sid or not target_nid:
+        raise MeshCoordinatorError("session_id and target_node_id are required")
+    if target_nid == ident.node_id:
+        raise MeshCoordinatorError("target_node_id cannot be local node")
+
+    sess = await asyncio.to_thread(st.get_session, sid)
+    if sess is None:
+        raise MeshCoordinatorError(f"unknown session {sid!r}")
+    if sess["owner_node_id"] != ident.node_id:
+        raise PermissionError(f"only session owner {sess['owner_node_id']!r} may initiate handoff")
+
+    peer = await asyncio.to_thread(st.get_peer, target_nid)
+    if peer is None:
+        raise MeshCoordinatorError(f"unknown target peer {target_nid!r}")
+
+    repo_fp: str | None = None
+    workdir: str | None = None
+    mpid = sess.get("mesh_project_id")
+    if mpid:
+        proj = await asyncio.to_thread(st.get_local_project, mpid)
+        if proj is not None:
+            repo_fp = proj.get("repo_fingerprint")
+            workdir = proj.get("workdir")
+
+    ss = coord.get_session_store()
+    if ss is not None:
+        from openprogram.operations.mesh.session_sync import export_session_to_mesh
+
+        await asyncio.to_thread(export_session_to_mesh, sid, mesh_store=st, session_store=ss)
+
+    patch_text = await asyncio.to_thread(_extract_git_patch, workdir) if include_git_diff else None
+    msgs = await asyncio.to_thread(st.list_messages, sid, limit=500)
+    res = await coord._post_to_peer_or_relay(
+        peer,
+        f"/api/mesh/sessions/{sid}/handoff/accept",
+        {
+            "from_node_id": ident.node_id,
+            "session": sess,
+            "messages": msgs,
+            "repo_fingerprint": repo_fp,
+            "patch_text": patch_text,
+            "apply_patch": bool(apply_patch),
+        },
+        visited=(),
+    )
+    if res is None or not res.get("ok"):
+        raise MeshCoordinatorError(f"handoff to {target_nid!r} failed or target unreachable")
+
+    remote_mpid = res.get("session", {}).get("mesh_project_id") if isinstance(res.get("session"), dict) else None
+    updated_sess = await asyncio.to_thread(
+        st.transfer_session_owner,
+        sid,
+        target_nid,
+        mesh_project_id=remote_mpid,
+    )
+    handoff = await asyncio.to_thread(
+        st.record_handoff,
+        session_id=sid,
+        from_node_id=ident.node_id,
+        to_node_id=target_nid,
+        repo_fingerprint=repo_fp,
+        patch_text=patch_text[:4096] if patch_text else None,
+        summary=f"Handed off {sid} to {target_nid}",
+    )
+    await coord.broadcast_event_to_peers(
+        {
+            "type": "mesh.session_handed_off",
+            "session_id": sid,
+            "from_node_id": ident.node_id,
+            "to_node_id": target_nid,
+            "mesh_project_id": remote_mpid,
+            "lamport_ts": handoff["lamport_ts"],
+        },
+        exclude_node_ids={target_nid},
+    )
+    return {
+        "ok": True,
+        "session": updated_sess,
+        "handoff": handoff,
+        "patch_applied": bool(res.get("patch_applied", False)),
+    }
+
+
+__all__ = [
+    "accept_session_handoff",
+    "audit_denied_remote_op",
+    "dispatch_node_exec",
+    "dispatch_node_file_op",
+    "execute_local_code_graph_op",
+    "execute_local_command",
+    "execute_local_file_op",
+    "execute_local_lsp_op",
+    "handoff_session",
+]

@@ -210,7 +210,7 @@ def _copy_tool_with_execute(
         label=base_tool.label,
         execute=execute,
     )
-    for attr in ("_mcp_server", "_search_hint", "_sends_on_behalf"):
+    for attr in ("_mcp_server", "_search_hint", "_sends_on_behalf", "_mcp_annotations"):
         setattr(wrapped, attr, getattr(base_tool, attr, None))
     setattr(wrapped, "_openprogram_mcp_standalone", True)
     setattr(execute, "_openprogram_mcp_standalone", True)
@@ -328,10 +328,21 @@ async def _open_clients(
                 )
 
         tools: list[AgentTool] = []
+        from .pinning import verify_remote_mcp_tool
+
         for client in clients_out:
             for mcp_tool in client.tools:
                 built = build_remote_tool(client, mcp_tool)
                 if built is None:
+                    continue
+                ver = verify_remote_mcp_tool(client.config.name, mcp_tool)
+                if not ver.allowed:
+                    _log.warning(
+                        "Standalone MCP tool '%s' blocked by supply-chain pinning (%s: %s)",
+                        built.name,
+                        ver.status,
+                        ver.reason,
+                    )
                     continue
                 if only_patterns is not None and not _matches_any(built.name, only_patterns):
                     continue

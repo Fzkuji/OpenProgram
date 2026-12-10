@@ -65,7 +65,7 @@ ATTACHMENT = "attachment"
 #: Sections that may change while the conversation's recorded system prompt
 #: is kept: their new text goes beside the next message instead. Order is the
 #: order their notes render in.
-MOVABLE_SECTIONS = ("environment", "agents_md", "memory", "open_work", "capabilities")
+MOVABLE_SECTIONS = ("environment", "chat_surface", "agents_md", "memory", "open_work", "capabilities")
 #: Sections that never go in the main turn's system prompt. The tools this
 #: turn cannot use (``tool_availability``: they stay in the tools array and
 #: their calls are refused) come after the Pages. The deferred-tool catalog
@@ -474,6 +474,7 @@ def _fixed(blocks: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 def _summarised_since(store: Any, session_id: str, record: Any, head_id: Optional[str] = None) -> bool:
     """Whether a compaction summary covering the active branch was written after ``record``."""
+    from bisect import bisect_right
     from openprogram.runtime.context.prompt_assembly.system_prompt_node import (
         _branch_anchor_ids,
         _metadata_of,
@@ -484,11 +485,27 @@ def _summarised_since(store: Any, session_id: str, record: Any, head_id: Optiona
     branch_anchors = _branch_anchor_ids(store, session_id, head_id)
     if branch_anchors == set():
         return False
-    try:
-        nodes = store.get_nodes(session_id) or []
-    except Exception:
-        return True
-    for node in nodes:
+    # Fast indexed tail lookup on SessionStore without scanning full history.
+    tail = None
+    open_fn = getattr(store, "_open", None)
+    if callable(open_fn):
+        try:
+            pair = open_fn(session_id)
+        except Exception:
+            pair = None
+        if pair is not None and len(pair) >= 2 and getattr(pair[1], "nodes_by_seq", None) is not None:
+            idx = pair[1]
+            nodes_by_seq = idx.nodes_by_seq
+            seqs = [n.seq for n in nodes_by_seq]
+            start = bisect_right(seqs, seq)
+            tail = nodes_by_seq[start:]
+    if tail is None:
+        try:
+            nodes = store.get_nodes(session_id) or []
+        except Exception:
+            return True
+        tail = [n for n in reversed(nodes) if _seq_of(n) > seq]
+    for node in reversed(tail):
         covers = _metadata_of(node).get("covers_ids")
         if _seq_of(node) > seq and isinstance(covers, list) and covers:
             if branch_anchors is None or any(str(cid) in branch_anchors for cid in covers):

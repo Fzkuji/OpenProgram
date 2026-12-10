@@ -149,6 +149,8 @@ def _load() -> dict[str, Model]:
         return merged
     cfg = providers_cfg or {}
     from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS
+    from .local import is_local_provider
+    from . import remote_port
     for provider_id, pcfg in cfg.items():
         if provider_id in UNSUPPORTED_PROVIDERS:
             continue
@@ -164,10 +166,14 @@ def _load() -> dict[str, Model]:
         canon = resolve(provider_id)
         if canon != provider_id and canon in cfg:
             continue
+        enabled_rows = [
+            row for row in (pcfg.get("models") or [])
+            if isinstance(row, dict) and row.get("enabled") is not False
+        ]
+        if not enabled_rows:
+            continue
         endpoints = provider_endpoints(provider_id)
         custom_base_url = None
-        from .local import is_local_provider
-        from . import remote_port
         remote = remote_port if remote_port.is_remote(pcfg) else None
         if remote is not None:
             # another computer's OpenProgram: each model at the API its
@@ -177,13 +183,7 @@ def _load() -> dict[str, Model]:
         elif pcfg.get("source") == "custom" or is_local_provider(provider_id):
             from ..settings.storage import _resolve_base_url
             custom_base_url = _resolve_base_url(provider_id)
-        for row in (pcfg.get("models") or []):
-            if not isinstance(row, dict):
-                continue
-            # A disabled manual row (kept in config so the user's hand-typed
-            # id survives the toggle) must not enter the runtime registry.
-            if row.get("enabled") is False:
-                continue
+        for row in enabled_rows:
             try:
                 m = _build_model_from_row(
                     row,

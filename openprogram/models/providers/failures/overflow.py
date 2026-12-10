@@ -36,14 +36,20 @@ OVERFLOW_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"token limit exceeded", re.IGNORECASE),                       # Generic fallback
 ]
 
-_STATUS_CODE_RE = re.compile(r"^4(00|13)\s*(status code)?\s*\(no body\)", re.IGNORECASE)
+_STATUS_CODE_RE = re.compile(
+    r"^4(00|13)\s*(?:status code)?\s*\(no body\)"
+    r"|(?:^|\b)(?:HTTP/?[\d.]*\s+|status(?:\s+code)?[:\s]+|error(?:\s+code)?[:\s]+)413\b"
+    r"|\b413\s+(?:payload|request\s+entity|entity)\s+too\s+large\b"
+    r"|^413\b",
+    re.IGNORECASE,
+)
 
 
 def _matches_overflow_text(text: str) -> bool:
     """Return whether error text matches a provider context-overflow signal."""
     if any(p.search(text) for p in OVERFLOW_PATTERNS):
         return True
-    return bool(_STATUS_CODE_RE.match(text))
+    return bool(_STATUS_CODE_RE.search(text))
 
 
 def is_context_overflow(message: "AssistantMessage", context_window: int | None = None) -> bool:
@@ -63,7 +69,7 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
 
     # Case 2: Silent overflow (z.ai style) — successful but usage exceeds context window
     if context_window and message.stop_reason == "stop":
-        input_tokens = message.usage.input + message.usage.cache_read
+        input_tokens = message.usage.input + message.usage.cache_read + message.usage.cache_write
         if input_tokens > context_window:
             return True
 
@@ -72,6 +78,9 @@ def is_context_overflow(message: "AssistantMessage", context_window: int | None 
 
 def is_overflow_error(exc: Exception) -> bool:
     """Whether an exception says the request did not fit the context window."""
+    error_text = getattr(exc, "error_text", "")
+    if isinstance(error_text, str) and error_text and _matches_overflow_text(error_text):
+        return True
     return _matches_overflow_text(str(exc))
 
 

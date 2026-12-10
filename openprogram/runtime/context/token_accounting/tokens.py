@@ -265,18 +265,35 @@ def real_context_window(model: Any) -> int:
 def known_context_window(model: Any) -> int | None:
     """The model's context window, or ``None`` when it is not known.
 
-    The same number :func:`real_context_window` gives compaction, minus
-    the default: occupancy shows no limit rather than a made-up one.
+    Consults explicit fields on objects or dicts first, then checks the model
+    catalog before falling back to legacy high ``max_tokens`` entries.
     """
     if model is None:
         return None
-    win = getattr(model, "context_window", None)
+    if isinstance(model, dict):
+        win = model.get("context_window")
+        cap = model.get("max_tokens")
+        provider = model.get("provider")
+        model_id = model.get("id") or model.get("model")
+    else:
+        win = getattr(model, "context_window", None)
+        cap = getattr(model, "max_tokens", None)
+        provider = getattr(model, "provider", None)
+        model_id = getattr(model, "id", None) or getattr(model, "model", None)
     if win and int(win) > 0:
         return int(win)
+    if model_id:
+        try:
+            from openprogram.models.providers.catalog.models import find_model_ref, get_model
+
+            ref = get_model(str(provider), str(model_id)) if provider else find_model_ref(str(model_id))
+            if ref is not None and getattr(ref, "context_window", None) and int(ref.context_window) > 0:
+                return int(ref.context_window)
+        except (ImportError, LookupError, TypeError, ValueError):
+            win = None
     # Some hand-curated entries (older Codex registry) only have
     # ``max_tokens`` filled in. If it is at least 32K, the entry
     # plausibly conflated the two fields; trust it.
-    cap = getattr(model, "max_tokens", None)
     if cap and int(cap) >= 32_000:
         return int(cap)
     return None

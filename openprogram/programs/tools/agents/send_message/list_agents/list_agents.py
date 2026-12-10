@@ -19,23 +19,146 @@ from openprogram.programs._authoring.helpers import current_session_id
 
 
 _DESCRIPTION = (
-    "List the agents you can talk to. An agent's conversation is stored "
-    "as a branch in the session DAG; each line gives a ready-to-use "
-    "`to=\"SID:HEAD\"` address for send_message, the branch name (if "
-    "any — a «name» works directly as `to` too), the scheduled task the "
-    "branch works on (if any), busy/idle status, and "
-    "turn count / approximate size so you can pick a sensible "
-    "`max_chars` before read_conversation. Default scope=\"session\" "
-    "shows only the current session's branches — the agents spawned "
-    "here. Pass scope=\"all\" to find agents in OTHER sessions: every "
-    "session is listed, most recently active first, without previews "
-    "(limit defaults to 20). The session view also lists running and queued "
-    "work with its execution_id. Archived agents (close_agent / "
-    "agent(archive_when_done=true)) are hidden from both; "
-    "scope=\"archived\" lists exactly them — still readable with "
-    "read_conversation, no longer addressable. To CREATE a new agent, "
-    "use the `agent` tool instead."
+    "List the agents and sessions you can talk to or manage. Each session line "
+    "shows `SID  [agent | harness]  title [busy/idle]  dir=...`, and its branches "
+    "give a ready-to-use `to=\"SID:HEAD\"` (or `to=\"SID\"` when empty) for "
+    "send_message, plus branch «name» (which works directly as `to` too), any "
+    "scheduled task, and turn count / approximate size before read_conversation. "
+    "Default scope=\"session\" shows only the current session's branches and "
+    "its running/queued jobs. Pass scope=\"all\" to discover and manage EVERY "
+    "other session across native OpenProgram and external harnesses (codex, "
+    "claude-code, antigravity, cursor, gemini-cli, deepseek-harness, hermes), "
+    "most recently active first, optionally filtered by harness=, status= "
+    "('busy'/'idle'), or query=. Archived agents/sessions are hidden from both; "
+    "scope=\"archived\" lists this session's retired branches. To CREATE a new "
+    "agent or standalone session, use the `agent` tool instead."
 )
+
+_HARNESS_ALIASES = {
+    "openprogram": "openprogram",
+    "native": "openprogram",
+    "default": "openprogram",
+    "codex": "codex",
+    "codex cli": "codex",
+    "codex-harness": "codex",
+    "claude": "claude-code",
+    "claude code": "claude-code",
+    "claude_code": "claude-code",
+    "claude-code": "claude-code",
+    "claude-code-harness": "claude-code",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+    "antigravity cli": "antigravity",
+    "antigravity-harness": "antigravity",
+    "cursor": "cursor",
+    "cursor-agent": "cursor",
+    "cursor agent": "cursor",
+    "cursor-harness": "cursor",
+    "gemini": "gemini-cli",
+    "gemini cli": "gemini-cli",
+    "gemini_cli": "gemini-cli",
+    "gemini-cli": "gemini-cli",
+    "gemini-cli-harness": "gemini-cli",
+    "deepseek": "deepseek-harness",
+    "dsh": "deepseek-harness",
+    "deepseek harness": "deepseek-harness",
+    "deepseek_harness": "deepseek-harness",
+    "deepseek-harness": "deepseek-harness",
+    "hermes": "hermes",
+    "hermes cli": "hermes",
+    "hermes-harness": "hermes",
+}
+
+
+def _normalize_harness_name(value: str) -> str:
+    folded = " ".join(str(value or "").split()).casefold()
+    if not folded:
+        return ""
+    return _HARNESS_ALIASES.get(folded, folded)
+
+
+def _session_harness(db, row: dict) -> tuple[str, str]:
+    """Resolve ``(harness_id, model_id)`` for ``row`` (default ``openprogram``)."""
+    sid = row.get("id")
+    full = row
+    if sid:
+        try:
+            loaded = db.get_session(str(sid))
+            if isinstance(loaded, dict):
+                full = loaded
+        except Exception:
+            pass
+    model = ""
+    try:
+        from openprogram.runtime.harnesses import HARNESS_IDS
+        from openprogram.state.store.session.branch_config import config_for_branch
+        cfg = config_for_branch(full, full.get("active_branch_id"))
+        model = str(cfg.get("model_override") or full.get("model_override") or "")
+        for candidate in (
+            cfg.get("harness"),
+            HARNESS_IDS.get(str(cfg.get("provider_override") or "")),
+            full.get("harness"),
+            HARNESS_IDS.get(str(full.get("provider_override") or "")),
+            (full.get("imported_from") or {}).get("agent") if isinstance(full.get("imported_from"), dict) else None,
+        ):
+            norm = _normalize_harness_name(str(candidate or ""))
+            if norm and norm != "openprogram":
+                return norm, model
+    except Exception:
+        pass
+    src_norm = _normalize_harness_name(str(full.get("source") or ""))
+    if src_norm in _HARNESS_ALIASES and src_norm != "openprogram":
+        return src_norm, model
+    return "openprogram", model
+
+
+def _relative_age(ts: object) -> str:
+    import time
+    try:
+        updated = float(ts)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if updated <= 0:
+        return ""
+    delta = max(0.0, time.time() - updated)
+    if delta < 60:
+        return "just now"
+    if delta < 3600:
+        return f"{int(delta // 60)}m ago"
+    if delta < 86400:
+        return f"{int(delta // 3600)}h ago"
+    return f"{int(delta // 86400)}d ago"
+
+
+def _pending_inbox_count(session_id: str) -> int:
+    try:
+        from openprogram.runtime.conversation.peer_agents import inbox
+        return int(inbox.pending_count(session_id))
+    except Exception:
+        return 0
+
+
+def _session_workdir(row: dict) -> str:
+    """Compact working directory label for ``row``, or '' when unset."""
+    import os
+    raw = row.get("work_dir")
+    if not raw and isinstance(row.get("imported_from"), dict):
+        raw = row["imported_from"].get("cwd")
+    if not raw and row.get("project_id"):
+        try:
+            from openprogram.state.store.project import project_store
+            proj = project_store.get_project(str(row["project_id"]))
+            if proj is not None and not proj.is_default and proj.path:
+                raw = proj.path
+        except Exception:
+            raw = ""
+    if not raw:
+        return ""
+    text = str(raw)
+    home = os.path.expanduser("~")
+    if home and (text == home or text.startswith(home + os.sep)):
+        text = "~" + text[len(home):]
+    return text
 
 
 def _branch_stats(db, sid: str, head: str) -> str:
@@ -109,8 +232,45 @@ def _work_lines(session_id: str) -> list[str]:
     return out
 
 
+def _work_lines_all(rows: list[dict]) -> list[str]:
+    """Active/queued jobs across listed sessions (for manager orchestration)."""
+    try:
+        from openprogram.runtime.jobs.store import list_jobs
+        from openprogram.runtime.jobs.types import is_terminal
+    except Exception:
+        return []
+    found: list[tuple[float, str, object]] = []
+    for r in rows:
+        sid = r.get("id")
+        if not sid:
+            continue
+        try:
+            for job in list_jobs(str(sid), limit=20, lock_timeout=1.0):
+                if not is_terminal(job.status):
+                    found.append((float(job.created_at or 0), str(sid), job))
+        except Exception:
+            continue
+    if not found:
+        return []
+    found.sort(key=lambda item: item[0], reverse=True)
+    out = ["", "Running or queued work across listed sessions (close_agent stops/archives; read_conversation reads):"]
+    for _, sid, job in found[:_WORK_ROWS]:
+        subject = (job.label or " ".join((job.subject or job.prompt or "").split()))[:60]
+        out.append(f"  - execution_id={job.id} session={sid} [{job.status.value}] {subject}")
+    return out
+
+
 def _session_lines(
-    db, r: dict, cur: str, *, preview: bool, archived: bool = False,
+    db,
+    r: dict,
+    cur: str,
+    *,
+    preview: bool,
+    archived: bool = False,
+    harness: str | None = None,
+    model: str = "",
+    busy: bool | None = None,
+    workdir: str | None = None,
 ) -> tuple[list[str], int]:
     """Render one session header + its branch lines; returns (lines,
     n_branches). ``archived`` flips the view: False (default) lists the
@@ -121,9 +281,27 @@ def _session_lines(
     mark = "  ← current session" if sid == cur else ""
     title = r.get("title") or "(untitled)"
     sess_agent = r.get("agent_id") or "?"
-    busy = _turn_running(sid)
-    status = "" if busy is None else (" [busy]" if busy else " [idle]")
-    lines = [f"{sid}  [{sess_agent}]  {title}{status}{mark}"]
+    if harness is None:
+        sess_harness, model = _session_harness(db, r)
+    else:
+        sess_harness = harness
+    engine_label = f"{sess_harness}/{model}" if (model and model not in ("default", "auto")) else sess_harness
+    sess_busy = _turn_running(sid) if busy is None else busy
+    status_parts = []
+    if sess_busy is not None:
+        status_parts.append("busy" if sess_busy else "idle")
+    if r.get("archived"):
+        status_parts.append("archived")
+    queued = _pending_inbox_count(sid)
+    if queued:
+        status_parts.append(f"queued={queued}")
+    age = _relative_age(r.get("updated_at"))
+    if age:
+        status_parts.append(age)
+    status = f" [{' | '.join(status_parts)}]" if status_parts else ""
+    cwd = _session_workdir(r) if workdir is None else workdir
+    cwd_part = f"  dir={cwd}" if cwd else ""
+    lines = [f"{sid}  [{sess_agent} | {engine_label}]  {title}{status}{cwd_part}{mark}"]
     try:
         if archived:
             branches = db.list_archived_branches(sid) or []
@@ -163,7 +341,10 @@ def _session_lines(
                 line += f"\n      “{tip}”"
         lines.append(line)
     if not branches:
-        lines.append("  (no branches)")
+        if archived:
+            lines.append("  (no branches)")
+        else:
+            lines.append(f"  - to={sid} (no turns yet — send_message starts it)")
     return lines, len(branches)
 
 
@@ -172,6 +353,12 @@ def _list_agents_impl(
     limit: int = 20,
     agent_id: str = "",
     source: str = "",
+    harness: str = "",
+    status: str = "",
+    query: str = "",
+    include_preview: bool = False,
+    include_archived: bool = False,
+    sync: bool = False,
 ) -> str:
     from openprogram.runtime.events import emit_safe
     if scope not in ("session", "all", "archived"):
@@ -180,8 +367,23 @@ def _list_agents_impl(
             '(this session\'s branches, the default), "all" (every '
             'session), or "archived" (this session\'s retired branches).'
         )
+    status_filter = (status or "").strip().lower()
+    if status_filter and status_filter not in ("busy", "idle"):
+        return f'[list_agents error] unknown status {status!r} — use "busy", "idle", or leave empty.'
+    harness_filter = _normalize_harness_name(harness)
+    query_filter = (query or "").strip().casefold()
     db = _db()
     cur = current_session_id()
+
+    if scope == "all" and sync:
+        try:
+            from openprogram.state.store.session.external_import import app_sync, codex_sync
+            if not harness_filter or harness_filter == "codex":
+                codex_sync.sync(store=db)
+            if harness_filter != "codex":
+                app_sync.sync(store=db)
+        except Exception:
+            pass
 
     if scope != "all":
         # "session" (default) lists the live branches; "archived" lists
@@ -220,32 +422,67 @@ def _list_agents_impl(
         return "\n".join([header, *lines])
 
     # scope="all" — list_sessions returns most recently active first.
+    cap = max(1, int(limit))
+    scan_limit = max(cap, 200) if (harness_filter or status_filter or query_filter or include_archived) else cap
     try:
         rows = db.list_sessions(
-            limit=max(1, int(limit)),
+            limit=scan_limit,
             agent_id=(agent_id or None),
             source=(source or None),
+            include_archived=bool(include_archived),
         )
     except Exception as e:  # noqa: BLE001
         return f"[list_agents error] {type(e).__name__}: {e}"
-    if not rows:
-        return "(no sessions)"
+    rows = [r for r in rows if not r.get("agent_trial")]
+
+    matched: list[tuple[dict, str, str, bool | None, str]] = []
+    for r in rows:
+        sid = str(r.get("id") or "")
+        sess_harness, sess_model = _session_harness(db, r)
+        if harness_filter and sess_harness != harness_filter:
+            continue
+        sess_busy = _turn_running(sid)
+        if status_filter == "busy" and not sess_busy:
+            continue
+        if status_filter == "idle" and sess_busy:
+            continue
+        cwd = _session_workdir(r)
+        if query_filter:
+            haystack = [sid.casefold(), str(r.get("title") or "").casefold(), cwd.casefold()]
+            try:
+                for b in db.list_branches(sid) or []:
+                    if b.get("name"):
+                        haystack.append(str(b["name"]).casefold())
+            except Exception:
+                pass
+            if not any(query_filter in part for part in haystack if part):
+                continue
+        matched.append((r, sess_harness, sess_model, sess_busy, cwd))
+        if len(matched) >= cap:
+            break
+
+    if not matched:
+        return "(no matching sessions)" if (harness_filter or status_filter or query_filter) else "(no sessions)"
 
     lines: list[str] = []
     total_branches = 0
-    for r in rows:
-        s_lines, n = _session_lines(db, r, cur, preview=False)
+    for r, sess_harness, sess_model, sess_busy, cwd in matched:
+        s_lines, n = _session_lines(
+            db, r, cur, preview=bool(include_preview),
+            harness=sess_harness, model=sess_model, busy=sess_busy, workdir=cwd,
+        )
         lines.extend(s_lines)
         total_branches += n
+    lines.extend(_work_lines_all([r for r, _, _, _, _ in matched]))
 
     emit_safe(
         "agents.listed", "agent",
-        {"sessions": len(rows), "branches": total_branches},
+        {"sessions": len(matched), "branches": total_branches},
     )
     header = (
-        f"{len(rows)} session(s), {total_branches} branch(es), most "
+        f"{len(matched)} session(s), {total_branches} branch(es), most "
         "recently active first — pass a `to` below to send_message "
-        "(a «name» works directly as `to` too):"
+        "(a «name» or SID works directly as `to` too):"
     )
     return "\n".join([header, *lines])
 
@@ -256,9 +493,19 @@ def list_agents(
     limit: int = 20,
     agent_id: str = "",
     source: str = "",
+    harness: str = "",
+    status: str = "",
+    query: str = "",
+    include_preview: bool = False,
+    include_archived: bool = False,
+    sync: bool = False,
 ) -> str:
-    """List talkable agents: this session's branches ("session",
-    default), every session ("all"), or the retired ones
-    ("archived")."""
-    return _list_agents_impl(scope=scope, limit=limit,
-                             agent_id=agent_id, source=source)
+    """List talkable agents and sessions: this session's branches ("session",
+    default), every session ("all"), or retired branches ("archived"). Supports
+    optional harness, status ('busy'/'idle'), query, include_preview,
+    include_archived, and sync options on scope='all'."""
+    return _list_agents_impl(
+        scope=scope, limit=limit, agent_id=agent_id, source=source,
+        harness=harness, status=status, query=query,
+        include_preview=include_preview, include_archived=include_archived, sync=sync,
+    )

@@ -72,36 +72,57 @@ def _slim(data: dict[str, Any]) -> dict[str, Any]:
     prices and modalities, so equal values become one object. Nothing here
     changes a row after it is loaded; readers copy what they hand out.
     """
-    import json
     import sys
 
-    values: dict[str, Any] = {}
+    values: dict[Any, Any] = {}
+    intern = sys.intern
 
-    def shared(value: Any) -> Any:
-        if isinstance(value, str):
-            return sys.intern(value)
-        if isinstance(value, (list, dict)):
-            key = json.dumps(value, sort_keys=True)
+    def shared(value: Any) -> tuple[Any, Any]:
+        t = type(value)
+        if t is str:
+            s = intern(value)
+            return s, s
+        if t is list:
+            items: list[Any] = []
+            keys: list[Any] = []
+            for item in value:
+                sv, sk = shared(item)
+                items.append(sv)
+                keys.append(sk)
+            key = ("l", tuple(keys))
             kept = values.get(key)
             if kept is None:
-                if isinstance(value, list):
-                    kept = [shared(item) for item in value]
-                else:
-                    kept = {sys.intern(k) if isinstance(k, str) else k: shared(v)
-                            for k, v in value.items()}
-                values[key] = kept
-            return kept
-        return value
+                values[key] = items
+                return items, key
+            return kept, key
+        if t is dict:
+            pairs: list[tuple[Any, Any, Any]] = []
+            for k, v in value.items():
+                ik = intern(k) if type(k) is str else k
+                sv, sk = shared(v)
+                pairs.append((ik, sv, sk))
+            if len(pairs) > 1:
+                pairs.sort(key=lambda p: str(p[0]))
+            key = ("d", tuple((ik, sk) for ik, _, sk in pairs))
+            kept = values.get(key)
+            if kept is None:
+                d = {ik: sv for ik, sv, _ in pairs}
+                values[key] = d
+                return d, key
+            return kept, key
+        if t is bool:
+            return value, ("b", value)
+        return value, (t, value)
 
     out: dict[str, Any] = {}
     for pid, provider in data.items():
         if not isinstance(provider, dict):
             continue
-        row = {key: shared(provider[key]) for key in _PROVIDER_FIELDS if key in provider}
+        row = {key: shared(provider[key])[0] for key in _PROVIDER_FIELDS if key in provider}
         models = provider.get("models")
         if isinstance(models, dict):
             row["models"] = {
-                mid: {key: shared(model[key]) for key in _MODEL_FIELDS if key in model}
+                mid: {key: shared(model[key])[0] for key in _MODEL_FIELDS if key in model}
                 for mid, model in models.items() if isinstance(model, dict)
             }
         out[pid] = row
@@ -350,13 +371,19 @@ def _read_disk_cache() -> dict[str, Any]:
     path = None
     try:
         path = _disk_cache_path()
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        data = None
+        try:
+            import orjson
+            data = orjson.loads(raw)
+        except (ImportError, ValueError):
+            data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise TypeError("models.dev cache must be an object")
         return _slim(data)
     except FileNotFoundError:
         return {}
-    except (OSError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, TypeError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
         _logger.warning(
             "provider metadata load failed",
             extra={

@@ -824,10 +824,153 @@ async def handle_subscribe_execution_stream(ws, cmd: dict):
         ))
 
 
+def _connection_allowed_sessions(ws) -> set[str] | None:
+    """Return the connection-bound session allowlist, or ``None`` when unscoped."""
+    scope = getattr(ws, "scope", None)
+    state = scope.get("state") if isinstance(scope, dict) else None
+    if not isinstance(state, dict):
+        return None
+    allowed: set[str] | None = None
+    authority = state.get("authority")
+    auth_sessions = authority.get("session_ids") if isinstance(authority, dict) else None
+    if isinstance(auth_sessions, (list, tuple, set, frozenset)):
+        allowed = {str(s) for s in auth_sessions if isinstance(s, str) and s}
+    bound_session = state.get("session_id")
+    if isinstance(bound_session, str) and bound_session:
+        allowed = {bound_session} if allowed is None else (allowed & {bound_session})
+    return allowed
+
+
+def _validate_session_id_list(value: object) -> list[str] | None:
+    """Validate optional WS ``session_ids`` input as non-empty strings."""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise ValueError("session_ids must be a list or null")
+    cleaned: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("session_ids entries must be non-empty strings")
+        sid = item.strip()
+        if sid not in cleaned:
+            cleaned.append(sid)
+    return cleaned
+
+
+async def handle_subscribe_sessions(ws, cmd: dict) -> None:
+    """Filter live broadcasts delivered over ``ws`` to the requested session IDs."""
+    from openprogram.interfaces.server.ws_errors import OperationError
+
+    try:
+        session_ids = _validate_session_id_list(cmd.get("session_ids"))
+    except ValueError as exc:
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "data": {"message": str(exc)},
+        }))
+        return
+    allowed = _connection_allowed_sessions(ws)
+    if allowed is not None:
+        if session_ids is None:
+            session_ids = sorted(allowed)
+        elif any(sid not in allowed for sid in session_ids):
+            raise OperationError("unauthorized", scope="transport")
+    sub_fn = getattr(ws, "subscribe_sessions", None)
+    if callable(sub_fn):
+        sub_fn(session_ids)
+    subscribed = getattr(ws, "subscribed_sessions", None)
+    from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
+
+    get_broadcast_topic_index().register(ws, subscribed)
+    await ws.send_text(json.dumps({
+        "type": "sessions_subscribed",
+        "data": {
+            "session_ids": sorted(subscribed) if subscribed is not None else None,
+        },
+    }, default=str))
+
+
+async def handle_replay_frames(ws, cmd: dict) -> None:
+    """Replay buffered WS/SSE broadcast frames strictly after ``after_seq``."""
+    from openprogram.interfaces.server.replay_buffer import get_replay_buffer
+    from openprogram.interfaces.server.ws_errors import OperationError, principal_id_for_websocket
+
+    try:
+        principal_id = principal_id_for_websocket(ws)
+    except PermissionError as exc:
+        raise OperationError("unauthorized", scope="transport") from exc
+
+    try:
+        after_seq = max(0, int(cmd.get("after_seq") or 0))
+    except (TypeError, ValueError):
+        after_seq = 0
+    try:
+        limit = max(1, min(int(cmd.get("limit") or 500), 2000))
+    except (TypeError, ValueError):
+        limit = 500
+    try:
+        requested_sessions = _validate_session_id_list(cmd.get("session_ids"))
+    except ValueError as exc:
+        raise OperationError("invalid_request", scope="transport") from exc
+
+    allowed = _connection_allowed_sessions(ws)
+    if allowed is not None and requested_sessions is not None:
+        if any(sid not in allowed for sid in requested_sessions):
+            raise OperationError("unauthorized", scope="transport")
+    session_ids = requested_sessions
+    if session_ids is None:
+        session_ids = getattr(ws, "subscribed_sessions", None)
+    if allowed is not None:
+        if session_ids is None:
+            session_ids = sorted(allowed)
+        else:
+            session_ids = [sid for sid in session_ids if sid in allowed]
+
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    req_state = (getattr(ws, "scope", None) or {}).get("state")
+    authority = req_state.get("authority") if isinstance(req_state, dict) else None
+    ws_filter: str | None = None
+    if (
+        isinstance(authority, dict)
+        and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+        and "*" not in (authority.get("scopes") or ())
+    ):
+        raw_ws = authority.get("workspace_id")
+        if isinstance(raw_ws, str) and raw_ws.strip():
+            ws_filter = raw_ws.strip()
+
+    replayed = get_replay_buffer().replay_since(
+        after_seq,
+        session_ids=session_ids,
+        principal_id=principal_id,
+        workspace_id=ws_filter,
+        limit=limit,
+    )
+    await ws.send_text(json.dumps({
+        "type": "frames_replayed",
+        "data": {
+            "frames": [
+                {
+                    "seq": entry.seq,
+                    "session_id": entry.session_id,
+                    "payload": entry.payload,
+                }
+                for entry in replayed.entries
+            ],
+            "oldest_seq": replayed.oldest_seq,
+            "latest_seq": replayed.latest_seq,
+            "truncated": replayed.truncated,
+            "sync_required": replayed.truncated,
+        },
+    }, default=str))
+
 
 ACTIONS = {
     "list_models": handle_list_models,
     "subscribe_execution_stream": handle_subscribe_execution_stream,
+    "subscribe_sessions": handle_subscribe_sessions,
+    "replay_frames": handle_replay_frames,
     "switch_model": handle_switch_model,
     "execution.cancel": handle_execution_cancel,
     "execution.pause": handle_execution_pause,

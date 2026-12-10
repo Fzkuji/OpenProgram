@@ -34,7 +34,9 @@ def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> 
 
         remote_split = split_project_key(project_id)
         if remote_split is not None:
-            for rp in remote_projects(set()):
+            from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_projects
+
+            for rp in [*remote_projects(set()), *mesh_remote_projects(set())]:
                 if rp.get("id") == project_id:
                     return set(rp.get("session_ids") or [])
             return set()
@@ -167,7 +169,12 @@ def build_sessions_page(
             conv_list.append(formatted)
     if not local_only:
         from openprogram.interfaces.server.remote_machines.links import remote_session_rows
-        conv_list += remote_session_rows({row["id"] for row in conv_list})
+        from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
+
+        seen_ids = {row["id"] for row in conv_list}
+        legacy_rows = remote_session_rows(seen_ids)
+        seen_ids.update(str(r["id"]) for r in legacy_rows if r.get("id"))
+        conv_list += [*legacy_rows, *mesh_remote_session_rows(seen_ids)]
     conv_list.sort(key=lambda c: c.get("updated_at") or 0, reverse=True)
 
     archived_count = sum(1 for c in conv_list if c.get("archived"))

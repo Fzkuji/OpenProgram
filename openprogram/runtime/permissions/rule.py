@@ -75,6 +75,7 @@ _PATCH_FILE_PREFIXES = (
     "*** Add File: ",
     "*** Update File: ",
     "*** Delete File: ",
+    "*** Move to: ",
 )
 _PATH_SEP = "\x1e"
 
@@ -809,9 +810,52 @@ def _strip_single_wrapper(tokens: list[str]) -> list[str] | None:
     return rest or None
 
 
-def _unwrap_segment_candidates(segment: str) -> list[str]:
-    """Emit all candidate command forms (outer, unwrapped wrappers, basename) for deny/ask."""
+_SHELL_EVALUATORS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+
+
+def _extract_inline_shell_scripts(tokens: list[str]) -> list[str]:
+    """Return inner command strings from ``eval`` or ``sh/bash -c`` invocations."""
+    if not tokens:
+        return []
+    cmd_name = os.path.basename(tokens[0]).lower()
+    if cmd_name == "eval":
+        rest = tokens[1:]
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        script = " ".join(rest).strip()
+        return [script] if script else []
+    if cmd_name not in _SHELL_EVALUATORS:
+        return []
+    rest = tokens[1:]
+    i = 0
+    saw_c = False
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in ("-o", "+o", "-O", "+O"):
+            i += 2
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+            saw_c = True
+            i += 1
+            if i < len(rest) and rest[i] == "--":
+                i += 1
+            break
+        if tok.startswith("-") or tok.startswith("+"):
+            i += 1
+            continue
+        break
+    if saw_c and i < len(rest) and rest[i].strip():
+        return [rest[i]]
+    return []
+
+
+def _unwrap_segment_candidates(segment: str) -> tuple[list[str], list[str]]:
+    """Emit (candidate command forms, nested inline shell scripts) for deny/ask."""
     candidates: list[str] = []
+    nested_scripts: list[str] = []
     seen: set[str] = set()
 
     def _add(parts: list[str]) -> None:
@@ -832,29 +876,44 @@ def _unwrap_segment_candidates(segment: str) -> list[str]:
     except ValueError:
         tokens = segment.split()
     if not tokens:
-        return candidates
+        return candidates, nested_scripts
 
     cur: list[str] | None = tokens
     for _ in range(8):
         if not cur:
             break
         _add(cur)
+        nested_scripts.extend(_extract_inline_shell_scripts(cur))
         cur = _strip_single_wrapper(cur)
-    return candidates
+    return candidates, nested_scripts
 
 
 def _shell_deny_candidates(value: str) -> list[str]:
     """All normalized command segments extracted from ``value`` for deny/ask matching."""
     raw = value[len(_COMPLEX_SHELL_PREFIX):] if value.startswith(_COMPLEX_SHELL_PREFIX) else value
     queue = [raw, *_extract_substitutions(raw)]
+    processed: set[str] = set()
     candidates: list[str] = []
     seen: set[str] = set()
-    for item in queue:
+    idx = 0
+    while idx < len(queue) and len(processed) < 64:
+        item = queue[idx]
+        idx += 1
+        if item in processed:
+            continue
+        processed.add(item)
         for stmt in _split_shell_statements(item):
-            for cand in _unwrap_segment_candidates(stmt):
+            seg_cands, nested = _unwrap_segment_candidates(stmt)
+            for cand in seg_cands:
                 if cand not in seen:
                     seen.add(cand)
                     candidates.append(cand)
+            for script in nested:
+                if script not in processed:
+                    queue.append(script)
+                    for sub in _extract_substitutions(script):
+                        if sub not in processed:
+                            queue.append(sub)
     return candidates
 
 

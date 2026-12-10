@@ -49,6 +49,7 @@ from ...types import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    is_reasoning_enabled,
 )
 from ...streams.cancelable_stream import iter_until_cancelled
 from ...streams.json_parse import parse_streaming_json
@@ -666,19 +667,35 @@ def _cap_breakpoints(system: list[dict[str, Any]] | None, tools: list[dict[str, 
 
     The request's own order is the cache prefix order (tools, system,
     messages). At most four breakpoints: the earliest message breakpoints are
-    dropped first, so the final one, which covers the most, stays. A 1h
-    breakpoint may not follow a 5m one: once a 5m breakpoint appears (a
-    caller's mark, say), every later one takes the 5m lifetime too."""
-    marked = [b for b in (tools or []) if "cache_control" in b]
-    marked += [b for b in (system or []) if "cache_control" in b]
+    dropped first, then system, then tools, so the final message breakpoint
+    (which covers the most) stays. A 1h breakpoint may not follow a 5m one."""
+    marked_tools = [b for b in (tools or []) if "cache_control" in b]
+    marked_system = [b for b in (system or []) if "cache_control" in b]
     in_messages = [b for m in messages for b in m.get("content") or []
                    if isinstance(b, dict) and "cache_control" in b]
-    excess = len(marked) + len(in_messages) - _MAX_BREAKPOINTS
-    for block in in_messages[:max(0, excess)]:
-        if block is not in_messages[-1]:
+    excess = len(marked_tools) + len(marked_system) + len(in_messages) - _MAX_BREAKPOINTS
+    if excess > 0:
+        for block in in_messages[:-1]:
+            if excess <= 0:
+                break
             del block["cache_control"]
+            excess -= 1
+    if excess > 0:
+        for block in marked_system:
+            if excess <= 0:
+                break
+            del block["cache_control"]
+            excess -= 1
+    if excess > 0:
+        for block in marked_tools:
+            if excess <= 0:
+                break
+            del block["cache_control"]
+            excess -= 1
+    if excess > 0 and in_messages:
+        del in_messages[-1]["cache_control"]
     short_seen = False
-    for block in marked + in_messages:
+    for block in marked_tools + marked_system + in_messages:
         control = block.get("cache_control")
         if not control:
             continue
@@ -886,15 +903,16 @@ async def stream_simple(
         if anthropic_choice is not None:
             params["tool_choice"] = anthropic_choice
 
+    reasoning_enabled = is_reasoning_enabled(opts.reasoning)
     # Temperature is incompatible with extended thinking
-    if opts.temperature is not None and not opts.reasoning:
+    if opts.temperature is not None and not reasoning_enabled:
         params["temperature"] = opts.temperature
     if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
         # xAI's Messages API refuses any stop_sequences, as its chat API does
         params["stop_sequences"] = list(opts.stop)
 
     # Thinking configuration — reads from thinking.json via thinking_spec
-    if opts.reasoning:
+    if reasoning_enabled:
         from openprogram.models.providers.settings.thinking_spec import translate_reasoning, get_thinking_spec
         if _supports_adaptive_thinking(model.id):
             effort = translate_reasoning(model.provider or "anthropic", model.id, opts.reasoning)
@@ -967,12 +985,18 @@ async def stream_simple(
                     usage_data = getattr(event, "message", {})
                     if hasattr(usage_data, "usage"):
                         u = usage_data.usage
+                        inp = getattr(u, "input_tokens", 0) or 0
+                        out = getattr(u, "output_tokens", 0) or 0
+                        cr = getattr(u, "cache_read_input_tokens", 0) or 0
+                        cw = getattr(u, "cache_creation_input_tokens", 0) or 0
                         partial = partial.model_copy(update={
                             "usage": Usage(
-                                input=getattr(u, "input_tokens", 0) or 0,
-                                output=getattr(u, "output_tokens", 0) or 0,
-                                cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
-                                cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
+                                input=inp,
+                                output=out,
+                                cache_read=cr,
+                                cache_write=cw,
+                                total_tokens=inp + out + cr + cw,
+                                tokens_reported=getattr(u, "input_tokens", None) is not None,
                             )
                         })
 
@@ -1081,9 +1105,8 @@ async def stream_simple(
                     elif delta.type == "thinking_delta":
                         blk = content_blocks[cb_idx]
                         if isinstance(blk, ThinkingContent):
-                            content_blocks[cb_idx] = ThinkingContent(
-                                type="thinking",
-                                thinking=blk.thinking + delta.thinking,
+                            content_blocks[cb_idx] = blk.model_copy(
+                                update={"thinking": blk.thinking + delta.thinking},
                             )
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yield EventThinkingDelta(type="thinking_delta", content_index=cb_idx, delta=delta.thinking, partial=partial)
@@ -1111,11 +1134,10 @@ async def stream_simple(
                         blk = content_blocks[cb_idx]
                         if isinstance(blk, ThinkingContent):
                             sig = getattr(blk, "thinking_signature", "") or ""
-                            content_blocks[cb_idx] = ThinkingContent(
-                                type="thinking",
-                                thinking=blk.thinking,
-                                thinking_signature=sig + delta.signature,
+                            content_blocks[cb_idx] = blk.model_copy(
+                                update={"thinking_signature": sig + delta.signature},
                             )
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
 
                 elif event_type == "content_block_stop":
                     ant_idx = event.index
@@ -1169,12 +1191,18 @@ async def stream_simple(
                         out = getattr(usage_update, "output_tokens", None)
                         cr = getattr(usage_update, "cache_read_input_tokens", None)
                         cw = getattr(usage_update, "cache_creation_input_tokens", None)
+                        new_inp = inp if inp is not None else cur.input
+                        new_out = out if out is not None else cur.output
+                        new_cr = cr if cr is not None else cur.cache_read
+                        new_cw = cw if cw is not None else cur.cache_write
                         partial = partial.model_copy(update={
                             "usage": Usage(
-                                input=inp if inp is not None else cur.input,
-                                output=out if out is not None else cur.output,
-                                cache_read=cr if cr is not None else cur.cache_read,
-                                cache_write=cw if cw is not None else cur.cache_write,
+                                input=new_inp,
+                                output=new_out,
+                                cache_read=new_cr,
+                                cache_write=new_cw,
+                                total_tokens=new_inp + new_out + new_cr + new_cw,
+                                tokens_reported=bool(cur.tokens_reported or (inp is not None or out is not None)),
                             )
                         })
 

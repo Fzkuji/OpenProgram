@@ -257,6 +257,7 @@ function PermissionRulesPanelInner({
   useEffect(() => {
     if (!targetId) return;
     const controller = new AbortController();
+    let auditTimer: number | undefined;
 
     const refresh = async () => {
       for (let attempt = 0; !controller.signal.aborted; attempt++) {
@@ -278,7 +279,9 @@ function PermissionRulesPanelInner({
             });
           }
           if (scope === "global") {
-            void loadPostureAndAudit();
+            auditTimer = window.setTimeout(() => {
+              if (!controller.signal.aborted) void loadPostureAndAudit();
+            }, 100);
           }
           return;
         }
@@ -300,6 +303,7 @@ function PermissionRulesPanelInner({
     void refresh();
     return () => {
       controller.abort();
+      if (auditTimer !== undefined) window.clearTimeout(auditTimer);
       window.removeEventListener("op:permission-rules", onRules);
     };
   }, [scope, targetId, requestRules]);

@@ -322,7 +322,12 @@ class Context(MutableMapping[str, Any]):
                     raise TypeError("History selector must return a synchronous value.")
                 return bool(value)
             return self.history == "chat"
-        return list(dict.fromkeys(node_id for node_id in read_ids if selected(node_id)))
+        deduped = list(dict.fromkeys(node_id for node_id in read_ids if selected(node_id)))
+        if callable(self.history) or excluded:
+            from openprogram.runtime.context.session_dag.nodes import close_causal_ids
+
+            return close_causal_ids(graph, list(read_ids), set(deduped), excluded=excluded)
+        return deduped
 
 
 def _turn_text(value: Any) -> str:

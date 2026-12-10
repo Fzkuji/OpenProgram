@@ -36,6 +36,7 @@ LINKS = frozenset({
     "subscribe_idle",
     "attach_card",
     "write_attach_placeholder",
+    "dispatch_trigger_swarm",
 })
 
 _providers: dict[str, Callable[..., Any]] = {}
@@ -126,9 +127,33 @@ def write_attach_placeholder(**card: Any) -> Any:
     return _provider("write_attach_placeholder")(**card)
 
 
+async def dispatch_trigger_swarm(
+    *,
+    project_id: str,
+    session_id: str,
+    workspace_id: str,
+    tasks: list[dict[str, Any]],
+    max_concurrency: int = 2,
+    total_budget_usd: float | None = None,
+    swarm_orchestrator: Any = None,
+    swarm_executor: Any = None,
+) -> str:
+    """Create (and optionally execute) a swarm triggered by an inbound webhook rule."""
+    return await _provider("dispatch_trigger_swarm")(
+        project_id=project_id,
+        session_id=session_id,
+        workspace_id=workspace_id,
+        tasks=tasks,
+        max_concurrency=max_concurrency,
+        total_budget_usd=total_budget_usd,
+        swarm_orchestrator=swarm_orchestrator,
+        swarm_executor=swarm_executor,
+    )
+
+
 __all__ = [
     "LINKS", "agent_adapter", "agent_capabilities", "agent_driver", "attach_card",
-    "branch_holding", "conversation_permission", "freeze_branch_request", "inbox",
-    "kill_process", "register", "subscribe_idle", "unregister_cancel_event",
-    "write_attach_placeholder",
+    "branch_holding", "conversation_permission", "dispatch_trigger_swarm",
+    "freeze_branch_request", "inbox", "kill_process", "register", "subscribe_idle",
+    "unregister_cancel_event", "write_attach_placeholder",
 ]

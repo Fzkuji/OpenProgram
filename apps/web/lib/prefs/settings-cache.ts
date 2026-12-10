@@ -202,8 +202,8 @@ export function cachedFetch<T = unknown>(url: string): Promise<T> {
 }
 
 /** Read `url` ahead when its kept answer is missing or made old. Never rejects. */
-export function prefetchSettings(url: string): void {
-  void cachedFetch(url).catch(() => {});
+export function prefetchSettings(url: string): Promise<void> {
+  return cachedFetch(url).then(() => {}, () => {});
 }
 
 /** Read `url` again now, keeping the old answer on screen until the new one

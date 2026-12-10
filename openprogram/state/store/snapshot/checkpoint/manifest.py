@@ -63,7 +63,8 @@ def _valid_entry(entry: object, version: int) -> bool:
 
 def _valid_state(state: object) -> bool:
     if not isinstance(state, dict) or state.get("kind") not in {
-        "regular", "absent", "unavailable", "symlink", "directory", "special",
+        "regular", "absent", "mesh_file", "mesh_absent",
+        "unavailable", "symlink", "directory", "special",
     }:
         return False
     # Older before-only snapshots can lack a digest or explicit blob_ref.

@@ -17,8 +17,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import os
+from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -186,14 +188,64 @@ def _kept(layout: Layout, manifests: list[dict], pointer: pointers.Pointer) -> l
     return [item for item in manifests if item["id"] in committed or item["id"] in named]
 
 
+_local_line_lock = threading.Lock()
+_local_line_cache: dict[str, tuple[tuple[Any, ...], set[str] | None]] = {}
+
+
+def _git_dir(repo: Path) -> Path | None:
+    dot_git = repo / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        try:
+            text = dot_git.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        for line in text.splitlines():
+            if line.startswith("gitdir:"):
+                raw = line.split(":", 1)[1].strip()
+                target = Path(raw)
+                return target if target.is_absolute() else (repo / target).resolve()
+    if (repo / "refs").is_dir():
+        return repo
+    return None
+
+
+def _local_line_stamp(repo: Path) -> tuple[Any, ...]:
+    git_dir = _git_dir(repo)
+    if git_dir is None:
+        return ("no-git",)
+    ref_file = git_dir / "refs" / "heads" / "local"
+    try:
+        ref_text: str | None = ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        ref_text = None
+    packed = git_dir / "packed-refs"
+    try:
+        st = packed.stat()
+        packed_stamp: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        packed_stamp = None
+    return (str(git_dir), ref_text, packed_stamp)
+
+
 def _on_local_line(layout: Layout) -> set[str] | None:
     """Every commit of the code in use; ``None`` when the repository cannot say."""
+    repo_key = str(layout.repo)
+    stamp = _local_line_stamp(layout.repo)
+    with _local_line_lock:
+        cached = _local_line_cache.get(repo_key)
+        if cached is not None and cached[0] == stamp:
+            return set(cached[1]) if cached[1] is not None else None
     try:
         result = subprocess.run(["git", "-C", str(layout.repo), "rev-list", "refs/heads/local"],
                                 capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
-    return set(result.stdout.split()) if result.returncode == 0 else None
+    commits = set(result.stdout.split()) if result.returncode == 0 else None
+    with _local_line_lock:
+        _local_line_cache[repo_key] = (stamp, set(commits) if commits is not None else None)
+    return commits
 
 
 def read(layout: Layout) -> dict[str, Any]:
@@ -307,8 +359,9 @@ def pending_notices(layout: Layout, store: Any, *, now: float | None = None) -> 
     """Notices not yet shown, oldest first."""
     moment = time.time() if now is None else now
     since = moment - NOTICE_WINDOW_SECONDS
-    number = numbers(layout)
-    name = names(layout)
+    manifests = sealed.list_versions(layout)
+    number = numbers(layout, manifests=manifests)
+    name = names(layout, manifests=manifests)
     notices = _rolled_back(store, number, since, name)
     for move in guard_moves(layout):
         if move["at"] >= since and _UPDATE_OWNED not in move["reason"]:

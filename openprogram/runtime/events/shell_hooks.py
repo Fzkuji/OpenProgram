@@ -31,8 +31,10 @@ platform.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+import weakref
 import subprocess
 import sys
 import threading
@@ -189,8 +191,28 @@ def make_shell_gate(command: str, timeout_s: float = DEFAULT_SHELL_TIMEOUT_S, *,
                          command, exc)
             return None
         if proc.returncode == 0:
+            from openprogram.runtime.events.hook_protocol import (
+                parse_hook_json_output,
+                record_hook_directive,
+            )
+
+            directive = parse_hook_json_output(proc.stdout or "", hook_name=command)
+            if directive is not None:
+                record_hook_directive(ev, directive)
+                if directive.decision == "deny":
+                    return directive.reason or f"denied by hook: {command}"
             return None
         if proc.returncode == 2:
+            from openprogram.runtime.events.hook_protocol import (
+                parse_hook_json_output,
+                record_hook_directive,
+            )
+
+            directive = parse_hook_json_output(proc.stdout or "", hook_name=command)
+            if directive is not None:
+                record_hook_directive(ev, directive)
+                if directive.reason:
+                    return _truncate_hook_text(directive.reason)
             reason = (proc.stderr or "").strip()
             return _truncate_hook_text(reason) if reason else f"denied by hook: {command}"
         _log.warning("shell gate exited %s (fail-open): %s",
@@ -224,20 +246,75 @@ def make_shell_notifier(command: str,
     return notify
 
 
+def _wrap_entry_match(fn, entry: dict):
+    match = entry.get("when") or entry.get("match")
+    if not isinstance(match, dict) or not match:
+        return fn
+    from openprogram.runtime.events.rule_engine import matches_condition
+
+    def _filtered(ev):
+        if not matches_condition(ev, match):
+            return None
+        return fn(ev)
+
+    return _filtered
+
+
+_CONFIG_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_NON_WEAK_HOOK_UNSUBS: dict[int, list] = {}
+_CONFIG_HOOKS_LOCK = threading.Lock()
+
+
+def _parse_priority(entry: dict) -> int:
+    raw = entry.get("priority")
+    return 100 if raw is None else int(raw)
+
+
+def _record_bus_unsubs(bus, unsubs: list) -> None:
+    if not unsubs:
+        return
+    try:
+        _CONFIG_HOOK_UNSUBS.setdefault(bus, []).extend(unsubs)
+    except TypeError:
+        _NON_WEAK_HOOK_UNSUBS.setdefault(id(bus), []).extend(unsubs)
+        if len(_NON_WEAK_HOOK_UNSUBS) > 64:
+            oldest = next(iter(_NON_WEAK_HOOK_UNSUBS))
+            _NON_WEAK_HOOK_UNSUBS.pop(oldest, None)
+
+
+def _subscribe_gate(bus, event_type: str, gate_fn, *, name: str, fail_closed: bool, priority: int):
+    kwargs: dict = {"name": name}
+    try:
+        params = inspect.signature(bus.subscribe_gate).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "fail_closed" in params:
+        kwargs["fail_closed"] = fail_closed
+    if "priority" in params:
+        kwargs["priority"] = priority
+    return bus.subscribe_gate(event_type, gate_fn, **kwargs)
+
+
 def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
     """Register the user's config.json ``hooks`` on the bus.
 
     Unknown event types are skipped with a warning. Returns the number of
     subscribers registered.
     """
-    if hooks_config is None:
-        from openprogram.state import config as user_config
-        hooks_config = user_config.read_config().get("hooks") or {}
     if bus is None:
         from openprogram.runtime.events.bus import get_event_bus
         bus = get_event_bus()
+    with _CONFIG_HOOKS_LOCK:
+        return _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
+
+
+def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
+    if hooks_config is None:
+        from openprogram.state import config as user_config
+        hooks_config = user_config.read_config().get("hooks") or {}
 
     count = 0
+    new_unsubs: list = []
     for event_type, entries in (hooks_config or {}).items():
         spec = EVENTS.get(event_type)
         if spec is None:
@@ -252,11 +329,21 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                 if made is None:
                     continue
                 how, function = made
+                wrapped = _wrap_entry_match(function, entry)
                 if how == "gate":
                     hook_name = str(entry.get("name") or f"{entry.get('type')}-hook").strip()
-                    bus.subscribe_gate(event_type, function, name=hook_name)
+                    priority = _parse_priority(entry)
+                    fail_closed = bool(entry.get("fail_closed", False))
+                    unsub = _subscribe_gate(
+                        bus, event_type, wrapped,
+                        name=hook_name, fail_closed=fail_closed, priority=priority,
+                    )
+                    if callable(unsub):
+                        new_unsubs.append(unsub)
                 else:
-                    bus.subscribe(function, types={event_type})
+                    unsub = bus.subscribe(wrapped, types={event_type})
+                    if callable(unsub):
+                        new_unsubs.append(unsub)
                 count += 1
                 continue
             command = (entry or {}).get("command")
@@ -279,11 +366,47 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                 _log.warning("hooks config: %s rewrites a value; shell hooks "
                              "cannot, entry skipped", event_type)
                 continue
+            entry_dict = entry if isinstance(entry, dict) else {}
             if spec.kind == "gate":
-                hook_name = str((entry or {}).get("name") or command.strip().split()[0]).strip()
-                bus.subscribe_gate(event_type, make_shell_gate(command, timeout, shell=shell, args=args), name=hook_name)
+                hook_name = str(entry_dict.get("name") or command.strip().split()[0]).strip()
+                priority = _parse_priority(entry_dict)
+                fail_closed = bool(entry_dict.get("fail_closed", False))
+                gate_fn = _wrap_entry_match(
+                    make_shell_gate(command, timeout, shell=shell, args=args),
+                    entry_dict,
+                )
+                unsub = _subscribe_gate(
+                    bus, event_type, gate_fn,
+                    name=hook_name, fail_closed=fail_closed, priority=priority,
+                )
+                if callable(unsub):
+                    new_unsubs.append(unsub)
             else:
-                bus.subscribe(make_shell_notifier(command, timeout, shell=shell, args=args),
-                              types={event_type})
+                notify_fn = _wrap_entry_match(
+                    make_shell_notifier(command, timeout, shell=shell, args=args),
+                    entry_dict,
+                )
+                unsub = bus.subscribe(notify_fn, types={event_type})
+                if callable(unsub):
+                    new_unsubs.append(unsub)
             count += 1
+    _record_bus_unsubs(bus, new_unsubs)
     return count
+
+
+def reload_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
+    """Atomically unsubscribe previously installed config hooks on *bus* and reinstall."""
+    if bus is None:
+        from openprogram.runtime.events.bus import get_event_bus
+        bus = get_event_bus()
+    with _CONFIG_HOOKS_LOCK:
+        try:
+            old = _CONFIG_HOOK_UNSUBS.pop(bus, [])
+        except TypeError:
+            old = _NON_WEAK_HOOK_UNSUBS.pop(id(bus), [])
+        for unsub in old:
+            try:
+                unsub()
+            except Exception:
+                _log.debug("failed unregistering previous config hook", exc_info=True)
+        return _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)

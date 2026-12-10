@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from openprogram.models.providers.streams.json_parse import parse_streaming_json
+from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 
 if TYPE_CHECKING:
@@ -564,6 +564,7 @@ async def process_responses_stream(
 
     blocks = output.content
     refusal_seen = False
+    tool_accums: dict[int, StreamingJsonAccumulator] = {}
 
     def _get(ev: Any, name: str, default: Any = None) -> Any:
         return ev.get(name, default) if isinstance(ev, dict) else getattr(ev, name, default)
@@ -604,7 +605,7 @@ async def process_responses_stream(
             ticks = usage_dict.get("cost_in_usd_ticks")
             if isinstance(ticks, (int, float)) and ticks >= 0:
                 output.usage.provider_cost_usd = ticks / 10_000_000_000
-            output.usage.input = input_tokens - cached
+            output.usage.input = max(0, input_tokens - cached)
             output.usage.output = output_tokens
             output.usage.cache_read = cached
             output.usage.cache_write = 0
@@ -662,14 +663,20 @@ async def process_responses_stream(
             elif item_type == "function_call":
                 call_id = item_dict.get("call_id", "")
                 item_id = item_dict.get("id", "")
-                blocks.append({
+                init_args = item_dict.get("arguments", "")
+                block = {
                     "type": "toolCall",
                     "id": f"{call_id}|{item_id}",
                     "name": item_dict.get("name", ""),
                     "arguments": {},
-                    "partial_json": item_dict.get("arguments", ""),
+                    "partial_json": init_args,
                     "index": out_idx,
-                })
+                }
+                acc = StreamingJsonAccumulator()
+                if init_args:
+                    block["arguments"] = acc.feed(init_args)
+                tool_accums[id(block)] = acc
+                blocks.append(block)
                 stream.push({"type": "toolcall_start", "content_index": len(blocks) - 1, "partial": output})
 
             elif item_type == "tool_search_call":
@@ -731,16 +738,36 @@ async def process_responses_stream(
             i = _find(_get(event, "output_index"), "toolCall")
             if i >= 0 and blocks[i].get("type") == "toolCall":
                 delta = _get(event, "delta", "")
-                blocks[i]["partial_json"] = blocks[i].get("partial_json", "") + delta
-                blocks[i]["arguments"] = parse_streaming_json(blocks[i]["partial_json"])
+                block = blocks[i]
+                acc = tool_accums.get(id(block))
+                if acc is None:
+                    acc = StreamingJsonAccumulator()
+                    existing_raw = block.get("partial_json") or ""
+                    if existing_raw:
+                        acc.feed(existing_raw)
+                    tool_accums[id(block)] = acc
+                block["arguments"] = acc.feed(delta)
+                if not block.get("partial_json") and delta:
+                    # O(1) non-empty string marker so mid-stream abort detection sees progress.
+                    block["partial_json"] = delta
                 stream.push({"type": "toolcall_delta", "content_index": i, "delta": delta, "partial": output})
 
         elif event_type == "response.function_call_arguments.done":
             i = _find(_get(event, "output_index"), "toolCall")
             if i >= 0 and blocks[i].get("type") == "toolCall":
                 args_str = _get(event, "arguments", "")
-                blocks[i]["partial_json"] = args_str or ""
-                blocks[i]["arguments"] = parse_streaming_json(blocks[i]["partial_json"])
+                block = blocks[i]
+                acc = tool_accums.pop(id(block), None)
+                if args_str:
+                    block["partial_json"] = args_str
+                    block["arguments"] = acc.finalize(args_str) if acc is not None else parse_streaming_json(args_str)
+                elif acc is not None:
+                    raw = acc.raw_text
+                    block["partial_json"] = raw
+                    block["arguments"] = acc.finalize()
+                else:
+                    block["partial_json"] = ""
+                    block["arguments"] = {}
 
         elif event_type == "response.output_item.done":
             item = _get(event, "item", {})
@@ -802,7 +829,9 @@ async def process_responses_stream(
                     # message carries the parsed args, not the empty stub
                     # from response.output_item.added.
                     block = blocks[i]
-                    args_raw = block.get("partial_json", "") or item_dict.get("arguments", "{}")
+                    acc = tool_accums.pop(id(block), None)
+                    raw_pj = block.get("partial_json")
+                    args_raw = (acc.raw_text if acc is not None else "") or (raw_pj if isinstance(raw_pj, str) else "") or item_dict.get("arguments", "{}")
                     args = parse_streaming_json(args_raw)
                     block["arguments"] = args
                     block.pop("partial_json", None)

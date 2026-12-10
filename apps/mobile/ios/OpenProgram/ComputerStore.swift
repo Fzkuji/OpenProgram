@@ -325,12 +325,40 @@ final class ComputerStore: ObservableObject {
         }
     }
 
-    /// Plain-HTTP addresses (Same Wi-Fi) before the https ones (Anywhere).
+    /// Local/LAN addresses first (RFC1918 IPv4, localhost, .local, IPv6 link-local), before public/global IPv6 & WAN routes.
     nonisolated static func ordered(_ addresses: [String]) -> [String] {
         addresses.filter(isLocal) + addresses.filter { !isLocal($0) }
     }
 
-    nonisolated static func isLocal(_ origin: String) -> Bool { origin.hasPrefix("http://") }
+    nonisolated static func isLocal(_ origin: String) -> Bool {
+        guard let hostRaw = URL(string: origin)?.host?.lowercased() else { return false }
+        let host = hostRaw.hasPrefix("[") && hostRaw.hasSuffix("]")
+            ? String(hostRaw.dropFirst().dropLast())
+            : hostRaw
+        if host == "localhost" || host == "::1" || host == "127.0.0.1" || host.hasSuffix(".local") {
+            return true
+        }
+        if host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") {
+            return true
+        }
+        if origin.hasPrefix("http://") {
+            // Global unicast IPv6 literal (`http://[2409:...]` / `http://[2606:...]`) is a WAN direct P2P route, not LAN.
+            if host.contains(":") {
+                return false
+            }
+            return host.hasPrefix("10.")
+                || host.hasPrefix("192.168.")
+                || host.hasPrefix("169.254.")
+                || Self.isRFC172LAN(host)
+        }
+        return false
+    }
+
+    nonisolated private static func isRFC172LAN(_ host: String) -> Bool {
+        let parts = host.split(separator: ".")
+        guard parts.count == 4, parts[0] == "172", let second = Int(parts[1]) else { return false }
+        return (16...31).contains(second)
+    }
 
     nonisolated static let session: URLSession = {
         let config = URLSessionConfiguration.default

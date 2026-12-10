@@ -26,15 +26,35 @@ class ToolGateDenied(Exception):
     """Raised by a plugin's gate handler to deny the event with this reason."""
 
 
-def register_tool_gate(gate: ToolGate, *, name: str | None = None) -> Callable[[], None]:
+def register_tool_gate(
+    gate: ToolGate,
+    *,
+    name: str | None = None,
+    fail_closed: bool = False,
+) -> Callable[[], None]:
     """Register a ``tool.before`` gate on the process bus. Returns an
     unregister function."""
-    return get_event_bus().subscribe_gate("tool.before", gate, name=name)
+    return get_event_bus().subscribe_gate(
+        "tool.before", gate, name=name, fail_closed=fail_closed,
+    )
 
 
 def decide_tool_gate_detail(event: Event) -> tuple[str | None, str | None]:
     """Ask every gate; return ``(merged_reason, merged_hook_names)`` or ``(None, None)``."""
     outcome = get_event_bus().emit_gate(event)
+    if outcome.allowed:
+        return None, None
+    sources = ", ".join(s for s in outcome.sources if s)
+    return "; ".join(outcome.reasons), (sources or None)
+
+
+async def decide_tool_gate_detail_async(
+    event: Event,
+    *,
+    timeout_s: float | None = None,
+) -> tuple[str | None, str | None]:
+    """Asynchronous variant of :func:`decide_tool_gate_detail`."""
+    outcome = await get_event_bus().emit_gate_async(event, timeout_s=timeout_s)
     if outcome.allowed:
         return None, None
     sources = ", ".join(s for s in outcome.sources if s)

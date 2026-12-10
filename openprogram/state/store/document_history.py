@@ -106,9 +106,11 @@ class DocumentHistory:
     def _database(self):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with registry_file_lock(self.root, "documents"):
-            db = sqlite3.connect(self.root / "history.sqlite3")
+            db = sqlite3.connect(self.root / "history.sqlite3", timeout=15.0)
             db.row_factory = sqlite3.Row
             try:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA busy_timeout=15000")
                 db.execute("PRAGMA synchronous=FULL")
                 schema = db.execute("PRAGMA user_version").fetchone()[0]
                 if schema not in {0, 1} and not (schema > 1 and reader_floor.readable_when_newer(db, 1)):

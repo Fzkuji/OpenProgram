@@ -208,11 +208,23 @@ def organize_changed(
         raise failure
     from .writing import _changed_files
 
+    changed = _changed_files(audit)
+    facts_consolidated = 0
+    try:
+        from .facts import consolidate_facts_for_topics
+
+        targets = changed or [path for part in parts for path in part]
+        if targets:
+            facts_consolidated = consolidate_facts_for_topics(root, targets)
+    except Exception:
+        logger.debug("memory fact consolidation skipped", exc_info=True)
+
     return {
         "status": "failed" if failure is not None else "ok",
         "topics": len(scope),
         "runs": done,
-        "changed_files": _changed_files(audit),
+        "changed_files": changed,
+        "facts_consolidated": facts_consolidated,
         **({"error": str(failure)} if failure is not None else {}),
     }
 

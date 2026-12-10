@@ -27,7 +27,7 @@ public enum OpenProgramPeerHooks {
     public static var isChinese: (() -> Bool)?
 
     public static func setAgentAvatarLookup(
-        _ lookup: @escaping (Int64) -> (id: String, alwaysOn: Bool, avatarKind: String?, avatarShape: String?, avatarColor: String?, avatarFile: String?)?
+        _ lookup: @escaping (Int64) -> (id: String, about: String, alwaysOn: Bool, avatarKind: String?, avatarShape: String?, avatarColor: String?, avatarFile: String?)?
     ) {
         OpenProgramAgentAvatar.lookup = { userId in
             guard let item = lookup(userId) else {
@@ -35,6 +35,7 @@ public enum OpenProgramPeerHooks {
             }
             return OpenProgramAgentAvatarSnapshot(
                 id: item.id,
+                about: item.about,
                 alwaysOn: item.alwaysOn,
                 avatarKind: item.avatarKind,
                 avatarShape: item.avatarShape,

@@ -185,7 +185,7 @@ class TurnWriter:
                     user_meta.update(decoded)
                 except (json.JSONDecodeError, TypeError):
                     user_meta["extra"] = raw_extra
-            if req.branch_from is None and req.spawn_caller:
+            if req.branch_from is None and req.spawn_caller and not self._moves_head():
                 # Spawn branch root — created by the store primitive
                 # (dag/overview.md): predecessor=None, caller = the
                 # spawning node. Never hand-assembled here.

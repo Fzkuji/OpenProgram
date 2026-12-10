@@ -25,10 +25,15 @@ bus does not know webui.
 
 - **`bridges.py`** — B 类系统事件桥：把子系统已有的信号翻译成统一 Event 进总线。
 - **`bus.py`** — Event bus: the framework-wide event layer
+- **`catalog.py`** — Canonical Webhook/SSE Event Catalog JSON Schema & TypeScript Contract Generator
 - **`event_log.py`** — Event log
 - **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint or a model judgment
+- **`hook_protocol.py`** — Bidirectional Claude-Code JSON hook protocol helpers
 - **`registry.py`** — Central event registry
+- **`rule_engine.py`** — Declarative proactive rule engine for the typed EventBus
 - **`shell_hooks.py`** — Config-driven shell subscribers (Claude Code hooks exit-code protocol)
 - **`tool_gate.py`** — tool.before gate
+- **`triggers.py`** — Declarative inbound webhook trigger rules with signature verification and idempotency
+- **`webhooks.py`** — Outbound HMAC-signed webhook subscriptions, SSRF validation, retries, and SQLite DLQ
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

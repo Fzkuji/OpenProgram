@@ -193,3 +193,26 @@ class LocalBackend(Backend):
         )
         setattr(proc, "_openprogram_sandboxed", sandboxed)
         return proc
+
+    def pty_stream_spec(
+        self,
+        command: str = "/bin/sh",
+        *,
+        cols: int = 120,
+        rows: int = 36,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        spec = self.spawn_spec(command, cwd=cwd)
+        raw_args = spec.get("args")
+        argv = [raw_args] if isinstance(raw_args, str) else list(raw_args or [])
+        if spec.get("shell") and isinstance(raw_args, str):
+            argv = ["/bin/sh", "-c", raw_args]
+        return {
+            "mode": "local_pty",
+            "argv": argv,
+            "cwd": spec.get("cwd"),
+            "env": spec.get("env"),
+            "cols": max(10, int(cols)),
+            "rows": max(4, int(rows)),
+            "sandboxed": bool(spec.get("sandboxed")),
+        }

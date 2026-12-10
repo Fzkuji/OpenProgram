@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Languages, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useTranslation } from "@/lib/i18n";
+import { SolarIcon } from "@/components/solar-icons";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 export type ThinkingViewMode = "original" | "en" | "zh";
 
@@ -130,22 +132,21 @@ export function ThinkingTranslateBar({
   const { text } = useTranslation();
   if (disabled) return null;
 
-  const originalLabel = sourceLang === "zh" ? text("原文 (中文)", "原文") : text("Original", "原文 (EN)");
-  const oppositeLabel = oppositeLang === "zh" ? text("中文", "译为中文") : text("English", "EN");
+  const originalLabel = sourceLang === "zh" ? text("Original", "原文") : text("Original", "原文 (EN)");
+  const oppositeLabel = oppositeLang === "zh" ? text("中文", "译为中文") : text("English", "English");
 
   return (
     <div
-      className="mb-[6px] flex flex-wrap items-center justify-between gap-[6px] border-b border-[var(--border)] pb-[5px] text-[length:var(--fs-xs)]"
-      style={{ color: "var(--text-muted)" }}
+      className="mb-[6px] flex flex-wrap items-center justify-between gap-[6px] border-b border-[var(--border)] pb-[6px] text-fs-xs text-text-muted"
       onClick={(e) => e.stopPropagation()}
     >
-      <span className="inline-flex items-center gap-[4px]" style={{ color: "var(--timeline-thinking)" }}>
-        <Languages size={12} aria-hidden="true" />
+      <span className="inline-flex items-center gap-[5px] text-[var(--timeline-thinking)]">
+        <SolarIcon name="global" size={14} />
         <span>
           {mode === "original"
             ? text("Reasoning", "思考过程")
             : mode === "zh"
-              ? text("Reasoning · 中文译文", "思考过程 · 中文译文")
+              ? text("Reasoning · 中文", "思考过程 · 中文译文")
               : text("Reasoning · English", "思考过程 · English")}
         </span>
       </span>
@@ -153,48 +154,33 @@ export function ThinkingTranslateBar({
       <div className="inline-flex items-center gap-[6px]">
         {error && (
           <span
-            className="max-w-[220px] truncate"
-            style={{ color: "var(--accent-red)" }}
+            className="max-w-[220px] truncate text-[var(--accent-red)]"
             title={error}
           >
             {error}
           </span>
         )}
-        <div
-          role="group"
+        <ToggleGroup
+          type="single"
+          variant="segmented"
+          size="xs"
+          value={mode}
+          disabled={loading}
           aria-label={text("Thinking language", "思考语言切换")}
-          className="inline-flex items-center rounded-sm border border-[var(--border)] bg-[var(--bg-secondary)] p-[1px]"
+          onValueChange={(value) => {
+            if (value === "original" || value === oppositeLang) {
+              void selectMode(value);
+            }
+          }}
         >
-          <button
-            type="button"
-            disabled={loading}
-            aria-pressed={mode === "original"}
-            onClick={() => { void selectMode("original"); }}
-            className="cursor-pointer rounded-sm px-[6px] py-[1px] transition-colors"
-            style={{
-              background: mode === "original" ? "color-mix(in srgb, var(--timeline-thinking) 16%, transparent)" : "transparent",
-              color: mode === "original" ? "var(--timeline-thinking)" : "var(--text-muted)",
-              fontWeight: mode === "original" ? 600 : 400,
-            }}
-          >
+          <ToggleGroupItem value="original" disabled={loading}>
             {originalLabel}
-          </button>
-          <button
-            type="button"
-            disabled={loading}
-            aria-pressed={mode === oppositeLang}
-            onClick={() => { void selectMode(oppositeLang); }}
-            className="inline-flex cursor-pointer items-center gap-[3px] rounded-sm px-[6px] py-[1px] transition-colors"
-            style={{
-              background: mode === oppositeLang ? "color-mix(in srgb, var(--timeline-thinking) 16%, transparent)" : "transparent",
-              color: mode === oppositeLang ? "var(--timeline-thinking)" : "var(--text-muted)",
-              fontWeight: mode === oppositeLang ? 600 : 400,
-            }}
-          >
+          </ToggleGroupItem>
+          <ToggleGroupItem value={oppositeLang} disabled={loading}>
             {loading && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
             <span>{oppositeLabel}</span>
-          </button>
-        </div>
+          </ToggleGroupItem>
+        </ToggleGroup>
       </div>
     </div>
   );

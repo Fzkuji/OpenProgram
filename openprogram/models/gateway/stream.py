@@ -125,14 +125,25 @@ class UpstreamCall:
     async def _open(cls, model: Model, context: Context, options: SimpleStreamOptions,
                     harness: str, vault: Any = None) -> "UpstreamCall":
         from openprogram.models.providers import stream_simple
+        from openprogram.models.providers.failures.failover import failover_stream_fn
         from openprogram.models.usage import usage_scope
 
         from .masking import restored
         queue: asyncio.Queue = asyncio.Queue()
+        fallback_models = list(
+            getattr(options, "fallback_models", None)
+            or getattr(model, "fallback_models", None)
+            or ()
+        )
+        active_stream_fn = (
+            failover_stream_fn(stream_simple, fallback_models)
+            if fallback_models
+            else stream_simple
+        )
 
         async def produce() -> None:
             try:
-                async for event in restored(stream_simple(model, context, options), vault):
+                async for event in restored(active_stream_fn(model, context, options), vault):
                     await queue.put(event)
                 await queue.put(_END)
             except asyncio.CancelledError:

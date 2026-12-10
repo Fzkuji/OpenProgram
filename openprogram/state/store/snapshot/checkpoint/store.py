@@ -8,6 +8,8 @@ import logging
 import os
 import shutil
 import stat
+import threading
+from typing import Any
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,6 +44,17 @@ _DIR_FD_APPLY_SUPPORTED = (
 
 class MutationJournalError(RuntimeError):
     """A trusted mutation could not be recorded safely."""
+
+
+_MESH_IO_LOCK = threading.Lock()
+_MESH_IO_HANDLER: dict[str, Any] | None = None
+
+
+def register_checkpoint_mesh_io(handler: dict[str, Any] | None) -> None:
+    """Register host-layer IoC callbacks ``{inspect, apply}`` for ``mesh://`` rewind targets."""
+    global _MESH_IO_HANDLER
+    with _MESH_IO_LOCK:
+        _MESH_IO_HANDLER = dict(handler) if isinstance(handler, dict) else None
 
 
 def _digest(path: Path) -> str:
@@ -286,6 +299,108 @@ class CheckpointStore:
             mutation_sequence=mutation_sequence,
         )
 
+    @staticmethod
+    def _capture_bytes_blob(data: bytes, destination: Path, *, mode: str = "0644", kind: str = "regular") -> dict:
+        payload = bytes(data)
+        destination = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        flags_out = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            with os.fdopen(os.open(destination, flags_out, 0o600), "wb") as output:
+                view = memoryview(payload)
+                while view:
+                    written = output.write(view)
+                    view = view[written:]
+                output.flush()
+                os.fsync(output.fileno())
+            return {
+                "kind": kind,
+                "digest": f"sha256:{hashlib.sha256(payload).hexdigest()}",
+                "blob_ref": destination.name,
+                "mode": mode,
+                "size": len(payload),
+            }
+        except OSError as exc:
+            destination.unlink(missing_ok=True)
+            raise MutationJournalError(f"cannot snapshot byte payload: {exc}") from exc
+
+    def record_external_mutation(
+        self,
+        turn_id: str,
+        target_path: str,
+        *,
+        before_bytes: bytes | None,
+        after_bytes: bytes | None,
+        before_mode: str = "0644",
+        after_mode: str = "0644",
+        is_mesh: bool = False,
+        operation: str = "bash",
+        project_locator: dict | None = None,
+    ) -> None:
+        """Persist one pre/post-mutation pair caught from bash or ``mesh://`` tools."""
+        if not turn_id or not target_path:
+            return
+        backup_name = path_basename(target_path)
+        manifest_path = turn_manifest_path(self.session_dir, turn_id)
+        backup_dir = turn_backup_dir(self.session_dir, turn_id)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+
+        file_kind = "mesh_file" if is_mesh else "regular"
+        absent_kind = "mesh_absent" if is_mesh else "absent"
+        existing = manifest.load(manifest_path).get("files", {}).get(backup_name)
+        first_started = self._note_writer(target_path, "started")
+        if existing is None or existing.get("status") == "aborted":
+            before_state = (
+                self._capture_bytes_blob(before_bytes, backup_dir / backup_name, mode=before_mode, kind=file_kind)
+                if before_bytes is not None
+                else {"kind": absent_kind}
+            )
+            manifest.record_prepared(
+                manifest_path,
+                backup_name,
+                target_path,
+                pre_existing=before_bytes is not None,
+                before=before_state,
+                recoverability="exact",
+                project_locator=project_locator,
+                first_sequence=first_started,
+            )
+        else:
+            before_state = existing.get("before") or {"kind": absent_kind}
+
+        after_state = (
+            self._capture_bytes_blob(after_bytes, backup_dir / f"{backup_name}.after", mode=after_mode, kind=file_kind)
+            if after_bytes is not None
+            else {"kind": absent_kind}
+        )
+        before_blob = (
+            backup_dir / str(before_state.get("blob_ref"))
+            if before_state.get("kind") in {"regular", "mesh_file"} and before_state.get("blob_ref")
+            else None
+        )
+        after_blob = (
+            backup_dir / str(after_state.get("blob_ref"))
+            if after_state.get("kind") in {"regular", "mesh_file"} and after_state.get("blob_ref")
+            else None
+        )
+        if before_bytes is None and after_bytes is not None:
+            canonical_op = "create"
+        elif before_bytes is not None and after_bytes is None:
+            canonical_op = "delete"
+        else:
+            canonical_op = operation or "modify"
+        stats, diff_state = _line_stats(before_blob, after_blob)
+        mutation_sequence = self._next_mutation_sequence(path=target_path, session=self.session_dir.name)
+        manifest.commit(
+            manifest_path,
+            backup_name,
+            operation=canonical_op,
+            after=after_state,
+            stats=stats,
+            diff_state=diff_state,
+            mutation_sequence=mutation_sequence,
+        )
+
     def _note_writer(self, path: str, stage: str) -> int | None:
         try:
             return self._next_mutation_sequence(path=path, session=self.session_dir.name, stage=stage)
@@ -380,6 +495,17 @@ class CheckpointStore:
         return rows
 
     def _inspect_state(self, path: str) -> dict:
+        if str(path).startswith("mesh://"):
+            with _MESH_IO_LOCK:
+                handler = _MESH_IO_HANDLER
+            inspect_fn = handler.get("inspect") if isinstance(handler, dict) else None
+            if not callable(inspect_fn):
+                return {"kind": "unsafe_parent"}
+            try:
+                res = inspect_fn(str(path))
+                return dict(res) if isinstance(res, dict) else {"kind": "unavailable"}
+            except Exception:
+                return {"kind": "unavailable"}
         try:
             chain = self._capture_parent_chain(path)
             if not _DIR_FD_APPLY_SUPPORTED:
@@ -530,17 +656,17 @@ class CheckpointStore:
     def _state_matches(actual: dict, expected: dict) -> bool:
         if actual.get("kind") != expected.get("kind"):
             return False
-        if expected.get("kind") == "regular":
+        if expected.get("kind") in {"regular", "mesh_file"}:
             return actual.get("digest") == expected.get("digest")
-        return expected.get("kind") == "absent"
+        return expected.get("kind") in {"absent", "mesh_absent"}
 
     @staticmethod
     def _same_recorded_state(first: dict, second: dict) -> bool:
         if first.get("kind") != second.get("kind"):
             return False
-        if first.get("kind") == "regular":
+        if first.get("kind") in {"regular", "mesh_file"}:
             return first.get("digest") == second.get("digest")
-        return first.get("kind") == "absent"
+        return first.get("kind") in {"absent", "mesh_absent"}
 
     def _state_with_blob(self, turn_id: str, state: dict) -> dict:
         value = dict(state)
@@ -797,6 +923,29 @@ class CheckpointStore:
         transaction_id: str,
         expected_current: dict | None = None,
     ) -> str | None:
+        if str(path).startswith("mesh://"):
+            with _MESH_IO_LOCK:
+                handler = _MESH_IO_HANDLER
+            apply_fn = handler.get("apply") if isinstance(handler, dict) else None
+            if not callable(apply_fn):
+                raise OSError(f"mesh rewind handler unavailable for {path}")
+            payload: bytes | None = None
+            kind = state.get("kind")
+            if kind == "mesh_file":
+                blob = (
+                    Path(str(state.get("blob_path")))
+                    if state.get("blob_path")
+                    else (backup_dir / str(state.get("blob_ref") or ""))
+                )
+                if not blob.is_file():
+                    raise OSError(f"missing recovery blob for {path}")
+                if state.get("digest") and _digest(blob) != state.get("digest"):
+                    raise OSError(f"recovery blob digest mismatch for {path}")
+                payload = blob.read_bytes()
+            elif kind != "mesh_absent":
+                raise OSError(f"unsupported mesh target state for {path}")
+            apply_fn(str(path), payload)
+            return None
         target = Path(path)
         tmp_name = f".{target.name}.{transaction_id}.tmp"
         guard_name = f".{target.name}.{transaction_id}.guard"

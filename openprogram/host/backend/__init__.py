@@ -31,6 +31,12 @@ from typing import Callable
 from openprogram.host.backend.base import Backend, RunResult, wait_idle
 from openprogram.host.backend.local import LocalBackend
 from openprogram.host.backend.docker import DockerBackend
+from openprogram.host.backend.mesh import (
+    MeshExecutionBackend,
+    MeshTarget,
+    format_mesh_uri,
+    parse_mesh_uri,
+)
 from openprogram.host.backend.ssh import SshBackend
 
 
@@ -138,12 +144,66 @@ def _ssh_backend(machine, session_id: str | None) -> Backend:
 
 def _docker_backend(machine, session_id: str | None) -> Backend:
     from openprogram.host.backend.docker import CONVERSATION_LABEL, MACHINE_LABEL
-    image = machine.connection.get("image", DEFAULT_DOCKER_IMAGE)
+
+    conn = machine.connection or {}
+    image = conn.get("image", DEFAULT_DOCKER_IMAGE)
+    raw_ports = conn.get("publish_ports") or ()
+    ports = tuple((int(p[0]), (int(p[1]) if p[1] is not None else None)) for p in raw_ports) if raw_ports else ()
+    common_kw = dict(
+        network=bool(conn.get("network", True)),
+        hardened=bool(conn.get("hardened", False)),
+        memory_mb=conn.get("memory_mb"),
+        cpus=conn.get("cpus"),
+        read_only=bool(conn.get("read_only", False)),
+        tmpfs_mb=conn.get("tmpfs_mb"),
+        allowed_domains=conn.get("allowed_domains"),
+        publish_ports=ports,
+        egress_proxy_url=conn.get("egress_proxy_url"),
+        workspace_id=conn.get("workspace_id"),
+        org_id=conn.get("org_id"),
+        project_id=conn.get("project_id"),
+        use_warm_pool=bool(conn.get("use_warm_pool", False)),
+    )
     if not session_id:
-        return DockerBackend(image=image)
-    return DockerBackend(image=image, container=container_name(machine.id, session_id),
-                         mounts=_session_mounts(session_id),
-                         labels={MACHINE_LABEL: machine.id, CONVERSATION_LABEL: session_id})
+        return DockerBackend(image=image, **common_kw)
+    return DockerBackend(
+        image=image,
+        container=container_name(machine.id, session_id),
+        mounts=_session_mounts(session_id),
+        labels={MACHINE_LABEL: machine.id, CONVERSATION_LABEL: session_id},
+        **common_kw,
+    )
+
+
+def _remote_sandbox_backend(machine, session_id: str | None) -> Backend:
+    from openprogram.host.backend.remote_sandbox import RemoteSandboxBackend
+
+    conn = machine.connection or {}
+    return RemoteSandboxBackend(
+        str(conn.get("base_url") or ""),
+        api_key=conn.get("api_token") or conn.get("api_key"),
+        sandbox_id=conn.get("sandbox_id") or session_id,
+        machine_id=str(getattr(machine, "id", None) or "remote_sandbox"),
+        timeout_s=float(conn.get("timeout_s") or 30.0),
+        allow_private=bool(conn.get("allow_private", False)),
+        workspace_id=conn.get("workspace_id"),
+        org_id=conn.get("org_id"),
+        project_id=conn.get("project_id"),
+        inject_vault_secrets=bool(conn.get("inject_vault_secrets", True)),
+    )
+
+
+def _mesh_backend(machine, session_id: str | None) -> Backend:
+    del session_id
+    conn = machine.connection or {}
+    return MeshExecutionBackend(
+        node_id=str(conn.get("node_id") or getattr(machine, "id", "") or ""),
+        project_id=str(conn.get("project_id") or "default"),
+        route=conn.get("route") or None,
+        token=conn.get("token") or None,
+        timeout_s=float(conn.get("timeout_s") or 30.0),
+        machine_id=str(getattr(machine, "id", None) or ""),
+    )
 
 
 def _remove_docker_instances(machine: str | None, conversation: str | None) -> None:
@@ -155,6 +215,8 @@ SHELLS.update({
     "local": Shell(_local_backend),
     "ssh": Shell(_ssh_backend, remote_files=True),
     "docker": Shell(_docker_backend, instance_scope="conversation", remove_instances=_remove_docker_instances),
+    "remote_sandbox": Shell(_remote_sandbox_backend, remote_files=True),
+    "mesh": Shell(_mesh_backend, remote_files=True),
 })
 
 
@@ -167,9 +229,13 @@ __all__ = [
     "DEFAULT_DOCKER_IMAGE",
     "LocalBackend",
     "DockerBackend",
+    "MeshExecutionBackend",
+    "MeshTarget",
     "SshBackend",
     "UnavailableBackend",
     "backend_for",
     "container_name",
+    "format_mesh_uri",
+    "parse_mesh_uri",
     "wait_idle",
 ]

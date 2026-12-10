@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { runInIdleSlices } = await import("../../lib/settings/idle-slices.ts");
+const { runInIdleSlices, runPrefetchQueue } = await import("../../lib/settings/idle-slices.ts");
 
 function idleScope() {
   const pending = [];
@@ -61,4 +61,48 @@ test("without requestIdleCallback it runs one task per timer turn", async () => 
   assert.deepEqual(ran, [1]);
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(ran, [1, 2]);
+});
+
+test("runPrefetchQueue bounds concurrency, logs failures without stopping, and supports stop()", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const started = [];
+  const gates = [];
+  const realWarn = console.warn;
+  const warned = [];
+  console.warn = (...args) => warned.push(args);
+
+  try {
+    const tasks = [0, 1, 2, 3, 4].map((n) => () => {
+      started.push(n);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise((resolve, reject) => {
+        gates.push({ n, resolve, reject });
+      }).finally(() => {
+        active -= 1;
+      });
+    });
+
+    const stop = runPrefetchQueue(tasks, { concurrency: 2, initialDelayMs: 0, gapMs: 0, scope: {} });
+    assert.deepEqual(started, [], "nothing starts synchronously");
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(started, [0, 1], "at most 2 tasks start initially");
+    assert.equal(maxActive, 2);
+
+    gates[0].reject(new Error("network"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(warned.length, 1);
+    assert.deepEqual(started, [0, 1, 2], "next task starts after failure");
+    assert.equal(maxActive, 2);
+
+    stop();
+    gates[1].resolve();
+    gates[2].resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(started, [0, 1, 2], "stop() cancels queued tasks 3 and 4");
+  } finally {
+    console.warn = realWarn;
+  }
 });

@@ -90,3 +90,217 @@ def _cmd_execution_wait(
         operation, execution_id, expected_version=expected_version,
         command_id=command_id, payload=payload,
     )
+
+
+def _cmd_execution_trajectory(
+    execution_id: str,
+    *,
+    fmt: str = "json",
+    include_audit: bool = False,
+) -> int:
+    import urllib.parse
+
+    encoded = urllib.parse.quote(execution_id, safe="")
+    enc_fmt = urllib.parse.quote(fmt, safe="")
+    inc = "true" if include_audit else "false"
+    status, payload = _worker_request(
+        "GET",
+        f"/api/execution/{encoded}/trajectory?format={enc_fmt}&include_audit={inc}",
+    )
+    if status >= 400:
+        print(json.dumps(payload, indent=2, default=str), file=sys.stderr)
+        return 1
+    if isinstance(payload, str):
+        print(payload)
+    else:
+        print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0
+
+
+def _cmd_execution_counterfactual(
+    execution_id: str,
+    *,
+    fork_at_step: int = 0,
+    override_model: str | None = None,
+    override_prompt: str | None = None,
+    override_tool_results_json: str = "{}",
+) -> int:
+    import urllib.parse
+
+    try:
+        override_tool_results = json.loads(override_tool_results_json or "{}")
+    except json.JSONDecodeError:
+        print("override-tool-results must be valid JSON", file=sys.stderr)
+        return 2
+    encoded = urllib.parse.quote(execution_id, safe="")
+    status, payload = _worker_request(
+        "POST",
+        f"/api/execution/{encoded}/counterfactual",
+        {
+            "fork_at_step": int(fork_at_step),
+            "override_model": override_model,
+            "override_prompt": override_prompt,
+            "override_tool_results": override_tool_results,
+        },
+    )
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_execution_signal(
+    execution_id: str,
+    *,
+    signal_key: str,
+    payload_json: str = "null",
+) -> int:
+    import urllib.parse
+
+    try:
+        sig_payload = json.loads(payload_json or "null")
+    except json.JSONDecodeError:
+        print("payload must be valid JSON", file=sys.stderr)
+        return 2
+    encoded = urllib.parse.quote(execution_id, safe="")
+    status, payload = _worker_request(
+        "POST",
+        f"/api/execution/{encoded}/signal",
+        {"signal_key": signal_key, "payload": sig_payload},
+    )
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_evals_list(*, limit: int = 100) -> int:
+    status, payload = _worker_request("GET", f"/api/evals/suites?limit={max(1, int(limit))}")
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_evals_run(suite_id: str, *, version: int | None = None) -> int:
+    body: dict[str, Any] = {"suite_id": suite_id}
+    if version is not None:
+        body["version"] = int(version)
+    status, payload = _worker_request("POST", "/api/evals/run", body)
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_evals_diff(baseline_id: str, candidate_id: str) -> int:
+    import urllib.parse
+
+    b = urllib.parse.quote(baseline_id, safe="")
+    c = urllib.parse.quote(candidate_id, safe="")
+    status, payload = _worker_request("GET", f"/api/evals/runs/{b}/diff/{c}")
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_evals_matrix(suite_id: str, *, variants_json: str, version: int | None = None) -> int:
+    import urllib.parse
+
+    try:
+        variants = json.loads(variants_json)
+    except json.JSONDecodeError:
+        print("variants must be valid JSON", file=sys.stderr)
+        return 2
+    if not isinstance(variants, list):
+        print("variants must be a JSON array", file=sys.stderr)
+        return 2
+    encoded = urllib.parse.quote(suite_id, safe="")
+    body: dict[str, Any] = {"variants": variants}
+    if version is not None:
+        body["version"] = int(version)
+    status, payload = _worker_request("POST", f"/api/evals/suites/{encoded}/matrix", body)
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_execution_fork_live(
+    execution_id: str,
+    *,
+    fork_at_step: int = 0,
+    override_model: str | None = None,
+    override_prompt: str | None = None,
+    override_tool_results_json: str = "{}",
+) -> int:
+    import urllib.parse
+
+    try:
+        override_tool_results = json.loads(override_tool_results_json or "{}")
+    except json.JSONDecodeError:
+        print("override_tool_results must be valid JSON", file=sys.stderr)
+        return 2
+    if not isinstance(override_tool_results, dict):
+        print("override_tool_results must decode to a JSON object", file=sys.stderr)
+        return 2
+    encoded = urllib.parse.quote(execution_id, safe="")
+    status, payload = _worker_request(
+        "POST",
+        f"/api/executions/{encoded}/fork-live",
+        {
+            "fork_at_step": int(fork_at_step),
+            "override_model": override_model,
+            "override_prompt": override_prompt,
+            "override_tool_results": override_tool_results,
+        },
+    )
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_execution_cache_health(*, workspace_id: str | None = None, since: float | None = None) -> int:
+    import urllib.parse
+
+    params: dict[str, str] = {}
+    if workspace_id:
+        params["workspace_id"] = workspace_id
+    if since is not None:
+        params["since"] = str(float(since))
+    qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    status, payload = _worker_request("GET", f"/api/usage/cache-health{qs}")
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_execution_invoices(
+    *,
+    workspace_id: str | None = None,
+    period_start: float | None = None,
+    period_end: float | None = None,
+) -> int:
+    import urllib.parse
+
+    params: dict[str, str] = {}
+    if workspace_id:
+        params["workspace_id"] = workspace_id
+    if period_start is not None:
+        params["period_start"] = str(float(period_start))
+    if period_end is not None:
+        params["period_end"] = str(float(period_end))
+    qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    status, payload = _worker_request("GET", f"/api/usage/invoices{qs}")
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1
+
+
+def _cmd_execution_workspace_purge(
+    workspace_id: str,
+    *,
+    delete_sessions: bool = True,
+    anonymize_audit: bool = True,
+    dry_run: bool = False,
+) -> int:
+    import urllib.parse
+
+    encoded = urllib.parse.quote(workspace_id, safe="")
+    status, payload = _worker_request(
+        "POST",
+        f"/api/workspaces/{encoded}/purge",
+        {
+            "delete_sessions": bool(delete_sessions),
+            "anonymize_audit": bool(anonymize_audit),
+            "dry_run": bool(dry_run),
+        },
+    )
+    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    return 0 if status < 400 else 1

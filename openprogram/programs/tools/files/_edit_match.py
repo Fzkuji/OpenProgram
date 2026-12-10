@@ -21,6 +21,7 @@ deterministic, lossless steps.
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 
@@ -38,6 +39,14 @@ _STRAIGHTEN = str.maketrans({
 # The prefix ``read`` writes before every line: right-aligned number, tab.
 _READ_PREFIX = re.compile(r"^ *\d+\t")
 _OPENING_CONTEXT = set(" \t\n\r([{—–")
+_IDENT_RE = re.compile(r"[A-Za-z0-9_]{3,}")
+
+_MAX_DIAG_FILE_LINES = 8000
+_MAX_DIAG_FILE_CHARS = 512_000
+_MAX_DIAG_NEEDLE_LINES = 80
+_MAX_DIAG_NEEDLE_CHARS = 8192
+_TOP_K_CANDIDATES = 24
+_MIN_SIMILARITY_RATIO = 0.45
 
 
 @dataclass
@@ -48,6 +57,7 @@ class EditMatch:
     new_text: str | None = None
     count: int = 0
     normalizations: list[str] = field(default_factory=list)
+    line_numbers: list[int] = field(default_factory=list)
 
     def note(self) -> str:
         """``"; matched after normalizing X and Y"`` or ``""``."""
@@ -56,12 +66,33 @@ class EditMatch:
         return "; matched after normalizing " + " and ".join(self.normalizations)
 
 
+def _line_numbers_for_offsets(
+    text: str, offsets: list[int], *, limit: int = 10,
+) -> list[int]:
+    """Return 1-based line numbers for up to ``limit`` character offsets."""
+    return [text.count("\n", 0, pos) + 1 for pos in offsets[:limit]]
+
+
+def format_line_list(line_numbers: list[int], total_count: int) -> str:
+    """Format ambiguous match line numbers as a concise parenthetical list."""
+    if not line_numbers:
+        return ""
+    joined = ", ".join(str(n) for n in line_numbers)
+    ellipsis = ", ..." if total_count > len(line_numbers) else ""
+    return f" (at lines {joined}{ellipsis})"
+
+
 def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditMatch:
     """Return the edited text, or why ``old`` has no single target."""
     count = text.count(old) if old else 0
     if count:
         if count > 1 and not replace_all:
-            return EditMatch("ambiguous", count=count)
+            offsets = _find_all(text, old)
+            return EditMatch(
+                "ambiguous",
+                count=count,
+                line_numbers=_line_numbers_for_offsets(text, offsets),
+            )
         out = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         return EditMatch("matched", out, count if replace_all else 1)
     if not old:
@@ -94,7 +125,13 @@ def plan_edit(text: str, old: str, new: str, replace_all: bool = False) -> EditM
             continue
         notes = base + ([name] if name else [])
         if len(spans) > 1 and not replace_all:
-            return EditMatch("ambiguous", count=len(spans), normalizations=notes)
+            line_numbers = _line_numbers_for_offsets(work, [s for s, _ in spans])
+            return EditMatch(
+                "ambiguous",
+                count=len(spans),
+                normalizations=notes,
+                line_numbers=line_numbers,
+            )
         if not replace_all:
             spans = spans[:1]
         out = work
@@ -244,3 +281,261 @@ def find_line_window(
         actual = "\n".join(lines[hits[0]:hits[0] + n])
         return hits, [match_quote_style(actual, x) for x in after], [QUOTES]
     return [], after, []
+
+
+# ---- bounded closest-match diagnostics (never auto-applied) ---------------
+
+
+def _leading_ws(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _indentation_hint(file_slice: list[str], needle_lines: list[str]) -> str:
+    """Describe leading-whitespace mismatch between matching stripped lines."""
+    for f_ln, n_ln in zip(file_slice, needle_lines):
+        if not f_ln.strip() and not n_ln.strip():
+            continue
+        f_ws, n_ws = _leading_ws(f_ln), _leading_ws(n_ln)
+        if f_ws == n_ws:
+            continue
+        if ("\t" in f_ws) != ("\t" in n_ws):
+            kind = "tabs" if "\t" in f_ws else "spaces"
+            return f"indentation differs: file uses {kind}"
+        return (
+            f"indentation differs: file has {len(f_ws)} leading "
+            f"char{'s' if len(f_ws) != 1 else ''}, expected {len(n_ws)}"
+        )
+    return "indentation differs"
+
+
+def _first_diff_hint(
+    file_slice: list[str], needle_lines: list[str], start_idx: int,
+) -> str:
+    """Return a concise root-cause hint comparing the closest window vs needle."""
+    window_joined = "\n".join(file_slice)
+    needle_joined = "\n".join(needle_lines)
+    if needle_joined.lower() == window_joined.lower():
+        return "case differs"
+    for offset, n_ln in enumerate(needle_lines):
+        if offset >= len(file_slice):
+            return f"missing trailing lines near line {start_idx + len(file_slice)}"
+        if file_slice[offset] != n_ln:
+            return f"first difference at line {start_idx + offset + 1}"
+    if len(file_slice) > len(needle_lines):
+        return f"extra lines around line {start_idx + len(needle_lines) + 1}"
+    return ""
+
+
+def _format_preview_block(
+    lines: list[str],
+    start: int,
+    end: int,
+    header: str,
+    *,
+    max_preview_lines: int,
+    max_preview_chars: int,
+) -> str:
+    """Render a read-style numbered snippet bounded by lines and chars."""
+    out = [header]
+    used_chars = len(header)
+    shown = 0
+    total = end - start
+    for idx in range(start, end):
+        if shown >= max_preview_lines:
+            break
+        formatted = f"{idx + 1:>6}\t{lines[idx]}"
+        if len(formatted) > 220:
+            formatted = formatted[:217] + "..."
+        if shown > 0 and used_chars + len(formatted) + 1 > max_preview_chars:
+            break
+        out.append(formatted)
+        used_chars += len(formatted) + 1
+        shown += 1
+    if shown < total:
+        out.append(f"... ({total - shown} more line{'s' if total - shown != 1 else ''})")
+    return "\n".join(out)
+
+
+def _strip_edge_blanks(lines: list[str]) -> list[str]:
+    lo, hi = 0, len(lines)
+    while lo < hi and not lines[lo].strip():
+        lo += 1
+    while hi > lo and not lines[hi - 1].strip():
+        hi -= 1
+    return lines[lo:hi]
+
+
+def _candidate_windows(lines: list[str], needle_lines: list[str]) -> list[tuple[int, int]]:
+    """Select up to ``_TOP_K_CANDIDATES * 2`` candidate (start, length) windows."""
+    n_lines = len(lines)
+    m = min(len(needle_lines), n_lines)
+    lengths = [m]
+    if m >= 2:
+        lengths.append(m - 1)
+    if m + 1 <= n_lines:
+        lengths.append(m + 1)
+
+    anchors = _strip_edge_blanks(needle_lines) or needle_lines
+    needle_tokens = set(_IDENT_RE.findall("\n".join(anchors).lower()))
+    needle_stripped = {ln.strip().lower() for ln in anchors if ln.strip()}
+
+    if n_lines <= 300 and m == n_lines:
+        return [(0, m)]
+
+    scores: list[int] = [0] * n_lines
+    best_line_idx = -1
+    best_line_score = 0
+    for idx, line in enumerate(lines):
+        stripped = line.strip().lower()
+        score = 3 if stripped in needle_stripped else 0
+        if needle_tokens and stripped:
+            line_tokens = set(_IDENT_RE.findall(stripped))
+            if line_tokens:
+                score += min(6, len(needle_tokens & line_tokens))
+        scores[idx] = score
+        if score > best_line_score:
+            best_line_score = score
+            best_line_idx = idx
+
+    candidates: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    max_candidates = _TOP_K_CANDIDATES * 2
+
+    def _add(start: int, wlen: int) -> None:
+        if len(candidates) >= max_candidates:
+            return
+        start = max(0, min(start, n_lines - wlen))
+        key = (start, wlen)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(key)
+
+    if best_line_score > 0:
+        ranked: list[tuple[int, int]] = []
+        win_sum = sum(scores[:m])
+        if win_sum > 0:
+            ranked.append((win_sum, 0))
+        for start in range(1, n_lines - m + 1):
+            win_sum += scores[start + m - 1] - scores[start - 1]
+            if win_sum > 0:
+                ranked.append((win_sum, start))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        top_starts = [start for _score, start in ranked[:_TOP_K_CANDIDATES]]
+        if best_line_idx >= 0:
+            top_starts.insert(0, max(0, min(best_line_idx, n_lines - m)))
+        for start in top_starts:
+            for wlen in lengths:
+                _add(start, wlen)
+                if start > 0 and wlen != m:
+                    _add(start - 1, wlen)
+    elif n_lines <= 200:
+        max_start = max(0, n_lines - m)
+        step = max(1, (max_start + 1) // max(1, _TOP_K_CANDIDATES))
+        for start in range(0, max_start + 1, step):
+            _add(start, m)
+
+    return candidates
+
+
+def format_line_window_diagnostic(
+    lines: list[str],
+    before_lines: list[str],
+    *,
+    max_preview_lines: int = 12,
+    max_preview_chars: int = 1200,
+) -> str:
+    """Locate the closest matching window in ``lines`` for diagnostic display."""
+    max_preview_lines = max(1, int(max_preview_lines))
+    max_preview_chars = max(120, int(max_preview_chars))
+    if not lines or not before_lines:
+        return ""
+    if len(lines) > _MAX_DIAG_FILE_LINES or len(before_lines) > _MAX_DIAG_NEEDLE_LINES:
+        return ""
+    if (
+        sum(len(ln) + 1 for ln in lines) > _MAX_DIAG_FILE_CHARS
+        or sum(len(ln) + 1 for ln in before_lines) > _MAX_DIAG_NEEDLE_CHARS
+    ):
+        return ""
+
+    needle_lines = list(before_lines)
+    if all(_READ_PREFIX.match(ln) for ln in needle_lines if ln):
+        needle_lines = [_READ_PREFIX.sub("", ln, count=1) for ln in needle_lines]
+    if not any(ln.strip() for ln in needle_lines):
+        return ""
+
+    # Fast Path A: deterministic indentation-only mismatch.
+    m = len(needle_lines)
+    if m <= len(lines):
+        needle_stripped = [ln.strip() for ln in needle_lines]
+        file_stripped = [ln.strip() for ln in lines]
+        for start in range(len(lines) - m + 1):
+            if file_stripped[start : start + m] == needle_stripped:
+                end = start + m
+                ratio = difflib.SequenceMatcher(
+                    None, "\n".join(needle_lines), "\n".join(lines[start:end]),
+                ).ratio()
+                hint = _indentation_hint(lines[start:end], needle_lines)
+                header = (
+                    f"Closest match in file (lines {start + 1}-{end}, "
+                    f"{round(ratio * 100)}% similar; {hint}):"
+                )
+                return _format_preview_block(
+                    lines, start, end, header,
+                    max_preview_lines=max_preview_lines,
+                    max_preview_chars=max_preview_chars,
+                )
+
+    # Fast Path B: bounded two-stage similarity search.
+    needle_joined = "\n".join(needle_lines)
+    best_ratio = 0.0
+    best_start = -1
+    best_end = -1
+    for start, wlen in _candidate_windows(lines, needle_lines):
+        end = start + wlen
+        ratio = difflib.SequenceMatcher(
+            None, needle_joined, "\n".join(lines[start:end]),
+        ).ratio()
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_start = start
+            best_end = end
+
+    if best_start < 0 or best_ratio < _MIN_SIMILARITY_RATIO:
+        return ""
+
+    hint = _first_diff_hint(lines[best_start:best_end], needle_lines, best_start)
+    hint_suffix = f"; {hint}" if hint else ""
+    header = (
+        f"Closest match in file (lines {best_start + 1}-{best_end}, "
+        f"{round(best_ratio * 100)}% similar{hint_suffix}):"
+    )
+    return _format_preview_block(
+        lines, best_start, best_end, header,
+        max_preview_lines=max_preview_lines,
+        max_preview_chars=max_preview_chars,
+    )
+
+
+def format_not_found_diagnostic(
+    text: str,
+    needle: str,
+    *,
+    max_preview_lines: int = 12,
+    max_preview_chars: int = 1200,
+) -> str:
+    """Locate the closest matching snippet for a failed ``edit`` target."""
+    if not text or not needle:
+        return ""
+    if len(text) > _MAX_DIAG_FILE_CHARS or len(needle) > _MAX_DIAG_NEEDLE_CHARS:
+        return ""
+    lines = text.replace("\r\n", "\n").split("\n")
+    needle_lf = needle.replace("\r\n", "\n")
+    needle_lines = needle_lf.split("\n")
+    if needle_lf.endswith("\n") and len(needle_lines) > 1:
+        needle_lines = needle_lines[:-1]
+    return format_line_window_diagnostic(
+        lines,
+        needle_lines,
+        max_preview_lines=max_preview_lines,
+        max_preview_chars=max_preview_chars,
+    )

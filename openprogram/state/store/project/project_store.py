@@ -55,9 +55,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, sync_directory
 from openprogram.state import host_facts
 from openprogram.state.store.project import layout as project_layout
+from openprogram.state.store.session.files.atomic_file import atomic_write_text
+from openprogram.state.store.session.files.session_lock import registry_file_lock
 
 
 DEFAULT_PROJECT_ID = "default"
@@ -608,6 +610,7 @@ def _write_registry(reg: dict[str, dict]) -> None:
             output.flush()
             os.fsync(output.fileno())
         replace_file(temporary, p)
+        sync_directory(p.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
         with _snapshot_lock:
@@ -901,9 +904,9 @@ def save_project_settings(project_id: str, settings: dict) -> None:
     p = projects_dir() / proj.id / "settings.json"
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(
-            json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8",
-        )
+        payload = json.dumps(settings, indent=2, ensure_ascii=False)
+        with registry_file_lock(p.parent, "project-settings"):
+            atomic_write_text(p, payload)
         with _project_settings_lock:
             _project_settings_cache.pop(str(p), None)
     except (OSError, TypeError, ValueError) as e:

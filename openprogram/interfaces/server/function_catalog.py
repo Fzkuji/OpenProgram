@@ -32,9 +32,9 @@ _PKG_BASE = os.path.dirname(os.path.abspath(_op_pkg.__file__))
 # Function discovery — registry-driven (unified programs/_host/registry.py)
 # ---------------------------------------------------------------------------
 
-_DISCOVER_CACHE_TTL = 10.0
+_DISCOVER_CACHE_TTL = 60.0
 _discover_lock = threading.Lock()
-_discover_cache: tuple[float, tuple, list[dict]] | None = None
+_discover_cache: tuple[float, tuple, str] | None = None
 
 
 def clear_discover_cache() -> None:
@@ -80,7 +80,7 @@ def _discover_functions() -> list[dict]:
             and (now - _discover_cache[0]) < _DISCOVER_CACHE_TTL
             and _discover_cache[1] == sig
         ):
-            return copy.deepcopy(_discover_cache[2])
+            return json.loads(_discover_cache[2])
 
     result: list[dict] = []
 
@@ -102,10 +102,11 @@ def _discover_functions() -> list[dict]:
     # resolve them by name.
     result.extend(_discover_package_functions({r["name"] for r in result}))
 
+    serialized = json.dumps(result, default=str)
     with _discover_lock:
-        _discover_cache = (time.monotonic(), _discover_cache_signature(iter_program_files), copy.deepcopy(result))
+        _discover_cache = (time.monotonic(), _discover_cache_signature(iter_program_files), serialized)
 
-    return result
+    return json.loads(serialized)
 
 
 def _discover_package_functions(seen: set[str]) -> list[dict]:

@@ -231,13 +231,16 @@ async def run_exit_notices(stop: asyncio.Event) -> None:
     Each look also follows every live record's supervisor; one that ends
     without writing its command's end wakes the loop at once, and its
     record turns ``unknown`` (``record_changes.follow_supervisors``)."""
-    from openprogram.host._platform import changes
-    from openprogram.host.processes import record_changes
-    from openprogram.runtime.conversation.run_control.idle import subscribe_idle
+    def _init_store():
+        from openprogram.host._platform import changes
+        from openprogram.host.processes import record_changes
+        from openprogram.runtime.conversation.run_control.idle import subscribe_idle
+        store = ProcessStore()
+        changes.watch(store.path.parent, PROCESSES_TOPIC,
+                      names={store.path.name, store.path.name + "-wal"})
+        return changes, record_changes, subscribe_idle, store
 
-    store = ProcessStore()
-    changes.watch(store.path.parent, PROCESSES_TOPIC,
-                  names={store.path.name, store.path.name + "-wal"})
+    changes, record_changes, subscribe_idle, store = await asyncio.to_thread(_init_store)
     loop = asyncio.get_running_loop()
     records_changed = asyncio.Event()
     maybe_quiet = asyncio.Event()

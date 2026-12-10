@@ -609,13 +609,16 @@ def _record(provider: str, model_id: str, base: str, harness: str, input_tokens:
     try:
         from openprogram.models.providers.types import AssistantMessage, Model, Usage
         from openprogram.models.usage import usage_scope
+        from openprogram.models.usage.context import current_usage_context
         from openprogram.models.usage.recorder import record_message
         model = Model(id=model_id, name=model_id, api="openai-completions", provider=provider, base_url=base or "")
         counts = Usage(input=max(int(input_tokens), 0), output=max(int(output_tokens), 0),
                        tokens_reported=bool(input_tokens or output_tokens))
         message = AssistantMessage(content=[], api=model.api, provider=provider, model=model_id, usage=counts,
                                    stop_reason="stop", timestamp=int(time.time() * 1000))
-        with usage_scope(call_kind="harness", call_label=harness):
+        cur_kind = current_usage_context().call_kind
+        eff_kind = "batch" if cur_kind == "batch" else "harness"
+        with usage_scope(call_kind=eff_kind, call_label=harness):
             record_message(model, message)
     except Exception:  # noqa: BLE001 - the ledger is best effort
         return

@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import logging
 import json
+import threading
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Optional
 
+import httpcore
 import httpx
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.shared.auth import (
@@ -46,6 +48,20 @@ from mcp.shared.auth import (
 from .config import get_tokens_dir
 
 _log = logging.getLogger(__name__)
+
+
+PROACTIVE_REFRESH_MARGIN_S = 300.0
+
+
+class _NonClosingTransport(httpx.BaseTransport):
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        return self._inner.handle_request(request)
+
+    def close(self) -> None:
+        return None
 
 
 class FileTokenStorage(TokenStorage):
@@ -103,6 +119,25 @@ class FileTokenStorage(TokenStorage):
         v = data.get("expires_at") if data else None
         return float(v) if isinstance(v, (int, float)) else None
 
+    def needs_proactive_refresh(
+        self,
+        *,
+        margin_s: float = PROACTIVE_REFRESH_MARGIN_S,
+        now: float | None = None,
+    ) -> bool:
+        """Return True when stored tokens have a refresh_token and expire within ``margin_s``."""
+        data = self._read()
+        if not data:
+            return False
+        tok = data.get("tokens")
+        exp = data.get("expires_at")
+        if not isinstance(tok, dict) or not str(tok.get("refresh_token") or "").strip():
+            return False
+        if not isinstance(exp, (int, float)):
+            return False
+        cur = time.time() if now is None else float(now)
+        return (float(exp) - cur) <= max(0.0, float(margin_s))
+
     def stored_redirect_port(self) -> Optional[int]:
         """Loopback port of the redirect_uri this client was registered
         with. Reusing it across restarts keeps our authorization
@@ -143,15 +178,42 @@ class FileTokenStorage(TokenStorage):
         return _private_unlink(self._path, root=self._path.parent.parent)
 
     # -- internals ----------------------------------------------------
+    @staticmethod
+    def _decode_bytes(raw: bytes | str, *, state_dir: Path) -> Optional[dict]:
+        from openprogram.state.envelope import decrypt_bytes, is_envelope
+
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        parsed = json.loads(text)
+        if isinstance(parsed, dict) and is_envelope(parsed):
+            parsed = json.loads(decrypt_bytes(parsed, state_dir=state_dir).decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _encode_bytes(data: dict, *, state_dir: Path) -> bytes:
+        from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+
+        plain = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        if encrypt_secrets_enabled():
+            env = encrypt_bytes(plain, state_dir=state_dir)
+            return json.dumps(env, indent=2, ensure_ascii=False).encode("utf-8")
+        return plain
+
     def _read(self) -> Optional[dict]:
+        from openprogram.state.envelope import EnvelopeDecryptionError
+        from openprogram.state.paths import get_state_dir
+
         try:
-            return json.loads(self._path.read_text(encoding="utf-8"))
+            return self._decode_bytes(self._path.read_bytes(), state_dir=get_state_dir())
         except FileNotFoundError:
+            return None
+        except EnvelopeDecryptionError:
+            _log.warning("failed decrypting MCP token storage at %s", self._path, exc_info=True)
             return None
         except Exception:  # noqa: BLE001 — keep going on corrupt JSON
             return None
 
     def _update(self, mutator) -> None:
+        from openprogram.state.envelope import EnvelopeDecryptionError
         from openprogram.state.private_files import _private_atomic_update
         from openprogram.state.paths import get_state_dir
 
@@ -160,13 +222,13 @@ class FileTokenStorage(TokenStorage):
 
         def update(raw: bytes | None) -> bytes:
             try:
-                data = json.loads(raw.decode("utf-8")) if raw is not None else {}
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                data = {}
-            if not isinstance(data, dict):
+                data = (self._decode_bytes(raw, state_dir=root) or {}) if raw is not None else {}
+            except EnvelopeDecryptionError:
+                raise
+            except (UnicodeDecodeError, ValueError):
                 data = {}
             mutator(data)
-            return json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+            return self._encode_bytes(data, state_dir=root)
 
         _private_atomic_update(self._path, update, root=root)
 
@@ -176,7 +238,7 @@ class FileTokenStorage(TokenStorage):
 
         root = get_state_dir()
         root.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        payload = self._encode_bytes(data, state_dir=root)
         return _private_atomic_write(
             self._path,
             lambda handle: handle.write(payload),
@@ -328,3 +390,197 @@ class PersistentOAuthProvider(OAuthClientProvider):
                 "auth_server_url": ctx.auth_server_url,
             }
         )
+
+
+def _resolve_refresh_token_endpoint(data: dict) -> str | None:
+    disc = data.get("discovery")
+    if isinstance(disc, dict):
+        meta = disc.get("oauth_metadata")
+        if isinstance(meta, dict):
+            ep = meta.get("token_endpoint")
+            if isinstance(ep, str) and ep.strip():
+                return ep.strip()
+        auth_url = disc.get("auth_server_url")
+        if isinstance(auth_url, str) and auth_url.strip():
+            return auth_url.strip().rstrip("/") + "/token"
+    cinfo = data.get("client_info")
+    if isinstance(cinfo, dict):
+        ep = cinfo.get("token_endpoint")
+        if isinstance(ep, str) and ep.strip():
+            return ep.strip()
+    return None
+
+
+_REFRESH_LOCKS_GUARD = threading.Lock()
+_REFRESH_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _server_refresh_lock(server_name: str) -> threading.Lock:
+    key = _sanitize(server_name)
+    with _REFRESH_LOCKS_GUARD:
+        lk = _REFRESH_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _REFRESH_LOCKS[key] = lk
+        return lk
+
+
+def refresh_expiring_mcp_token(
+    server_name: str,
+    *,
+    margin_s: float = PROACTIVE_REFRESH_MARGIN_S,
+    transport: httpx.BaseTransport | None = None,
+    now: float | None = None,
+    timeout_s: float = 15.0,
+) -> dict[str, object]:
+    """Proactively refresh a single MCP server's OAuth token when nearing expiry."""
+    from openprogram.state.backend_adapter import (
+        distributed_coordination_enabled,
+        get_state_backend_adapter,
+    )
+
+    local_lock = _server_refresh_lock(server_name)
+    lock_owner = f"mcp-refresh:{threading.get_ident()}"
+    dist_name = f"mcp:oauth_refresh:{_sanitize(server_name)}"
+    adapter = get_state_backend_adapter() if distributed_coordination_enabled() else None
+
+    with local_lock:
+        if adapter is not None:
+            if not adapter.acquire(dist_name, owner=lock_owner, ttl_s=max(30.0, float(timeout_s) + 10.0)):
+                return {"server": server_name, "refreshed": False, "reason": "lock_busy"}
+        try:
+            storage = FileTokenStorage(server_name)
+            if not storage.needs_proactive_refresh(margin_s=margin_s, now=now):
+                return {"server": server_name, "refreshed": False, "reason": "not_expiring"}
+
+            data = storage._read() or {}
+            tok = data.get("tokens")
+            if not isinstance(tok, dict) or not str(tok.get("refresh_token") or "").strip():
+                return {"server": server_name, "refreshed": False, "reason": "missing_refresh_token"}
+            refresh_tok = str(tok["refresh_token"]).strip()
+            token_endpoint = _resolve_refresh_token_endpoint(data)
+            if not token_endpoint:
+                return {"server": server_name, "refreshed": False, "reason": "missing_token_endpoint"}
+
+            form: dict[str, str] = {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_tok,
+            }
+            cinfo = data.get("client_info")
+            if isinstance(cinfo, dict):
+                cid = str(cinfo.get("client_id") or "").strip()
+                csec = str(cinfo.get("client_secret") or "").strip()
+                if cid:
+                    form["client_id"] = cid
+                if csec:
+                    form["client_secret"] = csec
+
+            if transport is None:
+                from openprogram.host.security.safe_http_network import DecisionNetworkBackend
+                from openprogram.host.security.url_policy import URLTrustClass, evaluate_url, resolve_all
+
+                decision = evaluate_url(
+                    "mcp_oauth_refresh",
+                    "POST",
+                    token_endpoint,
+                    trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+                    allowed_methods=frozenset({"POST"}),
+                    allowed_schemes=frozenset({"https"}),
+                    allowed_ports=frozenset({443}),
+                    resolver=resolve_all,
+                )
+                encoded = urllib.parse.urlencode(form).encode("utf-8")
+                req_headers = [
+                    (b"content-type", b"application/x-www-form-urlencoded"),
+                    (b"accept", b"application/json"),
+                ]
+                eff_timeout = float(timeout_s)
+                with httpcore.ConnectionPool(network_backend=DecisionNetworkBackend(decision)) as pool:
+                    raw_resp = pool.request(
+                        "POST",
+                        decision.normalized_url,
+                        headers=req_headers,
+                        content=encoded,
+                        extensions={"timeout": {"connect": eff_timeout, "read": eff_timeout, "write": eff_timeout, "pool": eff_timeout}},
+                    )
+                    resp = httpx.Response(
+                        status_code=int(raw_resp.status),
+                        headers=raw_resp.headers,
+                        content=raw_resp.read(),
+                    )
+            else:
+                with httpx.Client(
+                    timeout=float(timeout_s),
+                    follow_redirects=False,
+                    trust_env=False,
+                    transport=_NonClosingTransport(transport),
+                ) as client:
+                    resp = client.post(
+                        token_endpoint,
+                        data=form,
+                        headers={"Accept": "application/json"},
+                    )
+            resp.raise_for_status()
+            refreshed_body = resp.json() if resp.content else {}
+
+            if not isinstance(refreshed_body, dict) or not str(refreshed_body.get("access_token") or "").strip():
+                raise ValueError("OAuth refresh response omitted access_token")
+
+            merged_tokens = dict(tok)
+            merged_tokens.update(refreshed_body)
+            if not str(merged_tokens.get("refresh_token") or "").strip():
+                merged_tokens["refresh_token"] = refresh_tok
+            cur_now = time.time() if now is None else float(now)
+
+            def _apply_refresh(cur_data: dict) -> None:
+                cur_data["tokens"] = merged_tokens
+                exp_in = merged_tokens.get("expires_in")
+                if isinstance(exp_in, (int, float)) and not isinstance(exp_in, bool):
+                    cur_data["expires_at"] = cur_now + int(exp_in)
+                else:
+                    cur_data.pop("expires_at", None)
+
+            storage._update(_apply_refresh)
+            return {
+                "server": server_name,
+                "refreshed": True,
+                "expires_in": merged_tokens.get("expires_in"),
+            }
+        finally:
+            if adapter is not None:
+                try:
+                    adapter.release(dist_name, owner=lock_owner)
+                except Exception:
+                    _log.debug("failed to release distributed lock %s", dist_name, exc_info=True)
+
+
+def refresh_all_expiring_mcp_tokens(
+    *,
+    margin_s: float = PROACTIVE_REFRESH_MARGIN_S,
+    transport: httpx.BaseTransport | None = None,
+    now: float | None = None,
+) -> dict[str, object]:
+    """Sweep ``get_tokens_dir()`` and proactively refresh any expiring MCP OAuth tokens."""
+    tdir = get_tokens_dir()
+    if not tdir.is_dir():
+        return {"checked": 0, "refreshed": 0, "errors": []}
+    checked = 0
+    refreshed = 0
+    errors: list[str] = []
+    for path in sorted(tdir.glob("*.json")):
+        if not path.is_file():
+            continue
+        checked += 1
+        try:
+            res = refresh_expiring_mcp_token(
+                path.stem,
+                margin_s=margin_s,
+                transport=transport,
+                now=now,
+            )
+            if res.get("refreshed"):
+                refreshed += 1
+        except Exception as exc:
+            errors.append(f"{path.stem}: {type(exc).__name__}: {exc}")
+            _log.debug("proactive MCP OAuth refresh failed for %s", path.stem, exc_info=True)
+    return {"checked": checked, "refreshed": refreshed, "errors": errors}

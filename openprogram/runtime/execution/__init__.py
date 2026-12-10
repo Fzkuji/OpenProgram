@@ -74,6 +74,16 @@ from .revisions import (
     RevisionValidation,
 )
 from .waits import DurableWaitStore, WaitRecord, WaitStatus
+from .workflow_engine import (
+    WorkflowDLQRecord,
+    WorkflowDefinition,
+    WorkflowEngine,
+    WorkflowRegistry,
+    WorkflowRunRecord,
+    WorkflowStateStore,
+    get_workflow_engine,
+    reset_workflow_engine,
+)
 
 __all__ = [
     "CommandKind",
@@ -138,4 +148,12 @@ __all__ = [
     "DurableWaitStore",
     "WaitRecord",
     "WaitStatus",
+    "WorkflowDLQRecord",
+    "WorkflowDefinition",
+    "WorkflowEngine",
+    "WorkflowRegistry",
+    "WorkflowRunRecord",
+    "WorkflowStateStore",
+    "get_workflow_engine",
+    "reset_workflow_engine",
 ]

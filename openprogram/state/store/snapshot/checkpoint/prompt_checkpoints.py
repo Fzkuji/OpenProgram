@@ -16,12 +16,14 @@ recorded as ``unavailable`` and shows up as skipped at restore time.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import os
 import shutil
 import stat
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -50,6 +52,8 @@ class PromptCheckpoints:
         self.root = session_backup_root(Path(session_dir))
         self.directory = self.root / CHECKPOINT_DIRECTORY
         self.blobs = self.root / BLOB_DIRECTORY
+        self._cache_lock = threading.Lock()
+        self._manifest_cache: dict[str, tuple[tuple[int, int, int], dict]] = {}
 
     @contextmanager
     def _lock(self):
@@ -66,26 +70,57 @@ class PromptCheckpoints:
     def _path(self, user_msg_id: str) -> Path:
         return self.directory / f"{user_msg_id}.json"
 
-    def get(self, user_msg_id: str) -> dict | None:
+    def _read_cached(self, user_msg_id: str, stat_info: os.stat_result | None = None) -> dict | None:
+        path = self._path(user_msg_id)
         try:
-            value = json.loads(self._path(user_msg_id).read_text(encoding="utf-8"))
+            st = stat_info if stat_info is not None else os.stat(path)
+        except OSError:
+            with self._cache_lock:
+                self._manifest_cache.pop(user_msg_id, None)
+            return None
+        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+        with self._cache_lock:
+            cached = self._manifest_cache.get(user_msg_id)
+            if cached is not None and cached[0] == sig:
+                return copy.deepcopy(cached[1])
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        with self._cache_lock:
+            self._manifest_cache[user_msg_id] = (sig, value)
+        return copy.deepcopy(value)
+
+    def get(self, user_msg_id: str) -> dict | None:
+        return self._read_cached(user_msg_id)
 
     def all(self) -> list[dict]:
         """Every readable checkpoint, oldest first."""
         rows: list[dict] = []
+        seen_ids: set[str] = set()
         try:
-            names = [item.name for item in os.scandir(self.directory)]
+            entries = list(os.scandir(self.directory))
         except OSError:
             return rows
-        for name in names:
+        for entry in entries:
+            name = entry.name
             if name.startswith(".") or not name.endswith(".json"):
                 continue
-            value = self.get(name[:-len(".json")])
+            uid = name[:-len(".json")]
+            seen_ids.add(uid)
+            try:
+                st = entry.stat()
+            except OSError:
+                st = None
+            value = self._read_cached(uid, st)
             if value is not None:
                 rows.append(value)
+        with self._cache_lock:
+            for stale_id in list(self._manifest_cache):
+                if stale_id not in seen_ids:
+                    self._manifest_cache.pop(stale_id, None)
         rows.sort(key=lambda row: int(row.get("sequence") or 0))
         return rows
 
@@ -175,7 +210,59 @@ class PromptCheckpoints:
             files[abs_path] = self._snapshot(abs_path, content_src)
             manifest.save(self._path(str(owner["user_msg_id"])), owner)
 
+    def track_snapshot(
+        self,
+        path_key: str,
+        entry: dict,
+        *,
+        turn_id: str | None = None,
+        written_since=None,
+    ) -> None:
+        """Record an explicit snapshot descriptor (bash or remote ``mesh://``) for the turn."""
+        with self._lock():
+            rows = self.all()
+            if not rows:
+                return
+            owner = next((row for row in rows if turn_id and turn_id in (row.get("turn_ids") or [])), None)
+            bound = owner is not None
+            if owner is None:
+                owner = rows[-1]
+            files = owner.setdefault("files", {})
+            if path_key in files:
+                others = [row for row in rows if row is not owner]
+                if not (bound and written_since and written_since(owner, others, files[path_key])):
+                    return
+            files[path_key] = dict(entry)
+            manifest.save(self._path(str(owner["user_msg_id"])), owner)
+
+    def store_bytes_blob(self, data: bytes) -> str:
+        """Persist raw bytes into the shared blob store and return the hex digest."""
+        self.blobs.mkdir(parents=True, exist_ok=True)
+        payload = bytes(data)
+        name = hashlib.sha256(payload).hexdigest()
+        destination = self.blobs / name
+        if destination.exists():
+            return name
+        temporary = self.blobs / f".tmp-{uuid.uuid4().hex}"
+        output_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            with os.fdopen(os.open(temporary, output_flags, 0o600), "wb") as output:
+                view = memoryview(payload)
+                while view:
+                    written = output.write(view)
+                    view = view[written:]
+                output.flush()
+                os.fsync(output.fileno())
+            if destination.exists():
+                return name
+            replace_file(temporary, destination)
+            return name
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def _refresh(self, path: str, entry: dict) -> dict:
+        if entry.get("kind") in {"mesh_file", "mesh_absent"} or str(path).startswith("mesh://"):
+            return dict(entry)
         try:
             info = os.lstat(path)
         except FileNotFoundError:
@@ -306,7 +393,7 @@ class PromptCheckpoints:
 
     def _with_blob(self, entry: dict) -> dict:
         value = dict(entry)
-        if value.get("kind") != "regular":
+        if value.get("kind") not in {"regular", "mesh_file"}:
             return value
         blob = self.blob_path(str(value.get("digest") or ""))
         if not blob.is_file():
@@ -434,10 +521,11 @@ def record_writer(path: str, session: str, sequence: int, stage: str) -> None:
         started.pop(session, None)
         if stage == "finished":
             finished[session] = sequence
-    newest = dict(sorted(finished.items(), key=lambda item: item[1])[-MAX_WRITERS_PER_PATH:])
+    newest_finished = dict(sorted(finished.items(), key=lambda item: item[1])[-MAX_WRITERS_PER_PATH:])
+    newest_started = dict(sorted(started.items(), key=lambda item: item[1])[-MAX_WRITERS_PER_PATH:])
     root = _writers_root()
     root.mkdir(parents=True, exist_ok=True)
-    manifest.save(_writers_file(path), {"path": path, "finished": newest, "started": started})
+    manifest.save(_writers_file(path), {"path": path, "finished": newest_finished, "started": newest_started})
 
 
 def writers_after(path: str, sequence: int) -> list[tuple[str, int]]:

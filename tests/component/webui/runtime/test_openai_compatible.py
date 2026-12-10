@@ -95,7 +95,7 @@ def test_models_are_the_agents_default_first(client):
 
 
 @pytest.mark.parametrize("method, path", [
-    ("POST", "/v1/responses"), ("POST", "/v1/embeddings"), ("GET", "/v1/chat/completions"),
+    ("POST", "/v1/audio/speech"), ("POST", "/v1/embeddings"), ("GET", "/v1/chat/completions"),
 ])
 def test_an_endpoint_not_served_is_not_found_in_openai_shape(client, method, path):
     response = client.request(method, path, json={})

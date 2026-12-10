@@ -112,9 +112,17 @@ def build(package: Path, data: Path, *, idle_minutes: float = 10.0):
 
     @app.middleware("http")
     async def signed_in(request: Request, call_next):
-        host = (request.headers.get("host") or "").split(":")[0]
+        host_header = request.headers.get("host") or ""
+        host = host_header.split(":")[0]
         if host not in ("127.0.0.1", "localhost"):
             return JSONResponse({"error": "unknown host"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch and sec_fetch not in ("same-origin", "none"):
+                return JSONResponse({"error": "cross-site request rejected"}, status_code=403)
+            origin = (request.headers.get("origin") or "").strip()
+            if origin and origin != f"http://{host_header}":
+                return JSONResponse({"error": "cross-origin request rejected"}, status_code=403)
         path = request.url.path
         if path in OPEN_PATHS or path.startswith(OPEN_PREFIXES):
             return await call_next(request)

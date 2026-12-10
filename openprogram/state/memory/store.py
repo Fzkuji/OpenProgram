@@ -277,6 +277,12 @@ def ensure() -> Path:
     if (base in _git_initialized or marker.is_file()) and (
         has_layout or install_backup.is_dir()
     ):
+        if install_backup.is_dir():
+            from .management.block_views import recover_stranded_install_backup
+            from .management.transaction import workspace_write_lock
+            with workspace_write_lock(base):
+                if install_backup.is_dir():
+                    recover_stranded_install_backup(base)
         _ensure_git_history(base)
         _migrate_permissions_once(base)
         cite_chats_directly(base)

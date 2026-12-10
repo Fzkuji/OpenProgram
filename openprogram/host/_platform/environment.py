@@ -2,6 +2,7 @@
 from __future__ import annotations
 import functools as _functools
 import os as _os
+import re as _re
 import subprocess as _subprocess
 import sys as _sys
 from openprogram.host._platform import processes
@@ -159,11 +160,66 @@ def windows_wsl_sandbox_reason() -> str | None:
     return "WSL2 bubblewrap cannot create the required namespaces" + detail
 
 
+_WIN_DRIVE_RE = _re.compile(r"^([A-Za-z]):[\\/](.*)$")
+
+
+def fast_windows_drive_to_wsl(path: str) -> str | None:
+    """Fast pure translation of ``C:\\...`` or ``C:/...`` to ``/mnt/c/...`` without spawning wslpath."""
+    match = _WIN_DRIVE_RE.match(str(path))
+    if not match:
+        return None
+    drive = match.group(1).lower()
+    rest = match.group(2).replace("\\", "/").lstrip("/")
+    return f"/mnt/{drive}/{rest}" if rest else f"/mnt/{drive}"
+
+
+@_functools.lru_cache(maxsize=64)
+def wsl_path_kinds(paths: tuple[str, ...]) -> dict[str, str] | None:
+    """Classify WSL POSIX paths via one batched ``wsl`` check, or ``None`` if unavailable."""
+    clean = tuple(p for p in paths if isinstance(p, str) and p.startswith("/") and not p.startswith("//"))
+    if not clean or (_os.name != "nt" and _sys.platform != "win32"):
+        return None
+    try:
+        prefix = windows_wsl_exec_prefix()
+    except RuntimeError:
+        return None
+    probe = (
+        'for p in "$@"; do '
+        'if [ -d "$p" ]; then printf "d\\t%s\\n" "$p"; '
+        'elif [ -e "$p" ]; then printf "f\\t%s\\n" "$p"; '
+        'else printf "m\\t%s\\n" "$p"; fi; done'
+    )
+    flags = getattr(_subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = _subprocess.run(
+            [*prefix, "sh", "-c", probe, "sh", *clean],
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=flags,
+        )
+    except (OSError, _subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    kinds: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        tag, sep, path = line.partition("\t")
+        if not sep:
+            continue
+        kinds[path] = {"d": "dir", "f": "file", "m": "missing"}.get(tag, "file")
+    return kinds
+
+
 @_functools.lru_cache(maxsize=512)
 def windows_path_to_wsl(path: str) -> str:
     """Translate one absolute Windows path through the selected WSL distro."""
-
-    absolute = _os.path.abspath(_os.fspath(path))
+    raw = _os.fspath(path)
+    if isinstance(raw, str) and raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    absolute = _os.path.abspath(raw)
     prefix = windows_wsl_exec_prefix()
     flags = getattr(_subprocess, "CREATE_NO_WINDOW", 0)
     try:

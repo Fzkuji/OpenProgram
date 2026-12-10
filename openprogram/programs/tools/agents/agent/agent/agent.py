@@ -34,6 +34,7 @@ Design: docs/reference/design/runtime/collaboration/agent-collaboration.html.
 from __future__ import annotations
 
 import threading
+from typing import Any
 from collections import OrderedDict
 
 from openprogram.programs._host.runtime import ToolReturn, function
@@ -303,17 +304,51 @@ def _resolve_agent(ref: str, parent_agent: str | None) -> tuple[str, object, str
     return spec.id, spec, None
 
 
-#: Outside agents a helper can be: the names ``agent=`` takes for each (case aside), and
-#: the harness model its turns run on. Antigravity runs as its ``agy`` CLI, headless: one
-#: prompt in, its reply out, and its conversation kept for messages sent to the helper
-#: later (``runtime/harnesses/antigravity``). A saved Agent of the same name wins.
+#: Outside agents a helper or standalone session can run on: all 7 supported
+#: external harnesses (`runtime/harnesses/`). A saved Agent of the same name wins.
 OUTSIDE_HELPERS = {
-    "antigravity": (("antigravity", "agy", "antigravity cli"), "antigravity-harness/default"),
+    "codex": (("codex", "codex cli", "codex-harness"), "codex-harness/default"),
+    "claude-code": (("claude-code", "claude code", "claude_code", "claude", "claude-code-harness"), "claude-code-harness/default"),
+    "antigravity": (("antigravity", "agy", "antigravity cli", "antigravity-harness"), "antigravity-harness/default"),
+    "cursor": (("cursor", "cursor-agent", "cursor agent", "cursor cli", "cursor-harness"), "cursor-harness/default"),
+    "gemini-cli": (("gemini-cli", "gemini cli", "gemini_cli", "gemini", "gemini-cli-harness"), "gemini-cli-harness/default"),
+    "deepseek-harness": (("deepseek-harness", "deepseek harness", "deepseek_harness", "dsh"), "deepseek-harness/default"),
+    "hermes": (("hermes", "hermes cli", "hermes-harness"), "hermes-harness/default"),
+}
+OUTSIDE_LABELS = {
+    "codex": "Codex",
+    "claude-code": "Claude Code",
+    "antigravity": "Antigravity",
+    "cursor": "Cursor",
+    "gemini-cli": "Gemini CLI",
+    "deepseek-harness": "DeepSeek Harness",
+    "hermes": "Hermes",
 }
 OUTSIDE_ABOUT = {
+    "codex": ("OpenAI Codex CLI on this computer with the person's sign-in: runs a "
+              "self-contained task or standalone session in the target folder"),
+    "claude-code": ("Anthropic Claude Code CLI on this computer with the person's sign-in: "
+                    "runs a self-contained task or standalone session with its own tools"),
     "antigravity": ("Google Antigravity's own agent, run as the agy CLI on this computer with the "
-                    "person's own sign-in: give it a self-contained task; it works in this "
-                    "conversation's folder with its own tools and answers once"),
+                    "person's own sign-in: works in the target folder with its own tools"),
+    "cursor": ("Cursor's cursor-agent CLI on this computer with the person's sign-in: "
+               "runs a self-contained task or standalone session in the target folder"),
+    "gemini-cli": ("Google Gemini CLI on this computer with the person's sign-in or key: "
+                   "runs a self-contained task or standalone session in the target folder"),
+    "deepseek-harness": ("DeepSeek Harness CLI on this computer: runs a self-contained task "
+                         "or standalone session in the target folder"),
+    "hermes": ("Hermes CLI on this computer: runs a self-contained task or standalone session "
+               "in the target folder"),
+}
+OUTSIDE_INSTALL_HINT = {
+    "codex": "Install OpenAI Codex CLI (`codex`) and sign in once before delegating to it.",
+    "claude-code": "Install Claude Code (`claude`) and sign in once before delegating to it.",
+    "antigravity": ("Install Antigravity (`curl -fsSL https://antigravity.google/cli/install.sh | bash`) "
+                    "and run `agy` once to sign in."),
+    "cursor": "Install Cursor's `cursor-agent` CLI and sign in once before delegating to it.",
+    "gemini-cli": "Install Gemini CLI (`gemini`) and sign in once before delegating to it.",
+    "deepseek-harness": "Install `deepseek-harness` and configure it before delegating to it.",
+    "hermes": "Install `hermes` CLI and configure a provider before delegating to it.",
 }
 
 
@@ -321,6 +356,24 @@ def _outside_installed(name: str, *, quick: bool = False) -> bool:
     if name == "antigravity":
         from openprogram.runtime.harnesses.antigravity import agy
         return agy.installed(quick=quick)
+    if name == "codex":
+        from openprogram.runtime.harnesses.codex import client
+        return client.binary_path() is not None
+    if name == "claude-code":
+        from openprogram.runtime.harnesses.claude_code import client
+        return client.binary_path() is not None
+    if name == "cursor":
+        from openprogram.runtime.harnesses.cursor import client
+        return client.binary_path() is not None
+    if name == "gemini-cli":
+        from openprogram.runtime.harnesses.gemini_cli import client
+        return client.binary_path() is not None
+    if name == "deepseek-harness":
+        from openprogram.runtime.harnesses.deepseek import client
+        return client.binary_path() is not None
+    if name == "hermes":
+        from openprogram.runtime.harnesses.hermes import client
+        return client.binary_path() is not None
     return False
 
 
@@ -338,9 +391,10 @@ def outside_helper(ref: str) -> str | None:
     except Exception:  # noqa: BLE001 - no registry: the outside agent is meant
         _log.debug("saved Agents not read for %r", ref, exc_info=True)
     if not _outside_installed(match):
-        return ("[agent error] Antigravity's agy CLI is not installed on this computer. The person can "
-                "install it (curl -fsSL https://antigravity.google/cli/install.sh | bash) and run "
-                "`agy` once to sign in; until then, pick another agent or do the work yourself.")
+        label = OUTSIDE_LABELS.get(match, match)
+        hint = OUTSIDE_INSTALL_HINT.get(match, f"Install {label} first.")
+        return (f"[agent error] {label} is not installed on this computer. {hint} "
+                "Until then, pick another agent or do the work yourself.")
     return OUTSIDE_HELPERS[match][1]
 
 
@@ -350,10 +404,62 @@ def outside_roster() -> list[tuple[str, str, str]]:
     for name in OUTSIDE_HELPERS:
         try:
             if _outside_installed(name, quick=True):
-                rows.append((name, "Antigravity", OUTSIDE_ABOUT[name]))
+                rows.append((name, OUTSIDE_LABELS.get(name, name), OUTSIDE_ABOUT[name]))
         except Exception:  # noqa: BLE001 - left off the roster
             _log.debug("outside agent %s not checked", name, exc_info=True)
     return rows
+
+
+def _create_standalone_session(
+    *,
+    parent_sid: str,
+    chosen_agent: str,
+    title: str,
+    working_dir: str,
+    outside_model: str | None,
+) -> tuple[str | None, str | None]:
+    """Create a standalone managed session on ``parent_sid``'s store, returning
+    ``(new_session_id, error_text)``."""
+    import os
+    import uuid as _uuid
+    from openprogram.runtime.context.session_database import default_db
+
+    db = default_db()
+    parent_row = db.get_session(parent_sid) or {}
+    session_fields: dict = {}
+    if working_dir:
+        resolved = os.path.abspath(os.path.expanduser(working_dir))
+        if not os.path.isdir(resolved):
+            return None, f"[agent error] working_dir {working_dir!r} does not exist or is not a directory."
+        session_fields["work_dir"] = resolved
+    else:
+        if parent_row.get("work_dir"):
+            session_fields["work_dir"] = parent_row["work_dir"]
+        if parent_row.get("project_id"):
+            session_fields["project_id"] = parent_row["project_id"]
+
+    new_sid = f"local_{_uuid.uuid4()}"
+    db.create_session(
+        new_sid,
+        chosen_agent,
+        title=title or "New session",
+        source="web",
+        **session_fields,
+    )
+    if outside_model:
+        from openprogram.runtime.harnesses import HARNESS_IDS, split_ref
+        provider, _ = split_ref(outside_model)
+        if provider:
+            values: dict = {"provider_override": provider}
+            if HARNESS_IDS.get(provider):
+                values["harness"] = HARNESS_IDS[provider]
+            db.update_branch_config(new_sid, None, values)
+    try:
+        from openprogram.runtime import interface_link
+        interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
+    except Exception:  # noqa: BLE001 - UI refresh only
+        _log.debug("standalone session broadcast failed for %s", new_sid, exc_info=True)
+    return new_sid, None
 
 
 def _agent_impl(
@@ -366,6 +472,10 @@ def _agent_impl(
     archive_when_done: bool = False,
     isolation: str = "",
     agent: str = "",
+    budget: dict[str, Any] | None = None,
+    node_id: str = "",
+    new_session: bool = False,
+    working_dir: str = "",
 ) -> str:
     """Implementation body. Pulled out of the @function-wrapped binding
     so unit tests can drive it directly with their own ContextVars
@@ -377,6 +487,8 @@ def _agent_impl(
         return ("[agent error] agent() only starts NEW agents. To give work to an "
                 f"agent that already exists, call send_message(to={to.strip()!r}, "
                 "message=…); its reply comes back to you automatically.")
+    if (working_dir or "").strip() and not new_session:
+        return "[agent error] working_dir requires new_session=true (creates a standalone session in that folder)."
     isolation = (isolation or "").strip().lower()
     if isolation and isolation not in ("worktree", "none"):
         return (f"[agent error] unknown isolation {isolation!r} — use 'worktree' "
@@ -395,10 +507,16 @@ def _agent_impl(
     if outside is not None:
         if outside.startswith("[agent error]"):
             return outside
-        # An outside agent runs the helper's turns: the caller's Agent, on its engine.
-        chosen_agent, spec, helper_model = parent_agent or "main", None, outside
+        # Outside harnesses run as a general assistant agent rather than copying
+        # a session-manager persona onto the worker session.
+        base_agent = "main" if (parent_agent == "session-manager" or new_session) else (parent_agent or "main")
+        chosen_agent, spec, helper_model = base_agent, None, outside
     else:
-        chosen_agent, spec, agent_error = _resolve_agent(agent or agent_id, parent_agent)
+        requested_ref = (agent or agent_id).strip()
+        if new_session and not requested_ref and parent_agent == "session-manager":
+            chosen_agent, spec, agent_error = _resolve_agent("main", parent_agent)
+        else:
+            chosen_agent, spec, agent_error = _resolve_agent(requested_ref, parent_agent)
         if agent_error:
             return agent_error
         # A specialist runs on its own model (Explorer on the utility tier); the
@@ -451,6 +569,47 @@ def _agent_impl(
         raise refusal.agent_budget("agent", "dollars", spent[1],
                                    "finish the work here with what the helpers already returned")
 
+    from openprogram.runtime.jobs.subagent_envelope import (
+        SubagentBudgetEnvelope,
+        SubagentEnvelopeTracker,
+        bind_subagent_envelope,
+        current_subagent_envelope,
+        narrow_envelope,
+        register_envelope_tracker,
+    )
+
+    try:
+        child_env = SubagentBudgetEnvelope.from_dict(budget) if budget is not None else None
+    except ValueError as exc:
+        return f"[agent error] invalid budget: {exc}"
+    parent_tracker = current_subagent_envelope()
+    if parent_tracker is None:
+        try:
+            from openprogram.runtime.execution.run_control import get_current_execution_id
+            from openprogram.state.subagent_envelope import get_envelope_tracker
+
+            parent_exec_id = get_current_execution_id()
+            if parent_exec_id:
+                parent_tracker = get_envelope_tracker(str(parent_exec_id))
+        except Exception:
+            parent_tracker = None
+    eff_env = narrow_envelope(parent_tracker.envelope if parent_tracker is not None else None, child_env)
+
+    from openprogram.runtime.events import emit_safe, get_event_bus, make_event
+
+    start_ev = make_event(
+        "subagent.start",
+        "agent",
+        {
+            "agent": chosen_agent,
+            "description": description,
+            "budget": eff_env.to_dict() if eff_env is not None else None,
+        },
+    )
+    gate_outcome = get_event_bus().emit_gate(start_ev)
+    if not gate_outcome.allowed:
+        return f"[agent error] denied by hook: {'; '.join(gate_outcome.reasons)}"
+
     # Fan-out guard — the counters above bound the chain downward and
     # along, this bounds siblings within one turn (see
     # MAX_SPAWN_FANOUT). Claimed after the checks so a refused spawn
@@ -461,13 +620,86 @@ def _agent_impl(
                                    "give the rest of the work to one of them with send_message "
                                    "(see list_agents), or do it here")
 
+    # Launch subagent on a paired remote mesh computer when ``node_id`` is given.
+    target_node = str(node_id or "").strip()
+    if target_node:
+        from openprogram.host.backend.mesh import get_mesh_subagent_runner
+        from openprogram.runtime.execution.projections.public import project_id_for_session
+        from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.taint_ledger import _DEFAULT_LEDGER, get_taint_ledger
+
+        if not isinstance(caller_authority, dict) or not caller_authority:
+            release_fanout_slot(sid, aid)
+            return f"[agent error] owner authority is required to delegate subagent to remote node {target_node!r}"
+        req_tier = str(caller_authority.get("authority_tier") or "").strip().lower()
+        req_kind = str(caller_authority.get("speaker_kind") or "").strip().lower()
+        req_spid = str(caller_authority.get("speaker_id") or "").strip()
+        if (
+            req_tier != "owner"
+            or req_kind in SCOPED_SPEAKER_KINDS
+            or (req_spid and req_spid != LOCAL_OWNER_SPEAKER)
+        ):
+            release_fanout_slot(sid, aid)
+            return f"[agent error] non-owner turn cannot delegate subagent to remote node {target_node!r}"
+        if eff_env is not None and eff_env.max_cost_usd is not None and float(eff_env.max_cost_usd) <= 0.0:
+            release_fanout_slot(sid, aid)
+            return f"[agent error] subagent budget exhausted before remote delegation to {target_node!r}"
+        if _DEFAULT_LEDGER is not None or (get_state_dir() / "security" / "taint_ledger.sqlite").exists():
+            trec = get_taint_ledger().get_session(sid)
+            if trec is not None and trec.tier in {"suspicious_injection", "untrusted_external"}:
+                release_fanout_slot(sid, aid)
+                return f"[agent error] session taint {trec.tier!r} blocks remote node delegation to {target_node!r}"
+
+        runner = get_mesh_subagent_runner()
+        if runner is None:
+            release_fanout_slot(sid, aid)
+            return f"[agent error] mesh subagent runner is unavailable for remote node {target_node!r}"
+        import uuid as _mesh_uuid
+
+        remote_sid = f"sub_{sid}_{_mesh_uuid.uuid4().hex[:8]}"
+        active_project_id = project_id_for_session(sid) or "default"
+        try:
+            remote_res = runner(
+                target_node,
+                prompt,
+                remote_sid,
+                active_project_id,
+                chosen_agent or label or "worker",
+            )
+            set_chain_generations(generations + 1)
+            set_chain_messages(messages + 1)
+            reply_text = str(remote_res.get("reply_text") or "").strip() or "(remote subagent returned no text)"
+            return f"[remote agent node={target_node} session={remote_sid}]\n\n{reply_text}"
+        except Exception as exc:  # noqa: BLE001
+            release_fanout_slot(sid, aid)
+            return f"[agent error] remote node {target_node!r} delegation failed: {type(exc).__name__}: {exc}"
+
     # Resolve the start point: fresh (default), fork, or a node address.
     mode = (start_from or "").strip() or "fresh"
     mode = _START_ALIASES.get(mode.lower(), mode)
     note = ""
     run_session = sid
     branch_from: str | None = None
-    if mode.lower() in ("fresh", "fork"):
+    if new_session:
+        if mode.lower() != "fresh":
+            release_fanout_slot(sid, aid)
+            return "[agent error] new_session=true starts a standalone session cleanly; leave start_from='fresh'."
+        title = label or " ".join((prompt or "").split())[:60] or "New session"
+        created_sid, create_error = _create_standalone_session(
+            parent_sid=sid,
+            chosen_agent=chosen_agent,
+            title=title,
+            working_dir=(working_dir or "").strip(),
+            outside_model=outside,
+        )
+        if create_error or not created_sid:
+            release_fanout_slot(sid, aid)
+            return create_error or "[agent error] failed to create standalone session."
+        run_session = created_sid
+        branch_from = None
+        context_mode = "clean"
+    elif mode.lower() in ("fresh", "fork"):
         mode = mode.lower()
         if mode == "fork" and chosen_agent != (parent_agent or "main"):
             # A fork shares the caller's cached prompt only when the bytes
@@ -581,7 +813,42 @@ def _agent_impl(
                 if written_id != attach_id:
                     raise RuntimeError("failed to persist agent attach placeholder")
 
-            job_id = run_agent_turn_async(
+            caller_ws = (
+                str(caller_authority.get("workspace_id") or "").strip() or None
+                if isinstance(caller_authority, dict)
+                else None
+            )
+            caller_org = (
+                str(caller_authority.get("org_id") or "").strip() or None
+                if isinstance(caller_authority, dict)
+                else None
+            )
+            bg_tracker: SubagentEnvelopeTracker | None = None
+            if eff_env is not None or parent_tracker is not None:
+                bg_tracker = SubagentEnvelopeTracker(
+                    eff_env or SubagentBudgetEnvelope(),
+                    execution_id=job_id,
+                    parent=parent_tracker,
+                    workspace_id=caller_ws,
+                )
+                register_envelope_tracker(job_id, bg_tracker)
+            try:
+                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.state.taint_ledger import get_taint_ledger
+
+                should_inherit = True
+                try:
+                    should_inherit = bool(
+                        get_taint_ledger().get_policy(org_id=caller_org, workspace_id=caller_ws).inherit_to_subagents
+                    )
+                except Exception:
+                    should_inherit = True
+                if should_inherit:
+                    inherit_session_taint(sid, run_session, workspace_id=caller_ws, org_id=caller_org)
+            except Exception:
+                _log.debug("skipped subagent taint inheritance", exc_info=True)
+
+            ret_job_id = run_agent_turn_async(
                 session_id=run_session,
                 prompt=prompt,
                 agent_id=chosen_agent,
@@ -594,8 +861,7 @@ def _agent_impl(
                 # its root's caller from this via the runner) and carry the
                 # chain counts so the guards above trip in the child too.
                 caller_msg_id=aid,
-                # A fork into another session must return its reply to
-                # the caller's session, not the fork target's.
+                # A fork or standalone session must return its reply to the caller's session.
                 caller_session_id=sid if run_session != sid else None,
                 chain_messages=messages + 1,
                 # The child IS the new generation; the reply turn back
@@ -606,6 +872,7 @@ def _agent_impl(
                 attach_pointer_id=attach_id,
                 job_id=job_id,
                 spawn_caller=aid,
+                advance_head=bool(new_session),
                 on_accepted=_on_accepted,
                 authority=caller_authority,
                 worktree_id=worktree.id if worktree is not None else None,
@@ -614,7 +881,13 @@ def _agent_impl(
                 tool_call_id=tool_call_id,
                 model_override=helper_model,
             )
+            if bg_tracker is not None and ret_job_id and str(ret_job_id) != str(job_id):
+                bg_tracker.execution_id = str(ret_job_id)
+                register_envelope_tracker(str(ret_job_id), bg_tracker)
+            job_id = ret_job_id
         except Exception as e:  # noqa: BLE001
+            if bg_tracker is not None:
+                bg_tracker.mark_finished()
             _drop_worktree()
             _release_after_spawn_failure(sid, aid, e)
             return f"[agent error] {type(e).__name__}: {e}"
@@ -624,8 +897,9 @@ def _agent_impl(
             "before merging it with worktree_merge."
             if worktree is not None else ""
         )
+        session_note = f" session_id={run_session}" if new_session else ""
         return (
-            f"[agent started in background] execution_id={job_id}\n"
+            f"[agent started in background] execution_id={job_id}{session_note}\n"
             "Its result comes back to you automatically as a notice; end your "
             "turn or keep working. read_conversation with this id shows its "
             f"progress.{where}" + (f"\n{note}" if note else "")
@@ -669,43 +943,98 @@ def _agent_impl(
         # Bind both counts + 1 for the child turn (same-context
         # synchronous run), mirroring what the async runner does from
         # the Task's chain_messages / chain_generations.
+        caller_ws = (
+            str(caller_authority.get("workspace_id") or "").strip() or None
+            if isinstance(caller_authority, dict)
+            else None
+        )
+        sync_exec_id = isolated_job_id or _card_id
+        sync_tracker: SubagentEnvelopeTracker | None = None
+        if eff_env is not None or parent_tracker is not None:
+            sync_tracker = SubagentEnvelopeTracker(
+                eff_env or SubagentBudgetEnvelope(),
+                execution_id=sync_exec_id,
+                parent=parent_tracker,
+                workspace_id=caller_ws,
+            )
+            register_envelope_tracker(sync_exec_id, sync_tracker)
+
+        def _on_accepted_envelope(job) -> None:
+            _on_accepted(job)
+            if sync_tracker is not None and getattr(job, "id", None):
+                sync_tracker.execution_id = str(job.id)
+                register_envelope_tracker(str(job.id), sync_tracker)
+
         _chain_tokens = [
             set_chain_messages(messages + 1),
             set_chain_generations(generations + 1),
         ]
         try:
-            result = run_agent_turn(
-                session_id=run_session,
-                prompt=prompt,
-                agent_id=chosen_agent,
-                branch_from=branch_from,
-                label=label or None,
-                # fresh = new branch → its root's caller = the spawning
-                # node, so the DAG attaches the branch to this turn instead of
-                # forking it from ROOT (dag/overview.md §2.3).
-                spawn_caller=(
-                    aid if branch_from is None or run_session != sid else None
-                ),
-                caller_msg_id=aid,
-                caller_session_id=sid if run_session != sid else None,
-                # The child turn runs as its own execution, which the
-                # context variables above do not reach: its Job carries
-                # the counts, as a background helper's does.
-                chain_messages=messages + 1,
-                chain_generations=generations + 1,
-                caller_chain_generations=generations,
-                advance_head=False,  # same-session spawn never steals head
-                authority=caller_authority,
-                on_accepted=_on_accepted,
-                attach_pointer_id=_card_id,
-                job_id=isolated_job_id,
-                worktree_id=worktree.id if worktree is not None else None,
-                tool_call_id=_tool_call_id,
-                model_override=helper_model,
+            caller_org = (
+                str(caller_authority.get("org_id") or "").strip() or None
+                if isinstance(caller_authority, dict)
+                else None
             )
+            try:
+                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.state.taint_ledger import get_taint_ledger
+
+                should_inherit = True
+                try:
+                    should_inherit = bool(
+                        get_taint_ledger().get_policy(org_id=caller_org, workspace_id=caller_ws).inherit_to_subagents
+                    )
+                except Exception:
+                    should_inherit = True
+                if should_inherit:
+                    inherit_session_taint(sid, run_session, workspace_id=caller_ws, org_id=caller_org)
+            except Exception:
+                _log.debug("skipped subagent taint inheritance", exc_info=True)
+            with bind_subagent_envelope(sync_tracker):
+                result = run_agent_turn(
+                    session_id=run_session,
+                    prompt=prompt,
+                    agent_id=chosen_agent,
+                    branch_from=branch_from,
+                    label=label or None,
+                    # fresh = new branch → its root's caller = the spawning
+                    # node, so the DAG attaches the branch to this turn instead of
+                    # forking it from ROOT (dag/overview.md §2.3).
+                    spawn_caller=(
+                        aid if branch_from is None or run_session != sid else None
+                    ),
+                    caller_msg_id=aid,
+                    caller_session_id=sid if run_session != sid else None,
+                    # The child turn runs as its own execution, which the
+                    # context variables above do not reach: its Job carries
+                    # the counts, as a background helper's does.
+                    chain_messages=messages + 1,
+                    chain_generations=generations + 1,
+                    caller_chain_generations=generations,
+                    advance_head=bool(new_session),  # standalone session advances its own head
+                    authority=caller_authority,
+                    on_accepted=_on_accepted_envelope,
+                    attach_pointer_id=_card_id,
+                    job_id=isolated_job_id,
+                    worktree_id=worktree.id if worktree is not None else None,
+                    tool_call_id=_tool_call_id,
+                    model_override=helper_model,
+                )
         finally:
             for _token in _chain_tokens:
                 _token.var.reset(_token)
+            if sync_tracker is not None:
+                sync_tracker.mark_finished()
+            if sync_tracker is not None or eff_env is not None:
+                emit_safe(
+                    "subagent.stop",
+                    "agent",
+                    {
+                        "agent": chosen_agent,
+                        "execution_id": str(accepted.get("job_id") or sync_exec_id),
+                        "snapshot": sync_tracker.snapshot() if sync_tracker is not None else None,
+                    },
+                )
     except Exception as e:  # noqa: BLE001
         # The card is already on screen in "running" — close it out, or
         # it spins forever.
@@ -812,6 +1141,16 @@ _PARAMETERS = {
         "run_in_background": {"type": "boolean", "description": "True returns at once; the result is pushed to you as a notice."},
         "isolation": {"type": "string", "description": "'worktree', 'none', or empty for the default rule."},
         "archive_when_done": {"type": "boolean", "description": "True archives the agent once its result is back."},
+        "budget": {
+            "type": "object",
+            "description": "Optional budget envelope: max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
+        },
+        "node_id": {
+            "type": "string",
+            "description": "Optional paired mesh computer node_id to run this subagent on remotely.",
+        },
+        "new_session": {"type": "boolean", "description": "True creates a standalone managed session (visible in the sidebar and list_agents scope='all') instead of a sub-branch of this session."},
+        "working_dir": {"type": "string", "description": "Optional working folder for a standalone session (requires new_session=true)."},
     },
     "required": ["prompt"],
 }
@@ -849,14 +1188,20 @@ def agent(
     run_in_background: bool = False,
     isolation: str = "",
     archive_when_done: bool = False,
+    new_session: bool = False,
+    working_dir: str = "",
     agent_id: str = "",
     to: str = "",
+    budget: dict[str, Any] | None = None,
+    node_id: str = "",
 ) -> str | ToolReturn:
     """Start a new agent for a bounded task.
 
     ``run_in_background=False`` (default) blocks until it finishes and
     returns its result block; ``run_in_background=True`` returns an
     execution id at once and the result comes back as a notice.
+    ``new_session=True`` creates a standalone session visible in the
+    sidebar and ``list_agents(scope='all')``; ``working_dir`` picks its folder.
     ``agent_id`` is the older name of ``agent`` and is still accepted;
     ``to`` is refused with a pointer to send_message.
     """
@@ -867,6 +1212,10 @@ def agent(
         to=to,
         archive_when_done=archive_when_done,
         isolation=isolation,
+        budget=budget,
+        node_id=node_id,
+        new_session=new_session,
+        working_dir=working_dir,
     )
     # A spawn that never started is a failed call, not a reply.
     if isinstance(out, str) and out.startswith("[agent error]"):

@@ -49,6 +49,20 @@ _install_lock = threading.Lock()
 _fraction: list[float | None] = [None]
 
 
+def get_repo_code_index(root: str | Path, *, refresh: bool = True):
+    """Return a cached incremental AST/call-graph :class:`RepoCodeIndex` for ``root``."""
+    from openprogram.programs.tools.code.repo_index import get_pooled_repo_index
+
+    return get_pooled_repo_index(root, refresh=refresh)
+
+
+def clear_repo_code_index_cache() -> None:
+    """Close and evict cached :class:`RepoCodeIndex` connections."""
+    from openprogram.programs.tools.code.repo_index import close_pooled_repo_indices
+
+    close_pooled_repo_indices()
+
+
 def model_id() -> str:
     return os.environ.get("SEMBLE_MODEL_NAME", MODEL_ID)
 

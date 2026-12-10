@@ -56,7 +56,7 @@ def lan_address() -> str:
     resolves to locally (``<name>.local`` included) are asked instead.
     """
     candidates: list[str] = []
-    for probe in ("192.168.0.1", "10.0.0.1", "8.8.8.8"):
+    for probe in ("192.168.0.1", "10.0.0.1", "223.5.5.5", "114.114.114.114", "8.8.8.8"):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 sock.connect((probe, 9))
@@ -78,6 +78,36 @@ def lan_address() -> str:
 def lan_origin(port: int) -> str:
     address = lan_address()
     return f"http://{address}:{port}" if address else ""
+
+
+def _global_v6(text: str) -> bool:
+    clean = str(text or "").strip().split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    if addr.version != 6 or not addr.is_global or addr.is_loopback or addr.is_link_local or addr.is_private:
+        return False
+    return addr in ipaddress.ip_network("2000::/3") and addr.teredo is None and addr.sixtofour is None
+
+
+def global_ipv6_addresses() -> list[str]:
+    """Global unicast IPv6 addresses reachable without NAT or VPN."""
+    found: list[str] = []
+    for probe in ("2400:3200::1", "240c::6666", "2606:4700:4700::1111"):
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+                sock.connect((probe, 53))
+                addr = str(sock.getsockname()[0]).split("%", 1)[0]
+                if addr not in found and _global_v6(addr):
+                    found.append(addr)
+        except OSError:
+            continue
+    return found
+
+
+def ipv6_origins(port: int) -> list[str]:
+    return [f"http://[{addr}]:{int(port)}" for addr in global_ipv6_addresses()]
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +210,7 @@ def set_anywhere_configured(on: bool) -> None:
 
 _PROXY_ENV_KEYS = http_proxy.PROXY_ENV_KEYS
 _PROXY_CHECK_SECONDS = 5.0
+_PROXY_DEBOUNCE_TICKS = 2
 
 
 def _proxy_signature(env: dict[str, str]) -> tuple[tuple[str, str], ...]:
@@ -326,12 +357,25 @@ class Anywhere:
         self._set_address("")
 
     def _watch_proxy(self, process: subprocess.Popen, stop_event: threading.Event) -> None:
+        pending_proxy: tuple[tuple[str, str], ...] | None = None
+        streak = 0
+        ticks_needed = max(1, int(_PROXY_DEBOUNCE_TICKS))
         while not stop_event.wait(_PROXY_CHECK_SECONDS):
             with self._lock:
                 if self._process is not process or process.poll() is not None:
                     return
                 current_proxy = self._proxy
-            if _proxy_signature(child_env()) != current_proxy:
+            observed = _proxy_signature(child_env())
+            if observed == current_proxy:
+                pending_proxy = None
+                streak = 0
+                continue
+            if observed == pending_proxy:
+                streak += 1
+            else:
+                pending_proxy = observed
+                streak = 1
+            if streak >= ticks_needed:
                 self._restart_for_proxy(process)
                 return
 
@@ -408,6 +452,6 @@ def start_anywhere_if_configured(port: int, allow: Callable[..., None]) -> None:
         anywhere.start(port, allow)
 
 
-__all__ = ["Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "go_target", "lan_address",
-           "lan_origin", "node_name", "parse_line", "set_anywhere_configured", "start_anywhere_if_configured",
-           "state_dir"]
+__all__ = ["Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
+           "go_target", "ipv6_origins", "lan_address", "lan_origin", "node_name", "parse_line",
+           "set_anywhere_configured", "start_anywhere_if_configured", "state_dir"]

@@ -36,6 +36,7 @@ class _Entry:
 
 _lock = threading.Lock()
 _entries: dict[int, list[_Entry]] = {}
+_execution_entries: dict[str, list[_Entry]] = {}
 _handles = itertools.count(1)
 
 
@@ -92,4 +93,60 @@ def registered(signal: Any) -> int:
         return sum(1 for entry in _entries.get(id(signal), ()) if entry.signal() is signal)
 
 
-__all__ = ["fire", "register", "registered", "set_and_fire", "unregister"]
+def register_execution(
+    execution_id: str,
+    callback: Callable[[], None],
+    *,
+    loop: Any = None,
+) -> int:
+    """Register ``callback`` to fire when an execution command lands for ``execution_id``."""
+    handle = next(_handles)
+    entry = _Entry(handle, weakref.ref(_lock), callback, loop)
+    with _lock:
+        _execution_entries.setdefault(execution_id, []).append(entry)
+    return handle
+
+
+def unregister_execution(handle: int) -> None:
+    """Remove an execution wakeup registration by handle."""
+    with _lock:
+        for key, entries in list(_execution_entries.items()):
+            kept = [entry for entry in entries if entry.handle != handle]
+            if len(kept) != len(entries):
+                if kept:
+                    _execution_entries[key] = kept
+                else:
+                    del _execution_entries[key]
+                return
+
+
+def fire_execution(execution_id: str) -> None:
+    """Notify waiters waiting on ``execution_id`` (e.g., STEER/CANCEL accepted)."""
+    if not execution_id:
+        return
+    with _lock:
+        entries = list(_execution_entries.get(execution_id, ()))
+    for entry in entries:
+        try:
+            if entry.loop is not None:
+                if entry.loop.is_closed():
+                    continue
+                entry.loop.call_soon_threadsafe(entry.callback)
+            else:
+                entry.callback()
+        except RuntimeError:
+            continue
+        except Exception:
+            _log.warning("execution wakeup failed", exc_info=True)
+
+
+__all__ = [
+    "fire",
+    "fire_execution",
+    "register",
+    "register_execution",
+    "registered",
+    "set_and_fire",
+    "unregister",
+    "unregister_execution",
+]

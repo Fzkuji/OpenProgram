@@ -1,6 +1,7 @@
 """Live operation snapshots and canonical approval-wait reconciliation."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import copy
 import dataclasses
 import os
@@ -174,25 +175,31 @@ def wrap_live_permission(tool, request, on_event):
     Continuation rebuilds it using the latest confirmed policy.
     """
     from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
-    pending = None
+    pending_by_call: OrderedDict[str, tuple] = OrderedDict()
     # The desktop operations whose macOS grants this turn has found: its first
     # application step probes for them, the later ones do not (see
     # system_access.required_access_state).
     access_found: set[str] = set()
     wrapped = copy.copy(tool)
 
+    def _put_pending(ckey: str, entry: tuple) -> None:
+        pending_by_call[ckey] = entry
+        pending_by_call.move_to_end(ckey)
+        while len(pending_by_call) > 256:
+            pending_by_call.popitem(last=False)
+
     async def preflight(call_id, args, *, operation_id=None):
-        nonlocal pending
         import copy
         snapshot = copy.deepcopy(current_permission_request(request))
         reviewed_args = copy.deepcopy(args)
         working_dir = current_worktree_path() or os.getcwd()
         inner = wrap_with_approval(tool, snapshot, on_event, _live=False, _access_found=access_found)
         await inner._permission_preflight(call_id, reviewed_args, operation_id=operation_id)
-        pending = (call_id, inner, reviewed_args, snapshot, working_dir)
+        _put_pending(str(call_id), (call_id, inner, reviewed_args, snapshot, working_dir))
 
     def manifest(call_id, args):
-        nonlocal pending
+        ckey = str(call_id)
+        pending = pending_by_call.get(ckey)
         if pending is not None and pending[0] == call_id:
             if pending[2] != args:
                 return None
@@ -201,15 +208,15 @@ def wrap_live_permission(tool, request, on_event):
             snapshot = current_permission_request(request)
             inner = wrap_with_approval(tool, snapshot, on_event, _live=False, _access_found=access_found)
             import copy
-            pending = (call_id, inner, copy.deepcopy(args), snapshot, current_worktree_path() or os.getcwd())
+            _put_pending(ckey, (call_id, inner, copy.deepcopy(args), snapshot, current_worktree_path() or os.getcwd()))
         return inner._interaction_manifest(call_id, args)
 
     async def execute(call_id, args, cancel, on_update):
-        nonlocal pending
-        if pending is None or pending[0] != call_id:
+        ckey = str(call_id)
+        existing = pending_by_call.get(ckey)
+        if existing is None or existing[0] != call_id:
             await preflight(call_id, args)
-        operation = pending
-        pending = None
+        operation = pending_by_call.pop(ckey, None)
         if operation is not None and operation[0] == call_id:
             current = current_permission_request(request)
             stale = operation[2] != args or operation[4] != (current_worktree_path() or os.getcwd())
@@ -332,6 +339,6 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
                     "id": wait.wait_id, "session_id": session_id,
                     "execution_id": wait.execution_id,
                 }})
-        except ExecutionConflict:
-            # A concurrent answer, cancellation, or timeout owns the outcome.
+        except (ExecutionConflict, PermissionError):
+            # A concurrent answer, cancellation, timeout, or quorum policy owns the outcome.
             continue

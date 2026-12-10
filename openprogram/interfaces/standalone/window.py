@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import sys
 
-#: WKPermissionDecisionGrant
+#: WKPermissionDecisionGrant / WKPermissionDecisionDeny
 _GRANT = 1
+_DENY = 2
 
 
 def available() -> bool:
@@ -83,6 +84,10 @@ def run(url: str, title: str, *, frame: tuple[float, float, float, float] | None
 
     WKWebView, WKWebViewConfiguration = _webkit()
 
+    from urllib.parse import urlsplit
+    parsed_url = urlsplit(url)
+    expected_port = parsed_url.port
+
     class Delegate(NSObject):
         window = objc.ivar()
 
@@ -98,7 +103,19 @@ def run(url: str, title: str, *, frame: tuple[float, float, float, float] | None
         # macOS itself asks the person once (NSMicrophoneUsageDescription).
         def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
                 self, view, origin, frame, kind, handler):
-            handler(_GRANT)
+            try:
+                host = str(origin.host() or "")
+                port = int(origin.port())
+                proto = str(origin.protocol() or "").lower()
+            except Exception:
+                handler(_DENY)
+                return
+            if proto == "http" and host in ("127.0.0.1", "localhost") and (
+                expected_port is None or port == expected_port
+            ):
+                handler(_GRANT)
+            else:
+                handler(_DENY)
 
         # A link that opens a new window goes to the default browser.
         def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(

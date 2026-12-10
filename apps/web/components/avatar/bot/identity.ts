@@ -15,6 +15,7 @@ const BUILT_IN: Record<string, BotLook> = {
   butler: { shape: "cat", color: "teal" },
   utility: { shape: "lightbulb", color: "yellow" },
   planner: { shape: "controller", color: "violet" },
+  "session-manager": { shape: "controller", color: "teal" },
   decision: { shape: "star", color: "orange" },
   "chief-of-staff": { shape: "chat", color: "blue" },
   "spec-writer": { shape: "book", color: "violet" },

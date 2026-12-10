@@ -20,6 +20,7 @@ from .ledger import default_ledger
 import logging
 
 _log = logging.getLogger(__name__)
+BATCH_COST_MULTIPLIER = 0.5
 
 # post-record hooks (budget/alerting plugins subscribe; see design §9).
 _hooks: list[Callable[[UsageEvent], None]] = []
@@ -32,16 +33,23 @@ def register_usage_hook(fn: Callable[[UsageEvent], None]) -> None:
     _hooks.append(fn)
 
 
-def _cost_from_model(model, usage) -> tuple[dict, str]:
+def _scale_cost_dict(cost_dict: dict[str, float], multiplier: float) -> dict[str, float]:
+    if multiplier == 1.0:
+        return cost_dict
+    return {k: float(v) * multiplier for k, v in cost_dict.items()}
+
+
+def _cost_from_model(model, usage, *, cost_multiplier: float = 1.0) -> tuple[dict, str]:
     """Return (cost dict, cost_source). Uses the catalog's per-MTok pricing
     via providers.models.calculate_cost. Falls back to a provider-reported
     cost if the model carries one and the catalog can't price it."""
+    mult = float(cost_multiplier)
     reported = getattr(usage, "provider_cost_usd", None)
     if isinstance(reported, (int, float)) and reported >= 0:
-        return ({
+        return (_scale_cost_dict({
             "cost_input": 0.0, "cost_output": 0.0, "cost_cache_read": 0.0,
             "cost_cache_write": 0.0, "cost_total": float(reported),
-        }, "provider_reported")
+        }, mult), "provider_reported")
     if (getattr(usage, "service_tier", None) in ("priority", "fast")
             or (getattr(usage, "requested_service_tier", None) in ("priority", "fast")
                 and getattr(usage, "service_tier", None) is None)):
@@ -62,13 +70,13 @@ def _cost_from_model(model, usage) -> tuple[dict, str]:
         calculate_cost(model, usage)
         c = usage.cost
         if c is not None:
-            return ({
+            return (_scale_cost_dict({
                 "cost_input": float(c.input or 0.0),
                 "cost_output": float(c.output or 0.0),
                 "cost_cache_read": float(c.cache_read or 0.0),
                 "cost_cache_write": float(c.cache_write or 0.0),
                 "cost_total": float(c.total or 0.0),
-            }, str(cost.source))
+            }, mult), str(cost.source))
     except Exception:
         # The row is still recorded, with cost "unknown".
         _log.warning("cost calculation failed for %s", getattr(model, "id", model), exc_info=True)
@@ -110,7 +118,20 @@ def build_message_event(
         known = reported_total > 0 or bool(getattr(usage, "tokens_reported", False))
     if request_id is not None and min(inp, out, cr, cw, reported_total) < 0:
         raise ValueError("Provider reported negative token counts")
-    cost, cost_source = _cost_from_model(model, usage)
+    eff_multiplier = float(getattr(ctx, "cost_multiplier", 1.0))
+    if (ctx.call_kind or "").strip().lower() == "batch" and eff_multiplier == 1.0:
+        eff_multiplier = BATCH_COST_MULTIPLIER
+    msg_markup = getattr(message, "markup_bps", None)
+    if msg_markup is not None:
+        try:
+            mbps = int(msg_markup)
+            if mbps > 0:
+                eff_multiplier = round(eff_multiplier * (1.0 + float(mbps) / 10000.0), 6)
+        except (TypeError, ValueError):
+            pass
+    raw_cost, cost_source = _cost_from_model(model, usage, cost_multiplier=1.0)
+    base_cost_total = float(raw_cost.get("cost_total") or 0.0)
+    cost = _scale_cost_dict(raw_cost, eff_multiplier)
     if request_id is not None and getattr(usage, "provider_cost_usd", None) is None and (
             not getattr(usage, "tokens_reported", False) or reported_total > inp + out + cr + cw):
         # A total without its billable components proves tokens, not price.
@@ -119,10 +140,18 @@ def build_message_event(
         cost_source = "unknown"
         if not (inp or out or cr or cw):
             cost = {key: 0.0 for key in cost}
+            base_cost_total = 0.0
     # contextvar session wins (set by the turn's usage_scope) so a
     # compaction/summary call inside the turn attributes to the same
     # session even when its own options carried no session_id.
     eff_session = ctx.session_id or session_id
+    cred_id = getattr(message, "credential_id", None)
+    msg_bmode = getattr(message, "billing_mode", None)
+    billing_mode = (
+        (str(msg_bmode).strip().lower() if isinstance(msg_bmode, str) and msg_bmode.strip() else None)
+        or getattr(ctx, "billing_mode", None)
+        or ("byok" if str(cred_id or "").startswith(("byok:", "pool:byok:")) else "platform")
+    )
 
     return UsageEvent(
         **({"event_id": request_id} if request_id else {}),
@@ -132,12 +161,18 @@ def build_message_event(
         session_id=eff_session,
         parent_session_id=ctx.parent_session_id,
         agent_id=ctx.agent_id,
+        principal_id=getattr(ctx, "principal_id", None),
+        tenant_id=getattr(ctx, "tenant_id", None),
+        org_id=getattr(ctx, "org_id", None),
+        workspace_id=getattr(ctx, "workspace_id", None),
+        billing_mode=str(billing_mode),
+        base_cost_total=base_cost_total,
         call_kind=ctx.call_kind or CALL_KIND_DIRECT,
         call_label=ctx.call_label,
         provider=getattr(model, "provider", "") or "",
         api=getattr(model, "api", None),
         model_id=getattr(model, "id", "") or "",
-        credential_id=getattr(message, "credential_id", None),
+        credential_id=cred_id,
         input_tokens=inp,
         output_tokens=out,
         cache_read_tokens=cr,
@@ -221,6 +256,10 @@ def record_failed_request(model, partial=None, *, session_id: Optional[str] = No
             call_kind=ctx.call_kind or CALL_KIND_DIRECT, call_label=ctx.call_label,
             provider=getattr(model, "provider", "") or "", api=getattr(model, "api", None),
             model_id=getattr(model, "id", "") or "",
+            principal_id=ctx.principal_id, tenant_id=ctx.tenant_id, org_id=getattr(ctx, "org_id", None),
+            workspace_id=ctx.workspace_id,
+            billing_mode=str(getattr(ctx, "billing_mode", None) or "platform"),
+            base_cost_total=0.0,
         )
         default_ledger.append(event)
         run_usage_hooks(event)

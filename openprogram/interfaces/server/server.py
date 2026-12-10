@@ -49,6 +49,41 @@ _loop: Optional[asyncio.AbstractEventLoop] = None
 # Module load timestamp — used by /healthz uptime calc.
 _SERVER_START_TIME = time.time()
 
+
+def _budget_webhook_alert_hook(alert: dict[str, Any]) -> None:
+    """Enqueue threshold-crossed webhook deliveries when webhook persistence is active."""
+    from types import SimpleNamespace
+    from openprogram.runtime.events import webhooks as _webhooks
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    db_exists = (
+        _webhooks._DEFAULT_WEBHOOK_STORE is not None
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "webhooks" / "webhooks.db").exists()
+    )
+    if not db_exists:
+        return
+    try:
+        evt = SimpleNamespace(
+            type=str(alert.get("event_type") or "budget.threshold_crossed"),
+            ts=time.time(),
+            origin="budget",
+            payload={**alert, "workspace_id": alert.get("tenant_id") or "*"},
+        )
+        _webhooks.WebhookDispatcher(_webhooks.get_webhook_store()).enqueue_event(evt)
+    except Exception:
+        logger.debug("budget threshold webhook enqueue failed", exc_info=True)
+
+
+def _register_budget_webhook_alert_hook() -> None:
+    try:
+        from openprogram.models.providers.streaming.budget import register_budget_alert_hook
+
+        register_budget_alert_hook(_budget_webhook_alert_hook)
+    except Exception:
+        logger.debug("failed to register budget webhook alert hook", exc_info=True)
+
 # Max session rows sent to the CLI Welcome panel. Catalog data such as
 # tools, providers, functions, skills, agents, and channels is sent in full;
 # the TUI decides how many rows fit for the current terminal size.
@@ -446,6 +481,170 @@ def _start_release_check_sync() -> bool:
     return True
 
 
+def register_server_reload_hooks(reloader=None) -> None:
+    """Register live server configuration hooks on ``ConfigReloader``."""
+    from openprogram.interfaces.server.rate_limit import (
+        TenantQuotaPolicy,
+        get_default_rate_limiter,
+    )
+    from openprogram.operations.worker.config_reloader import get_config_reloader
+
+    target_reloader = reloader if reloader is not None else get_config_reloader()
+
+    def _apply_rate_limit_to_limiter(cfg: dict[str, Any], _changed: tuple[str, ...]) -> None:
+        rl = cfg.get("rate_limit")
+        if rl is None:
+            return
+        if not isinstance(rl, dict):
+            raise ValueError("rate_limit config must be an object")
+        parsed: dict[str, int] = {}
+        for field_name, default_val, min_val in (
+            ("rpm", 6000, 1),
+            ("burst", 500, 1),
+            ("max_concurrent", 256, 1),
+            ("tpm", 0, 0),
+        ):
+            raw = rl.get(field_name, default_val)
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw < min_val:
+                raise ValueError(f"rate_limit.{field_name} must be an integer >= {min_val}")
+            parsed[field_name] = raw
+        get_default_rate_limiter().set_default_policy(TenantQuotaPolicy(**parsed))
+
+    target_reloader.register_hook("rate_limiter", _apply_rate_limit_to_limiter)
+
+
+def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
+    """Wire real local origins and turn execution into the multi-computer MeshCoordinator."""
+    try:
+        from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+
+        coord = get_mesh_coordinator()
+        if owner_auth is not None:
+            coord.set_local_routes_provider(
+                lambda: [str(o) for o in getattr(owner_auth, "effective_origins", ()) if str(o).strip()]
+            )
+
+        async def _execute_owner_turn(
+            session_id: str,
+            content: str,
+            project_id: str | None,
+            emit_cb: Any | None = None,
+        ) -> str:
+            from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
+            from openprogram.runtime.permissions.authority import (
+                local_owner_authority,
+                owner_authority,
+            )
+
+            clean_proj = str(project_id or "").strip()
+            if clean_proj and clean_proj != "default":
+                if ":" in clean_proj:
+                    clean_proj = clean_proj.split(":", 1)[1]
+                try:
+                    from openprogram.state.store.project import project_store as _ps
+
+                    if _ps.get_project(clean_proj) is not None and _ps.project_for_session(session_id) is None:
+                        _ps.bind_session(session_id, clean_proj)
+                except Exception:
+                    logger.debug("mesh turn project bind skipped for %s", session_id, exc_info=True)
+
+            loop = asyncio.get_running_loop()
+            done_fut: asyncio.Future[str] = loop.create_future()
+            ev_q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=2048)
+
+            def _map_event(frame: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+                ftype = str(frame.get("type") or "").strip().lower()
+                data = frame.get("data") if isinstance(frame.get("data"), dict) else {}
+                if ftype in {"stream_chunk", "assistant_delta", "delta"}:
+                    txt = str(data.get("text") or data.get("content") or frame.get("content") or "")
+                    return ("delta", {"text": txt}) if txt else None
+                if ftype in {"thinking_chunk", "thinking"}:
+                    txt = str(data.get("text") or data.get("thinking") or "")
+                    return ("thinking", {"text": txt}) if txt else None
+                if ftype in {"tool_use", "tool_start"}:
+                    return ("tool_start", dict(data))
+                if ftype in {"tool_result", "tool_end"}:
+                    return ("tool_end", dict(data))
+                if ftype in {"file_diff", "diff"}:
+                    return ("diff", dict(data))
+                if ftype in {"approval_request", "ask_user", "wait"}:
+                    return ("wait", dict(data))
+                return None
+
+            def _on_event(frame: dict[str, Any]) -> None:
+                if emit_cb is None or not isinstance(frame, dict):
+                    return
+                mapped = _map_event(frame)
+                if mapped is None:
+                    return
+                try:
+                    loop.call_soon_threadsafe(ev_q.put_nowait, {"kind": mapped[0], "payload": mapped[1]})
+                except RuntimeError:
+                    logger.debug("mesh stream event queue closed")
+
+            def _on_done(result: Any) -> None:
+                txt = str(getattr(result, "text", "") or getattr(result, "output_text", "") or result or "")
+                try:
+                    if not done_fut.done():
+                        loop.call_soon_threadsafe(done_fut.set_result, txt)
+                    loop.call_soon_threadsafe(ev_q.put_nowait, None)
+                except RuntimeError:
+                    logger.debug("mesh turn done loop closed")
+
+            pid = getattr(owner_auth, "owner_principal_id", None) if owner_auth is not None else None
+            auth_payload = owner_authority(pid) if pid else local_owner_authority()
+            start_owner_turn(
+                session_id,
+                "default",
+                content,
+                name="mesh-remote-turn",
+                reason_code="mesh_turn_activation_failed",
+                on_done=_on_done,
+                on_event=_on_event if emit_cb is not None else None,
+                source="mesh",
+                authority=auth_payload,
+                unattended=True,
+            )
+            if emit_cb is not None:
+                while True:
+                    item = await asyncio.wait_for(ev_q.get(), timeout=120.0)
+                    if item is None:
+                        break
+                    await emit_cb(item["kind"], item["payload"])
+            return await asyncio.wait_for(done_fut, timeout=120.0)
+
+        async def _runtime_mesh_turn(session_id: str, content: str, project_id: str | None) -> str:
+            return await _execute_owner_turn(session_id, content, project_id, None)
+
+        async def _runtime_mesh_stream_turn(
+            session_id: str,
+            content: str,
+            project_id: str | None,
+            emit_cb: Any,
+        ) -> str:
+            return await _execute_owner_turn(session_id, content, project_id, emit_cb)
+
+        coord.set_local_handler(_runtime_mesh_turn)
+        coord.set_local_stream_handler(_runtime_mesh_stream_turn)
+        try:
+            from openprogram.state.store.session.session_store import shared as _ss_shared
+
+            if _ss_shared._default_store is not None:
+                coord.set_session_store(_ss_shared._default_store)
+            else:
+                coord.set_session_store(_ss_shared.default_store())
+        except Exception:
+            logger.debug("mesh session_store wiring skipped", exc_info=True)
+        try:
+            from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
+
+            bootstrap_mesh_relay_rpc(coord, loop=None, register_global_hook=True)
+        except Exception:
+            logger.debug("mesh relay RPC bootstrap skipped", exc_info=True)
+    except Exception:
+        logger.debug("mesh runtime handler wiring skipped", exc_info=True)
+
+
 def create_app(*, owner_auth=None, port: int = 18100):
     """Create the FastAPI application with mandatory owner authentication."""
     from contextlib import asynccontextmanager
@@ -455,6 +654,31 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _capture_loop():
         global _loop
         _loop = asyncio.get_running_loop()
+        try:
+            from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+
+            coord = get_mesh_coordinator()
+            relay_chan = coord.get_relay_rpc()
+            if relay_chan is not None and hasattr(relay_chan, "start"):
+                relay_chan.sync_peer_keys_from_broker()
+                relay_chan.start(_loop)
+            if os.environ.get("OPENPROGRAM_DISABLE_P2P_AUTOSTART") != "1":
+                from openprogram.interfaces.server.remote_machines.mesh_bridge import active_mesh_store
+
+                if active_mesh_store() is not None:
+                    from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
+                    from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
+
+                    if relay_chan is not None and hasattr(relay_chan, "get_p2p_transport"):
+                        p2p = relay_chan.get_p2p_transport()
+                        if p2p is None:
+                            p2p = P2PUDPTransport(relay_chan)
+                            relay_chan.attach_p2p_transport(p2p)
+                        await p2p.start()
+                        await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
+                    await get_mesh_lan_discovery().start(coord)
+        except Exception:
+            logger.debug("mesh relay RPC startup pump skipped", exc_info=True)
 
     async def _subscribe_event_bus():
         """webui 降级为总线订阅者（framework-evolution.md 步 4）。
@@ -480,7 +704,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 try:
                     frame = event.payload.get("frame")
                     if frame is not None:
-                        _broadcast(json.dumps(frame, default=str))
+                        _broadcast(frame)
                 except Exception:
                     # Bus subscriber: a raise here would reach the emitting
                     # source.
@@ -547,6 +771,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     mcp_startup_task = None
 
+    def _import_load_mcp_servers():
+        from openprogram.extensions.mcp import load_mcp_servers
+        return load_mcp_servers
+
     async def _load_mcp_servers():
         """Spawn every enabled MCP server from ``mcp_servers.json``.
 
@@ -556,7 +784,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         booting.
         """
         try:
-            from openprogram.extensions.mcp import load_mcp_servers
+            load_mcp_servers = await asyncio.to_thread(_import_load_mcp_servers)
             await load_mcp_servers()
         except Exception as e:  # noqa: BLE001
             _log(f"[mcp] startup failed: {type(e).__name__}: {e}")
@@ -588,8 +816,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
         """Per-agent AGENTS.md / SOUL.md / USER.md / TOOLS.md are no longer
         read: untouched templates go, edited ones move into system_prompt."""
         try:
-            from openprogram.runtime.agent_registry.workspace import retire_all
-            await asyncio.to_thread(retire_all)
+            def _run():
+                from openprogram.runtime.agent_registry.workspace import retire_all
+                retire_all()
+
+            await asyncio.to_thread(_run)
         except Exception as e:  # noqa: BLE001
             _log(f"[agents] retiring workspace files failed: {type(e).__name__}: {e}")
 
@@ -663,6 +894,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
             except asyncio.CancelledError:
                 pass
         try:
+            mcp_http_sessions = getattr(app.state, "mcp_http_sessions", None)
+            if mcp_http_sessions is not None:
+                await mcp_http_sessions.aclose_all()
+        except Exception as e:  # noqa: BLE001
+            _log(f"[mcp-http] shutdown failed: {type(e).__name__}: {e}")
+        try:
             from openprogram.extensions.mcp import shutdown_mcp_servers
             await shutdown_mcp_servers()
         except Exception as e:  # noqa: BLE001
@@ -714,7 +951,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             except Exception as e:  # noqa: BLE001
                 _log(f"[gateway] CLI model follows not restored: {type(e).__name__}: {e}")
 
-        threading.Thread(target=run, daemon=False, name="gateway-rewire").start()
+        threading.Thread(target=run, daemon=True, name="gateway-rewire").start()
         # connected agents whose wiring lives outside a file: Claude
         # Science's daemon, OpenMausBot's list it writes back over
         from openprogram.models.gateway.agents.lifecycle import keep_running
@@ -739,7 +976,30 @@ def create_app(*, owner_auth=None, port: int = 18100):
         await asyncio.to_thread(stop_following)
         await asyncio.to_thread(release_all)
 
-    _SHUTDOWN = (_stop_mcp_servers, _stop_execution_event_effects, _release_embedded_windows)
+    async def _stop_mesh_relay_rpc():
+        try:
+            from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+            from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
+
+            relay_chan = get_mesh_coordinator().get_relay_rpc()
+            if relay_chan is not None and hasattr(relay_chan, "get_p2p_transport"):
+                p2p = relay_chan.get_p2p_transport()
+                if p2p is not None and hasattr(p2p, "stop"):
+                    await p2p.stop()
+            if relay_chan is not None and hasattr(relay_chan, "stop"):
+                await relay_chan.stop()
+            get_mesh_lan_discovery().stop()
+        except Exception:
+            logger.debug("mesh relay RPC shutdown skipped", exc_info=True)
+
+    _SHUTDOWN = (_stop_mcp_servers, _stop_execution_event_effects, _release_embedded_windows, _stop_mesh_relay_rpc)
+
+    async def _timed_hook(hook):
+        hook_began = time.monotonic()
+        await hook()
+        took = time.monotonic() - hook_began
+        if took >= 0.05:
+            _log(f"[startup] {hook.__name__.lstrip('_')} took {took * 1000:.0f} ms")
 
     @asynccontextmanager
     async def _lifespan(_app):
@@ -751,12 +1011,18 @@ def create_app(*, owner_auth=None, port: int = 18100):
         sample_requests = await asyncio.to_thread(watch_sample_requests)
         # Requests wait for these, so the log says what a slow start waited on.
         began = time.monotonic()
-        for hook in _STARTUP:
-            hook_began = time.monotonic()
-            await hook()
-            took = time.monotonic() - hook_began
-            if took >= 0.05:
-                _log(f"[startup] {hook.__name__.lstrip('_')} took {took * 1000:.0f} ms")
+        await _timed_hook(_capture_loop)
+        await _timed_hook(_subscribe_event_bus)
+        # Independent thread-offloaded startup hooks run concurrently so
+        # startup waits for the max rather than the sum of their delays.
+        await asyncio.gather(
+            _timed_hook(_install_builtin_agents),
+            _timed_hook(_recover_execution_control),
+            _timed_hook(_load_plugins),
+            _timed_hook(_start_skills_watcher),
+        )
+        for hook in (_rewire_gateway_agents, _start_mcp_servers, _reconcile_interrupted_runs):
+            await _timed_hook(hook)
         _log(f"[startup] ready after {(time.monotonic() - began) * 1000:.0f} ms of startup steps")
         _server_ready.set()
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
@@ -780,8 +1046,25 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 await asyncio.to_thread(root_paths)
             except Exception:  # noqa: BLE001 - best-effort warm-up
                 pass
+            try:
+                from openprogram.interfaces.server.routes.files.office_assets import office_editor
+                _office = office_editor()
+                if _office is not None:
+                    # Verify the installed Office pack once after startup settles:
+                    # it hashes every file, and any earlier request needing the
+                    # pack calls _office.load() lazily under its lock.
+                    threading.Thread(
+                        target=_office.load, daemon=True, name="office-pack-verify",
+                    ).start()
+            except Exception:  # noqa: BLE001 - best-effort warm-up
+                pass
             from openprogram.models.usage.harnesses import start_warm_scan
             start_warm_scan()
+            try:
+                from openprogram.runtime.harnesses.claude_code.client import _login_dirs
+                await asyncio.to_thread(_login_dirs)
+            except Exception:  # noqa: BLE001 - best-effort warm-up
+                pass
             from openprogram.runtime.harnesses.models import warm_all
             warm_all()
             from openprogram.interfaces.server.optional_features import update_outdated_later
@@ -848,8 +1131,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
             # WSL distros under NAT reach the gateway at Windows' address on the WSL network
             wsl_listener.start(_app.state.owner_auth, _app)
         try:
+            from openprogram.interfaces.server.routes.settings.system import reset_drain_state
+
+            reset_drain_state()
             yield
         finally:
+            from openprogram.interfaces.server.routes.settings.system import get_drain_state
+
+            drain_state = get_drain_state()
+            drain_state.begin_drain()
+            await drain_state.wait_drained(timeout_s=5.0)
             if _app.state.owner_auth is not None:
                 await lan_listener.stop(_app.state.owner_auth)
                 await wsl_listener.stop(_app.state.owner_auth)
@@ -857,19 +1148,36 @@ def create_app(*, owner_auth=None, port: int = 18100):
             lag_watch.stop()
             sample_requests.stop()
             checkpoint_stop.set()
-            await warm_task
-            await retire_task
-            await checkpoint_task
-            await discovery_task
-            await notices_task
-            await job_notices_task
-            await frontend_task
-            await remote_machines_task
-            await app_sync_task
-            await auto_archive_task
-            await search_index_task
+            with _ws_lock:
+                active_ws = list(_ws_connections)
+            if active_ws:
+                await asyncio.gather(
+                    *(ws.stop() for ws in active_ws if hasattr(ws, "stop")),
+                    return_exceptions=True,
+                )
+            bg_tasks = (
+                warm_task,
+                retire_task,
+                checkpoint_task,
+                discovery_task,
+                notices_task,
+                job_notices_task,
+                frontend_task,
+                remote_machines_task,
+                app_sync_task,
+                auto_archive_task,
+                search_index_task,
+            )
+            _done, pending = await asyncio.wait(bg_tasks, timeout=0.6)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             for hook in reversed(_SHUTDOWN):
-                await hook()
+                try:
+                    await asyncio.wait_for(hook(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    _log(f"[shutdown] {hook.__name__.lstrip('_')} timed out")
 
     app = FastAPI(
         title="Agentic Visualizer",
@@ -893,24 +1201,41 @@ def create_app(*, owner_auth=None, port: int = 18100):
             allowed_origins=_web_cfg["allowed_origins"],
         )
     app.state.owner_auth = owner_auth
-    _office = office_editor()
-    if _office is not None:
-        # Verify the installed Office pack once, beside the start: it hashes
-        # every file (about a second), and a request that needs the pack
-        # waits on load()'s lock until it is verified.
-        threading.Thread(target=_office.load, daemon=True, name="office-pack-verify").start()
     # Registered before OwnerAuthMiddleware so Starlette invokes OwnerAuthMiddleware
-    # first and only authenticated requests reach remote HTTP forwarding.
+    # first and only authenticated requests reach remote HTTP forwarding or rate limiting.
     from openprogram.interfaces.server.remote_machines.http_proxy import RemoteMachineHttpProxyMiddleware
+    from openprogram.interfaces.server.rate_limit import (
+        RateLimitMiddleware,
+        forward_usage_to_default_limiter,
+        get_default_rate_limiter,
+        trust_tenant_header_from_env,
+    )
+    from openprogram.operations.telemetry import install_runtime_metrics, register_usage_observer
+
+    install_runtime_metrics()
+    limiter = get_default_rate_limiter()
+    register_server_reload_hooks()
+    app.state.rate_limiter = limiter
+    register_usage_observer(forward_usage_to_default_limiter)
+
     app.add_middleware(RemoteMachineHttpProxyMiddleware)
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=limiter,
+        exempt_paths=("/healthz", "/readyz", "/api/metrics", "/metrics"),
+        trust_tenant_header=trust_tenant_header_from_env(),
+    )
     app.add_middleware(
         OwnerAuthMiddleware,
         auth_state=owner_auth,
         office=office_editor,
     )
-    # Replies over 100 ms go to the local performance log (never the screen).
+    # Replies over 100 ms go to the local performance log and Prometheus HTTP metrics.
     from openprogram.interfaces.server.server_runtime.slow_replies import SlowReplyMiddleware
+    from openprogram.interfaces.server.routes.settings.system import InflightDrainMiddleware, get_drain_state
+
     app.add_middleware(SlowReplyMiddleware)
+    app.add_middleware(InflightDrainMiddleware, drain_state=get_drain_state())
 
     # Auth v2 REST + SSE routes. Kept in a dedicated module so server.py
     # doesn't accumulate more authentication state than it already has.
@@ -922,6 +1247,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
     app.include_router(_remote_access_router)
     from openprogram.interfaces.server.routes.identity.web_push import router as _web_push_router
     app.include_router(_web_push_router)
+    from openprogram.interfaces.server.routes.identity.orgs import router as _orgs_router
+    app.include_router(_orgs_router)
+    from openprogram.interfaces.server.routes.identity.secrets import router as _secrets_router
+    app.include_router(_secrets_router)
+    from openprogram.interfaces.server.routes.identity.dlp import router as _dlp_router
+    app.include_router(_dlp_router)
+    from openprogram.interfaces.server.routes.identity.security import router as _security_router
+    app.include_router(_security_router)
+    from openprogram.interfaces.server.routes.identity.memories import router as _memories_router
+    app.include_router(_memories_router)
     from openprogram.interfaces.server.remote_machines.computer_use import router as _paired_computer_use_router
     app.include_router(_paired_computer_use_router)
 
@@ -999,7 +1334,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /api/performance/frames: the page's long animation frames, into the performance log.
     from openprogram.interfaces.server.routes import performance_frames as _routes_performance_frames
     _routes_performance_frames.register(app)
-    # /v1/models, /v1/chat/completions: an Agent as a model for other tools.
+    # /v1/messages (Anthropic) & /v1/files, /v1/batches before /v1/{rest:path} catch-all in openai_compatible.
+    from openprogram.interfaces.server.routes import anthropic_compatible as _routes_anthropic
+    _routes_anthropic.register(app)
+    from openprogram.interfaces.server.routes import openai_files_batches as _routes_openai_files_batches
+    _routes_openai_files_batches.register(app)
+    # /v1/models, /v1/chat/completions, /v1/responses: an Agent as a model for other tools.
     from openprogram.interfaces.server.routes import openai_compatible as _routes_openai
     _routes_openai.register(app)
     # /gateway/openprogram/…: what another OpenProgram using this one as its
@@ -1040,6 +1380,30 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Pause / Resume / Stop — routes.lifecycle
     from openprogram.interfaces.server.routes.execution import lifecycle as _routes_lifecycle
     _routes_lifecycle.register(app)
+    from openprogram.interfaces.server.routes.execution import events_stream as _routes_events_stream
+    _routes_events_stream.register(app)
+    from openprogram.interfaces.server.routes.execution import workflows as _routes_workflows
+    _routes_workflows.register(app)
+    from openprogram.interfaces.server.routes.execution import swarms as _routes_swarms
+    _routes_swarms.register(app)
+    from openprogram.interfaces.server.routes.execution import speculative as _routes_speculative
+    _routes_speculative.register(app)
+    from openprogram.interfaces.server.routes.execution import sandbox_preview as _routes_sandbox_preview
+    _routes_sandbox_preview.register(app)
+    from openprogram.interfaces.server.routes.execution import sandboxes as _routes_sandboxes
+    _routes_sandboxes.register(app)
+    from openprogram.interfaces.server.routes.execution import visual_sessions as _routes_visual_sessions
+    _routes_visual_sessions.register(app)
+    from openprogram.interfaces.server.routes.execution import collab as _routes_collab
+    _routes_collab.register(app)
+    from openprogram.interfaces.server.routes.execution import forge as _routes_forge
+    _routes_forge.register(app)
+    from openprogram.interfaces.server.routes.execution import code_search as _routes_code_search
+    _routes_code_search.register(app)
+    from openprogram.interfaces.server.routes.execution import evals as _routes_evals
+    _routes_evals.register(app)
+    from openprogram.interfaces.server.routes.execution import webhooks as _routes_webhooks
+    _routes_webhooks.register(app)
 
     # Activity's second level: a branch's runs and what one run did.
     from openprogram.interfaces.server.routes.execution import activity_runs as _routes_activity_runs
@@ -1053,6 +1417,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # (REST parity for runtime.ask; WS is the live path). Reconnect recovery.
     from openprogram.interfaces.server.routes.execution import questions as _routes_questions
     _routes_questions.register(app)
+    from openprogram.interfaces.server.routes.execution import approvals as _routes_approvals
+    _routes_approvals.register(app)
 
     # /api/providers, /api/provider/{name}, /api/models — routes.runtime
     from openprogram.interfaces.server.routes.execution import runtime as _routes_runtime
@@ -1065,12 +1431,38 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # Model catalog (LobeChat-style settings) — routes.providers
     from openprogram.interfaces.server.routes.identity import providers as _routes_providers
     _routes_providers.register(app)
+    from openprogram.interfaces.server.routes.identity import api_keys as _routes_api_keys
+    _routes_api_keys.register(app)
+    from openprogram.interfaces.server.routes.identity import audit as _routes_audit
+    _routes_audit.register(app)
+    from openprogram.interfaces.server.routes.identity import compliance as _routes_compliance
+    _routes_compliance.register(app)
+    from openprogram.interfaces.server.routes.identity import saml as _routes_saml
+    _routes_saml.register(app)
+    from openprogram.interfaces.server.routes.identity import policies as _routes_policies
+    _routes_policies.register(app)
+    from openprogram.interfaces.server.routes.identity import quotas as _routes_quotas
+    _routes_quotas.register(app)
+    from openprogram.interfaces.server.routes.identity import provider_pools as _routes_provider_pools
+    _routes_provider_pools.register(app)
+    from openprogram.interfaces.server.routes.identity import mesh as _routes_mesh
+    _routes_mesh.register(app)
+    from openprogram.interfaces.server.routes.identity import mesh_exec as _routes_mesh_exec
+    _routes_mesh_exec.register(app)
+    from openprogram.interfaces.server.routes.identity import mesh_fabric as _routes_mesh_fabric
+    _routes_mesh_fabric.register(app)
+    from openprogram.interfaces.server.routes.identity import mesh_compute as _routes_mesh_compute
+    _routes_mesh_compute.register(app)
+    _wire_mesh_runtime_handlers(owner_auth)
+    _register_budget_webhook_alert_hook()
 
     from openprogram.interfaces.server.routes.settings import usage as _routes_usage
     _routes_usage.register(app)
 
     from openprogram.interfaces.server.routes.settings import routing as _routes_routing
     _routes_routing.register(app)
+    from openprogram.interfaces.server.routes.settings import analytics as _routes_analytics
+    _routes_analytics.register(app)
 
     # Voice input: speech to text for the composer microphone.
     from openprogram.interfaces.server.routes.settings import voice as _routes_voice
@@ -1087,6 +1479,15 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # The App's screenshot tool: windows to snap to, and text read off a selection.
     from openprogram.interfaces.server.routes import screenshot as _routes_screenshot
     _routes_screenshot.register(app)
+
+    # Streamable HTTP MCP server transport (POST/GET/DELETE /v1/mcp, /api/mcp/http),
+    # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.
+    from openprogram.interfaces.mcp_server.http_transport import register_mcp_http_routes
+    from openprogram.interfaces.mcp_server.oauth21 import register_oauth21_routes
+    from openprogram.interfaces.a2a.routes import register as register_a2a_routes
+    register_mcp_http_routes(app)
+    register_oauth21_routes(app)
+    register_a2a_routes(app)
 
     # Global running-work snapshot for the right-sidebar Running panel.
     from openprogram.interfaces.server.routes.execution import running as _routes_running
@@ -1159,6 +1560,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /api/skills/* — Skills management
     from openprogram.interfaces.server.routes.catalog import skills as _routes_skills
     _routes_skills.register(app)
+
+    # /api/playbooks/* — Distilled procedural playbooks & telemetry (Wave 22B)
+    from openprogram.interfaces.server.routes.catalog import playbooks as _routes_playbooks
+    _routes_playbooks.register(app)
 
     # /api/plugins/* — Plugins management
     from openprogram.interfaces.server.routes.catalog import plugins as _routes_plugins

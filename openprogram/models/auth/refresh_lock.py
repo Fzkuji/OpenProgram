@@ -27,6 +27,7 @@ from openprogram.host._platform import locking
 # than that for a peer that is in the middle of one.
 REFRESH_LOCK_TIMEOUT_S = 45.0
 _POLL_S = 0.05
+_INITIAL_POLL_S = 0.005
 
 
 def refresh_lock_path(credential_file: Path) -> Path:
@@ -61,11 +62,13 @@ def held(credential_file: Path, timeout: float = REFRESH_LOCK_TIMEOUT_S) -> Iter
     lock_path = refresh_lock_path(credential_file)
     fd = _open(lock_path)
     deadline = time.monotonic() + timeout
+    delay = _INITIAL_POLL_S
     try:
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"another process is refreshing {credential_file}")
-            time.sleep(_POLL_S)
+            time.sleep(delay)
+            delay = min(_POLL_S, delay * 2.0)
     except BaseException:
         os.close(fd)
         raise
@@ -81,11 +84,13 @@ async def held_async(credential_file: Path, timeout: float = REFRESH_LOCK_TIMEOU
     lock_path = refresh_lock_path(credential_file)
     fd = _open(lock_path)
     deadline = time.monotonic() + timeout
+    delay = _INITIAL_POLL_S
     try:
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"another process is refreshing {credential_file}")
-            await asyncio.sleep(_POLL_S)
+            await asyncio.sleep(delay)
+            delay = min(_POLL_S, delay * 2.0)
     except BaseException:
         os.close(fd)
         raise

@@ -38,6 +38,47 @@ def sender_header(sender_session_id: str, sender_msg_id: str, name: str = "",
     )
 
 
+def target_uses_harness(session_id: str, target_tip: str | None = None) -> bool:
+    """Whether ``session_id`` (optionally pinned at ``target_tip``) runs on an outside harness."""
+    if not session_id:
+        return False
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.harness_link import is_harness_provider
+        from openprogram.state.store.session.branch_config import config_for_branch
+        db = default_db()
+        row = db.get_session(session_id) or {}
+        branch_id = row.get("active_branch_id")
+        if target_tip:
+            for bid, ref in (row.get("branch_refs") or {}).items():
+                if isinstance(ref, dict) and ref.get("head_id") == target_tip:
+                    branch_id = bid
+                    break
+        cfg = config_for_branch(row, branch_id)
+        if cfg.get("harness") or row.get("harness"):
+            return True
+        provider = cfg.get("provider_override") or row.get("provider_override")
+        if provider and is_harness_provider(str(provider)):
+            return True
+        source = str(row.get("source") or "")
+        if source in {"codex", "claude_code", "claude-code", "antigravity", "cursor",
+                      "gemini_cli", "gemini-cli", "deepseek_harness", "deepseek-harness", "hermes"}:
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def external_harness_header(sender_session_id: str, name: str = "") -> str:
+    """Clean cross-harness envelope sent to external harnesses (no internal tool jargon)."""
+    short_sid = (sender_session_id or "")[:18]
+    who = f'"{name}" ({short_sid})' if name else short_sid
+    return (
+        f"[From OpenProgram session {who} — reply normally; your response "
+        "will be returned automatically.]\n\n"
+    )
+
+
 def job_header(sender_session_id: str, sender_msg_id: str, name: str = "") -> str:
     """The receipt header prepended to a tracked-job dispatch
     (``agent(to=…)``, direct and queued-consume paths). Unlike the

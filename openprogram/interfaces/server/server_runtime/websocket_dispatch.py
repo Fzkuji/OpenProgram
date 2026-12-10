@@ -47,6 +47,9 @@ CONCURRENT_ACTIONS = frozenset({
     "list_harnesses",
     # Updating a harness runs its installer for up to minutes.
     "update_harness",
+    # Cursor replay and session subscriptions never block ordered turns.
+    "subscribe_sessions",
+    "replay_frames",
 })
 
 #: At most this many side reads in flight per connection. A client that
@@ -172,7 +175,19 @@ def _socket_closed_by_server(ws) -> bool:
 async def _run_command(ws, cmd: dict) -> None:
     """Run one frame's action and answer its failure on the wire."""
     from starlette.websockets import WebSocketDisconnect
+    from openprogram.interfaces.server.rbac import authorize_ws_action
     from openprogram.interfaces.server.ws_errors import OperationError
+
+    action = str(cmd.get("action") or "")
+    allowed, reason = authorize_ws_action(getattr(ws, "scope", None), action)
+    if not allowed:
+        await ws.send_text(state.json.dumps({
+            "type": "error",
+            "error": "forbidden",
+            "action": action,
+            "detail": reason or "forbidden",
+        }))
+        return
 
     try:
         await state._handle_ws_command(ws, cmd)
@@ -226,6 +241,9 @@ async def _websocket_handler(ws):
 
     with state._ws_lock:
         state._ws_connections.append(ws)
+    from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
+
+    get_broadcast_topic_index().register(ws, getattr(ws, "subscribed_sessions", None))
     # Read-only actions in flight beside the ordered lane: the last task per
     # action (the next frame of that action waits for it) and all of them
     # (cancelled when the connection ends).
@@ -354,6 +372,9 @@ async def _websocket_handler(ws):
                 getattr(conn, "_focused_session_id", None) == focused_session_id
                 for conn in state._ws_connections
             )
+        from openprogram.interfaces.server.server_runtime.broadcasts import get_broadcast_topic_index
+
+        get_broadcast_topic_index().unregister(ws)
         if focused_session_id and not has_other_observer:
             with state._follow_up_lock:
                 follow_up_queue = state._follow_up_queues.get(focused_session_id)

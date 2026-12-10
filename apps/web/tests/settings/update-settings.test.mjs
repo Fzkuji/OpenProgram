@@ -20,6 +20,7 @@ globalThis.HTMLFormElement = window.HTMLFormElement;
 
 const { createElement } = await import("react");
 const { ApplicationSection } = await import("@/components/settings/sections/application-section");
+const { invalidateAllSettings } = await import("@/lib/prefs/settings-cache");
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -58,6 +59,7 @@ const button = (root, label) => [...root.querySelectorAll("button")].find((el) =
 afterEach(() => {
   delete globalThis.__bridge;
   delete globalThis.fetch;
+  invalidateAllSettings();
 });
 
 test("an idle status is a polite live status line with the version from the bridge", async () => {
@@ -223,5 +225,61 @@ test("not-published with no release metadata does not print undefined", async ()
   const text = status(view.container).textContent;
   assert.equal(text, "This release has no installer for this computer yet");
   assert.ok(!text.includes("undefined"));
+  await view.unmount();
+});
+
+test("revisiting ApplicationSection with the same bridge renders cached update state immediately", async () => {
+  installBridge(updateState({ status: "up-to-date", currentVersion: "1.11.0" }));
+  const first = await mount();
+  assert.equal(status(first.container).textContent, "Up to date");
+  await first.unmount();
+
+  let resolvePending;
+  globalThis.__bridge.updates.getState = () => new Promise((resolve) => { resolvePending = resolve; });
+  const second = await render(createElement(ApplicationSection));
+  assert.equal(status(second.container).textContent, "Up to date");
+  assert.ok(second.container.textContent.includes("1.11.0"));
+  resolvePending(updateState({ status: "up-to-date", currentVersion: "1.11.0" }));
+  await second.act(flush);
+  await second.unmount();
+});
+
+test("clicking Check now immediately shows Checking… before IPC settles", async () => {
+  let resolveCheck;
+  installBridge(updateState({ status: "up-to-date" }), {
+    check: () => new Promise((resolve) => { resolveCheck = resolve; }),
+  });
+  const view = await mount();
+  assert.equal(status(view.container).textContent, "Up to date");
+
+  await view.act(async () => {
+    button(view.container, "Check now").click();
+  });
+  assert.equal(status(view.container).textContent, "Checking…");
+  assert.equal(button(view.container, "Check now").disabled, true);
+
+  await view.act(async () => {
+    resolveCheck(updateState({ status: "up-to-date" }));
+    await flush();
+  });
+  assert.equal(status(view.container).textContent, "Up to date");
+  assert.equal(button(view.container, "Check now").disabled, false);
+  await view.unmount();
+});
+
+test("when desktop bridge returns null (development build), shows dev deploy notice instead of dead Check now", async () => {
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return { ok: true, json: async () => ({ currentVersion: "1.11.0", installType: "source_checkout" }) };
+  };
+  installBridge(null);
+  const view = await mount();
+  await view.act(flush);
+  assert.deepEqual(requests, ["/api/system/version"]);
+  assert.ok(view.container.textContent.includes("1.11.0"));
+  assert.ok(view.container.textContent.includes("Development build"));
+  assert.ok(view.container.textContent.includes("openprogram dev deploy"));
+  assert.equal(button(view.container, "Check now"), undefined);
   await view.unmount();
 });

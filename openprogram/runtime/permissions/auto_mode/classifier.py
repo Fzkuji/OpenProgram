@@ -67,8 +67,22 @@ async def auto_classify_tool(
     used model. There is no separate classifier model to configure.
     """
     try:
+        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+        from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+
+        review_context = dict(context or {})
+        taint = session_taint(session_id)
+        assessment = assess_tool_risk(tool_name, args, taint=taint)
+        review_context.setdefault("risk_tier", assessment.tier)
+        if assessment.reasons:
+            review_context.setdefault("risk_reasons", list(assessment.reasons))
+        if taint.tainted:
+            review_context.setdefault("taint", {
+                "suspicious": taint.suspicious,
+                "sources": list(taint.sources[:4]),
+            })
         serialized = json.dumps({"tool": tool_name, "arguments": args,
-                                 "context": context or {}}, ensure_ascii=False)
+                                 "context": review_context}, ensure_ascii=False)
     except (TypeError, ValueError):
         return ReviewResult(True, "分类器输入无法序列化", "AUTO_CLASSIFIER_INVALID_INPUT")
     if len(serialized.encode("utf-8")) > MAX_REVIEW_BYTES:

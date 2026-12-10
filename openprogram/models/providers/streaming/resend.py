@@ -48,7 +48,7 @@ _log = logging.getLogger(__name__)
 class Resend:
     """The re-send decisions of one request, attempt after attempt."""
 
-    def __init__(self, model: Any, opts: Any, *, governed: bool) -> None:
+    def __init__(self, model: Any, opts: Any, *, governed: bool, network_wait: bool = False) -> None:
         from ..streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS
 
         self._model = model
@@ -56,6 +56,8 @@ class Resend:
         self._max_attempts = 1 if governed else max(1, PROVIDER_STREAM_MAX_ATTEMPTS)
         self._failed = 0
         self._reserved = 0
+        self._allow_network_wait = bool(network_wait)
+        self._network_wait: dict[str, float] | None = None
 
     def _stopped(self) -> bool:
         signal = getattr(self._opts, "signal", None)
@@ -78,6 +80,10 @@ class Resend:
         from ..http_transport.deadline import expired, remaining
         from ..failures.recovery import current_recovery, reserve_recovery
         from ..streams.stream_retry import (
+            is_network_unreachable,
+            network_wait_allowed,
+            network_wait_delay,
+            network_wait_started,
             retry_after_beyond_cap,
             retry_error_text,
             stream_backoff_seconds,
@@ -93,21 +99,60 @@ class Resend:
         state = current_recovery.get()
         if state is not None and state.phase == "cancelled":
             return None
-        if self._failed + 1 >= self._max_attempts:
-            # A single-attempt request (governed) never had retries to spend.
-            if self._max_attempts > 1:
+        unreachable = is_network_unreachable(exc)
+        if self._network_wait is not None and not unreachable:
+            if state is not None and self._reserved:
+                state.refund("transport", self._reserved)
+            self._reserved = 0
+            self._network_wait = None
+            self._failed = 0
+        reserved_here = False
+        if self._network_wait is None:
+            if self._failed + 1 >= self._max_attempts or not reserve_recovery("transport"):
+                if (
+                    not self._allow_network_wait
+                    or not unreachable
+                    or not network_wait_allowed(self._max_attempts)
+                    or expired()
+                    or network_wait_delay(network_wait_started(), 0) is None
+                ):
+                    if self._max_attempts > 1:
+                        self._exhausted(exc)
+                    return None
+                self._network_wait = {"started": network_wait_started(), "probes": 0.0}
+                _log.info("stream re-send: endpoint unreachable (%s); waiting for network", exc)
+            else:
+                self._reserved += 1
+                reserved_here = True
+        if self._network_wait is not None:
+            sleep_s = network_wait_delay(self._network_wait["started"], int(self._network_wait["probes"]))
+            if sleep_s is None:
                 self._exhausted(exc)
-            return None
+                return None
+            self._network_wait["probes"] += 1
+            return EventRetry(
+                attempt=int(self._network_wait["probes"]),
+                max_attempts=None,
+                reason="network_wait",
+                delay_ms=round(sleep_s * 1000),
+                error=retry_error_text(exc),
+                restart=True if shown else None,
+            ), sleep_s
+
+        def _refund_unused() -> None:
+            if reserved_here:
+                self._reserved = max(0, self._reserved - 1)
+                if state is not None:
+                    state.refund("transport", 1)
+
         if expired() or retry_after_beyond_cap(retry_after):
+            _refund_unused()
             self._exhausted(exc)
             return None
-        if not reserve_recovery("transport"):
-            self._exhausted(exc)
-            return None
-        self._reserved += 1
         wait_s = stream_backoff_seconds(self._failed, retry_after)
         left = remaining()
         if left is not None and left <= wait_s:
+            _refund_unused()
             self._exhausted(exc)
             return None
         self._failed += 1

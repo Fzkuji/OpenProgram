@@ -90,10 +90,11 @@ PROTOCOL_VERSION = 1
 _TOOL_KINDS: dict[str, str] = {
     "read": "read", "read_file": "read", "lsp_definition": "read",
     "lsp_diagnostics": "read", "lsp_references": "read",
+    "lsp_hover": "read", "lsp_symbols": "read", "lsp_call_hierarchy": "read",
     "write": "edit", "write_file": "edit", "edit": "edit",
     "edit_file": "edit", "multi_edit": "edit", "apply_patch": "edit",
     "grep": "search", "glob": "search", "search": "search",
-    "web_search": "fetch", "web_fetch": "fetch", "fetch": "fetch",
+    "web_search": "fetch", "web_fetch": "fetch", "fetch": "fetch", "dependency_docs": "fetch",
     "bash": "execute", "write_stdin": "execute", "shell": "execute", "run": "execute",
     "think": "think", "todo_write": "think", "task": "think",
     "task_start": "think", "task_step": "think", "task_list": "think",
@@ -175,6 +176,7 @@ class _Session:
         # (a wait the editor cannot answer).
         self.stop_error: str | None = None
         self.cancel_event = threading.Event()
+        self.wake_event = threading.Event()
         self.execution_id: str | None = None
         self.execution_status_version: int | None = None
         # Cancellation may arrive while durable admission is in progress,
@@ -382,6 +384,7 @@ class ACPServer:
             ):
                 return None
             sess.cancel_event.set()
+            sess.wake_event.set()
             qids = [
                 qid for qid, question_execution_id in sess.open_questions.items()
                 if question_execution_id == execution_id
@@ -508,6 +511,7 @@ class ACPServer:
         stop_by = None
         idle_since: tuple[int, float] | None = None
         while True:
+            sess.wake_event.clear()
             record = store.get_execution(execution_id)
             if record is None or record.status in TERMINAL_EXECUTION_STATUSES:
                 return record, None
@@ -545,7 +549,7 @@ class ACPServer:
                                         "and did not resume; open it in OpenProgram")
             else:
                 idle_since = None
-            time.sleep(_FOLLOW_POLL_S)
+            sess.wake_event.wait(timeout=_FOLLOW_POLL_S)
 
     # -- events → session/update -----------------------------------------
 
@@ -557,6 +561,7 @@ class ACPServer:
             _log.debug("acp notify failed", exc_info=True)
 
     def _on_event(self, sess: _Session, env: dict) -> None:
+        sess.wake_event.set()
         if env.get("type") in ("question.asked", "system_access.waiting"):
             self._forward_question(sess, env.get("data") or {})
             return
@@ -782,6 +787,7 @@ class ACPServer:
             if action == "execution.wait.answer" else None
         )
         self._resolve_wait(data, expected_execution_id, action, value)
+        sess.wake_event.set()
 
     def _resolve_wait(self, data: dict, execution_id: str, action: str, value) -> None:
         """Answer or decline one durable wait through the control service."""

@@ -106,11 +106,295 @@ async def _call_runtime_tool(client: str, name: str, arguments: dict[str, Any]) 
         await service.aclose()
 
 
+def _sessions_list(
+    *,
+    agent: str = "",
+    status: str = "",
+    query: str = "",
+    limit: int = 20,
+    include_preview: bool = False,
+    sync: bool = False,
+) -> str:
+    from openprogram.programs.tools.agents.send_message.list_agents.list_agents import (
+        _list_agents_impl,
+    )
+    return _list_agents_impl(
+        scope="all",
+        limit=max(1, min(int(limit or 20), 100)),
+        harness=agent or "",
+        status=status or "",
+        query=query or "",
+        include_preview=bool(include_preview),
+        sync=bool(sync),
+    )
+
+
+def _normalize_session_ref(ident: str) -> str:
+    """Strip ``<agent>:`` prefix when ``search_sessions`` formatted a ref."""
+    text = (ident or "").strip()
+    if ":" in text:
+        from openprogram.runtime.context.session_database import default_db
+        prefix, _, rest = text.partition(":")
+        if rest and not default_db().get_session(prefix):
+            return rest.strip()
+    return text
+
+
+def _resolve_bridge_session(session_ref: str) -> tuple[dict | None, str | None]:
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.conversation.peer_agents.addressing import (
+        AddressRefused,
+        addressable_conversation,
+        resolve_conversation,
+    )
+
+    ident = _normalize_session_ref(session_ref)
+    if not ident:
+        return None, "session is required (pass a session id or title)."
+    try:
+        row = resolve_conversation("", ident)
+    except AddressRefused as exc:
+        return None, str(exc)
+    if not addressable_conversation(row):
+        return None, f"session {ident!r} cannot accept messages."
+    return default_db().get_session(str(row["id"])) or row, None
+
+
+def _session_send(
+    *,
+    session: str,
+    message: str,
+    sender_label: str = "external-agent",
+    wait: bool = True,
+    timeout_seconds: int = 300,
+    steer: bool = False,
+) -> str:
+    from openprogram.runtime.conversation.peer_agents import inbox, steer as steer_mod
+    from openprogram.runtime.conversation.peer_agents.delivery import (
+        external_harness_header,
+        target_uses_harness,
+    )
+    from openprogram.runtime.jobs import agent_result, get_runner
+    from openprogram.runtime.jobs.types import Job, JobStatus, is_terminal, mint_job_id
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.state.authority import normalize_authority
+
+    row, err = _resolve_bridge_session(session)
+    if err or row is None:
+        raise ValueError(err or "session not found")
+    sid = str(row["id"])
+    text = (message or "").strip()
+    if not text:
+        raise ValueError("message is empty")
+
+    tip = row.get("head_id") or None
+    agent_id = str(row.get("agent_id") or "main")
+    authority = local_owner_authority()
+    header = (
+        external_harness_header(f"mcp:{sender_label}", sender_label)
+        if target_uses_harness(sid, tip)
+        else f"[message from external agent {sender_label}]\n\n"
+    )
+    prompt = header + text
+    runner = get_runner()
+
+    if inbox.target_busy(sid, tip, ""):
+        if steer:
+            exec_id = steer_mod.active_steerable_execution(sid, tip)
+            if exec_id is not None:
+                command_id = steer_mod.submit(
+                    exec_id, prompt, sender_session_id=f"mcp:{sender_label}",
+                    sender_name=sender_label, authority=authority,
+                )
+                if command_id is not None:
+                    return f"[steering] execution_id={exec_id} session={sid}\nInjected into running turn."
+        job_id = mint_job_id()
+        intent = {
+            "message": text,
+            "sender_session_id": f"mcp:{sender_label}",
+            "sender_msg_id": "",
+            "sender_agent_id": sender_label,
+            "agent_id": agent_id,
+            "chain_messages": 0,
+            "chain_generations": 0,
+            "target_head_id": tip or "",
+            "job_id": job_id,
+            "tracked_job": False,
+            "authority": authority,
+            "scope": "session",
+            "sender_name": sender_label,
+            "label": row.get("title") or sid,
+            "advance_head": True,
+            "source": "mcp_bridge",
+        }
+        job = Job(
+            id=job_id,
+            parent_session_id=sid,
+            prompt=prompt,
+            agent_id=agent_id,
+            subject=text[:60],
+            description=prompt,
+            context_mode="inherit" if tip else "clean",
+            parent_msg_id=tip,
+            label=str(row.get("title") or "") or None,
+            wait=bool(wait),
+            source="mcp_bridge",
+            creates_agent=False,
+            advance_head=True,
+            relation="linked",
+            message_origin="agent_delivery",
+            deferred_inbox=intent,
+            status=JobStatus.PENDING,
+            **normalize_authority(authority),
+        )
+        runner.admit_job_entity(job, creates_agent=False, dispatch_ready=False)
+        try:
+            queued = inbox.enqueue(sid, **intent)
+        except Exception:
+            runner.cancel_execution(job.id, reason="mcp enqueue failed")
+            raise
+        if queued == "duplicate":
+            runner.cancel_execution(job.id, reason="duplicate mcp message")
+            return f"[queued] duplicate message already pending for session={sid}."
+        inbox.drain(sid)
+    else:
+        job_id = runner.spawn_job(
+            session_id=sid,
+            prompt=prompt,
+            agent_id=agent_id,
+            subject=text[:60],
+            description=prompt,
+            context_mode="inherit" if tip else "clean",
+            parent_msg_id=tip,
+            label=str(row.get("title") or "") or None,
+            wait=bool(wait),
+            creates_agent=False,
+            advance_head=True,
+            source="mcp_bridge",
+            message_origin="agent_delivery",
+            authority=authority,
+        )
+
+    if not wait:
+        return f"[delivered] execution_id={job_id} session={sid}\nTurn started in background."
+    timeout = max(5.0, min(float(timeout_seconds or 300), 1800.0))
+    finished = runner.await_job(job_id, timeout=timeout)
+    if finished is None or not is_terminal(finished.status):
+        return (
+            f"[running] execution_id={job_id} session={sid}\n"
+            f"Still running after {int(timeout)}s; check progress with read_session(session={sid!r})."
+        )
+    rendered = agent_result.render(finished)
+    return f"[reply] session={sid} execution_id={finished.id}\n{rendered}"
+
+
+def _session_create(
+    *,
+    title: str = "",
+    harness: str = "",
+    model: str = "",
+    working_dir: str = "",
+    agent_id: str = "",
+    prompt: str = "",
+    sender_label: str = "external-agent",
+    wait: bool = True,
+    timeout_seconds: int = 300,
+) -> str:
+    from openprogram.programs.tools.agents.send_message.manage_session.manage_session import (
+        _manage_session_impl,
+    )
+
+    out = _manage_session_impl(
+        action="create",
+        title=title,
+        harness=harness,
+        model=model,
+        working_dir=working_dir,
+        agent_id=agent_id,
+    )
+    if out.startswith("[manage_session error]"):
+        raise ValueError(out)
+    import re
+    match = re.search(r"session_id=([^\s]+)", out)
+    if not match or not (prompt or "").strip():
+        return out
+    sid = match.group(1)
+    reply = _session_send(
+        session=sid,
+        message=prompt,
+        sender_label=sender_label,
+        wait=wait,
+        timeout_seconds=timeout_seconds,
+    )
+    return f"{out}\n\n{reply}"
+
+
+def _session_manage(
+    *,
+    action: str,
+    session: str = "",
+    title: str = "",
+    harness: str = "",
+    model: str = "",
+    working_dir: str = "",
+    permission_mode: str = "",
+    archived: bool | None = None,
+    refresh: bool = False,
+) -> str:
+    from openprogram.programs.tools.agents.send_message.manage_session.manage_session import (
+        _manage_session_impl,
+    )
+
+    sid = _normalize_session_ref(session)
+    out = _manage_session_impl(
+        action=action,
+        session_id=sid,
+        title=title,
+        harness=harness,
+        model=model,
+        working_dir=working_dir,
+        permission_mode=permission_mode,
+        archived=archived,
+        refresh=refresh,
+    )
+    if out.startswith("[manage_session error]"):
+        raise ValueError(out)
+    return out
+
+
+def _session_stop(
+    *,
+    session: str,
+    archive: bool = False,
+    reason: str = "",
+) -> str:
+    from openprogram.programs.tools.agents.send_message.close_agent.close_agent import (
+        _close_agent_impl,
+    )
+
+    ident = _normalize_session_ref(session)
+    out = _close_agent_impl(target=ident, reason=reason, stop_only=not bool(archive))
+    if out.startswith("[close_agent error]") or out.startswith("[close_agent refused]"):
+        raise ValueError(out)
+    return out
+
+
 def register_ports() -> None:
     """Hands the servers what they run from above the models layer."""
     from openprogram.models.gateway import own_mcp_port
-    own_mcp_port.register(web_search=_web_search, web_fetch=_web_fetch, browsers=_browsers, browser=_browser,
-                          runtime_tools=_runtime_tools, call_runtime_tool=_call_runtime_tool)
+    own_mcp_port.register(
+        web_search=_web_search,
+        web_fetch=_web_fetch,
+        browsers=_browsers,
+        browser=_browser,
+        runtime_tools=_runtime_tools,
+        call_runtime_tool=_call_runtime_tool,
+        sessions_list=_sessions_list,
+        session_send=_session_send,
+        session_create=_session_create,
+        session_manage=_session_manage,
+        session_stop=_session_stop,
+    )
 
 
 def _rewire(agent_id: str) -> bool:

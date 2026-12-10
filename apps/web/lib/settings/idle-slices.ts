@@ -47,3 +47,90 @@ export function runInIdleSlices(tasks: ReadonlyArray<() => void>, scope: IdleWin
   if (queue.length) schedule();
   return () => { stopped = true; queue.length = 0; cancel(); };
 }
+
+export interface PrefetchQueueOptions {
+  /** Maximum number of async prefetch tasks in flight at once (default 2). */
+  concurrency?: number;
+  /** Delay before starting the queue so the open tab paints and runs first (default 200 ms). */
+  initialDelayMs?: number;
+  /** Brief pause between launching subsequent tasks so main-thread/worker frames breathe (default 20 ms). */
+  gapMs?: number;
+  scope?: IdleWindow;
+}
+
+/**
+ * Run async `tasks` in order with bounded concurrency after an initial idle/delay
+ * window, so opening Settings never blasts the Worker or the browser's 6-connection
+ * pool with a burst of simultaneous requests. Returns a `stop()` cleanup.
+ */
+export function runPrefetchQueue(
+  tasks: ReadonlyArray<() => Promise<unknown>>,
+  options: PrefetchQueueOptions = {},
+): () => void {
+  if (!tasks.length) return () => {};
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 2));
+  const initialDelayMs = Math.max(0, options.initialDelayMs ?? 200);
+  const gapMs = Math.max(0, options.gapMs ?? 20);
+  const scope = options.scope ?? (globalThis as IdleWindow);
+
+  let stopped = false;
+  let index = 0;
+  let inFlight = 0;
+  let cancelInitial = () => {};
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const scheduleTimer = (fn: () => void, ms: number) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!stopped) fn();
+    }, ms);
+    timers.add(timer);
+  };
+
+  const pump = () => {
+    while (!stopped && inFlight < concurrency && index < tasks.length) {
+      const task = tasks[index++];
+      inFlight += 1;
+      Promise.resolve()
+        .then(() => task())
+        .catch((error: unknown) => {
+          console.warn("Prefetch task failed", error);
+        })
+        .finally(() => {
+          inFlight -= 1;
+          if (stopped || index >= tasks.length) return;
+          if (gapMs > 0) {
+            scheduleTimer(pump, gapMs);
+          } else {
+            pump();
+          }
+        });
+    }
+  };
+
+  if (initialDelayMs > 0) {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!stopped) pump();
+    }, initialDelayMs);
+    timers.add(timer);
+  } else if (typeof scope.requestIdleCallback === "function") {
+    const handle = scope.requestIdleCallback(() => {
+      if (!stopped) pump();
+    }, { timeout: IDLE_TIMEOUT_MS });
+    cancelInitial = () => scope.cancelIdleCallback?.(handle);
+  } else {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!stopped) pump();
+    }, 0);
+    timers.add(timer);
+  }
+
+  return () => {
+    stopped = true;
+    cancelInitial();
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+  };
+}

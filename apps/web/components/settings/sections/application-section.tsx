@@ -27,15 +27,16 @@ interface HostVersion {
 
 export function ApplicationSection() {
   const { t, text } = useTranslation();
-  const [updateState, setUpdateState] = useDesktopUpdateState();
+  const [updateState, setUpdateState, updateResolved] = useDesktopUpdateState();
   const bridge = useDesktopBridge();
+  const updaterUnavailable = Boolean(bridge?.updates && updateResolved && !updateState);
   const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
   const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
   const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
   const running = hasRunningTasks || hasBranchRuns || hasAppActive;
-  // In the browser the server says which version runs; kept across visits and
-  // read as Settings opens. Until it answers, the rows stay empty.
-  const host = useSettingsData<HostVersion>(bridge?.updates ? null : SYSTEM_VERSION_URL);
+  // In the browser or in a dev desktop App (where release auto-updates are
+  // disabled), the server says which version runs.
+  const host = useSettingsData<HostVersion>(!bridge?.updates || updaterUnavailable ? SYSTEM_VERSION_URL : null);
   const hostVersion = typeof host?.currentVersion === "string" ? host.currentVersion : "";
   const rawInstallType = typeof host?.installType === "string" ? host.installType : "";
   // The backend reports an enum (openprogram/updater/detect.py); show words.
@@ -46,6 +47,7 @@ export function ApplicationSection() {
         ? text("Managed release", "托管发行版")
         : text("Unknown", "未知");
   const [updateActionError, setUpdateActionError] = useState<string | null>(null);
+  const [checkingNow, setCheckingNow] = useState(false);
 
   const runUpdateAction = async (action: () => Promise<DesktopUpdateState | null | void>) => {
     setUpdateActionError(null);
@@ -57,8 +59,16 @@ export function ApplicationSection() {
     }
   };
 
+  const effectiveStatus = checkingNow
+    && updateState?.status !== "downloading"
+    && updateState?.status !== "installing"
+    && updateState?.status !== "ready"
+    && !updateActionError
+    ? "checking"
+    : updateState?.status;
+
   const failedStatusText = (() => {
-    switch (updateState?.status === "error" ? updateState.errorActivity : null) {
+    switch (effectiveStatus === "error" ? updateState?.errorActivity : null) {
       case "download": return text("Download failed", "下载失败");
       case "update":
       case "install": return text("Update failed", "更新失败");
@@ -66,28 +76,28 @@ export function ApplicationSection() {
     }
   })();
   const statusDetail = updateActionError
-    || (updateState?.status === "error" ? formatUpdateError(updateState.error, updateState, text) : null)
+    || (effectiveStatus === "error" && updateState ? formatUpdateError(updateState.error, updateState, text) : null)
     || undefined;
-  const isDownloading = updateState?.status === "downloading";
+  const isDownloading = effectiveStatus === "downloading";
   const progress = updateState?.progress;
   const progressView = isDownloading ? describeUpdateProgress(progress, text) : null;
   const hasDeterminateProgress = Boolean(isDownloading && progress && progress.total > 0);
   const statusText = (() => {
     if (updateActionError) return failedStatusText;
-    switch (updateState?.status) {
+    switch (effectiveStatus) {
       case "checking": return text("Checking…", "正在检查…");
       case "up-to-date": return text("Up to date", "已是最新版本");
-      case "available": return text(`OpenProgram ${updateState.release?.latestVersion} is available`, `OpenProgram ${updateState.release?.latestVersion} 可用`);
+      case "available": return text(`OpenProgram ${updateState?.release?.latestVersion} is available`, `OpenProgram ${updateState?.release?.latestVersion} 可用`);
       case "downloading": return progressView!.label;
       case "downloaded": return text("Installer opened", "安装程序已打开");
       case "ready": return text(
-        `OpenProgram ${updateState.readyVersion} is ready. Restart to update.`,
-        `OpenProgram ${updateState.readyVersion} 已就绪，重启即可更新`,
+        `OpenProgram ${updateState?.readyVersion} is ready. Restart to update.`,
+        `OpenProgram ${updateState?.readyVersion} 已就绪，重启即可更新`,
       );
-      case "installing": return updateState.progress
+      case "installing": return updateState?.progress
         ? describeUpdateProgress(updateState.progress, text).label
         : text("Restarting to update…", "正在重启以更新…");
-      case "not-published": return updateState.release?.latestVersion
+      case "not-published": return updateState?.release?.latestVersion
         ? text(
           `OpenProgram ${updateState.release.latestVersion} has no file for this computer yet`,
           `OpenProgram ${updateState.release.latestVersion} 还没有这台电脑的安装文件`,
@@ -101,8 +111,8 @@ export function ApplicationSection() {
     }
   })();
 
-  const busy = updateState?.status === "checking" || isDownloading
-    || updateState?.status === "installing";
+  const busy = effectiveStatus === "checking" || isDownloading
+    || effectiveStatus === "installing";
   const readyVersion = updateState?.readyVersion;
 
   return (
@@ -110,7 +120,7 @@ export function ApplicationSection() {
       <SettingsRow label={t("general.version")}>
         <span className="text-fs-base text-text-muted">{updateState?.currentVersion || hostVersion}</span>
       </SettingsRow>
-      {bridge?.updates ? (
+      {bridge?.updates && !updaterUnavailable ? (
         <>
           <SettingsRow label={text("Automatically check for updates", "自动检查更新")} htmlFor="automatic-update-checks">
             <Switch
@@ -196,7 +206,16 @@ export function ApplicationSection() {
               ? text("A task is running now; restarting stops it.", "现在有任务在运行，重启会中断它。")
               : undefined}
           >
-            <Button variant="elevated" disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.check()); }}>
+            <Button
+              variant="elevated"
+              disabled={busy || checkingNow || !updateResolved}
+              onClick={() => {
+                setCheckingNow(true);
+                void runUpdateAction(() => bridge.updates.check()).finally(() => {
+                  setCheckingNow(false);
+                });
+              }}
+            >
               {text("Check now", "立即检查")}
             </Button>
             {readyVersion && bridge.updates.install ? (
@@ -219,6 +238,19 @@ export function ApplicationSection() {
                 {text("View release", "查看 Release")}
               </Button>
             )}
+          </SettingsRow>
+        </>
+      ) : updaterUnavailable ? (
+        <>
+          <SettingsRow label={text("Installation", "安装类型")}>
+            <span className="text-fs-base text-text-muted">{text("Development build", "开发版")}</span>
+          </SettingsRow>
+          <SettingsRow label={text("Updates", "更新方式")}>
+            <span className="text-fs-base text-text-muted">
+              {text("Updated via ", "通过 ")}
+              <code className="font-mono">openprogram dev deploy</code>
+              {text(" (release auto-updates are disabled in Dev).", " 更新（开发版不走正式版自动更新）。")}
+            </span>
           </SettingsRow>
         </>
       ) : (

@@ -8,6 +8,7 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass
@@ -128,4 +129,45 @@ class Backend(abc.ABC):
         """
         raise NotImplementedError(
             f"backend {self.backend_id!r} doesn't support spawn() yet"
+        )
+
+    def snapshot(self, name: str | None = None) -> dict[str, Any]:
+        """Capture an immutable filesystem snapshot of this sandbox backend."""
+        raise NotImplementedError(
+            f"backend {self.backend_id!r} does not support snapshot()"
+        )
+
+    def fork(self, snapshot_id: str | None = None, *, name: str | None = None) -> "Backend":
+        """Create an isolated copy-on-write sandbox forked from ``snapshot_id``."""
+        raise NotImplementedError(
+            f"backend {self.backend_id!r} does not support fork()"
+        )
+
+    def pty_stream_spec(
+        self,
+        command: str = "/bin/sh",
+        *,
+        cols: int = 120,
+        rows: int = 36,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Return interactive PTY attach specification for terminal streaming."""
+        raise NotImplementedError(
+            f"backend {self.backend_id!r} does not support pty_stream_spec()"
+        )
+
+    def diff(self) -> list[dict[str, str]]:
+        """List modified, added, and deleted filesystem paths in this sandbox."""
+        raise NotImplementedError(
+            f"backend {self.backend_id!r} does not support diff()"
+        )
+
+    def forward_port(
+        self,
+        container_port: int,
+        host_port: int | None = None,
+    ) -> dict[str, Any]:
+        """Expose or inspect a forwarded TCP port mapping for a sandbox service."""
+        raise NotImplementedError(
+            f"backend {self.backend_id!r} does not support forward_port()"
         )

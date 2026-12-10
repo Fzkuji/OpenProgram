@@ -300,6 +300,9 @@ def _free_code(agent_tool, req, args) -> str | None:
     return None
 
 
+_TAINT_ESCALATED_ALLOW_TOOLS = frozenset({"web_fetch", "send_file", "chat_send", "send_message"})
+
+
 def _mode_decision(agent_tool, req, args) -> Decision:
     name = agent_tool.name
     mode = req.permission_mode
@@ -313,6 +316,11 @@ def _mode_decision(agent_tool, req, args) -> Decision:
         # outside Plan mode there is no plan to leave.
         return _deny(refusal.not_in_plan(name, args))
     free = _free_code(agent_tool, req, args)
+    if free == "SAFE_TOOL" and mode == "auto" and name in _TAINT_ESCALATED_ALLOW_TOOLS:
+        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+
+        if session_taint(getattr(req, "session_id", None)).suspicious:
+            return _ask_or_nobody(agent_tool, req, args, "TAINT_ESCALATION", "mode")
     if free:
         return _allow("mode", free)
     if mode == "acceptEdits" and getattr(agent_tool, "_accept_edits_safe", False) and identity.path_is_safe(name, args, req):
@@ -322,6 +330,16 @@ def _mode_decision(agent_tool, req, args) -> Decision:
             from openprogram.runtime.permissions.auto_mode import app_grants
             if app_grants.held(req, name, args):
                 return _allow("mode", "AUTO_APP_GRANT")
+        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+        from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+
+        taint = session_taint(getattr(req, "session_id", None))
+        assessment = assess_tool_risk(name, args, agent_tool=agent_tool, req=req, taint=taint)
+        if assessment.escalation == "ask":
+            reason_code = "TAINT_ESCALATION" if assessment.tainted else "AUTO_HIGH_RISK"
+            return _ask_or_nobody(agent_tool, req, args, reason_code, "mode")
+        if assessment.fast_allow:
+            return _allow("mode", "AUTO_LOW_RISK")
         return Decision("auto", "AUTO_CLASSIFY", "mode")
     return _ask_or_nobody(agent_tool, req, args, "MODE_APPROVAL", "mode")
 
@@ -344,6 +362,123 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     read_only = read_only_reference_refusal(name, args, req)
     if read_only:
         return _deny(refusal.read_only_reference(name, args, read_only))
+
+    # 1b. Pre-evaluate taint summary + Dataflow-Taint Firewall (also populates ABAC attributes).
+    from openprogram.runtime.context.prompt_assembly.taint import session_taint
+    from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
+
+    _req_sid = getattr(req, "session_id", None)
+    _auth_ctx = getattr(req, "authority", None)
+    _auth_map = _auth_ctx if isinstance(_auth_ctx, dict) else {}
+    _ws_id = str(_auth_map.get("workspace_id") or getattr(req, "workspace_id", None) or "default")
+    _org_id = _auth_map.get("org_id") or getattr(req, "org_id", None)
+    _taint_summary = session_taint(_req_sid)
+    _fw_decision = evaluate_dataflow_firewall(
+        name,
+        args,
+        session_id=_req_sid,
+        agent_tool=agent_tool,
+        permission_mode=getattr(req, "permission_mode", None),
+        workspace_id=_ws_id,
+        org_id=_org_id if isinstance(_org_id, str) else None,
+        taint=_taint_summary,
+    )
+
+    # 1c. Declarative ABAC policies (fail closed if configured policy evaluation errors).
+    from openprogram.state.abac_policy import get_abac_policy_engine
+    from openprogram.state.authority import _sanitize_groups
+
+    _abac = get_abac_policy_engine()
+    try:
+        if _abac.has_active_policies():
+            _abac_actor = {
+                "principal_id": _auth_map.get("principal_id") or getattr(req, "principal_id", None),
+                "workspace_id": _ws_id,
+                "org_id": _org_id,
+                "role": _auth_map.get("role") or _auth_map.get("authority_tier") or "owner",
+                "groups": list(_sanitize_groups(_auth_map.get("groups"))),
+                "source": getattr(req, "source", None),
+            }
+            _abac_res = {
+                "tool": name,
+                "args_keys": sorted(str(k) for k in args.keys()) if isinstance(args, dict) else [],
+                "args": dict(args) if isinstance(args, dict) else {},
+            }
+            _abac_dec = _abac.evaluate(
+                actor=_abac_actor,
+                action="tool:execute",
+                resource=_abac_res,
+                context={
+                    "permission_mode": getattr(req, "permission_mode", None),
+                    "session_id": _req_sid,
+                    "taint": {
+                        "tier": _taint_summary.tier,
+                        "tainted": _taint_summary.tainted,
+                        "suspicious": _taint_summary.suspicious,
+                        "secret_bearing": _taint_summary.secret_bearing,
+                        "sink": _fw_decision.sink,
+                        "arg_matched": _fw_decision.arg_matched,
+                    },
+                },
+                workspace_id=_ws_id,
+                org_id=_org_id if isinstance(_org_id, str) else None,
+            )
+            if _abac_dec.effect == "deny":
+                _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id or "abac"
+                return _deny(
+                    refusal.rule_deny(name, args, _rule_lbl, _abac_dec.reason or "ABAC policy"),
+                    rule=_abac_dec.matched_rule_id,
+                )
+            if _abac_dec.effect == "require_approval":
+                _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id
+                return _ask_or_nobody(agent_tool, req, args, "ABAC_APPROVAL", "rule", _rule_lbl)
+    except Exception:
+        return _deny(
+            refusal.rule_deny(name, args, "abac_error", "ABAC policy evaluation unavailable"),
+            rule="abac_error",
+        )
+
+    # 1d. Zero-Trust Dataflow-Taint Firewall enforcement (across all modes including bypass).
+    if _fw_decision.action == "deny":
+        return _deny(
+            refusal.taint_firewall(
+                name,
+                args,
+                _fw_decision.reason,
+                sink=_fw_decision.sink or "unknown",
+                tier=_fw_decision.tier,
+            ),
+            rule=_fw_decision.rule_id,
+        )
+    if _fw_decision.action == "ask":
+        return _ask_or_nobody(
+            agent_tool,
+            req,
+            args,
+            "TAINT_FIREWALL_ASK",
+            "rule",
+            rule=_fw_decision.rule_id,
+        )
+
+    # 1e. Per-workspace MCP supply-chain quarantine enforcement (isolates tenants on shared process registry).
+    _mcp_srv = getattr(agent_tool, "_mcp_server", None)
+    if _mcp_srv:
+        from openprogram.state.mcp_supply_chain import get_mcp_supply_chain_store
+
+        _raw_mcp_tool = getattr(agent_tool, "_mcp_raw_tool_name", None) or (
+            name.split("__", 2)[2] if name.startswith("mcp__") and name.count("__") >= 2 else name
+        )
+        _ws_pin = get_mcp_supply_chain_store().get_pin(str(_mcp_srv), str(_raw_mcp_tool), workspace_id=_ws_id)
+        if _ws_pin is not None and _ws_pin.status != "pinned":
+            return _deny(
+                refusal.rule_deny(
+                    name,
+                    args,
+                    f"mcp_pin:{_ws_pin.status}",
+                    _ws_pin.quarantine_reason or f"MCP tool is {_ws_pin.status} in workspace {_ws_id}",
+                ),
+                rule=f"mcp_pin:{_ws_pin.status}",
+            )
 
     # 2. The owner's rules: deny > ask > allow.
     from openprogram.runtime.permissions.rule import rule_origin

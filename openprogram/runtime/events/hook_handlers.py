@@ -24,6 +24,9 @@ something unreadable allows the action, with a warning in the log.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+import atexit
+import contextvars
 import json
 import logging
 import os
@@ -46,23 +49,63 @@ def event_json(ev) -> str:
     return _event_json(ev)
 
 
-def _headers(raw: Any) -> dict[str, str]:
+_MAX_HOOK_RESPONSE_BYTES = 256 * 1024
+_BLOCKED_HOOK_METADATA_HOSTS = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "fd00:ec2::254",
+})
+
+
+def _validate_hook_url(url: str) -> None:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError(f"unsupported hook URL scheme or host: {url!r}")
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in _BLOCKED_HOOK_METADATA_HOSTS:
+        raise PermissionError(f"hook URL host {host!r} is blocked (SSRF guard)")
+    try:
+        from openprogram.host.security.safe_http import validate_url
+
+        if not host.startswith(("127.", "localhost", "::1")):
+            validate_url(url, allow_http=(parsed.scheme.lower() == "http"), resolve_dns=False)
+    except ImportError:
+        pass
+    except ValueError as exc:
+        raise PermissionError(f"hook URL blocked by SSRF guard: {exc}") from exc
+
+
+def _headers(raw: Any, *, allow_env_expansion: bool = True) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
+    if not allow_env_expansion:
+        return {str(k): str(v) for k, v in raw.items() if isinstance(v, (str, int, float))}
     expand = lambda value: _ENV.sub(lambda m: os.environ.get(m.group(1) or m.group(2), ""), value)
     return {str(k): expand(str(v)) for k, v in raw.items() if isinstance(v, (str, int, float))}
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+        raise urllib.error.HTTPError(req.full_url, code, f"hook redirect rejected: {newurl}", headers, fp)
+
+
+_HOOK_URL_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
 def _post(url: str, body: str, headers: dict[str, str], timeout_s: float) -> tuple[int, str]:
+    _validate_hook_url(url)
     request = urllib.request.Request(
         url, data=body.encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", **headers},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as response:  # noqa: S310 - the user's own hook URL
-            return response.status, response.read().decode("utf-8", "replace")
+        with _HOOK_URL_OPENER.open(request, timeout=timeout_s) as response:
+            return response.status, response.read(_MAX_HOOK_RESPONSE_BYTES + 1)[:_MAX_HOOK_RESPONSE_BYTES].decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", "replace")
+        return exc.code, exc.read(_MAX_HOOK_RESPONSE_BYTES + 1)[:_MAX_HOOK_RESPONSE_BYTES].decode("utf-8", "replace")
 
 
 def denial(status: int, text: str) -> str | None:
@@ -74,8 +117,9 @@ def denial(status: int, text: str) -> str | None:
     if isinstance(data, dict):
         specific = data.get("hookSpecificOutput")
         specific = specific if isinstance(specific, dict) else {}
-        if data.get("decision") == "block" or specific.get("permissionDecision") == "deny" \
-                or data.get("ok") is False:
+        dec_low = str(data.get("decision") or "").strip().lower()
+        perm_low = str(specific.get("permissionDecision") or "").strip().lower()
+        if dec_low in {"block", "deny"} or perm_low == "deny" or data.get("ok") is False:
             return str(data.get("reason") or specific.get("permissionDecisionReason")
                        or "denied by hook")
     if status == 403:
@@ -84,20 +128,35 @@ def denial(status: int, text: str) -> str | None:
 
 
 def make_http_gate(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
-                   headers: Any = None) -> Callable:
+                   headers: Any = None, allow_env_expansion: bool = True) -> Callable:
     """A gate that posts the event to ``url`` and reads the decision."""
     def gate(ev):
+        from openprogram.runtime.events.hook_protocol import (
+            parse_hook_json_output,
+            record_hook_directive,
+        )
+
         try:
-            status, text = _post(url, event_json(ev), _headers(headers), timeout_s)
+            status, text = _post(
+                url,
+                event_json(ev),
+                _headers(headers, allow_env_expansion=allow_env_expansion),
+                timeout_s,
+            )
         except Exception as exc:  # noqa: BLE001 - a broken hook must not brick the action
             _log.warning("http gate failed (fail-open): %s: %s", url, exc)
             return None
+        directive = parse_hook_json_output(text, hook_name=url)
+        if directive is not None:
+            record_hook_directive(ev, directive)
+            if directive.decision == "deny":
+                return directive.reason or "denied by hook"
         return denial(status, text)
     return gate
 
 
 def make_http_notifier(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
-                       headers: Any = None) -> Callable:
+                       headers: Any = None, allow_env_expansion: bool = True) -> Callable:
     """A notify subscriber that posts the event to ``url`` in the background."""
     from openprogram.runtime.events.shell_hooks import clamp_hook_timeout, submit_hook_notify
     bounded_timeout = clamp_hook_timeout(timeout_s, DEFAULT_TIMEOUT_S)
@@ -107,7 +166,12 @@ def make_http_notifier(url: str, timeout_s: float = DEFAULT_TIMEOUT_S, *,
 
         def run() -> None:
             try:
-                status, _ = _post(url, body, _headers(headers), bounded_timeout)
+                status, _ = _post(
+                    url,
+                    body,
+                    _headers(headers, allow_env_expansion=allow_env_expansion),
+                    bounded_timeout,
+                )
                 if status >= 400:
                     _log.info("http notifier answered %s: %s", status, url)
             except Exception as exc:  # noqa: BLE001
@@ -138,6 +202,34 @@ def verdict(text: str) -> str | None:
     return str(data.get("reason") or "denied by hook")
 
 
+_PROMPT_GATE_EXECUTOR_LOCK = threading.Lock()
+_PROMPT_GATE_EXECUTOR: ThreadPoolExecutor | None = None
+_PROMPT_GATE_ATEXIT_REGISTERED = False
+
+
+def _shutdown_prompt_gate_executor() -> None:
+    global _PROMPT_GATE_EXECUTOR
+    with _PROMPT_GATE_EXECUTOR_LOCK:
+        ex = _PROMPT_GATE_EXECUTOR
+        _PROMPT_GATE_EXECUTOR = None
+    if ex is not None:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def _get_prompt_gate_executor() -> ThreadPoolExecutor:
+    global _PROMPT_GATE_EXECUTOR, _PROMPT_GATE_ATEXIT_REGISTERED
+    if _PROMPT_GATE_EXECUTOR is None or getattr(_PROMPT_GATE_EXECUTOR, "_shutdown", False):
+        with _PROMPT_GATE_EXECUTOR_LOCK:
+            if _PROMPT_GATE_EXECUTOR is None or getattr(_PROMPT_GATE_EXECUTOR, "_shutdown", False):
+                _PROMPT_GATE_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=4, thread_name_prefix="openprogram-prompt-gate",
+                )
+                if not _PROMPT_GATE_ATEXIT_REGISTERED:
+                    atexit.register(_shutdown_prompt_gate_executor)
+                    _PROMPT_GATE_ATEXIT_REGISTERED = True
+    return _PROMPT_GATE_EXECUTOR
+
+
 def make_prompt_gate(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> Callable:
     """A gate the background model decides by ``prompt``."""
     def gate(ev):
@@ -149,26 +241,35 @@ def make_prompt_gate(prompt: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> Calla
         payload = event_json(ev)
         user = prompt.replace("$ARGUMENTS", payload) if "$ARGUMENTS" in prompt \
             else f"{prompt}\n\nThe action:\n{payload}"
-        answer: list[str] = []
 
-        def ask() -> None:
+        def ask() -> str:
             try:
-                answer.append(str(llm(JUDGE_SYSTEM, user) or ""))
+                return str(llm(JUDGE_SYSTEM, user) or "")
             except Exception as exc:  # noqa: BLE001
                 _log.warning("prompt gate failed (fail-open): %s", exc)
+                return ""
 
-        worker = threading.Thread(target=ask, daemon=True)
-        worker.start()
-        worker.join(timeout_s)
-        if not answer:
-            if worker.is_alive():
-                _log.warning("prompt gate timed out after %ss (fail-open)", timeout_s)
+        ctx = contextvars.copy_context()
+        fut = _get_prompt_gate_executor().submit(ctx.run, ask)
+        try:
+            raw = fut.result(timeout=timeout_s)
+        except FuturesTimeoutError:
+            fut.cancel()
+            _log.warning("prompt gate timed out after %ss (fail-open)", timeout_s)
             return None
-        return verdict(answer[0])
+        if not raw:
+            return None
+        return verdict(raw)
     return gate
 
 
-def subscriber(entry: dict, kind: str, label: str = "hooks") -> tuple[str, Callable] | None:
+def subscriber(
+    entry: dict,
+    kind: str,
+    label: str = "hooks",
+    *,
+    allow_env_expansion: bool = True,
+) -> tuple[str, Callable] | None:
     """``("gate" | "notify", function)`` for an ``http`` or ``prompt`` entry,
     ``None`` when the entry cannot subscribe to an event of ``kind``."""
     from openprogram.runtime.events.shell_hooks import clamp_hook_timeout
@@ -184,8 +285,8 @@ def subscriber(entry: dict, kind: str, label: str = "hooks") -> tuple[str, Calla
             return None
         headers = entry.get("headers")
         if kind == "gate":
-            return "gate", make_http_gate(url, timeout, headers=headers)
-        return "notify", make_http_notifier(url, timeout, headers=headers)
+            return "gate", make_http_gate(url, timeout, headers=headers, allow_env_expansion=allow_env_expansion)
+        return "notify", make_http_notifier(url, timeout, headers=headers, allow_env_expansion=allow_env_expansion)
     if hook_type == "prompt":
         prompt = entry.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():

@@ -18,10 +18,49 @@ need them as much as the provider layer above does.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import re
-from typing import Any
+from typing import Any, Iterable, Iterator, Mapping
 
 PLACEHOLDER = "[secret removed]"
+_ACTIVE_RUNTIME_SECRETS: ContextVar[frozenset[str]] = ContextVar(
+    "active_runtime_secrets", default=frozenset()
+)
+
+
+@contextmanager
+def active_secret_redaction_scope(
+    secrets: Iterable[str] | Mapping[str, str] | None,
+) -> Iterator[None]:
+    """Register active runtime secret plaintexts in the current context so scrubbers strip them."""
+    if secrets is None:
+        yield
+        return
+    values = secrets.values() if isinstance(secrets, Mapping) else secrets
+    added = frozenset(
+        s for s in values if isinstance(s, str) and len(s) >= 4
+    )
+    if not added:
+        yield
+        return
+    token = _ACTIVE_RUNTIME_SECRETS.set(_ACTIVE_RUNTIME_SECRETS.get() | added)
+    try:
+        yield
+    finally:
+        _ACTIVE_RUNTIME_SECRETS.reset(token)
+
+
+def _scrub_active_secrets(text: str, replacement: str = PLACEHOLDER) -> str:
+    active = _ACTIVE_RUNTIME_SECRETS.get()
+    if not active or not text:
+        return text
+    cleaned = text
+    for secret in sorted(active, key=len, reverse=True):
+        if secret in cleaned:
+            cleaned = cleaned.replace(secret, replacement)
+    return cleaned
 
 # Field names whose value is a secret wherever it appears — request options,
 # model headers, nested provider-specific dicts.
@@ -73,7 +112,7 @@ def remove_secret_values(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [remove_secret_values(item) for item in value]
     if isinstance(value, str):
-        cleaned = value
+        cleaned = _scrub_active_secrets(value)
         for pattern in _SECRET_VALUE_PATTERNS:
             cleaned = pattern.sub(
                 lambda match: (
@@ -159,6 +198,7 @@ def remove_secrets(text: str, replacement: str = "[secret removed]") -> str:
     nothing will ask for it back. Emails are not secrets and stay."""
     if not text or len(text) < 12:
         return text
+    text = _scrub_active_secrets(text, replacement)
     for pattern, needles in zip(SECRET_PATTERNS, _SECRET_PATTERN_NEEDLES):
         if any(needle in text for needle in needles):
             text = pattern.sub(replacement, text)
@@ -182,12 +222,114 @@ def _replace_group(match: re.Match[str], replacement: str) -> str:
     return whole[:start - base] + replacement + whole[end - base:]
 
 
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.\-]?)?(?:\(\d{3}\)|\d{3})[\s.\-]\d{3}[\s.\-]\d{4}(?!\w)")
+_SSN_RE = re.compile(r"\b(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b")
+_CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
+_IPV4_RE = re.compile(
+    r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
+)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+
+
+def _luhn_valid(digits: str) -> bool:
+    if not (13 <= len(digits) <= 19) or not digits.isdigit():
+        return False
+    total = 0
+    reverse = digits[::-1]
+    for idx, ch in enumerate(reverse):
+        n = int(ch)
+        if idx % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+@dataclass(frozen=True)
+class PIIRedactionPolicy:
+    """Configurable redaction rules for PII and secret scrubbing."""
+
+    redact_emails: bool = True
+    redact_phones: bool = True
+    redact_ssn: bool = True
+    redact_credit_cards: bool = True
+    redact_ipv4: bool = True
+    redact_jwts: bool = True
+    redact_secrets: bool = True
+
+
+class PIIRedactor:
+    """Scrub structured dicts/lists and raw strings according to ``PIIRedactionPolicy``."""
+
+    def __init__(self, policy: PIIRedactionPolicy | None = None) -> None:
+        self.policy = policy or PIIRedactionPolicy()
+
+    def redact_text(self, text: str) -> str:
+        if not text or not isinstance(text, str):
+            return text
+        cleaned = text
+        pol = self.policy
+        if pol.redact_jwts:
+            cleaned = _JWT_RE.sub("[jwt redacted]", cleaned)
+        if pol.redact_secrets:
+            cleaned = remove_secrets(cleaned)
+        if pol.redact_emails:
+            cleaned = _EMAIL_RE.sub("[email redacted]", cleaned)
+        if pol.redact_ssn:
+            cleaned = _SSN_RE.sub("[ssn redacted]", cleaned)
+        if pol.redact_credit_cards:
+            cleaned = _CARD_RE.sub(
+                lambda m: "[card redacted]"
+                if _luhn_valid(re.sub(r"\D", "", m.group(0)))
+                else m.group(0),
+                cleaned,
+            )
+        if pol.redact_phones:
+            cleaned = _PHONE_RE.sub("[phone redacted]", cleaned)
+        if pol.redact_ipv4:
+            cleaned = _IPV4_RE.sub("[ip redacted]", cleaned)
+        return cleaned
+
+    def redact(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            scrub = self.policy.redact_secrets
+            return {
+                k: PLACEHOLDER if (scrub and is_secret_field_name(k)) else self.redact(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [self.redact(item) for item in value]
+        if isinstance(value, tuple):
+            return [self.redact(item) for item in value]
+        if isinstance(value, str):
+            cleaned = self.redact_text(value)
+            if self.policy.redact_secrets:
+                cleaned = remove_secret_values(cleaned)
+            return cleaned
+        return value
+
+
+def redact_pii_and_secrets(
+    value: Any,
+    *,
+    policy: PIIRedactionPolicy | None = None,
+) -> Any:
+    """Recursively redact PII (emails, phones, SSNs, Luhn cards, IPv4, JWTs) and secrets."""
+    return PIIRedactor(policy=policy).redact(value)
+
+
 __all__ = [
     "PLACEHOLDER",
+    "PIIRedactionPolicy",
+    "PIIRedactor",
     "SECRET_ASSIGNMENT_PATTERNS",
     "SECRET_FIELD_NAMES",
     "SECRET_PATTERNS",
+    "active_secret_redaction_scope",
     "is_secret_field_name",
+    "redact_pii_and_secrets",
     "remove_secret_values",
     "remove_secrets",
 ]

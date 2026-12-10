@@ -12,14 +12,28 @@ learns installing it is possible.
 """
 from .client import (
     LanguageServer,
+    ServerSpec,
     ServerUnavailable,
     get_server,
+    get_warm_diagnostics,
+    list_server_specs,
+    register_server_spec,
     shutdown_all,
+    shutdown_idle_servers,
+    sync_warm_file,
+    unregister_server_spec,
 )
 
 __all__ = [
     "LanguageServer",
+    "ServerSpec",
     "ServerUnavailable",
     "get_server",
+    "get_warm_diagnostics",
+    "list_server_specs",
+    "register_server_spec",
     "shutdown_all",
+    "shutdown_idle_servers",
+    "sync_warm_file",
+    "unregister_server_spec",
 ]

@@ -144,25 +144,63 @@ def _ledger_file_lock(path: Path):
     return locking.advisory_lock(path.with_suffix(".lock"), reentrant=True)
 
 
-def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float]]:
-    """The node ids on the line ending at ``anchor`` and the time of the
-    latest compaction on it (reads before it no longer count)."""
+def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str]]]:
+    """The node ids on the line ending at ``anchor``, latest compaction time,
+    and node ids explicitly covered by an active compaction summary on it."""
     try:
         from openprogram.state.store.current import current_store
-        chain = current_store().get_branch(session_id, anchor) or []
+        store = current_store()
+        chain = store.get_branch(session_id, anchor) or []
     except Exception:
         return None
     if not chain:
         return None
+    branch_ids = {message.get("id") for message in chain if message.get("id")}
     since = 0.0
+    covered_ids: set[str] = set()
+
+    def _collect_summary(meta: dict, ts_fallback: object = 0) -> None:
+        nonlocal since
+        covers = meta.get("covers_ids") or ()
+        if covers and not (set(covers) & branch_ids):
+            return
+        for cid in covers:
+            if cid:
+                covered_ids.add(str(cid))
+        stamp = meta.get("compacted_at") or ts_fallback or 0
+        try:
+            since = max(since, float(stamp))
+        except (TypeError, ValueError):
+            pass
+
     for message in chain:
         if str(message.get("id") or "").startswith("summary_"):
-            stamp = message.get("timestamp") or (message.get("metadata") or {}).get("compacted_at") or 0
-            try:
-                since = max(since, float(stamp))
-            except (TypeError, ValueError):
-                pass
-    return {message.get("id") for message in chain}, since
+            meta = message.get("metadata") or message.get("extra") or {}
+            _collect_summary(meta, message.get("timestamp"))
+
+    # Compaction summaries are spliced as side branches, so also scan session nodes
+    # for active summaries whose covers_ids intersect this branch.
+    try:
+        nodes = store.get_nodes(session_id) or []
+    except Exception:
+        nodes = []
+    for node in nodes:
+        nid = getattr(node, "id", None) if not isinstance(node, dict) else node.get("id")
+        if not str(nid or "").startswith("summary_"):
+            continue
+        if isinstance(node, dict):
+            meta = node.get("metadata") or node.get("extra") or {}
+            pred = node.get("predecessor")
+            ts_val = node.get("timestamp")
+        else:
+            meta = getattr(node, "metadata", None) or {}
+            pred = getattr(node, "predecessor", None)
+            ts_val = getattr(node, "timestamp", None) or getattr(node, "created_at", None)
+        covers = meta.get("covers_ids") or ()
+        if (covers and (set(covers) & branch_ids)) or (not covers and pred in branch_ids):
+            _collect_summary(meta, ts_val)
+
+    return branch_ids, since, covered_ids
 
 
 def record_baseline(session_id: str, env: str, path: str, digest: str, size: int) -> Optional[dict]:
@@ -238,7 +276,7 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     line = _line_of(session_id, anchor)
     if line is None:
         return False, None
-    on_line, since = line
+    on_line, since, covered_ids = line
     key = path_key(path, env)
     import json
     found = None
@@ -253,8 +291,10 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
             entry = json.loads(raw)
         except ValueError:
             continue
+        node_id = entry.get("node")
         if (entry.get("path") == key and entry.get("env") == env
-                and entry.get("node") in on_line and float(entry.get("ts") or 0) > since):
+                and node_id in on_line and node_id not in covered_ids
+                and float(entry.get("ts") or 0) > since):
             found = entry
     return True, found
 

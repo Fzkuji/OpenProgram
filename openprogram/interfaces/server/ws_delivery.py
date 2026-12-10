@@ -8,7 +8,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from starlette.websockets import WebSocketDisconnect
 
@@ -17,6 +17,7 @@ _log = logging.getLogger(__name__)
 
 MAX_QUEUE_FRAMES = 256
 MAX_QUEUE_BYTES = 4 * 1024 * 1024
+DEFAULT_SEND_TIMEOUT_S = 15.0
 CRITICAL_RESERVE_FRAMES = 64
 CRITICAL_RESERVE_BYTES = 1024 * 1024
 CONTROL_RESERVE_FRAMES = 8
@@ -70,12 +71,36 @@ class _Frame:
     waiters: list[asyncio.Future[None]]
 
 
-def _frame_metadata(payload: str) -> tuple[str, tuple[str, ...]]:
-    """Classify a wire frame conservatively; unknown frames are critical."""
-    try:
-        envelope = json.loads(payload)
-    except (TypeError, ValueError):
-        return "critical", ("invalid",)
+@dataclass(frozen=True)
+class PreparedFrame:
+    """Single-parse frame envelope shared across WebSocket fan-out subscribers."""
+
+    payload: str
+    size: int
+    kind: Literal["critical", "append", "replace", "snapshot", "control", "transcript"]
+    key: tuple[str, ...]
+    envelope: dict[str, Any] | None
+    v3_dropped: bool
+
+
+def _is_v3_dropped_envelope(envelope: Any) -> bool:
+    if not isinstance(envelope, dict) or envelope.get("type") != "chat_response":
+        return False
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        return False
+    if data.get("type") in _V3_DROPPED_RESPONSES:
+        return True
+    event = data.get("event")
+    return (
+        data.get("type") == "stream_event"
+        and isinstance(event, dict)
+        and event.get("type") in _V3_DROPPED_STREAM_EVENTS
+    )
+
+
+def _frame_metadata_from_envelope(envelope: Any) -> tuple[str, tuple[str, ...]]:
+    """Classify a parsed wire frame conservatively; unknown frames are critical."""
     if not isinstance(envelope, dict):
         return "critical", ("unknown",)
 
@@ -189,6 +214,60 @@ def _frame_metadata(payload: str) -> tuple[str, tuple[str, ...]]:
     ):
         return "critical", (frame_type, session_id, entity_id)
     return "critical", (frame_type or "unknown", session_id, entity_id)
+
+
+def _frame_metadata(payload: str) -> tuple[str, tuple[str, ...]]:
+    """Classify a wire frame conservatively; unknown frames are critical."""
+    try:
+        envelope = json.loads(payload)
+    except (TypeError, ValueError):
+        return "critical", ("invalid",)
+    return _frame_metadata_from_envelope(envelope)
+
+
+def prepare_preencoded_frame(payload: str, *, envelope: dict[str, Any]) -> PreparedFrame:
+    """Build ``PreparedFrame`` from an already-encoded JSON payload and dict envelope without parsing."""
+    size = len(payload.encode("utf-8"))
+    kind, key = _frame_metadata_from_envelope(envelope)
+    return PreparedFrame(
+        payload=payload,
+        size=size,
+        kind=kind,  # type: ignore[arg-type]
+        key=key,
+        envelope=envelope,
+        v3_dropped=_is_v3_dropped_envelope(envelope),
+    )
+
+
+def prepare_frame(payload: str | dict[str, Any] | PreparedFrame) -> PreparedFrame:
+    """Parse and classify ``payload`` once for O(1)-per-subscriber broadcast fan-out."""
+    if isinstance(payload, PreparedFrame):
+        return payload
+    if isinstance(payload, dict):
+        encoded = json.dumps(payload, default=str)
+        return prepare_preencoded_frame(encoded, envelope=payload)
+    size = len(payload.encode("utf-8"))
+    try:
+        envelope = json.loads(payload)
+    except (TypeError, ValueError):
+        return PreparedFrame(
+            payload=payload,
+            size=size,
+            kind="critical",
+            key=("invalid",),
+            envelope=None,
+            v3_dropped=False,
+        )
+    env_dict = envelope if isinstance(envelope, dict) else None
+    kind, key = _frame_metadata_from_envelope(envelope)
+    return PreparedFrame(
+        payload=payload,
+        size=size,
+        kind=kind,  # type: ignore[arg-type]
+        key=key,
+        envelope=env_dict,
+        v3_dropped=_is_v3_dropped_envelope(envelope),
+    )
 
 
 def _text_frames_continue(old_data: dict, new_data: dict) -> bool:
@@ -313,22 +392,32 @@ class ReadParking:
 
         return end
 
-    def offer(self, payload: str) -> bool:
+    def offer(self, payload: str | PreparedFrame) -> bool:
         """True when this frame is parked instead of sent."""
         if not self._depth:
             return False
-        try:
-            envelope = json.loads(payload)
-        except ValueError:
-            return False
+        if isinstance(payload, PreparedFrame):
+            envelope = payload.envelope
+            raw_payload = payload.payload
+            size = payload.size
+            kind, key = payload.kind, payload.key
+        else:
+            raw_payload = payload
+            try:
+                envelope = json.loads(raw_payload)
+            except ValueError:
+                return False
+            if not isinstance(envelope, dict):
+                return False
+            size = len(raw_payload.encode("utf-8"))
+            kind, key = _frame_metadata_from_envelope(envelope)
         if not isinstance(envelope, dict) or not is_row_writing_frame(envelope):
             return False
         data = envelope.get("data") or {}
         session_id = str(data.get("session_id") or envelope.get("session_id") or "")
         if self._depth.get(session_id, 0) <= 0:
             return False
-        kind, key = _frame_metadata(payload)
-        frame = _Frame(payload, len(payload.encode("utf-8")), kind, key, time.monotonic(), [])  # type: ignore[arg-type]
+        frame = _Frame(raw_payload, size, kind, key, time.monotonic(), [])  # type: ignore[arg-type]
         parked = self._frames.setdefault(session_id, [])
         merged = _merge_adjacent(parked[-1], frame) if parked and kind == "append" else None
         if merged is not None:
@@ -373,6 +462,7 @@ class QueuedWebSocket:
         "_sender_task",
         "_closing",
         "_close_task",
+        "_send_timeout_s",
         "coalesced",
         "dropped",
         "send_failures",
@@ -380,9 +470,16 @@ class QueuedWebSocket:
         "recovery_mode",
         "_parking",
         "_transcript_gaps",
+        "_subscribed_sessions",
     )
 
-    def __init__(self, websocket: Any, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(
+        self,
+        websocket: Any,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        send_timeout_s: float = DEFAULT_SEND_TIMEOUT_S,
+    ) -> None:
         object.__setattr__(self, "_raw_websocket", websocket)
         object.__setattr__(self, "_loop", loop)
         object.__setattr__(self, "_queue", [])
@@ -392,6 +489,7 @@ class QueuedWebSocket:
         object.__setattr__(self, "_sender_task", None)
         object.__setattr__(self, "_closing", False)
         object.__setattr__(self, "_close_task", None)
+        object.__setattr__(self, "_send_timeout_s", send_timeout_s)
         object.__setattr__(self, "coalesced", 0)
         object.__setattr__(self, "dropped", 0)
         object.__setattr__(self, "send_failures", 0)
@@ -399,6 +497,44 @@ class QueuedWebSocket:
         object.__setattr__(self, "recovery_mode", None)
         object.__setattr__(self, "_parking", ReadParking(self._enqueue))
         object.__setattr__(self, "_transcript_gaps", set())
+        object.__setattr__(self, "_subscribed_sessions", None)
+
+    @property
+    def subscribed_sessions(self) -> frozenset[str] | None:
+        """Return the active session filter set, or ``None`` for all sessions."""
+        return self._subscribed_sessions
+
+    def subscribe_sessions(self, session_ids: Iterable[str] | None) -> None:
+        """Restrict broadcasts on this connection to ``session_ids`` (``None`` for all)."""
+        if session_ids is None:
+            object.__setattr__(self, "_subscribed_sessions", None)
+            return
+        object.__setattr__(
+            self,
+            "_subscribed_sessions",
+            frozenset(str(sid) for sid in session_ids if isinstance(sid, str) and sid),
+        )
+
+    def add_session_subscription(self, session_id: str) -> None:
+        if not session_id:
+            return
+        current = self._subscribed_sessions
+        if current is None:
+            # Wildcard already receives every session; do not silently narrow to one.
+            return
+        object.__setattr__(self, "_subscribed_sessions", current | {session_id})
+
+    def remove_session_subscription(self, session_id: str) -> None:
+        current = self._subscribed_sessions
+        if current is not None and session_id:
+            object.__setattr__(self, "_subscribed_sessions", current - {session_id})
+
+    def accepts_session(self, session_id: str | None) -> bool:
+        """Return whether broadcasts for ``session_id`` should be queued to this connection."""
+        subscribed = self._subscribed_sessions
+        if subscribed is None or not session_id:
+            return True
+        return session_id in subscribed
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._raw_websocket, name)
@@ -457,7 +593,7 @@ class QueuedWebSocket:
         """Park this session's row frames; call the result when the read is queued."""
         return self._parking.begin(session_id)
 
-    def enqueue_text_threadsafe(self, payload: str) -> bool:
+    def enqueue_text_threadsafe(self, payload: str | PreparedFrame) -> bool:
         if self._closing or self._loop.is_closed():
             return False
         try:
@@ -493,24 +629,25 @@ class QueuedWebSocket:
 
     def _enqueue(
         self,
-        payload: str,
+        payload: str | PreparedFrame,
         waiter: asyncio.Future[None] | None = None,
     ) -> bool:
         if self._closing:
             return False
-        if self._parking.offer(payload):
+        prepared = payload if isinstance(payload, PreparedFrame) else prepare_frame(payload)
+        if self._parking.offer(prepared):
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
             return True
-        if frame_is_for_older_clients(self, payload):
+        if getattr(self, "_history_protocol", 0) == 3 and prepared.v3_dropped:
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
             return True
-        kind, key = _frame_metadata(payload)
+        kind, key = prepared.kind, prepared.key
         frame = _Frame(
-            payload=payload,
-            size=len(payload.encode("utf-8")),
-            kind=kind,  # type: ignore[arg-type]
+            payload=prepared.payload,
+            size=prepared.size,
+            kind=kind,
             key=key,
             enqueued_at=time.monotonic(),
             waiters=[waiter] if waiter is not None else [],
@@ -609,7 +746,7 @@ class QueuedWebSocket:
                 self._resolve(frame)
             else:
                 kept.append(frame)
-        self._queue[:] = kept
+        self._queue = kept
         if session_id in self._transcript_gaps:
             return
         self._transcript_gaps.add(session_id)
@@ -670,7 +807,10 @@ class QueuedWebSocket:
                         self._transcript_gaps.discard(frame.key[1])
                     self._inflight = frame
                     try:
-                        await self._raw_websocket.send_text(frame.payload)
+                        await asyncio.wait_for(
+                            self._raw_websocket.send_text(frame.payload),
+                            timeout=self._send_timeout_s,
+                        )
                         self._resolve(frame)
                     except asyncio.CancelledError:
                         self._reject(frame, 1001)
@@ -737,15 +877,20 @@ class QueuedWebSocket:
                 waiter.set_exception(WebSocketDisconnect(code))
 
 
-def send_to_connection(ws: Any, payload: str, loop: asyncio.AbstractEventLoop | None) -> bool:
+def send_to_connection(
+    ws: Any,
+    payload: str | PreparedFrame,
+    loop: asyncio.AbstractEventLoop | None,
+) -> bool:
     """Thread-safe enqueue for managed sockets; retain test-double compatibility."""
     enqueue = getattr(ws, "enqueue_text_threadsafe", None)
     if callable(enqueue):
         return bool(enqueue(payload))
     if loop is None or loop.is_closed():
         return False
+    raw = payload.payload if isinstance(payload, PreparedFrame) else payload
     try:
-        asyncio.run_coroutine_threadsafe(ws.send_text(payload), loop)
+        asyncio.run_coroutine_threadsafe(ws.send_text(raw), loop)
     except Exception:
         return False
     return True

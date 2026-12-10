@@ -254,14 +254,41 @@ def delete(channel: str, account_id: str) -> None:
             raise OSError(f"channel account directory survived deletion: {folder}")
 
 
+def _decode_creds_bytes(raw: bytes | str, *, state_dir: Path) -> dict[str, Any]:
+    from openprogram.state.envelope import decrypt_bytes, is_envelope
+
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    parsed = json.loads(text) or {}
+    if isinstance(parsed, dict) and is_envelope(parsed):
+        opened = decrypt_bytes(parsed, state_dir=state_dir)
+        parsed = json.loads(opened.decode("utf-8")) or {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _encode_creds_bytes(creds: dict[str, Any], *, state_dir: Path) -> bytes:
+    from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+
+    plain = json.dumps(creds, indent=2).encode("utf-8")
+    if encrypt_secrets_enabled():
+        env = encrypt_bytes(plain, state_dir=state_dir)
+        return json.dumps(env, indent=2, ensure_ascii=False).encode("utf-8")
+    return plain
+
+
 def load_credentials(channel: str, account_id: str) -> dict[str, Any]:
     """Read credentials.json for an account. Returns {} if missing."""
+    from openprogram.state.envelope import EnvelopeDecryptionError
+    from openprogram.state.paths import get_state_dir
+
     path = account_credentials_path(channel, account_id)
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8")) or {}
-    except (OSError, json.JSONDecodeError):
+        return _decode_creds_bytes(path.read_bytes(), state_dir=get_state_dir())
+    except EnvelopeDecryptionError:
+        _log.warning("failed decrypting channel credentials at %s", path, exc_info=True)
+        return {}
+    except (OSError, UnicodeDecodeError, ValueError):
         return {}
 
 
@@ -279,10 +306,12 @@ def save_credentials(
         from openprogram.state.private_files import _private_atomic_write
         from openprogram.state.paths import get_state_dir
 
+        state_dir = get_state_dir()
+        payload = _encode_creds_bytes(creds, state_dir=state_dir)
         return _private_atomic_write(
             path,
-            lambda handle: handle.write(json.dumps(creds, indent=2).encode("utf-8")),
-            root=get_state_dir(),
+            lambda handle: handle.write(payload),
+            root=state_dir,
             expected_revision=expected_revision,
         )
 
@@ -295,23 +324,25 @@ def update_credentials(
     with _lock:
         path = account_credentials_path(channel, account_id)
         updated: dict[str, Any] = {}
+        from openprogram.state.envelope import EnvelopeDecryptionError
+        from openprogram.state.private_files import _private_atomic_update
+        from openprogram.state.paths import get_state_dir
+
+        state_dir = get_state_dir()
 
         def update(raw: bytes | None) -> bytes:
             nonlocal updated
             try:
-                value = json.loads(raw.decode("utf-8")) if raw is not None else {}
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                value = {}
-            if not isinstance(value, dict):
+                value = _decode_creds_bytes(raw, state_dir=state_dir) if raw is not None else {}
+            except EnvelopeDecryptionError:
+                raise
+            except (UnicodeDecodeError, ValueError):
                 value = {}
             value.update(patch)
             updated = value
-            return json.dumps(value, indent=2).encode("utf-8")
+            return _encode_creds_bytes(value, state_dir=state_dir)
 
-        from openprogram.state.private_files import _private_atomic_update
-        from openprogram.state.paths import get_state_dir
-
-        _private_atomic_update(path, update, root=get_state_dir())
+        _private_atomic_update(path, update, root=state_dir)
         return updated
 
 

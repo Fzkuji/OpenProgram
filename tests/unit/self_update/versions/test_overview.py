@@ -151,3 +151,31 @@ def test_undo_is_offered_only_for_commits_still_in_use(layout, monkeypatch):
 def test_undo_stays_offered_when_the_repository_cannot_say(layout, monkeypatch):
     monkeypatch.setattr(overview, "_on_local_line", lambda _layout: None)
     assert {item["id"]: item["can_undo_change"] for item in overview.read(layout)["versions"]}[C] is True
+
+
+def test_local_line_is_cached_until_local_ref_changes(layout, monkeypatch):
+    ref_file = layout.repo / ".git" / "refs" / "heads"
+    ref_file.mkdir(parents=True)
+    local_ref = ref_file / "local"
+    local_ref.write_text("1" * 40 + "\n", encoding="utf-8")
+
+    calls = 0
+
+    def fake_run(cmd, **_kwargs):
+        nonlocal calls
+        calls += 1
+        sha = local_ref.read_text(encoding="utf-8").strip()
+        return SimpleNamespace(returncode=0, stdout=f"{sha}\n{A[-12:] * 3}\n")
+
+    monkeypatch.setattr(overview.subprocess, "run", fake_run)
+    overview._local_line_cache.clear()
+
+    first = overview.read(layout)
+    second = overview.read(layout)
+    assert calls == 1
+    assert first["versions"] == second["versions"]
+
+    local_ref.write_text("2" * 40 + "\n", encoding="utf-8")
+    third = overview.read(layout)
+    assert calls == 2
+    assert isinstance(third["versions"], list)

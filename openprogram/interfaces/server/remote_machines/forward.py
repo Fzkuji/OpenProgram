@@ -21,7 +21,7 @@ import json
 import logging
 from typing import Any
 
-from openprogram.interfaces.server.remote_machines import links
+from openprogram.interfaces.server.remote_machines import links, mesh_bridge
 
 _log = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ def target(cmd: dict) -> tuple[str, dict] | None:
     action = cmd.get("action")
     if not isinstance(action, str) or action in ANSWERED_HERE:
         return None
-    machine_id = links.owner_of(cmd.get("session_id"))
+    machine_id = links.owner_of(cmd.get("session_id")) or mesh_bridge.mesh_owner_of(cmd.get("session_id"))
     sent = dict(cmd)
     project = links.split_project_key(cmd.get("project_id"))
     if project is not None:
@@ -59,12 +59,12 @@ def target(cmd: dict) -> tuple[str, dict] | None:
         sent["project_id"] = project[1]
     ids = cmd.get("session_ids")
     if machine_id is None and isinstance(ids, list) and ids:
-        owners = {links.owner_of(sid) for sid in ids}
+        owners = {links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid) for sid in ids}
         if len(owners) == 1 and None not in owners:
             machine_id = owners.pop()
     if machine_id is None:
         return None
-    if isinstance(cmd.get("session_id"), str):
+    if isinstance(cmd.get("session_id"), str) and cmd["session_id"]:
         links.claim(cmd["session_id"], machine_id)
     return machine_id, sent
 
@@ -117,16 +117,12 @@ class Upstream:
             return False
         routes, token = credential(machine)
         known = links.route_of(self.machine_id)
-        if known in routes:
-            routes = [known] + [route for route in routes if route != known]
-        for route in routes:
-            try:
-                self.socket = await links.open_socket(route, token)
-            except Exception:
-                continue
-            self.reader = asyncio.create_task(self._read(), name=f"remote-forward-{self.machine_id}")
-            return True
-        return False
+        try:
+            _, self.socket = await links.open_best_socket(routes, token, preferred=known)
+        except Exception:
+            return False
+        self.reader = asyncio.create_task(self._read(), name=f"remote-forward-{self.machine_id}")
+        return True
 
     async def _read(self) -> None:
         socket = self.socket
@@ -203,11 +199,29 @@ async def forward(page: Any, cmd: dict) -> bool:
     if found is None:
         return False
     machine_id, sent = found
+    from openprogram.host.machines import get_machine
+    from openprogram.host.machines.peer import is_paired
+
+    machine = get_machine(machine_id)
+    if (machine is None or not machine.enabled or not is_paired(machine)) and await asyncio.to_thread(
+        mesh_bridge.is_mesh_peer,
+        machine_id,
+    ):
+        handled = await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent)
+        if not handled:
+            from openprogram.interfaces.server import server as _s
+
+            await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
+        return True
+
     upstreams = _upstreams(page)
     upstream = upstreams.get(machine_id)
     if upstream is None:
         upstream = upstreams[machine_id] = Upstream(page, machine_id)
     if not await upstream.send(json.dumps(sent)):
+        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+            if await mesh_bridge.forward_ws_action_via_mesh(page, machine_id, sent):
+                return True
         from openprogram.interfaces.server import server as _s
         await _s._send_operation_error(page, cmd, code="machine_unreachable", scope="system")
     return True

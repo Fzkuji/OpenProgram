@@ -7,15 +7,53 @@ event bus (``ws.frame`` → server's WS forwarder).
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from dataclasses import asdict
 import logging
+from typing import Any, Literal
 
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import BaseModel, Field
 
 from openprogram.runtime.events import emit_ws_frame
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 _log = logging.getLogger(__name__)
+
+
+class CounterfactualReplayRequest(BaseModel):
+    fork_at_step: int = 0
+    override_model: str | None = None
+    override_prompt: str | None = None
+    override_tool_results: dict[str, Any] = Field(default_factory=dict)
+    override_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class LiveForkRequest(BaseModel):
+    fork_at_step: int = 0
+    mode: Literal["replay", "continue"] = "replay"
+    override_model: str | None = None
+    override_prompt: str | None = None
+    override_tool_results: dict[str, Any] = Field(default_factory=dict)
+    override_params: dict[str, Any] = Field(default_factory=dict)
+    sandbox_snapshot_id: str | None = None
+    sandbox_checkpoint_id: str | None = None
+
+
+class WorkflowSignalRequest(BaseModel):
+    signal_key: str
+    payload: Any = None
+
+
+def _openapi_body(model_cls: type[BaseModel]) -> dict[str, Any]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": model_cls.model_json_schema()}},
+        }
+    }
 
 
 def _execution_payload(execution, *, event_sequence: int | None = None, jobs_in=None):
@@ -58,14 +96,16 @@ def _execution_payload(execution, *, event_sequence: int | None = None, jobs_in=
 
 
 def _actor_and_session(request: Request):
+    from openprogram.interfaces.server.owner_auth import OwnerAuthState
     from openprogram.runtime.execution.control.submission import trusted_runtime_actor
 
     state = request.scope.get("state") if isinstance(request.scope, dict) else None
     bound_session = state.get("session_id") if isinstance(state, dict) else None
     actor = trusted_runtime_actor(request.scope, surface="rest")
-    if actor is None:
+    if actor is None and (not isinstance(state, dict) or "authority" not in state):
         auth_state = getattr(request.app.state, "owner_auth", None)
-        actor = getattr(auth_state, "authority", None)
+        if auth_state is not None and not isinstance(auth_state, OwnerAuthState):
+            actor = getattr(auth_state, "authority", None)
     return actor, bound_session if isinstance(bound_session, str) else None
 
 
@@ -419,3 +459,360 @@ def register(app):
         except Exception:
             return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
         return JSONResponse({"execution_id": execution_id, "events": [event.to_dict() for event in events]})
+
+    @app.get("/api/execution/{execution_id}/trajectory")
+    async def api_execution_trajectory(
+        execution_id: str,
+        request: Request,
+        format: str = "json",
+        include_audit: bool = False,
+    ):
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.trajectory import export_execution_trajectory
+
+        fmt = (format or "json").strip().lower()
+        if fmt not in {"json", "jsonl", "openai_eval"}:
+            return JSONResponse({"error": "invalid format; expected json, jsonl, or openai_eval"}, status_code=400)
+
+        store = default_store()
+        execution = await asyncio.to_thread(store.get_execution, execution_id)
+        actor, bound_session = _actor_and_session(request)
+        conv_sid = request.query_params.get("conversation_session_id")
+        if execution is None or not _authorize_read(actor, bound_session, execution, "execution.events", conv_sid):
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+        if include_audit and not _authorize_read(actor, bound_session, execution, "audit.read", conv_sid):
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+
+        bundle = await asyncio.to_thread(
+            export_execution_trajectory,
+            store,
+            execution_id,
+            include_audit=bool(include_audit),
+        )
+        if fmt == "jsonl":
+            return PlainTextResponse(bundle.to_jsonl(), media_type="application/x-ndjson")
+        if fmt == "openai_eval":
+            return JSONResponse({"execution_id": execution_id, "messages": bundle.to_openai_eval_messages()})
+        return JSONResponse(bundle.to_dict())
+
+    @app.post("/api/execution/{execution_id}/counterfactual", openapi_extra=_openapi_body(CounterfactualReplayRequest))
+    async def api_execution_counterfactual(execution_id: str, request: Request):
+        import json as _json
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.counterfactual import (
+            CounterfactualOverride,
+            CounterfactualReplayEngine,
+        )
+        from openprogram.runtime.execution.trajectory import export_execution_trajectory
+
+        raw = await request.body()
+        try:
+            body = _json.loads(raw) if raw and raw.strip() else {}
+        except ValueError as exc:
+            return JSONResponse({"error": f"invalid JSON: {exc}"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+
+        raw_fork = body.get("fork_at_step", 0)
+        if isinstance(raw_fork, bool):
+            return JSONResponse({"error": "fork_at_step must be a non-negative integer"}, status_code=400)
+        try:
+            fork_at_step = int(raw_fork if raw_fork is not None else 0)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "fork_at_step must be a non-negative integer"}, status_code=400)
+        if fork_at_step < 0:
+            return JSONResponse({"error": "fork_at_step must be >= 0"}, status_code=400)
+
+        override_model = body.get("override_model")
+        if override_model is not None and not isinstance(override_model, str):
+            return JSONResponse({"error": "override_model must be a string"}, status_code=400)
+        override_prompt = body.get("override_prompt")
+        if override_prompt is not None and not isinstance(override_prompt, str):
+            return JSONResponse({"error": "override_prompt must be a string"}, status_code=400)
+        raw_results = body.get("override_tool_results")
+        if raw_results is not None and not isinstance(raw_results, dict):
+            return JSONResponse({"error": "override_tool_results must be a JSON object"}, status_code=400)
+        override_tool_results: dict[int | str, Any] = {}
+        for k, v in (raw_results or {}).items():
+            if isinstance(k, bool):
+                return JSONResponse({"error": "override_tool_results keys must be step indices or tool names"}, status_code=400)
+            if isinstance(k, int):
+                if k < 0:
+                    return JSONResponse({"error": "override_tool_results step indices must be >= 0"}, status_code=400)
+                override_tool_results[k] = v
+                continue
+            if not isinstance(k, str) or not k.strip():
+                return JSONResponse({"error": "override_tool_results keys must be non-empty strings or ints"}, status_code=400)
+            stripped_k = k.strip()
+            if stripped_k.startswith("-") and stripped_k[1:].isdigit():
+                return JSONResponse({"error": "override_tool_results step indices must be >= 0"}, status_code=400)
+            override_tool_results[int(stripped_k) if stripped_k.isdigit() else stripped_k] = v
+        raw_params = body.get("override_params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return JSONResponse({"error": "override_params must be a JSON object"}, status_code=400)
+
+        store = default_store()
+        execution = await asyncio.to_thread(store.get_execution, execution_id)
+        actor, bound_session = _actor_and_session(request)
+        conv_sid = request.query_params.get("conversation_session_id")
+        if execution is None or not _authorize_read(actor, bound_session, execution, "execution.events", conv_sid):
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+
+        baseline = await asyncio.to_thread(
+            export_execution_trajectory,
+            store,
+            execution_id,
+            include_audit=False,
+        )
+        override = CounterfactualOverride(
+            fork_at_step=fork_at_step,
+            override_model=override_model,
+            override_prompt=override_prompt,
+            override_tool_results=override_tool_results,
+            override_params=dict(raw_params or {}),
+        )
+        cf_bundle, diff = await CounterfactualReplayEngine().replay(baseline, override)
+        return JSONResponse({
+            "bundle": cf_bundle.to_dict(),
+            "diff": asdict(diff),
+        })
+
+    @app.post("/api/execution/{execution_id}/signal", openapi_extra=_openapi_body(WorkflowSignalRequest))
+    async def api_execution_signal(execution_id: str, request: Request):
+        import json as _json
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.recovery.effects import EffectStore
+        from openprogram.runtime.execution.run_control.records import _TERMINAL_STATUSES
+        from openprogram.runtime.execution.workflows import DurableWorkflowRuntime
+
+        raw = await request.body()
+        try:
+            body = _json.loads(raw) if raw and raw.strip() else {}
+        except ValueError as exc:
+            return JSONResponse({"error": f"invalid JSON: {exc}"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+
+        signal_key = str(body.get("signal_key") or "").strip()
+        if not signal_key:
+            return JSONResponse({"error": "signal_key is required"}, status_code=400)
+
+        store = default_store()
+        execution = await asyncio.to_thread(store.get_execution, execution_id)
+        actor, bound_session = _actor_and_session(request)
+        conv_sid = request.query_params.get("conversation_session_id")
+        if execution is None or not _authorize_read(actor, bound_session, execution, "execution.steer", conv_sid):
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+
+        status_value = str(getattr(getattr(execution, "status", None), "value", getattr(execution, "status", "")) or "")
+        if status_value in _TERMINAL_STATUSES:
+            return JSONResponse(
+                {"error": "execution already terminal", "status": status_value},
+                status_code=409,
+            )
+
+        attempt_id = execution.current_attempt_id
+        if not attempt_id and hasattr(store, "list_attempts"):
+            attempts = await asyncio.to_thread(store.list_attempts, execution_id)
+            attempt_id = attempts[-1].attempt_id if attempts else None
+        if not attempt_id:
+            return JSONResponse({"error": "execution has no active or prior attempt"}, status_code=409)
+
+        workflow = DurableWorkflowRuntime(
+            EffectStore(store),
+            execution_id=execution_id,
+            attempt_id=attempt_id,
+        )
+
+        def _record_signal():
+            delivered = workflow.deliver_signal(signal_key, payload=body.get("payload"))
+            store.append_audit_event(
+                execution_id=execution_id,
+                actor=actor or {},
+                action="execution.signal",
+                result="delivered",
+                surface="rest",
+                payload={"signal_key": signal_key, "effect_id": delivered.effect_id},
+            )
+            return delivered
+
+        effect = await asyncio.to_thread(_record_signal)
+        from openprogram.runtime.execution.workflow_engine import get_workflow_engine
+
+        resume_state = get_workflow_engine().notify_signal(execution_id, signal_key)
+        emit_ws_frame({
+            "type": "execution_signal_delivered",
+            "execution_id": execution_id,
+            "session_id": execution.session_id,
+            "signal_key": signal_key,
+            "effect_id": effect.effect_id,
+            "workflow_resume": resume_state,
+        })
+        return JSONResponse({
+            "ok": True,
+            "execution_id": execution_id,
+            "signal_key": signal_key,
+            "effect_id": effect.effect_id,
+            "workflow_resume": resume_state,
+        })
+
+    async def _handle_fork_live(execution_id: str, request: Request):
+        import json as _json
+        from openprogram.interfaces.server.rbac import authorize_route_actor
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.counterfactual import fork_execution_live
+
+        actor, _, err_code = authorize_route_actor(request, "executions:write")
+        if err_code:
+            return JSONResponse(
+                {"error": "unauthorized" if err_code == 401 else "forbidden"},
+                status_code=err_code,
+            )
+
+        raw = await request.body()
+        try:
+            body = _json.loads(raw) if raw and raw.strip() else {}
+        except ValueError as exc:
+            return JSONResponse({"error": f"invalid JSON: {exc}"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+        try:
+            req_model = LiveForkRequest.model_validate(body)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if req_model.fork_at_step < 0:
+            return JSONResponse({"error": "fork_at_step must be >= 0"}, status_code=400)
+
+        store = default_store()
+        execution = await asyncio.to_thread(store.get_execution, execution_id)
+        if execution is None:
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+        _, bound_session = _actor_and_session(request)
+        if bound_session is not None and bound_session != execution.session_id:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        if (
+            isinstance(actor, dict)
+            and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+            and "*" not in (actor.get("scopes") or ())
+        ):
+            from openprogram.runtime.execution.projections.public import project_id_for_session
+
+            bound_ws = actor.get("workspace_id")
+            if isinstance(bound_ws, str) and bound_ws:
+                exec_ws = project_id_for_session(execution.session_id)
+                if exec_ws != bound_ws:
+                    return JSONResponse({"error": "forbidden"}, status_code=403)
+        elif not _authorize_read(actor, bound_session, execution, "execution.fork"):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+
+        override_tools: dict[str | int, Any] = {}
+        for k, v in (req_model.override_tool_results or {}).items():
+            ks = str(k).strip()
+            override_tools[int(ks) if ks.isdigit() else ks] = v
+
+        eff_snapshot_id = req_model.sandbox_snapshot_id
+        forked_sandbox_doc: dict[str, Any] | None = None
+        if req_model.sandbox_checkpoint_id:
+            from openprogram.operations.sandbox_manager import get_sandbox_manager
+            from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+            from openprogram.state.sandbox_images import get_sandbox_image_store
+
+            caller_ws: str | None = None
+            if (
+                isinstance(actor, dict)
+                and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+                and "*" not in (actor.get("scopes") or ())
+            ):
+                caller_ws = str(actor.get("workspace_id") or "") or None
+            ckpt = await asyncio.to_thread(
+                get_sandbox_image_store().get_checkpoint,
+                req_model.sandbox_checkpoint_id,
+                workspace_id=caller_ws,
+            )
+            if ckpt is None:
+                return JSONResponse(
+                    {"error": "sandbox_checkpoint_not_found", "checkpoint_id": req_model.sandbox_checkpoint_id},
+                    status_code=404,
+                )
+            try:
+                fork_res = await asyncio.to_thread(
+                    get_sandbox_manager().fork_live_sandbox,
+                    str(ckpt["sandbox_id"]),
+                    checkpoint_id=str(ckpt["checkpoint_id"]),
+                    workspace_id=str(ckpt["workspace_id"]),
+                )
+            except FileNotFoundError:
+                return JSONResponse({"error": "sandbox_checkpoint_not_found"}, status_code=404)
+            forked_sandbox_doc = fork_res.get("sandbox")
+            if not eff_snapshot_id and ckpt.get("fs_snapshot_id"):
+                eff_snapshot_id = str(ckpt["fs_snapshot_id"])
+
+        try:
+            result = await fork_execution_live(
+                execution_id,
+                store=store,
+                fork_at_step=req_model.fork_at_step,
+                override_tool_results=override_tools,
+                override_model=req_model.override_model,
+                override_prompt=req_model.override_prompt,
+                override_params=dict(req_model.override_params or {}),
+                mode=req_model.mode,
+                actor=actor if isinstance(actor, dict) else None,
+                sandbox_snapshot_id=eff_snapshot_id,
+            )
+        except KeyError:
+            if forked_sandbox_doc is not None and forked_sandbox_doc.get("sandbox_id"):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        get_sandbox_manager().delete_sandbox,
+                        str(forked_sandbox_doc["sandbox_id"]),
+                        workspace_id=str(forked_sandbox_doc.get("workspace_id") or caller_ws or ""),
+                    )
+            return JSONResponse({"error": "not_found", "execution_id": execution_id}, status_code=404)
+        except ValueError as exc:
+            if forked_sandbox_doc is not None and forked_sandbox_doc.get("sandbox_id"):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        get_sandbox_manager().delete_sandbox,
+                        str(forked_sandbox_doc["sandbox_id"]),
+                        workspace_id=str(forked_sandbox_doc.get("workspace_id") or caller_ws or ""),
+                    )
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception:
+            if forked_sandbox_doc is not None and forked_sandbox_doc.get("sandbox_id"):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        get_sandbox_manager().delete_sandbox,
+                        str(forked_sandbox_doc["sandbox_id"]),
+                        workspace_id=str(forked_sandbox_doc.get("workspace_id") or caller_ws or ""),
+                    )
+            raise
+        if forked_sandbox_doc is not None:
+            result = {**result, "forked_sandbox": forked_sandbox_doc}
+
+        def _audit_fork():
+            store.append_audit_event(
+                execution_id=execution_id,
+                actor=actor or {},
+                action="execution.fork_live",
+                result="created",
+                surface="rest",
+                payload={
+                    "branch_execution_id": result["branch_execution_id"],
+                    "fork_at_step": req_model.fork_at_step,
+                    "mode": req_model.mode,
+                },
+            )
+
+        await asyncio.to_thread(_audit_fork)
+        return JSONResponse({"ok": True, **result})
+
+    @app.post("/api/execution/{execution_id}/fork-live", openapi_extra=_openapi_body(LiveForkRequest))
+    async def api_execution_fork_live(execution_id: str, request: Request):
+        return await _handle_fork_live(execution_id, request)
+
+    @app.post("/api/executions/{execution_id}/fork-live", openapi_extra=_openapi_body(LiveForkRequest))
+    async def api_executions_fork_live_alias(execution_id: str, request: Request):
+        return await _handle_fork_live(execution_id, request)

@@ -11,9 +11,11 @@ deliver ``session/cancel`` and permission answers while a turn runs.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import threading
+import weakref
 from typing import Any, Callable, IO
 
 _log = logging.getLogger(__name__)
@@ -49,6 +51,8 @@ class Connection:
         reader: IO[str],
         writer: IO[str],
         handler: Callable[[str, dict], Any],
+        *,
+        max_workers: int = 32,
     ) -> None:
         self._reader = reader
         self._writer = writer
@@ -57,7 +61,31 @@ class Connection:
         self._next_id = 0
         self._pending: dict[int, tuple[threading.Event, list]] = {}
         self._lock = threading.Lock()
-        self._workers: list[threading.Thread] = []
+        self._max_workers = max(1, int(max_workers))
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._closed = False
+        self._futures: set[concurrent.futures.Future] = set()
+
+    def _get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ACP connection is closed")
+            if self._executor is None:
+                executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=self._max_workers,
+                    thread_name_prefix="acp-rpc",
+                )
+                weakref.finalize(self, executor.shutdown, wait=False, cancel_futures=False)
+                self._executor = executor
+            return self._executor
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=False)
 
     # -- outgoing ---------------------------------------------------------
 
@@ -136,37 +164,45 @@ class Connection:
                     slot.append(("result", msg.get("result") or {}))
                 ev.set()
             return
-        # An incoming request or notification: serve it off-thread so the
-        # reader keeps draining (cancel must arrive during a live prompt).
-        t = threading.Thread(target=self._serve_one, args=(msg,), daemon=True)
-        self._workers.append(t)
-        t.start()
+        # An incoming request or notification: serve it on a bounded worker
+        # pool so the reader keeps draining without unbounded thread creation.
+        fut = self._get_executor().submit(self._serve_one, msg)
+        with self._lock:
+            self._futures.add(fut)
+        fut.add_done_callback(self._release_future)
+
+    def _release_future(self, fut: concurrent.futures.Future) -> None:
+        with self._lock:
+            self._futures.discard(fut)
 
     def serve_forever(self) -> None:
         """Read until EOF. Returns when the client closes the stream."""
-        for line in self._reader:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except Exception:
-                self._send({"jsonrpc": "2.0", "id": None,
-                            "error": {"code": PARSE_ERROR,
-                                      "message": "invalid JSON"}})
-                continue
-            if not isinstance(msg, dict):
-                continue
-            self._dispatch(msg)
-        # The client is gone: nothing will answer what we asked it, so the
-        # waiters fail now instead of at their timeout.
-        with self._lock:
-            pending = list(self._pending.values())
-        for ev, slot in pending:
-            if not ev.is_set():
-                slot.append(("error", {"code": INTERNAL_ERROR,
-                                       "message": "the client disconnected"}))
-                ev.set()
-        # Let in-flight turns finish writing before the process exits.
-        for t in list(self._workers):
-            t.join(timeout=5.0)
+        try:
+            for line in self._reader:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    self._send({"jsonrpc": "2.0", "id": None,
+                                "error": {"code": PARSE_ERROR,
+                                          "message": "invalid JSON"}})
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                self._dispatch(msg)
+        finally:
+            # The client is gone: nothing will answer what we asked it, so the
+            # waiters fail now instead of at their timeout.
+            with self._lock:
+                pending = list(self._pending.values())
+                active = list(self._futures)
+            for ev, slot in pending:
+                if not ev.is_set():
+                    slot.append(("error", {"code": INTERNAL_ERROR,
+                                           "message": "the client disconnected"}))
+                    ev.set()
+            if active:
+                concurrent.futures.wait(active, timeout=5.0)
+            self.close()

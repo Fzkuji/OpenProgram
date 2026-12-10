@@ -375,3 +375,18 @@ def test_create_worktree_rejects_invalid_pr_ref(isolated_state, repo):
     mgr = WorktreeManager()
     with pytest.raises(WorktreeError, match="pr_ref_error"):
         mgr.create_worktree(str(repo), pr="not-a-pr")
+
+
+def test_create_worktree_rolls_back_git_artifacts_on_save_failure(isolated_state, repo, monkeypatch):
+    from openprogram.state.worktree import manager as wt_mgr
+
+    mgr = WorktreeManager()
+    monkeypatch.setattr(wt_mgr, "save_worktree", lambda _wt: (_ for _ in ()).throw(RuntimeError("disk full")))
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        mgr.create_worktree(str(repo), label="rollback-probe", branch_name="op/wt/rollback-probe")
+
+    rc, branches, _ = wt_mgr._run_git("branch", "--list", "op/wt/rollback-probe", cwd=str(repo))
+    assert rc == 0 and branches.strip() == ""
+    rc_wt, wt_list, _ = wt_mgr._run_git("worktree", "list", "--porcelain", cwd=str(repo))
+    assert rc_wt == 0 and "rollback-probe" not in wt_list

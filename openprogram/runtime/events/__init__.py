@@ -35,6 +35,13 @@ from openprogram.runtime.events.shell_hooks import (
     install_config_hooks,
     make_shell_gate,
     make_shell_notifier,
+    reload_config_hooks,
+)
+from openprogram.runtime.events.rule_engine import (
+    EventRule,
+    ProactiveRuleEngine,
+    load_rules_from_config,
+    matches_condition,
 )
 from openprogram.runtime.events.tool_gate import (
     ToolGate,
@@ -51,7 +58,8 @@ __all__ = [
     "make_event",
     "EVENTS", "EventSpec",
     "DEFAULT_SHELL_TIMEOUT_S", "install_config_hooks", "make_shell_gate",
-    "make_shell_notifier",
+    "make_shell_notifier", "reload_config_hooks",
+    "EventRule", "ProactiveRuleEngine", "load_rules_from_config", "matches_condition",
     "ToolGate", "ToolGateDenied", "decide_tool_gate", "decide_tool_gate_detail",
     "register_tool_gate",
     "install_event_bridges", "translate_auth_event",

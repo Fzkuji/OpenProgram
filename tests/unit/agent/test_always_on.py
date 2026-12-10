@@ -2004,9 +2004,11 @@ def test_the_write_gate_of_normal_turns_keeps_its_exact_names(tmp_path):
 
     (tmp_path / ".env").write_text("x")
     (tmp_path / "link").symlink_to(tmp_path / ".env")
-    assert check_path_safety(str(tmp_path / "link"), [str(tmp_path)])["safe"]
-    assert check_path_safety(str(tmp_path / ".Git" / "x"), [str(tmp_path)])["safe"]
-    assert check_path_safety(str(tmp_path / ".openprogram-dev" / "x"), [str(tmp_path)])["safe"]
+    (tmp_path / "ok.txt").write_text("ok")
+    assert check_path_safety(str(tmp_path / "ok.txt"), [str(tmp_path)])["safe"]
+    assert not check_path_safety(str(tmp_path / "link"), [str(tmp_path)])["safe"]
+    assert not check_path_safety(str(tmp_path / ".Git" / "x"), [str(tmp_path)])["safe"]
+    assert not check_path_safety(str(tmp_path / ".openprogram-dev" / "x"), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(tmp_path / ".env"), [str(tmp_path)])["safe"]
 
 

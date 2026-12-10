@@ -104,21 +104,31 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
         }
 
     if t == "tool_execution_update":
-        # Only one kind of progress reaches the chat this way: the MCP App
-        # view of a call still running (extensions/mcp/apps.py), so its card
-        # shows the view with the input before the result lands.
-        app = app_view(getattr(getattr(ev, "partial_result", None), "details", None))
-        if app is None:
+        partial = getattr(ev, "partial_result", None)
+        app = app_view(getattr(partial, "details", None))
+        if app is not None:
+            return {
+                "type": "chat_response",
+                "data": {"type": "stream_event",
+                         "session_id": cid,
+                         "msg_id": req.user_msg_id,
+                         "event": {"type": "tool_view",
+                                   "tool": getattr(ev, "tool_name", "?"),
+                                   "tool_call_id": getattr(ev, "tool_call_id", None),
+                                   "mcp_app": app}},
+            }
+        delta_text = stringify_tool_result(partial) if partial is not None else ""
+        if not delta_text:
             return None
         return {
             "type": "chat_response",
             "data": {"type": "stream_event",
                      "session_id": cid,
                      "msg_id": req.user_msg_id,
-                     "event": {"type": "tool_view",
+                     "event": {"type": "tool_output_delta",
                                "tool": getattr(ev, "tool_name", "?"),
                                "tool_call_id": getattr(ev, "tool_call_id", None),
-                               "mcp_app": app}},
+                               "delta": delta_text}},
         }
 
     if t == "tool_execution_end":

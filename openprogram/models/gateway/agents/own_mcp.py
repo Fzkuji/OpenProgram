@@ -75,7 +75,8 @@ OFFERS: tuple[Offer, ...] = (
           "Memory shared by every agent: your preferences, rules and what each project needs, kept in "
           "OpenProgram.", opt_in=False),
     Offer("sessions", "OpenProgram Sessions",
-          "Search and read what was said in every agent's sessions on this computer."),
+          "Search, read, create, manage, stop, and send messages to any agent session on this computer "
+          "(OpenProgram, Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek Harness, Hermes)."),
     Offer("settings", "OpenProgram Settings",
           "Read how OpenProgram is set up and change an agent's model or a model setting when you ask."),
     Offer("artifacts", "OpenProgram Artifacts", "Publish pages and files the agent made, and read them back."),

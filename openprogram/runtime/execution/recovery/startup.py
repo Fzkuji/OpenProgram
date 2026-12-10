@@ -41,6 +41,7 @@ class StartupRecoveryResult:
     effects_applied: int = 0
     waits_reclaimed: int = 0
     waits_expired: int = 0
+    workflows_reconciled: int = 0
 
 
 def recover_execution_startup(*, control_service=None) -> StartupRecoveryResult:
@@ -74,9 +75,32 @@ def recover_execution_startup(*, control_service=None) -> StartupRecoveryResult:
     # process-local question callback.
     _recover_wait_outcomes(control_service)
     from ..event_effects import ExecutionEventEffects
+    from ..workflow_engine import WorkflowEngine, WorkflowRegistry, WorkflowStateStore
+    from openprogram.state.backend_adapter import (
+        distributed_coordination_enabled,
+        get_state_backend_adapter,
+    )
+    from openprogram.state.relational import configured_relational_dialect, open_relational_store
 
     effects_applied = ExecutionEventEffects(control_service.executions).catch_up()
+    wf_state_path = control_service.executions.path.parent / "workflows.sqlite"
+    workflows_reconciled = 0
+    is_pg = configured_relational_dialect() == "postgres"
+    if is_pg or wf_state_path.exists():
+        rel_store = open_relational_store("workflow_state", wf_state_path) if is_pg else None
+        wf_store = WorkflowStateStore(wf_state_path, relational=rel_store)
+        lock_adapter = get_state_backend_adapter() if distributed_coordination_enabled() else None
+        try:
+            workflows_reconciled = WorkflowEngine(
+                registry=WorkflowRegistry(),
+                state_store=wf_store,
+                execution_store=control_service.executions,
+                lock_adapter=lock_adapter,
+            ).reconcile_startup()
+        finally:
+            wf_store.close()
     return StartupRecoveryResult(
         canonical=canonical, effects_applied=effects_applied,
         waits_reclaimed=waits_reclaimed, waits_expired=waits_expired,
+        workflows_reconciled=workflows_reconciled,
     )

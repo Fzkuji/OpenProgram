@@ -564,6 +564,30 @@ def list_deleted(
     return newest_first(records)
 
 
+def _validate_restore_paths(root: Path, source: str, destination: str) -> None:
+    """Validate that restore source lives inside ``root/items`` and destination is not protected."""
+    items_root = os.path.realpath(root / "items")
+    real_source = os.path.realpath(source)
+    if real_source == items_root or not real_source.startswith(items_root + os.sep):
+        raise ValueError(f"trash restore source escapes items root: {source!r}")
+    if os.path.islink(source):
+        raise ValueError(f"trash restore source must not be a symlink: {source!r}")
+
+    from openprogram.host.sandbox import _glob_to_regex, _regex_path, protected_writes
+    from openprogram.state.sandbox_settings import DEFAULT_DENY_READ
+
+    real_dest = os.path.realpath(destination)
+    dest_dir = os.path.dirname(real_dest) or real_dest
+    reason = protected_writes.denial(real_dest, cwd=dest_dir, roots=[])
+    if reason:
+        raise ValueError(f"refusing to restore into protected path: {reason}")
+    norm_dest = _regex_path(real_dest)
+    for pattern in (*protected_writes.name_globs(), *DEFAULT_DENY_READ):
+        rx = _glob_to_regex(pattern)
+        if rx and re.match(rx, norm_dest):
+            raise ValueError(f"refusing to restore into protected or denied path: {destination!r}")
+
+
 def restore_deleted(
     entry_id: str,
     *,
@@ -581,6 +605,7 @@ def restore_deleted(
         raise KeyError(entry_id)
     source = str(entry["trash_path"])
     destination = str(entry["original_path"])
+    _validate_restore_paths(root, source, destination)
     if _exists(destination):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
     if not _exists(source):

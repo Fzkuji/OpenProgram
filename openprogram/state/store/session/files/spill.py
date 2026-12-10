@@ -37,6 +37,7 @@ NODE_RENDER_CAP = int(os.environ.get("OPENPROGRAM_NODE_RENDER_CAP", "32000"))
 # around its tool calls. 0 means unknown.
 _window_tokens: ContextVar[int] = ContextVar("tool_result_window_tokens", default=0)
 _output_weight: ContextVar[int] = ContextVar("tool_result_output_weight", default=0)
+_occupancy_ratio: ContextVar[float] = ContextVar("tool_result_occupancy_ratio", default=0.0)
 
 # How much one tool result may weigh when the model declares nothing
 # (``Model.tool_output_weight``), as Codex's default ``truncation_policy``
@@ -57,30 +58,49 @@ HEAD_SHARE = 0.6
 _NOTE_ROOM = 150
 
 
-def result_cap(tool_cap: Any = None) -> int:
+def result_cap(tool_cap: Any = None, *, occupancy_ratio: float | None = None) -> int:
     """How much a stored tool result may weigh (``state.store.session.weight``): the
     model's ``tool_output_weight`` (``DEFAULT_TOOL_OUTPUT_WEIGHT`` when it
-    declares none), at most ``WINDOW_SHARE`` of its window, and at most
-    ``tool_cap`` when the tool declared a smaller one."""
+    declares none), at most ``WINDOW_SHARE`` of its window, scaled down under
+    high context occupancy, and at most ``tool_cap`` when the tool declared a smaller one."""
     cap = _output_weight.get() or DEFAULT_TOOL_OUTPUT_WEIGHT
     window = _window_tokens.get()
     if window > 0:
         cap = min(cap, int(window * WINDOW_SHARE))
+    occ_raw = _occupancy_ratio.get() if occupancy_ratio is None else occupancy_ratio
+    occ = max(0.0, min(1.0, float(occ_raw or 0.0)))
+    if occ >= 0.85:
+        cap = min(cap, max(min(cap, 512), int(cap * 0.35)))
+    elif occ >= 0.70:
+        cap = min(cap, max(min(cap, 1024), int(cap * 0.60)))
     if isinstance(tool_cap, int) and not isinstance(tool_cap, bool) and tool_cap > 0:
         cap = min(cap, tool_cap)
     return max(1, cap)
 
 
-def set_window(tokens: int | None, output_weight: int | None = None) -> Token:
+def set_window(
+    tokens: int | None,
+    output_weight: int | None = None,
+    *,
+    occupancy_ratio: float | None = None,
+) -> Token:
     """Say the running tool calls' results go to a model with a window of
     ``tokens`` that takes results of up to ``output_weight``; reset the
     returned token with ``reset_window`` when the calls are done."""
-    return (_window_tokens.set(max(0, int(tokens or 0))),
-            _output_weight.set(max(0, int(output_weight or 0))))
+    occ = max(0.0, min(1.0, float(occupancy_ratio or 0.0))) if occupancy_ratio is not None else 0.0
+    return (
+        _window_tokens.set(max(0, int(tokens or 0))),
+        _output_weight.set(max(0, int(output_weight or 0))),
+        _occupancy_ratio.set(occ),
+    )
 
 
 def reset_window(token: Any) -> None:
-    window, weight = token
+    if len(token) == 3:
+        window, weight, occ = token
+        _occupancy_ratio.reset(occ)
+    else:
+        window, weight = token
     _output_weight.reset(weight)
     _window_tokens.reset(window)
 

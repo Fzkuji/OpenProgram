@@ -14,6 +14,7 @@ and a loop-guard header (`X-OpenProgram-Remote-Hop: 1`).
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -24,7 +25,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode
 import httpx
 from starlette.responses import JSONResponse, Response
 
-from openprogram.interfaces.server.remote_machines import links
+from openprogram.interfaces.server.remote_machines import links, mesh_bridge
 
 _log = logging.getLogger(__name__)
 
@@ -113,11 +114,14 @@ def resolve_remote_http_target(
     machine_id: str | None = None
     rewritten_path = path
 
+    def _session_owner(sid: str) -> str | None:
+        return links.owner_of(sid) or mesh_bridge.mesh_owner_of(sid)
+
     session_match = _SESSION_PATH_RE.match(path)
     if session_match is not None:
         raw_sid = unquote(session_match.group(1))
         if raw_sid not in _IGNORED_SESSION_SEGMENTS:
-            owner = links.owner_of(raw_sid)
+            owner = _session_owner(raw_sid)
             if owner is not None:
                 machine_id = owner
 
@@ -143,7 +147,7 @@ def resolve_remote_http_target(
     rewritten_query: list[tuple[str, str]] = []
     for k, v in query_items:
         if k in ("session_id", "conversation_session_id") and v:
-            owner = links.owner_of(v)
+            owner = _session_owner(v)
             if owner is not None:
                 if machine_id is not None and machine_id != owner:
                     return None
@@ -166,7 +170,7 @@ def resolve_remote_http_target(
         for sid_key in ("session_id", "conversation_session_id"):
             sid_val = body_json.get(sid_key)
             if isinstance(sid_val, str) and sid_val:
-                owner = links.owner_of(sid_val)
+                owner = _session_owner(sid_val)
                 if owner is not None:
                     if machine_id is not None and machine_id != owner:
                         return None
@@ -181,7 +185,7 @@ def resolve_remote_http_target(
                 rewritten_body = copy.copy(body_json)
                 rewritten_body["project_id"] = split[1]
                 sid_val = body_json.get("session_id")
-                if isinstance(sid_val, str) and sid_val:
+                if isinstance(sid_val, str) and sid_val and links.owner_of(sid_val) is None:
                     links.claim(sid_val, machine_id)
 
     if machine_id is None:
@@ -199,7 +203,7 @@ def resolve_remote_http_target(
             cid = body_json.get("command_id")
             machine_id = links.execution_owner(eid) or links.command_owner(cid)
         if machine_id is None and isinstance(session_header, str) and session_header:
-            machine_id = links.owner_of(session_header.strip())
+            machine_id = _session_owner(session_header.strip())
 
     if machine_id is None:
         return None
@@ -224,6 +228,15 @@ async def forward_http_request(
 
     machine = get_machine(machine_id)
     if machine is None or not machine.enabled or not is_paired(machine):
+        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+            return await mesh_bridge.proxy_http_via_mesh(
+                machine_id,
+                method,
+                path,
+                query_items,
+                headers,
+                body,
+            )
         return JSONResponse(
             {"detail": f"remote machine '{machine_id}' is unavailable"},
             status_code=503,
@@ -234,6 +247,15 @@ async def forward_http_request(
     if known and known in routes:
         routes = [known] + [route for route in routes if route != known]
     if not routes or not token:
+        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+            return await mesh_bridge.proxy_http_via_mesh(
+                machine_id,
+                method,
+                path,
+                query_items,
+                headers,
+                body,
+            )
         return JSONResponse(
             {"detail": f"remote machine '{machine_id}' has no route or credential"},
             status_code=503,
@@ -253,10 +275,11 @@ async def forward_http_request(
 
     for route in routes:
         url = route.rstrip("/") + suffix
+        is_local = links._is_local_route(route)
         try:
             async with httpx.AsyncClient(
                 trust_env=_trust_env(route),
-                timeout=httpx.Timeout(connect=8.0, read=60.0, write=30.0, pool=8.0),
+                timeout=httpx.Timeout(connect=4.0 if is_local else 12.0, read=60.0, write=30.0, pool=8.0),
                 follow_redirects=False,
             ) as client:
                 upstream = await client.request(
@@ -284,6 +307,15 @@ async def forward_http_request(
             headers=resp_headers,
         )
 
+    if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+        return await mesh_bridge.proxy_http_via_mesh(
+            machine_id,
+            method,
+            path,
+            query_items,
+            headers,
+            body,
+        )
     return JSONResponse(
         {"detail": f"remote machine '{machine_id}' unreachable"},
         status_code=502,

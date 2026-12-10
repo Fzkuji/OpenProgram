@@ -16,7 +16,7 @@ from typing import Mapping
 _log = logging.getLogger(__name__)
 
 #: Protocols this build can export with.
-PROTOCOLS = ("http/protobuf", "grpc")
+PROTOCOLS = ("http/protobuf", "http/json", "grpc")
 
 _TRUE = {"1", "true", "yes", "on"}
 

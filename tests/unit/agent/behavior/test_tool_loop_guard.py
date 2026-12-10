@@ -95,7 +95,8 @@ def test_reset_starts_the_count_again():
     assert _rounds(guard, TOOL_LOOP_REPEATS - 1) is None
 
 
-def test_the_agent_loop_ends_the_turn_with_the_notice():
+def test_the_agent_loop_ends_the_turn_with_the_notice(monkeypatch):
+    monkeypatch.setenv("OPENPROGRAM_TOOL_CACHE", "0")
     executed: list[str] = []
 
     async def execute(call_id, _args, _cancel, _on_update):

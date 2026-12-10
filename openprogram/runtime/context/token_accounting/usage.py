@@ -186,10 +186,21 @@ class UsageTracker:
         return self.get(session_id, branch) if branch is not None else new
 
     @staticmethod
-    def _selected_branch(session_id: str) -> Optional[str]:
+    def _db_for(session_id: str):
         try:
-            from openprogram.runtime.context.session_database import default_db
-            return (default_db().get_session(session_id) or {}).get("active_branch_id")
+            from openprogram.runtime.context.model import Context
+            current = Context.current()
+            if current is not None and current.store is not None and current.session_id == session_id:
+                return current.store.store
+        except Exception:
+            _log.debug("context store lookup failed for session %s", session_id, exc_info=True)
+        from openprogram.runtime.context.session_database import default_db
+        return default_db()
+
+    @classmethod
+    def _selected_branch(cls, session_id: str) -> Optional[str]:
+        try:
+            return (cls._db_for(session_id).get_session(session_id) or {}).get("active_branch_id")
         except Exception:
             return None
 
@@ -228,8 +239,7 @@ class UsageTracker:
 
     def _load_from_db(self, session_id: str) -> UsageState:
         try:
-            from openprogram.runtime.context.session_database import default_db
-            db = default_db()
+            db = self._db_for(session_id)
             sess = db.get_session(session_id) or {}
             # Written as a session field (``_persist``); an older row kept
             # it under ``extra_meta``.
@@ -271,7 +281,6 @@ class UsageTracker:
 
     def _persist(self, session_id: str, state: UsageState) -> None:
         try:
-            from openprogram.runtime.context.session_database import default_db
             data = {
                 "context_usage_version": 2,
                 "last_prompt_tokens": state.last_prompt_tokens,
@@ -294,7 +303,7 @@ class UsageTracker:
                 data["branch_id"] = projected
             if branches:
                 data["branches"] = branches
-            default_db().update_session(
+            self._db_for(session_id).update_session(
                 session_id,
                 **{self.storage_key: json.dumps(data, default=str)},
             )

@@ -108,7 +108,7 @@ TABLES: dict[str, Table] = {
         },
         key=('command_id',),
         required=('execution_id', 'expected_version', 'kind', 'payload_json', 'actor_json', 'fingerprint', 'status', 'submitted_at', 'updated_at'),
-        lookups=('execution_id',),
+        lookups=('execution_id', 'status'),
     ),
     'effects': Table(
         columns={
@@ -184,7 +184,7 @@ TABLES: dict[str, Table] = {
         key=('sequence',),
         required=('execution_id', 'execution_sequence', 'kind', 'payload_json', 'created_at', 'schema_version'),
         unique=(('execution_id', 'execution_sequence'),),
-        lookups=('execution_id',),
+        lookups=('execution_id', 'kind'),
         generated=True,
     ),
     'execution_inputs': Table(
@@ -265,6 +265,7 @@ TABLES: dict[str, Table] = {
         },
         key=('execution_id', 'ref', 'reference_kind', 'reference_id'),
         required=('execution_id', 'ref', 'name', 'reference_kind', 'reference_id', 'created_at'),
+        lookups=('execution_id',),
     ),
     'execution_state_blobs': Table(
         columns={

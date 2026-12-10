@@ -34,15 +34,7 @@ interface: ``openprogram.interfaces.mcp_server``.
 """
 from __future__ import annotations
 
-from .registry import (
-    add_server,
-    get_server,
-    load_mcp_servers,
-    remove_server,
-    restart_server,
-    server_status,
-    shutdown_mcp_servers,
-)
+from typing import Any
 
 __all__ = [
     "add_server",
@@ -53,3 +45,16 @@ __all__ = [
     "server_status",
     "shutdown_mcp_servers",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in __all__:
+        from . import registry
+        value = getattr(registry, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

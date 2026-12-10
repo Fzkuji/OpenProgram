@@ -31,7 +31,10 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     private var pending: [[String: Any]] = []
     private var observers = Set<AnyCancellable>()
     private var generation = 0
+    private var reconnectAttempt = 0
     private var ping: DispatchSourceTimer?
+    private var pongWatchdog: DispatchSourceTimer?
+    private var lastFrameAt: TimeInterval = 0
     private var fragments: [String: String] = [:]
 
     init(queue: DispatchQueue) {
@@ -83,6 +86,8 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         self.socket = nil
         self.ping?.cancel()
         self.ping = nil
+        self.pongWatchdog?.cancel()
+        self.pongWatchdog = nil
         self.close()
         self.fragments = [:]
         if self.target?.computer.id == Computer.demoID {
@@ -95,7 +100,11 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
         components.path = "/ws"
-        var request = URLRequest(url: components.url!, timeoutInterval: ComputerStore.isLocal(target.origin) ? 5 : 15)
+        guard let wsURL = components.url else {
+            self.connected?(false)
+            return
+        }
+        var request = URLRequest(url: wsURL, timeoutInterval: ComputerStore.isLocal(target.origin) ? 5 : 15)
         request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
         let socket = self.session.webSocketTask(with: request)
         socket.maximumMessageSize = 64 << 20
@@ -111,6 +120,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             }
             switch result {
             case let .success(message):
+                self.lastFrameAt = Date().timeIntervalSince1970
+                self.pongWatchdog?.cancel()
+                self.pongWatchdog = nil
                 var data: Data?
                 switch message {
                 case let .string(text):
@@ -132,6 +144,9 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     private func deliver(_ data: Data) {
         guard let frame = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let type = frame["type"] as? String else {
+            return
+        }
+        if type == "pong" {
             return
         }
         if type == "history_fragment" {
@@ -161,10 +176,21 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         guard generation == self.generation else {
             return
         }
+        self.generation += 1
+        let nextGeneration = self.generation
+        self.ping?.cancel()
+        self.ping = nil
+        self.pongWatchdog?.cancel()
+        self.pongWatchdog = nil
         self.close()
+        self.socket?.cancel(with: .goingAway, reason: nil)
         self.socket = nil
-        self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self, generation == self.generation else {
+        let baseDelay = min(15.0, 0.5 * pow(2.0, Double(min(5, self.reconnectAttempt))))
+        let jitter = Double.random(in: 0.8...1.2)
+        let delay = max(0.3, baseDelay * jitter)
+        self.reconnectAttempt += 1
+        self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, nextGeneration == self.generation else {
                 return
             }
             self.open()
@@ -175,19 +201,43 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    private func armPongWatchdog(generation: Int) {
+        self.pongWatchdog?.cancel()
+        let watchdog = DispatchSource.makeTimerSource(queue: self.queue)
+        watchdog.schedule(deadline: .now() + 10.0)
+        watchdog.setEventHandler { [weak self] in
+            guard let self, generation == self.generation else {
+                return
+            }
+            TelegramServerLog.write("ws pong timeout; reconnecting")
+            self.dropped(generation: generation)
+        }
+        watchdog.resume()
+        self.pongWatchdog = watchdog
+    }
+
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === self.socket else {
             return
         }
         self.isOpen = true
+        self.reconnectAttempt = 0
+        self.lastFrameAt = Date().timeIntervalSince1970
         let generation = self.generation
         let ping = DispatchSource.makeTimerSource(queue: self.queue)
-        ping.schedule(deadline: .now() + 30.0, repeating: 30.0)
+        ping.schedule(deadline: .now() + 15.0, repeating: 15.0)
         ping.setEventHandler { [weak self] in
             guard let self, generation == self.generation else {
                 return
             }
-            self.socket?.send(.string("ping")) { _ in }
+            self.armPongWatchdog(generation: generation)
+            self.socket?.send(.string("ping")) { [weak self] error in
+                guard let self, let error else { return }
+                self.queue.async {
+                    TelegramServerLog.write("ws heartbeat send failed: \(error.localizedDescription)")
+                    self.dropped(generation: generation)
+                }
+            }
         }
         ping.resume()
         self.ping = ping

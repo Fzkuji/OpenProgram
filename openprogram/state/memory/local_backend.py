@@ -61,10 +61,19 @@ def relevant(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for hit in hits:
         layer = hit.get("layer")
         top[layer] = max(top.get(layer, 0.0), score(hit))
+    def _passes_quality(hit: dict[str, Any]) -> bool:
+        matched_by = hit.get("matched_by") or ()
+        if "embedding" in matched_by:
+            similarity = hit.get("similarity")
+            if isinstance(similarity, (int, float)) and float(similarity) < 0.25:
+                return float(hit.get("coverage", 0.0)) >= RECALL_MIN_COVERAGE
+            return True
+        return float(hit.get("coverage", 1.0)) >= RECALL_MIN_COVERAGE
+
     return [
         hit for hit in hits
         if score(hit) >= top[hit.get("layer")] * RECALL_RELATIVE_FLOOR
-        and float(hit.get("coverage", 1.0)) >= RECALL_MIN_COVERAGE
+        and _passes_quality(hit)
     ]
 
 

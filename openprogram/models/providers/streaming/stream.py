@@ -62,6 +62,17 @@ def _job_operation_deadline():
             reset_deadline(token)
 
 
+async def _routed_stream_simple(
+    model: Model,
+    context: Context,
+    options: SimpleStreamOptions | None = None,
+) -> AsyncGenerator[AssistantMessageEvent, None]:
+    from .routing import routed
+    async for event in routed(model, lambda way, keys: _stream_simple_on(
+            way, context, _following(options, keys, SimpleStreamOptions))):
+        yield event
+
+
 async def stream_simple(
     model: Model,
     context: Context,
@@ -72,9 +83,15 @@ async def stream_simple(
     Automatically resolves API key from environment if not provided.
     Mirrors streamSimple() from TypeScript.
     """
-    from .routing import routed
-    async for event in routed(model, lambda way, keys: _stream_simple_on(
-            way, context, _following(options, keys, SimpleStreamOptions))):
+    from .native_bandit import bandit_stream_simple, should_use_bandit_routing
+
+    if should_use_bandit_routing(model, options):
+        async for event in bandit_stream_simple(
+            model, context, options, deliver_fn=_routed_stream_simple
+        ):
+            yield event
+        return
+    async for event in _routed_stream_simple(model, context, options):
         yield event
 
 
@@ -341,12 +358,23 @@ def _credentialed(stream_fn):
     is decided in one place for every adapter
     (``models/providers/streaming/credential_failover.py``). A request whose options already carry a
     key (a caller's own) is sent with that key."""
-    from openprogram.models.providers.streaming.credential_failover import with_credential
+    from openprogram.models.providers.streaming.credential_failover import (
+        ensure_not_blocked_by_byok_only,
+        with_credential,
+    )
 
     def call(model, context, opts):
         if opts.api_key:
+            ensure_not_blocked_by_byok_only(model, opts)
             return stream_fn(model, context, opts)
-        return with_credential(model, opts, lambda chosen: stream_fn(model, context, chosen))
+
+        def _attempt(chosen):
+            lease_obj = getattr(chosen, "credential", None)
+            alias = getattr(lease_obj, "model_alias", None) if lease_obj is not None else None
+            eff_model = model.model_copy(update={"id": alias}) if alias else model
+            return stream_fn(eff_model, context, chosen)
+
+        return with_credential(model, opts, _attempt)
     return call
 
 

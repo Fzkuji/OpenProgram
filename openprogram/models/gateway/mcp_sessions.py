@@ -18,11 +18,12 @@ other conversations, so only an agent on this computer reads it.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from typing import Any, Optional
 
-from . import mcp_serve
+from . import mcp_serve, own_mcp_port
 from .mcp_memory import flex_count, flex_flag
 
 NAME = "sessions"
@@ -30,7 +31,20 @@ SERVER_NAME = "openprogram-sessions"
 TITLE = "OpenProgram Sessions"
 SEARCH_TOOL = "search_sessions"
 READ_TOOL = "read_session"
-TOOLS = (SEARCH_TOOL, READ_TOOL)
+LIST_TOOL = "list_sessions"
+SEND_TOOL = "send_to_session"
+CREATE_TOOL = "create_session"
+MANAGE_TOOL = "manage_session"
+STOP_TOOL = "stop_session"
+TOOLS = (
+    SEARCH_TOOL,
+    READ_TOOL,
+    LIST_TOOL,
+    SEND_TOOL,
+    CREATE_TOOL,
+    MANAGE_TOOL,
+    STOP_TOOL,
+)
 #: How much of a session a read gives when not told, and the most it gives
 #: (magpie ``TextReadChars``, ``TextReadMost``).
 READ_CHARS = 20_000
@@ -73,6 +87,66 @@ def tools() -> list[dict[str, Any]]:
                       "description": f"Each message whole, never cut at {PART_MAX} characters"}},
              "required": ["session"]},
          "annotations": {"readOnlyHint": True, "openWorldHint": False}},
+        {"name": LIST_TOOL, "title": "List sessions",
+         "description": "Lists active sessions on this computer (OpenProgram native chats plus Codex, Claude Code, "
+                        "Antigravity, Cursor, Gemini CLI, DeepSeek Harness, and Hermes sessions) with harness/model, "
+                        "busy/idle state, working directory, and session ids.",
+         "inputSchema": {"type": "object", "properties": {
+             "agent": {"type": "string", "description": "Filter by harness/agent (openprogram, codex, claude-code, ...)"},
+             "status": {"type": "string", "enum": ["busy", "idle"], "description": "Filter by live busy/idle state"},
+             "query": {"type": "string", "description": "Substring filter against id, title, or working directory"},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+             "include_preview": {"type": "boolean", "default": False},
+             "sync": {"type": "boolean", "default": False, "description": "Sync external harness apps first"}}},
+         "annotations": {"readOnlyHint": True, "openWorldHint": False}},
+        {"name": SEND_TOOL, "title": "Send message to session",
+         "description": "Sends a prompt/message to another OpenProgram or external harness session (resuming its real "
+                        "thread) and returns its reply (wait=true) or queues/starts it asynchronously (wait=false).",
+         "inputSchema": {"type": "object", "properties": {
+             "session": {"type": "string", "description": "Target session id, agent:id, or exact title"},
+             "message": {"type": "string", "description": "Message to deliver"},
+             "wait": {"type": "boolean", "default": True, "description": "Wait for the reply before returning"},
+             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 1800, "default": 300},
+             "steer": {"type": "boolean", "default": False,
+                       "description": "Inject mid-turn if busy on a steerable engine"}},
+             "required": ["session", "message"]},
+         "annotations": {"readOnlyHint": False, "openWorldHint": True}},
+        {"name": CREATE_TOOL, "title": "Create session",
+         "description": "Creates a new OpenProgram session bound to any installed harness (openprogram, codex, "
+                        "claude-code, antigravity, cursor, gemini-cli, deepseek-harness, hermes) and optional prompt.",
+         "inputSchema": {"type": "object", "properties": {
+             "title": {"type": "string"},
+             "harness": {"type": "string", "description": "Execution harness id"},
+             "model": {"type": "string"},
+             "working_dir": {"type": "string"},
+             "agent_id": {"type": "string"},
+             "prompt": {"type": "string", "description": "Optional opening prompt to run immediately"},
+             "wait": {"type": "boolean", "default": True}}},
+         "annotations": {"readOnlyHint": False, "openWorldHint": True}},
+        {"name": MANAGE_TOOL, "title": "Manage session or harnesses",
+         "description": "Inspect installed harnesses ('harnesses'), inspect one session ('inspect'), update a "
+                        "session's title/harness/model/workdir/permission/archive state ('update'), or sync external "
+                        "apps ('sync').",
+         "inputSchema": {"type": "object", "properties": {
+             "action": {"type": "string", "enum": ["harnesses", "inspect", "update", "sync"]},
+             "session": {"type": "string"},
+             "title": {"type": "string"},
+             "harness": {"type": "string"},
+             "model": {"type": "string"},
+             "working_dir": {"type": "string"},
+             "permission_mode": {"type": "string"},
+             "archived": {"type": "boolean"},
+             "refresh": {"type": "boolean", "default": False}},
+             "required": ["action"]},
+         "annotations": {"readOnlyHint": False, "openWorldHint": False}},
+        {"name": STOP_TOOL, "title": "Stop or archive session",
+         "description": "Cancels running work in a target session, and optionally archives it.",
+         "inputSchema": {"type": "object", "properties": {
+             "session": {"type": "string"},
+             "archive": {"type": "boolean", "default": False},
+             "reason": {"type": "string"}},
+             "required": ["session"]},
+         "annotations": {"destructiveHint": True, "openWorldHint": False}},
     ]
 
 
@@ -82,7 +156,13 @@ def _store():
 
 
 def agent_of(row: dict[str, Any]) -> str:
-    """The agent a session is of: the one it was imported from, else OpenProgram."""
+    """The agent/harness a session runs on: active harness else imported agent else OpenProgram."""
+    harness = row.get("harness")
+    if harness:
+        return str(harness).replace("_", "-")
+    provider = str(row.get("provider_override") or "")
+    if provider.endswith("-harness"):
+        return provider.removesuffix("-harness")
     imported = row.get("imported_from")
     if isinstance(imported, dict) and imported.get("agent"):
         return str(imported["agent"]).replace("_", "-")
@@ -257,12 +337,41 @@ def read(args: dict[str, Any]) -> str:
     return out
 
 
-INSTRUCTIONS = ("What was said in the sessions on this computer: OpenProgram's own and the coding agents' it imports. "
-                "Search it for an earlier conversation, decision or fix, in this agent or another, and read the "
-                "session it is in.")
+INSTRUCTIONS = (
+    "List, search, read, create, configure, stop, and chat with sessions on this computer — across "
+    "OpenProgram's own chats and Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek Harness, "
+    "and Hermes."
+)
 
 
-def handle(call: mcp_serve.Call) -> mcp_serve.Result:
+def _list_fallback(args: dict[str, Any]) -> str:
+    want = str(args.get("agent") or "").strip().lower().replace("_", "-")
+    query = str(args.get("query") or "").strip().casefold()
+    limit = min(max(flex_count(args.get("limit")) or 20, 1), 100)
+    rows = _store().list_sessions(limit=200) or []
+    lines = []
+    for row in rows:
+        ag = agent_of(row)
+        if want and ag != want:
+            continue
+        sid = str(row.get("id") or "")
+        title = _cut(str(row.get("title") or "(untitled)"), 120)
+        where = str(row.get("work_dir") or "")
+        if query and not any(query in p.casefold() for p in (sid, title, where) if p):
+            continue
+        lines.append(f"- {ag}:{sid}  {title}" + (f"  dir={where}" if where else ""))
+        if len(lines) >= limit:
+            break
+    if not lines:
+        return "(no matching sessions)"
+    return "\n".join([f"{len(lines)} session(s):", *lines])
+
+
+async def _run_sync(fn, *args, **kwargs):
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+async def handle(call: mcp_serve.Call) -> mcp_serve.Result:
     """One request (magpie ``sessionsMCPCall``)."""
     if call.method == "initialize":
         return mcp_serve.initialize(call, SERVER_NAME, TITLE, INSTRUCTIONS), None
@@ -276,13 +385,97 @@ def handle(call: mcp_serve.Call) -> mcp_serve.Result:
         # what was said in this computer's sessions: only its own agents read it
         return mcp_serve.tool_result("OpenProgram's sessions MCP server answers the agents on this computer alone",
                                      True), None
+    args = call.arguments
     if call.tool == SEARCH_TOOL:
-        return mcp_serve.tool_result(search(call.arguments)), None
+        return mcp_serve.tool_result(search(args)), None
     if call.tool == READ_TOOL:
-        return mcp_serve.tool_result(read(call.arguments)), None
-    return mcp_serve.invalid(f"unknown tool {call.tool}: this server has {SEARCH_TOOL} and {READ_TOOL}")
+        return mcp_serve.tool_result(read(args)), None
+    if call.tool == LIST_TOOL:
+        if own_mcp_port.has("sessions_list"):
+            text = await _run_sync(
+                own_mcp_port.sessions_list,
+                agent=str(args.get("agent") or ""),
+                status=str(args.get("status") or ""),
+                query=str(args.get("query") or ""),
+                limit=flex_count(args.get("limit")) or 20,
+                include_preview=flex_flag(args.get("include_preview")),
+                sync=flex_flag(args.get("sync")),
+            )
+            return mcp_serve.tool_result(text), None
+        return mcp_serve.tool_result(_list_fallback(args)), None
+    if call.tool == SEND_TOOL:
+        if not own_mcp_port.has("session_send"):
+            raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
+        try:
+            text = await _run_sync(
+                own_mcp_port.session_send,
+                session=str(args.get("session") or ""),
+                message=str(args.get("message") or ""),
+                sender_label=call.agent or "external-agent",
+                wait=bool(args.get("wait", True)),
+                timeout_seconds=flex_count(args.get("timeout_seconds")) or 300,
+                steer=flex_flag(args.get("steer")),
+            )
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+    if call.tool == CREATE_TOOL:
+        if not own_mcp_port.has("session_create"):
+            raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
+        try:
+            text = await _run_sync(
+                own_mcp_port.session_create,
+                title=str(args.get("title") or ""),
+                harness=str(args.get("harness") or ""),
+                model=str(args.get("model") or ""),
+                working_dir=str(args.get("working_dir") or ""),
+                agent_id=str(args.get("agent_id") or ""),
+                prompt=str(args.get("prompt") or ""),
+                sender_label=call.agent or "external-agent",
+                wait=bool(args.get("wait", True)),
+            )
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+    if call.tool == MANAGE_TOOL:
+        if not own_mcp_port.has("session_manage"):
+            raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
+        try:
+            text = await _run_sync(
+                own_mcp_port.session_manage,
+                action=str(args.get("action") or ""),
+                session=str(args.get("session") or ""),
+                title=str(args.get("title") or ""),
+                harness=str(args.get("harness") or ""),
+                model=str(args.get("model") or ""),
+                working_dir=str(args.get("working_dir") or ""),
+                permission_mode=str(args.get("permission_mode") or ""),
+                archived=args.get("archived") if isinstance(args.get("archived"), bool) else None,
+                refresh=flex_flag(args.get("refresh")),
+            )
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+    if call.tool == STOP_TOOL:
+        if not own_mcp_port.has("session_stop"):
+            raise mcp_serve.ToolFailed("OpenProgram session bridge isn't loaded in this process")
+        try:
+            text = await _run_sync(
+                own_mcp_port.session_stop,
+                session=str(args.get("session") or ""),
+                archive=flex_flag(args.get("archive")),
+                reason=str(args.get("reason") or ""),
+            )
+        except ValueError as exc:
+            raise mcp_serve.ToolFailed(str(exc)) from None
+        return mcp_serve.tool_result(text), None
+    return mcp_serve.invalid(f"unknown tool {call.tool}")
 
 
 SERVER = mcp_serve.register(mcp_serve.Server(NAME, "OpenProgram's sessions", handle))
 
-__all__ = ["NAME", "SERVER", "TOOLS", "agent_of", "handle", "read", "search", "tools"]
+__all__ = [
+    "CREATE_TOOL", "LIST_TOOL", "MANAGE_TOOL", "NAME", "READ_TOOL",
+    "SEARCH_TOOL", "SEND_TOOL", "SERVER", "STOP_TOOL", "TOOLS",
+    "agent_of", "handle", "read", "search", "tools",
+]

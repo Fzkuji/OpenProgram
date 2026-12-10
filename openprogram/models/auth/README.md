@@ -34,6 +34,7 @@
 - **`services.py`** — The services tools reach with a key, and which company's keys they read
 - **`store.py`** — The credential store: one ordered credential list per provider
 - **`summary.py`** — Short, secret-free descriptions of credentials for listings and reports
+- **`tenant_resolver.py`** — Tenant BYOK credential pool resolution, smooth weighted balancing & RPM/TPM tracking
 - **`types.py`** — Auth v2
 
 ## Sub-packages

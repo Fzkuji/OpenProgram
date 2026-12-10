@@ -21,20 +21,37 @@ with mode 0600. ``openprogram backup`` creates its snapshots here.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import os
+
+from openprogram.host._platform.filesystem import replace_file
 import secrets
 import shutil
+import sqlite3
 import stat
 import tarfile
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, contextmanager
+from datetime import date, datetime
+from decimal import Decimal
+import gzip
 from pathlib import Path, PurePath
+import re
+from typing import Any
 
 from openprogram.state.last_good import BACKUP_SUFFIX, UNREADABLE_SUFFIX
+from openprogram.state.object_store import (
+    ObjectMeta,
+    ObjectStore,
+    open_object_store,
+    pack_directory_tar_gz,
+    unpack_directory_tar_gz,
+)
 
 # Top-level entries worth preserving. Anything not listed is skipped.
 # Keep this list in sync with docs/server/backup.html when it changes.
@@ -71,6 +88,11 @@ INCLUDED: tuple[str, ...] = (
     "workflow_archives",  # archived versions of the user's Workflows
     "recordings",  # recorded Workflow demonstrations and provider recordings
     "scheduler",  # scheduled jobs
+    "evals",  # evaluation suites and run reports
+    "eval_cassettes",  # recorded deterministic eval cassettes
+    "audit",  # tamper-evident audit chain database
+    "webhooks",  # outbound webhook subscriptions, DLQ, and inbound trigger rules
+    "identity",  # org/workspace/project hierarchy and SCIM provisioning
     "always_on",  # always-on agents
     "memory-spaces",  # memory kept per agent
     "output-styles",
@@ -79,6 +101,16 @@ INCLUDED: tuple[str, ...] = (
     "project-file-history",  # earlier versions of project documents
     "imports",  # which external sessions were imported, so none is imported twice
     "AGENTS.md",  # the user's instructions for every project
+    "billing_periods.sqlite",  # metering/billing ledger database
+    "sandbox_snapshots.sqlite",  # sandbox snapshot metadata store
+    "workflows.sqlite",  # durable workflow engine store
+    "api_files",  # tenant-scoped /v1/files uploads, batch results, and file metadata
+    "api_batches",  # /v1/batches async job queue and status records
+    "collab",  # multi-user session collaborators, steering leases & approval quorums
+    "forge",  # GitHub App / GitLab / Linear forge connections and PR watchdog bindings
+    "sandboxes",  # durable sandbox metadata, CoW workspaces, snapshots, and PR watchdog state
+    "sandboxes.sqlite",  # durable managed sandbox lease registry
+    "object_store",  # local filesystem object storage blobs when local backend is active
 )
 
 # Whole top-level credential trees included only with --include-credentials.
@@ -86,24 +118,36 @@ INCLUDED: tuple[str, ...] = (
 # web_push holds the key phones' notifications are signed with; gateway holds
 # the model gateway's key, which harness configs written for the terminal
 # carry, and the original harness settings it puts back.
-CREDENTIAL_ENTRIES: tuple[str, ...] = ("auth", "mcp_tokens", "plugin-options", "web_push", "gateway")
+CREDENTIAL_ENTRIES: tuple[str, ...] = (
+    "auth",
+    "mcp_tokens",
+    "plugin-options",
+    "web_push",
+    "gateway",
+    "api_keys.json",
+    "api_keys.db",
+    "secrets",
+    "master.key",
+    "master.keyring.json",
+)
 
 # Everything else the code writes at the top level: rebuilt on demand, only
 # meaningful to the running process, or a secret that is never archived.
 # A contract test fails when a new name is in none of the three tuples.
 REGENERATED: tuple[str, ...] = (
     # downloads and caches
-    "cache", "programs-cache", "program-dependencies", "extras", "voice", "node_modules",
+    "cache", "programs-cache", "program-dependencies", "extras", "voice", "node_modules", "repo_index",
     "folder-sizes.json", "skills_discovery.json", "latest-release.json", "update.last_check",
     # results and history that only serve the current machine
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",
-    "trash", "shadow-git", "logs", "user_errors.jsonl", "run-state", "mutation-locks",
+    "trash", "shadow-git", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
     "file_operations.jsonl", "file_operations.lock",  # retry receipts, seven days
     "processes.db", "session-resources.db", "session-resources.changed", "active",  # what is running now
+    "state_adapter.db",  # pluggable local KV/lock/counter state cache
     "release-source", "artifacts",
     "references",  # directory references' clones, cloned again from config.json
     # the installation itself
-    "backups", "runtime", "self-updates", "source-repo", "upgrade-state.json",
+    "backups", "pitr", "runtime", "self-updates", "source-repo", "upgrade-state.json",
     "worktrees", "system-access-grant.json", "ssh", "source",
     "desktop-shell",  # the development App's shell, built again when it is missing
     # live process files and secrets that are issued again
@@ -114,13 +158,16 @@ REGENERATED: tuple[str, ...] = (
     "tailnet",  # this computer's Tailscale node key; another computer signs in as itself
     "standalone",  # only in an exported application's own data folder (interfaces/standalone)
     ".restore.lock", ".restore-journal.d", ".restore-journal.json", ".write-test",
+    ".master.key.lock", ".master.keyring.lock",
 )
 
 _MANIFEST_NAME = "backup-manifest.json"
 
 # Never archived, even if nested inside an included entry.
 _SKIP_NAMES = frozenset({"node_modules", "__pycache__", ".DS_Store"})
-_SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock")
+_SKIP_SUFFIXES = (".lock", ".pid", ".port", ".log", ".sock", "-wal", "-shm", "-journal")
+_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+_RUN_STATE_PRESERVED = ("approval_escalations.db", "workflows.sqlite")
 
 # Hardened restore traversal uses POSIX ``dir_fd`` operations when the host
 # exposes the complete set. Windows CPython does not, so it takes the explicit
@@ -189,6 +236,36 @@ def _entries_to_archive(state: Path, include_credentials: bool) -> list[str]:
     return [n for n in names if (state / n).exists()]
 
 
+def _snapshot_sqlite_bytes(source: Path) -> bytes | None:
+    """Safely snapshot a SQLite DB (including active WAL pages) via ``sqlite3.Connection.backup``."""
+    if not source.is_file() or source.suffix.lower() not in _SQLITE_SUFFIXES:
+        return None
+    try:
+        size = source.stat().st_size
+    except OSError:
+        return None
+    if size == 0:
+        return b""
+    try:
+        with source.open("rb") as handle:
+            header = handle.read(16)
+    except OSError:
+        return None
+    if header != b"SQLite format 3\x00":
+        return None
+    with tempfile.TemporaryDirectory(prefix="op-sqlite-snap-") as tmp_dir:
+        snap_path = Path(tmp_dir) / "snapshot.db"
+        src_conn = sqlite3.connect(str(source), timeout=10.0)
+        dst_conn = sqlite3.connect(str(snap_path), timeout=10.0)
+        try:
+            src_conn.execute("PRAGMA busy_timeout=10000")
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+        return snap_path.read_bytes()
+
+
 # Most of an archive is conversation logs. At this level they come out
 # 1% larger than at the strongest one and take half the time to write.
 COMPRESS_LEVEL = 6
@@ -199,6 +276,8 @@ def create_backup(
     label: str | None = None,
     *,
     _lock_held: bool = False,
+    object_store: ObjectStore | None = None,
+    upload_remote: bool = False,
 ) -> Path:
     """Write a tar.gz of the in-scope state and return its path.
 
@@ -213,6 +292,8 @@ def create_backup(
                 include_credentials=include_credentials,
                 label=label,
                 _lock_held=True,
+                object_store=object_store,
+                upload_remote=upload_remote,
             )
     out_dir = backups_dir()
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -277,6 +358,15 @@ def create_backup(
     if not include_credentials:
         for top_name in CREDENTIAL_ENTRIES:
             credential_root = state / top_name
+            if credential_root.is_file():
+                arcname = credential_root.relative_to(state).as_posix()
+                if not _excluded(credential_root) and not _is_secret_writer_temporary(arcname):
+                    excluded_secret_kinds.update(
+                        entry.kind
+                        for entry in inventory_for_path(arcname)
+                        if entry.backup_policy == "include_on_opt_in"
+                    )
+                continue
             if not credential_root.is_dir():
                 continue
             for source in credential_root.rglob("*"):
@@ -341,12 +431,28 @@ def create_backup(
                 info.size = len(archived)
                 tar.addfile(info, io.BytesIO(archived))
                 return
+        snap_bytes = _snapshot_sqlite_bytes(source)
+        if snap_bytes is not None:
+            info.size = len(snap_bytes)
+            tar.addfile(info, io.BytesIO(snap_bytes))
+            return
         tar.add(str(source), arcname=arcname, recursive=False)
 
     def _write_archive(handle) -> None:
         with tarfile.open(fileobj=handle, mode="w:gz", compresslevel=COMPRESS_LEVEL) as tar:
             for name in _entries_to_archive(state, include_credentials):
                 _add_path(tar, state / name, name)
+            run_state_dir = state / "run-state"
+            if run_state_dir.is_dir():
+                preserved = [
+                    rel for rel in _RUN_STATE_PRESERVED if (run_state_dir / rel).is_file()
+                ]
+                if preserved:
+                    dir_info = tar.gettarinfo(str(run_state_dir), arcname="run-state")
+                    if dir_info.isdir():
+                        tar.addfile(dir_info)
+                        for rel in preserved:
+                            _add_path(tar, run_state_dir / rel, f"run-state/{rel}")
             manifest = {
                 "format_version": 1,
                 "credential_opt_in": include_credentials,
@@ -375,6 +481,8 @@ def create_backup(
     from openprogram.host._platform.filesystem import restrict_to_user
 
     restrict_to_user(target)
+    if object_store is not None or upload_remote:
+        upload_backup_to_object_store(target, object_store=object_store)
     return target
 
 
@@ -1294,6 +1402,9 @@ def restore_archive(
                         )
                     journal.record(relative, journal.preserve(relative, target))
                     _publish_restored(target, payload, root=state)
+                    if target.suffix.lower() in _SQLITE_SUFFIXES:
+                        for sidecar in ("-wal", "-shm"):
+                            target.with_name(target.name + sidecar).unlink(missing_ok=True)
                     published.append(relative)
                 for relative, _staged_file, expected_inventory in staged_files:
                     if not expected_inventory:
@@ -1339,15 +1450,618 @@ def _nonempty_secret_value(value: object) -> bool:
     return value not in (None, "", False)
 
 
+def pitr_dir(state_dir: Path | str | None = None) -> Path:
+    """Return the Point-In-Time Recovery (PITR) checkpoint directory under state."""
+    state = Path(state_dir) if state_dir is not None else _state_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    from openprogram.state.private_files import _ensure_private_directory
+
+    directory = _ensure_private_directory(state / "pitr", root=state)
+    from openprogram.host._platform.filesystem import restrict_directory_to_user
+
+    restrict_directory_to_user(directory)
+    return directory
+
+
+def _collect_live_sqlite_targets(state: Path) -> list[tuple[str, Path]]:
+    targets: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    for name in INCLUDED:
+        entry = state / name
+        if entry.is_file() and entry.suffix.lower() in _SQLITE_SUFFIXES:
+            rel = entry.relative_to(state).as_posix()
+            if rel not in seen:
+                seen.add(rel)
+                targets.append((rel, entry))
+        elif entry.is_dir():
+            for candidate in sorted(entry.rglob("*")):
+                if candidate.is_file() and candidate.suffix.lower() in _SQLITE_SUFFIXES:
+                    rel = candidate.relative_to(state).as_posix()
+                    if rel not in seen:
+                        seen.add(rel)
+                        targets.append((rel, candidate))
+    run_state = state / "run-state"
+    for rel_db in _RUN_STATE_PRESERVED:
+        candidate = run_state / rel_db
+        if candidate.is_file():
+            rel = f"run-state/{rel_db}"
+            if rel not in seen:
+                seen.add(rel)
+                targets.append((rel, candidate))
+    return targets
+
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CKPT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,127}$")
+
+
+def _quote_sql_ident(name: str) -> str:
+    clean = str(name or "").strip()
+    if not _IDENT_RE.fullmatch(clean):
+        raise ValueError(f"unsafe SQL identifier: {name!r}")
+    return f'"{clean}"'
+
+
+def _encode_pg_value(val: Any) -> Any:
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return {"__op_bytes_b64__": base64.b64encode(bytes(val)).decode("ascii")}
+    if isinstance(val, datetime):
+        return {"__op_datetime__": val.isoformat()}
+    if isinstance(val, date):
+        return {"__op_date__": val.isoformat()}
+    if isinstance(val, Decimal):
+        return {"__op_decimal__": str(val)}
+    if isinstance(val, dict):
+        return {str(k): _encode_pg_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_encode_pg_value(v) for v in val]
+    if val is None or isinstance(val, (str, int, float, bool)):
+        return val
+    return str(val)
+
+
+def _decode_pg_value(val: Any) -> Any:
+    if isinstance(val, dict):
+        if len(val) == 1:
+            if "__op_bytes_b64__" in val and isinstance(val["__op_bytes_b64__"], str):
+                return base64.b64decode(val["__op_bytes_b64__"].encode("ascii"))
+            if "__op_datetime__" in val and isinstance(val["__op_datetime__"], str):
+                return datetime.fromisoformat(val["__op_datetime__"])
+            if "__op_date__" in val and isinstance(val["__op_date__"], str):
+                return date.fromisoformat(val["__op_date__"])
+            if "__op_decimal__" in val and isinstance(val["__op_decimal__"], str):
+                return Decimal(val["__op_decimal__"])
+        return {k: _decode_pg_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_decode_pg_value(v) for v in val]
+    return val
+
+
+def _snapshot_postgres_logical(
+    store: Any,
+    *,
+    tables: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Capture an ordered, type-preserving logical snapshot of relational tables."""
+    dialect = str(getattr(store, "dialect", "sqlite"))
+    if tables is not None:
+        table_names = [str(t) for t in tables]
+    elif dialect == "postgres":
+        trows = store.fetchall(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' "
+            "ORDER BY table_name ASC"
+        )
+        table_names = [str(r["table_name"]) for r in trows]
+    else:
+        trows = store.fetchall(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name ASC"
+        )
+        table_names = [str(r["name"]) for r in trows]
+
+    wal_lsn: str | None = None
+    table_dump: dict[str, dict[str, Any]] = {}
+
+    def _capture_tables() -> None:
+        nonlocal wal_lsn
+        if dialect == "postgres":
+            try:
+                lsn_row = store.fetchone("SELECT pg_current_wal_lsn()::text AS lsn")
+                if lsn_row is not None and lsn_row["lsn"]:
+                    wal_lsn = str(lsn_row["lsn"])
+            except Exception:
+                wal_lsn = None
+
+        for tbl in table_names:
+            q_tbl = _quote_sql_ident(tbl)
+            rows = store.fetchall(f"SELECT * FROM {q_tbl}")
+            if rows:
+                cols = [str(c) for c in rows[0].keys()]
+                for col in cols:
+                    _quote_sql_ident(col)
+                encoded_rows = [
+                    {col: _encode_pg_value(row[col]) for col in cols}
+                    for row in rows
+                ]
+            else:
+                cols = []
+                encoded_rows = []
+            table_dump[tbl] = {
+                "columns": cols,
+                "row_count": len(encoded_rows),
+                "rows": encoded_rows,
+            }
+
+    if dialect == "postgres":
+        with store.transaction():
+            store.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            _capture_tables()
+    else:
+        _capture_tables()
+
+    return {
+        "format_version": 1,
+        "dialect": dialect,
+        "wal_lsn": wal_lsn,
+        "tables": table_dump,
+    }
+
+
+def _adapt_pg_jsonb_param(val: Any) -> Any:
+    try:
+        from psycopg.types.json import Jsonb  # type: ignore[import-not-found]
+
+        return Jsonb(val)
+    except ImportError:
+        return json.dumps(val, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _decompress_gzip_bounded(raw_gz: bytes, *, max_bytes: int = 256 * 1024 * 1024) -> bytes:
+    buf = io.BytesIO(raw_gz)
+    chunks: list[bytes] = []
+    total = 0
+    with gzip.GzipFile(fileobj=buf, mode="rb") as gz:
+        while True:
+            part = gz.read(65536)
+            if not part:
+                break
+            total += len(part)
+            if total > max_bytes:
+                raise ValueError(f"compressed PITR payload exceeds uncompressed limit of {max_bytes} bytes")
+            chunks.append(part)
+    return b"".join(chunks)
+
+
+def _restore_postgres_logical(payload: dict[str, Any], store: Any) -> list[str]:
+    """Restore logical relational table snapshots inside a single atomic transaction."""
+    tables = payload.get("tables")
+    if not isinstance(tables, dict):
+        raise ValueError("corrupt postgres logical PITR payload: missing tables")
+    dialect = str(getattr(store, "dialect", "sqlite"))
+    restored: list[str] = []
+    sorted_names = sorted(tables)
+
+    with store.transaction():
+        if dialect == "postgres":
+            store.execute("SET CONSTRAINTS ALL DEFERRED")
+            if sorted_names:
+                q_all = ", ".join(_quote_sql_ident(str(t)) for t in sorted_names)
+                store.execute(f"TRUNCATE TABLE {q_all} CASCADE")
+        for tbl_name in sorted_names:
+            q_tbl = _quote_sql_ident(str(tbl_name))
+            spec = tables[tbl_name]
+            if not isinstance(spec, dict):
+                raise ValueError(f"corrupt table snapshot entry for {tbl_name!r}")
+            if dialect != "postgres":
+                store.execute(f"DELETE FROM {q_tbl}")
+            raw_rows = spec.get("rows") or []
+            if not isinstance(raw_rows, list):
+                raise ValueError(f"corrupt rows list for {tbl_name!r}")
+            spec_cols = spec.get("columns")
+            inserted_cols: list[str] = [str(c) for c in spec_cols] if isinstance(spec_cols, list) and spec_cols else []
+            for raw_row in raw_rows:
+                if not isinstance(raw_row, dict):
+                    raise ValueError(f"corrupt row dict for {tbl_name!r}")
+                cols = (
+                    [str(c) for c in spec_cols]
+                    if isinstance(spec_cols, list) and spec_cols
+                    else [str(c) for c in raw_row.keys()]
+                )
+                if not cols:
+                    continue
+                if not inserted_cols:
+                    inserted_cols = list(cols)
+                col_sql = ", ".join(_quote_sql_ident(c) for c in cols)
+                placeholders = ", ".join("?" for _ in cols)
+                vals: list[Any] = []
+                for col in cols:
+                    dec = _decode_pg_value(raw_row.get(col))
+                    if dialect == "postgres" and isinstance(dec, (dict, list)):
+                        vals.append(_adapt_pg_jsonb_param(dec))
+                    else:
+                        vals.append(dec)
+                store.execute(
+                    f"INSERT INTO {q_tbl} ({col_sql}) VALUES ({placeholders})",
+                    tuple(vals),
+                )
+            if dialect == "postgres":
+                for col in inserted_cols:
+                    q_col = _quote_sql_ident(col)
+                    try:
+                        seq_row = store.fetchone(
+                            "SELECT pg_get_serial_sequence(?, ?) AS seq",
+                            (str(tbl_name), col),
+                        )
+                        if seq_row is not None and seq_row["seq"]:
+                            store.execute(
+                                f"SELECT setval(?, COALESCE((SELECT MAX({q_col}) FROM {q_tbl}), 1), (SELECT MAX({q_col}) IS NOT NULL FROM {q_tbl}))",
+                                (str(seq_row["seq"]),),
+                            )
+                    except Exception:
+                        _log.debug("serial sequence reset skipped for %s.%s", tbl_name, col, exc_info=True)
+            restored.append(f"postgres:{tbl_name}")
+    return restored
+
+
+def create_pitr_checkpoint(
+    label: str | None = None,
+    *,
+    state_dir: Path | str | None = None,
+    postgres_store: Any | None = None,
+    postgres_tables: Sequence[str] | None = None,
+) -> dict[str, object]:
+    """Capture an atomic online WAL-consistent PITR checkpoint of SQLite DBs and Postgres state."""
+    from openprogram.state.relational import RelationalStore, configured_relational_dialect
+
+    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    root = pitr_dir(state)
+    with _restore_state_lock(state):
+        created_at = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(created_at))
+        clean_label = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in (label or "")).strip("_")
+        suffix = f"-{clean_label}" if clean_label else ""
+        ckpt_id = f"ckpt-{stamp}-{secrets.token_hex(4)}{suffix}"
+        ckpt_path = root / ckpt_id
+        ckpt_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+        db_records: dict[str, dict[str, object]] = {}
+        for rel, source in _collect_live_sqlite_targets(state):
+            snap = _snapshot_sqlite_bytes(source)
+            if snap is None:
+                continue
+            dest = ckpt_path / rel
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            dest.write_bytes(snap)
+            os.chmod(dest, 0o600)
+            db_records[rel] = {
+                "sha256": hashlib.sha256(snap).hexdigest(),
+                "size": len(snap),
+            }
+
+        postgres_meta: dict[str, object] | None = None
+        eff_dialect = configured_relational_dialect()
+        if postgres_store is not None or eff_dialect == "postgres":
+            owns_pg = postgres_store is None
+            pg_store = postgres_store or RelationalStore(dialect="postgres", store_name="pitr")
+            try:
+                pg_payload = _snapshot_postgres_logical(pg_store, tables=postgres_tables)
+                pg_json = json.dumps(pg_payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+                pg_gz = gzip.compress(pg_json, compresslevel=COMPRESS_LEVEL)
+                pg_rel = "postgres_logical.json.gz"
+                pg_dest = ckpt_path / pg_rel
+                pg_dest.write_bytes(pg_gz)
+                os.chmod(pg_dest, 0o600)
+                pg_tables = pg_payload.get("tables") or {}
+                total_rows = sum(
+                    int(spec.get("row_count") or 0)
+                    for spec in pg_tables.values()
+                    if isinstance(spec, dict)
+                )
+                postgres_meta = {
+                    "file": pg_rel,
+                    "sha256": hashlib.sha256(pg_gz).hexdigest(),
+                    "size": len(pg_gz),
+                    "dialect": pg_payload.get("dialect", "postgres"),
+                    "wal_lsn": pg_payload.get("wal_lsn"),
+                    "table_count": len(pg_tables),
+                    "row_count": total_rows,
+                    "tables": sorted(pg_tables),
+                }
+            finally:
+                if owns_pg:
+                    pg_store.close()
+
+        manifest: dict[str, object] = {
+            "checkpoint_id": ckpt_id,
+            "created_at": created_at,
+            "label": clean_label or None,
+            "dialect": postgres_meta["dialect"] if postgres_meta is not None else "sqlite",
+            "databases": db_records,
+        }
+        if postgres_meta is not None:
+            manifest["postgres"] = postgres_meta
+        manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        manifest_file = ckpt_path / "checkpoint.json"
+        tmp_manifest = ckpt_path / f".checkpoint.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(tmp_manifest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(manifest_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            replace_file(tmp_manifest, manifest_file)
+            os.chmod(manifest_file, 0o600)
+        except BaseException:
+            tmp_manifest.unlink(missing_ok=True)
+            raise
+        return manifest
+
+
+def list_pitr_checkpoints(*, state_dir: Path | str | None = None) -> list[dict[str, object]]:
+    """List valid PITR checkpoints sorted oldest-to-newest by timestamp."""
+    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    root = state / "pitr"
+    if not root.is_dir():
+        return []
+    out: list[dict[str, object]] = []
+    for child in root.iterdir():
+        if not child.is_dir():
+            continue
+        manifest_path = child / "checkpoint.json"
+        if not manifest_path.is_file():
+            continue
+        try:
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("checkpoint_id"), str):
+            out.append(doc)
+    out.sort(key=lambda item: float(item.get("created_at") or 0.0))  # type: ignore[arg-type]
+    return out
+
+
+def find_pitr_checkpoint_at(
+    target_timestamp: float,
+    *,
+    state_dir: Path | str | None = None,
+) -> dict[str, object] | None:
+    """Return the newest PITR checkpoint created at or before ``target_timestamp``."""
+    eligible = [
+        ckpt
+        for ckpt in list_pitr_checkpoints(state_dir=state_dir)
+        if float(ckpt.get("created_at") or 0.0) <= float(target_timestamp)  # type: ignore[arg-type]
+    ]
+    return eligible[-1] if eligible else None
+
+
+def restore_pitr_checkpoint(
+    checkpoint_id: str,
+    *,
+    state_dir: Path | str | None = None,
+    postgres_store: Any | None = None,
+) -> list[str]:
+    """Verify checksums and atomically restore SQLite and Postgres state from a PITR checkpoint."""
+    from openprogram.state.relational import RelationalStore
+
+    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    ckpt_path = (state / "pitr" / checkpoint_id).resolve()
+    if not str(ckpt_path).startswith(str((state / "pitr").resolve()) + os.sep) or not ckpt_path.is_dir():
+        raise FileNotFoundError(f"PITR checkpoint not found: {checkpoint_id}")
+    manifest = json.loads((ckpt_path / "checkpoint.json").read_text(encoding="utf-8"))
+    databases = manifest.get("databases")
+    if not isinstance(databases, dict):
+        raise ValueError("corrupt PITR checkpoint manifest")
+
+    verified: list[tuple[str, bytes]] = []
+    for rel, meta in databases.items():
+        if not isinstance(meta, dict):
+            raise ValueError(f"corrupt PITR metadata for {rel}")
+        snap_file = (ckpt_path / str(rel)).resolve()
+        if not str(snap_file).startswith(str(ckpt_path) + os.sep) or not snap_file.is_file():
+            raise FileNotFoundError(f"PITR database snapshot missing: {rel}")
+        raw = snap_file.read_bytes()
+        expected_hash = str(meta.get("sha256") or "")
+        if hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise ValueError(f"PITR checksum mismatch for {rel}")
+        verified.append((str(rel), raw))
+
+    pg_payload: dict[str, Any] | None = None
+    pg_meta = manifest.get("postgres")
+    if pg_meta is not None:
+        if not isinstance(pg_meta, dict):
+            raise ValueError("corrupt postgres metadata in PITR manifest")
+        pg_rel = str(pg_meta.get("file") or "postgres_logical.json.gz")
+        pg_file = (ckpt_path / pg_rel).resolve()
+        if not str(pg_file).startswith(str(ckpt_path) + os.sep) or not pg_file.is_file():
+            raise FileNotFoundError(f"PITR postgres snapshot missing: {pg_rel}")
+        pg_raw_gz = pg_file.read_bytes()
+        expected_pg_hash = str(pg_meta.get("sha256") or "")
+        if hashlib.sha256(pg_raw_gz).hexdigest() != expected_pg_hash:
+            raise ValueError(f"PITR checksum mismatch for {pg_rel}")
+        pg_payload = json.loads(_decompress_gzip_bounded(pg_raw_gz).decode("utf-8"))
+
+    restored: list[str] = []
+    with _restore_state_lock(state):
+        for rel, raw in verified:
+            target = (state / rel).resolve()
+            if not str(target).startswith(str(state) + os.sep):
+                raise ValueError(f"unsafe restore path in PITR manifest: {rel}")
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            tmp.write_bytes(raw)
+            os.chmod(tmp, 0o600)
+            if target.is_file():
+                # Restore via SQLite online backup() so live open connections on the target
+                # file keep coherent handles instead of hitting broken WAL/inode errors.
+                src_conn = sqlite3.connect(str(tmp), timeout=10.0)
+                dst_conn = sqlite3.connect(str(target), timeout=10.0)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+                    src_conn.close()
+                    tmp.unlink(missing_ok=True)
+            else:
+                replace_file(tmp, target)
+            restored.append(rel)
+
+        if pg_payload is not None:
+            owns_pg = postgres_store is None
+            pg_store = postgres_store or RelationalStore(dialect="postgres", store_name="pitr")
+            try:
+                restored.extend(_restore_postgres_logical(pg_payload, pg_store))
+            finally:
+                if owns_pg:
+                    pg_store.close()
+    return restored
+
+
+def upload_pitr_checkpoint_to_object_store(
+    checkpoint_id: str,
+    *,
+    state_dir: Path | str | None = None,
+    object_store: ObjectStore | None = None,
+    key_prefix: str = "pitr",
+) -> dict[str, Any]:
+    """Archive a local PITR checkpoint directory and upload it to :class:`ObjectStore`."""
+    if not _CKPT_ID_RE.fullmatch(str(checkpoint_id or "")):
+        raise ValueError(f"invalid PITR checkpoint id: {checkpoint_id!r}")
+    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    ckpt_path = (state / "pitr" / checkpoint_id).resolve()
+    if not ckpt_path.is_relative_to((state / "pitr").resolve()) or not ckpt_path.is_dir():
+        raise FileNotFoundError(f"PITR checkpoint not found: {checkpoint_id}")
+    store = object_store or open_object_store("pitr")
+
+    raw, digest = pack_directory_tar_gz(ckpt_path, exclude=_excluded, compresslevel=COMPRESS_LEVEL)
+    clean_prefix = key_prefix.strip().strip("/")
+    key = f"{clean_prefix}/{checkpoint_id}.tar.gz" if clean_prefix else f"{checkpoint_id}.tar.gz"
+    meta = store.put(
+        key,
+        raw,
+        content_type="application/gzip",
+        metadata={"checkpoint_id": checkpoint_id, "sha256": digest},
+    )
+    return {
+        "checkpoint_id": checkpoint_id,
+        "object_store_key": meta.key,
+        "object_store_backend": store.backend_name,
+        "sha256": digest,
+        "size": len(raw),
+    }
+
+
+def download_pitr_checkpoint_from_object_store(
+    checkpoint_id: str,
+    *,
+    state_dir: Path | str | None = None,
+    object_store: ObjectStore | None = None,
+    key_prefix: str = "pitr",
+) -> Path:
+    """Download and verify a PITR checkpoint archive from :class:`ObjectStore` into ``state/pitr``."""
+    if not _CKPT_ID_RE.fullmatch(str(checkpoint_id or "")):
+        raise ValueError(f"invalid PITR checkpoint id: {checkpoint_id!r}")
+    store = object_store or open_object_store("pitr")
+    clean_prefix = key_prefix.strip().strip("/")
+    key = f"{clean_prefix}/{checkpoint_id}.tar.gz" if clean_prefix else f"{checkpoint_id}.tar.gz"
+    raw = store.get(key)
+    if raw is None:
+        raise FileNotFoundError(f"PITR checkpoint archive not found in object store: {key}")
+    head_meta = store.head(key)
+    if head_meta is not None and head_meta.sha256:
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != head_meta.sha256:
+            raise ValueError(f"PITR object checksum mismatch for {key}")
+
+    state = Path(state_dir).resolve() if state_dir is not None else _state_dir().resolve()
+    root = pitr_dir(state).resolve()
+    ckpt_dir = (root / checkpoint_id).resolve()
+    if not ckpt_dir.is_relative_to(root):
+        raise ValueError(f"unsafe checkpoint id: {checkpoint_id!r}")
+    return unpack_directory_tar_gz(raw, ckpt_dir, file_mode=0o600)
+
+
+def upload_backup_to_object_store(
+    archive_path: Path | str,
+    *,
+    object_store: ObjectStore | None = None,
+    key_prefix: str = "backups",
+) -> ObjectMeta:
+    """Upload a ``.tar.gz`` backup archive to the configured :class:`ObjectStore`."""
+    src = Path(archive_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"backup archive not found: {archive_path}")
+    raw = src.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    store = object_store or open_object_store("backups")
+    clean_prefix = key_prefix.strip().strip("/")
+    key = f"{clean_prefix}/{src.name}" if clean_prefix else src.name
+    return store.put(
+        key,
+        raw,
+        content_type="application/gzip",
+        metadata={"filename": src.name, "sha256": digest, "profile": _profile_name()},
+    )
+
+
+def download_backup_from_object_store(
+    object_key: str,
+    dest_dir: Path | str | None = None,
+    *,
+    object_store: ObjectStore | None = None,
+) -> Path:
+    """Download a backup archive from :class:`ObjectStore` into ``dest_dir`` safely with 0600 mode."""
+    store = object_store or open_object_store("backups")
+    raw = store.get(object_key)
+    if raw is None:
+        raise FileNotFoundError(f"backup object not found: {object_key}")
+    head_meta = store.head(object_key)
+    if head_meta is not None and head_meta.sha256:
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != head_meta.sha256:
+            raise ValueError(f"backup checksum mismatch for {object_key}")
+    target_dir = Path(dest_dir) if dest_dir is not None else backups_dir()
+    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    filename = Path(object_key).name
+    if not filename or filename in (".", ".."):
+        raise ValueError(f"invalid backup object key: {object_key!r}")
+    target = (target_dir.resolve() / filename).resolve()
+    if not target.is_relative_to(target_dir.resolve()):
+        raise ValueError(f"unsafe destination filename for {object_key!r}")
+    tmp = target.with_name(f".{filename}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        replace_file(tmp, target)
+        os.chmod(target, 0o600)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
 __all__ = [
     "INCLUDED",
     "CREDENTIAL_ENTRIES",
+    "REGENERATED",
     "UnrecoverableRestoreJournalError",
     "RestoreBusyError",
     "RestoreRollbackCompletedError",
     "backups_dir",
     "create_backup",
+    "create_pitr_checkpoint",
+    "download_backup_from_object_store",
+    "download_pitr_checkpoint_from_object_store",
+    "find_pitr_checkpoint_at",
+    "list_pitr_checkpoints",
+    "pitr_dir",
     "recover_interrupted_restore",
     "restore_archive",
     "restore_journal_path",
+    "restore_pitr_checkpoint",
+    "upload_backup_to_object_store",
+    "upload_pitr_checkpoint_to_object_store",
 ]

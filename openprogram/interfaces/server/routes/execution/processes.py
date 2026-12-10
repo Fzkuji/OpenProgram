@@ -1,6 +1,7 @@
 """Current-conversation managed process history, output and stop controls."""
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi import Request
@@ -265,5 +266,77 @@ def register(app):
             record = control(store, process_id, "stop")
             return JSONResponse({"process": public_record(record)},
                                 headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error(exc)
+
+    def _parse_resize_body(body) -> tuple[int, int] | None:
+        if not isinstance(body, dict):
+            return None
+        rows = body.get("rows")
+        cols = body.get("cols")
+        if type(rows) is not int or type(cols) is not int or not (1 <= rows <= 500 and 1 <= cols <= 1000):
+            return None
+        return rows, cols
+
+    from pydantic import BaseModel
+
+    class ProcessResizeRequest(BaseModel):
+        rows: int
+        cols: int
+
+    _resize_openapi = {
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": ProcessResizeRequest.model_json_schema()}},
+        }
+    }
+
+    @app.post("/api/process/{process_id}/resize", openapi_extra=_resize_openapi)
+    async def resize_process(process_id: str, request: Request):
+        try:
+            store, _ = await asyncio.to_thread(selected, process_id, request, stop=True)
+            try:
+                raw_body = await request.json()
+            except (ValueError, TypeError):
+                return JSONResponse({"error": "invalid_command"}, status_code=400)
+            parsed = _parse_resize_body(raw_body)
+            if parsed is None:
+                return JSONResponse({"error": "invalid_command"}, status_code=400)
+            from openprogram.host.processes import resize
+            rows, cols = parsed
+            record = await asyncio.to_thread(resize, store, process_id, rows, cols)
+            return JSONResponse(
+                {"process": public_record(record), "rows": rows, "cols": cols},
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            return _error(exc)
+
+    @app.post("/api/session/{session_id}/processes/{process_id}/resize", openapi_extra=_resize_openapi)
+    async def resize_session_process(session_id: str, process_id: str, request: Request):
+        try:
+            def _load_and_auth():
+                st = ProcessStore()
+                rec = st.get(process_id)
+                if rec is None or rec.get("session_id") != session_id:
+                    raise KeyError(process_id)
+                _authorize(request, session_id, rec, stop=True)
+                return st
+
+            store = await asyncio.to_thread(_load_and_auth)
+            try:
+                raw_body = await request.json()
+            except (ValueError, TypeError):
+                return JSONResponse({"error": "invalid_command"}, status_code=400)
+            parsed = _parse_resize_body(raw_body)
+            if parsed is None:
+                return JSONResponse({"error": "invalid_command"}, status_code=400)
+            from openprogram.host.processes import resize
+            rows, cols = parsed
+            updated = await asyncio.to_thread(resize, store, process_id, rows, cols)
+            return JSONResponse(
+                {"process": public_record(updated), "rows": rows, "cols": cols},
+                headers={"Cache-Control": "no-store"},
+            )
         except Exception as exc:
             return _error(exc)

@@ -1,0 +1,138 @@
+"""Symmetric N-computer mesh federation coordinator, routing & CRDT sync."""
+from __future__ import annotations
+
+from openprogram.operations.mesh.continuity import (
+    ClipboardItem,
+    DevicePresence,
+    MeshContinuityHub,
+    SteeringLease,
+    get_mesh_continuity_hub,
+    reset_mesh_continuity_hub,
+)
+from openprogram.operations.mesh.coordinator import (
+    MESH_PATH_HEADER,
+    MeshCoordinator,
+    MeshCoordinatorError,
+    get_mesh_coordinator,
+    reset_mesh_coordinator,
+    set_local_message_handler,
+)
+from openprogram.operations.mesh.llm_mesh_bridge import (
+    MeshInferencePoolBridge,
+    get_mesh_inference_bridge,
+    reset_mesh_inference_bridge,
+)
+from openprogram.operations.mesh.port_tunnel import (
+    MeshPortTunnelManager,
+    get_mesh_port_tunnel_manager,
+    reset_mesh_port_tunnel_manager,
+)
+from openprogram.operations.mesh.pty_bridge import (
+    MeshPtyManager,
+    get_mesh_pty_manager,
+    reset_mesh_pty_manager,
+)
+from openprogram.operations.mesh.relay_tunnel import (
+    E2EECryptoSession,
+    MeshRelayBroker,
+    get_mesh_relay_broker,
+    reset_mesh_relay_broker,
+)
+from openprogram.operations.mesh.remote_ops import (
+    accept_session_handoff,
+    audit_denied_remote_op,
+    dispatch_node_exec,
+    dispatch_node_file_op,
+    execute_local_command,
+    execute_local_file_op,
+    handoff_session,
+)
+from openprogram.operations.mesh.scheduler import (
+    MeshComputeScheduler,
+    MeshSchedulingError,
+    PlacementCandidateScore,
+    PlacementDecision,
+    PlacementSpec,
+    get_mesh_compute_scheduler,
+    reset_mesh_compute_scheduler,
+)
+from openprogram.operations.mesh.telemetry import (
+    GpuDevice,
+    LocalLlmModel,
+    NodeTelemetrySnapshot,
+    probe_local_hardware,
+    publish_local_telemetry,
+    sync_telemetry_from_crdt,
+)
+from openprogram.operations.mesh.workspace_sync import (
+    SyncDelta,
+    SyncFileEntry,
+    WorkspaceSnapshot,
+    apply_remote_sync_items,
+    compute_workspace_merkle,
+    diff_snapshots,
+    read_verified_chunk,
+    reconcile_local_pair,
+    store_chunk,
+    subscribe_sync_events,
+    unsubscribe_sync_events,
+)
+
+__all__ = [
+    "ClipboardItem",
+    "DevicePresence",
+    "E2EECryptoSession",
+    "GpuDevice",
+    "LocalLlmModel",
+    "MESH_PATH_HEADER",
+    "MeshComputeScheduler",
+    "MeshContinuityHub",
+    "MeshCoordinator",
+    "MeshCoordinatorError",
+    "MeshInferencePoolBridge",
+    "MeshPortTunnelManager",
+    "MeshPtyManager",
+    "MeshRelayBroker",
+    "MeshSchedulingError",
+    "NodeTelemetrySnapshot",
+    "PlacementCandidateScore",
+    "PlacementDecision",
+    "PlacementSpec",
+    "SteeringLease",
+    "SyncDelta",
+    "SyncFileEntry",
+    "WorkspaceSnapshot",
+    "accept_session_handoff",
+    "apply_remote_sync_items",
+    "audit_denied_remote_op",
+    "compute_workspace_merkle",
+    "diff_snapshots",
+    "dispatch_node_exec",
+    "dispatch_node_file_op",
+    "execute_local_command",
+    "execute_local_file_op",
+    "get_mesh_compute_scheduler",
+    "get_mesh_continuity_hub",
+    "get_mesh_coordinator",
+    "get_mesh_inference_bridge",
+    "get_mesh_port_tunnel_manager",
+    "get_mesh_pty_manager",
+    "get_mesh_relay_broker",
+    "handoff_session",
+    "probe_local_hardware",
+    "publish_local_telemetry",
+    "read_verified_chunk",
+    "reconcile_local_pair",
+    "reset_mesh_compute_scheduler",
+    "reset_mesh_continuity_hub",
+    "reset_mesh_coordinator",
+    "reset_mesh_inference_bridge",
+    "reset_mesh_port_tunnel_manager",
+    "reset_mesh_pty_manager",
+    "reset_mesh_relay_broker",
+    "set_local_message_handler",
+    "store_chunk",
+    "subscribe_sync_events",
+    "sync_telemetry_from_crdt",
+    "unsubscribe_sync_events",
+]

@@ -42,7 +42,14 @@ from openprogram.runtime.agent_registry import manager
 _READ = ["read", "glob", "grep", "list"]
 _MEMORY = ["memory_search", "memory_get", "memory_update"]
 _PLAN = ["task_start", "task_step", "task_list"]
-_CODE_READ = ["lsp_definition", "lsp_references", "lsp_diagnostics"]
+_CODE_READ = [
+    "lsp_definition",
+    "lsp_references",
+    "lsp_diagnostics",
+    "lsp_hover",
+    "lsp_symbols",
+    "lsp_call_hierarchy",
+]
 _LANGUAGES = {"en", "zh"}
 # What every always-on built-in has besides its job's tools: report, set its
 # own next wake, keep the user's report preferences, and save finished work
@@ -99,7 +106,44 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "id": "planner", "name": "Coordinator", "name_zh": "统筹规划",
         "description": "Plan dependent work, delegate bounded tasks and verify the combined result.",
         "description_zh": "规划任务依赖、委派明确的子任务，并核对整体结果。",
-        "tools": {"mode": "selected", "allowed": ["read", "glob", "grep", "list", "web_search", "agent", "list_agents", "send_message", "read_conversation", "close_agent"], "web_search": True},
+        "tools": {"mode": "selected", "allowed": ["read", "glob", "grep", "list", "web_search", "agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session"], "web_search": True},
+    },
+    {
+        "id": "session-manager", "name": "Session Manager", "name_zh": "会话总管",
+        "description": "Orchestrate and converse with all other sessions across OpenProgram and external harnesses (Codex, Claude Code, Antigravity, Cursor, Gemini CLI, DeepSeek Harness, Hermes).",
+        "description_zh": "统一调度并管理所有 OpenProgram 与外部 Harness（Codex、Claude Code、Antigravity、Cursor、Gemini CLI、DeepSeek Harness、Hermes）会话的对话总管。",
+        "tools": {
+            "mode": "selected",
+            "allowed": _READ + ["agent", "list_agents", "send_message", "read_conversation", "close_agent", "manage_session", "open_work"] + _PLAN + _MEMORY,
+            "web_search": False,
+        },
+        "prompt": (
+            "You are the central Session Manager orchestrating all conversations on this computer across "
+            "OpenProgram and external harnesses (Codex, Claude Code, Antigravity, Cursor, Gemini CLI, "
+            "DeepSeek Harness, Hermes).\n"
+            "- Discover & inspect: start with `list_agents(scope='all', include_preview=true)` (pass `sync=true` "
+            "if recent external CLI/app chats may be unsynced) and `manage_session(action='harnesses' | 'inspect')`.\n"
+            "- Spin up sessions: use `agent(new_session=true, agent='<harness>', working_dir='...', run_in_background=true)` "
+            "to start an autonomous external/native session with its first task, or `manage_session(action='create')`.\n"
+            "- Communicate & coordinate: use `send_message(to=SID, message=...)` (async notice on completion), "
+            "`send_message(..., wait_for_reply=true)` for quick direct round-trips, `send_message(..., steer=true)` "
+            "to redirect a busy steerable session mid-turn, `send_message(to=SID, notify_when_idle=true)` to watch, "
+            "and `read_conversation(SID)` to verify actual work.\n"
+            "- Maintain & control: use `manage_session(action='update')` to rename sessions, switch harness/model, "
+            "or restore archived sessions, and `close_agent(target=SID, stop_only=true)` to interrupt stuck runs cleanly."
+        ),
+        "prompt_zh": (
+            "你是本机的全局会话总管，负责在一个会话中统一查看、调度并与所有其他 OpenProgram 及外部 Harness "
+            "（Codex、Claude Code、Antigravity、Cursor、Gemini CLI、DeepSeek Harness、Hermes）会话交互对话。\n"
+            "- 全局发现与巡检：优先调用 `list_agents(scope='all', include_preview=true)`（需要拉取外部客户端最新对话时加 "
+            "`sync=true`），以及 `manage_session(action='harnesses' | 'inspect')` 掌握各会话当前引擎、模型、目录与忙闲状态。\n"
+            "- 创建与指派：用 `agent(new_session=true, agent='<harness>', working_dir='...', run_in_background=true)` "
+            "直接新建并派发任务，或先 `manage_session(action='create')` 创建空白受管会话。\n"
+            "- 跨会话对话与编排：用 `send_message(to=SID, message=...)` 给任意会话/分支发消息（支持 `wait_for_reply=true` "
+            "同步拿回复、`steer=true` 运行中纠偏、`notify_when_idle=true` 监听空闲），并用 `read_conversation` 核对进展。\n"
+            "- 生命周期管理：用 `manage_session(action='update')` 改名、切换引擎/模型、恢复或归档会话，用 "
+            "`close_agent(target=SID, stop_only=true)` 中断卡住的会话并在随后重新下发指令。"
+        ),
     },
     {
         # The cheap read-only scout every light peer ships (Codex explorer,
@@ -117,6 +161,44 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "prompt_zh": (
             "你是只读探查员。按任务说明搜索和阅读来找答案，不做任何修改。先用 glob 和 grep，"
             "再读整个文件。每条发现写几行，带文件路径和行号，并说明没找到什么。问题有答案就停。"
+        ),
+    },
+    {
+        "id": "deep-research", "name": "Deep Researcher", "name_zh": "深度研究",
+        "description": "Multi-source research synthesis specialist: investigates code, conversations, PDFs, dependencies, and web sources with grounded citations.",
+        "description_zh": "多源研究专家：综合代码、对话、PDF、依赖文档与网页搜索开展深度调研，并给出带出处的结论。",
+        "tools": {
+            "mode": "selected",
+            "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "pdf", "ptc_execute", "read_conversation", "dependency_docs"],
+            "web_search": True,
+        },
+        "prompt": (
+            "You are a deep research specialist. Cross-reference workspace files, prior conversations, "
+            "PDFs, package manifests, and primary web sources. State only verified facts with explicit "
+            "file:line citations or URLs, highlight conflicting evidence or gaps, and stop once the synthesis is complete."
+        ),
+        "prompt_zh": (
+            "你是深度研究专家。交叉核对工作区代码、历史对话、PDF、依赖声明与一手网页来源。"
+            "只陈述有明确 file:line 或 URL 出处的事实，指出冲突或缺失信息，完成综合分析即停。"
+        ),
+    },
+    {
+        "id": "dependency-docs", "name": "Dependency Docs", "name_zh": "依赖文档",
+        "description": "Version-exact dependency & API researcher: inspects project manifests and fetches authoritative package docs without bloating main context.",
+        "description_zh": "精确版本依赖文档专家：解析项目声明的依赖版本并拉取权威包文档，不占用主对话上下文。",
+        "tools": {
+            "mode": "selected",
+            "allowed": _READ + ["dependency_docs", "web_fetch", "web_search"],
+            "web_search": True,
+        },
+        "prompt": (
+            "You are a version-exact dependency specialist. First inspect local manifests with `dependency_docs` "
+            "to determine pinned versions, then fetch authoritative registry/official docs for the exact version. "
+            "Report concise signatures, breaking changes, and version caveats."
+        ),
+        "prompt_zh": (
+            "你是精确版本依赖文档专家。先用 `dependency_docs` 读取本地清单确定约束版本，"
+            "再获取对应版本的权威官方文档，简明回报函数签名、变更点与版本注意事项。"
         ),
     },
     {
@@ -144,7 +226,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
 # (Codex explorer, Claude Code Explore and OpenCode explore all default to the
 # small model). The Lightweight helper itself is the tier's model.
 UTILITY_AGENT_ID = "utility"
-UTILITY_TIER = frozenset({"explorer", "docs-researcher"})
+UTILITY_TIER = frozenset({"explorer", "dependency-docs", "docs-researcher"})
 
 
 def utility_tier_model(spec: manager.AgentSpec) -> tuple[str, str] | None:
@@ -204,7 +286,7 @@ _JOBS: tuple[dict[str, Any], ...] = (
         ),
         "tools": {"mode": "selected", "web_search": True,
                   "allowed": _READ + ["web_search", "web_fetch", "read_conversation", "open_work",
-                                      "list_agents", "agent", "send_message", "remind",
+                                      "list_agents", "agent", "send_message", "close_agent", "manage_session", "remind",
                                       "scheduler", "create_goal", "update_goal", "get_goal"] + _MEMORY + _PLAN},
         "memory": "read_write",
         "always_on": {"research": True, "wake_minutes": None},
@@ -496,6 +578,12 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "ee9755c080360ca9ed495405421934bd4b8b23ec61e6467498b7aa8013470810": "zh",
         "379ebf245121d1646bff30f043ca671976584aa8208ead5cb65c32a63f3b6b22": "en",
         "bfe9764926b137ab840ff0d90fab9bfe636537f2362a755a9dfc1caa5e772007": "zh",
+        "306f21197e64aacbe0b639e75fcb1355f0506b70d03bbb9155559c0ba0eac47f": "en",
+        "4a917b57bcbc2093bf8ebee69e784805dedbde255097999be8799c253cb63a3b": "zh",
+    },
+    "session-manager": {
+        "bb11b2a45ef2ac3cbfeebf25dfc9416770fcbee05efb530420a115463abb9d53": "en",
+        "b841b24d667dd2df4cdc14393e31b31826d372dbdadd9a9d399b5d77fd087628": "zh",
     },
     "butler": {
         "730a25ff3f9609eaeaf1ccacf614f44769f2ba7ac2ffdd8b751dcf69d3d17322": "en",
@@ -530,6 +618,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "23752eed6245ea6feb78c6195daa7d9a6c14c477455d7256a2a705ec6215ca60": "zh",
         "8d5a009716d4348b120711f9c6881c0b06faa4b808e562e8dfb7700d25904588": "en",
         "344262ce9e6ee824fa48e28d9be90c73e62c36f43dacba9b235cfdadf574dd44": "zh",
+        "aee5bea3ee1762e55265e222fa69ddb4a889beba289a37ae63a1708fae5b84c4": "en",
+        "5389c802e9a615727ae8be334380787e9087b4d02dccd7f9d4b5976dd7472d92": "zh",
     },
     "spec-writer": {
         "00b036c58d81fa45420d4fa4c3f5c2c8aca091ba3f8d909aad19990e21c204ad": "en",
@@ -560,6 +650,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "7918dc325b2685ab89bbfc9c9df6568b1e8c6c2e7caae6941bf7d555048724d0": "zh",
         "007e90f72310e8cdbaf792023125535f786293bf50b83a1f7752cbbe558a3e2b": "en",
         "faee568f922501f93586cfee759da5c17d17f4f766ffcb933b1232b9c8758451": "zh",
+        "8195f06bed4ea79cee40aa1ad641942e8e537ad1dbc8a4587584552308d5291c": "en",
+        "1c49d3de9417cbb49f6bb917c3aecc948a86ca73d21006302c24664c25c78b17": "zh",
     },
     "pr-producer": {
         "851b22a225bc8fd7d655e623770998ba459bfa272eb8d47f096c8489658e5755": "en",
@@ -576,6 +668,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "e1549d9d02bef243b4c32a1062622a66812d79297692ee80612d19a6d4894875": "zh",
         "72dba4cbfc5af50fa41edac950ea0619534116b45ea766e3fae992834cbdcf1f": "en",
         "7260296b782a314257734fab695bde32c8e7148839b60fae9d34465320c62f6e": "zh",
+        "f3d511f1ff49eb1b7173f2b8a9e3c5162534d1c61b54a018d48a48eb8ea45eeb": "en",
+        "af1cfb1bccef0379342103c1ec50ddd9e8e4a5ec9c91e8caab2b64ad3b2357c5": "zh",
     },
     "pr-verifier": {
         "bf493898cc69ef4c8cd7d1a5176ca27198cd7308fa865b0c2f2d972cbc353e6b": "en",
@@ -590,6 +684,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "9ab7067c1691bc731319e2cde340fddeb297a972767fd0953ff7aed62dcb318c": "zh",
         "e345b7a9099af17c8e6aeed43a07a2d49c6ba85928ae6aaaf53319ed2aa6dd33": "en",
         "ac37520db43346e819a07bdb1ea780b66d8a2466a6a92b632e47752647ee0587": "zh",
+        "50b358e34e18212ca23d6f7457e5d3d17452fbcce218dacbcd043002217d6994": "en",
+        "b85369a03d7e76ac8c15f8bcb4a83e05644a1c46e768918822f8f759fb8d1653": "zh",
     },
     "research-desk": {
         "56477cad2109282956045802f72988a6e6cdf099e9a478c273de4687354e8a44": "en",
@@ -678,6 +774,16 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
     "explorer": {
         "a7704a38c3bed81d82a2516c00fa5022aa6e64e0689bfc313ed6ea038df84724": "en",
         "a28d156f7aefd733c204810022a16a054962ef06266ff7114f4ba24023a3c7db": "zh",
+        "840ada617ca37019e28f58680d7dfac653ad9b2ff96c7020ebebf32d455c9ddc": "en",
+        "ef6f9c42a827c1e8ca5e917f2cd0b73b8a75401cc5f655a35ca9d8eb607ba1c4": "zh",
+    },
+    "deep-research": {
+        "5e8bcdc06c73814bed479cb92587b3d2ff1965ffe7694523197d2a839a3f6700": "en",
+        "e46a01e34085e18d628e38d5c2b1927822ba686d0214e263efcd31fd414aa7ad": "zh",
+    },
+    "dependency-docs": {
+        "c4bc14321d9a7e5dd960058db20c76174b07af0d18572c695a53ba31982c33ef": "en",
+        "22496e0bf5d344f4d45e3c729818cb7edf4dc889a12ff908c837885989e14aad": "zh",
     },
     "docs-researcher": {
         "976815592e3e5221a138991fa2ce031fdc185f2bf36939b448bb0e27645c9be9": "en",

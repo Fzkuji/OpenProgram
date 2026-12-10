@@ -39,6 +39,7 @@ class HermesEngine:
 
     provider = PROVIDER
     label = "Hermes"
+    keeps_helper_threads_apart = True
 
     def run_turn(self, *, req, history, on_event, cancel_event, assistant_msg_id,
                  ordered_blocks_out, execution_context) -> tuple[str, dict, list[dict]]:

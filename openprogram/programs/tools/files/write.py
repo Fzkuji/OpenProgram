@@ -85,7 +85,7 @@ def execute(file_path: str, content: str | None = None,
         return "Error: provide exactly one of content or source_path"
     # An SSH conversation writes the remote disk. A staged local file
     # would have to be uploaded, which this tool does not do remotely.
-    from ._remote import remote_target
+    from ._remote import is_mesh_uri, mesh_write, remote_target
     _remote_fs = remote_target()
     if _remote_fs is not None:
         if source_path is not None:
@@ -93,6 +93,10 @@ def execute(file_path: str, content: str | None = None,
                     "write text content, or copy the file with bash (scp/rsync)")
         from . import _remote
         return _remote.write(_remote_fs, file_path, content or "")
+    if is_mesh_uri(file_path):
+        if source_path is not None:
+            return "Error: source_path is not available for mesh:// URIs; pass text content directly"
+        return mesh_write(file_path, content or "")
     # Worktree-aware resolution: relative paths bind to the active
     # worktree root when one is set; absolute paths outside the
     # worktree get a soft warning but still proceed (D6).
@@ -181,11 +185,20 @@ def execute(file_path: str, content: str | None = None,
 
     # 事件层 tap：写成功才发。懒 import，照 mark_seen 的防循环模式。
     from openprogram.runtime.events import emit_safe
+    from ._post_edit_sync import sync_after_file_mutation
+
     emit_safe("file.changed", "tool", {"path": file_path, "op": "write"})
+    diag_note = sync_after_file_mutation(
+        file_path,
+        op="write",
+        content=payload if isinstance(payload, str) else None,
+    )
 
     msg = f"Wrote {len(payload)} bytes to {file_path}"
     if outside_warning:
         msg = f"{outside_warning}\n{msg}"
+    if diag_note:
+        msg = f"{msg}\n{diag_note}"
     return msg
 
 

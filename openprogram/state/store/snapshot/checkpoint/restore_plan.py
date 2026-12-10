@@ -84,9 +84,11 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
     import difflib
 
     def read(state: dict, source: str | None) -> list[str] | None:
-        if state.get("kind") == "absent":
+        if state.get("kind") in {"absent", "mesh_absent"}:
             return []
-        if not source or int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
+        if not source or str(source).startswith("mesh://"):
+            return None
+        if int(state.get("size") or os.path.getsize(source)) > STATS_MAX_BYTES:
             return None
         data = Path(source).read_bytes()
         if b"\0" in data:
@@ -144,16 +146,17 @@ def build_restore_plan(
 
     for path in sorted(targets):
         target = targets[path]
+        is_mesh = str(path).startswith("mesh://") or target.get("kind") in {"mesh_file", "mesh_absent"}
         current = journal._inspect_state(path)
         kind = current.get("kind")
         target_kind = target.get("kind")
         if target_kind == "unavailable":
-            if kind in {"regular", "absent"}:
+            if kind in {"regular", "absent", "mesh_file", "mesh_absent"}:
                 skip(path, "no_backup")
             else:
                 skip(path, "unsafe_path")
             continue
-        if kind not in {"regular", "absent"}:
+        if kind not in {"regular", "absent", "mesh_file", "mesh_absent"}:
             skip(path, "unsafe_path")
             continue
         if journal._state_matches(current, target):
@@ -164,34 +167,48 @@ def build_restore_plan(
         if target.get("changed_since_edit"):
             skip(path, "changed_since_edit")
             continue
-        try:
-            chain = journal._capture_parent_chain(path)
-        except FileNotFoundError:
-            skip(path, "parent_missing")
-            continue
-        except OSError:
-            skip(path, "unsafe_path")
-            continue
-        expected = {"kind": kind, "parent_chain": chain}
-        rollback = dict(expected)
-        if kind == "regular":
-            expected.update(digest=current["digest"], mode=current["mode"], size=current["size"])
-            rollback = {
-                **expected,
-                "blob_path": str(checkpoints.blob_path(current["digest"])),
-            }
-            if capture_current:
-                try:
-                    stored = checkpoints.store_blob(path)
-                except OSError:
-                    skip(path, "changed_while_reading")
-                    continue
-                if f"sha256:{stored}" != current["digest"]:
-                    skip(path, "changed_while_reading")
-                    continue
+        if is_mesh:
+            chain = None
+            expected = {"kind": kind}
+            rollback = dict(expected)
+            if kind == "mesh_file":
+                expected.update(digest=current["digest"], size=current.get("size", 0))
+                rollback = {
+                    **expected,
+                    "blob_path": str(checkpoints.blob_path(current["digest"])),
+                }
+                if capture_current and isinstance(current.get("raw_bytes"), (bytes, bytearray)):
+                    stored = checkpoints.store_bytes_blob(bytes(current["raw_bytes"]))
+                    rollback["blob_path"] = str(checkpoints.blob_path(stored))
+        else:
+            try:
+                chain = journal._capture_parent_chain(path)
+            except FileNotFoundError:
+                skip(path, "parent_missing")
+                continue
+            except OSError:
+                skip(path, "unsafe_path")
+                continue
+            expected = {"kind": kind, "parent_chain": chain}
+            rollback = dict(expected)
+            if kind == "regular":
+                expected.update(digest=current["digest"], mode=current["mode"], size=current["size"])
+                rollback = {
+                    **expected,
+                    "blob_path": str(checkpoints.blob_path(current["digest"])),
+                }
+                if capture_current:
+                    try:
+                        stored = checkpoints.store_blob(path)
+                    except OSError:
+                        skip(path, "changed_while_reading")
+                        continue
+                    if f"sha256:{stored}" != current["digest"]:
+                        skip(path, "changed_while_reading")
+                        continue
         target_state = {
             **{key: value for key, value in target.items() if key not in _PLANNING_KEYS},
-            "parent_chain": chain,
+            **({"parent_chain": chain} if chain is not None else {}),
         }
         actions.append({
             "path": path,
@@ -203,11 +220,11 @@ def build_restore_plan(
             "error": None,
         })
         counts = None
-        if with_stats and time.monotonic() < deadline:
+        if with_stats and not is_mesh and time.monotonic() < deadline:
             counts = _line_counts(current, target, path)
         rows.append({
             "path": path,
-            "action": "delete" if target_kind == "absent" else "restore",
+            "action": "delete" if target_kind in {"absent", "mesh_absent"} else "restore",
             "reason": None,
             "additions": counts[0] if counts else 0,
             "deletions": counts[1] if counts else 0,

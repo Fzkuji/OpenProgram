@@ -6,11 +6,16 @@ google.generativeai package.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import hashlib
 import json
 import os
+import threading
 import time
+import uuid
 from typing import Any, AsyncGenerator
 
+from ...streams.cancelable_stream import iter_until_cancelled
 from ...shared.google import (
     convert_messages,
     google_search_applies,
@@ -44,6 +49,7 @@ from ...types import (
     ThinkingContent,
     ToolCall,
     Usage,
+    is_reasoning_enabled,
 )
 
 
@@ -101,21 +107,60 @@ def _build_config(
     if opts.get("web_search") and google_search_applies(bool(tools)):
         tools = [*(tools or []), gtypes.Tool(google_search=gtypes.GoogleSearch())]
 
-    # Thinking budget
-    # gemini-3-pro-preview (and other Gemini thinking models) will think by
-    # default, consuming output tokens before any text is produced.  When the
-    # caller has not explicitly requested reasoning we disable thinking so that
-    # the full max_output_tokens budget is available for the text response.
-    if opts.reasoning:
-        from openprogram.models.providers.settings.thinking_spec import translate_reasoning
-        budget = translate_reasoning(model.provider or "google", model.id, opts.reasoning)
-        thinking_config: Any = gtypes.ThinkingConfig(
-            thinking_budget=budget if isinstance(budget, int) else 8192
-        )
+    # Thinking budget / level + thought streaming
+    # Gemini 2.5 Pro and Gemini 3 models are thinking-only and reject
+    # thinking_budget=0 with HTTP 400; omit thinking_config when off/unset on those.
+    model_id_low = (getattr(model, "id", None) or "").lower()
+    is_gemini_3 = "gemini-3" in model_id_low
+    is_gemini_3_pro = is_gemini_3 and "-pro" in model_id_low
+    supports_thinking = bool(getattr(model, "reasoning", True))
+    thinking_only = "2.5-pro" in model_id_low or is_gemini_3
+    raw_reasoning = opts.reasoning
+    if supports_thinking and is_reasoning_enabled(raw_reasoning):
+        if is_gemini_3:
+            if isinstance(raw_reasoning, bool):
+                r_key = "medium"
+            elif isinstance(raw_reasoning, int):
+                r_key = "low" if raw_reasoning <= 4096 else "high"
+            elif isinstance(raw_reasoning, str):
+                r_key = raw_reasoning.strip().lower()
+            else:
+                r_key = "medium"
+            if is_gemini_3_pro:
+                lvl_name = "LOW" if r_key in {"minimal", "low"} else "HIGH"
+            else:
+                _level_map = {
+                    "minimal": "MINIMAL",
+                    "low": "LOW",
+                    "medium": "MEDIUM",
+                    "high": "HIGH",
+                    "xhigh": "HIGH",
+                    "max": "HIGH",
+                }
+                lvl_name = _level_map.get(r_key, "MEDIUM")
+            lvl = getattr(gtypes.ThinkingLevel, lvl_name, gtypes.ThinkingLevel.HIGH if is_gemini_3_pro else gtypes.ThinkingLevel.MEDIUM)
+            thinking_config: Any = gtypes.ThinkingConfig(
+                thinking_level=lvl,
+                include_thoughts=True,
+            )
+        else:
+            if isinstance(raw_reasoning, int) and not isinstance(raw_reasoning, bool):
+                budget: Any = max(0, raw_reasoning)
+            elif isinstance(raw_reasoning, str):
+                from openprogram.models.providers.settings.thinking_spec import translate_reasoning
+                budget = translate_reasoning(model.provider or "google", model.id, raw_reasoning)
+            else:
+                budget = 8192
+            thinking_config = gtypes.ThinkingConfig(
+                thinking_budget=budget if isinstance(budget, int) else 8192,
+                include_thoughts=True,
+            )
+    elif thinking_only or not supports_thinking:
+        thinking_config = None
     else:
         # thinking_budget=0 disables thinking on models that support it;
         # on non-thinking models this field is silently ignored.
-        thinking_config: Any = gtypes.ThinkingConfig(thinking_budget=0)
+        thinking_config = gtypes.ThinkingConfig(thinking_budget=0)
 
     output = opts.response_format
     return gtypes.GenerateContentConfig(
@@ -149,6 +194,134 @@ def _map_finish_reason(reason: Any) -> str:
     }:
         return "error"
     return "stop"
+
+_GEMINI_CACHE_LOCK = threading.Lock()
+_GEMINI_CACHED_CONTENTS: OrderedDict[tuple[str, str, str, str], tuple[str, float]] = OrderedDict()
+_GEMINI_CACHE_UNSUPPORTED: set[tuple[str, str, str]] = set()
+_MAX_GEMINI_CACHE_ENTRIES = 64
+_MIN_GEMINI_CACHE_CHARS = 16_000
+
+
+def _is_permanent_cache_unsupported_error(exc: Exception) -> bool:
+    """Return True only when the endpoint explicitly rejects cachedContent (not 429/5xx/network)."""
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return False
+    status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        if status in {408, 425, 429} or 500 <= status < 600:
+            return False
+        if status in {400, 404, 405, 501}:
+            return True
+    msg = f"{type(exc).__name__} {exc}".lower()
+    if any(tok in msg for tok in ("resource_exhausted", "unavailable", "deadline", "timed out", "rate limit", "429", "502", "503", "504")):
+        return False
+    return any(
+        tok in msg
+        for tok in (
+            "invalid_argument",
+            "failed_precondition",
+            "unimplemented",
+            "unsupported",
+            "cachedcontent",
+            "cached_content",
+            "minimum token",
+            "too small",
+        )
+    )
+
+
+async def _maybe_attach_cached_content(
+    client: Any,
+    model: Model,
+    context: Context,
+    opts: SimpleStreamOptions,
+    config: Any,
+    configured_origin: str,
+) -> Any:
+    """Create/reuse Gemini explicit ``cachedContent`` for large static prefixes when enabled."""
+    if opts.get("cache_retention") == "none" or opts.get("web_search"):
+        return config
+    if os.environ.get("OPENPROGRAM_GEMINI_EXPLICIT_CACHE", "1").strip().lower() in {"0", "false", "off"}:
+        return config
+    sys_text = str(context.system_prompt or "")
+    tool_specs = [
+        {
+            "name": str(getattr(t, "name", "") or ""),
+            "description": str(getattr(t, "description", "") or ""),
+            "parameters": getattr(t, "parameters", None) or {},
+        }
+        for t in (context.tools or ())
+    ]
+    serialized_tools = json.dumps(tool_specs, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    if len(sys_text) + len(serialized_tools) < _MIN_GEMINI_CACHE_CHARS:
+        return config
+
+    model_id = str(getattr(model, "id", "") or "")
+    if not model_id or getattr(config, "tools", None) is None and not sys_text:
+        return config
+    api_key_hash = hashlib.sha256(str(opts.get("api_key") or getattr(opts, "api_key", None) or "").encode("utf-8")).hexdigest()[:16]
+    unsupported_key = (model_id, configured_origin, api_key_hash)
+    with _GEMINI_CACHE_LOCK:
+        if unsupported_key in _GEMINI_CACHE_UNSUPPORTED:
+            return config
+
+    digest_payload = {
+        "model": model_id,
+        "system": sys_text,
+        "tools": tool_specs,
+        "response_mime_type": getattr(config, "response_mime_type", None),
+        "response_schema": getattr(config, "response_schema", None),
+        "tool_config": getattr(config, "tool_config", None),
+    }
+    digest_src = json.dumps(
+        digest_payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    digest = hashlib.sha256(digest_src).hexdigest()[:24]
+    key = (model_id, configured_origin, api_key_hash, digest)
+    now = time.monotonic()
+    with _GEMINI_CACHE_LOCK:
+        hit = _GEMINI_CACHED_CONTENTS.get(key)
+        if hit is not None and hit[1] - 30.0 > now:
+            _GEMINI_CACHED_CONTENTS.move_to_end(key)
+            cache_name = hit[0]
+        else:
+            cache_name = ""
+
+    if not cache_name:
+        from google.genai import types as gtypes
+
+        ttl_s = 3600 if opts.get("cache_retention") == "long" else 300
+        create_cfg = gtypes.CreateCachedContentConfig(
+            system_instruction=sys_text or None,
+            tools=getattr(config, "tools", None),
+            ttl=f"{ttl_s}s",
+        )
+        try:
+            created = await client.aio.caches.create(model=model_id, config=create_cfg)
+            cache_name = str(getattr(created, "name", "") or "")
+        except Exception as exc:
+            if _is_permanent_cache_unsupported_error(exc):
+                with _GEMINI_CACHE_LOCK:
+                    if len(_GEMINI_CACHE_UNSUPPORTED) < 256:
+                        _GEMINI_CACHE_UNSUPPORTED.add(unsupported_key)
+            return config
+        if not cache_name:
+            return config
+        with _GEMINI_CACHE_LOCK:
+            _GEMINI_CACHED_CONTENTS[key] = (cache_name, now + ttl_s)
+            _GEMINI_CACHED_CONTENTS.move_to_end(key)
+            while len(_GEMINI_CACHED_CONTENTS) > _MAX_GEMINI_CACHE_ENTRIES:
+                _GEMINI_CACHED_CONTENTS.popitem(last=False)
+
+    config.cached_content = cache_name
+    config.system_instruction = None
+    config.tools = None
+    return config
+
 
 async def stream_simple(
     model: Model,
@@ -231,6 +404,7 @@ async def stream_simple(
 
     contents = _build_contents(context, model)
     config = _build_config(model, context, opts)
+    config = await _maybe_attach_cached_content(client, model, context, opts, config, configured_origin)
 
     partial = AssistantMessage.empty(model)
     content_blocks: list[Any] = []
@@ -275,7 +449,7 @@ async def stream_simple(
             config=config,
         )
 
-        async for chunk in stream:
+        async for chunk in iter_until_cancelled(stream, _cancelled):
             # Caller cancel (Stop button): raising abandons the SDK stream;
             # the except below finalizes the turn as "aborted".
             if _cancelled():
@@ -332,9 +506,10 @@ async def stream_simple(
                                 ts_b64 = base64.b64encode(ts_raw).decode("ascii")
                             elif isinstance(ts_raw, str):
                                 ts_b64 = ts_raw
+                        fc_id = getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:8]}_{idx}_{fc.name}"
                         tc = ToolCall(
                             type="toolCall",
-                            id=f"call_{idx}_{fc.name}",
+                            id=fc_id,
                             name=fc.name,
                             arguments=args,
                             thought_signature=ts_b64,

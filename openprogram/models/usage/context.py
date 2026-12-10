@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextvars
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+import math
 from typing import Iterator, Optional
 
 
@@ -38,6 +39,13 @@ class UsageContext:
     # The conversation branch the turn runs on: a request is compared with
     # the previous request of its own branch.
     branch_id: Optional[str] = None
+    # Multi-tenant / RBAC attribution carried across HTTP/WS/turn boundaries.
+    principal_id: Optional[str] = None
+    tenant_id: Optional[str] = None
+    org_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    billing_mode: Optional[str] = None
+    cost_multiplier: float = 1.0
 
 
 _current: contextvars.ContextVar[UsageContext] = contextvars.ContextVar(
@@ -89,6 +97,12 @@ def usage_scope(
     session_id: Optional[str] = None,
     parent_session_id: Optional[str] = None,
     agent_id: Optional[str] = None,
+    principal_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    org_id: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    billing_mode: Optional[str] = None,
+    cost_multiplier: Optional[float] = None,
 ) -> Iterator[UsageContext]:
     """Set the call-source context for the duration of the block.
 
@@ -98,6 +112,12 @@ def usage_scope(
     a chat turn still attributes to the right session.
     """
     base = _current.get()
+    if cost_multiplier is not None:
+        eff_multiplier = float(cost_multiplier)
+        if not math.isfinite(eff_multiplier) or eff_multiplier < 0.0:
+            raise ValueError(f"cost_multiplier must be finite and >= 0, got {cost_multiplier!r}")
+    else:
+        eff_multiplier = base.cost_multiplier
     merged = replace(
         base,
         call_kind=call_kind if call_kind is not None else base.call_kind,
@@ -106,6 +126,12 @@ def usage_scope(
         parent_session_id=parent_session_id if parent_session_id is not None
         else base.parent_session_id,
         agent_id=agent_id if agent_id is not None else base.agent_id,
+        principal_id=principal_id if principal_id is not None else base.principal_id,
+        tenant_id=tenant_id if tenant_id is not None else base.tenant_id,
+        org_id=org_id if org_id is not None else base.org_id,
+        workspace_id=workspace_id if workspace_id is not None else base.workspace_id,
+        billing_mode=billing_mode if billing_mode is not None else base.billing_mode,
+        cost_multiplier=eff_multiplier,
     )
     token = _current.set(merged)
     try:
@@ -134,12 +160,12 @@ def request_context(session_id: str | None = None) -> UsageContext:
     return replace(base, **updates)
 
 
-def apply_snapshot(data: Optional[dict]) -> None:
+def apply_snapshot(data: Optional[dict]):
     """Restore a context produced by ``snapshot()`` (e.g. at a spawned
-    subprocess or worker-thread entry point). No-op on falsy input."""
+    subprocess or worker-thread entry point). Returns the reset Token."""
     if not data:
-        return
-    _current.set(UsageContext(
+        return None
+    return _current.set(UsageContext(
         call_kind=data.get("call_kind"),
         call_label=data.get("call_label"),
         session_id=data.get("session_id"),
@@ -152,10 +178,28 @@ def apply_snapshot(data: Optional[dict]) -> None:
         execution_id=data.get("execution_id"),
         prefix_lane=data.get("prefix_lane"),
         branch_id=data.get("branch_id"),
+        principal_id=data.get("principal_id"),
+        tenant_id=data.get("tenant_id"),
+        org_id=data.get("org_id"),
+        workspace_id=data.get("workspace_id"),
+        billing_mode=data.get("billing_mode"),
+        cost_multiplier=float(
+            data["cost_multiplier"] if data.get("cost_multiplier") is not None else 1.0
+        ),
     ))
+
+
+def reset_snapshot(token: Any) -> None:
+    """Reset the contextvar restored by ``apply_snapshot()``."""
+    if token is not None:
+        _current.reset(token)
 
 
 __all__ = [
     "UsageContext", "current_usage_context", "usage_scope",
-    "snapshot", "apply_snapshot",
+    "snapshot", "apply_snapshot", "reset_snapshot",
 ]
+
+from openprogram.models.providers.streaming.budget import register_usage_context_getter as _register_usage_ctx
+
+_register_usage_ctx(current_usage_context)

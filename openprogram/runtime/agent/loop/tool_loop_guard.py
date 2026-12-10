@@ -18,6 +18,7 @@ After magpie's tool-loop guard (yetone/magpie, MIT).
 """
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import re
@@ -47,6 +48,10 @@ _RUN_NOISE = (
     (re.compile(r"(elapsed )[0-9.]+(\s*s)"), r"\1#\2"),
     (re.compile(r"(?m)^(Wall time:? )[0-9.]+( seconds?)"), r"\1#\2"),
     (re.compile(r'("duration_seconds"\s*:\s*)[0-9.eE+-]+'), r"\1#"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"), "<TS>"),
+    (re.compile(r'("(?:timestamp|created_at|updated_at|ts)"\s*:\s*)[0-9.]+'), r"\1#"),
+    (re.compile(r"\bpid[=:\s]+\d+\b", re.IGNORECASE), "pid=#"),
+    (re.compile(r"\b0x[0-9a-fA-F]{6,16}\b"), "0x#"),
 )
 _NOTICE_ARGS_CHARS = 120
 
@@ -77,32 +82,123 @@ class ToolLoop:
 
 
 class ToolLoopGuard:
-    """Counts identical tool rounds within one agent turn."""
+    """Counts identical and short-period alternating tool rounds within one agent turn."""
 
-    def __init__(self, repeats: int = TOOL_LOOP_REPEATS) -> None:
-        self._repeats = repeats
-        self._last: str | None = None
-        self._count = 0
+    def __init__(
+        self,
+        repeats: int = TOOL_LOOP_REPEATS,
+        *,
+        warn_after: int | None = None,
+        error_streak_warn: int = 4,
+    ) -> None:
+        self._repeats = max(1, int(repeats))
+        eff_warn = max(3, self._repeats // 2) if warn_after is None else int(warn_after)
+        self._warn_after = max(2, min(max(2, self._repeats - 1), eff_warn))
+        self._error_streak_warn = max(2, int(error_streak_warn))
+        self._history: deque[str] = deque(maxlen=max(24, self._repeats * 3))
+        self._pending_warning: str | None = None
+        self._repeat_warned_digest: str | None = None
+        self._error_streak_tools: tuple[str, ...] = ()
+        self._error_streak_count: int = 0
+        self._error_streak_warned: bool = False
 
     def reset(self) -> None:
-        self._last = None
-        self._count = 0
+        self._history.clear()
+        self._pending_warning = None
+        self._repeat_warned_digest = None
+        self._error_streak_tools = ()
+        self._error_streak_count = 0
+        self._error_streak_warned = False
+
+    def pop_warning(self) -> str | None:
+        """Return and clear any pending self-correction nudge emitted by the last ``observe()``."""
+        warn = self._pending_warning
+        self._pending_warning = None
+        return warn
 
     def observe(
         self, message: AssistantMessage, results: list[ToolResultMessage]
     ) -> ToolLoop | None:
-        """Record one finished round; the loop when it is the last straw."""
+        """Record one finished round; trip on period-1/2/3 repetition and emit mid-streak nudges."""
+        self._pending_warning = None
         calls = [block for block in message.content if isinstance(block, ToolCall)]
-        if not calls or not results or all(_is_wait(call) for call in calls):
+        if not calls or not results:
+            self.reset()
+            return None
+        if all(_is_wait(call) for call in calls) and not any(r.is_error for r in results):
             self.reset()
             return None
         digest = _round_digest(calls, results)
-        if digest == self._last:
-            self._count += 1
+        self._history.append(digest)
+        hist = list(self._history)
+        n = len(hist)
+        # Period-1 exact repeat (preserves TOOL_LOOP_REPEATS threshold).
+        if n >= self._repeats and all(item == digest for item in hist[-self._repeats:]):
+            return ToolLoop(calls=tuple(calls), rounds=self._repeats)
+        # Period-2 and Period-3 alternating cycles (A-B-A-B... / A-B-C-A-B-C...).
+        for period in (2, 3):
+            cycles = max(3, (self._repeats + period - 1) // period)
+            needed = period * cycles
+            if n >= needed:
+                window = hist[-needed:]
+                pattern = window[:period]
+                if len(set(pattern)) == period and window == pattern * cycles:
+                    return ToolLoop(calls=tuple(calls), rounds=cycles)
+
+        # Mid-streak exact-repeat / period-2 warning before hitting hard stop.
+        matched_p2_warn = False
+        if self._repeats > 2:
+            if n >= self._warn_after and all(item == digest for item in hist[-self._warn_after:]):
+                if self._repeat_warned_digest != digest:
+                    self._repeat_warned_digest = digest
+                    called = ToolLoop(calls=tuple(calls), rounds=self._warn_after).called()
+                    self._pending_warning = (
+                        f"Loop warning: you have made the exact same tool call(s) {self._warn_after} "
+                        f"times in a row with identical results ({called}). Do NOT repeat the same "
+                        "call again—change strategy, inspect different context, or explain what is blocking progress."
+                    )
+            elif n >= 4:
+                window = hist[-4:]
+                if window[:2] == window[2:] and len(set(window[:2])) == 2:
+                    matched_p2_warn = True
+                    cycle_key = "p2:" + ":".join(sorted(window[:2]))
+                    if self._repeat_warned_digest != cycle_key:
+                        self._repeat_warned_digest = cycle_key
+                        called = ToolLoop(calls=tuple(calls), rounds=2).called()
+                        self._pending_warning = (
+                            "Loop warning: you are alternating between the same two tool calls with "
+                            f"identical results ({called}). Break out of this cycle and try a different "
+                            "approach or report the blocker."
+                        )
+            if not matched_p2_warn and n >= 2 and hist[-1] != hist[-2]:
+                self._repeat_warned_digest = None
+
+        # Consecutive all-error streak on the same tool(s) even when args vary slightly.
+        all_errors = bool(results) and all(r.is_error for r in results)
+        if all_errors:
+            tool_names = tuple(sorted({c.name for c in calls}))
+            if tool_names == self._error_streak_tools:
+                self._error_streak_count += 1
+            else:
+                self._error_streak_tools = tool_names
+                self._error_streak_count = 1
+                self._error_streak_warned = False
+            if (
+                self._error_streak_count >= self._error_streak_warn
+                and not self._error_streak_warned
+                and self._pending_warning is None
+            ):
+                self._error_streak_warned = True
+                joined = ", ".join(tool_names)
+                self._pending_warning = (
+                    f"Repeated failure warning: {joined} failed {self._error_streak_count} rounds in a row. "
+                    "Stop retrying blindly—re-read the error details and target file/context carefully, "
+                    "or switch to a different approach."
+                )
         else:
-            self._last, self._count = digest, 1
-        if self._count >= self._repeats:
-            return ToolLoop(calls=tuple(calls), rounds=self._count)
+            self._error_streak_tools = ()
+            self._error_streak_count = 0
+            self._error_streak_warned = False
         return None
 
 

@@ -500,6 +500,15 @@ class ProgressOperations:
                 # The result returns to the branch of the turn that started
                 # the job, even when the person selected another meanwhile.
                 caller_branch = conversation_link.branch_holding(deliver_session, job.caller_msg_id or job.parent_msg_id)
+                deliver_agent_id = job.agent_id or "main"
+                try:
+                    from openprogram.runtime.context.session_database import default_db
+                    from openprogram.state.store.session.branch_config import config_for_branch
+                    sess_row = default_db().get_session(deliver_session) or {}
+                    branch_cfg = config_for_branch(sess_row, caller_branch or sess_row.get("active_branch_id"))
+                    deliver_agent_id = str(branch_cfg.get("agent_id") or sess_row.get("agent_id") or deliver_agent_id)
+                except Exception:  # noqa: BLE001 - fall back to recorded agent id
+                    pass
                 req = TurnRequest(
                     **({"branch_id": caller_branch} if caller_branch else {}),
                     session_id=deliver_session,
@@ -508,7 +517,7 @@ class ProgressOperations:
                     memory_policy_override=memory_override,
                     user_text=notice_text(jobs),
                     notice=notice_items(jobs),
-                    agent_id=job.agent_id or "main",
+                    agent_id=deliver_agent_id,
                     source="job_followup",
                     **conversation_link.conversation_permission(deliver_session),
                     **runtime_authority(job, "job_followup"),

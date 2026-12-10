@@ -1,0 +1,426 @@
+"""Bridge MeshCoordinator peer projects, sessions, live streaming turns & HTTP proxy into the main UI/WS surface."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+from typing import Any
+from urllib.parse import quote
+
+from starlette.responses import JSONResponse, Response
+
+_log = logging.getLogger(__name__)
+
+_STRIPPED_REQUEST_HEADERS = frozenset(
+    {
+        "host",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "cookie",
+        "authorization",
+        "origin",
+        "referer",
+        "content-length",
+        "x-openprogram-remote-hop",
+        "x-openprogram-session-id",
+    }
+)
+_STRIPPED_RESPONSE_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "content-encoding",
+        "content-length",
+        "set-cookie",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "upgrade",
+    }
+)
+_PAGE_SEND_LOCK = threading.Lock()
+
+
+def active_mesh_store():
+    """Return active ``MeshStateStore`` only if mesh federation was already initialized."""
+    from openprogram.state import mesh_state as _ms
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    if (
+        _ms._DEFAULT_STORE is not None
+        or (get_state_dir() / "agents" / "mesh_federation.db").exists()
+        or configured_relational_dialect() == "postgres"
+    ):
+        return _ms.get_mesh_state_store()
+    return None
+
+
+def _active_peer(st: Any, node_id: str, *, required_permission: str | None = None):
+    nid = str(node_id or "").strip()
+    if not nid or st is None:
+        return None
+    ident = st.get_identity()
+    if nid == ident.node_id or st.is_revoked(nid):
+        return None
+    peer = st.get_peer(nid)
+    if peer is None or peer.status in {"offline", "revoked"}:
+        return None
+    if required_permission and required_permission not in peer.permissions:
+        return None
+    return peer
+
+
+def is_mesh_peer(node_id: Any, *, required_permission: str | None = None) -> bool:
+    """Return True if *node_id* is an active non-revoked peer in the mesh store."""
+    st = active_mesh_store()
+    if st is None:
+        return False
+    return _active_peer(st, str(node_id or ""), required_permission=required_permission) is not None
+
+
+def mesh_owner_of(session_id: Any) -> str | None:
+    """Return owning remote peer node_id for *session_id* if active & permitted."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    st = active_mesh_store()
+    if st is None:
+        return None
+    owner = st.resolve_session_owner(sid)
+    if not owner:
+        return None
+    peer = _active_peer(st, owner, required_permission="read_projects")
+    return peer.node_id if peer is not None else None
+
+
+def mesh_project_for(session_id: str) -> str | None:
+    """Return unified ``@<node_id>/<project_id>`` key for a synced peer session."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    st = active_mesh_store()
+    if st is None:
+        return None
+    owner = st.resolve_session_owner(sid)
+    if not owner or _active_peer(st, owner, required_permission="read_projects") is None:
+        return None
+    for row in st.list_unified_sessions(owner_node_id=owner, include_offline=False):
+        if row.get("session_id") == sid:
+            mpid = str(row.get("mesh_project_id") or "").strip()
+            if ":" in mpid:
+                node_part, proj_part = mpid.split(":", 1)
+                if node_part == owner and proj_part:
+                    return f"@{owner}/{proj_part}"
+            return f"@{owner}/default"
+    return None
+
+
+def mesh_remote_projects(
+    local_session_ids: set[str],
+    *,
+    exclude_node_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return active mesh peers' projects formatted identically to ``links.remote_projects``."""
+    st = active_mesh_store()
+    if st is None:
+        return []
+    excl = exclude_node_ids or set()
+    unified_projs = st.list_unified_projects(include_offline=False)
+    unified_sessions = st.list_unified_sessions(include_offline=False)
+
+    sessions_by_mpid: dict[str, list[str]] = {}
+    for srow in unified_sessions:
+        sid = str(srow.get("session_id") or "")
+        mpid = str(srow.get("mesh_project_id") or "")
+        if sid and sid not in local_session_ids and mpid:
+            sessions_by_mpid.setdefault(mpid, []).append(sid)
+
+    out: list[dict[str, Any]] = []
+    for proj in unified_projs:
+        if proj.get("local"):
+            continue
+        owner_nid = str(proj.get("owner_node_id") or "").strip()
+        if not owner_nid or owner_nid in excl:
+            continue
+        peer = _active_peer(st, owner_nid, required_permission="read_projects")
+        if peer is None:
+            continue
+        raw_pid = str(proj.get("project_id") or "").strip()
+        if not raw_pid:
+            continue
+        mpid = str(proj.get("mesh_project_id") or f"{owner_nid}:{raw_pid}")
+        sids = list(sessions_by_mpid.get(mpid, ()))
+        out.append({
+            "id": f"@{owner_nid}/{raw_pid}",
+            "project_id": raw_pid,
+            "mesh_project_id": mpid,
+            "name": str(proj.get("name") or raw_pid),
+            "path": str(proj.get("workdir") or ""),
+            "machine_id": owner_nid,
+            "machine_name": peer.display_name,
+            "is_default": False,
+            "session_count": len(sids),
+            "unarchived_session_count": len(sids),
+            "session_ids": sids,
+            "status": "active",
+            "hidden": False,
+            "icon": "",
+            "logo_url": "",
+            "logo_version": "",
+            "description": "",
+            "remote": True,
+            "mesh": True,
+            "linked_nodes": list(proj.get("linked_nodes") or [owner_nid]),
+            "updated_at": float(proj.get("updated_at") or 0.0),
+        })
+    return out
+
+
+def mesh_remote_session_rows(
+    local_ids: set[str],
+    *,
+    exclude_node_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return active mesh peers' sessions formatted identically to ``links.remote_session_rows``."""
+    st = active_mesh_store()
+    if st is None:
+        return []
+    excl = exclude_node_ids or set()
+    unified_projs = {
+        str(p.get("mesh_project_id") or ""): p
+        for p in st.list_unified_projects(include_offline=False)
+    }
+    rows: list[dict[str, Any]] = []
+    for s in st.list_unified_sessions(include_offline=False):
+        if s.get("local"):
+            continue
+        sid = str(s.get("session_id") or "").strip()
+        owner_nid = str(s.get("owner_node_id") or "").strip()
+        if not sid or sid in local_ids or not owner_nid or owner_nid in excl:
+            continue
+        peer = _active_peer(st, owner_nid, required_permission="read_projects")
+        if peer is None:
+            continue
+        mpid = str(s.get("mesh_project_id") or "")
+        proj_doc = unified_projs.get(mpid)
+        if proj_doc is not None:
+            raw_pid = str(proj_doc.get("project_id") or "default")
+            proj_name = str(proj_doc.get("name") or raw_pid)
+        elif ":" in mpid:
+            raw_pid = mpid.split(":", 1)[1]
+            proj_name = raw_pid
+        else:
+            raw_pid = "default"
+            proj_name = "Default"
+        meta = s.get("metadata") if isinstance(s.get("metadata"), dict) else {}
+        upd = float(s.get("updated_at") or 0.0)
+        title = str(s.get("title") or s.get("last_message_preview") or sid).strip()
+        rows.append({
+            "id": sid,
+            "title": title,
+            "created_at": float(meta.get("created_at") or upd),
+            "updated_at": upd,
+            "preview": str(s.get("last_message_preview") or "") or None,
+            "status": str(s.get("status") or ""),
+            "archived": bool(meta.get("archived", False)),
+            "pinned": bool(meta.get("pinned", False)),
+            "project": proj_name,
+            "project_id": f"@{owner_nid}/{raw_pid}",
+            "machine_id": owner_nid,
+            "machine_name": peer.display_name,
+            "remote": True,
+            "mesh": True,
+        })
+    return rows
+
+
+async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any]) -> bool:
+    """Execute a WebSocket command against a mesh peer and stream frames live back to *page*."""
+    from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+    from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
+
+    st = active_mesh_store()
+    if st is None:
+        return False
+    peer = await asyncio.to_thread(_active_peer, st, node_id)
+    if peer is None:
+        return False
+    coord = get_mesh_coordinator()
+    action = str(cmd.get("action") or "").strip()
+    sid = str(cmd.get("session_id") or "").strip()
+    req_id = cmd.get("request_id")
+
+    async def _send_ws(payload: dict[str, Any]) -> None:
+        await page.send_text(json.dumps(payload, ensure_ascii=False, default=str))
+
+    if action in {"chat", "send_message"}:
+        if "send_messages" not in peer.permissions:
+            return False
+        content = str(cmd.get("content") or cmd.get("message") or "")
+        project_id = str(cmd.get("project_id") or "").strip() or None
+        client_msg_id = str(cmd.get("client_msg_id") or cmd.get("message_id") or "").strip() or None
+        force_takeover = bool(cmd.get("force_takeover", False))
+        sent_error = False
+
+        async def _on_frame(frame: dict[str, Any]) -> None:
+            nonlocal sent_error
+            ftype = str(frame.get("frame_type") or "delta")
+            if ftype == "error":
+                sent_error = True
+            fpayload = dict(frame.get("payload") or {})
+            ws_msg: dict[str, Any] = {
+                "type": f"mesh_stream_{ftype}" if ftype in {"start", "thinking", "tool_start", "tool_end", "diff", "wait"} else (
+                    "stream_chunk" if ftype == "delta" else (
+                        "chat_done" if ftype == "done" else "error"
+                    )
+                ),
+                "frame_type": ftype,
+                "stream_id": frame.get("stream_id"),
+                "seq": frame.get("seq"),
+                "session_id": sid,
+                "machine_id": node_id,
+                "origin_node_id": frame.get("origin_node_id") or node_id,
+                "data": fpayload,
+                **({"request_id": req_id} if req_id is not None else {}),
+            }
+            if ftype == "delta" and "text" in fpayload:
+                ws_msg["content"] = fpayload["text"]
+            elif ftype == "done":
+                ws_msg["reply_text"] = fpayload.get("reply_text") or ""
+            elif ftype == "error":
+                ws_msg["error"] = fpayload.get("error") or "remote_stream_error"
+            await _send_ws(ws_msg)
+
+        try:
+            await get_mesh_turn_stream_broker().dispatch_streaming_turn(
+                coord,
+                session_id=sid,
+                content=content,
+                target_node_id=node_id,
+                project_id=project_id,
+                client_msg_id=client_msg_id,
+                force_takeover=force_takeover,
+                on_frame=_on_frame,
+            )
+            return True
+        except Exception as exc:
+            _log.debug("mesh WS live turn forward to %s failed: %s", node_id, exc, exc_info=True)
+            if not sent_error:
+                await _send_ws({
+                    "type": "error",
+                    "frame_type": "error",
+                    "session_id": sid,
+                    "machine_id": node_id,
+                    "error": str(exc) or exc.__class__.__name__,
+                    "data": {"error": str(exc) or exc.__class__.__name__},
+                    **({"request_id": req_id} if req_id is not None else {}),
+                })
+            return True
+
+    if action in {"get_history", "load_session"}:
+        if "read_projects" not in peer.permissions:
+            return False
+        msgs = await asyncio.to_thread(st.list_messages, sid, limit=200)
+        if not msgs and sid:
+            try:
+                res = await coord.request_peer_http(
+                    node_id,
+                    "GET",
+                    f"/api/mesh/sessions/{quote(sid, safe='')}/messages",
+                    timeout_s=15.0,
+                )
+                if res is not None and res[0] == 200 and res[2]:
+                    doc = json.loads(res[2].decode("utf-8"))
+                    remote_msgs = doc.get("messages") if isinstance(doc, dict) else None
+                    if isinstance(remote_msgs, list):
+                        msgs = remote_msgs
+            except (ValueError, UnicodeDecodeError, ConnectionError, TimeoutError):
+                _log.debug("on-demand P2P session history fetch for %s failed", sid, exc_info=True)
+        await _send_ws({
+            "type": "history",
+            "session_id": sid,
+            "machine_id": node_id,
+            "messages": msgs,
+            **({"request_id": req_id} if req_id is not None else {}),
+        })
+        return True
+
+    return False
+
+
+async def proxy_http_via_mesh(
+    node_id: str,
+    method: str,
+    path: str,
+    query_items: list[tuple[str, str]],
+    headers: list[tuple[bytes, bytes]],
+    body: bytes,
+) -> Response:
+    """Proxy an authenticated local HTTP request to a paired mesh peer via ``/api/mesh/forward/http``."""
+    import base64
+
+    from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+
+    coord = get_mesh_coordinator()
+    fwd_headers: dict[str, str] = {}
+    for raw_k, raw_v in headers:
+        k = raw_k.decode("latin-1")
+        if k.lower() in _STRIPPED_REQUEST_HEADERS:
+            continue
+        fwd_headers[k] = raw_v.decode("latin-1")
+
+    envelope_payload = json.dumps({
+        "method": method.upper(),
+        "path": path,
+        "query": [[str(k), str(v)] for k, v in query_items],
+        "headers": fwd_headers,
+        "body_b64": base64.b64encode(body).decode("ascii") if body else "",
+    }).encode("utf-8")
+
+    res = await coord.request_peer_http(
+        node_id,
+        "POST",
+        "/api/mesh/forward/http",
+        headers={"content-type": "application/json"},
+        content=envelope_payload,
+        timeout_s=60.0,
+    )
+    if res is None:
+        return JSONResponse({"detail": f"mesh peer '{node_id}' unreachable"}, status_code=502)
+    status_code, _outer_hdrs, raw_outer = res
+    if status_code >= 400:
+        return Response(content=raw_outer, status_code=status_code, media_type="application/json")
+    try:
+        doc = json.loads(raw_outer.decode("utf-8"))
+        inner_status = int(doc.get("status") or 200)
+        inner_hdrs = {
+            str(k): str(v)
+            for k, v in (doc.get("headers") or {}).items()
+            if str(k).lower() not in _STRIPPED_RESPONSE_HEADERS
+        }
+        raw_inner = base64.b64decode(str(doc.get("body_b64") or "").encode("ascii"))
+        return Response(content=raw_inner, status_code=inner_status, headers=inner_hdrs)
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"detail": "malformed mesh HTTP proxy response"}, status_code=502)
+
+
+__all__ = [
+    "active_mesh_store",
+    "forward_ws_action_via_mesh",
+    "is_mesh_peer",
+    "mesh_owner_of",
+    "mesh_project_for",
+    "mesh_remote_projects",
+    "mesh_remote_session_rows",
+    "proxy_http_via_mesh",
+]

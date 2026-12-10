@@ -192,6 +192,18 @@ def rule_deny(name: str, args: Any, rule: str | None, origin: str) -> Refusal:
                    f"Permission rules in {origin}")
 
 
+def taint_firewall(name: str, args: Any, reason: str, *, sink: str, tier: str) -> Refusal:
+    """Refusal built for Dataflow-Taint Firewall blocks across all permission modes."""
+    detail = reason.strip() or f"dataflow-taint firewall blocked {sink} from {tier} session"
+    return Refusal(
+        "rule",
+        "TAINT_FIREWALL_DENY",
+        describe(name, args),
+        detail,
+        "Security > Dataflow-Taint Policy (/api/security/taint/policy), or remove tainted/secret arguments",
+    )
+
+
 OUTBOUND_HOLD_SETTING = "Hold what it sends for my approval"
 _WANTED = {
     "RULE_OUTBOUND_HOLD": "the Agent holds what it sends for approval",

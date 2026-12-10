@@ -515,34 +515,39 @@ function registerOwnerAuthIpc() {
   });
 }
 
+function ensureDesktopUpdates() {
+  if (!INSTANCE.development && !desktopUpdates) initializeDesktopUpdates();
+  return desktopUpdates;
+}
+
 function registerUpdateIpc() {
   ipcMain.handle("updates:get-state", (event) => {
     if (!contextForSender(event)) return null;
-    return desktopUpdates?.getState() || null;
+    return ensureDesktopUpdates()?.getState() || null;
   });
   ipcMain.handle("updates:check", async (event) => {
     if (!contextForSender(event)) return null;
-    return await desktopUpdates?.check() || null;
+    return await ensureDesktopUpdates()?.check() || null;
   });
   ipcMain.handle("updates:set-channel", (event, channel) => {
     if (!contextForSender(event)) return null;
-    return desktopUpdates?.setUpdateChannel(channel) || null;
+    return ensureDesktopUpdates()?.setUpdateChannel(channel) || null;
   });
   ipcMain.handle("updates:set-automatic-checks", (event, enabled) => {
     if (!contextForSender(event)) return null;
-    return desktopUpdates?.setAutomaticChecks(enabled) || null;
+    return ensureDesktopUpdates()?.setAutomaticChecks(enabled) || null;
   });
   ipcMain.handle("updates:download", (event) => {
     if (!contextForSender(event)) return null;
-    return desktopUpdates?.download() || null;
+    return ensureDesktopUpdates()?.download() || null;
   });
   ipcMain.handle("updates:install", (event) => {
     if (!contextForSender(event)) return null;
-    return desktopUpdates?.install() || null;
+    return ensureDesktopUpdates()?.install() || null;
   });
   ipcMain.handle("updates:open-release", (event) => {
     if (!contextForSender(event)) return null;
-    const releaseUrl = desktopUpdates?.getState().release?.releaseUrl;
+    const releaseUrl = ensureDesktopUpdates()?.getState().release?.releaseUrl;
     return releaseUrl ? shell.openExternal(releaseUrl) : null;
   });
 }
@@ -2823,11 +2828,108 @@ function registerWebTabIdentity() {
   });
 }
 
+let deferredServicesInitialized = false;
+function initDeferredDesktopServices() {
+  if (deferredServicesInitialized) return;
+  deferredServicesInitialized = true;
+  const ownsPage = (event) => Boolean(contextForSender(event));
+  require("./main/windows/pointer-follow").createPointerFollow({
+    ipcMain, screen: require("electron").screen, spawn: require("node:child_process").spawn, ownsPage,
+  });
+  require("./main/windows/recording-bar").createRecordingBar({
+    BrowserWindow, ipcMain, path, screen: require("electron").screen,
+    uiOrigin: overlayUiOrigin, ownsPage,
+  });
+  const requestScreenPermission = async () => {
+    try {
+      const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+      const target = new URL("/api/system/access/guide", START_URL);
+      const mod = target.protocol === "https:" ? https : http;
+      const body = JSON.stringify({ capabilities: ["screen_recording"] });
+      await new Promise((resolve) => {
+        const req = mod.request(target, {
+          method: "POST",
+          timeout: 4000,
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+            Origin: START_URL,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        }, (res) => { res.resume(); resolve(); });
+        req.on("timeout", () => { req.destroy(); resolve(); });
+        req.on("error", () => resolve());
+        req.end(body);
+      });
+    } catch (_error) { /* best effort */ }
+  };
+  screenshots = require("./main/windows/screenshot").createScreenshot({
+    app, BrowserWindow, Menu, ipcMain, clipboard, dialog, path, fs,
+    globalShortcut: require("electron").globalShortcut,
+    desktopCapturer: require("electron").desktopCapturer,
+    screen: require("electron").screen,
+    nativeImage: require("electron").nativeImage,
+    systemPreferences,
+    requestScreenPermission,
+    uiOrigin: overlayUiOrigin,
+    ownsPage,
+    fetchJson: async (route) => {
+      const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
+      return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
+    },
+    // The App window the user was last in gets a screenshot sent to its conversation.
+    targetWindow: () => focusedContext()?.win
+      || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
+  });
+  screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
+  quickEntry = require("./main/windows/quick-entry").createQuickEntry({
+    app,
+    BrowserWindow,
+    ipcMain,
+    globalShortcut: require("electron").globalShortcut,
+    screen: require("electron").screen,
+    path,
+    uiOrigin: overlayUiOrigin,
+    ownsPage,
+    targetWindow: () => focusedContext()?.win
+      || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
+    ensureMainWindow: () => ensureMainWindow(),
+  });
+  quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
+  // A changed shortcut rebuilds the menu and moves the system-wide key.
+  keybindings.onChange(() => {
+    buildMenu();
+    screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
+    quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
+    workerTray?.render?.();
+  });
+  embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
+    ipcMain, desktopCapturer: require("electron").desktopCapturer, screen: require("electron").screen,
+    systemPreferences, requestScreenPermission,
+    contextForSender, platform: process.platform, pid: process.pid, setTimeout, clearTimeout,
+  });
+  require("./main/windows/pane-recording").createPaneRecording({
+    ipcMain, session: session.defaultSession, fs, path, homeDir: app.getPath("home"),
+    // Only a window's own page records, never an overlay or an embedded site.
+    ownsPage: (event) => {
+      const ctx = contextForSender(event);
+      return Boolean(ctx && event.sender === ctx.win.webContents);
+    },
+  });
+  // The development App moves with each deploy, never by release updates.
+  if (!INSTANCE.development) initializeDesktopUpdates();
+  buildMenu();
+  createBackgroundTray();
+}
+
 const registerMainWindow = () => registerSingleMainWindow({
   app,
   BrowserWindow,
   ensureMainWindow,
-  afterFirstWindow: reopenSessionWindows,
+  afterFirstWindow: async () => {
+    initDeferredDesktopServices();
+    await reopenSessionWindows();
+  },
   recoverErroredWindows,
   onSecondInstance: (argv) => {
     const sid = parseOpenSessionArg(argv);
@@ -2852,91 +2954,7 @@ const registerMainWindow = () => registerSingleMainWindow({
       ipcMain, shell, fs, path, platform: process.platform, contextForSender,
     });
     registerUpdateIpc();
-    const ownsPage = (event) => Boolean(contextForSender(event));
-    require("./main/windows/pointer-follow").createPointerFollow({
-      ipcMain, screen: require("electron").screen, spawn: require("node:child_process").spawn, ownsPage,
-    });
     registerAttentionIpc();
-    require("./main/windows/recording-bar").createRecordingBar({
-      BrowserWindow, ipcMain, path, screen: require("electron").screen,
-      uiOrigin: overlayUiOrigin, ownsPage,
-    });
-    const requestScreenPermission = async () => {
-      try {
-        const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
-        const target = new URL("/api/system/access/guide", START_URL);
-        const mod = target.protocol === "https:" ? https : http;
-        const body = JSON.stringify({ capabilities: ["screen_recording"] });
-        await new Promise((resolve) => {
-          const req = mod.request(target, {
-            method: "POST",
-            timeout: 4000,
-            headers: {
-              "Content-Type": "application/json",
-              "Content-Length": Buffer.byteLength(body),
-              Origin: START_URL,
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-          }, (res) => { res.resume(); resolve(); });
-          req.on("timeout", () => { req.destroy(); resolve(); });
-          req.on("error", () => resolve());
-          req.end(body);
-        });
-      } catch (_error) { /* best effort */ }
-    };
-    screenshots = require("./main/windows/screenshot").createScreenshot({
-      app, BrowserWindow, Menu, ipcMain, clipboard, dialog, path, fs,
-      globalShortcut: require("electron").globalShortcut,
-      desktopCapturer: require("electron").desktopCapturer,
-      screen: require("electron").screen,
-      nativeImage: require("electron").nativeImage,
-      systemPreferences,
-      requestScreenPermission,
-      uiOrigin: overlayUiOrigin,
-      ownsPage,
-      fetchJson: async (route) => {
-        const token = ownerAuthTokenFromStartUrl(await resolveWorkerStartUrl());
-        return readLocalJson(new URL(route, START_URL).toString(), token ? { Authorization: `Bearer ${token}` } : {}, 4000);
-      },
-      // The App window the user was last in gets a screenshot sent to its conversation.
-      targetWindow: () => focusedContext()?.win
-        || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
-    });
-    screenshots.registerShortcut(keybindings.accelerator("app.screenshot"));
-    quickEntry = require("./main/windows/quick-entry").createQuickEntry({
-      app,
-      BrowserWindow,
-      ipcMain,
-      globalShortcut: require("electron").globalShortcut,
-      screen: require("electron").screen,
-      path,
-      uiOrigin: overlayUiOrigin,
-      ownsPage,
-      targetWindow: () => focusedContext()?.win
-        || [...windows.values()].find((ctx) => !ctx.win.isDestroyed())?.win || null,
-      ensureMainWindow: () => ensureMainWindow(),
-    });
-    quickEntry.registerShortcut(keybindings.accelerator("app.quickEntry"));
-    // A changed shortcut rebuilds the menu and moves the system-wide key.
-    keybindings.onChange(() => {
-      buildMenu();
-      screenshots?.registerShortcut(keybindings.accelerator("app.screenshot"));
-      quickEntry?.registerShortcut(keybindings.accelerator("app.quickEntry"));
-      workerTray?.render?.();
-    });
-    embeddedWindows = require("./main/windows/embedded-windows").createEmbeddedWindows({
-      ipcMain, desktopCapturer: require("electron").desktopCapturer, screen: require("electron").screen,
-      systemPreferences, requestScreenPermission,
-      contextForSender, platform: process.platform, pid: process.pid, setTimeout, clearTimeout,
-    });
-    require("./main/windows/pane-recording").createPaneRecording({
-      ipcMain, session: session.defaultSession, fs, path, homeDir: app.getPath("home"),
-      // Only a window's own page records, never an overlay or an embedded site.
-      ownsPage: (event) => {
-        const ctx = contextForSender(event);
-        return Boolean(ctx && event.sender === ctx.win.webContents);
-      },
-    });
     registerNativeTitleBarIpc({ ipcMain, BrowserWindow, platform: process.platform, getChrome: () => currentChrome });
     registerWindowZoomIpc({
       ipcMain,
@@ -2982,10 +3000,6 @@ const registerMainWindow = () => registerSingleMainWindow({
     } catch {
       /* nativeTheme.updated is best-effort */
     }
-    // The development App moves with each deploy, never by release updates.
-    if (!INSTANCE.development) initializeDesktopUpdates();
-    buildMenu();
-    createBackgroundTray();
     startupTiming.mark("services-ready");
   },
 });

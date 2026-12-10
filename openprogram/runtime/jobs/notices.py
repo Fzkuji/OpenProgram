@@ -191,6 +191,8 @@ def queue(job: Job) -> bool:
 def qualifies(job: Job) -> bool:
     """Whether ``job``'s end is told to its sender by a notice (``queue``)."""
     from openprogram.runtime.jobs.handoff import waiter_gone
+    if job.source == "mcp_bridge":
+        return False
     if job.wait and not waiter_gone(job):
         return False
     return (job.status in (JobStatus.COMPLETED, JobStatus.ERRORED)
@@ -529,8 +531,29 @@ def _address(job: Job) -> str:
     return f"{job.parent_session_id}:{job.head_id or '?'}"
 
 
+def _session_harness_tag(session_id: str) -> str:
+    """Short `` [harness]`` badge for cross-session notices, else ``""``."""
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.session.branch_config import config_for_branch
+        row = default_db().get_session(session_id) or {}
+        cfg = config_for_branch(row, row.get("active_branch_id"))
+        harness = cfg.get("harness") or row.get("harness")
+        if not harness:
+            provider = str(cfg.get("provider_override") or row.get("provider_override") or "")
+            if provider.endswith("-harness"):
+                harness = provider.removesuffix("-harness")
+        if not harness and isinstance(row.get("imported_from"), dict):
+            harness = row["imported_from"].get("agent")
+        text = str(harness or "").strip().replace("_", "-")
+        return f" [{text}]" if text and text != "openprogram" else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _first_line(job: Job) -> str:
     label = job.label or job.subject or job.id[:8]
+    cross_session = bool(job.caller_session_id and job.caller_session_id != job.parent_session_id)
     if _kind(job) == "idle":
         return f"Branch {_address(job)} (\"{label}\") you asked to watch is idle now."
     if _stalled(job):
@@ -546,6 +569,9 @@ def _first_line(job: Job) -> str:
             LIMIT_STOPS[job.reason_code or ""], "it reached a limit")
         return f"Agent \"{label}\" was stopped because {why} (job {job.id})."
     outcome = "failed" if job.status == JobStatus.ERRORED else "finished"
+    if cross_session:
+        tag = _session_harness_tag(job.parent_session_id)
+        return f"Agent \"{label}\"{tag} {outcome} (session {job.parent_session_id}, job {job.id})."
     return f"Agent \"{label}\" {outcome} (job {job.id})."
 
 

@@ -92,6 +92,7 @@ DEFAULT_TOOLS: list[str] = [
     # (docs/reference/design/runtime/collaboration/agent-collaboration.html).
     "send_message",
     "list_agents",
+    "manage_session",
     # Outbound attachments — the agent hands a real file back to the
     # user (chip in web chat, native upload on a chat platform).
     # Hidden by ``unsafe_in`` wherever there is no attachment channel.
@@ -161,6 +162,7 @@ DEFERRED_DEFAULT_TOOLS: set = {
     "exit_plan_mode",
     # 378 tok。跨 session/branch 通信，多分支协作场景才用得上。
     "send_message",
+    "manage_session",
     # 技能加载动词。<available_skills> 每轮已经列了名字和描述，模型要用
     # 才需要这个 schema；不用的会话不该为它付费。catalog 一行即可。
     "skill",
@@ -201,7 +203,14 @@ RESIDENT_TOOLS: set = (
 # that is a cross-model answer, not collaboration, and every tool in the
 # list costs prefix tokens (Pi keeps a small cache-stable list for the
 # same reason). Design: agent-collaboration.html#tools.
-OPT_IN_TOOLS: frozenset[str] = frozenset({"mixture_of_agents"})
+OPT_IN_TOOLS: frozenset[str] = frozenset({
+    "mixture_of_agents",
+    "speculative_solve",
+    "visual_session_open",
+    "visual_act",
+    "visual_snapshot",
+    "request_human_takeover",
+})
 
 
 # Hermes-style named presets. ``default`` is the always-on minimal
@@ -265,6 +274,21 @@ TOOLSETS: dict[str, dict[str, list[str]]] = {
     "mixture_of_agents": {
         # The opt-in group for OPT_IN_TOOLS' cross-model answer.
         "tools":    ["mixture_of_agents"],
+        "includes": ["default"],
+    },
+    "speculative_solve": {
+        # Opt-in group for Best-of-N / CoW speculative tree search racing.
+        "tools":    ["speculative_solve"],
+        "includes": ["coding"],
+    },
+    "visual_browser": {
+        # Opt-in group for sandbox & mesh visual browser/desktop + human takeover.
+        "tools": [
+            "visual_session_open",
+            "visual_act",
+            "visual_snapshot",
+            "request_human_takeover",
+        ],
         "includes": ["default"],
     },
 }
@@ -641,10 +665,12 @@ def apply_default_deferral() -> None:
     tools, reloaded packages) get theirs at registration.
     """
     from openprogram.programs._host.runtime import set_tier
-    # ``full`` leaves out the opt-in tools; they get their tier too.
-    opt_in = [t for t in agent_tools(toolset="mixture_of_agents", include_disabled=True)
-              if t.name in OPT_IN_TOOLS]
-    for t in [*agent_tools(toolset="full", include_disabled=True), *opt_in]:
+    # Iterate the live registry directly (covering ``full`` + ``OPT_IN_TOOLS``)
+    # without invoking ``current_tool()`` / ``_describe()`` hooks at import time.
+    exposed = _exposed_set()
+    for t in _all_agent_tools():
+        if exposed is not None and t.name not in exposed:
+            continue
         try:
             set_tier(t, default_tier(t))
         except Exception:

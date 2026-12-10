@@ -41,7 +41,8 @@ def bash(command: str,
         yield_time_ms: int | None = None,
         tty: bool = False,
         sandbox_permissions: str | None = None,
-        justification: str | None = None) -> str:
+        justification: str | None = None,
+        on_update=None) -> str:
     """Run a shell command via the active backend (local / docker / ssh).
 
     Args:
@@ -65,19 +66,40 @@ def bash(command: str,
             why the command needs to leave the sandbox; shown on the approval.
     """
     from openprogram.host.processes import current_owner
+    from openprogram.state.store.snapshot.checkpoint.helpers import (
+        prepare_bash_checkpoint,
+        record_bash_mutations,
+    )
 
     if not (command or "").strip():
         return "Error: command is empty. Pass the shell command to run in command."
+    backend = get_active_backend()
+    chk_dir = None
+    pre_state = None
+    if getattr(backend, "backend_id", "") == "local":
+        import os
+
+        eff_wd = workdir or current_worktree_path() or os.getcwd()
+        if eff_wd and not os.path.isabs(str(eff_wd)):
+            base_wd = current_worktree_path() or os.getcwd()
+            eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
+        chk_dir = eff_wd
+        pre_state = prepare_bash_checkpoint(chk_dir)
+
     try:
-        current_owner()
-    except RuntimeError:
-        # No conversation to own a session (a script or test calling the
-        # tool directly): run to completion as a plain subprocess.
-        return _run_once(command, workdir)
-    return _run_session(command, workdir, yield_time_ms, tty, description)
+        try:
+            current_owner()
+        except RuntimeError:
+            # No conversation to own a session (a script or test calling the
+            # tool directly): run to completion as a plain subprocess.
+            return _run_once(command, workdir, on_update=on_update)
+        return _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update)
+    finally:
+        if pre_state is not None and chk_dir is not None:
+            record_bash_mutations(chk_dir, pre_state)
 
 
-def _run_session(command, workdir, yield_time_ms, tty, description=None):
+def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None):
     from openprogram.models.providers.types import AgentToolResult
     from openprogram.models.providers.types import TextContent
 
@@ -92,7 +114,7 @@ def _run_session(command, workdir, yield_time_ms, tty, description=None):
         )
         reply = session.run(command, cwd=run_cwd, run_command=run_command, tty=bool(tty),
                             yield_ms=session.clamp_exec_yield(yield_time_ms), shown_cwd=start_cwd,
-                            title=description)
+                            title=description, on_update=on_update)
     except SandboxPathDenied as exc:
         raise refusal.sandbox("bash", exc.violation) from exc
     except (OSError, ValueError, RuntimeError) as exc:
@@ -129,7 +151,7 @@ def session_result(reply):
     return AgentToolResult(content=[TextContent(text=text)], details=details, is_error=failed)
 
 
-def _run_once(command, workdir):
+def _run_once(command, workdir, *, on_update=None):
     # Bash output is not attributed to the current turn's exact mutation
     # journal. Only trusted file-mutating tools create recoverable receipts.
     timeout_sec = DEFAULT_MAX_TIMEOUT_MS / 1000.0

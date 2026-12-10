@@ -125,6 +125,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    references      name folders and repositories for @name in messages\n"
             "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat)\n"
             "    machines        computers OpenProgram reaches; where conversations run\n"
+            "    mesh            serverless P2P multi-computer mesh network & sync\n"
             "    memory          inspect / manage persistent memory\n"
             "    trash           list / restore / clean recoverable deletions\n"
             "    backup          snapshot / restore your profile state\n"
@@ -922,6 +923,45 @@ def _add_execution_and_jobs_commands(sub):
         _parser.add_argument("--command-id", default=None, help="Caller command id for idempotent retry")
         _parser.add_argument("--answer-json" if _verb == "wait-answer" else "--reason", dest="wait_value", default=None, help="JSON answer" if _verb == "wait-answer" else "Optional decline reason")
 
+    p_exec_traj = execution_sub.add_parser("trajectory", help="Export redacted execution trajectory")
+    p_exec_traj.add_argument("execution_id", help="Execution id")
+    p_exec_traj.add_argument("--format", default="json", choices=("json", "jsonl", "openai_eval"), help="Output format")
+    p_exec_traj.add_argument("--include-audit", action="store_true", help="Include execution audit events")
+
+    p_exec_cf = execution_sub.add_parser("counterfactual", help="Run counterfactual replay from a trajectory fork point")
+    p_exec_cf.add_argument("execution_id", help="Execution id")
+    p_exec_cf.add_argument("--fork-at-step", type=int, default=0, help="Step index to fork from")
+    p_exec_cf.add_argument("--override-model", default=None, help="Replacement model id")
+    p_exec_cf.add_argument("--override-prompt", default=None, help="Replacement prompt text")
+    p_exec_cf.add_argument("--override-tool-results", default="{}", help="JSON map of step index or tool name -> output")
+
+    p_exec_sig = execution_sub.add_parser("signal", help="Deliver a durable workflow signal to an execution")
+    p_exec_sig.add_argument("execution_id", help="Execution id")
+    p_exec_sig.add_argument("--signal-key", required=True, help="Signal identifier")
+    p_exec_sig.add_argument("--payload", default="null", help="Optional JSON signal payload")
+
+    p_exec_fork = execution_sub.add_parser("fork-live", help="Create a live counterfactual branch execution")
+    p_exec_fork.add_argument("execution_id", help="Execution id")
+    p_exec_fork.add_argument("--fork-at-step", type=int, default=0, help="Step index to fork from")
+    p_exec_fork.add_argument("--override-model", default=None, help="Replacement model id")
+    p_exec_fork.add_argument("--override-prompt", default=None, help="Replacement prompt text")
+    p_exec_fork.add_argument("--override-tool-results", default="{}", help="JSON map of overrides")
+
+    p_exec_ch = execution_sub.add_parser("cache-health", help="Show prompt prefix-cache efficiency")
+    p_exec_ch.add_argument("--workspace-id", default=None, help="Optional workspace id filter")
+    p_exec_ch.add_argument("--since", type=float, default=None, help="Filter metrics since epoch timestamp")
+
+    p_exec_inv = execution_sub.add_parser("invoices", help="Show workspace usage invoice reconciliation")
+    p_exec_inv.add_argument("--workspace-id", default=None, help="Optional workspace id filter")
+    p_exec_inv.add_argument("--period-start", type=float, default=None, help="Invoice period start epoch seconds")
+    p_exec_inv.add_argument("--period-end", type=float, default=None, help="Invoice period end epoch seconds")
+
+    p_exec_purge = execution_sub.add_parser("workspace-purge", help="Purge tenant workspace data (GDPR)")
+    p_exec_purge.add_argument("workspace_id", help="Workspace id")
+    p_exec_purge.add_argument("--no-delete-sessions", action="store_true", help="Keep session directories")
+    p_exec_purge.add_argument("--no-anonymize-audit", action="store_true", help="Keep literal workspace id in purge audit")
+    p_exec_purge.add_argument("--dry-run", action="store_true", help="Count affected records without deleting")
+
     # ---- jobs -------------------------------------------------------------
     p_jobs = sub.add_parser(
         "jobs", help="Inspect and control background job resource state",
@@ -1634,6 +1674,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_features_command(sub)
     p_sessions, p_ss_branches = _add_sessions_command(sub)
     p_execution, p_jobs = _add_execution_and_jobs_commands(sub)
+    p_evals = sub.add_parser("evals", help="Manage and run trajectory/counterfactual eval suites")
+    evals_sub = p_evals.add_subparsers(dest="evals_verb", metavar="verb")
+    p_evals_list = evals_sub.add_parser("list", help="List registered eval suites")
+    p_evals_list.add_argument("--limit", type=int, default=100, help="Max suites to list")
+    p_evals_run = evals_sub.add_parser("run", help="Run an eval suite")
+    p_evals_run.add_argument("suite_id", help="Eval suite id")
+    p_evals_run.add_argument("--version", type=int, default=None, help="Eval suite version")
+    p_evals_diff = evals_sub.add_parser("diff", help="Diff two eval runs for regressions and improvements")
+    p_evals_diff.add_argument("baseline_id", help="Baseline eval run id")
+    p_evals_diff.add_argument("candidate_id", help="Candidate eval run id")
+    p_evals_matrix = evals_sub.add_parser("matrix", help="Run an A/B counterfactual variant matrix")
+    p_evals_matrix.add_argument("suite_id", help="Eval suite id")
+    p_evals_matrix.add_argument("--variants", required=True, help="JSON list of variant configs")
+    p_evals_matrix.add_argument("--version", type=int, default=None, help="Eval suite version")
     p_subagent = _add_subagent_command(sub)
     p_config, p_recordings = _add_web_and_settings_commands(sub)
     p_memory = _add_memory_command(sub)
@@ -1660,7 +1714,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 由更深一层覆盖,args._cmd_parser 恒为选中路径上最深的一个。
     for _p in (p_logs, p_programs, p_skills, p_plugins, p_trash, p_backup,
                p_sessions, p_ss_branches,
-               p_execution, p_jobs,
+               p_execution, p_jobs, p_evals,
                p_subagent, p_memory, p_worker, p_channels, p_chacct,
                p_chaccess, p_chb, p_mcp, p_agents,
                p_config, p_recordings, p_upgrade, p_providers, p_trace,

@@ -27,15 +27,21 @@ moment.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import math
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
-from fastapi import Query as QParam
+from fastapi import Query as QParam, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from openprogram.host._platform import changes
+from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.state.org_hierarchy import workspace_belongs_to_org
 
 _log = logging.getLogger(__name__)
 
@@ -363,3 +369,571 @@ def register(app):
     @app.get("/api/routing/overview")
     def api_routing_overview(window: float = QParam(1800, ge=60, le=7 * 86400)):
         return JSONResponse(content=build_overview(window))
+
+    @app.get("/api/routing/health")
+    def api_routing_health(request: Request):
+        from openprogram.models.providers.streaming.routing import get_adaptive_model_router
+        from openprogram.state.authority import authority_has_scope
+
+        authority = (request.scope.get("state") or {}).get("authority")
+        if isinstance(authority, dict) and (
+            authority.get("speaker_kind") in {"api_key", "oidc", "saml"}
+            or authority.get("authority_tier") != "owner"
+        ):
+            if not authority_has_scope(authority, "read:*"):
+                return JSONResponse({"error": "forbidden"}, status_code=403)
+        router = get_adaptive_model_router()
+        router.sync_from_shared()
+        return JSONResponse({
+            "routes": router.snapshot(),
+            "summary": router.sla_summary(),
+        })
+
+    def _is_scoped(actor: dict[str, Any] | None) -> bool:
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        return (
+            isinstance(actor, dict)
+            and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+            and "*" not in (actor.get("scopes") or ())
+        )
+
+    def _require_any_scope(
+        request: Request,
+        *scopes: str,
+    ) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
+        last_code = 403
+        for sc in scopes:
+            actor, _session, err_code = authorize_route_actor(request, sc)
+            if err_code == 401:
+                return None, None, JSONResponse({"error": "unauthorized"}, status_code=401)
+            if err_code == 0 and actor is not None:
+                actor_ws = actor.get("workspace_id") if _is_scoped(actor) else None
+                eff_ws = str(actor_ws).strip() if isinstance(actor_ws, str) and actor_ws.strip() else None
+                if _is_scoped(actor) and eff_ws is None:
+                    org = actor.get("org_id")
+                    if not isinstance(org, str) or not org.strip():
+                        return None, None, JSONResponse({"error": "forbidden"}, status_code=403)
+                return actor, eff_ws, None
+            last_code = err_code or 403
+        return None, None, JSONResponse({"error": "forbidden"}, status_code=last_code)
+
+    def _resolve_workspace(
+        actor: dict[str, Any] | None,
+        actor_ws: str | None,
+        requested: Any,
+        *,
+        allow_wildcard: bool = False,
+    ) -> tuple[str | None, JSONResponse | None]:
+        req_ws = str(requested).strip() if isinstance(requested, str) and requested.strip() else None
+        if req_ws == "*" and allow_wildcard:
+            if not _is_scoped(actor):
+                return "*", None
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        if actor_ws is not None:
+            if req_ws is not None and req_ws != actor_ws:
+                return None, JSONResponse({"error": "forbidden"}, status_code=403)
+            return actor_ws, None
+        target_ws = req_ws or "default"
+        if _is_scoped(actor):
+            assert actor is not None
+            actor_org = actor.get("org_id")
+            if not isinstance(actor_org, str) or not actor_org or not workspace_belongs_to_org(target_ws, actor_org):
+                return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        return target_ws, None
+
+    class RoutingPolicyUpdateRequest(BaseModel):
+        workspace_id: str = "default"
+        fallback_chains: dict[str, list[str]] = Field(default_factory=dict)
+        hedged_models: dict[str, dict[str, Any]] = Field(default_factory=dict)
+        shadow_mirrors: dict[str, dict[str, Any]] = Field(default_factory=dict)
+        soft_budget_ratio: float = 0.80
+        downgrade_model_map: dict[str, str] = Field(default_factory=dict)
+
+    class RoutingCacheInvalidateRequest(BaseModel):
+        workspace_id: str = "default"
+
+    def _openapi_body(model_cls: type[BaseModel]) -> dict[str, Any]:
+        return {
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": model_cls.model_json_schema()}},
+            }
+        }
+
+    @app.get("/api/routing/policy")
+    async def api_get_routing_policy(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id, allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
+
+        pol = await asyncio.to_thread(get_gateway_routing_policy_store().get_policy, ws_id)
+        return JSONResponse({"workspace_id": ws_id, "policy": pol.to_dict() if pol is not None else None})
+
+    _MAX_ROUTING_BODY_BYTES = 256 * 1024
+
+    @app.put("/api/routing/policy", openapi_extra=_openapi_body(RoutingPolicyUpdateRequest))
+    async def api_put_routing_policy(request: Request):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "system:reload")
+        if err is not None:
+            return err
+        try:
+            raw = await request.body()
+            if len(raw) > _MAX_ROUTING_BODY_BYTES:
+                return JSONResponse({"error": "request_body_too_large"}, status_code=413)
+            body = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, body.get("workspace_id"), allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+
+        def _save_policy() -> dict[str, Any]:
+            from openprogram.models.providers.streaming.budget import get_spend_circuit_breaker
+            from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
+            from openprogram.state.audit_chain import get_audit_chain_store
+
+            pol = get_gateway_routing_policy_store().upsert_policy(
+                ws_id,
+                fallback_chains=body.get("fallback_chains"),
+                hedged_models=body.get("hedged_models"),
+                shadow_mirrors=body.get("shadow_mirrors"),
+                soft_budget_ratio=body.get("soft_budget_ratio", 0.80),
+                downgrade_model_map=body.get("downgrade_model_map"),
+            )
+            if ws_id == "*":
+                get_spend_circuit_breaker().configure_soft_budget(
+                    soft_budget_ratio=pol.soft_budget_ratio,
+                    downgrade_model_map=pol.downgrade_model_map,
+                )
+            get_audit_chain_store().append(
+                category="routing",
+                action="routing.policy.updated",
+                outcome="success",
+                actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                workspace_id=ws_id,
+                resource=ws_id,
+                metadata={"version": pol.version},
+            )
+            return pol.to_dict()
+
+        try:
+            saved = await asyncio.to_thread(_save_policy)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "policy": saved})
+
+    @app.delete("/api/routing/policy")
+    async def api_delete_routing_policy(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "system:reload")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id, allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+
+        def _remove() -> bool:
+            from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
+            from openprogram.state.audit_chain import get_audit_chain_store
+
+            deleted = get_gateway_routing_policy_store().delete_policy(ws_id)
+            if deleted:
+                get_audit_chain_store().append(
+                    category="routing",
+                    action="routing.policy.deleted",
+                    outcome="success",
+                    actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                    workspace_id=ws_id,
+                    resource=ws_id,
+                )
+            return deleted
+
+        if not await asyncio.to_thread(_remove):
+            return JSONResponse({"error": "not_found", "workspace_id": ws_id}, status_code=404)
+        return JSONResponse({"ok": True, "workspace_id": ws_id, "deleted": True})
+
+    @app.get("/api/routing/shadow/summary")
+    async def api_routing_shadow_summary(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.models.providers.streaming.routing_policy import get_gateway_routing_policy_store
+
+        summary = await asyncio.to_thread(
+            get_gateway_routing_policy_store().shadow_summary,
+            workspace_id=ws_id if workspace_id is not None or _is_scoped(actor) else None,
+        )
+        return JSONResponse(summary)
+
+    @app.get("/api/routing/cache/stats")
+    async def api_routing_cache_stats(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.models.providers.streaming.response_cache import get_gateway_response_cache
+
+        eff_filter = ws_id if (workspace_id is not None or _is_scoped(actor)) else None
+        stats = await asyncio.to_thread(get_gateway_response_cache().stats, workspace_id=eff_filter)
+        return JSONResponse(stats)
+
+    @app.post("/api/routing/cache/invalidate", openapi_extra=_openapi_body(RoutingCacheInvalidateRequest))
+    async def api_routing_cache_invalidate(request: Request):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "system:reload")
+        if err is not None:
+            return err
+        try:
+            raw = await request.body()
+            if len(raw) > _MAX_ROUTING_BODY_BYTES:
+                return JSONResponse({"error": "request_body_too_large"}, status_code=413)
+            body = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, body.get("workspace_id"))
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+
+        def _purge() -> int:
+            from openprogram.models.providers.streaming.response_cache import get_gateway_response_cache
+            from openprogram.state.audit_chain import get_audit_chain_store
+
+            removed = get_gateway_response_cache().invalidate_workspace(ws_id)
+            get_audit_chain_store().append(
+                category="routing",
+                action="routing.cache.invalidated",
+                outcome="success",
+                actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                workspace_id=ws_id,
+                resource=ws_id,
+                metadata={"removed": removed},
+            )
+            return removed
+
+        removed = await asyncio.to_thread(_purge)
+        return JSONResponse({"ok": True, "workspace_id": ws_id, "removed": removed})
+
+    class CascadePolicyUpdateRequest(BaseModel):
+        workspace_id: str = "default"
+        enabled: bool = True
+        algorithm: str = "linucb"
+        alpha: float = 1.0
+        cost_weight: float = 0.35
+        latency_weight: float = 0.15
+        escalation_confidence_threshold: float = 0.65
+        max_cascades: int = 2
+        prefer_mesh_gpu: bool = True
+        tiers: list[dict[str, Any]] = Field(default_factory=list)
+        frontier_baseline_model: str = ""
+        frontier_baseline_cost_per_1k: float = 0.015
+
+    class CascadeFeedbackRequest(BaseModel):
+        workspace_id: str = "default"
+        decision_id: str
+        quality_score: float = 1.0
+        accepted: bool | None = None
+        feedback_note: str | None = None
+
+    class CascadeSimulateRequest(BaseModel):
+        workspace_id: str = "default"
+        prompts: list[Any] = Field(default_factory=list)
+        policy: dict[str, Any] | None = None
+        available_models: list[str] | None = None
+        seed: int = 42
+
+    @app.get("/api/routing/cascade/policy")
+    async def api_get_cascade_policy(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id, allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.state.bandit_routing import get_bandit_routing_store
+
+        try:
+            pol = await asyncio.to_thread(get_bandit_routing_store().get_policy, ws_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"workspace_id": ws_id, "policy": pol.to_dict() if pol is not None else None})
+
+    @app.put("/api/routing/cascade/policy", openapi_extra=_openapi_body(CascadePolicyUpdateRequest))
+    async def api_put_cascade_policy(request: Request):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "system:reload")
+        if err is not None:
+            return err
+        try:
+            raw = await request.body()
+            if len(raw) > _MAX_ROUTING_BODY_BYTES:
+                return JSONResponse({"error": "request_body_too_large"}, status_code=413)
+            body = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, body.get("workspace_id"), allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+
+        def _save_cascade_policy() -> dict[str, Any]:
+            from openprogram.state.audit_chain import get_audit_chain_store
+            from openprogram.state.bandit_routing import get_bandit_routing_store
+
+            pol = get_bandit_routing_store().upsert_policy(
+                ws_id,
+                enabled=body.get("enabled", True),
+                algorithm=body.get("algorithm", "linucb"),
+                alpha=body.get("alpha", 1.0),
+                cost_weight=body.get("cost_weight", 0.35),
+                latency_weight=body.get("latency_weight", 0.15),
+                escalation_confidence_threshold=body.get("escalation_confidence_threshold", 0.65),
+                max_cascades=body.get("max_cascades", 2),
+                prefer_mesh_gpu=body.get("prefer_mesh_gpu", True),
+                tiers=body.get("tiers"),
+                frontier_baseline_model=body.get("frontier_baseline_model", ""),
+                frontier_baseline_cost_per_1k=body.get("frontier_baseline_cost_per_1k", 0.015),
+            )
+            get_audit_chain_store().append(
+                category="routing",
+                action="routing.cascade_policy.updated",
+                outcome="success",
+                actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                workspace_id=ws_id,
+                resource=ws_id,
+                metadata={"version": pol.version, "algorithm": pol.algorithm},
+            )
+            return pol.to_dict()
+
+        try:
+            saved = await asyncio.to_thread(_save_cascade_policy)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "policy": saved})
+
+    @app.delete("/api/routing/cascade/policy")
+    async def api_delete_cascade_policy(request: Request, workspace_id: str | None = None):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "system:reload")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id, allow_wildcard=True)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+
+        def _remove() -> bool:
+            from openprogram.state.audit_chain import get_audit_chain_store
+            from openprogram.state.bandit_routing import get_bandit_routing_store
+
+            deleted = get_bandit_routing_store().delete_policy(ws_id)
+            if deleted:
+                get_audit_chain_store().append(
+                    category="routing",
+                    action="routing.cascade_policy.deleted",
+                    outcome="success",
+                    actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                    workspace_id=ws_id,
+                    resource=ws_id,
+                )
+            return deleted
+
+        try:
+            deleted = await asyncio.to_thread(_remove)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if not deleted:
+            return JSONResponse({"error": "not_found", "workspace_id": ws_id}, status_code=404)
+        return JSONResponse({"ok": True, "workspace_id": ws_id, "deleted": True})
+
+    @app.get("/api/routing/cascade/savings")
+    async def api_get_cascade_savings(
+        request: Request,
+        workspace_id: str | None = None,
+        window_hours: float | None = None,
+    ):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, workspace_id)
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        from openprogram.state.bandit_routing import get_bandit_routing_store
+
+        try:
+            summary = await asyncio.to_thread(
+                get_bandit_routing_store().savings_summary,
+                ws_id,
+                window_hours=window_hours,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(summary)
+
+    @app.post("/api/routing/cascade/feedback", openapi_extra=_openapi_body(CascadeFeedbackRequest))
+    async def api_post_cascade_feedback(request: Request):
+        actor, actor_ws, err = _require_any_scope(request, "routing:manage", "analytics:write", "chat:write")
+        if err is not None:
+            return err
+        try:
+            raw = await request.body()
+            if len(raw) > _MAX_ROUTING_BODY_BYTES:
+                return JSONResponse({"error": "request_body_too_large"}, status_code=413)
+            body = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, body.get("workspace_id"))
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        decision_id = str(body.get("decision_id") or "").strip()
+        if not decision_id:
+            return JSONResponse({"error": "decision_id_required"}, status_code=400)
+        q_raw = body.get("quality_score")
+        if isinstance(q_raw, bool) or not isinstance(q_raw, (int, float)):
+            return JSONResponse({"error": "quality_score must be a finite number in [0.0, 1.0]"}, status_code=400)
+        q_score = float(q_raw)
+        if not math.isfinite(q_score) or q_score < 0.0 or q_score > 1.0:
+            return JSONResponse({"error": "quality_score must be within [0.0, 1.0]"}, status_code=400)
+        accepted = body.get("accepted")
+        if accepted is not None and not isinstance(accepted, bool):
+            return JSONResponse({"error": "accepted must be a boolean or null"}, status_code=400)
+        note = body.get("feedback_note")
+        if note is not None and not isinstance(note, str):
+            return JSONResponse({"error": "feedback_note must be a string"}, status_code=400)
+
+        from openprogram.models.providers.streaming.bandit_router import (
+            DuplicateFeedbackError,
+            get_bandit_model_router,
+        )
+
+        def _apply_feedback() -> dict[str, Any] | None:
+            from openprogram.state.audit_chain import get_audit_chain_store
+
+            updated = get_bandit_model_router().submit_feedback(
+                decision_id,
+                workspace_id=ws_id,
+                quality_score=q_score,
+                accepted=accepted,
+                feedback_note=note,
+            )
+            if updated is None:
+                return None
+            get_audit_chain_store().append(
+                category="routing",
+                action="routing.cascade_feedback.submitted",
+                outcome="success",
+                actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
+                workspace_id=ws_id,
+                resource=decision_id,
+                metadata={"quality_score": q_score, "accepted": accepted},
+            )
+            return updated.to_dict()
+
+        try:
+            updated = await asyncio.to_thread(_apply_feedback)
+        except DuplicateFeedbackError:
+            return JSONResponse({"error": "feedback_already_submitted", "decision_id": decision_id}, status_code=409)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if updated is None:
+            return JSONResponse({"error": "decision_not_found", "decision_id": decision_id}, status_code=404)
+        return JSONResponse({"ok": True, "decision": updated})
+
+    @app.post("/api/routing/cascade/simulate", openapi_extra=_openapi_body(CascadeSimulateRequest))
+    async def api_post_cascade_simulate(request: Request):
+        actor, actor_ws, err = _require_any_scope(request, "analytics:read", "read:*", "routing:manage")
+        if err is not None:
+            return err
+        try:
+            raw = await request.body()
+            if len(raw) > _MAX_ROUTING_BODY_BYTES:
+                return JSONResponse({"error": "request_body_too_large"}, status_code=413)
+            body = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return JSONResponse({"error": "invalid_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+        ws_id, werr = await asyncio.to_thread(
+            lambda: _resolve_workspace(actor, actor_ws, body.get("workspace_id"))
+        )
+        if werr is not None or ws_id is None:
+            return werr or JSONResponse({"error": "forbidden"}, status_code=403)
+        prompts = body.get("prompts")
+        if not isinstance(prompts, list) or not prompts or len(prompts) > 50:
+            return JSONResponse({"error": "prompts must be a non-empty list of at most 50 items"}, status_code=400)
+        avail = body.get("available_models")
+        if avail is not None and not isinstance(avail, list):
+            return JSONResponse({"error": "available_models must be a list"}, status_code=400)
+        seed_raw = body.get("seed", 42)
+        if isinstance(seed_raw, bool) or not isinstance(seed_raw, int):
+            return JSONResponse({"error": "seed must be an integer"}, status_code=400)
+
+        def _run_sim() -> dict[str, Any]:
+            from openprogram.models.providers.streaming.bandit_router import (
+                get_bandit_model_router,
+                make_policy_override,
+            )
+            from openprogram.models.providers.streaming.budget import QuotaExceeded, enforce_org_model_policy
+
+            pol_override = None
+            if body.get("policy") is not None:
+                if not isinstance(body["policy"], dict):
+                    raise ValueError("policy must be an object")
+                pol_override = make_policy_override(ws_id, body["policy"])
+
+            actor_org = actor.get("org_id") if isinstance(actor, dict) and isinstance(actor.get("org_id"), str) else None
+
+            def _allow_sim(model_id: str) -> bool:
+                try:
+                    enforce_org_model_policy(model_id, org_id=actor_org, workspace_id=ws_id)
+                    return True
+                except QuotaExceeded:
+                    return False
+
+            return get_bandit_model_router().simulate(
+                ws_id,
+                prompts,
+                policy_override=pol_override,
+                available_models=avail,
+                allow_model_fn=_allow_sim,
+                seed=seed_raw,
+            )
+
+        try:
+            report = await asyncio.to_thread(_run_sim)
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(report)

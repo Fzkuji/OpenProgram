@@ -33,12 +33,16 @@ loader picks them up under the ``remote-cache`` source.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import io
+import os
+from pathlib import Path, PurePosixPath
 import re
+import threading
 import time
 import zipfile
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from pydantic import BaseModel, Field
@@ -51,9 +55,14 @@ from openprogram.host._platform.filesystem import text_digest
 
 
 # Module-level zip cache so a single Discovery session doesn't re-download
-# the same repo for Browse → Install → Pull.
-_ZIP_CACHE: dict[tuple[str, str, str], tuple[float, bytes, str]] = {}
+# the same repo for Browse → Install → Pull. Bounded by entry count and total bytes.
+_ZIP_CACHE: OrderedDict[tuple[str, str, str], tuple[float, bytes, str]] = OrderedDict()
+_ZIP_CACHE_LOCK = threading.Lock()
 _ZIP_TTL_SECS = 600.0  # 10 minutes
+_ZIP_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_ZIP_CACHE_MAX_ENTRIES = 16
+_MAX_ZIP_MEMBER_BYTES = 10 * 1024 * 1024
+_MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +196,75 @@ async def _get_bytes(client: httpx.AsyncClient, url: str) -> bytes:
 # Mode 1 — explicit JSON index
 # ---------------------------------------------------------------------------
 
+def _safe_segment_path(rel: str) -> str:
+    """Validate a relative path within a skill directory against traversal."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        raise ValueError(f"invalid relative skill path: {rel!r}")
+    normalized = rel.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        raise ValueError(f"absolute skill path rejected: {rel!r}")
+    pure = PurePosixPath(normalized)
+    if ".." in pure.parts or "." in pure.parts:
+        raise ValueError(f"traversal segment in skill path rejected: {rel!r}")
+    return str(pure)
+
+
+def _safe_skill_dir(base: Path, name: str) -> Path:
+    """Resolve the destination directory for a skill safely inside ``base``."""
+    if not isinstance(name, str) or not name.strip() or "\x00" in name:
+        raise ValueError(f"invalid skill name: {name!r}")
+    parts = [p for p in name.replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") or ":" in p for p in parts):
+        raise ValueError(f"unsafe skill name: {name!r}")
+    base_resolved = base.resolve()
+    dest = (base_resolved.joinpath(*parts)).resolve()
+    if dest == base_resolved or not dest.is_relative_to(base_resolved):
+        raise ValueError(f"skill path escapes cache dir: {name!r}")
+    return dest
+
+
+def _safe_dest(target_dir: Path, rel: str) -> Path:
+    """Resolve ``target_dir / rel`` ensuring containment and no symlink escapes."""
+    clean = _safe_segment_path(rel)
+    base_resolved = target_dir.resolve()
+    parts = PurePosixPath(clean).parts
+    cur = base_resolved
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"symlink component in destination rejected: {rel!r}")
+    dest = (base_resolved.joinpath(*parts)).resolve()
+    if not dest.is_relative_to(base_resolved) or dest == base_resolved:
+        raise ValueError(f"destination escapes skill dir: {rel!r}")
+    if (base_resolved.joinpath(*parts)).is_symlink():
+        raise ValueError(f"symlink destination rejected: {rel!r}")
+    return dest
+
+
+def _read_zip_member_bounded(
+    zf: zipfile.ZipFile, member: str, *, remaining_budget: list[int],
+) -> bytes:
+    """Read a zip member enforcing per-member and per-archive uncompressed caps."""
+    info = zf.getinfo(member)
+    if info.file_size > _MAX_ZIP_MEMBER_BYTES:
+        raise ValueError(f"zip member exceeds size limit ({info.file_size} > {_MAX_ZIP_MEMBER_BYTES})")
+    if info.file_size > remaining_budget[0]:
+        raise ValueError("zip archive exceeds total uncompressed size limit")
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_ZIP_MEMBER_BYTES or total > remaining_budget[0]:
+                raise ValueError("zip member exceeded uncompressed size limit")
+            chunks.append(chunk)
+    remaining_budget[0] -= total
+    return b"".join(chunks)
+
+
 async def _pull_one_indexed(
     client: httpx.AsyncClient,
     base_url: str,
@@ -194,15 +272,18 @@ async def _pull_one_indexed(
     sem: asyncio.Semaphore,
     namespace: str | None = None,
 ) -> str | None:
-    full_name = _apply_namespace(skill.name, namespace)
-    target_dir = remote_cache_dir() / full_name
+    try:
+        full_name = _apply_namespace(skill.name, namespace)
+        target_dir = _safe_skill_dir(remote_cache_dir(), full_name)
+    except ValueError:
+        return None
     target_dir.mkdir(parents=True, exist_ok=True)
     async with sem:
         try:
             for rel in skill.files:
-                file_url = urljoin(base_url.rstrip("/") + "/", rel)
+                out = _safe_dest(target_dir, rel)
+                file_url = urljoin(base_url.rstrip("/") + "/", quote(rel.lstrip("/"), safe="/"))
                 data = await _get_bytes(client, file_url)
-                out = target_dir / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(data)
         except Exception:
@@ -240,7 +321,11 @@ _COMPANION_DIRS = ("references", "templates", "scripts", "examples", "assets")
 
 
 def _is_companion(rel: str) -> bool:
-    parts = rel.split("/")
+    try:
+        clean = _safe_segment_path(rel)
+    except ValueError:
+        return False
+    parts = PurePosixPath(clean).parts
     return len(parts) > 1 and parts[0] in _COMPANION_DIRS
 
 
@@ -251,9 +336,12 @@ async def _fetch_repo_zip(client: httpx.AsyncClient, repo: GhRepo) -> tuple[byte
     ``<repo>-<ref>``; we strip it from every member path before matching.
     """
     now = time.time()
-    cached = _ZIP_CACHE.get(repo.cache_key)
-    if cached is not None and now - cached[0] < _ZIP_TTL_SECS:
-        return cached[1], cached[2]
+    with _ZIP_CACHE_LOCK:
+        cached = _ZIP_CACHE.get(repo.cache_key)
+        if cached is not None and now - cached[0] < _ZIP_TTL_SECS:
+            _ZIP_CACHE.move_to_end(repo.cache_key)
+            return cached[1], cached[2]
+        _ZIP_CACHE.pop(repo.cache_key, None)
 
     r = await client.get(
         repo.zip_url, timeout=60.0,
@@ -272,7 +360,16 @@ async def _fetch_repo_zip(client: httpx.AsyncClient, repo: GhRepo) -> tuple[byte
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         first = next((n for n in zf.namelist() if n), "")
         top = first.split("/", 1)[0] if "/" in first else first
-    _ZIP_CACHE[repo.cache_key] = (now, data, top)
+    if len(data) <= _ZIP_CACHE_MAX_BYTES:
+        with _ZIP_CACHE_LOCK:
+            _ZIP_CACHE[repo.cache_key] = (now, data, top)
+            _ZIP_CACHE.move_to_end(repo.cache_key)
+            total_bytes = sum(len(entry[1]) for entry in _ZIP_CACHE.values())
+            while _ZIP_CACHE and (
+                len(_ZIP_CACHE) > _ZIP_CACHE_MAX_ENTRIES or total_bytes > _ZIP_CACHE_MAX_BYTES
+            ):
+                _, evicted = _ZIP_CACHE.popitem(last=False)
+                total_bytes -= len(evicted[1])
     return data, top
 
 
@@ -318,23 +415,28 @@ def _apply_namespace(name: str, namespace: str | None) -> str:
 def _write_skill_from_zip(
     zf: zipfile.ZipFile, top: str, skill_dir: str, name: str, files: list[str]
 ) -> str:
-    target_dir = remote_cache_dir() / name
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = _safe_skill_dir(remote_cache_dir(), name)
+    budget = [_MAX_ZIP_TOTAL_BYTES]
 
     # SKILL.md is mandatory.
     md_member = f"{top}/{skill_dir}/SKILL.md"
-    md_bytes = zf.read(md_member)
-    (target_dir / "SKILL.md").write_bytes(md_bytes)
+    md_bytes = _read_zip_member_bounded(zf, md_member, remaining_budget=budget)
+    staged: list[tuple[Path, bytes]] = [(_safe_dest(target_dir, "SKILL.md"), md_bytes)]
 
     for rel in files:
+        _safe_segment_path(rel)
         if rel == "SKILL.md" or not _is_companion(rel):
             continue
+        out = _safe_dest(target_dir, rel)
         member = f"{top}/{skill_dir}/{rel}"
         try:
-            data = zf.read(member)
+            data = _read_zip_member_bounded(zf, member, remaining_budget=budget)
         except KeyError:
             continue
-        out = target_dir / rel
+        staged.append((out, data))
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for out, data in staged:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
     return name
@@ -370,9 +472,9 @@ async def _clawhub_list(
     """Hit ``/api/v1/search`` when a query is provided, else
     ``/api/v1/skills?sort=trending``. Returns the raw items list."""
     if query.strip():
-        url = f"{_CLAWHUB_BASE}/api/v1/search?q={query.strip()}"
+        url = f"{_CLAWHUB_BASE}/api/v1/search?q={quote(query.strip(), safe='')}"
     else:
-        url = f"{_CLAWHUB_BASE}/api/v1/skills?sort=trending&limit={limit}"
+        url = f"{_CLAWHUB_BASE}/api/v1/skills?sort=trending&limit={int(limit)}"
     raw = await _get_json_text(client, url)
     import json as _json
     payload = _json.loads(raw)
@@ -416,22 +518,26 @@ async def _pull_one_clawhub(
 ) -> str | None:
     """Download the slug's zip from /api/v1/download and extract SKILL.md
     + companion dirs into the remote-cache."""
-    url = f"{_CLAWHUB_BASE}/api/v1/download?slug={slug}"
+    try:
+        full_name = _apply_namespace(slug, namespace)
+        target_dir = _safe_skill_dir(remote_cache_dir(), full_name)
+    except ValueError:
+        return None
+    url = f"{_CLAWHUB_BASE}/api/v1/download?slug={quote(slug, safe='')}"
     try:
         data = await _get_bytes(client, url)
     except Exception:
         return None
-    full_name = _apply_namespace(slug, namespace)
     try:
+        budget = [_MAX_ZIP_TOTAL_BYTES]
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             members = [n for n in zf.namelist() if not n.endswith("/")]
             # Find the SKILL.md location
             md_member = next((m for m in members if m.endswith("SKILL.md")), None)
             if not md_member:
                 return None
-            target_dir = remote_cache_dir() / full_name
-            target_dir.mkdir(parents=True, exist_ok=True)
-            target_dir.joinpath("SKILL.md").write_bytes(zf.read(md_member))
+            md_bytes = _read_zip_member_bounded(zf, md_member, remaining_budget=budget)
+            staged: list[tuple[Path, bytes]] = [(_safe_dest(target_dir, "SKILL.md"), md_bytes)]
             # The directory that contains SKILL.md inside the zip — pull its
             # companions ("references", "scripts", etc.) alongside.
             md_dir = md_member.rsplit("/", 1)[0] if "/" in md_member else ""
@@ -443,9 +549,12 @@ async def _pull_one_clawhub(
                 rel = m[len(md_dir) + 1:] if md_dir else m
                 if rel == "SKILL.md" or not _is_companion(rel):
                     continue
-                out = target_dir / rel
+                out = _safe_dest(target_dir, rel)
+                staged.append((out, _read_zip_member_bounded(zf, m, remaining_budget=budget)))
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for out, content in staged:
                 out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(zf.read(m))
+                out.write_bytes(content)
     except Exception:
         return None
     return full_name
@@ -611,9 +720,14 @@ async def _browse_github(client: httpx.AsyncClient, repo: GhRepo) -> list[Catalo
     out: list[CatalogEntry] = []
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         skill_dirs = _list_skill_dirs(zf, top, scope)
+        budget = [_MAX_ZIP_TOTAL_BYTES]
         for skill_dir, files in skill_dirs.items():
             try:
-                md = zf.read(f"{top}/{skill_dir}/SKILL.md").decode("utf-8", errors="replace")
+                md = _read_zip_member_bounded(
+                    zf,
+                    f"{top}/{skill_dir}/SKILL.md",
+                    remaining_budget=budget,
+                ).decode("utf-8", errors="replace")
                 desc = _parse_description(md)
                 digest = text_digest(md)
             except Exception:

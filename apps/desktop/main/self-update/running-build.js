@@ -8,6 +8,24 @@ const path = require("node:path");
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
 const MAX_ANCESTORS = 64;
+const BUILD_CACHE_MAX = 64;
+
+const releaseCache = new Map();
+const buildCache = new Map();
+
+function clearRunningBuildCache() {
+  releaseCache.clear();
+  buildCache.clear();
+}
+
+function versionJsonStamp(root, id) {
+  try {
+    const st = fs.statSync(path.join(root, "versions", id, "version.json"), { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch {
+    return "missing";
+  }
+}
 
 /** The version `current` names, read only; null when the pointer cannot be read. */
 function pointedVersion(root) {
@@ -37,7 +55,21 @@ function readVersion(root, id) {
 function readRunningBuild(root, fallbackId, shellCompat = null) {
   if (!root) return null;
   const start = pointedVersion(root) || fallbackId;
-  const running = start && ID.test(start) ? readVersion(root, start) : null;
+  if (!start || !ID.test(start)) return null;
+  const range = shellCompat && Number.isInteger(shellCompat.min) && Number.isInteger(shellCompat.max)
+    ? { min: shellCompat.min, max: shellCompat.max }
+    : null;
+  const compatKey = range ? `${range.min}:${range.max}` : "";
+  const cacheKey = `${root}\0${start}\0${versionJsonStamp(root, start)}\0${compatKey}`;
+  const cached = buildCache.get(cacheKey);
+  if (cached) {
+    return {
+      ...cached,
+      commits: [...cached.commits],
+      shellCompat: cached.shellCompat ? { ...cached.shellCompat } : null,
+    };
+  }
+  const running = readVersion(root, start);
   if (!running) return null;
   // The sequence and commits up the ancestor chain built from a release or channel;
   // DMG-seeded builds carry their release commit without an official sequence.
@@ -62,16 +94,22 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
     }
     id = typeof manifest.parent === "string" ? manifest.parent : null;
   }
-  const range = shellCompat && Number.isInteger(shellCompat.min) && Number.isInteger(shellCompat.max)
-    ? { min: shellCompat.min, max: shellCompat.max }
-    : null;
-  return {
+  const result = {
     sequence,
     commit: typeof running.commit === "string" ? running.commit : null,
     commits,
     shell_compat: running.shell_compat,
     shellCompat: range,
   };
+  if (buildCache.size >= BUILD_CACHE_MAX) {
+    buildCache.delete(buildCache.keys().next().value);
+  }
+  buildCache.set(cacheKey, {
+    ...result,
+    commits: [...result.commits],
+    shellCompat: result.shellCompat ? { ...result.shellCompat } : null,
+  });
+  return result;
 }
 
 /**
@@ -82,6 +120,8 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
  */
 function versionRelease(root, id) {
   if (!root || !id || !ID.test(id)) return null;
+  const cacheKey = `${root}\0${id}`;
+  if (releaseCache.has(cacheKey)) return releaseCache.get(cacheKey);
   const venv = path.join(root, "versions", id, "venv");
   const sites = [path.join(venv, "Lib", "site-packages")];
   try {
@@ -103,7 +143,10 @@ function versionRelease(root, id) {
     try {
       const metadata = fs.readFileSync(path.join(site, info, "METADATA"), "utf8");
       const version = /^Version:\s*(\S+)\s*$/m.exec(metadata)?.[1];
-      if (version) return version;
+      if (version) {
+        releaseCache.set(cacheKey, version);
+        return version;
+      }
     } catch {
       // Fall through to the next site directory.
     }
@@ -111,4 +154,4 @@ function versionRelease(root, id) {
   return null;
 }
 
-module.exports = { pointedVersion, readRunningBuild, versionRelease };
+module.exports = { clearRunningBuildCache, pointedVersion, readRunningBuild, versionRelease };

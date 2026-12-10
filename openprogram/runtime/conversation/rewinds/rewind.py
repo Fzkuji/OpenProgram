@@ -347,7 +347,7 @@ def _restore_targets(journal, index, session_dir, suffix, turn_ids, branched):
             before, after = row.get("before") or {}, row.get("after") or {}
             if path in latest and not journal._same_recorded_state(latest[path], before):
                 changed.add(path)
-            if after.get("kind") not in {"regular", "absent"}:
+            if after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}:
                 changed.add(path)
             latest[path] = after
         for path, after in latest.items():

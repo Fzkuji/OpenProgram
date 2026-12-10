@@ -19,6 +19,73 @@ import logging
 _log = logging.getLogger(__name__)
 
 
+def should_advance_head(
+    run_session: str,
+    sender_session: str | None,
+    tip: str | None,
+) -> bool:
+    """Whether a message sent to ``run_session`` should advance its conversation head.
+
+    Same-session messages target side/helper branches and must never steal the
+    caller's head. Cross-session messages advance the target session's head
+    when they start an empty session or continue its current active head.
+    """
+    if not run_session or run_session == sender_session:
+        return False
+    if not tip:
+        return True
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        sess = default_db().get_session(run_session) or {}
+        head = sess.get("head_id")
+        return (not head) or (head == tip)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resolve_branch_harness_model(
+    run_session: str,
+    target_tip: str | None,
+) -> str | None:
+    """Return the outside harness model ref for a helper branch, or None.
+
+    When a helper was spawned via ``agent(agent="codex", ...)`` (or any other
+    outside harness), its ``model_override`` lives on the branch's turns/job
+    rather than the caller session's branch config. Follow-up ``send_message``
+    turns inherit that harness model so they stay on the helper's harness.
+    """
+    if not run_session or not target_tip:
+        return None
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.harness_link import is_harness_provider
+        db = default_db()
+        chain = db.get_branch(run_session, target_tip) or []
+        for msg in reversed(chain):
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            settings = msg.get("turn_settings")
+            values = settings.get("values") if isinstance(settings, dict) else None
+            candidate = (values.get("model_override") if isinstance(values, dict) else None) or msg.get("model_override")
+            if isinstance(candidate, str) and "/" in candidate:
+                provider = candidate.partition("/")[0]
+                if is_harness_provider(provider):
+                    return candidate
+        from openprogram.runtime.jobs.store import list_jobs
+        msg_ids = {m.get("id") for m in chain if isinstance(m, dict) and m.get("id")}
+        for job in sorted(list_jobs(run_session, limit=200), key=lambda j: j.created_at or 0, reverse=True):
+            if not job.model_override or "/" not in job.model_override:
+                continue
+            provider = job.model_override.partition("/")[0]
+            if not is_harness_provider(provider):
+                continue
+            if job.head_id == target_tip or (job.head_id and job.head_id in msg_ids):
+                return job.model_override
+    except Exception:  # noqa: BLE001
+        _log.debug("harness model lookup failed for %s:%s", run_session, target_tip, exc_info=True)
+    return None
+
+
 def deliver(
     *,
     message: str,
@@ -34,26 +101,43 @@ def deliver(
     subject: str = "",
     job_id: str | None = None,
     ancestors: list[str] | None = None,
+    steer: bool = False,
 ) -> str:
     """Admit the delivery Job and start or queue it; the tool's result text.
 
     ``job_id``: a fixed id, so delivering the same thing twice (a migrated
     hand-off after a crash) admits one Job. ``ancestors``: who waits above
-    this message (send_message's cycle check), carried by the Job."""
+    this message (send_message's cycle check), carried by the Job.
+    ``steer``: when True and the target session is busy on a steerable engine,
+    inject into its live turn instead of waiting in the inbox."""
     from openprogram.runtime.conversation.peer_agents import inbox
     from openprogram.state.authority import normalize_authority
-    from .delivery import sender_header, sender_name, target_label
-
+    from .delivery import (
+        external_harness_header,
+        sender_header,
+        sender_name,
+        target_label,
+        target_uses_harness,
+    )
 
     # Named after the target branch, so the reply notice says who answered.
     label = target_label(run_session, target_tip, sid)
     from_name = sender_name(sid, run_session)
-    delivery_message = sender_header(
-        sid, aid, from_name, other_conversation=run_session != sid) + message
+    tip = target_tip or None
+    advance_head = should_advance_head(run_session, sid, tip)
+    target_model = resolve_branch_harness_model(run_session, tip) if (run_session == sid and tip) else None
+    use_external_header = (
+        run_session != sid and target_uses_harness(run_session, target_tip or None)
+    )
+    header = (
+        external_harness_header(sid, from_name)
+        if use_external_header
+        else sender_header(sid, aid, from_name, other_conversation=run_session != sid)
+    )
+    delivery_message = header + message
     ancestors = list(ancestors or []) or None
 
     # An empty tip is a conversation with no turn yet: the message starts it.
-    tip = target_tip or None
     busy = inbox.target_busy(run_session, tip, sid)
     if busy:
         steered = _steer_own_helper(
@@ -64,6 +148,15 @@ def deliver(
         )
         if steered is not None:
             return steered
+        if steer:
+            steered = _steer_active_session(
+                message=message, delivery_message=delivery_message, sid=sid, aid=aid,
+                parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
+                target_tip=target_tip, caller_authority=caller_authority, messages=messages,
+                generations=generations, from_name=from_name, label=label, ancestors=ancestors,
+            )
+            if steered is not None:
+                return steered
     if busy:
         from openprogram.runtime.jobs import get_runner
         from openprogram.runtime.jobs.runner import _current_job_id
@@ -87,6 +180,8 @@ def deliver(
             "sender_name": from_name,
             "label": label,
             "chain_ancestors": ancestors,
+            "advance_head": advance_head,
+            **({"model_override": target_model} if target_model else {}),
         }
         job = Job(
             id=job_id,
@@ -103,6 +198,8 @@ def deliver(
             caller_msg_id=aid,
             caller_session_id=sid,
             creates_agent=False,
+            advance_head=advance_head,
+            model_override=target_model,
             relation="linked",
             origin_turn_id=aid,
             message_origin="agent_delivery",
@@ -176,6 +273,8 @@ def deliver(
             caller_chain_generations=generations,
             authority=caller_authority,
             creates_agent=False,
+            advance_head=advance_head,
+            model_override=target_model,
             message_origin="agent_delivery",
             job_id=job_id,
             chain_ancestors=ancestors,
@@ -191,6 +290,27 @@ def deliver(
     )
 
 
+def _enqueue_steer_fallback(
+    *, execution_id: str, command_id: str, message: str, sid: str, aid: str,
+    parent_agent: str | None, chosen_agent: str, run_session: str, target_tip: str,
+    caller_authority: dict, messages: int, generations: int, from_name: str,
+    label: str, ancestors: list[str] | None,
+) -> None:
+    """Keep a queued fallback in ``inbox`` so an unconsumed steer delivers at turn end."""
+    from openprogram.runtime.conversation.peer_agents import inbox
+    try:
+        inbox.enqueue(
+            run_session, message=message, sender_session_id=sid, sender_msg_id=aid,
+            sender_agent_id=parent_agent, agent_id=chosen_agent, chain_messages=messages,
+            chain_generations=generations, target_head_id=target_tip,
+            authority=caller_authority, scope="session" if run_session != sid else "branch",
+            sender_name=from_name, label=label, chain_ancestors=ancestors,
+            steer={"command_id": command_id, "execution_id": execution_id}, dedup=False,
+        )
+    except Exception:  # noqa: BLE001 - the steer itself is stored with the execution
+        _log.warning("steer fallback entry not queued for %s", execution_id, exc_info=True)
+
+
 def _steer_own_helper(
     *, message: str, delivery_message: str, sid: str, aid: str, parent_agent: str | None,
     chosen_agent: str, run_session: str, target_tip: str, caller_authority: dict,
@@ -199,11 +319,7 @@ def _steer_own_helper(
 ) -> str | None:
     """A message to a running helper this turn started reaches it at its
     next tool boundary (``steer.py``); None when the target is not one, or
-    its execution cannot take a steer now, and the message queues instead.
-
-    The inbox entry goes first, marked with the steer's command id, so a
-    steer the turn never took is delivered when the turn ends."""
-    from openprogram.runtime.conversation.peer_agents import inbox
+    its execution cannot take a steer now, and the message queues instead."""
     from . import steer
 
     helper = steer.spawned_running_job(run_session, target_tip or None, sid)
@@ -215,22 +331,48 @@ def _steer_own_helper(
     )
     if command_id is None:
         return None
-    try:
-        inbox.enqueue(
-            run_session, message=message, sender_session_id=sid, sender_msg_id=aid,
-            sender_agent_id=parent_agent, agent_id=chosen_agent, chain_messages=messages,
-            chain_generations=generations, target_head_id=target_tip,
-            authority=caller_authority, scope="session" if run_session != sid else "branch",
-            sender_name=from_name, label=label, chain_ancestors=ancestors,
-            steer={"command_id": command_id, "execution_id": helper.id}, dedup=False,
-        )
-    except Exception:  # noqa: BLE001 - the steer itself is stored with the execution
-        _log.warning("steer fallback entry not queued for %s", helper.id, exc_info=True)
+    _enqueue_steer_fallback(
+        execution_id=helper.id, command_id=command_id, message=message, sid=sid, aid=aid,
+        parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
+        target_tip=target_tip, caller_authority=caller_authority, messages=messages,
+        generations=generations, from_name=from_name, label=label, ancestors=ancestors,
+    )
     return (
         f"[steering] execution_id={helper.id} target={run_session}:{target_tip}\n"
         "It is your helper and still running: your message reaches it at its "
         "next tool step. Its result comes back to you as before. You are not "
         "blocked — continue."
+    )
+
+
+def _steer_active_session(
+    *, message: str, delivery_message: str, sid: str, aid: str, parent_agent: str | None,
+    chosen_agent: str, run_session: str, target_tip: str, caller_authority: dict,
+    messages: int, generations: int, from_name: str, label: str,
+    ancestors: list[str] | None,
+) -> str | None:
+    """Explicit mid-turn steer (``steer=True``) into a busy target session when supported."""
+    from . import steer
+
+    exec_id = steer.active_steerable_execution(run_session, target_tip or None)
+    if exec_id is None:
+        return None
+    command_id = steer.submit(
+        exec_id, delivery_message, sender_session_id=sid, sender_name=from_name,
+        authority=caller_authority,
+    )
+    if command_id is None:
+        return None
+    _enqueue_steer_fallback(
+        execution_id=exec_id, command_id=command_id, message=message, sid=sid, aid=aid,
+        parent_agent=parent_agent, chosen_agent=chosen_agent, run_session=run_session,
+        target_tip=target_tip, caller_authority=caller_authority, messages=messages,
+        generations=generations, from_name=from_name, label=label, ancestors=ancestors,
+    )
+    return (
+        f"[steering] execution_id={exec_id} target={run_session}:{target_tip}\n"
+        "Injected into the target's running turn at its next safe point; its "
+        "reply comes back when the turn completes. You are not blocked — continue."
     )
 
 

@@ -90,6 +90,7 @@ class DeepSeekHarnessEngine:
 
     provider = PROVIDER
     label = "DeepSeek Harness"
+    keeps_helper_threads_apart = True
 
     @property
     def turn(self) -> type:
@@ -141,7 +142,8 @@ class DshTurn:
         self.last_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
         self.server: Optional[AppServer] = None
-        self.pool_key = f"{req.session_id}:{handoff.branch_key(req)}"
+        self.thread_key = handoff.thread_key(req, history)
+        self.pool_key = f"{req.session_id}:{self.thread_key}"
         self.prompt_sent = threading.Event()
         self.settled = False
 
@@ -253,7 +255,7 @@ class DshTurn:
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = handoff.branch_key(self.req)
+        key = self.thread_key
         records = handoff.read_records(db, self.req.session_id, self.provider)
         plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
         loaded: set = server.__dict__.setdefault("loaded_sessions", set())
@@ -486,7 +488,7 @@ class DshTurn:
         try:
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
-            key = handoff.branch_key(self.req)
+            key = self.thread_key
             own = list((handoff.read_records(db, self.req.session_id, self.provider).get(key) or {}).get("own_turns") or [])
             own = (own + [m for m in self.message_ids if m not in own])[-_OWN_TURNS_KEPT:]
             update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own}

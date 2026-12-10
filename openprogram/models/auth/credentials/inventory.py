@@ -103,6 +103,33 @@ SECRET_INVENTORY = (
         "never_backup",
         "unlink",
     ),
+    SecretInventoryEntry(
+        "master_key",
+        "master.key",
+        ("$",),
+        "openprogram.state.envelope.resolve_master_key",
+        "persistent",
+        "include_on_opt_in",
+        "unlink",
+    ),
+    SecretInventoryEntry(
+        "master_keyring",
+        "master.keyring.json",
+        ("$",),
+        "openprogram.state.envelope.rotate_master_key",
+        "persistent",
+        "include_on_opt_in",
+        "unlink",
+    ),
+    SecretInventoryEntry(
+        "saml_configs",
+        "identity/saml_configs.json",
+        ("*.signing_secret",),
+        "openprogram.interfaces.server.saml.SAMLConfigStore.put_config",
+        "persistent",
+        "redact_default",
+        "clear_field",
+    ),
 )
 
 

@@ -32,9 +32,11 @@ What a conversation is called and where it was started are its row of
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import sqlite3
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -188,14 +190,70 @@ def _connect(path: Path) -> Optional[sqlite3.Connection]:
         return None
 
 
+_STEP_MODELS_CACHE_MAX = 256
+_SUMMARIES_CACHE_MAX = 32
+_cache_lock = threading.Lock()
+_step_models_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[int, str]] = OrderedDict()
+_summaries_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[str, dict[str, Any]]] = OrderedDict()
+_archived_cache: OrderedDict[tuple[str, int, int, int, int, int, int], set[str]] = OrderedDict()
+
+
+def clear_caches() -> None:
+    """Drop cached SQLite snapshots (used for test isolation)."""
+    with _cache_lock:
+        _step_models_cache.clear()
+        _summaries_cache.clear()
+        _archived_cache.clear()
+
+
+def _db_stat_key(path: Path) -> Optional[tuple[str, int, int, int, int, int, int]]:
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+    wal = resolved.with_name(resolved.name + "-wal")
+    try:
+        wst = wal.stat()
+        wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+    except OSError:
+        wal_mtime, wal_size = 0, 0
+    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
+
+
+def _lru_get(cache: OrderedDict, key: Optional[tuple]):
+    if key is None:
+        return None
+    with _cache_lock:
+        hit = cache.get(key)
+        if hit is not None:
+            cache.move_to_end(key)
+        return hit
+
+
+def _lru_put(cache: OrderedDict, key: Optional[tuple], value: Any, max_entries: int) -> None:
+    if key is None:
+        return
+    with _cache_lock:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
+
+
 def step_models(path: Path) -> dict[int, str]:
     """The model of each step of a conversation's database, by the step's index; {} when
     it cannot be read (magpie ``agyStepModels``). A step's row names its generator; a
     generator's ``last_step_index`` names the step it answered, for a step with no row."""
+    key = _db_stat_key(path)
+    hit = _lru_get(_step_models_cache, key)
+    if hit is not None:
+        return dict(hit)
     con = _connect(path)
     if con is None:
         return {}
     out: dict[int, str] = {}
+    ok = False
     try:
         gens: dict[int, str] = {}
         for idx, data in con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"):
@@ -210,10 +268,13 @@ def step_models(path: Path) -> dict[int, str]:
             gen = _generator_of(bytes(meta))
             if gen is not None and gen in gens:
                 out[int(idx)] = gens[gen]
+        ok = True
     except sqlite3.Error:
         return out
     finally:
         con.close()
+    if ok:
+        _lru_put(_step_models_cache, key, dict(out), _STEP_MODELS_CACHE_MAX)
     return out
 
 
@@ -347,7 +408,12 @@ def summaries(home: Path) -> dict[str, dict[str, Any]]:
     """Each row of the data folder's ``conversation_summaries.db`` by conversation id:
     ``title``, ``preview``, ``cwd``, ``modified`` (the text the row keeps), ``parent``
     and ``agent``. A database made before some columns existed is read without them."""
-    con = _connect(Path(home) / "conversation_summaries.db")
+    db_path = Path(home) / "conversation_summaries.db"
+    key = _db_stat_key(db_path)
+    hit = _lru_get(_summaries_cache, key)
+    if hit is not None:
+        return {cid: dict(row) for cid, row in hit.items()}
+    con = _connect(db_path)
     if con is None:
         return {}
     try:
@@ -365,20 +431,29 @@ def summaries(home: Path) -> dict[str, dict[str, Any]]:
             continue
         found[str(cid)] = {"title": str(title or ""), "preview": str(preview or ""), "cwd": first_folder(uris),
                            "modified": modified, "parent": str(parent or ""), "agent": str(agent or "")}
+    _lru_put(_summaries_cache, key, {cid: dict(row) for cid, row in found.items()}, _SUMMARIES_CACHE_MAX)
     return found
 
 
 def archived_ids(home: Path) -> set[str]:
     """The conversations the person archived in Antigravity (``conversations_fts.archived = 1``)."""
-    con = _connect(Path(home) / "conversation_summaries.db")
+    db_path = Path(home) / "conversation_summaries.db"
+    key = _db_stat_key(db_path)
+    hit = _lru_get(_archived_cache, key)
+    if hit is not None:
+        return set(hit)
+    con = _connect(db_path)
     if con is None:
         return set()
     try:
         have = {row[1] for row in con.execute("PRAGMA table_info(conversations_fts)")}
         if not {"conversation_id", "archived"} <= have:
+            _lru_put(_archived_cache, key, set(), _SUMMARIES_CACHE_MAX)
             return set()
         rows = con.execute("SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1").fetchall()
-        return {str(row[0]) for row in rows if row[0]}
+        found = {str(row[0]) for row in rows if row[0]}
+        _lru_put(_archived_cache, key, set(found), _SUMMARIES_CACHE_MAX)
+        return found
     except sqlite3.Error:
         return set()
     finally:

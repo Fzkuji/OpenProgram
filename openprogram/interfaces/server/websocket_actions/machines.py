@@ -179,8 +179,22 @@ def _connect(link: str, name: str):
 async def handle_connect_openprogram(ws, cmd: dict):
     from openprogram.host.machines import MachineError
     from openprogram.host.machines.peer import PairingError
+
+    link = str(cmd.get("link") or "")
+    if "#mesh-pair=" in link:
+        from openprogram.operations.mesh.coordinator import MeshCoordinatorError, get_mesh_coordinator
+
+        try:
+            res = await get_mesh_coordinator().join_remote(link)
+        except MeshCoordinatorError as exc:
+            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            return
+        await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
+        await asyncio.to_thread(_machines_changed)
+        return
+
     try:
-        machine = await asyncio.to_thread(_connect, str(cmd.get("link") or ""), str(cmd.get("name") or ""))
+        machine = await asyncio.to_thread(_connect, link, str(cmd.get("name") or ""))
     except (PairingError, MachineError) as exc:
         await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
         return

@@ -243,7 +243,8 @@ def test_find_workspace_stops_at_project_marker(tmp_path):
 def test_spec_lookup_by_extension():
     assert lsp_client.spec_for_file("/a/b.py").binary == "pyright-langserver"
     assert lsp_client.spec_for_file("/a/b.tsx").binary == "typescript-language-server"
-    assert lsp_client.spec_for_file("/a/b.rs") is None
+    assert lsp_client.spec_for_file("/a/b.rs").binary == "rust-analyzer"
+    assert lsp_client.spec_for_file("/a/b.txt") is None
 
 
 # ---------------------------------------------------------------------------
@@ -251,8 +252,8 @@ def test_spec_lookup_by_extension():
 # ---------------------------------------------------------------------------
 
 def test_unsupported_language_degrades(tmp_path):
-    source = tmp_path / "main.rs"
-    source.write_text("fn main() {}\n")
+    source = tmp_path / "notes.txt"
+    source.write_text("plain text\n")
     result = lsp_diagnostics(str(source))
     assert "no language server configured" in result
 

@@ -39,6 +39,8 @@ const nextConfig = {
     // per-chunk cap in scripts/runtime/check-static-resource-budget.mjs).
     // Raw bytes: about 700 KB of this code is 250 KB gzip.
     if (!dev && !isServer && config.optimization?.splitChunks) {
+      config.optimization.splitChunks.minSize = 60 * 1024;
+      config.optimization.splitChunks.maxAsyncRequests = 16;
       config.optimization.splitChunks.maxAsyncSize = 700 * 1024;
     }
     if (profiling) {

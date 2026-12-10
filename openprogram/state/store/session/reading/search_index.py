@@ -168,27 +168,46 @@ class SessionSearchIndex:
         return conn
 
     def _open_and_init(self) -> sqlite3.Connection:
+        def _is_corruption(err: BaseException) -> bool:
+            msg = str(err).lower()
+            return any(tok in msg for tok in (
+                "malformed", "not a database", "corrupt", "file is encrypted",
+                "database disk image",
+            ))
+
         for attempt in range(2):
             conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(
                     str(self.db_path),
-                    timeout=5.0,
+                    timeout=15.0,
                     check_same_thread=False,
                 )
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA busy_timeout=15000")
                 conn.execute("PRAGMA temp_store=MEMORY")
                 self._ensure_schema(conn)
                 return conn
-            except sqlite3.DatabaseError:
+            except sqlite3.OperationalError as exc:
                 if conn is not None:
                     try:
                         conn.close()
                     except sqlite3.Error:
                         pass
-                if attempt == 0:
+                if _is_corruption(exc) and attempt == 0:
+                    self._unlink_db_files()
+                    if not self.db_path.exists():
+                        continue
+                _log.warning("search index %s locked or busy (%s); using in-memory fallback", self.db_path, exc)
+                return self._open_memory_fallback()
+            except sqlite3.DatabaseError as exc:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except sqlite3.Error:
+                        pass
+                if attempt == 0 and (_is_corruption(exc) or not isinstance(exc, sqlite3.OperationalError)):
                     self._unlink_db_files()
                     # On Windows another process/antivirus may keep the DB locked;
                     # fall back to an in-memory index instead of failing queries.
@@ -313,7 +332,9 @@ class SessionSearchIndex:
 
         records: list[tuple[str, str, str, float, str, str]] = []
         seen_ids: set[str] = set()
-        for r in rows:
+        for i, r in enumerate(rows):
+            if i and (i & 31) == 0:
+                time.sleep(0)
             mid = str(r.get("id") or "")
             if not mid or mid in seen_ids:
                 continue
@@ -374,7 +395,8 @@ class SessionSearchIndex:
             stored_fps = dict(conn.execute("SELECT session_id, fingerprint FROM indexed_sessions").fetchall())
 
         if target_session_id:
-            sids = [target_session_id] if store.get_session(target_session_id) is not None else []
+            read_meta = getattr(store, "get_session_meta", store.get_session)
+            sids = [target_session_id] if read_meta(target_session_id) is not None else []
         else:
             listed = store.list_sessions(limit=10**9, include_archived=True)
             sids = [str(r["id"]) for r in listed if r.get("id")]
@@ -498,8 +520,8 @@ class SessionSearchIndex:
 
             # Fallback inside SQLite for regex queries, punctuation-only queries,
             # or mid-word Latin substrings (e.g. "banji" in "doubanjiang") when
-            # FTS5 returned fewer hits than requested.
-            if len(hits) < limit:
+            # FTS5 returned no hits. Avoid scanning the full table on selective FTS5 matches.
+            if not hits:
                 if is_regex:
                     sql_scan = (
                         "SELECT session_id, message_id, role, timestamp, content "

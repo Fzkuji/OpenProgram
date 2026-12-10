@@ -116,11 +116,14 @@ def _parse_sections(patch: str) -> list[tuple[str, str, list[str]]]:
     return sections
 
 
-def _emit_file_changed(path: str, op: str) -> None:
+def _emit_file_changed(path: str, op: str, *, content: str | None = None) -> str:
     # 事件层 tap：改动成功才调。懒 import 防循环依赖。
     # emit_safe swallows its own failures.
     from openprogram.runtime.events import emit_safe
+    from ._post_edit_sync import sync_after_file_mutation
+
     emit_safe("file.changed", "tool", {"path": path, "op": op})
+    return sync_after_file_mutation(path, op=op, content=content)
 
 
 def _apply_add(path: str, body: list[str]) -> str:
@@ -145,8 +148,9 @@ def _apply_add(path: str, body: list[str]) -> str:
     except Exception:
         # The read baseline is bookkeeping; without it a later edit asks for a re-read.
         _log.debug("read baseline not recorded for %s", path, exc_info=True)
-    _emit_file_changed(path, "add")
-    return f"Added {path} ({len(body)} lines)"
+    diag_note = _emit_file_changed(path, "add", content=content)
+    msg = f"Added {path} ({len(body)} lines)"
+    return f"{msg}\n{diag_note}" if diag_note else msg
 
 
 def _apply_delete(path: str) -> str:
@@ -169,7 +173,7 @@ def _apply_delete(path: str) -> str:
 def _replace_line_span(
     text: str, before_lines: list[str], after_lines: list[str],
     context_of: list[int | None] | None = None,
-) -> tuple[int, str, list[str]]:
+) -> tuple[int, str, list[str], list[int]]:
     """Replace one consecutive line sequence. Mid-line substrings do not match.
 
     Exact lines first, then the deterministic fallbacks of
@@ -181,19 +185,20 @@ def _replace_line_span(
     eol = line_ending(text) or "\n"
     n = len(before_lines)
     if n == 0:
-        return 0, text, []
+        return 0, text, [], []
     hits, after_lines, notes = find_line_window(lines, before_lines, after_lines)
     if len(hits) != 1:
-        return len(hits), text, notes
+        hit_lines = [h + 1 for h in hits[:10]] if len(hits) > 1 else []
+        return len(hits), text, notes, hit_lines
     i = hits[0]
     if context_of is not None:
         after_lines = [lines[i + c] if c is not None else a
                        for a, c in zip(after_lines, context_of)]
     lines[i:i + n] = after_lines
     if not lines:
-        return 1, eol if trailing else "", notes
+        return 1, eol if trailing else "", notes, []
     out = eol.join(lines)
-    return 1, out + (eol if trailing else ""), notes
+    return 1, out + (eol if trailing else ""), notes, []
 
 
 def _apply_hunks_to_text(
@@ -203,6 +208,8 @@ def _apply_hunks_to_text(
 
     Returns (new_text, error, applied, normalizations used by any hunk).
     """
+    from ._edit_match import format_line_list, format_line_window_diagnostic
+
     hunks: list[list[str]] = []
     current: list[str] = []
     started = False
@@ -246,13 +253,18 @@ def _apply_hunks_to_text(
             return None, (
                 f"Error: hunk #{idx + 1} in {path} has no context or removal lines"
             ), applied, used
-        count, text, notes = _replace_line_span(text, before_lines, after_lines, context_of)
+        count, text, notes, hit_lines = _replace_line_span(
+            text, before_lines, after_lines, context_of,
+        )
         if count == 0:
-            return None, f"Error: hunk #{idx + 1} not found in {path}", applied, used
+            diag = format_line_window_diagnostic(text.splitlines(), before_lines)
+            base_err = f"Error: hunk #{idx + 1} not found in {path}"
+            return None, f"{base_err}\n{diag}" if diag else base_err, applied, used
         if count > 1:
             where = f" after normalizing {' and '.join(notes)}" if notes else ""
+            at_lines = format_line_list(hit_lines, count)
             return None, (
-                f"Error: hunk #{idx + 1} matches {count} locations in {path}{where}; "
+                f"Error: hunk #{idx + 1} matches {count} locations in {path}{at_lines}{where}; "
                 "add more context so the match is unique"
             ), applied, used
         used.extend(x for x in notes if x not in used)
@@ -298,9 +310,10 @@ def _apply_update(path: str, body: list[str]) -> str:
     except Exception:
         # The read baseline is bookkeeping; without it a later edit asks for a re-read.
         _log.debug("read baseline not recorded for %s", path, exc_info=True)
-    _emit_file_changed(path, "update")
+    diag_note = _emit_file_changed(path, "update", content=text)
     note = f"; matched after normalizing {' and '.join(used)}" if used else ""
-    return f"Updated {path} ({applied} hunk{'s' if applied != 1 else ''}{note})"
+    msg = f"Updated {path} ({applied} hunk{'s' if applied != 1 else ''}{note})"
+    return f"{msg}\n{diag_note}" if diag_note else msg
 
 
 def _add_content(body: list[str]) -> str:

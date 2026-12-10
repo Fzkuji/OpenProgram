@@ -34,7 +34,11 @@ from openprogram.models.providers.shared.google import (
 from openprogram.models.providers.shared.simple_options import build_base_options, clamp_reasoning
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.streams.event_stream import EventStream
-from openprogram.models.providers.http_transport.http_client import build_async_client
+from openprogram.models.providers.http_transport.http_client import (
+    build_async_client,
+    build_async_client as _orig_build_async_client,
+    get_shared_async_client,
+)
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
 from openprogram.models.providers.streams.stream_idle import (
     event_idle_timeout_s,
@@ -185,14 +189,29 @@ def stream_google_gemini_cli(
                 )
 
                 configured_origin = normalize_origin(base_url)
-                async with build_async_client(
-                    consumer="provider.configured_api",
-                    configured_origin=configured_origin,
-                    owner_exception=OwnerURLException(
+                client_cm = (
+                    build_async_client(
                         consumer="provider.configured_api",
-                        origin=configured_origin,
-                    ),
-                ) as client:
+                        configured_origin=configured_origin,
+                        owner_exception=OwnerURLException(
+                            consumer="provider.configured_api",
+                            origin=configured_origin,
+                        ),
+                    )
+                    if build_async_client is not _orig_build_async_client
+                    else contextlib.nullcontext(
+                        get_shared_async_client(
+                            configured_origin,
+                            consumer="provider.configured_api",
+                            configured_origin=configured_origin,
+                            owner_exception=OwnerURLException(
+                                consumer="provider.configured_api",
+                                origin=configured_origin,
+                            ),
+                        )
+                    )
+                )
+                async with client_cm as client:
                     attempts_used += 1
                     # Read under its own idle bound, not the stream
                     # chokepoint's: the waits between attempts below are

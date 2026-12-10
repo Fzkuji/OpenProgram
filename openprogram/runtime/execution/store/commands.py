@@ -61,7 +61,9 @@ class CommandsOperations:
                 payload=payload,
                 actor=actor,
             )
-            return command
+        from openprogram.runtime.execution.run_control.wakeups import fire_execution
+        fire_execution(execution_id)
+        return command
 
 
     def accept_initial_job_step(
@@ -297,7 +299,9 @@ class CommandsOperations:
                 after_transition=after_transition,
                 fingerprint=_cancel_fingerprint(execution_id, reason_code, actor),
             )
-            return command, execution, "accepted"
+        from openprogram.runtime.execution.run_control.wakeups import fire_execution
+        fire_execution(execution_id)
+        return command, execution, "accepted"
 
 
     def get_command(self, command_id: str) -> ControlCommand | None:

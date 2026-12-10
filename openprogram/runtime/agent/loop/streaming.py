@@ -50,6 +50,41 @@ import logging
 _log = logging.getLogger(__name__)
 
 
+def _steer_authorized_by_lease(session_id: str | None, probe: dict[str, Any]) -> bool:
+    """Verify collaborative fencing-token & role authorization before steering preemption."""
+    if not session_id:
+        return True
+    try:
+        from openprogram.state.session_collab import (
+            STEER_ELIGIBLE_ROLES,
+            get_session_collab_store,
+            has_initialized_collab_store,
+        )
+
+        if not has_initialized_collab_store():
+            return True
+        store = get_session_collab_store()
+        principal_id = probe.get("steer_principal_id")
+        fencing_token = probe.get("fencing_token")
+        if isinstance(principal_id, str) and principal_id.strip():
+            collab = store.get_collaborator(session_id, principal_id.strip())
+            if collab is not None and collab["role"] not in STEER_ELIGIBLE_ROLES:
+                _log.info("steer rejected for non-steering role %s on session %s", collab["role"], session_id)
+                return False
+        ok, reason = store.verify_steering_authorization(
+            session_id,
+            principal_id=str(principal_id).strip() if isinstance(principal_id, str) and principal_id.strip() else None,
+            fencing_token=int(fencing_token) if fencing_token is not None and not isinstance(fencing_token, bool) else None,
+        )
+        if not ok:
+            _log.info("steer rejected on session %s (%s)", session_id, reason)
+            return False
+        return True
+    except Exception:
+        _log.debug("steer lease check failed closed on session %s", session_id, exc_info=True)
+        return False
+
+
 def _instant_steer_enabled() -> bool:
     """``execution.instant_steer`` (default on): a steer preempts the response
     being generated instead of waiting for it to finish (Codex's
@@ -212,7 +247,33 @@ async def _prepare_llm_messages(
     if _memory_policy() is not None and not _memory_allowed():
         prefetch_block = ""
     if anchored is None:
-        anchored = context._prefetch_anchor = (_latest_user_text(llm_messages), prefetch_block)
+        latest_text = _latest_user_text(llm_messages)
+        if latest_text and getattr(config, "recall", True):
+            from openprogram.runtime.agent.loop.bandit_hook import prefetch_promoted_playbooks
+            from openprogram.runtime.agent.loop.memory_cache_hook import (
+                prefetch_knowledge_graph_context,
+                resolve_loop_scope,
+            )
+
+            scope = resolve_loop_scope(config)
+            pb_ws = scope["workspace_id"]
+            if not (_memory_policy() is not None and not _memory_allowed()):
+                meta = getattr(config, "metadata", None) or {}
+                if not (isinstance(meta, dict) and meta.get("kg_recall") is False):
+                    kg_block = await asyncio.to_thread(
+                        prefetch_knowledge_graph_context,
+                        latest_text,
+                        workspace_id=pb_ws,
+                        user_id=scope["user_id"],
+                        project_id=scope["project_id"],
+                        agent_id=scope["agent_id"],
+                    )
+                    if kg_block:
+                        prefetch_block = f"{prefetch_block}\n\n{kg_block}" if prefetch_block else kg_block
+            pb_block = prefetch_promoted_playbooks(latest_text, workspace_id=pb_ws)
+            if pb_block:
+                prefetch_block = f"{prefetch_block}\n\n{pb_block}" if prefetch_block else pb_block
+        anchored = context._prefetch_anchor = (latest_text, prefetch_block)
         if context.current_date is None:
             from openprogram.runtime.context.prompt_assembly.components import current_date_note
             context.current_date = current_date_note() if getattr(config, "dated", False) else ""
@@ -533,37 +594,61 @@ async def _poll_steerable_event(
     config: AgentLoopConfig,
     timeout: float | None,
     next_steer_check: float,
+    *,
+    steer_wake: asyncio.Event | None = None,
 ) -> tuple[bool, Any, float, bool]:
-    """Wait for the next stream event while polling ``provider.poll`` for steer preemption."""
+    """Wait for the next stream event while polling ``provider.poll`` on wakeup or backstop."""
     next_event = asyncio.ensure_future(iterator.__anext__())
     deadline = time.monotonic() + timeout if timeout is not None else None
+    poll_interval = 2.0 if steer_wake is not None else 0.1
     interrupt = False
     stopped = False
     reader_left = False
     event = None
+    wake_task: asyncio.Task | None = None
     try:
         while True:
             now = time.monotonic()
-            if now >= next_steer_check:
+            woke = steer_wake is not None and steer_wake.is_set()
+            if woke:
+                steer_wake.clear()
+            if woke or now >= next_steer_check:
                 probe: dict = {}
                 await config.safe_point_hook("provider.poll", probe)
-                next_steer_check = time.monotonic() + 0.1
-                if probe.get("steer_pending"):
+                next_steer_check = time.monotonic() + poll_interval
+                if probe.get("steer_pending") and _steer_authorized_by_lease(config.session_id, probe):
                     interrupt = True
                     break
             if deadline is not None and now >= deadline:
                 raise asyncio.TimeoutError()
-            wait = max(0, next_steer_check - now)
+            wait = max(0.0, next_steer_check - now)
             if deadline is not None:
-                wait = min(wait, max(0, deadline - now))
-            ready, _ = await asyncio.wait({next_event}, timeout=wait)
-            if ready:
+                wait = min(wait, max(0.0, deadline - now))
+            wait_set = {next_event}
+            if steer_wake is not None:
+                wake_task = asyncio.ensure_future(steer_wake.wait())
+                wait_set.add(wake_task)
+            ready, _ = await asyncio.wait(
+                wait_set, timeout=wait, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if wake_task is not None:
+                if not wake_task.done():
+                    wake_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await wake_task
+                else:
+                    with contextlib.suppress(BaseException):
+                        wake_task.result()
+                wake_task = None
+            if next_event in ready:
                 event = next_event.result()
                 break
     except (asyncio.CancelledError, ExecInterrupt):
         stopped = True
         raise
     finally:
+        if wake_task is not None and not wake_task.done():
+            wake_task.cancel()
         if not next_event.done():
             next_event.cancel()
             if stopped:
@@ -713,12 +798,28 @@ async def _stream_in_conversation(
 ) -> AssistantMessage | _SteeredResponse:
     llm_messages, sys_prompt = await _prepare_llm_messages(context, config, cancel_event, structured_plan)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
+    _bandit_dec = None
+    if stream_fn is None:
+        from openprogram.models.providers.catalog.api_registry import resolve_api_provider_snapshot
+        from openprogram.models.providers.streaming.native_bandit import should_use_bandit_routing
+
+        if should_use_bandit_routing(config.model, config):
+            from openprogram.runtime.agent.loop.bandit_hook import resolve_loop_bandit_route
+
+            routed_model, _bandit_dec, _esc_models = resolve_loop_bandit_route(
+                context, config, llm_context, config,
+            )
+            if _bandit_dec is not None and routed_model is not config.model:
+                config = config.model_copy(update={"model": routed_model})
+                provider_snapshot = resolve_api_provider_snapshot(routed_model)
     fn, dispatch_models, dispatch_snapshots, supports_idem = _build_stream_dispatch(
         context, config, stream_fn, structured_plan, provider_snapshot,
     )
     stream_opts = await _build_stream_options(
         config, cancel_event, stream_fn, structured_plan, supports_idem,
     )
+    if _bandit_dec is not None:
+        stream_opts = stream_opts.model_copy(update={"bandit_cascade": False, "routing_policy": None})
 
     from openprogram.runtime.context.compaction.request import RequestCompactor
     if context._request_compactor is None:
@@ -763,92 +864,144 @@ async def _stream_in_conversation(
     sent: dict[int, int] = {}
     instant_steer = _instant_steer_enabled()
     can_steer = instant_steer and config.safe_point_hook is not None and structured_plan is None
+    steer_wake: asyncio.Event | None = None
+    steer_handle: int | None = None
+    if can_steer:
+        from openprogram.runtime.execution.run_control import get_current_execution_id
+        from openprogram.runtime.execution.run_control.wakeups import (
+            register_execution,
+            unregister_execution,
+        )
+
+        exec_id = get_current_execution_id()
+        if exec_id:
+            steer_wake = asyncio.Event()
+            steer_handle = register_execution(
+                exec_id, steer_wake.set, loop=asyncio.get_running_loop(),
+            )
+
+    context._last_cache_hit = None
+    cache_ctx = None
+    cached_hit = None
+    if structured_plan is None:
+        from openprogram.runtime.agent.loop.memory_cache_hook import (
+            build_loop_cache_context,
+            lookup_loop_semantic_cache,
+            replay_cached_response_stream,
+            store_loop_semantic_cache,
+        )
+
+        cache_ctx = build_loop_cache_context(
+            config,
+            llm_context,
+            stream_opts,
+            raw_messages=context.messages,
+        )
+        if cache_ctx is not None:
+            cached_hit = await asyncio.to_thread(lookup_loop_semantic_cache, cache_ctx)
 
     with provider_response(emit_safe) as response:
-        response_stream = fn(config.model, llm_context, stream_opts)
+        if cached_hit is not None:
+            context._last_cache_hit = cached_hit
+            response_stream = replay_cached_response_stream(cached_hit, model=config.model)
+        else:
+            response_stream = fn(config.model, llm_context, stream_opts)
         iterator = response_stream.__aiter__()
         reader_left = False
         next_steer_check = 0.0
-        while True:
-            if structured_plan is not None and cancel_event and cancel_event.is_set():
-                raise ExecInterrupt("cancelled")
-            timeout = _job_operation_timeout(None)
-            try:
-                if not can_steer:
-                    event = (
-                        await iterator.__anext__() if timeout is None
-                        else await asyncio.wait_for(iterator.__anext__(), timeout=timeout)
-                    )
-                else:
-                    interrupted, event, next_steer_check, reader_left = await _poll_steerable_event(
-                        response_stream, iterator, config, timeout, next_steer_check,
-                    )
-                    if interrupted:
-                        return _handle_steer_interrupt(
-                            context, config, ev_stream, response, partial_message, sent, added_partial,
+        try:
+            while True:
+                if structured_plan is not None and cancel_event and cancel_event.is_set():
+                    raise ExecInterrupt("cancelled")
+                timeout = _job_operation_timeout(None)
+                try:
+                    if not can_steer:
+                        event = (
+                            await iterator.__anext__() if timeout is None
+                            else await asyncio.wait_for(iterator.__anext__(), timeout=timeout)
                         )
-            except StopAsyncIteration:
-                break
-            except BaseException:
-                if not reader_left:
-                    await _cancel_response_stream(
-                        response_stream, iterator,
-                        cleanup_timeout=0.5 if cancel_event and cancel_event.is_set() else None,
-                    )
-                raise
+                    else:
+                        interrupted, event, next_steer_check, reader_left = await _poll_steerable_event(
+                            response_stream, iterator, config, timeout, next_steer_check,
+                            steer_wake=steer_wake,
+                        )
+                        if interrupted:
+                            return _handle_steer_interrupt(
+                                context, config, ev_stream, response, partial_message, sent, added_partial,
+                            )
+                except StopAsyncIteration:
+                    break
+                except BaseException:
+                    if not reader_left:
+                        await _cancel_response_stream(
+                            response_stream, iterator,
+                            cleanup_timeout=0.5 if cancel_event and cancel_event.is_set() else None,
+                        )
+                    raise
 
-            _record_job_activity("provider_data")
-            if structured_plan is not None and cancel_event and cancel_event.is_set():
-                raise ExecInterrupt("cancelled")
-            if repetition_guard is not None and event.type in _REPETITION_RESET_EVENTS:
-                repetition_guard.reset()
-            if (
-                repetition_guard is not None
-                and event.type == "text_delta"
-                and repetition_guard.observe(getattr(event, "delta", ""))
-            ):
-                await _cancel_response_stream(response_stream, iterator)
-                if added_partial and context.messages and context.messages[-1] is partial_message:
-                    context.messages.pop()
-                raise RepetitiveOutputError()
+                _record_job_activity("provider_data")
+                if structured_plan is not None and cancel_event and cancel_event.is_set():
+                    raise ExecInterrupt("cancelled")
+                if repetition_guard is not None and event.type in _REPETITION_RESET_EVENTS:
+                    repetition_guard.reset()
+                if (
+                    repetition_guard is not None
+                    and event.type == "text_delta"
+                    and repetition_guard.observe(getattr(event, "delta", ""))
+                ):
+                    await _cancel_response_stream(response_stream, iterator)
+                    if added_partial and context.messages and context.messages[-1] is partial_message:
+                        context.messages.pop()
+                    raise RepetitiveOutputError()
 
-            if event.type == "start":
-                partial_message = event.partial
-                if structured_plan is None:
-                    context.messages.append(partial_message)
-                    added_partial = True
-                ev_stream.push(AgentEventMessageStart(message=partial_message))
-            elif event.type in _DELTA_STREAM_EVENTS:
-                if partial_message is not None:
-                    if output_attempt is not None and event.type in ("text_start", "text_delta", "text_end"):
-                        event = event.model_copy(update={"output_attempt": output_attempt})
+                if event.type == "start":
                     partial_message = event.partial
-                    if added_partial:
-                        context.messages[-1] = partial_message
-                    if event.type in ("text_delta", "thinking_delta"):
-                        sent[event.content_index] = sent.get(event.content_index, 0) + len(event.delta)
+                    if structured_plan is None:
+                        context.messages.append(partial_message)
+                        added_partial = True
+                    ev_stream.push(AgentEventMessageStart(message=partial_message))
+                elif event.type in _DELTA_STREAM_EVENTS:
+                    if partial_message is not None:
+                        if output_attempt is not None and event.type in ("text_start", "text_delta", "text_end"):
+                            event = event.model_copy(update={"output_attempt": output_attempt})
+                        partial_message = event.partial
+                        if added_partial:
+                            context.messages[-1] = partial_message
+                        if event.type in ("text_delta", "thinking_delta"):
+                            sent[event.content_index] = sent.get(event.content_index, 0) + len(event.delta)
+                        ev_stream.push(AgentEventMessageUpdate(
+                            message=partial_message, assistant_message_event=event,
+                        ))
+                elif event.type == "retry" and partial_message is not None:
+                    if getattr(event, "restart", None):
+                        partial_message = partial_message.model_copy(update={"content": []})
+                        sent.clear()
+                        if added_partial:
+                            context.messages[-1] = partial_message
+                        if repetition_guard is not None:
+                            repetition_guard.reset()
                     ev_stream.push(AgentEventMessageUpdate(
                         message=partial_message, assistant_message_event=event,
                     ))
-            elif event.type == "retry" and partial_message is not None:
-                if getattr(event, "restart", None):
-                    partial_message = partial_message.model_copy(update={"content": []})
-                    sent.clear()
-                    if added_partial:
-                        context.messages[-1] = partial_message
-                    if repetition_guard is not None:
-                        repetition_guard.reset()
-                ev_stream.push(AgentEventMessageUpdate(
-                    message=partial_message, assistant_message_event=event,
-                ))
-            elif event.type in ("done", "error"):
-                return _handle_terminal_event(
-                    event, context=context, config=config, ev_stream=ev_stream,
-                    llm_context=llm_context, stream_opts=stream_opts, response=response,
-                    receipt=receipt, request_input_estimate=request_input_estimate,
-                    structured_plan=structured_plan, partial_message=partial_message,
-                    added_partial=added_partial, anchor=anchor,
-                )
+                elif event.type in ("done", "error"):
+                    final_msg = _handle_terminal_event(
+                        event, context=context, config=config, ev_stream=ev_stream,
+                        llm_context=llm_context, stream_opts=stream_opts, response=response,
+                        receipt=receipt, request_input_estimate=request_input_estimate,
+                        structured_plan=structured_plan, partial_message=partial_message,
+                        added_partial=added_partial, anchor=anchor,
+                    )
+                    if (
+                        cached_hit is None
+                        and cache_ctx is not None
+                        and event.type == "done"
+                        and structured_plan is None
+                    ):
+                        await asyncio.to_thread(store_loop_semantic_cache, cache_ctx, final_msg)
+                    return final_msg
+        finally:
+            if steer_handle is not None:
+                unregister_execution(steer_handle)
 
         response.exhausted = True
         if structured_plan is not None:

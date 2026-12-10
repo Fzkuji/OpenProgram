@@ -31,6 +31,8 @@ same line as a ``gate`` field.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import inspect
 import logging
 import threading
 import time
@@ -145,13 +147,19 @@ def emit_ws_frame(frame: dict) -> None:
 # gradually into registry.EVENTS.
 
 _warned_unregistered: set[str] = set()
+_warn_lock = threading.Lock()
+_ACTIVE_ASYNC_GATE_TYPES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "openprogram_active_async_gate_types", default=frozenset(),
+)
 
 
 def _warn_unregistered(event_type: str) -> None:
-    if event_type not in EVENTS and event_type not in _warned_unregistered:
-        _warned_unregistered.add(event_type)
-        _log.warning("event type %r is not in the events registry",
-                     event_type)
+    if event_type in EVENTS:
+        return
+    with _warn_lock:
+        if event_type not in _warned_unregistered:
+            _warned_unregistered.add(event_type)
+            _log.warning("event type %r is not in the events registry", event_type)
 
 
 # Gate dispatch result
@@ -178,7 +186,11 @@ class EventBus:
         self._subscribers: list[tuple[Callable, frozenset[str] | None, asyncio.AbstractEventLoop | None]] = []
         self._gates: dict[str, list[Callable]] = {}             # type -> gates
         self._gate_names: dict[int, str] = {}                   # id(gate) -> optional name
+        self._gate_fail_closed: dict[int, bool] = {}            # id(gate) -> fail-closed lane flag
+        self._gate_order: dict[tuple[str, int], tuple[int, int]] = {}       # (type, id(gate)) -> (priority, seq)
         self._transforms: dict[str, list[Callable]] = {}        # type -> rewriters
+        self._transform_order: dict[tuple[str, int], tuple[int, int]] = {}  # (type, id(fn)) -> (priority, seq)
+        self._reg_seq: int = 0
         self._lock = threading.Lock()
         self._gate_active = threading.local()   # re-entrancy guard
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -243,14 +255,25 @@ class EventBus:
 
     def subscribe_gate(
         self, type: str, fn: Callable[[Event], "str | None"], *, name: str | None = None,
+        fail_closed: bool = False, priority: int = 100,
     ) -> Callable[[], None]:
-        """Register a gate for one event type. Gates run in registration
-        order inside ``emit_gate``; return ``None`` to allow, a reason
-        string to deny. Returns an unregister function."""
+        """Register a gate for one event type. Gates run in priority order
+        (lower ``priority`` runs first; equal priority preserves registration
+        order) inside ``emit_gate``; return ``None`` to allow, a reason
+        string to deny. When ``fail_closed=True``, exceptions, budget
+        timeouts, and re-entrant skips deny instead of allowing.
+        Returns an unregister function."""
         with self._lock:
-            self._gates.setdefault(type, []).append(fn)
+            seq = self._reg_seq
+            self._reg_seq += 1
+            self._gate_order[(type, id(fn))] = (int(priority), seq)
+            gates = self._gates.setdefault(type, [])
+            gates.append(fn)
+            gates.sort(key=lambda g: self._gate_order.get((type, id(g)), (100, 0)))
             if isinstance(name, str) and name.strip():
                 self._gate_names[id(fn)] = name.strip()
+            if fail_closed:
+                self._gate_fail_closed[id(fn)] = True
 
         def unregister() -> None:
             with self._lock:
@@ -259,79 +282,225 @@ class EventBus:
                 except ValueError:
                     pass
                 self._gate_names.pop(id(fn), None)
+                self._gate_fail_closed.pop(id(fn), None)
+                self._gate_order.pop((type, id(fn)), None)
 
         return unregister
+
+    def has_gates(self, type: str) -> bool:
+        with self._lock:
+            return bool(self._gates.get(type))
+
+    def _finalize_gate_outcome(
+        self, event: Event, *, reasons: list[str], sources: list[str],
+        gate_count: int, started: float,
+    ) -> GateOutcome:
+        outcome = GateOutcome(allowed=not reasons, reasons=reasons, sources=tuple(sources))
+        if self.log_events:
+            gate_info: dict[str, Any] = {
+                "allowed": outcome.allowed,
+                "reasons": outcome.reasons,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "subscribers": gate_count,
+            }
+            if outcome.sources:
+                gate_info["sources"] = list(outcome.sources)
+            _log_event(event, gate=gate_info)
+        return outcome
 
     def emit_gate(
         self, event: Event, timeout_s: float | None = None,
     ) -> GateOutcome:
         """Ask every gate for this event's type, synchronously, in the
         caller's thread. Any deny makes ``allowed`` False; reasons
-        aggregate. A raising gate is fail-open (stderr, like tool_gate's
-        original rule). ``timeout_s`` is a soft overall budget: once
-        exceeded, the remaining gates are skipped fail-open with a
-        warning. Re-entrant ``emit_gate`` on the same type in the same
-        thread allows immediately with a warning — a gate must not gate
-        itself into a loop. The verdict is recorded on the event's log
-        line (``gate`` field), not emitted as a second event."""
+        aggregate. Gates registered with ``fail_closed=True`` deny on
+        exception, budget exhaustion, or re-entrant short-circuit;
+        default gates remain fail-open."""
         _warn_unregistered(event.type)
+        with self._lock:
+            gates = list(self._gates.get(event.type, []))
+            gate_names = dict(self._gate_names)
+            gate_fail_closed = dict(self._gate_fail_closed)
         active: set[str] = getattr(self._gate_active, "types", None) or set()
         self._gate_active.types = active
         if event.type in active:
-            _log.warning("re-entrant emit_gate(%s) allowed without asking "
-                         "gates", event.type)
+            fail_closed_sources = [
+                gate_names[id(g)]
+                for g in gates
+                if gate_fail_closed.get(id(g), False) and id(g) in gate_names
+            ]
+            if any(gate_fail_closed.get(id(g), False) for g in gates):
+                _log.warning("re-entrant emit_gate(%s) denied (fail-closed gate registered)", event.type)
+                return GateOutcome(
+                    allowed=False,
+                    reasons=[f"re-entrant gate denied ({event.type})"],
+                    sources=tuple(dict.fromkeys(fail_closed_sources)),
+                )
+            _log.warning("re-entrant emit_gate(%s) allowed without asking gates", event.type)
             return GateOutcome(allowed=True, reasons=[])
         active.add(event.type)
         started = time.monotonic()
         try:
-            with self._lock:
-                gates = list(self._gates.get(event.type, []))
-                gate_names = dict(self._gate_names)
             reasons: list[str] = []
             sources: list[str] = []
-            for gate in gates:
-                if (timeout_s is not None
-                        and time.monotonic() - started > timeout_s):
-                    _log.warning("emit_gate(%s) budget %ss exhausted; "
-                                 "remaining gates skipped (fail-open)",
-                                 event.type, timeout_s)
+            for idx, gate in enumerate(gates):
+                is_closed = gate_fail_closed.get(id(gate), False)
+                src = gate_names.get(id(gate))
+                if timeout_s is not None and time.monotonic() - started > timeout_s:
+                    remaining = gates[idx:]
+                    if any(gate_fail_closed.get(id(g), False) for g in remaining):
+                        reasons.append("fail-closed gate budget exhausted")
+                        for g in remaining:
+                            if gate_fail_closed.get(id(g), False):
+                                gsrc = gate_names.get(id(g))
+                                if gsrc and gsrc not in sources:
+                                    sources.append(gsrc)
+                        _log.warning(
+                            "emit_gate(%s) budget %ss exhausted; fail-closed lane denied",
+                            event.type, timeout_s,
+                        )
+                    else:
+                        _log.warning(
+                            "emit_gate(%s) budget %ss exhausted; remaining gates skipped (fail-open)",
+                            event.type, timeout_s,
+                        )
                     break
                 try:
                     verdict = gate(event)
                 except Exception as exc:
-                    # fail-open：一个 gate 的 bug 不能砖掉整个动作
-                    _log.warning("Gate error (%s, fail-open): %s", event.type, exc, exc_info=True)
+                    if is_closed:
+                        reasons.append(f"fail-closed gate error: {exc}")
+                        if src and src not in sources:
+                            sources.append(src)
+                        _log.warning("Gate error (%s, fail-closed): %s", event.type, exc, exc_info=True)
+                    else:
+                        _log.warning("Gate error (%s, fail-open): %s", event.type, exc, exc_info=True)
                     continue
                 if verdict:
                     reasons.append(str(verdict))
-                    src = gate_names.get(id(gate))
                     if src and src not in sources:
                         sources.append(src)
-            outcome = GateOutcome(allowed=not reasons, reasons=reasons, sources=tuple(sources))
-            if self.log_events:
-                gate_info: dict[str, Any] = {
-                    "allowed": outcome.allowed,
-                    "reasons": outcome.reasons,
-                    "duration_ms": int((time.monotonic() - started) * 1000),
-                    "subscribers": len(gates),
-                }
-                if outcome.sources:
-                    gate_info["sources"] = list(outcome.sources)
-                _log_event(event, gate=gate_info)
-            return outcome
+            return self._finalize_gate_outcome(
+                event, reasons=reasons, sources=sources, gate_count=len(gates), started=started,
+            )
         finally:
             active.discard(event.type)
+
+    async def emit_gate_async(
+        self, event: Event, timeout_s: float | None = None,
+    ) -> GateOutcome:
+        """Asynchronous gate dispatch that runs sync gates off the event loop
+        and enforces per-call timeouts without stalling concurrent tasks."""
+        _warn_unregistered(event.type)
+        with self._lock:
+            gates = list(self._gates.get(event.type, []))
+            gate_names = dict(self._gate_names)
+            gate_fail_closed = dict(self._gate_fail_closed)
+        if not gates:
+            return self._finalize_gate_outcome(
+                event, reasons=[], sources=[], gate_count=0, started=time.monotonic(),
+            )
+        active = _ACTIVE_ASYNC_GATE_TYPES.get()
+        if event.type in active:
+            fail_closed_sources = [
+                gate_names[id(g)]
+                for g in gates
+                if gate_fail_closed.get(id(g), False) and id(g) in gate_names
+            ]
+            if any(gate_fail_closed.get(id(g), False) for g in gates):
+                _log.warning("re-entrant emit_gate_async(%s) denied (fail-closed)", event.type)
+                return GateOutcome(
+                    allowed=False,
+                    reasons=[f"re-entrant gate denied ({event.type})"],
+                    sources=tuple(dict.fromkeys(fail_closed_sources)),
+                )
+            _log.warning("re-entrant emit_gate_async(%s) allowed without asking gates", event.type)
+            return GateOutcome(allowed=True, reasons=[])
+
+        tok = _ACTIVE_ASYNC_GATE_TYPES.set(active | {event.type})
+        started = time.monotonic()
+        loop = asyncio.get_running_loop()
+        try:
+            reasons: list[str] = []
+            sources: list[str] = []
+            for idx, gate in enumerate(gates):
+                is_closed = gate_fail_closed.get(id(gate), False)
+                src = gate_names.get(id(gate))
+                remaining_budget: float | None = None
+                if timeout_s is not None:
+                    remaining_budget = timeout_s - (time.monotonic() - started)
+                    if remaining_budget <= 0:
+                        rest = gates[idx:]
+                        if any(gate_fail_closed.get(id(g), False) for g in rest):
+                            reasons.append("fail-closed gate budget exhausted")
+                            for g in rest:
+                                if gate_fail_closed.get(id(g), False):
+                                    gsrc = gate_names.get(id(g))
+                                    if gsrc and gsrc not in sources:
+                                        sources.append(gsrc)
+                        break
+                try:
+                    if inspect.iscoroutinefunction(gate):
+                        coro = gate(event)
+                        verdict = (
+                            await asyncio.wait_for(coro, timeout=remaining_budget)
+                            if remaining_budget is not None else await coro
+                        )
+                    else:
+                        ctx = contextvars.copy_context()
+                        fut = loop.run_in_executor(None, ctx.run, gate, event)
+                        verdict = (
+                            await asyncio.wait_for(fut, timeout=remaining_budget)
+                            if remaining_budget is not None else await fut
+                        )
+                        if inspect.isawaitable(verdict):
+                            verdict = (
+                                await asyncio.wait_for(verdict, timeout=remaining_budget)
+                                if remaining_budget is not None else await verdict
+                            )
+                except asyncio.TimeoutError:
+                    if is_closed:
+                        reasons.append("fail-closed gate timed out")
+                        if src and src not in sources:
+                            sources.append(src)
+                        _log.warning("Async gate timed out (%s, fail-closed)", event.type)
+                    else:
+                        _log.warning("Async gate timed out (%s, fail-open)", event.type)
+                    continue
+                except Exception as exc:
+                    if is_closed:
+                        reasons.append(f"fail-closed gate error: {exc}")
+                        if src and src not in sources:
+                            sources.append(src)
+                        _log.warning("Async gate error (%s, fail-closed): %s", event.type, exc, exc_info=True)
+                    else:
+                        _log.warning("Async gate error (%s, fail-open): %s", event.type, exc, exc_info=True)
+                    continue
+                if verdict:
+                    reasons.append(str(verdict))
+                    if src and src not in sources:
+                        sources.append(src)
+            return self._finalize_gate_outcome(
+                event, reasons=reasons, sources=sources, gate_count=len(gates), started=started,
+            )
+        finally:
+            _ACTIVE_ASYNC_GATE_TYPES.reset(tok)
 
     # transform dispatch（同步改写）
 
     def subscribe_transform(
-        self, type: str, fn: Callable[[Event, Any], Any],
+        self, type: str, fn: Callable[[Event, Any], Any], *, priority: int = 100,
     ) -> Callable[[], None]:
         """Register a rewriter for one event type. ``fn(event, value)``
-        returns the value the next rewriter sees; ``None`` keeps it.
-        Returns an unregister function."""
+        runs in priority order and returns the value the next rewriter sees;
+        ``None`` keeps it. Returns an unregister function."""
         with self._lock:
-            self._transforms.setdefault(type, []).append(fn)
+            seq = self._reg_seq
+            self._reg_seq += 1
+            self._transform_order[(type, id(fn))] = (int(priority), seq)
+            rewriters = self._transforms.setdefault(type, [])
+            rewriters.append(fn)
+            rewriters.sort(key=lambda r: self._transform_order.get((type, id(r)), (100, 0)))
 
         def unregister() -> None:
             with self._lock:
@@ -339,6 +508,7 @@ class EventBus:
                     self._transforms.get(type, []).remove(fn)
                 except ValueError:
                     pass
+                self._transform_order.pop((type, id(fn)), None)
 
         return unregister
 
@@ -399,7 +569,11 @@ class EventBus:
         with self._lock:
             self._subscribers.clear()
             self._gates.clear()
+            self._gate_names.clear()
+            self._gate_fail_closed.clear()
+            self._gate_order.clear()
             self._transforms.clear()
+            self._transform_order.clear()
 
 
 def create_event_bus() -> EventBus:

@@ -43,8 +43,10 @@ Design notes:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import asyncio
+import atexit
 import contextvars
 import datetime as dt
 import json
@@ -52,6 +54,7 @@ import logging
 import multiprocessing
 import os
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -88,11 +91,57 @@ CATCH_UP_WINDOW = dt.timedelta(hours=12)
 
 # The run each task has going, so a slow run is not doubled.
 _RUNNING: dict[str, Any] = {}
+_RUNNING_LOCK = threading.Lock()
+_SCHED_IO_LOCK = threading.Lock()
+_SCHED_IO_EXECUTOR: ThreadPoolExecutor | None = None
+_SCHED_IO_ATEXIT_REGISTERED = False
+
+
+def _shutdown_sched_io_executor() -> None:
+    global _SCHED_IO_EXECUTOR
+    with _SCHED_IO_LOCK:
+        ex = _SCHED_IO_EXECUTOR
+        _SCHED_IO_EXECUTOR = None
+    if ex is not None:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def _get_sched_io_executor() -> ThreadPoolExecutor:
+    global _SCHED_IO_EXECUTOR, _SCHED_IO_ATEXIT_REGISTERED
+    if _SCHED_IO_EXECUTOR is None or getattr(_SCHED_IO_EXECUTOR, "_shutdown", False):
+        with _SCHED_IO_LOCK:
+            if _SCHED_IO_EXECUTOR is None or getattr(_SCHED_IO_EXECUTOR, "_shutdown", False):
+                _SCHED_IO_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=4, thread_name_prefix="openprogram-sched-io",
+                )
+                if not _SCHED_IO_ATEXIT_REGISTERED:
+                    atexit.register(_shutdown_sched_io_executor)
+                    _SCHED_IO_ATEXIT_REGISTERED = True
+    return _SCHED_IO_EXECUTOR
 # Commands started by this process, so one that ended can be reaped.
 _COMMANDS: dict[int, Any] = {}
 _COMMANDS_LOCK = threading.Lock()
 # Commands this Worker killed at their limit: that stop records the run, not their exit.
 _COMMANDS_STOPPED: set[int] = set()
+_WORKER_INSTANCE_ID = uuid.uuid4().hex[:8]
+
+
+def _default_worker_id() -> str:
+    return f"sched-{socket.gethostname()}-{os.getpid()}-{_WORKER_INSTANCE_ID}"
+
+
+def _default_lock_adapter() -> Any | None:
+    try:
+        from openprogram.state.backend_adapter import (
+            distributed_coordination_enabled,
+            get_state_backend_adapter,
+        )
+
+        if distributed_coordination_enabled():
+            return get_state_backend_adapter()
+    except Exception:
+        _LOG.debug("scheduler distributed lock adapter unavailable", exc_info=True)
+    return None
 
 #: What :func:`_spawn` returns when the task's previous run is still going:
 #: this firing was used up without starting anything.
@@ -332,6 +381,38 @@ def _relay_delivery_notices(
         try:
             _relay()
         finally:
+            for q in (notices, answers):
+                if q is None:
+                    continue
+                close_q = getattr(q, "close", None)
+                if callable(close_q):
+                    try:
+                        close_q()
+                    except (OSError, ValueError):
+                        pass
+                join_q = getattr(q, "join_thread", None)
+                if callable(join_q):
+                    try:
+                        join_q()
+                    except (OSError, ValueError):
+                        pass
+            join_p = getattr(proc, "join", None)
+            if callable(join_p):
+                try:
+                    join_p(timeout=2.0)
+                except (OSError, ValueError):
+                    pass
+            if not is_alive():
+                with _RUNNING_LOCK:
+                    for key, val in list(_RUNNING.items()):
+                        if val is proc:
+                            _RUNNING.pop(key, None)
+                close_p = getattr(proc, "close", None)
+                if callable(close_p):
+                    try:
+                        close_p()
+                    except (OSError, ValueError):
+                        pass
             _cleanup_bridged_webtabs(opened_pages)
             _take_up_finished_run(session_id)
             _end_what_the_run_left(session_id)
@@ -734,14 +815,17 @@ def _record_command_exit(entry: dict[str, Any], spec: dict[str, Any], proc: Any,
             output = ""
         _record_run(entry, spec, task_runs.FAILED, f"exit {code}: {output[-_COMMAND_OUTPUT_CHARS:]}".rstrip(": "))
 
-    threading.Thread(target=wait, name=f"scheduler-command-{entry.get('id', 'noid')}", daemon=True).start()
+    threading.Thread(target=wait, name="openprogram-sched-cmd-wait", daemon=True).start()
 
 
 def _previous_run_active(entry_id: str, session_id: str) -> bool:
     """Whether a run of this task is unfinished, even one an earlier Worker started."""
-    running = _RUNNING.get(entry_id)
-    if running is not None and running.is_alive():
-        return True
+    with _RUNNING_LOCK:
+        running = _RUNNING.get(entry_id)
+        if running is not None:
+            if running.is_alive():
+                return True
+            _RUNNING.pop(entry_id, None)
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.process_owner import process_owner_may_be_alive
 
@@ -786,6 +870,31 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             report_refusal(str(entry.get("id")), error)
             return None
         assert spec is not None
+        from openprogram.models.providers.streaming.budget import (
+            QuotaExceeded,
+            get_spend_circuit_breaker,
+        )
+
+        sched_tenant = str(
+            entry.get("workspace_id") or entry.get("tenant_id") or ""
+        ).strip() or None
+        if sched_tenant is None and entry.get("session_id"):
+            try:
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                sched_tenant = project_id_for_session(str(entry["session_id"]))
+            except Exception:
+                sched_tenant = None
+        try:
+            get_spend_circuit_breaker().check_before_request(
+                session_id=str(entry.get("session_id") or "") or None,
+                tenant_id=sched_tenant,
+            )
+        except QuotaExceeded as exc:
+            msg = f"spend circuit breaker halted scheduled run: {exc}"
+            log_fh.write(f"# refused: {msg}\n")
+            report_refusal(str(entry.get("id")), msg)
+            return None
         kind = spec["kind"]
         if kind != "command":
             # A command can still be refused below, when it is about to start.
@@ -829,6 +938,40 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
             )
             _remember_command(entry, proc, log_path)
             _record_command_exit(entry, spec, proc, log_path, output_at)
+        elif kind == "workflow":
+            from concurrent.futures import ThreadPoolExecutor
+            from openprogram.runtime.execution.workflow_engine import get_workflow_engine
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            report_refusal(str(entry.get("id")), None)
+            wf_input = dict(spec.get("input_data") or {}) if isinstance(spec.get("input_data"), dict) else {}
+            if event and "event" not in wf_input:
+                wf_input["event"] = event
+            wf_session = str(spec.get("session_id") or "scheduler")
+            engine = get_workflow_engine()
+            if distributed_coordination_enabled() or bool(spec.get("async_enqueue")):
+                job_id = engine.enqueue_workflow(
+                    body,
+                    input_data=wf_input,
+                    session_id=wf_session,
+                    dedupe_key=f"sched:{entry.get('id')}:{ts}",
+                )
+                log_fh.write(f"# workflow {body!r} -> enqueued job_id={job_id}\n")
+                _record_run(entry, spec, task_runs.RESULT, f"enqueued job_id={job_id}")
+                proc = SimpleNamespace(pid=os.getpid())
+            else:
+                coro = engine.start(body, input_data=wf_input, session_id=wf_session)
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    wf_rec = asyncio.run(coro)
+                else:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        wf_rec = pool.submit(asyncio.run, coro).result()
+                log_fh.write(f"# workflow {body!r} -> {wf_rec.execution_id} ({wf_rec.status})\n")
+                run_status = task_runs.RESULT if wf_rec.status == "completed" else task_runs.FAILED
+                _record_run(entry, spec, run_status, wf_rec.last_error or f"status={wf_rec.status}")
+                proc = SimpleNamespace(pid=os.getpid())
         else:
             log_fh.flush()
             if _previous_run_active(str(entry.get("id")), spec.get("session_id") or ""):
@@ -848,7 +991,8 @@ def _spawn(entry: dict[str, Any], log_dir: str, event: dict[str, Any] | None = N
                 name=f"openprogram-cron-{entry.get('id', 'noid')}",
             )
             proc.start()
-            _RUNNING[str(entry.get("id"))] = proc
+            with _RUNNING_LOCK:
+                _RUNNING[str(entry.get("id"))] = proc
             _relay_delivery_notices(
                 proc, notices, answers=answers,
                 window_id=window_id, session_id=spec.get("session_id") or "",
@@ -990,8 +1134,7 @@ def _check_watch(entry: dict[str, Any], log_dir: str) -> Any | None:
         if started is not None and started is not PREVIOUS_RUN_ACTIVE:
             _remember_watch(entry_id, spec["watch"], output)
 
-    thread = threading.Thread(target=check, name=f"scheduler-watch-{entry_id}", daemon=True)
-    thread.start()
+    _get_sched_io_executor().submit(check)
     return SimpleNamespace(pid=os.getpid())
 
 
@@ -1216,6 +1359,8 @@ def _tick(
     *,
     reboot: bool = False,
     now: dt.datetime | None = None,
+    lock_adapter: Any = None,
+    worker_id: str | None = None,
 ) -> int:
     """Evaluate schedule once at the current wall-clock minute.
 
@@ -1230,6 +1375,8 @@ def _tick(
         _stop_overdue_commands(now.timestamp())
     except Exception as exc:  # noqa: BLE001 - tasks still fire
         _LOG.warning("command time limits not checked: %s: %s", type(exc).__name__, exc, exc_info=True)
+    if lock_adapter is None:
+        lock_adapter = _default_lock_adapter()
     entries = _load(_resolve_path())
     if not entries:
         return 0
@@ -1249,6 +1396,10 @@ def _tick(
                              exc_info=True)
         should_fire = _entry_due(entry, now, state, reboot=reboot)
         if not should_fire:
+            continue
+        lease_owner = worker_id or _default_worker_id()
+        lease_key = f"scheduler:{eid}:{stamp}"
+        if lock_adapter is not None and not lock_adapter.acquire(lease_key, owner=lease_owner, ttl_s=60.0):
             continue
         try:
             claimed = _claim_entry(entry, now, reboot=reboot)
@@ -1455,10 +1606,10 @@ def run_forever(stop_event: threading.Event | None = None) -> None:
     print("\nscheduler-worker stopped.")  # noqa: T201 - terminal status
 
 
-def run_once() -> int:
+def run_once(*, lock_adapter: Any = None, worker_id: str | None = None) -> int:
     """One-shot tick. Useful for testing / external schedulers."""
     state = _load_state()
-    fired = _tick(state)
+    fired = _tick(state, lock_adapter=lock_adapter, worker_id=worker_id)
     return fired
 
 

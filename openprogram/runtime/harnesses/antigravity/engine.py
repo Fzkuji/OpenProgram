@@ -585,13 +585,7 @@ def _thread_key(req: Any, history: list[dict]) -> str:
     """Where the turn's thread is kept: its branch, or for a helper the ``agent`` tool started
     (which runs on its caller's branch) ``agent:<the helper's first message>``, so a helper
     never takes its caller's thread and a message to it later finds its own."""
-    spawned = [m for m in history or [] if isinstance(m, dict) and m.get("id")
-               and (m.get("source") == "agent_spawn" or m.get("spawn_branch_root"))]
-    if spawned:
-        return f"agent:{spawned[-1]['id']}"
-    if getattr(req, "source", None) == "agent_spawn" and getattr(req, "user_msg_id", None):
-        return f"agent:{req.user_msg_id}"
-    return handoff.branch_key(req)
+    return handoff.thread_key(req, history)
 
 
 def _folders(brain: Path) -> set[str]:

@@ -1,0 +1,401 @@
+"""Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY + DLP scrubbing + instant revocation)."""
+from __future__ import annotations
+
+import asyncio
+import codecs
+from collections import deque
+from dataclasses import dataclass, field
+import fcntl
+import logging
+import os
+from pathlib import Path
+import pty
+import signal
+import struct
+import termios
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+from openprogram.operations.mesh.remote_ops import (
+    _resolve_local_project_root,
+    _scrub_dlp,
+    _scrubbed_exec_env,
+)
+from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
+
+_log = logging.getLogger(__name__)
+
+_MAX_ACTIVE_PTYS = 16
+_SCROLLBACK_BYTES = 256 * 1024
+_MAX_INPUT_BYTES = 64 * 1024
+_DEFAULT_SHELL_ARGS = ("/bin/sh",)
+
+
+@dataclass
+class _PtySubscriber:
+    viewer_id: str
+    peer_node_id: str | None
+    queue: asyncio.Queue[dict[str, Any]]
+
+
+@dataclass
+class _LivePtyProcess:
+    pty_id: str
+    owner_node_id: str
+    created_by_node_id: str
+    project_id: str
+    command: tuple[str, ...]
+    cols: int
+    rows: int
+    master_fd: int
+    proc: asyncio.subprocess.Process
+    loop: asyncio.AbstractEventLoop
+    scrollback: deque[bytes] = field(default_factory=deque)
+    scrollback_size: int = 0
+    subscribers: dict[str, _PtySubscriber] = field(default_factory=dict)
+    closed: bool = False
+    wait_task: asyncio.Task[None] | None = None
+    on_exit: Callable[[], None] | None = None
+    store: MeshStateStore | None = None
+    write_lock: threading.Lock = field(default_factory=threading.Lock)
+    utf8_decoder: Any = field(default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace"))
+    dlp_tail: str = ""
+
+
+def _set_winsize(fd: int, cols: int, rows: int) -> None:
+    winsize = struct.pack("HHHH", max(5, min(int(rows), 200)), max(20, min(int(cols), 400)), 0, 0)
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        _log.debug("TIOCSWINSZ failed on fd %s", fd, exc_info=True)
+
+
+def _scrub_terminal_chunk(live: _LivePtyProcess, raw: bytes) -> bytes:
+    """Apply incremental UTF-8 decoding and sliding-window DLP redaction across chunk boundaries."""
+    decoded = live.utf8_decoder.decode(raw, final=False)
+    if not decoded:
+        return b""
+    window = live.dlp_tail + decoded
+    clean_window = _scrub_dlp(window, allow_block=False)
+    live.dlp_tail = decoded[-96:]
+    if len(clean_window) > len(window) - len(decoded):
+        prefix_len = max(0, len(window) - len(decoded))
+        emitted = clean_window[prefix_len:]
+    else:
+        emitted = clean_window
+    return emitted.encode("utf-8", errors="replace")
+
+
+class MeshPtyManager:
+    """Manages interactive local PTY processes streamable to N local or paired mesh viewers."""
+
+    def __init__(self, *, store: MeshStateStore | None = None) -> None:
+        self._explicit_store = store
+        self._lock = threading.Lock()
+        self._sessions: dict[str, _LivePtyProcess] = {}
+
+    def _store(self) -> MeshStateStore:
+        return self._explicit_store or get_mesh_state_store()
+
+    def _resolve_project_cwd(self, project_id: str, owner_node_id: str, *, store: MeshStateStore | None = None) -> Path:
+        st = store or self._store()
+        _proj, root = _resolve_local_project_root(st, project_id)
+        return root
+
+    async def spawn_session(
+        self,
+        *,
+        project_id: str,
+        command: list[str] | tuple[str, ...] | None = None,
+        cols: int = 120,
+        rows: int = 32,
+        created_by_node_id: str | None = None,
+        store: MeshStateStore | None = None,
+    ) -> dict[str, Any]:
+        st = store or self._store()
+        ident = await asyncio.to_thread(st.get_identity)
+        with self._lock:
+            active_cnt = sum(1 for s in self._sessions.values() if not s.closed)
+            if active_cnt >= _MAX_ACTIVE_PTYS:
+                raise RuntimeError(f"maximum active mesh PTY limit ({_MAX_ACTIVE_PTYS}) reached")
+
+        cwd = await asyncio.to_thread(self._resolve_project_cwd, project_id, ident.node_id, store=st)
+        cmd = tuple(str(x) for x in (command or _DEFAULT_SHELL_ARGS) if str(x))
+        if not cmd:
+            cmd = _DEFAULT_SHELL_ARGS
+        c_cols = max(20, min(int(cols), 400))
+        c_rows = max(5, min(int(rows), 200))
+        creator = str(created_by_node_id or ident.node_id).strip() or ident.node_id
+        pty_id = f"pty_{uuid.uuid4().hex[:14]}"
+
+        master_fd, slave_fd = pty.openpty()
+        _set_winsize(slave_fd, c_cols, c_rows)
+        os.set_blocking(master_fd, False)
+        env = _scrubbed_exec_env()
+        env["TERM"] = "xterm-256color"
+        env["COLUMNS"] = str(c_cols)
+        env["LINES"] = str(c_rows)
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                cwd=str(cwd),
+                env=env,
+                start_new_session=True,
+            )
+        except Exception:
+            os.close(slave_fd)
+            os.close(master_fd)
+            raise
+        os.close(slave_fd)
+
+        loop = asyncio.get_running_loop()
+        live = _LivePtyProcess(
+            pty_id=pty_id,
+            owner_node_id=ident.node_id,
+            created_by_node_id=creator,
+            project_id=project_id,
+            command=cmd,
+            cols=c_cols,
+            rows=c_rows,
+            master_fd=master_fd,
+            proc=proc,
+            loop=loop,
+            store=st,
+        )
+
+        def _broadcast(frame: dict[str, Any]) -> None:
+            with self._lock:
+                subs = list(live.subscribers.values())
+            for sub in subs:
+                try:
+                    sub.queue.put_nowait(frame)
+                except asyncio.QueueFull:
+                    pass
+
+        def _on_readable() -> None:
+            if live.closed:
+                return
+            try:
+                chunk = os.read(master_fd, 8192)
+            except BlockingIOError:
+                return
+            except OSError:
+                chunk = b""
+            if not chunk:
+                try:
+                    loop.remove_reader(master_fd)
+                except Exception:
+                    _log.debug("remove_reader on EOF failed for %s", pty_id, exc_info=True)
+                return
+            clean = _scrub_terminal_chunk(live, chunk)
+            if not clean:
+                return
+            with self._lock:
+                live.scrollback.append(clean)
+                live.scrollback_size += len(clean)
+                while live.scrollback_size > _SCROLLBACK_BYTES and live.scrollback:
+                    popped = live.scrollback.popleft()
+                    live.scrollback_size -= len(popped)
+            _broadcast({"type": "pty.output", "pty_id": pty_id, "data_utf8": clean.decode("utf-8", errors="replace")})
+
+        async def _watch_exit() -> None:
+            try:
+                rc = await proc.wait()
+            except asyncio.CancelledError:
+                return
+            _broadcast({"type": "pty.exit", "pty_id": pty_id, "exit_code": int(rc)})
+            await self.close_session(pty_id, status="exited", store=st)
+
+        loop.add_reader(master_fd, _on_readable)
+        live.wait_task = asyncio.create_task(_watch_exit(), name=f"mesh-pty-wait-{pty_id}")
+
+        with self._lock:
+            self._sessions[pty_id] = live
+
+        return await asyncio.to_thread(
+            st.create_pty_session,
+            pty_id,
+            owner_node_id=ident.node_id,
+            project_id=project_id,
+            command=list(cmd),
+            cols=c_cols,
+            rows=c_rows,
+            created_by_node_id=creator,
+        )
+
+    def attach(self, pty_id: str, *, viewer_id: str | None = None, peer_node_id: str | None = None) -> tuple[str, bytes, asyncio.Queue[dict[str, Any]]]:
+        with self._lock:
+            live = self._sessions.get(pty_id)
+            if live is None or live.closed:
+                raise KeyError(f"unknown or closed pty_id: {pty_id}")
+            vid = viewer_id or f"v_{uuid.uuid4().hex[:10]}"
+            q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+            live.subscribers[vid] = _PtySubscriber(viewer_id=vid, peer_node_id=peer_node_id, queue=q)
+            replay = b"".join(live.scrollback)
+            return vid, replay, q
+
+    def detach(self, pty_id: str, viewer_id: str) -> None:
+        with self._lock:
+            live = self._sessions.get(pty_id)
+            if live is not None:
+                live.subscribers.pop(viewer_id, None)
+
+    def write_input(self, pty_id: str, data: bytes) -> None:
+        if len(data) > _MAX_INPUT_BYTES:
+            raise ValueError(f"PTY input exceeds max chunk size {_MAX_INPUT_BYTES}")
+        with self._lock:
+            live = self._sessions.get(pty_id)
+            if live is None or live.closed:
+                raise KeyError(f"unknown or closed pty_id: {pty_id}")
+        with live.write_lock:
+            if live.closed:
+                raise KeyError(f"unknown or closed pty_id: {pty_id}")
+            fd = live.master_fd
+            view = memoryview(data)
+            written = 0
+            retries = 0
+            while written < len(view):
+                try:
+                    n = os.write(fd, view[written:])
+                    if n <= 0:
+                        break
+                    written += n
+                except BlockingIOError:
+                    retries += 1
+                    if retries >= 16:
+                        raise RuntimeError("PTY input buffer full; try smaller write") from None
+
+    def resize(self, pty_id: str, cols: int, rows: int) -> tuple[int, int]:
+        c = max(20, min(int(cols), 400))
+        r = max(5, min(int(rows), 200))
+        with self._lock:
+            live = self._sessions.get(pty_id)
+            if live is None or live.closed:
+                raise KeyError(f"unknown or closed pty_id: {pty_id}")
+            live.cols = c
+            live.rows = r
+            fd = live.master_fd
+            subs = list(live.subscribers.values())
+        _set_winsize(fd, c, r)
+        for sub in subs:
+            try:
+                sub.queue.put_nowait({"type": "pty.resized", "pty_id": pty_id, "cols": c, "rows": r})
+            except asyncio.QueueFull:
+                pass
+        return c, r
+
+    async def close_session(
+        self,
+        pty_id: str,
+        *,
+        status: str = "closed",
+        store: MeshStateStore | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            live = self._sessions.get(pty_id)
+        eff_store = store or (live.store if live is not None and live.store is not None else self._store())
+        if live is not None:
+            cur_task = asyncio.current_task()
+            should_cleanup = False
+            with live.write_lock:
+                if not live.closed:
+                    live.closed = True
+                    should_cleanup = True
+            if should_cleanup:
+                try:
+                    live.loop.remove_reader(live.master_fd)
+                except Exception:
+                    _log.debug("remove_reader skipped on %s", pty_id, exc_info=True)
+                if live.proc.returncode is None:
+                    try:
+                        os.killpg(os.getpgid(live.proc.pid), signal.SIGKILL)
+                    except Exception:
+                        try:
+                            live.proc.kill()
+                        except Exception:
+                            _log.debug("killpg fallback failed for %s", pty_id, exc_info=True)
+                    try:
+                        await asyncio.wait_for(live.proc.wait(), timeout=1.0)
+                    except Exception:
+                        _log.debug("proc wait timed out for %s", pty_id, exc_info=True)
+                if live.wait_task is not None and not live.wait_task.done() and live.wait_task is not cur_task:
+                    live.wait_task.cancel()
+                with live.write_lock:
+                    try:
+                        os.close(live.master_fd)
+                    except OSError:
+                        _log.debug("master_fd already closed for %s", pty_id, exc_info=True)
+                with self._lock:
+                    subs = list(live.subscribers.values())
+                    live.subscribers.clear()
+                    self._sessions.pop(pty_id, None)
+                for sub in subs:
+                    try:
+                        sub.queue.put_nowait({"type": "pty.closed", "pty_id": pty_id, "reason": status})
+                    except asyncio.QueueFull:
+                        pass
+        try:
+            return await asyncio.to_thread(eff_store.close_pty_session, pty_id, status=status)
+        except Exception:
+            _log.debug("close_pty_session skipped for %s", pty_id, exc_info=True)
+            return None
+
+    async def close_all(self) -> None:
+        with self._lock:
+            ids = list(self._sessions.keys())
+        for pid in ids:
+            await self.close_session(pid)
+
+    async def revoke_peer(self, node_id: str) -> int:
+        """Immediately disconnect all viewers from *node_id* and terminate peer-created PTYs."""
+        nid = str(node_id or "").strip()
+        if not nid:
+            return 0
+        to_close: list[str] = []
+        with self._lock:
+            for pid, live in self._sessions.items():
+                if live.created_by_node_id == nid:
+                    to_close.append(pid)
+                else:
+                    drop_vids = [vid for vid, s in live.subscribers.items() if s.peer_node_id == nid]
+                    for vid in drop_vids:
+                        sub = live.subscribers.pop(vid, None)
+                        if sub is not None:
+                            try:
+                                sub.queue.put_nowait({"type": "pty.revoked", "pty_id": pid})
+                            except asyncio.QueueFull:
+                                pass
+        for pid in to_close:
+            await self.close_session(pid, status="revoked")
+        return len(to_close)
+
+
+_PTY_LOCK = threading.Lock()
+_DEFAULT_PTY_MGR: MeshPtyManager | None = None
+
+
+def get_mesh_pty_manager() -> MeshPtyManager:
+    global _DEFAULT_PTY_MGR
+    with _PTY_LOCK:
+        if _DEFAULT_PTY_MGR is None:
+            _DEFAULT_PTY_MGR = MeshPtyManager()
+        return _DEFAULT_PTY_MGR
+
+
+def reset_mesh_pty_manager() -> None:
+    global _DEFAULT_PTY_MGR
+    with _PTY_LOCK:
+        _DEFAULT_PTY_MGR = None
+
+
+__all__ = [
+    "MeshPtyManager",
+    "get_mesh_pty_manager",
+    "reset_mesh_pty_manager",
+]

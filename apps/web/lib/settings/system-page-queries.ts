@@ -72,6 +72,6 @@ export const systemAccessQuery = queryOptions({
   ...QUIET_QUERY,
 });
 
-export function prefetchSystemPage(client: QueryClient) {
-  void client.prefetchQuery(systemAccessQuery);
+export function prefetchSystemPage(client: QueryClient): Promise<void> {
+  return client.prefetchQuery(systemAccessQuery);
 }

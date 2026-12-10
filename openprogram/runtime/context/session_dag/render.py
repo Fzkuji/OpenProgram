@@ -97,7 +97,8 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                         session_directory: "str | None" = None,
                         reasoning_for: Any = None,
                         audience: str = "own_prompt",
-                        latest_media: Any = _WHOLE_READ) -> list:
+                        latest_media: Any = _WHOLE_READ,
+                        pinned_media_ids: "Iterable[str]" = ()) -> list:
     """Translate ``read_ids`` into a pi-ai message list.
 
     Pure read path: it never writes. An over-cap node was already spilled
@@ -218,6 +219,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
     # a chain names the chain's latest (``latest_media_id``).
     if latest_media is _WHOLE_READ:
         latest_media = latest_media_id(graph, read_ids)
+    pinned_set = frozenset(pinned_media_ids) if pinned_media_ids else frozenset()
 
     for nid in read_ids:
         node = graph.nodes.get(nid)
@@ -249,7 +251,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             text_blocks = ([] if user_media and not text.strip()
                            else [TextContent(type="text", text=text)])
             content = (with_media(text_blocks, user_media, session_directory)
-                       if node.id == latest_media
+                       if node.id == latest_media or node.id in pinned_set
                        else as_references(text_blocks, user_media, session_directory))
             if not content:
                 continue

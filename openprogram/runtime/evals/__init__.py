@@ -1,0 +1,108 @@
+"""Built-in evaluation harness for trajectories and counterfactual replays."""
+from __future__ import annotations
+
+from openprogram.runtime.evals.diff import EvalCaseDiff, EvalRunDiff, diff_eval_runs
+from openprogram.runtime.evals.models import (
+    EvalAssertion,
+    EvalAssertionResult,
+    EvalCase,
+    EvalCaseResult,
+    EvalRunReport,
+    EvalSuite,
+)
+from openprogram.runtime.evals.online_guardrails import (
+    GuardrailPipeline,
+    GuardrailReport,
+    GuardrailVerdict,
+    JsonSchemaGuardrail,
+    RegexGuardrail,
+    RubricJudgeGuardrail,
+    SecretLeakGuardrail,
+    get_guardrail_pipeline,
+    reset_guardrail_pipeline,
+)
+from openprogram.runtime.evals.runner import EvalRunner
+from openprogram.runtime.evals.scorer import score_bundle
+from openprogram.runtime.evals.simulator import (
+    MultiTurnSimulator,
+    SimulationScenario,
+    SimulationSuiteResult,
+    SimulationTranscript,
+    SimulationTurn,
+    UserPersona,
+)
+from openprogram.runtime.evals.statistics_and_judge import (
+    BootstrapCIResult,
+    CalibratedJudge,
+    CalibrationAnchor,
+    JudgeResult,
+    McNemarResult,
+    PairwiseArena,
+    PairwiseComparison,
+    RubricCriterion,
+    StatisticalGateVerdict,
+    bootstrap_diff_ci,
+    evaluate_statistical_gate,
+    mcnemar_test,
+    pass_at_k,
+    pass_power_k,
+    wilson_confidence_interval,
+)
+from openprogram.runtime.evals.store import EvalStore, get_eval_store, reset_eval_store
+from openprogram.runtime.evals.vcr import (
+    AgentVCRCassette,
+    VCRMissError,
+    VCRNormalizer,
+    capture_execution_to_cassette,
+)
+
+__all__ = [
+    "AgentVCRCassette",
+    "BootstrapCIResult",
+    "CalibratedJudge",
+    "CalibrationAnchor",
+    "EvalAssertion",
+    "EvalAssertionResult",
+    "EvalCase",
+    "EvalCaseDiff",
+    "EvalCaseResult",
+    "EvalRunDiff",
+    "EvalRunReport",
+    "EvalRunner",
+    "EvalStore",
+    "EvalSuite",
+    "GuardrailPipeline",
+    "GuardrailReport",
+    "GuardrailVerdict",
+    "JudgeResult",
+    "JsonSchemaGuardrail",
+    "McNemarResult",
+    "MultiTurnSimulator",
+    "PairwiseArena",
+    "PairwiseComparison",
+    "RegexGuardrail",
+    "RubricCriterion",
+    "RubricJudgeGuardrail",
+    "SecretLeakGuardrail",
+    "SimulationScenario",
+    "SimulationSuiteResult",
+    "SimulationTranscript",
+    "SimulationTurn",
+    "StatisticalGateVerdict",
+    "UserPersona",
+    "VCRMissError",
+    "VCRNormalizer",
+    "bootstrap_diff_ci",
+    "capture_execution_to_cassette",
+    "diff_eval_runs",
+    "evaluate_statistical_gate",
+    "get_eval_store",
+    "get_guardrail_pipeline",
+    "mcnemar_test",
+    "pass_at_k",
+    "pass_power_k",
+    "reset_eval_store",
+    "reset_guardrail_pipeline",
+    "score_bundle",
+    "wilson_confidence_interval",
+]

@@ -153,6 +153,9 @@ class IndexOperations:
 
     def _rebuild_index(self) -> None:
         self._index = {}
+        pruned = getattr(self, "_pruned_ids", None)
+        if pruned is not None:
+            pruned.clear()
         seen: set[str] = set()
         dirs_to_scan: list[shared.Path] = []
         for sid, sdir in shared.iter_session_dirs(self.root_path):
@@ -307,7 +310,11 @@ class IndexOperations:
         # stay: they are harmless for a missing session and needed if a
         # quarantined directory is restored.
         with self._index_lock:
+            pruned = getattr(self, "_pruned_ids", None)
+            if pruned is None:
+                pruned = self._pruned_ids = set()
             for sid in dropped:
+                pruned.add(sid)
                 if self._index.pop(sid, None) is not None:
                     self._index_generation += 1
         self._save_index()
@@ -366,15 +373,42 @@ class IndexOperations:
 
     def _save_index(self) -> None:
         with self._index_write_lock:
+            p = self._index_path()
             with self._index_lock:
                 snapshot = {sid: dict(entry) for sid, entry in self._index.items()}
+                pruned = set(getattr(self, "_pruned_ids", ()))
                 generation = self._index_generation
             try:
-                shared.atomic_write_text(
-                    self._index_path(),
-                    shared.json.dumps(snapshot, indent=2, ensure_ascii=False,
-                               default=str),
-                )
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with shared.registry_file_lock(self.root_path, "chats-index"):
+                    if p.exists():
+                        try:
+                            disk_data = shared.json.loads(shared.read_text_with_retry(p))
+                        except (OSError, shared.json.JSONDecodeError):
+                            disk_data = {}
+                        if isinstance(disk_data, dict):
+                            merged: dict[str, dict] = {}
+                            for sid, disk_entry in disk_data.items():
+                                if not isinstance(disk_entry, dict):
+                                    continue
+                                if sid in snapshot or sid in pruned or shared.is_deleted(self.root_path, sid):
+                                    continue
+                                merged[sid] = dict(disk_entry)
+                            for sid, mem_entry in snapshot.items():
+                                disk_entry = disk_data.get(sid)
+                                if (
+                                    isinstance(disk_entry, dict)
+                                    and float(disk_entry.get("updated_at") or 0.0)
+                                    > float(mem_entry.get("updated_at") or 0.0)
+                                ):
+                                    merged[sid] = {**mem_entry, **disk_entry}
+                                else:
+                                    merged[sid] = mem_entry
+                            snapshot = merged
+                    shared.atomic_write_text(
+                        p,
+                        shared.json.dumps(snapshot, indent=2, ensure_ascii=False, default=str),
+                    )
             except OSError as e:
                 shared._log.warning("index.json NOT saved (%s); session list may be "
                              "stale until the next rebuild", e)
@@ -444,6 +478,9 @@ class IndexOperations:
 
     def _update_index_entry(self, session_id: str, **fields: shared.Any) -> None:
         with self._index_lock:
+            pruned = getattr(self, "_pruned_ids", None)
+            if pruned is not None:
+                pruned.discard(session_id)
             entry = self._index.get(session_id)
             if entry is None:
                 entry = {"id": session_id, "status": "idle", "pinned": False,

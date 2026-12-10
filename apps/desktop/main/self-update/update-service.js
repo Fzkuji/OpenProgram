@@ -30,6 +30,7 @@ const SIGNATURE_RE = /^[0-9a-f]{128}$/;
 const VERSION_RE = /^(?:v)?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/;
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 30_000;
+const CHANNEL_REQUEST_TIMEOUT_MS = 12_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 5;
 const DOWNLOAD_RETRY_DELAY_MS = 1_000;
@@ -375,6 +376,25 @@ function saveStateFileAtomic(filePath, state) {
   }
 }
 
+async function saveStateFileAtomicAsync(filePath, state) {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  const temporary = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    const options = {
+      encoding: "utf8",
+    };
+    if (process.platform !== "win32") options.mode = 0o600;
+    await fs.promises.writeFile(
+      temporary,
+      `${JSON.stringify(normalizePersistedState(state), null, 2)}\n`,
+      options,
+    );
+    await fs.promises.rename(temporary, filePath);
+  } finally {
+    await fs.promises.unlink(temporary).catch(() => { /* already renamed */ });
+  }
+}
+
 function publicRelease(release) {
   if (!release) return null;
   const { asset: _asset, ...visible } = release;
@@ -490,7 +510,11 @@ function signedByReleaseKey(data, signature, keys) {
 async function readUpdateSource(fetchImpl, keys = RELEASE_PUBLIC_KEYS) {
   if (!keys.length) return null;
   try {
-    const options = { allowedHosts: UPDATE_SOURCE_HOSTS, accept: "application/json" };
+    const options = {
+      allowedHosts: UPDATE_SOURCE_HOSTS,
+      accept: "application/json",
+      timeoutMs: CHANNEL_REQUEST_TIMEOUT_MS,
+    };
     const data = await readLimited(await requestWithRedirects(fetchImpl, UPDATE_SOURCE_URL, options), 64 * 1024);
     const signature = await readLimited(
       await requestWithRedirects(fetchImpl, `${UPDATE_SOURCE_URL}.sig`, options), 1024,
@@ -517,11 +541,17 @@ async function readUpdateSource(fetchImpl, keys = RELEASE_PUBLIC_KEYS) {
 }
 
 /** With no API answer, the latest-release page still says which tag it is. */
-async function readTagFromLatestRedirect(fetchImpl, repository, allowedHosts, webRoot = GITHUB_WEB_ROOT) {
+async function readTagFromLatestRedirect(
+  fetchImpl,
+  repository,
+  allowedHosts,
+  webRoot = GITHUB_WEB_ROOT,
+  { timeoutMs = CHANNEL_REQUEST_TIMEOUT_MS } = {},
+) {
   let current = validateUpdateUrl(`${webRoot}/${repository}/releases/latest`, allowedHosts);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
       response = await fetchImpl(current.toString(), {
@@ -792,7 +822,7 @@ async function readChannel(
   for (let attempt = 1; ; attempt += 1) {
     try {
       blob = await readLimited(
-        await requestWithRedirects(fetchImpl, url),
+        await requestWithRedirects(fetchImpl, url, { timeoutMs: CHANNEL_REQUEST_TIMEOUT_MS }),
         MAX_POINTER_BYTES,
       );
       break;
@@ -1106,6 +1136,8 @@ class DesktopUpdateService {
 
   persist() { saveStateFileAtomic(this.statePath, this.persisted); }
 
+  persistAsync() { return saveStateFileAtomicAsync(this.statePath, this.persisted); }
+
   setAutomaticChecks(enabled) {
     const next = {
       ...this.persisted,
@@ -1172,7 +1204,7 @@ class DesktopUpdateService {
       const latestResponse = await requestWithRedirects(
         this.fetchImpl,
         `https://api.github.com/repos/${repository}/releases/latest`,
-        { accept: "application/vnd.github+json", allowedHosts },
+        { accept: "application/vnd.github+json", allowedHosts, timeoutMs: CHANNEL_REQUEST_TIMEOUT_MS },
       );
       release = await readJsonLimited(latestResponse);
       const tag = String(release.tag_name || "");
@@ -1191,7 +1223,7 @@ class DesktopUpdateService {
     const manifestResponse = await requestWithRedirects(
       this.fetchImpl,
       releaseAssetUrl(version, "release-manifest.json", repository, webRoot),
-      { allowedHosts },
+      { allowedHosts, timeoutMs: CHANNEL_REQUEST_TIMEOUT_MS },
     );
     const manifest = await readJsonLimited(manifestResponse);
     return { source, manifest, release: release || releaseFromManifest(repository, version, manifest, webRoot) };
@@ -1293,13 +1325,13 @@ class DesktopUpdateService {
   async runCheck(now) {
     try {
       this.persisted.lastAttemptAt = now;
-      this.persist();
       if (this.readCurrentVersion) this.currentVersion = this.readCurrentVersion() || this.currentVersion;
       if (!this.prepared) {
         this.publish({
           status: "checking", currentVersion: this.currentVersion, error: null, errorKind: null, needsNewShell: null,
         });
       }
+      await this.persistAsync();
       let resolved;
       if (this.readRunningBuild) {
         resolved = await this.resolveChannel();
@@ -1314,7 +1346,7 @@ class DesktopUpdateService {
         ? await this.fullUpdateAvailable() : null;
       this.persisted.lastSuccessAt = now;
       this.persisted.release = release;
-      this.persist();
+      await this.persistAsync();
       const stillReady = (resolved.status === "available" || this.prepared?.kind === "app")
         && this.prepared?.key === releaseKey(release);
       if (!stillReady) this.prepared = null;
@@ -1333,11 +1365,11 @@ class DesktopUpdateService {
       if (error instanceof DesktopAssetNotPublished) {
         if (keptPrepared) return this.getState();
         this.persisted.release = null;
-        try { this.persist(); } catch (_persistError) { /* state remains in memory */ }
+        await this.persistAsync().catch(() => { /* state remains in memory */ });
         this.publish({ status: NOT_PUBLISHED, checkedAt: now, release: null, error: null, errorKind: null });
         return this.getState();
       }
-      try { this.persist(); } catch (_persistError) { /* state remains in memory */ }
+      await this.persistAsync().catch(() => { /* state remains in memory */ });
       if (keptPrepared) {
         this.publish({ status: "ready", readyVersion: this.prepared.version });
         return this.getState();

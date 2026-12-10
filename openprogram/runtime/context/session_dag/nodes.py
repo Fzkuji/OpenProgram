@@ -121,6 +121,51 @@ def render_path(graph: Graph, head_id: str) -> list[str]:
     return [n.id for n in graph if n.id in members]
 
 
+def close_causal_ids(
+    graph: Graph,
+    ordered_ids: list[str],
+    selected_ids: set[str],
+    *,
+    excluded: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    """Ensure every kept ``code`` node retains its un-excluded ``llm`` owner
+    from ``ordered_ids``, and drop ``code`` nodes whose ancestor was excluded.
+    Returns ids in ``ordered_ids`` order.
+    """
+    present = set(ordered_ids)
+    kept = set(selected_ids)
+    if excluded:
+        for nid in list(kept):
+            cur = nid
+            seen: set[str] = set()
+            while cur and cur not in seen:
+                if cur in excluded:
+                    kept.discard(nid)
+                    break
+                seen.add(cur)
+                node = graph.nodes.get(cur)
+                cur = node.caller if node is not None else None
+    changed = True
+    while changed:
+        changed = False
+        for nid in list(kept):
+            node = graph.nodes.get(nid)
+            if node is None or not node.is_code():
+                continue
+            caller_id = node.caller
+            seen_chain: set[str] = {nid}
+            while caller_id and caller_id not in seen_chain:
+                seen_chain.add(caller_id)
+                owner = graph.nodes.get(caller_id)
+                if owner is None or caller_id in excluded:
+                    break
+                if owner.is_llm() and caller_id in present and caller_id not in kept:
+                    kept.add(caller_id)
+                    changed = True
+                caller_id = owner.caller
+    return [nid for nid in ordered_ids if nid in kept]
+
+
 def render_context(
     graph: Graph,
     *,
@@ -243,17 +288,7 @@ def render_context(
         graph.nodes[nid] for nid in render_path(graph, head_id)
         if graph.nodes[nid].seq <= head_seq
     ]
-    in_frame = [n for n in visible if n.seq > frame_entry_seq]
-    pre_frame = [n for n in visible if n.seq <= frame_entry_seq]
-
-    # callers_cap: keep the most-recent ``callers_cap`` pre-frame nodes.
-    if callers_cap is not None:
-        if callers_cap <= 0:
-            pre_frame = []
-        else:
-            pre_frame = pre_frame[-callers_cap:]
-
-    chain = pre_frame + in_frame
+    chain = visible
 
     # Expose filtering — how much of a function the caller's context
     # sees, set per-function via ``metadata.expose``:
@@ -287,7 +322,9 @@ def render_context(
     # does not contain the whole segment — a fork from inside the
     # covered range, a dead sibling of the same era — renders raw: its
     # context was never compacted.
-    summary = active_summary_for_chain(graph, (n.id for n in chain))
+    # Bound active summary search to ``head_seq`` so historical slices never
+    # admit a summary written after the requested snapshot.
+    summary = active_summary_for_chain(graph, (n.id for n in chain), max_seq=head_seq)
     elided: set[str] = set()
     splice_before: Optional[str] = None
     if summary is not None:
@@ -313,15 +350,35 @@ def render_context(
         # code sub-calls — only its llm exchanges survive.
         return n.id in llm_owners or (n.is_code() and n.caller in llm_owners)
 
-    kept = []
+    visible_kept = []
     for n in chain:
         if splice_before is not None and n.id == splice_before:
-            kept.append(summary)
+            visible_kept.append(summary)
         if n.id in elided:
             continue
         if _hidden(n):
             continue
-        kept.append(n)
+        visible_kept.append(n)
+
+    in_frame = [n for n in visible_kept if n.seq > frame_entry_seq]
+    pre_frame_all = [n for n in visible_kept if n.seq <= frame_entry_seq]
+
+    if callers_cap is not None:
+        if callers_cap <= 0:
+            pre_frame = []
+        else:
+            sliced = pre_frame_all[-callers_cap:]
+            closed_pre_ids = close_causal_ids(
+                graph,
+                [n.id for n in pre_frame_all],
+                {n.id for n in sliced},
+            )
+            closed_pre_set = set(closed_pre_ids)
+            pre_frame = [n for n in pre_frame_all if n.id in closed_pre_set]
+    else:
+        pre_frame = pre_frame_all
+
+    kept = pre_frame + in_frame
 
     # subcalls_cap: keep at most N in-frame nodes (most recent).
     # -1 (default) means uncapped — skip the trim entirely. Top-level
@@ -337,7 +394,19 @@ def render_context(
                 if in_frame_kept > subcalls_cap:
                     continue
             final.append(n)
-        kept = list(reversed(final))
+        trimmed = list(reversed(final))
+        if subcalls_cap > 0:
+            # Close kept in-frame ``code`` calls over unhidden owning ``llm`` nodes
+            # without pulling back nodes removed when ``subcalls_cap == 0``.
+            closed_ids = close_causal_ids(
+                graph,
+                [n.id for n in kept],
+                {n.id for n in trimmed},
+            )
+            closed_set = set(closed_ids)
+            kept = [n for n in kept if n.id in closed_set]
+        else:
+            kept = trimmed
 
     return [n.id for n in kept]
 
@@ -346,6 +415,7 @@ __all__ = [
     "spawn_job",
     "summary_covers_ids",
     "active_summary_for_chain",
+    "close_causal_ids",
     "render_spine",
     "render_path",
     "render_context",
