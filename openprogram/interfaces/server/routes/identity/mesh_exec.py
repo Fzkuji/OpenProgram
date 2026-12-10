@@ -168,6 +168,12 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 session_id=str(body["session_id"]) if body.get("session_id") else None,
                 visited_path=visited,
                 origin_node_id=peer.node_id if peer is not None else None,
+                capability_lease=body.get("capability_lease") if isinstance(body.get("capability_lease"), dict) else None,
+                capability_credentials=(
+                    body.get("capability_credentials")
+                    if peer is None and isinstance(body.get("capability_credentials"), list)
+                    else None
+                ),
             )
             return JSONResponse(res)
         except PermissionError as exc:

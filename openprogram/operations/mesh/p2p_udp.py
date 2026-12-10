@@ -1,6 +1,7 @@
 """Serverless P2P E2EE UDP hole-punching, reliable MTU-safe framing & 1-hop Peer-Hop bounce transport."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import asyncio
 import base64
 import contextlib
@@ -78,6 +79,9 @@ _MAX_GOSSIP_CANDS = 6
 _MULTIPATH_PROBE_COOLDOWN_S = 30.0
 _STUN_MAGIC_BYTES = b"\x21\x12\xa4\x42"
 _DEFAULT_CRDT_NS = "p2p_endpoints"
+PRIORITY_CONTROL = 0
+PRIORITY_INTERACTIVE = 1
+PRIORITY_BULK = 2
 _BLOCKED_CANDIDATE_NETS = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("100.100.100.200/32"),
@@ -342,6 +346,7 @@ class P2PUDPTransport:
         self._keepalive_task: asyncio.Task[None] | None = None
         self._last_nat_profile: NatProfile | None = None
         self._last_published_nat_sig: tuple[Any, ...] | None = None
+        self._on_peer_reachable: Callable[[str, str], None] | None = None
 
         self._pkts_sent = 0
         self._pkts_received = 0
@@ -362,6 +367,13 @@ class P2PUDPTransport:
         self._birthday_cooldown_s = 15.0
         self._birthday_punches_attempted = 0
         self._birthday_punches_succeeded = 0
+        self._peer_rwnd: dict[str, int] = {}
+        self._priority_sent: dict[int, int] = {PRIORITY_CONTROL: 0, PRIORITY_INTERACTIVE: 0, PRIORITY_BULK: 0}
+        self._backpressure_yields = 0
+        self._last_nat_renewal_at = time.monotonic()
+        self._nat_renewal_interval_s = 900.0
+        self._nat_renewals_attempted = 0
+        self._nat_renewals_succeeded = 0
 
     @property
     def local_port(self) -> int:
@@ -539,6 +551,7 @@ class P2PUDPTransport:
             self._ack_events.clear()
             self._hop_nack_events.clear()
             self._peer_neighbors.clear()
+            self._peer_rwnd.clear()
             self._pair_pending.clear()
             self._dcutr_pending.clear()
             self._dcutr_last_attempt.clear()
@@ -656,6 +669,7 @@ class P2PUDPTransport:
             self._dcutr_inbound_last.pop(pid, None)
             self._gossip_inbound_last.pop(pid, None)
             self._multipath_last_probe.pop(pid, None)
+            self._peer_rwnd.pop(pid, None)
             for kan in [k for k, rec in self._ka_nonces.items() if rec[0] == pid]:
                 self._ka_nonces.pop(kan, None)
             for cid in [k for k, slot in self._dcutr_pending.items() if slot[0] == pid]:
@@ -683,6 +697,28 @@ class P2PUDPTransport:
             raw.append((h4, p4))
         return _sanitize_candidates(raw)
 
+    def set_on_peer_reachable(self, cb: Callable[[str, str], None] | None) -> None:
+        with self._lock:
+            self._on_peer_reachable = cb
+
+    def _notify_peer_reachable(
+        self,
+        peer_node_id: str,
+        reason: str,
+        *,
+        prev_seen_at: float | None,
+        prev_failures: int,
+        now_w: float | None = None,
+    ) -> None:
+        ts_now = time.time() if now_w is None else now_w
+        if prev_seen_at is not None and (ts_now - prev_seen_at) <= 15.0 and prev_failures <= 0:
+            return
+        with self._lock:
+            cb = self._on_peer_reachable
+        if cb is not None:
+            with contextlib.suppress(Exception):
+                cb(peer_node_id, reason)
+
     def _record_authenticated_peer_addr(
         self,
         sender: str,
@@ -694,6 +730,8 @@ class P2PUDPTransport:
         now = time.time()
         raw_ts = float(pkt_ts)
         ts_val = raw_ts if math.isfinite(raw_ts) and raw_ts > 0.0 else now
+        prev_seen_at: float | None = None
+        prev_failures = 0
         with self._lock:
             cur = self._direct_peers.get(sender)
             if cur is None:
@@ -705,16 +743,25 @@ class P2PUDPTransport:
                     consecutive_failures=0,
                     last_auth_ts=ts_val,
                 )
-                return
-            if cur.addr != addr:
-                if ts_val <= cur.last_auth_ts:
-                    return
-                self._route_migrations += 1
-                cur.addr = addr
-            if ts_val > cur.last_auth_ts:
-                cur.last_auth_ts = ts_val
-            cur.last_seen_at = now
-            cur.consecutive_failures = 0
+            else:
+                prev_seen_at = cur.last_seen_at
+                prev_failures = cur.consecutive_failures
+                if cur.addr != addr:
+                    if ts_val <= cur.last_auth_ts:
+                        return
+                    self._route_migrations += 1
+                    cur.addr = addr
+                if ts_val > cur.last_auth_ts:
+                    cur.last_auth_ts = ts_val
+                cur.last_seen_at = now
+                cur.consecutive_failures = 0
+        self._notify_peer_reachable(
+            sender,
+            "authenticated_packet",
+            prev_seen_at=prev_seen_at,
+            prev_failures=prev_failures,
+            now_w=now,
+        )
 
     def _raw_send(self, payload: bytes, addr: tuple[str, int]) -> bool:
         with self._lock:
@@ -936,6 +983,9 @@ class P2PUDPTransport:
             raw_pkt_ts = float(body.get("ts") or 0.0)
             pkt_ts = raw_pkt_ts if math.isfinite(raw_pkt_ts) and raw_pkt_ts > 0.0 else time.time()
             now_w = time.time()
+            prev_seen_at: float | None = None
+            prev_failures = 0
+            updated_route = False
             with self._lock:
                 cur = self._direct_peers.get(sender)
                 if cur is None:
@@ -948,17 +998,23 @@ class P2PUDPTransport:
                         last_seen_at=now_w,
                         last_auth_ts=pkt_ts,
                     )
+                    updated_route = True
                 elif cur.addr == addr:
+                    prev_seen_at = cur.last_seen_at
+                    prev_failures = cur.consecutive_failures
                     cur.update_rtt(sample_ms)
                     cur.last_seen_at = now_w
                     cur.consecutive_failures = 0
                     if pkt_ts > cur.last_auth_ts:
                         cur.last_auth_ts = pkt_ts
+                    updated_route = True
                 elif (
                     pkt_ts > cur.last_auth_ts
                     and sample_ms < (cur.rtt_ms * _MULTIPATH_IMPROVEMENT_RATIO)
                     and (cur.rtt_ms - sample_ms) >= _MULTIPATH_MIN_GAIN_MS
                 ):
+                    prev_seen_at = cur.last_seen_at
+                    prev_failures = cur.consecutive_failures
                     cur.addr = addr
                     cur.rtt_ms = sample_ms
                     cur.rttvar_ms = round(max(5.0, sample_ms * 0.5), 2)
@@ -968,6 +1024,15 @@ class P2PUDPTransport:
                     cur.consecutive_failures = 0
                     self._route_migrations += 1
                     self._multipath_upgrades += 1
+                    updated_route = True
+            if updated_route:
+                self._notify_peer_reachable(
+                    sender,
+                    "keepalive_ack",
+                    prev_seen_at=prev_seen_at,
+                    prev_failures=prev_failures,
+                    now_w=now_w,
+                )
             if rec[3] is not None:
                 rec[3].set()
             return
@@ -1091,6 +1156,8 @@ class P2PUDPTransport:
             pkt_ts = float(body.get("ts") or 0.0)
             with self._lock:
                 existing = self._direct_peers.get(sender)
+                prev_seen_at = existing.last_seen_at if existing is not None else None
+                prev_failures = existing.consecutive_failures if existing is not None else 0
                 rec_popped = self._punch_nonces.pop(nonce, None)
                 rtt_ms = (
                     max(0.1, round((now_m - rec_popped[1]) * 1000.0, 2))
@@ -1114,6 +1181,13 @@ class P2PUDPTransport:
                 ):
                     self._addr_transports[addr] = transport
                 punch_evs = list(self._punch_events.get(sender) or ())
+            self._notify_peer_reachable(
+                sender,
+                "punch_ack",
+                prev_seen_at=prev_seen_at,
+                prev_failures=prev_failures,
+                now_w=now_w,
+            )
             for pev in punch_evs:
                 pev.set()
             return
@@ -1130,7 +1204,10 @@ class P2PUDPTransport:
                 or not self._verify_packet_body(sender, _PKT_ACK, body)
             ):
                 return
+            raw_rwnd = body.get("rwnd")
             with self._lock:
+                if isinstance(raw_rwnd, int) and not isinstance(raw_rwnd, bool) and raw_rwnd > 0:
+                    self._peer_rwnd[sender] = max(1, min(_MAX_PENDING_REASSEMBLY, raw_rwnd))
                 ev = self._ack_events.get((sender, mid, int(chunk_idx)))
             if ev is not None:
                 ev.set()
@@ -1476,6 +1553,8 @@ class P2PUDPTransport:
                 completed_bytes = b"".join(slot.chunks[i] for i in range(slot.total_chunks))
                 self._reassembly.pop(mid, None)
 
+        with self._lock:
+            adv_rwnd = max(1, _MAX_PENDING_REASSEMBLY - len(self._reassembly))
         ack = _encode_packet(
             _PKT_ACK,
             self._sign_packet_body(
@@ -1485,6 +1564,7 @@ class P2PUDPTransport:
                     "from_node_id": self.node_id,
                     "msg_id": mid,
                     "chunk_idx": chunk_idx,
+                    "rwnd": adv_rwnd,
                 },
             ),
         )
@@ -2076,7 +2156,6 @@ class P2PUDPTransport:
                 if t not in active_eph:
                     with contextlib.suppress(Exception):
                         t.close()
-                    self._punch_events.pop(pid, None)
 
     async def _send_reliable_wrapper(
         self,
@@ -2085,6 +2164,7 @@ class P2PUDPTransport:
         wrapper: dict[str, Any],
         *,
         timeout_s: float = 5.0,
+        priority: int = PRIORITY_INTERACTIVE,
     ) -> bool:
         raw = json.dumps(wrapper, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(raw) > _MAX_MSG_BYTES:
@@ -2158,7 +2238,27 @@ class P2PUDPTransport:
                                 for sample in first_rtts:
                                     cur.update_rtt(sample)
 
-                while next_unsent < total and len(in_flight) < cwnd:
+                with self._lock:
+                    peer_rwnd = int(self._peer_rwnd.get(next_hop_node_id, _MAX_PENDING_REASSEMBLY))
+                eff_cwnd = cwnd
+                if priority >= PRIORITY_BULK and peer_rwnd < 16:
+                    eff_cwnd = min(cwnd, max(2, peer_rwnd // 2))
+                elif priority >= PRIORITY_INTERACTIVE and peer_rwnd < 8:
+                    eff_cwnd = min(cwnd, max(4, peer_rwnd))
+
+                if (
+                    priority >= PRIORITY_BULK
+                    and peer_rwnd < 8
+                    and len(in_flight) >= eff_cwnd
+                    and next_unsent < total
+                ):
+                    rem_t = max(0.0, deadline - time.monotonic())
+                    if rem_t > 0.002:
+                        with self._lock:
+                            self._backpressure_yields += 1
+                        await asyncio.sleep(min(0.015, rem_t))
+
+                while next_unsent < total and len(in_flight) < eff_cwnd:
                     idx = next_unsent
                     next_unsent += 1
                     sent_m = time.monotonic()
@@ -2226,15 +2326,40 @@ class P2PUDPTransport:
                 if cur is not None:
                     cur.cwnd = cwnd
 
-    async def send_envelope(self, envelope: dict[str, Any], *, timeout_s: float = 5.0) -> bool:
+    @staticmethod
+    def _infer_envelope_priority(envelope: dict[str, Any], explicit_priority: int | None) -> int:
+        if isinstance(explicit_priority, int) and not isinstance(explicit_priority, bool):
+            return max(PRIORITY_CONTROL, min(PRIORITY_BULK, explicit_priority))
+        raw_p = envelope.get("priority")
+        if isinstance(raw_p, int) and not isinstance(raw_p, bool):
+            return max(PRIORITY_CONTROL, min(PRIORITY_BULK, raw_p))
+        ct_len = len(str(envelope.get("ciphertext") or envelope.get("payload") or ""))
+        if ct_len > 16_384:
+            return PRIORITY_BULK
+        hint = str(envelope.get("path") or envelope.get("kind") or "")
+        if "/chunks/" in hint:
+            return PRIORITY_BULK
+        if "/continuity/" in hint or "/events/" in hint:
+            return PRIORITY_CONTROL
+        return PRIORITY_INTERACTIVE
+
+    async def send_envelope(
+        self,
+        envelope: dict[str, Any],
+        *,
+        timeout_s: float = 5.0,
+        priority: int | None = None,
+    ) -> bool:
         """Deliver an E2EE envelope via direct punched UDP or 1-hop zero-knowledge Peer-Hop bounce."""
         target = str(envelope.get("to_node_id") or "").strip()
         if not target or target == self.node_id:
             return False
         if not await self._is_authorized_peer(target):
             return False
+        eff_prio = self._infer_envelope_priority(envelope, priority)
 
         with self._lock:
+            self._priority_sent[eff_prio] = self._priority_sent.get(eff_prio, 0) + 1
             direct = self._direct_peers.get(target)
             cands = list(self._candidates.get(target, []))
             hop_peers = [r for nid, r in self._direct_peers.items() if nid != target]
@@ -2248,6 +2373,7 @@ class P2PUDPTransport:
                 direct.addr,
                 {"kind": "direct", "envelope": envelope},
                 timeout_s=timeout_s,
+                priority=eff_prio,
             )
             if ok:
                 with self._lock:
@@ -2301,21 +2427,74 @@ class P2PUDPTransport:
                     "envelope": envelope,
                 },
                 timeout_s=timeout_s,
+                priority=eff_prio,
             )
             if ok:
                 self._maybe_schedule_dcutr(target, intermediary.node_id)
                 return True
         return False
 
+    async def _maybe_renew_nat_mapping(self) -> None:
+        if os.environ.get("OPENPROGRAM_P2P_DISABLE_UPNP", "").strip().lower() in {"1", "true", "yes", "on"}:
+            return
+        now_m = time.monotonic()
+        with self._lock:
+            if (now_m - self._last_nat_renewal_at) < self._nat_renewal_interval_s:
+                return
+            lp4 = int(self._port4 or 0)
+            prev_prof = self._last_nat_profile
+            self._last_nat_renewal_at = now_m
+        if lp4 <= 0:
+            return
+        lan_v4 = (
+            prev_prof.lan_ipv4
+            if prev_prof is not None and prev_prof.lan_ipv4
+            else await asyncio.to_thread(_p2p_nat.discover_lan_ipv4)
+        )
+        if not _p2p_nat.is_rfc1918_ip(lan_v4):
+            return
+        prev_ext_port = int(prev_prof.upnp_external_port or 0) if prev_prof is not None else 0
+        req_ext = prev_ext_port or (int(prev_prof.mapped_port or 0) if prev_prof is not None else 0) or lp4
+        with self._lock:
+            self._nat_renewals_attempted += 1
+        try:
+            res = await asyncio.wait_for(
+                _p2p_nat.renew_port_mapping_async(
+                    lan_v4,
+                    lp4,
+                    external_port=req_ext,
+                    lease_duration_s=3600,
+                    timeout_s=1.0,
+                ),
+                timeout=1.5,
+            )
+        except Exception:
+            return
+        if not res.get("ok"):
+            return
+        new_ext_port = int(res.get("external_port") or 0)
+        new_ext_ip = str(res.get("external_ip") or "")
+        with self._lock:
+            self._nat_renewals_succeeded += 1
+            if self._last_nat_profile is not None:
+                self._last_nat_profile.upnp_external_port = new_ext_port
+                if new_ext_ip:
+                    self._last_nat_profile.upnp_external_ip = new_ext_ip
+                updated_prof = self._last_nat_profile
+            else:
+                updated_prof = None
+        if updated_prof is not None and new_ext_port > 0 and new_ext_port != prev_ext_port:
+            with contextlib.suppress(Exception):
+                await self.notify_endpoint_change(updated_prof, include_known_peers=True)
+
     async def _keepalive_loop(self) -> None:
         while True:
             await asyncio.sleep(self._keepalive_interval_s)
             with self._lock:
                 peers = list(self._direct_peers.values())
-            if not peers:
-                continue
             for route in peers:
                 self._send_keepalive_ping(route.node_id, route.addr)
+            await self._maybe_renew_nat_mapping()
 
     async def _handle_gossip_envelope(
         self,
@@ -2814,11 +2993,21 @@ class P2PUDPTransport:
                 "gossip_candidates_merged": self._gossip_candidates_merged,
                 "birthday_punches_attempted": self._birthday_punches_attempted,
                 "birthday_punches_succeeded": self._birthday_punches_succeeded,
+                "qos_stats": {
+                    "priority_sent": dict(self._priority_sent),
+                    "backpressure_yields": self._backpressure_yields,
+                    "peer_rwnd_min": min(self._peer_rwnd.values()) if self._peer_rwnd else _MAX_PENDING_REASSEMBLY,
+                },
+                "nat_renewals_attempted": self._nat_renewals_attempted,
+                "nat_renewals_succeeded": self._nat_renewals_succeeded,
                 "nat_profile": self._last_nat_profile.to_dict() if self._last_nat_profile is not None else None,
             }
 
 
 __all__ = [
     "MAX_CHUNK_BYTES",
+    "PRIORITY_BULK",
+    "PRIORITY_CONTROL",
+    "PRIORITY_INTERACTIVE",
     "P2PUDPTransport",
 ]

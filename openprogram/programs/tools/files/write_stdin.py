@@ -39,12 +39,16 @@ def write_stdin(session_id: str, chars: str = "", yield_time_ms: int | None = No
     from openprogram.models.providers.types import TextContent
 
     from .bash import session
-    from .bash.bash import session_result
+    from .bash.bash import finalize_bash_checkpoint, session_result
 
+    sid_clean = str(session_id).strip()
     try:
-        reply = session.write(str(session_id).strip(), chars or "", yield_time_ms)
+        reply = session.write(sid_clean, chars or "", yield_time_ms)
     except (LookupError, ValueError, RuntimeError) as exc:
+        finalize_bash_checkpoint(sid_clean, still_running=False)
         return AgentToolResult(content=[TextContent(text=f"Error: {exc}")],
                                details={"session_id": session_id, "error": type(exc).__name__},
                                is_error=True)
-    return session_result(reply)
+    res = session_result(reply)
+    finalize_bash_checkpoint(sid_clean, still_running=bool(reply.running))
+    return res

@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import _fast_json
+
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
 from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _name_once, _picture_once, _place_once, _project_of, _unwrap_once, _tip, _write_records, thread_records
 from .ledger import locked
@@ -238,11 +240,11 @@ def _entrypoint(path: Path) -> Optional[str]:
     if key not in _entrypoints:
         found = None
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open(path, "rb") as fh:
                 for _, line in zip(range(200), fh):
                     try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
+                        record = _fast_json.loads(line)
+                    except (ValueError, UnicodeDecodeError):
                         continue
                     if (isinstance(record, dict) and record.get("entrypoint")
                             and record.get("sessionId", path.stem) == path.stem):

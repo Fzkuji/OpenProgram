@@ -30,7 +30,7 @@ _log = logging.getLogger(__name__)
 
 def register(app):
     @app.get("/api/search-providers/list")
-    async def api_search_providers_list():
+    def api_search_providers_list():
         """Web-search backend catalog (Tavily / Exa / DuckDuckGo).
         Mirrors /api/providers/list shape so the settings UI can reuse
         the same row-and-key-field components.
@@ -80,7 +80,7 @@ def register(app):
         return JSONResponse(content={"providers": out, "default": default})
 
     @app.get("/api/search-providers/default")
-    async def api_search_providers_default():
+    def api_search_providers_default():
         from openprogram.state.preferences import read_search_default_provider
         return JSONResponse(content={"provider": read_search_default_provider()})
 
@@ -147,7 +147,7 @@ def register(app):
             })
 
     @app.post("/api/search-providers/default")
-    async def api_set_search_providers_default(body: Any = Body(default=None)):
+    def api_set_search_providers_default(body: Any = Body(default=None)):
         error = check_request_body(body, allowed={"provider"}, required={"provider"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -186,7 +186,7 @@ def register(app):
         return JSONResponse(content={"providers": providers})
 
     @app.post("/api/providers/custom")
-    async def api_create_custom_provider(body: Any = Body(default=None)):
+    def api_create_custom_provider(body: Any = Body(default=None)):
         """Create a config-only custom provider (OpenAI-compatible endpoint we
         don't ship). Body: {label, base_url, id?}. ``id`` is optional — when
         omitted it's derived by slugifying ``label`` with collisions auto-
@@ -213,7 +213,7 @@ def register(app):
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.delete("/api/providers/custom/{name}")
-    async def api_delete_custom_provider(name: str):
+    def api_delete_custom_provider(name: str):
         """Delete a custom provider (refuses non-custom). Leaves any stored
         AuthStore credential on disk."""
         from openprogram.models.providers.settings import storage as provider_storage
@@ -224,7 +224,7 @@ def register(app):
         return JSONResponse(content=res, status_code=200 if res.get("ok") else 400)
 
     @app.post("/api/providers/{name}/models")
-    async def api_add_manual_model(name: str, body: Any = Body(default=None)):
+    def api_add_manual_model(name: str, body: Any = Body(default=None)):
         """Add a manually-typed model id (enabled) for a provider whose /models
         list is unavailable. Writes a minimal spec row (source=manual)."""
         error = check_request_body(body, allowed={"id", "name", "context_window", "max_tokens"}, required={"id"})
@@ -300,7 +300,7 @@ def register(app):
         emit_ws_frame({"type": "agent_settings_changed", "data": {}})
 
     @app.post("/api/providers/{name}/toggle")
-    async def api_toggle_provider(name: str, body: Any = Body(default=None)):
+    def api_toggle_provider(name: str, body: Any = Body(default=None)):
         error = check_request_body(body, allowed={"enabled"}, required={"enabled"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -316,7 +316,7 @@ def register(app):
         return JSONResponse(content=res)
 
     @app.post("/api/providers/{name}/models/{model_id:path}/toggle")
-    async def api_toggle_model(name: str, model_id: str, body: Any = Body(default=None)):
+    def api_toggle_model(name: str, model_id: str, body: Any = Body(default=None)):
         error = check_request_body(body, allowed={"enabled"}, required={"enabled"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
@@ -332,7 +332,7 @@ def register(app):
         return JSONResponse(content=res)
 
     @app.get("/api/config/key/{env_var}")
-    async def api_get_api_key(env_var: str, request: Request):
+    def api_get_api_key(env_var: str, request: Request):
         """Return only presence and the stable mask of a declared credential."""
         if "reveal" in request.query_params:
             return JSONResponse(
@@ -371,7 +371,7 @@ def register(app):
         return JSONResponse(content={"models": models, "providers": states})
 
     @app.get("/api/providers/{name}/config")
-    async def api_provider_config(name: str):
+    def api_provider_config(name: str):
         from openprogram.models.providers.settings import storage as provider_storage
         return JSONResponse(content=provider_storage.get_provider_config(name))
 
@@ -569,12 +569,12 @@ def register(app):
         return JSONResponse(content=payload)
 
     @app.delete("/api/providers/{name}/models/{model_id:path}")
-    async def api_delete_custom_model(name: str, model_id: str):
+    def api_delete_custom_model(name: str, model_id: str):
         from openprogram.models.providers.settings import storage as provider_storage
         return JSONResponse(content=provider_storage.remove_custom_model(name, model_id))
 
     @app.get("/api/providers/{name}/configure")
-    async def get_provider_configure(name: str):
+    def get_provider_configure(name: str):
         from openprogram.models.providers.settings import configuration as _cfg
         entry = _cfg.get_provider(name)
         if entry is None:

@@ -134,7 +134,7 @@ async def repo_code_graph(
             is_error=False,
             json_data=res,
         )
-    except ValueError as exc:
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         return ToolReturn(text=f"Error: {exc}", is_error=True)
 
 

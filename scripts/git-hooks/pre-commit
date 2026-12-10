@@ -22,6 +22,17 @@ if test -x "$python" && test -f scripts/testing/layer_check.py \
   esac
 fi
 
+# Staged Python and diff additions must pass index-only Ruff, secret-leak, and
+# unit-layout checks. Like layer_check, only a real finding (exit 1) blocks.
+if test -x "$python" && test -f scripts/checks/staged_checks.py; then
+  "$python" -B -m scripts.checks.staged_checks --all
+  case "$?" in
+    0) ;;
+    1) exit 1 ;;
+    *) echo "staged checks failed to run; not blocking this commit" >&2 ;;
+  esac
+fi
+
 # Staged docs must pass the docs check. It reads the index, so another
 # session's unsaved page cannot stop this commit. The baseline and the policy
 # are gated with them: both decide what the check lets through. Only a real

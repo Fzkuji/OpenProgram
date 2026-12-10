@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from . import _fast_json
 from .model import CODEX, Candidate, ExternalSession, ToolBlock, Turn
 from .sanitize import clean_block_text, image_label, is_command
 from .timeparse import fallback_title, last_message_time, parse_timestamp
@@ -43,11 +45,11 @@ def thread_titles(home: Optional[Path] = None) -> dict[str, str]:
     titles: dict[str, str] = {}
     index = (home or default_home()) / "session_index.jsonl"
     try:
-        with open(index, encoding="utf-8", errors="replace") as fh:
+        with open(index, "rb") as fh:
             for line in fh:
                 try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
+                    row = _fast_json.loads(line)
+                except (ValueError, UnicodeDecodeError):
                     continue
                 if isinstance(row, dict) and row.get("id") and str(row.get("thread_name") or "").strip():
                     titles[row["id"]] = row["thread_name"].strip()
@@ -76,16 +78,20 @@ def rollout_file(path: Path) -> Optional[Path]:
 
 
 def _records(path: Path) -> Iterator[dict[str, Any]]:
+    yielded = 0
     with open_rollout(path) as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
+                record = _fast_json.loads(line)
+            except (ValueError, UnicodeDecodeError):
                 continue
             if isinstance(record, dict):
+                yielded += 1
+                if (yielded & 255) == 0:
+                    time.sleep(0)
                 yield record
 
 
@@ -157,8 +163,8 @@ def _output_text(output: Any) -> str:
 def _arguments(raw: Any) -> Any:
     if isinstance(raw, str):
         try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
+            parsed = _fast_json.loads(raw)
+        except ValueError:
             return {"input": raw}
         return parsed if isinstance(parsed, dict) else {"input": raw}
     return raw if isinstance(raw, dict) else {}

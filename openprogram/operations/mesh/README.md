@@ -5,6 +5,7 @@
 ## Files in this directory
 
 - **`approval_bridge.py`** — Cross-computer approval, four-eyes quorum & question wait federation across paired nodes
+- **`capability_proxy.py`** — Zero-Secret P2P Capability Credential Proxy & Ephemeral Loopback Egress Broker
 - **`continuity.py`** — Live Multi-Device Session Presence, Turn-Steering Lease & DLP-Scrubbed Universal Clipboard
 - **`coordinator.py`** — Symmetric N-computer mesh coordinator: mutual pairing, transitive auto-mesh, any-node routing & CRDT sync
 - **`lan_discovery.py`** — Zero-config local-network (mDNS/UDP) peer auto-discovery and automatic DHCP route healing
@@ -25,5 +26,6 @@
 - **`unified_exec.py`** — Unified mesh:// URI resolver and cross-computer command/file orchestrator
 - **`visual_proxy.py`** — Cross-mesh remote visual runtime proxy & peer-hosted visual driver lifecycle
 - **`workspace_sync.py`** — Continuous Content-Addressed Merkle Delta Sync for paired project workspaces
+- **`workspace_watcher.py`** — Event-driven local filesystem watcher for sub-second P2P bidirectional workspace sync
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

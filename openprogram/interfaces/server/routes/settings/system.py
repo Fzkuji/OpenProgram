@@ -409,7 +409,7 @@ def register(app):
         )
 
     @app.get("/api/diagnostics")
-    async def runtime_diagnostics(request: Request):
+    def runtime_diagnostics(request: Request):
         """Authenticated runtime and storage diagnostics."""
         import time as _time
         from openprogram.interfaces.server import server as _s
@@ -590,7 +590,7 @@ def register(app):
         return await _render_metrics_response(request)
 
     @app.get("/api/system/events/catalog")
-    async def event_catalog_api(request: Request):
+    def event_catalog_api(request: Request):
         """Canonical JSON Schema registry for webhook and SSE events."""
         denied = _deny_without_read_scope(request)
         if denied is not None:
@@ -600,7 +600,7 @@ def register(app):
         return JSONResponse(get_event_catalog())
 
     @app.get("/api/system/contracts/typescript")
-    async def typescript_contracts_api(request: Request):
+    def typescript_contracts_api(request: Request):
         """Generated TypeScript interfaces for events and REST API routes."""
         denied = _deny_without_read_scope(request)
         if denied is not None:
@@ -611,7 +611,7 @@ def register(app):
         return PlainTextResponse(content=ts_body, media_type="text/typescript; charset=utf-8")
 
     @app.get("/api/system/contracts/openapi")
-    async def openapi_contract_bundle_api(request: Request):
+    def openapi_contract_bundle_api(request: Request):
         """OpenAPI schema augmented with canonical x-openprogram-event-catalog."""
         denied = _deny_without_read_scope(request)
         if denied is not None:

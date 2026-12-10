@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file
@@ -25,11 +27,13 @@ _MAX_READ_BYTES = 524_288  # 512 KiB
 _MAX_WRITE_BYTES = 524_288  # 512 KiB
 _MAX_LIST_ENTRIES = 500
 _MAX_GREP_FILES = 200
-_MAX_GREP_MATCHES = 100
+_MAX_GREP_MATCHES = 500
 _MAX_EXEC_OUTPUT_BYTES = 131_072  # 128 KiB
 _MAX_PATCH_BYTES = 524_288  # 512 KiB
 _MAX_GREP_PATTERN_LEN = 256
 _MAX_HANDOFF_MESSAGES = 500
+_MAX_GIT_BUNDLE_BYTES = 1024 * 1024  # 1 MiB binary (~1.33 MiB base64 fits inside P2P UDP RPC)
+_SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,126}$")
 _NESTED_QUANTIFIER_RE = re.compile(
     r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\s*\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*?]|\{\d+)"
 )
@@ -235,9 +239,9 @@ def _grep_with_rg(
     if proc.returncode not in (0, 1):
         return None
 
-    cap = _MAX_GREP_MATCHES if head_limit is None else max(1, min(_MAX_GREP_MATCHES, int(head_limit)))
-    start = max(0, int(offset))
+    match_cap = _MAX_GREP_MATCHES if head_limit is None else max(1, min(_MAX_GREP_MATCHES, max(0, int(offset)) + max(1, int(head_limit))))
     collected: list[dict[str, Any]] = []
+    match_count = 0
     for raw_line in (proc.stdout or "").splitlines():
         if not raw_line:
             continue
@@ -261,6 +265,12 @@ def _grep_with_rg(
             continue
         if any(part == ".git" for part in Path(rel_str).parts):
             continue
+        if etype == "match":
+            if match_count >= match_cap:
+                break
+            match_count += 1
+        elif len(collected) >= match_cap * 4:
+            continue
         line_no = int(data.get("line_number") or 0)
         line_txt = str(((data.get("lines") or {}).get("text")) or "").rstrip("\r\n")
         collected.append({
@@ -269,25 +279,87 @@ def _grep_with_rg(
             "kind": etype,
             "text": _scrub_dlp(line_txt[:240], allow_block=False),
         })
-        if len(collected) >= start + cap:
-            break
-    return collected[start : start + cap]
+    return collected
 
 
 def _safe_mesh_lsp_rel(raw_uri: str, root_real: Path) -> str:
-    if not raw_uri:
+    clean_uri = str(raw_uri or "").strip()
+    if not clean_uri:
         return "?"
-    if str(raw_uri).startswith("file:"):
+    if clean_uri.lower().startswith("file:"):
         try:
             from openprogram.host.lsp.client import uri_to_path
 
-            resolved = Path(uri_to_path(raw_uri)).resolve()
+            resolved = Path(uri_to_path(clean_uri)).resolve()
             if resolved.is_relative_to(root_real):
                 return resolved.relative_to(root_real).as_posix()
-            return resolved.name
+            return f"external:{resolved.name or '?'}"
         except Exception:
-            return Path(raw_uri).name
-    return str(raw_uri)
+            return f"external:{Path(clean_uri).name or '?'}"
+    tail = clean_uri.split(":", 1)[-1].rstrip("/")
+    base = Path(tail).name if tail else "symbol"
+    return f"external:{base[:64] or 'symbol'}"
+
+
+def _sanitize_code_graph_value(val: Any, *, _depth: int = 0) -> Any:
+    if _depth >= 6:
+        return val
+    if isinstance(val, dict):
+        out: dict[str, Any] = {}
+        for k, v in val.items():
+            if k in {"snippet", "docstring", "signature", "summary", "text"} and isinstance(v, str):
+                out[k] = _scrub_dlp(v, allow_block=False)
+            else:
+                out[k] = _sanitize_code_graph_value(v, _depth=_depth + 1)
+        return out
+    if isinstance(val, list):
+        return [_sanitize_code_graph_value(item, _depth=_depth + 1) for item in val]
+    return val
+
+
+def _sanitize_lsp_document_symbols(
+    items: Any,
+    root_real: Path,
+    *,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(items, (list, tuple)) or _depth > 6:
+        return []
+    rem = _budget if _budget is not None else [120]
+    out: list[dict[str, Any]] = []
+    for raw in items:
+        if rem[0] <= 0:
+            break
+        if not isinstance(raw, dict):
+            continue
+        rem[0] -= 1
+        entry: dict[str, Any] = {
+            "name": _scrub_dlp(str(raw.get("name") or "?"), allow_block=False)[:240],
+            "kind": int(raw.get("kind") or 0),
+        }
+        detail = str(raw.get("detail") or "").strip()
+        if detail:
+            entry["detail"] = _scrub_dlp(detail[:240], allow_block=False)
+        for rk in ("range", "selectionRange"):
+            if isinstance(raw.get(rk), dict):
+                entry[rk] = raw[rk]
+        loc = raw.get("location")
+        if isinstance(loc, dict):
+            loc_copy: dict[str, Any] = {"uri": _safe_mesh_lsp_rel(str(loc.get("uri") or ""), root_real)}
+            if isinstance(loc.get("range"), dict):
+                loc_copy["range"] = loc["range"]
+            entry["location"] = loc_copy
+        children = raw.get("children")
+        if isinstance(children, (list, tuple)) and children and _depth < 6 and rem[0] > 0:
+            entry["children"] = _sanitize_lsp_document_symbols(
+                children,
+                root_real,
+                _depth=_depth + 1,
+                _budget=rem,
+            )
+        out.append(entry)
+    return out
 
 
 def execute_local_code_graph_op(
@@ -337,16 +409,16 @@ def execute_local_code_graph_op(
         rendered = idx.render_repo_map(max_tokens=max(200, min(4000, eff_limit * 40)))
         result = {"action": act, "repo_map": _scrub_dlp(rendered)}
     elif act == "search_symbols":
-        matches = idx.search_symbols(query, kind=kind, limit=eff_limit)
+        matches = _sanitize_code_graph_value(idx.search_symbols(query, kind=kind, limit=eff_limit))
         result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
     elif act == "hybrid_search":
-        matches = idx.hybrid_search(query, kind=kind, limit=eff_limit)
+        matches = _sanitize_code_graph_value(idx.hybrid_search(query, kind=kind, limit=eff_limit))
         result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
     elif act == "semantic_search":
-        matches = idx.semantic_search(query, kind=kind, limit=eff_limit)
+        matches = _sanitize_code_graph_value(idx.semantic_search(query, kind=kind, limit=eff_limit))
         result = {"action": act, "query": query, "count": len(matches), "symbols": matches}
     elif act == "find_references":
-        refs = idx.find_references(query, limit=eff_limit)
+        refs = _sanitize_code_graph_value(idx.find_references(query, limit=eff_limit))
         result = {"action": act, "symbol": query, "count": len(refs), "references": refs}
     elif act == "impact_analysis":
         raw_files = list(changed_files) if changed_files is not None else [s.strip() for s in str(query or "").split(",") if s.strip()]
@@ -354,10 +426,10 @@ def execute_local_code_graph_op(
         for rf in raw_files[:32]:
             conf = _resolve_confined_path(root_real, str(rf), allow_missing_leaf=True)
             safe_rels.append(conf.relative_to(root_real).as_posix())
-        imp = idx.impact_analysis(safe_rels, depth=eff_depth, max_impacted=eff_limit)
+        imp = _sanitize_code_graph_value(idx.impact_analysis(safe_rels, depth=eff_depth, max_impacted=eff_limit))
         result = {"action": act, **imp}
     else:
-        cg = idx.call_graph(query, depth=eff_depth)
+        cg = _sanitize_code_graph_value(idx.call_graph(query, depth=eff_depth))
         result = {"action": act, **cg}
 
     _audit_event(action="mesh.code_graph", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{act}")
@@ -474,7 +546,7 @@ def execute_local_lsp_op(
                 l_uri = str(loc.get("uri") or "")
                 ln0 = int(((loc.get("range") or {}).get("start") or {}).get("line", 0))
                 syms_out.append({
-                    "name": str(s.get("name") or "?"),
+                    "name": _scrub_dlp(str(s.get("name") or "?"), allow_block=False),
                     "kind": int(s.get("kind") or 0),
                     "path": _safe_mesh_lsp_rel(l_uri, root_real),
                     "line": ln0 + 1,
@@ -482,7 +554,7 @@ def execute_local_lsp_op(
             payload["symbols"] = syms_out
         else:
             raw = server.document_symbols(uri)
-            payload["document_symbols"] = list(raw or [])[:80]
+            payload["document_symbols"] = _sanitize_lsp_document_symbols(raw, root_real)
 
     _audit_event(action="mesh.lsp_query", actor_principal=f"peer/{actor}", resource=f"{proj['mesh_project_id']}:{rel_file}")
     return payload
@@ -655,7 +727,7 @@ def execute_local_file_op(
         glob_filter=str(opts.get("glob_filter") or ""),
         file_type=str(opts.get("file_type") or ""),
         context_lines=int(opts.get("context_lines") or 0),
-        head_limit=int(opts["head_limit"]) if opts.get("head_limit") is not None else None,
+        head_limit=int(opts["max_matches"]) if opts.get("max_matches") is not None else (int(opts["head_limit"]) if opts.get("head_limit") is not None else None),
         offset=int(opts.get("offset") or 0),
     )
     if rg_matches is not None:
@@ -744,6 +816,9 @@ async def execute_local_command(
     timeout_s: float = 30.0,
     session_id: str | None = None,
     origin_node_id: str | None = None,
+    capability_lease: dict[str, Any] | None = None,
+    coord: MeshCoordinator | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute one scrubbed, audited, durable command inside a local registered project."""
     if not isinstance(command, list) or not command or len(command) > 64:
@@ -770,50 +845,81 @@ async def execute_local_command(
     )
 
     clean_env = _scrubbed_exec_env()
+    if extra_env:
+        from openprogram.operations.mesh.capability_proxy import (
+            _BLOCKED_CALLER_ENV_NAMES,
+            _SAFE_ENV_NAME_RE,
+        )
+
+        for ek, ev in extra_env.items():
+            if _SAFE_ENV_NAME_RE.match(str(ek)) and str(ek) not in _BLOCKED_CALLER_ENV_NAMES:
+                clean_env[str(ek)] = str(ev)
+
+    cap_proxy = None
+    if isinstance(capability_lease, dict) and coord is not None and capability_lease.get("lease_id"):
+        from openprogram.operations.mesh.capability_proxy import RemoteCapabilityLoopbackProxy
+
+        cap_proxy = RemoteCapabilityLoopbackProxy(
+            coord,
+            origin_node_id=actor_nid,
+            lease=capability_lease,
+        )
+        await cap_proxy.start()
+        clean_env.update(cap_proxy.placeholder_env)
+        clean_env["OPENPROGRAM_CAPABILITY_PROXY_URL"] = cap_proxy.proxy_url
+        clean_env["HTTP_PROXY"] = cap_proxy.proxy_url
+        clean_env["HTTPS_PROXY"] = cap_proxy.proxy_url
+        clean_env["http_proxy"] = cap_proxy.proxy_url
+        clean_env["https_proxy"] = cap_proxy.proxy_url
+
     out_b = b""
     err_b = b""
     status = "completed"
     exit_code: int | None = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *clean_cmd,
-            cwd=str(root_real),
-            env=clean_env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=(os.name == "posix"),
-        )
-    except OSError as exc:
-        err_msg = _scrub_dlp(f"{type(exc).__name__}: {exc}", allow_block=False)
-        updated = await asyncio.to_thread(
-            store.update_exec_job,
-            job["job_id"],
-            status="failed",
-            exit_code=-1,
-            stdout="",
-            stderr=err_msg,
-        )
-        return updated or job
-
-    try:
-        out_task = asyncio.create_task(_read_stream_capped(proc.stdout, _MAX_EXEC_OUTPUT_BYTES))
-        err_task = asyncio.create_task(_read_stream_capped(proc.stderr, _MAX_EXEC_OUTPUT_BYTES))
-        await asyncio.wait_for(proc.wait(), timeout=eff_timeout)
-        out_b = await out_task
-        err_b = await err_task
-        exit_code = int(proc.returncode if proc.returncode is not None else 0)
-        if exit_code != 0:
-            status = "failed"
-    except asyncio.TimeoutError:
-        status = "timed_out"
-        _kill_proc_group(proc)
         try:
-            await asyncio.wait_for(proc.wait(), timeout=2.0)
-        except Exception:
-            _log.debug("wait after killpg failed", exc_info=True)
-        for t in (out_task, err_task):
-            t.cancel()
-        err_b = b"command timed out"
+            proc = await asyncio.create_subprocess_exec(
+                *clean_cmd,
+                cwd=str(root_real),
+                env=clean_env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError as exc:
+            err_msg = _scrub_dlp(f"{type(exc).__name__}: {exc}", allow_block=False)
+            updated = await asyncio.to_thread(
+                store.update_exec_job,
+                job["job_id"],
+                status="failed",
+                exit_code=-1,
+                stdout="",
+                stderr=err_msg,
+            )
+            return updated or job
+
+        try:
+            out_task = asyncio.create_task(_read_stream_capped(proc.stdout, _MAX_EXEC_OUTPUT_BYTES))
+            err_task = asyncio.create_task(_read_stream_capped(proc.stderr, _MAX_EXEC_OUTPUT_BYTES))
+            await asyncio.wait_for(proc.wait(), timeout=eff_timeout)
+            out_b = await out_task
+            err_b = await err_task
+            exit_code = int(proc.returncode if proc.returncode is not None else 0)
+            if exit_code != 0:
+                status = "failed"
+        except asyncio.TimeoutError:
+            status = "timed_out"
+            _kill_proc_group(proc)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                _log.debug("wait after killpg failed", exc_info=True)
+            for t in (out_task, err_task):
+                t.cancel()
+            err_b = b"command timed out"
+    finally:
+        if cap_proxy is not None:
+            await cap_proxy.close()
 
     stdout_txt = _scrub_dlp(out_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
     stderr_txt = _scrub_dlp(err_b[:_MAX_EXEC_OUTPUT_BYTES].decode("utf-8", errors="replace"), allow_block=False)
@@ -904,6 +1010,8 @@ async def dispatch_node_exec(
     session_id: str | None = None,
     visited_path: tuple[str, ...] = (),
     origin_node_id: str | None = None,
+    capability_lease: dict[str, Any] | None = None,
+    capability_credentials: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run or relay an audited command execution on any connected mesh computer."""
     st = coord.store()
@@ -919,22 +1027,43 @@ async def dispatch_node_exec(
             timeout_s=timeout_s,
             session_id=session_id,
             origin_node_id=origin_node_id or ident.node_id,
+            capability_lease=capability_lease,
+            coord=coord,
         )
         return {"job": job}
     peer = await asyncio.to_thread(st.get_peer, target_nid)
     if peer is None:
         raise MeshCoordinatorError(f"unknown target node {target_nid!r}")
-    res = await coord._post_to_peer_or_relay(
-        peer,
-        f"/api/mesh/nodes/{target_nid}/exec",
-        {
-            "project_id": project_id,
-            "command": command,
-            "timeout_s": timeout_s,
-            "session_id": session_id,
-        },
-        visited=visited_path,
-    )
+
+    issued_lease: dict[str, Any] | None = None
+    broker = None
+    if capability_credentials:
+        from openprogram.operations.mesh.capability_proxy import get_mesh_capability_broker
+
+        broker = get_mesh_capability_broker()
+        issued_lease = broker.issue_lease(
+            target_nid,
+            capability_credentials,
+            ttl_s=max(30.0, float(timeout_s) + 30.0),
+        )
+    req_body: dict[str, Any] = {
+        "project_id": project_id,
+        "command": command,
+        "timeout_s": timeout_s,
+        "session_id": session_id,
+    }
+    if issued_lease is not None:
+        req_body["capability_lease"] = issued_lease
+    try:
+        res = await coord._post_to_peer_or_relay(
+            peer,
+            f"/api/mesh/nodes/{target_nid}/exec",
+            req_body,
+            visited=visited_path,
+        )
+    finally:
+        if broker is not None and issued_lease is not None:
+            broker.revoke_lease(str(issued_lease["lease_id"]))
     if res is None:
         raise MeshCoordinatorError(f"target node {target_nid!r} unreachable or denied remote_exec")
     return res
@@ -1192,6 +1321,225 @@ async def handoff_session(
     }
 
 
+def _validate_safe_git_ref(raw_ref: str) -> str:
+    ref = str(raw_ref or "").strip()
+    if (
+        not ref
+        or not _SAFE_GIT_REF_RE.fullmatch(ref)
+        or ".." in ref
+        or "@{" in ref
+        or ref.startswith(("-", "/"))
+        or ref.endswith(("/", ".lock", "."))
+        or any(part in {".git", ""} for part in ref.split("/"))
+    ):
+        raise ValueError(f"unsafe git ref name: {raw_ref!r}")
+    return ref
+
+
+def export_local_git_bundle(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    base_ref: str = "",
+    max_commits: int = 32,
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Export recent commits of a project repository as an authenticated P2P git bundle."""
+    if isinstance(max_commits, bool):
+        raise ValueError("max_commits cannot be boolean")
+    proj, root_real = _resolve_local_project_root(store, project_id)
+    if not (root_real / ".git").exists():
+        raise FileNotFoundError(f"project {project_id!r} is not a git repository")
+    safe_env = _scrubbed_exec_env()
+    head_p = subprocess.run(
+        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        env=safe_env,
+        timeout=10.0,
+        check=False,
+    )
+    if head_p.returncode != 0 or not head_p.stdout.strip():
+        raise RuntimeError(f"failed to resolve HEAD for project {project_id!r}")
+    head_sha = head_p.stdout.strip()
+    br_p = subprocess.run(
+        ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "symbolic-ref", "--quiet", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        env=safe_env,
+        timeout=10.0,
+        check=False,
+    )
+    branch_name = br_p.stdout.strip() if br_p.returncode == 0 and br_p.stdout.strip() else "HEAD"
+
+    rev_args: list[str]
+    clean_base = str(base_ref or "").strip()
+    if clean_base:
+        safe_base = _validate_safe_git_ref(clean_base)
+        mb = subprocess.run(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "merge-base", safe_base, "HEAD"],
+            capture_output=True,
+            text=True,
+            env=safe_env,
+            timeout=10.0,
+            check=False,
+        )
+        if mb.returncode == 0 and mb.stdout.strip():
+            rev_args = [f"{mb.stdout.strip()}..HEAD", "HEAD"]
+        else:
+            rev_args = ["-n", str(max(1, min(64, int(max_commits or 32)))), "HEAD"]
+    else:
+        rev_args = ["-n", str(max(1, min(64, int(max_commits or 32)))), "HEAD"]
+
+    ident = store.get_identity()
+    actor = origin_node_id or ident.node_id
+    fd, tmp_path_str = tempfile.mkstemp(prefix="openprogram_mesh_bundle_", suffix=".bundle")
+    os.close(fd)
+    tmp_path = Path(tmp_path_str)
+    try:
+        bun_p = subprocess.run(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "create", str(tmp_path), *rev_args],
+            capture_output=True,
+            text=True,
+            env=safe_env,
+            timeout=25.0,
+            check=False,
+        )
+        if bun_p.returncode != 0 or not tmp_path.is_file():
+            err = _scrub_dlp((bun_p.stderr or "").strip()[:240], allow_block=False)
+            raise RuntimeError(f"git bundle create failed: {err or 'empty bundle'}")
+        bun_size = tmp_path.stat().st_size
+        if bun_size > _MAX_GIT_BUNDLE_BYTES:
+            raise ValueError(f"git bundle exceeds {_MAX_GIT_BUNDLE_BYTES} byte limit ({bun_size} bytes)")
+        raw_bytes = tmp_path.read_bytes()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    _audit_event(
+        action="mesh.git_bundle_export",
+        actor_principal=f"peer/{actor}",
+        resource=f"{proj['mesh_project_id']}:{branch_name}",
+        metadata={"bytes": len(raw_bytes), "head_sha": head_sha},
+    )
+    return {
+        "ok": True,
+        "node_id": ident.node_id,
+        "project_id": proj["mesh_project_id"],
+        "head_sha": head_sha,
+        "branch": branch_name,
+        "bytes": len(raw_bytes),
+        "sha256": digest,
+        "bundle_b64": base64.b64encode(raw_bytes).decode("ascii"),
+    }
+
+
+def import_local_git_bundle(
+    store: MeshStateStore,
+    *,
+    project_id: str,
+    bundle_b64: str,
+    target_branch: str = "",
+    origin_node_id: str | None = None,
+) -> dict[str, Any]:
+    """Verify an incoming P2P git bundle and fetch it into ``refs/remotes/mesh-peer/<peer>/<branch>``."""
+    proj, root_real = _resolve_local_project_root(store, project_id)
+    if not (root_real / ".git").exists():
+        raise FileNotFoundError(f"project {project_id!r} is not a git repository")
+    raw_b64 = str(bundle_b64 or "").strip()
+    if not raw_b64:
+        raise ValueError("bundle_b64 is required")
+    if len(raw_b64) > ((_MAX_GIT_BUNDLE_BYTES * 4) // 3) + 64:
+        raise ValueError(f"bundle_b64 exceeds {_MAX_GIT_BUNDLE_BYTES} byte limit")
+    try:
+        raw_bytes = base64.b64decode(raw_b64.encode("ascii"), validate=True)
+    except Exception as exc:
+        raise ValueError("invalid base64 in bundle_b64") from exc
+    if len(raw_bytes) > _MAX_GIT_BUNDLE_BYTES:
+        raise ValueError(f"git bundle exceeds {_MAX_GIT_BUNDLE_BYTES} byte limit")
+    if not raw_bytes.startswith((b"# v2 git bundle\n", b"# v3 git bundle\n")):
+        raise ValueError("invalid git bundle header")
+
+    ident = store.get_identity()
+    actor = re.sub(r"[^A-Za-z0-9._-]", "_", str(origin_node_id or "peer"))[:64] or "peer"
+    raw_br = str(target_branch or "head").strip() or "head"
+    if raw_br == "HEAD":
+        raw_br = "head"
+    safe_branch = _validate_safe_git_ref(raw_br)
+    remote_ref = f"refs/remotes/mesh-peer/{actor}/{safe_branch}"
+    safe_env = _scrubbed_exec_env()
+
+    fd, tmp_path_str = tempfile.mkstemp(prefix="openprogram_mesh_inbundle_", suffix=".bundle")
+    os.close(fd)
+    tmp_path = Path(tmp_path_str)
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        ver_p = subprocess.run(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "verify", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            env=safe_env,
+            timeout=20.0,
+            check=False,
+        )
+        if ver_p.returncode != 0:
+            err = _scrub_dlp((ver_p.stderr or "").strip()[:240], allow_block=False)
+            raise ValueError(f"git bundle verify failed: {err or 'missing prerequisite commits'}")
+        head_lst = subprocess.run(
+            ["git", *_GIT_HARDENING_FLAGS, "-C", str(root_real), "bundle", "list-heads", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            env=safe_env,
+            timeout=10.0,
+            check=False,
+        )
+        if head_lst.returncode != 0:
+            err = _scrub_dlp((head_lst.stderr or "").strip()[:240], allow_block=False)
+            raise ValueError(f"git bundle list-heads failed: {err or 'corrupt bundle'}")
+        head_lines = [ln.strip().split(None, 1) for ln in (head_lst.stdout or "").splitlines() if ln.strip()]
+        if not head_lines or len(head_lines[0]) < 2:
+            raise ValueError("git bundle contains no refs")
+        src_ref = _validate_safe_git_ref(head_lines[0][1]) if head_lines[0][1] != "HEAD" else "HEAD"
+        imported_sha = head_lines[0][0]
+        fetch_p = subprocess.run(
+            [
+                "git",
+                *_GIT_HARDENING_FLAGS,
+                "-C",
+                str(root_real),
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                str(tmp_path),
+                f"+{src_ref}:{remote_ref}",
+            ],
+            capture_output=True,
+            text=True,
+            env=safe_env,
+            timeout=25.0,
+            check=False,
+        )
+        if fetch_p.returncode != 0:
+            err = _scrub_dlp((fetch_p.stderr or "").strip()[:240], allow_block=False)
+            raise RuntimeError(f"git bundle fetch failed: {err}")
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    _audit_event(
+        action="mesh.git_bundle_import",
+        actor_principal=f"peer/{actor}",
+        resource=f"{proj['mesh_project_id']}:{remote_ref}",
+        metadata={"bytes": len(raw_bytes), "head_sha": imported_sha},
+    )
+    return {
+        "ok": True,
+        "node_id": ident.node_id,
+        "project_id": proj["mesh_project_id"],
+        "imported_ref": remote_ref,
+        "head_sha": imported_sha,
+        "bytes": len(raw_bytes),
+    }
+
+
 __all__ = [
     "accept_session_handoff",
     "audit_denied_remote_op",
@@ -1201,5 +1549,7 @@ __all__ = [
     "execute_local_command",
     "execute_local_file_op",
     "execute_local_lsp_op",
+    "export_local_git_bundle",
     "handoff_session",
+    "import_local_git_bundle",
 ]

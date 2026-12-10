@@ -133,7 +133,7 @@ def active_steerable_execution(
                 if job.id in running_ids and job.status in (JobStatus.RUNNING, JobStatus.QUEUED) and tip in branch_nodes(job):
                     return job.id
         except Exception:  # noqa: BLE001
-            pass
+            _log.debug("failed resolving active steerable job for session %s", run_session, exc_info=True)
     return running[-1].execution_id
 
 

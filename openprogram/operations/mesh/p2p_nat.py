@@ -886,6 +886,56 @@ async def auto_map_router_port_async(
     )
 
 
+async def renew_port_mapping_async(
+    lan_ipv4: str,
+    internal_port: int,
+    *,
+    external_port: int = 0,
+    lease_duration_s: int = 3600,
+    timeout_s: float = 1.2,
+) -> dict[str, Any]:
+    """Refresh an active NAT-PMP or UPnP IGD UDP port lease on a local router."""
+    int_p = int(internal_port)
+    ext_p = int(external_port)
+    if not is_rfc1918_ip(lan_ipv4) or not (1 <= int_p <= 65535) or not (0 <= ext_p <= 65535):
+        return {"ok": False, "protocol": "", "external_ip": "", "external_port": 0, "lease_s": 0}
+    lease_s = max(60, min(86400, int(lease_duration_s)))
+    gw = await asyncio.to_thread(discover_default_gateway_ipv4, lan_ipv4)
+    if gw:
+        pmp_res = await asyncio.to_thread(
+            map_nat_pmp,
+            gw,
+            int(internal_port),
+            int(external_port),
+            lifetime_s=lease_s,
+            timeout_s=min(0.6, float(timeout_s)),
+        )
+        if isinstance(pmp_res, dict) and int(pmp_res.get("external_port") or 0) > 0:
+            return {
+                "ok": True,
+                "protocol": "nat_pmp",
+                "external_ip": "",
+                "external_port": int(pmp_res["external_port"]),
+                "lease_s": int(pmp_res.get("lifetime_s") or lease_s),
+            }
+    upnp_res = await map_upnp_igd_async(
+        lan_ipv4,
+        int(internal_port),
+        external_port=int(external_port),
+        lease_s=lease_s,
+        timeout_s=timeout_s,
+    )
+    if upnp_res is not None:
+        return {
+            "ok": True,
+            "protocol": "upnp_igd",
+            "external_ip": str(upnp_res[0] or ""),
+            "external_port": int(upnp_res[1] or 0),
+            "lease_s": lease_s,
+        }
+    return {"ok": False, "protocol": "", "external_ip": "", "external_port": 0, "lease_s": 0}
+
+
 __all__ = [
     "DEFAULT_CN_STUN_SERVERS",
     "DEFAULT_GLOBAL_STUN_SERVERS",
@@ -911,4 +961,5 @@ __all__ = [
     "parse_upnp_location",
     "probe_nat_profile",
     "probe_nat_profile_async",
+    "renew_port_mapping_async",
 ]

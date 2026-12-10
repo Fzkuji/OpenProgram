@@ -12,6 +12,31 @@ from typing import Any, Callable, Iterable, Literal
 
 from starlette.websockets import WebSocketDisconnect
 
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _json_loads(raw: str | bytes) -> Any:
+    if _orjson is not None:
+        try:
+            return _orjson.loads(raw)
+        except ValueError:
+            pass
+    return json.loads(raw)
+
+
+def _json_dumps(value: Any) -> str:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(
+                value, default=str, option=_orjson.OPT_NON_STR_KEYS,
+            ).decode("utf-8")
+        except (TypeError, ValueError):
+            pass
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+
 _log = logging.getLogger(__name__)
 
 
@@ -244,11 +269,11 @@ def prepare_frame(payload: str | dict[str, Any] | PreparedFrame) -> PreparedFram
     if isinstance(payload, PreparedFrame):
         return payload
     if isinstance(payload, dict):
-        encoded = json.dumps(payload, default=str)
+        encoded = _json_dumps(payload)
         return prepare_preencoded_frame(encoded, envelope=payload)
     size = len(payload.encode("utf-8"))
     try:
-        envelope = json.loads(payload)
+        envelope = _json_loads(payload)
     except (TypeError, ValueError):
         return PreparedFrame(
             payload=payload,
@@ -291,8 +316,8 @@ def _merge_adjacent(previous: _Frame, current: _Frame) -> _Frame | None:
     if previous.kind != "append" or previous.key != current.key:
         return None
     try:
-        old = json.loads(previous.payload)
-        new = json.loads(current.payload)
+        old = _json_loads(previous.payload)
+        new = _json_loads(current.payload)
         old_data = old["data"]
         new_data = new["data"]
         if old_data.get("type") == "execution_stream" and old_data.get("op") == "block_delta":
@@ -307,7 +332,7 @@ def _merge_adjacent(previous: _Frame, current: _Frame) -> _Frame | None:
                     new_data.get("delta") or ""
                 )
                 old_data["revision"] = new_data.get("revision")
-                payload = json.dumps(old, ensure_ascii=False, separators=(",", ":"))
+                payload = _json_dumps(old)
             else:
                 return None
         else:
@@ -318,7 +343,7 @@ def _merge_adjacent(previous: _Frame, current: _Frame) -> _Frame | None:
             old_event["text"] = str(old_event.get("text") or "") + str(
                 new_event.get("text") or ""
             )
-            payload = json.dumps(old, ensure_ascii=False, separators=(",", ":"))
+            payload = _json_dumps(old)
     except (KeyError, TypeError, ValueError):
         return None
     return _Frame(
@@ -438,7 +463,7 @@ class ReadParking:
         frames = self._frames.pop(session_id, [])
         if session_id in self._overflowed:
             self._overflowed.discard(session_id)
-            self._deliver(json.dumps({"type": "transcript_gap", "data": {"session_id": session_id}}))
+            self._deliver(_json_dumps({"type": "transcript_gap", "data": {"session_id": session_id}}))
             return
         for frame in frames:
             self._deliver(frame.payload)
@@ -552,27 +577,35 @@ class QueuedWebSocket:
             )
 
     async def send_text(self, payload: str) -> None:
-        if getattr(self, "_history_protocol", 0) == 3:
+        v3 = getattr(self, "_history_protocol", 0) == 3
+        envelope = None
+        if v3 and '"branches_list"' in payload[:256]:
             try:
-                envelope = json.loads(payload)
+                envelope = _json_loads(payload)
                 data = envelope.get("data") or {}
                 if (envelope.get("type") == "branches_list" and isinstance(data, dict)
                         and data.get("session_id") != getattr(self, "_history_graph_session", None)):
                     data.pop("graph", None)
-                    payload = json.dumps(envelope, ensure_ascii=False, default=str)
+                    payload = _json_dumps(envelope)
             except (ValueError, AttributeError):
-                pass
-        if (getattr(self, "_history_protocol", 0) == 3
-                and len(payload.encode("utf-8")) > 128 * 1024):
-            try:
-                kind = json.loads(payload).get("type")
-            except (ValueError, AttributeError):
-                kind = None
+                envelope = None
+        if v3 and len(payload) > 32 * 1024 and len(payload.encode("utf-8")) > 128 * 1024:
+            kind = envelope.get("type") if isinstance(envelope, dict) else None
+            if kind is None:
+                head = payload[:256]
+                if any(marker in head for marker in (
+                    '"session_loaded"', '"session_history_page"',
+                    '"sub_agent_transcript"', '"branches_list"', '"full_tool_output"',
+                )):
+                    try:
+                        kind = _json_loads(payload).get("type")
+                    except (ValueError, AttributeError):
+                        kind = None
             if kind in {"session_loaded", "session_history_page", "sub_agent_transcript", "branches_list", "full_tool_output"}:
                 transfer = uuid.uuid4().hex
                 for index, start in enumerate(range(0, len(payload), 16 * 1024)):
                     end = start + 16 * 1024
-                    fragment = json.dumps({"type": "history_fragment", "data": {
+                    fragment = _json_dumps({"type": "history_fragment", "data": {
                         "id": transfer, "index": index, "text": payload[start:end],
                         "final": end >= len(payload),
                     }})
@@ -750,7 +783,7 @@ class QueuedWebSocket:
         if session_id in self._transcript_gaps:
             return
         self._transcript_gaps.add(session_id)
-        payload = json.dumps({"type": "transcript_gap", "data": {"session_id": session_id}})
+        payload = _json_dumps({"type": "transcript_gap", "data": {"session_id": session_id}})
         self._enqueue(payload)
 
     def _evict_replaceable_for(self, incoming_bytes: int) -> None:

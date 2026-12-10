@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import logging
 import math
 from pathlib import Path
 import re
@@ -51,6 +52,7 @@ _OUTBOUND_TOKEN_AAD = b"openprogram-mesh-peer-token-v1"
 _MAX_LAMPORT_SKEW = 1_000_000
 MAX_OUTBOX_ATTEMPTS = 20
 MAX_OUTBOX_ROWS = 2000
+MAX_OUTBOX_TTL_S = 86400.0
 
 _SQL_V1 = """
 CREATE TABLE IF NOT EXISTS mesh_identity (
@@ -442,6 +444,22 @@ CREATE INDEX IF NOT EXISTS idx_mesh_sync_chunk_projects_pid
 
 _SQL_V5_SQLITE = _SQL_V5.replace("DOUBLE PRECISION", "REAL")
 
+_SQL_V6 = """
+ALTER TABLE mesh_outbox ADD COLUMN IF NOT EXISTS op_kind TEXT NOT NULL DEFAULT 'message';
+ALTER TABLE mesh_outbox ADD COLUMN IF NOT EXISTS next_retry_at DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE mesh_outbox ADD COLUMN IF NOT EXISTS backoff_s DOUBLE PRECISION NOT NULL DEFAULT 2.0;
+ALTER TABLE mesh_outbox ADD COLUMN IF NOT EXISTS expires_at DOUBLE PRECISION;
+CREATE INDEX IF NOT EXISTS idx_mesh_outbox_due ON mesh_outbox(status, next_retry_at, target_node_id);
+"""
+
+_SQL_V6_SQLITE = """
+ALTER TABLE mesh_outbox ADD COLUMN op_kind TEXT NOT NULL DEFAULT 'message';
+ALTER TABLE mesh_outbox ADD COLUMN next_retry_at REAL NOT NULL DEFAULT 0;
+ALTER TABLE mesh_outbox ADD COLUMN backoff_s REAL NOT NULL DEFAULT 2.0;
+ALTER TABLE mesh_outbox ADD COLUMN expires_at REAL;
+CREATE INDEX IF NOT EXISTS idx_mesh_outbox_due ON mesh_outbox(status, next_retry_at, target_node_id);
+"""
+
 _MIGRATIONS = (
     SchemaMigration(
         version=1,
@@ -473,7 +491,48 @@ _MIGRATIONS = (
         sql_sqlite=_SQL_V5_SQLITE,
         sql_postgres=_SQL_V5,
     ),
+    SchemaMigration(
+        version=6,
+        description="add Wave 32B sleep-resilient outbox op_kind, backoff, and TTL columns",
+        sql_sqlite=_SQL_V6_SQLITE,
+        sql_postgres=_SQL_V6,
+    ),
 )
+
+
+_FTS_TOKEN_RE = re.compile(r"[\w]+|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+_FTS_CJK_CHAR_RE = re.compile(r"([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])")
+
+
+def _fts_normalize_cjk(text: str) -> str:
+    if not text:
+        return ""
+    return _FTS_CJK_CHAR_RE.sub(r" \1 ", text)
+
+
+def _fts_build_match_query(query: str) -> str:
+    tokens = _FTS_TOKEN_RE.findall(str(query or ""))
+    if not tokens:
+        return ""
+    parts: list[str] = []
+    for tok in tokens[:24]:
+        esc = tok.replace('"', '""')
+        parts.append(f'"{esc}"')
+    return " AND ".join(parts)
+
+
+def _fts_snippet(text: str, query: str, *, max_len: int = 240) -> str:
+    raw = " ".join(str(text or "").split())
+    if len(raw) <= max_len:
+        return raw
+    idx = raw.lower().find(str(query or "").strip().lower())
+    if idx < 0:
+        return raw[: max_len - 3] + "..."
+    start = max(0, idx - max_len // 3)
+    end = min(len(raw), start + max_len)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(raw) else ""
+    return f"{prefix}{raw[start:end]}{suffix}"
 
 
 def _sha256_hex(val: str) -> str:
@@ -643,6 +702,9 @@ class MeshStateStore:
             resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._store = open_relational_store("mesh_federation", resolved)
         self._store.apply_migrations("mesh_federation", _MIGRATIONS)
+        self._fts_enabled: bool = False
+        self._fts_backfilled: bool = False
+        self._ensure_messages_fts()
         self._ensure_identity()
 
     def close(self) -> None:
@@ -1680,8 +1742,201 @@ class MeshStateStore:
                     (preview, now, session_id, owner_node_id),
                 )
             rec = self.get_message(client_msg_id)
+            if self._fts_enabled:
+                self._index_message_fts_locked(
+                    client_msg_id=client_msg_id,
+                    session_id=sid,
+                    owner_node_id=owner_node_id,
+                    role=role,
+                    content=content,
+                    reply_text=reply_text or "",
+                )
         assert rec is not None
         return rec, True
+
+    def _ensure_messages_fts(self) -> None:
+        if self.dialect == "postgres":
+            self._fts_enabled = False
+            return
+        try:
+            with self._lock, self._store.transaction():
+                self._store.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS mesh_messages_fts USING fts5(
+                        client_msg_id UNINDEXED,
+                        session_id UNINDEXED,
+                        owner_node_id UNINDEXED,
+                        role UNINDEXED,
+                        content,
+                        reply_text,
+                        tokenize='unicode61'
+                    )
+                    """
+                )
+                self._fts_enabled = True
+        except Exception:
+            self._fts_enabled = False
+
+    def _index_message_fts_locked(
+        self,
+        *,
+        client_msg_id: str,
+        session_id: str,
+        owner_node_id: str,
+        role: str,
+        content: str,
+        reply_text: str,
+    ) -> None:
+        if not self._fts_enabled:
+            return
+        try:
+            self._store.execute(
+                """
+                INSERT INTO mesh_messages_fts (
+                    client_msg_id, session_id, owner_node_id, role, content, reply_text
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    client_msg_id,
+                    session_id,
+                    owner_node_id,
+                    role,
+                    _fts_normalize_cjk(content),
+                    _fts_normalize_cjk(reply_text),
+                ),
+            )
+        except Exception:
+            logging.getLogger(__name__).debug("FTS5 message indexing skipped", exc_info=True)
+
+    def _backfill_messages_fts_locked(self, *, max_rows: int = 2000) -> None:
+        if not self._fts_enabled or self._fts_backfilled:
+            return
+        try:
+            rows = self._store.fetchall(
+                """
+                SELECT m.client_msg_id, m.session_id, m.owner_node_id, m.role, m.content, m.reply_text
+                FROM mesh_messages m
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM mesh_messages_fts f WHERE f.client_msg_id = m.client_msg_id
+                )
+                ORDER BY m.created_at DESC
+                LIMIT ?
+                """,
+                (max(1, int(max_rows)),),
+            )
+            for r in rows:
+                self._index_message_fts_locked(
+                    client_msg_id=str(r["client_msg_id"]),
+                    session_id=str(r["session_id"]),
+                    owner_node_id=str(r["owner_node_id"]),
+                    role=str(r["role"]),
+                    content=str(r["content"] or ""),
+                    reply_text=str(r["reply_text"] or ""),
+                )
+            self._fts_backfilled = True
+        except Exception:
+            self._fts_backfilled = True
+
+    def search_messages_fts(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        session_id: str | None = None,
+        owner_node_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        q_raw = str(query or "").strip()
+        if not q_raw:
+            return []
+        eff_limit = max(1, min(100, int(limit)))
+        results: list[dict[str, Any]] = []
+        match_expr = _fts_build_match_query(q_raw)
+        if self._fts_enabled and match_expr:
+            try:
+                with self._lock, self._store.transaction():
+                    if not self._fts_backfilled:
+                        self._backfill_messages_fts_locked()
+                    clauses = ["mesh_messages_fts MATCH ?"]
+                    params: list[Any] = [match_expr]
+                    if session_id is not None:
+                        clauses.append("m.session_id = ?")
+                        params.append(str(session_id))
+                    if owner_node_id is not None:
+                        clauses.append("m.owner_node_id = ?")
+                        params.append(str(owner_node_id))
+                    params.append(eff_limit)
+                    rows = self._store.fetchall(
+                        f"""
+                        SELECT m.*, bm25(mesh_messages_fts) AS fts_rank
+                        FROM mesh_messages_fts
+                        JOIN mesh_messages m ON m.client_msg_id = mesh_messages_fts.client_msg_id
+                        WHERE {" AND ".join(clauses)}
+                        ORDER BY fts_rank ASC, m.created_at DESC
+                        LIMIT ?
+                        """,
+                        tuple(params),
+                    )
+                for r in rows:
+                    combined = str(r["content"] or "")
+                    if r["reply_text"]:
+                        combined = f"{combined}\n{r['reply_text']}".strip()
+                    results.append({
+                        "client_msg_id": str(r["client_msg_id"]),
+                        "session_id": str(r["session_id"]),
+                        "owner_node_id": str(r["owner_node_id"]),
+                        "origin_node_id": str(r["origin_node_id"]),
+                        "role": str(r["role"]),
+                        "status": str(r["status"]),
+                        "snippet": _fts_snippet(combined, q_raw),
+                        "lamport_ts": int(r["lamport_ts"]),
+                        "created_at": float(r["created_at"]),
+                        "score": round(-float(r["fts_rank"] or 0.0), 4),
+                    })
+            except Exception:
+                results = []
+        if results:
+            return results
+        escaped = q_raw.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pat = f"%{escaped}%"
+        clauses = [
+            "(LOWER(content) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(reply_text, '')) LIKE ? ESCAPE '\\')"
+        ]
+        params = [like_pat, like_pat]
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(str(session_id))
+        if owner_node_id is not None:
+            clauses.append("owner_node_id = ?")
+            params.append(str(owner_node_id))
+        params.append(eff_limit)
+        with self._lock:
+            rows = self._store.fetchall(
+                f"""
+                SELECT * FROM mesh_messages
+                WHERE {" AND ".join(clauses)}
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            )
+        return [
+            {
+                "client_msg_id": str(r["client_msg_id"]),
+                "session_id": str(r["session_id"]),
+                "owner_node_id": str(r["owner_node_id"]),
+                "origin_node_id": str(r["origin_node_id"]),
+                "role": str(r["role"]),
+                "status": str(r["status"]),
+                "snippet": _fts_snippet(
+                    f"{r['content'] or ''}\n{r['reply_text'] or ''}".strip(),
+                    q_raw,
+                ),
+                "lamport_ts": int(r["lamport_ts"]),
+                "created_at": float(r["created_at"]),
+                "score": 1.0,
+            }
+            for r in rows
+        ]
 
     def list_messages(self, session_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         eff_limit = max(1, min(500, int(limit)))
@@ -1805,9 +2060,14 @@ class MeshStateStore:
         session_id: str,
         client_msg_id: str,
         payload: dict[str, Any],
+        *,
+        op_kind: str = "message",
+        ttl_s: float = MAX_OUTBOX_TTL_S,
     ) -> dict[str, Any]:
         oid = f"obx_{secrets.token_urlsafe(10)}"
         now = time.time()
+        kind = str(op_kind or "message").strip()[:48] or "message"
+        expires_at = now + max(60.0, float(ttl_s))
         with self._lock, self._store.transaction():
             existing = self._store.fetchone(
                 "SELECT * FROM mesh_outbox WHERE client_msg_id = ?",
@@ -1820,6 +2080,8 @@ class MeshStateStore:
                     "session_id": str(existing["session_id"]),
                     "client_msg_id": str(existing["client_msg_id"]),
                     "status": str(existing["status"]),
+                    "op_kind": str(existing["op_kind"] or "message"),
+                    "expires_at": float(existing["expires_at"]) if existing["expires_at"] is not None else None,
                 }
             cnt_row = self._store.fetchone("SELECT COUNT(*) AS cnt FROM mesh_outbox")
             if cnt_row is not None and int(cnt_row["cnt"]) >= MAX_OUTBOX_ROWS:
@@ -1828,10 +2090,21 @@ class MeshStateStore:
                 """
                 INSERT INTO mesh_outbox (
                     outbox_id, target_node_id, session_id, client_msg_id,
-                    payload_json, status, attempts, last_error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'queued', 0, NULL, ?, ?)
+                    payload_json, op_kind, next_retry_at, backoff_s, expires_at,
+                    status, attempts, last_error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 2.0, ?, 'queued', 0, NULL, ?, ?)
                 """,
-                (oid, target_node_id, session_id, client_msg_id, json.dumps(payload, ensure_ascii=False), now, now),
+                (
+                    oid,
+                    target_node_id,
+                    session_id,
+                    client_msg_id,
+                    json.dumps(payload, ensure_ascii=False),
+                    kind,
+                    expires_at,
+                    now,
+                    now,
+                ),
             )
         return {
             "outbox_id": oid,
@@ -1839,9 +2112,18 @@ class MeshStateStore:
             "session_id": session_id,
             "client_msg_id": client_msg_id,
             "status": "queued",
+            "op_kind": kind,
+            "expires_at": expires_at,
         }
 
-    def list_outbox(self, *, target_node_id: str | None = None, status: str | None = "queued") -> list[dict[str, Any]]:
+    def list_outbox(
+        self,
+        *,
+        target_node_id: str | None = None,
+        status: str | None = "queued",
+        due_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        now = time.time()
         clauses: list[str] = []
         params: list[Any] = []
         if target_node_id is not None:
@@ -1850,8 +2132,24 @@ class MeshStateStore:
         if status is not None:
             clauses.append("status = ?")
             params.append(status)
+        if due_only:
+            clauses.append("COALESCE(next_retry_at, 0) <= ?")
+            params.append(now)
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-        with self._lock:
+        with self._lock, self._store.transaction():
+            if status in (None, "queued"):
+                self._store.execute(
+                    """
+                    UPDATE mesh_outbox
+                    SET status = 'dead_letter',
+                        last_error = COALESCE(last_error, 'expired'),
+                        updated_at = ?
+                    WHERE status = 'queued'
+                      AND expires_at IS NOT NULL
+                      AND expires_at <= ?
+                    """,
+                    (now, now),
+                )
             rows = self._store.fetchall(f"SELECT * FROM mesh_outbox {where} ORDER BY created_at ASC", tuple(params))
         return [
             {
@@ -1860,6 +2158,10 @@ class MeshStateStore:
                 "session_id": str(r["session_id"]),
                 "client_msg_id": str(r["client_msg_id"]),
                 "payload": json.loads(str(r["payload_json"])),
+                "op_kind": str(r["op_kind"] or "message"),
+                "next_retry_at": float(r["next_retry_at"] or 0.0),
+                "backoff_s": float(r["backoff_s"] or 2.0),
+                "expires_at": float(r["expires_at"]) if r["expires_at"] is not None else None,
                 "status": str(r["status"]),
                 "attempts": int(r["attempts"]),
                 "last_error": str(r["last_error"]) if r["last_error"] is not None else None,
@@ -1867,23 +2169,106 @@ class MeshStateStore:
             for r in rows
         ]
 
-    def mark_outbox(self, outbox_id: str, status: str, *, last_error: str | None = None) -> None:
+    def mark_outbox(
+        self,
+        outbox_id: str,
+        status: str,
+        *,
+        last_error: str | None = None,
+        defer_offline: bool = False,
+        max_attempts: int = MAX_OUTBOX_ATTEMPTS,
+    ) -> None:
         now = time.time()
         with self._lock, self._store.transaction():
+            if status == "delivered":
+                self._store.execute(
+                    """
+                    UPDATE mesh_outbox
+                    SET status = 'delivered',
+                        last_error = NULL,
+                        updated_at = ?
+                    WHERE outbox_id = ?
+                    """,
+                    (now, outbox_id),
+                )
+                return
+            row = self._store.fetchone(
+                "SELECT attempts, backoff_s, expires_at FROM mesh_outbox WHERE outbox_id = ?",
+                (outbox_id,),
+            )
+            if row is None:
+                return
+            cur_attempts = int(row["attempts"] or 0)
+            cur_backoff = float(row["backoff_s"] or 2.0)
+            exp_raw = row["expires_at"]
+            expired = exp_raw is not None and float(exp_raw) <= now
+            if defer_offline and status in ("queued", "failed"):
+                if expired:
+                    self._store.execute(
+                        """
+                        UPDATE mesh_outbox
+                        SET status = 'dead_letter',
+                            last_error = ?,
+                            updated_at = ?
+                        WHERE outbox_id = ?
+                        """,
+                        (last_error or "expired", now, outbox_id),
+                    )
+                    return
+                next_backoff = min(60.0, max(5.0, cur_backoff * 1.5))
+                next_retry_at = now + next_backoff
+                self._store.execute(
+                    """
+                    UPDATE mesh_outbox
+                    SET status = 'queued',
+                        backoff_s = ?,
+                        next_retry_at = ?,
+                        last_error = ?,
+                        updated_at = ?
+                    WHERE outbox_id = ?
+                    """,
+                    (next_backoff, next_retry_at, last_error, now, outbox_id),
+                )
+                return
+
+            next_attempts = cur_attempts + 1
+            if status == "queued":
+                final_status = "dead_letter" if (expired or next_attempts >= max(1, int(max_attempts))) else "queued"
+                next_backoff = min(300.0, max(2.0, cur_backoff * 2.0))
+                next_retry_at = now + next_backoff
+            else:
+                final_status = status
+                next_backoff = cur_backoff
+                next_retry_at = 0.0
             self._store.execute(
                 """
                 UPDATE mesh_outbox
-                SET status = CASE
-                        WHEN ? = 'queued' AND attempts + 1 >= ? THEN 'dead_letter'
-                        ELSE ?
-                    END,
-                    attempts = attempts + 1,
+                SET status = ?,
+                    attempts = ?,
+                    backoff_s = ?,
+                    next_retry_at = ?,
                     last_error = ?,
                     updated_at = ?
                 WHERE outbox_id = ?
                 """,
-                (status, MAX_OUTBOX_ATTEMPTS, status, last_error, now, outbox_id),
+                (final_status, next_attempts, next_backoff, next_retry_at, last_error, now, outbox_id),
             )
+
+    def reset_outbox_backoff_for_peer(self, target_node_id: str) -> int:
+        now = time.time()
+        with self._lock, self._store.transaction():
+            cur = self._store.execute(
+                """
+                UPDATE mesh_outbox
+                SET next_retry_at = 0.0,
+                    backoff_s = 2.0,
+                    updated_at = ?
+                WHERE target_node_id = ?
+                  AND status = 'queued'
+                """,
+                (now, target_node_id),
+            )
+            return int(cur.rowcount or 0)
 
     def _prune_outbox_locked(self, *, now: float | None = None, max_age_s: float = 7 * 86400.0) -> int:
         ts = time.time() if now is None else now

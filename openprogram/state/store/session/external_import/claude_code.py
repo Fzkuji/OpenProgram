@@ -31,8 +31,11 @@ import glob
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+from . import _fast_json
 
 from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn
 from .sanitize import clean_user_text, is_command
@@ -158,16 +161,20 @@ def cwd_after(record: dict[str, Any], cwd: Optional[str]) -> Optional[str]:
 
 
 def _records(path: Path) -> Iterator[dict[str, Any]]:
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    yielded = 0
+    with open(path, "rb") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
+                record = _fast_json.loads(line)
+            except (ValueError, UnicodeDecodeError):
                 continue
             if isinstance(record, dict):
+                yielded += 1
+                if (yielded & 255) == 0:
+                    time.sleep(0)
                 yield record
 
 
@@ -184,8 +191,8 @@ def _title_from(record: dict[str, Any], titles: dict[str, str]) -> None:
 def _absorb(raw: bytes, scan: dict[str, Any]) -> None:
     """Take title, cwd and the first user message from one record line."""
     try:
-        record = json.loads(raw.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
+        record = _fast_json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
         return
     if not isinstance(record, dict):
         return

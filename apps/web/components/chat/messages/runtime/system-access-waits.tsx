@@ -19,6 +19,34 @@ const SYSTEM_ACCESS_WAITS = "system_access.waits";
 
 type AccessWait = SystemAccessWait;
 
+function sameCapabilities(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameWaits(a: readonly AccessWait[], b: readonly AccessWait[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.wait_id !== right.wait_id
+      || left.session_id !== right.session_id
+      || left.execution_id !== right.execution_id
+      || left.target_app !== right.target_app
+      || !sameCapabilities(left.required_capabilities, right.required_capabilities)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** This is a projection of worker-owned waits. It never dispatches a task. */
 export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
   const [waits, setWaits] = useState<AccessWait[]>([]);
@@ -31,7 +59,7 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
   useEffect(() => {
     const restored = sessionId ? rememberedSystemAccessWaits(sessionId) : [];
     const liveRestored = sessionId ? takeLiveSystemAccessWaits(sessionId) : [];
-    setWaits(restored);
+    setWaits((prev) => (sameWaits(prev, restored) ? prev : restored));
     live.current.clear();
     verified.current.clear();
     for (const wait of liveRestored) live.current.add(wait.wait_id);
@@ -67,7 +95,7 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
               verified.current.delete(previous.wait_id);
             }
           }
-          setWaits(owned);
+          setWaits((prev) => (sameWaits(prev, owned) ? prev : owned));
         }
       } catch { /* Keep the last known wait; a failed read is not resolution. */ }
     }
@@ -90,7 +118,10 @@ export function SystemAccessWaits({ sessionId }: { sessionId: string | null }) {
         forgetSystemAccessWait(data);
         live.current.delete(data.wait_id);
         verified.current.delete(data.wait_id);
-        setWaits(previous => previous.filter(wait => wait.wait_id !== data.wait_id));
+        setWaits((previous) => {
+          const next = previous.filter((wait) => wait.wait_id !== data.wait_id);
+          return next.length === previous.length ? previous : next;
+        });
       }
       void refresh();
     }

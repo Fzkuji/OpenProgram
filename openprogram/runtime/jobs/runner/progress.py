@@ -508,7 +508,7 @@ class ProgressOperations:
                     branch_cfg = config_for_branch(sess_row, caller_branch or sess_row.get("active_branch_id"))
                     deliver_agent_id = str(branch_cfg.get("agent_id") or sess_row.get("agent_id") or deliver_agent_id)
                 except Exception:  # noqa: BLE001 - fall back to recorded agent id
-                    pass
+                    shared._log.debug("failed resolving branch agent_id for session %s", deliver_session, exc_info=True)
                 req = TurnRequest(
                     **({"branch_id": caller_branch} if caller_branch else {}),
                     session_id=deliver_session,

@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from openprogram.models.providers.types import (
@@ -472,6 +473,206 @@ async def _run_tool_gate(before_ev: Any) -> tuple[str | None, str | None]:
     return decide_tool_gate(before_ev), None
 
 
+@dataclass
+class _SpeculativeEntry:
+    tool_name: str
+    args_digest: str
+    task: asyncio.Task[AgentToolResult | None]
+
+
+class SpeculativeReadPool:
+    """Overlap read-only tool execution with the remainder of a streaming LLM turn.
+
+    Only pure parallel-read calls whose approvals and ``tool.before`` gates pass
+    without prompting execute speculatively. Any non-read-only, mutating, or
+    unresolvable call poisons the pool for subsequent calls in the same message
+    so reads after a potential mutation wait for execution order.
+    """
+
+    def __init__(
+        self,
+        tools: list[AgentTool] | None,
+        *,
+        cancel_event: asyncio.Event | None = None,
+        max_concurrent: int = _MAX_PARALLEL_READ_TOOLS,
+    ) -> None:
+        self._tools: list[AgentTool] = list(tools or [])
+        self._cancel_event = cancel_event
+        self._semaphore = asyncio.Semaphore(max(1, min(max_concurrent, _MAX_PARALLEL_READ_TOOLS)))
+        self._entries: dict[str, _SpeculativeEntry] = {}
+        self._poisoned: bool = False
+
+    @classmethod
+    def is_enabled(cls) -> bool:
+        raw = os.environ.get("OPENPROGRAM_SPECULATIVE_READS", "").strip().lower()
+        return raw not in {"0", "false", "off", "no"}
+
+    @property
+    def has_entries(self) -> bool:
+        return bool(self._entries)
+
+    def reset(self) -> None:
+        self._entries.clear()
+        self._poisoned = False
+
+    def maybe_submit(self, tool_call: ToolCall) -> bool:
+        if self._poisoned or not self.is_enabled():
+            return False
+        if self._cancel_event is not None and self._cancel_event.is_set():
+            self._poisoned = True
+            return False
+        call_id = getattr(tool_call, "id", None)
+        if not call_id or call_id in self._entries:
+            return False
+
+        tool, call_args = _resolve_called_tool(self._tools, tool_call)
+        if tool is None:
+            self._poisoned = True
+            return False
+
+        from openprogram.models.providers.types import Tool as AiTool
+
+        try:
+            validated_args = validate_tool_arguments(
+                AiTool(name=tool.name, description=tool.description, parameters=tool.parameters),
+                tool_call.model_copy(update={"arguments": call_args}),
+            )
+        except Exception:
+            self._poisoned = True
+            return False
+
+        from openprogram.runtime.agent.loop.tool_cache import _canonical_args, is_mutating_tool
+
+        if (
+            is_mutating_tool(tool.name)
+            or getattr(tool, "task_effect", None) is not None
+            or not _is_parallel_read_only(tool, validated_args)
+        ):
+            self._poisoned = True
+            return False
+
+        req_app = getattr(tool, "requires_approval", None)
+        try:
+            if callable(req_app) and req_app(validated_args):
+                return False
+            if not callable(req_app) and req_app:
+                return False
+        except Exception:
+            return False
+
+        if getattr(tool, "_permission_managed", False):
+            try:
+                from openprogram.runtime.agent.turns.request import get_turn_request
+                from openprogram.runtime.permissions import permission_decision
+
+                verdict = permission_decision(tool, get_turn_request(), validated_args)
+                if getattr(verdict, "outcome", None) != "allow":
+                    return False
+            except Exception:
+                return False
+            manifest = getattr(tool, "_interaction_manifest", None)
+            if callable(manifest):
+                try:
+                    if manifest(call_id, validated_args) is not None:
+                        return False
+                except Exception:
+                    return False
+
+        if len(self._entries) >= _MAX_PARALLEL_READ_TOOLS:
+            return False
+
+        args_snapshot = dict(call_args) if isinstance(call_args, dict) else call_args
+        args_digest = _canonical_args(validated_args)
+
+        async def _run_speculative() -> AgentToolResult | None:
+            before_ev = make_event(
+                "tool.before",
+                "agent",
+                {"tool": tool.name, "tool_call_id": call_id, "args": args_snapshot},
+            )
+            gate_denial, _ = await _run_tool_gate(before_ev)
+            if gate_denial is not None:
+                return None
+            from openprogram.runtime.events.hook_protocol import get_hook_directives
+
+            if get_hook_directives(before_ev):
+                return None
+            async with self._semaphore:
+                if self._cancel_event is not None and self._cancel_event.is_set():
+                    return None
+                timeout = _job_operation_timeout(None)
+                operation = tool.execute(
+                    call_id, validated_args, self._cancel_event, lambda *_a, **_kw: None,
+                )
+                res = (
+                    await operation
+                    if timeout is None
+                    else await asyncio.wait_for(operation, timeout=timeout)
+                )
+                return res if isinstance(res, AgentToolResult) else None
+
+        async def _guarded() -> AgentToolResult | None:
+            try:
+                return await _run_speculative()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _log.debug(
+                    "Speculative read failed for %s (%s); will rerun on dispatch",
+                    tool.name,
+                    call_id,
+                    exc_info=True,
+                )
+                return None
+
+        task = asyncio.create_task(_guarded(), name=f"spec_read:{tool.name}:{call_id[:12]}")
+        self._entries[call_id] = _SpeculativeEntry(
+            tool_name=tool.name,
+            args_digest=args_digest,
+            task=task,
+        )
+        return True
+
+    async def consume(
+        self,
+        call_id: str,
+        tool_name: str,
+        validated_args: Any,
+    ) -> AgentToolResult | None:
+        entry = self._entries.pop(call_id, None)
+        if entry is None:
+            return None
+        from openprogram.runtime.agent.loop.tool_cache import _canonical_args
+
+        if entry.tool_name != tool_name or entry.args_digest != _canonical_args(validated_args):
+            if not entry.task.done():
+                entry.task.cancel()
+            return None
+        try:
+            result = await entry.task
+        except asyncio.CancelledError:
+            if self._cancel_event is not None and self._cancel_event.is_set():
+                raise
+            return None
+        except Exception:
+            _log.debug("Speculative read wait failed for %s (%s)", tool_name, call_id, exc_info=True)
+            return None
+        if result is None or getattr(result, "is_error", False):
+            return None
+        return result
+
+    async def cancel_all(self) -> None:
+        entries = list(self._entries.values())
+        self._entries.clear()
+        pending: list[asyncio.Task[Any]] = []
+        for entry in entries:
+            if not entry.task.done():
+                entry.task.cancel()
+                pending.append(entry.task)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
 async def _execute_tool_calls(*args: Any, context_window: int | None = None,
                               tool_output_weight: int | None = None,
                               history: Any = None,
@@ -499,9 +700,12 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
         tool_output_weight,
         occupancy_ratio=occupancy_ratio,
     )
+    speculative_pool = kwargs.get("speculative_pool")
     try:
         return await _dispatch_tool_calls(*args, attached=attached_paths(history), loaded=loaded, **kwargs)
     finally:
+        if speculative_pool is not None:
+            await speculative_pool.cancel_all()
         _spill.reset_window(window_token)
 
 
@@ -518,6 +722,7 @@ async def _dispatch_tool_calls(
     round_id: str | None = None,
     attached: set[str] | None = None,
     loaded: dict[str, dict[str, Any]] | None = None,
+    speculative_pool: SpeculativeReadPool | None = None,
 ) -> dict[str, Any]:
     """
     Execute tool calls from an assistant message.
@@ -958,14 +1163,22 @@ async def _dispatch_tool_calls(
                         else await asyncio.wait_for(operation, timeout=timeout)
                     )
             else:
-                operation = tool.execute(
-                    tool_call.id, validated_args, cancel_event, on_update,
+                spec_hit = (
+                    await speculative_pool.consume(tool_call.id, tool.name, validated_args)
+                    if speculative_pool is not None and meta["parallel_safe"]
+                    else None
                 )
-                result = (
-                    await operation
-                    if timeout is None
-                    else await asyncio.wait_for(operation, timeout=timeout)
-                )
+                if spec_hit is not None:
+                    result = spec_hit
+                else:
+                    operation = tool.execute(
+                        tool_call.id, validated_args, cancel_event, on_update,
+                    )
+                    result = (
+                        await operation
+                        if timeout is None
+                        else await asyncio.wait_for(operation, timeout=timeout)
+                    )
                 if cacheable and result is not None and not result.is_error:
                     cache.put(cache_session_id, tool.name, validated_args, result)
             if is_mutating_tool(tool_call.name) or not meta["parallel_safe"]:
@@ -1279,6 +1492,9 @@ async def _dispatch_tool_calls(
     # A pause owns its checkpoint; leave its pending input for continuation.
     if not hook_stopped and not stop_at_safe_point and get_steering_messages:
         steering_messages = await get_steering_messages() or None
+
+    if speculative_pool is not None:
+        await speculative_pool.cancel_all()
 
     return {
         "tool_results": results, "steering_messages": steering_messages,

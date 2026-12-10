@@ -100,7 +100,7 @@ def register(app):
             raise
 
     @app.get("/api/applications")
-    async def listing():
+    def listing():
         from openprogram.programs._host.registry import builtin_application_states
         return {"applications": catalog.installed(), "builtin": builtin_application_states()}
 

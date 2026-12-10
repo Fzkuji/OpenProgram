@@ -48,11 +48,8 @@ MeshRelayRpcHook = Callable[
     [str, str, str, dict[str, Any] | None, float],
     tuple[int, dict[str, Any]] | None,
 ]
-# Signature: (node_id, prompt, session_id, project_id, agent_name) -> dict
-MeshSubagentRunnerHook = Callable[
-    [str, str, str, str, str],
-    dict[str, Any],
-]
+# Signature: (node_id, prompt, session_id, project_id, agent_name[, *, timeout_s, on_frame]) -> dict
+MeshSubagentRunnerHook = Callable[..., dict[str, Any]]
 
 _RPC_HOOK_LOCK = threading.Lock()
 _RELAY_RPC_HOOK: MeshRelayRpcHook | None = None

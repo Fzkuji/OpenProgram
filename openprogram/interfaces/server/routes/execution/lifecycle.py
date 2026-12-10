@@ -278,7 +278,7 @@ def register(app):
         return await _revision(request, body or {}, "revision.draft.create")
 
     @app.get("/api/execution/command/{command_id}")
-    async def api_execution_command(command_id: str, request: Request):
+    def api_execution_command(command_id: str, request: Request):
         """One control command's current state, for confirming it by id.
 
         A client that submitted a command (a steer, say) reads its status
@@ -297,7 +297,7 @@ def register(app):
         return JSONResponse({**update, "data": {"command": update["command"]}})
 
     @app.post("/api/execution/command/{command_id}/withdraw")
-    async def api_execution_command_withdraw(command_id: str, request: Request):
+    def api_execution_command_withdraw(command_id: str, request: Request):
         """Take back a steer that has not reached its turn.
 
         A steer waits, accepted, for the turn's next safe point; until then
@@ -347,7 +347,7 @@ def register(app):
         )
 
     @app.get("/api/execution/{execution_id}/debugger")
-    async def api_execution_debugger_state(execution_id: str, request: Request):
+    def api_execution_debugger_state(execution_id: str, request: Request):
         """Return the canonical inspection state for one execution.
 
         The debugger needs the immutable checkpoint history, unresolved
@@ -441,7 +441,7 @@ def register(app):
         })
 
     @app.get("/api/execution/{execution_id}/audit")
-    async def api_execution_audit(execution_id: str, request: Request):
+    def api_execution_audit(execution_id: str, request: Request):
         from openprogram.runtime.execution import default_store
 
         store = default_store()

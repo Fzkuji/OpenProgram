@@ -12,7 +12,7 @@ import { useEffect } from "react";
 
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/change-bus";
-import type { WorktreeRow } from "./worktree-model";
+import { branchWorktree, type WorktreeRow } from "./worktree-model";
 
 interface SessionWorktrees {
   sourceRepo: string | null;
@@ -65,9 +65,7 @@ function listen(): void {
   });
 }
 
-/** The conversation's worktrees; read on first use and kept current. */
-export function useSessionWorktrees(sessionId: string | null): SessionWorktrees {
-  const value = useWorktreesStore((s) => (sessionId ? s.bySession[sessionId] : undefined));
+function useEnsureSessionWorktrees(sessionId: string | null): void {
   useEffect(() => {
     activeSessionId = sessionId;
     if (!sessionId) return;
@@ -76,7 +74,20 @@ export function useSessionWorktrees(sessionId: string | null): SessionWorktrees 
       void refreshSessionWorktrees(sessionId);
     }
   }, [sessionId]);
+}
+
+/** The conversation's worktrees; read on first use and kept current. */
+export function useSessionWorktrees(sessionId: string | null): SessionWorktrees {
+  const value = useWorktreesStore((s) => (sessionId ? s.bySession[sessionId] : undefined));
+  useEnsureSessionWorktrees(sessionId);
   return value ?? EMPTY;
+}
+
+/** Only the active branch's worktree row, avoiding re-renders when a load finishes empty. */
+export function useBranchWorktree(sessionId: string | null, branchId: string | null): WorktreeRow | null {
+  const row = useWorktreesStore((s) => (sessionId ? branchWorktree(s.bySession[sessionId]?.rows ?? EMPTY.rows, branchId) : null));
+  useEnsureSessionWorktrees(sessionId);
+  return row;
 }
 
 type Reply = { worktree_id?: string | null; status?: string | null; error?: string | null };

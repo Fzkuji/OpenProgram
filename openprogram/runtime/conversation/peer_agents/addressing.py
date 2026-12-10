@@ -330,7 +330,7 @@ def addressable_conversation(session: dict | None) -> bool:
             if is_harness_provider(str(provider)):
                 return True
         except Exception:  # noqa: BLE001
-            pass
+            _log.debug("failed checking harness provider %s", provider, exc_info=True)
     return False
 
 

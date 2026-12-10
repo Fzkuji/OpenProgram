@@ -38,8 +38,8 @@ def test_tracked_tests_use_the_declared_top_level_categories() -> None:
     assert misplaced == []
 
 
-def _unit_dependency_violations(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+def _unit_dependency_violations_from_source(source: str) -> set[str]:
+    tree = ast.parse(source)
     aliases: dict[str, str] = {}
     violations: set[str] = set()
 
@@ -209,6 +209,10 @@ def _unit_dependency_violations(path: Path) -> set[str]:
             if qualified_name(node.target) == "threading.Thread":
                 violations.add("threading.Thread")
     return violations
+
+
+def _unit_dependency_violations(path: Path) -> set[str]:
+    return _unit_dependency_violations_from_source(path.read_text(encoding="utf-8"))
 
 
 def test_unit_tests_do_not_depend_on_component_resources() -> None:

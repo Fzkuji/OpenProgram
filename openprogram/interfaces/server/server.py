@@ -1045,7 +1045,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 from openprogram.models.gateway.attribution import root_paths
                 await asyncio.to_thread(root_paths)
             except Exception:  # noqa: BLE001 - best-effort warm-up
-                pass
+                logger.debug("attribution root_paths warm-up failed", exc_info=True)
             try:
                 from openprogram.interfaces.server.routes.files.office_assets import office_editor
                 _office = office_editor()
@@ -1057,14 +1057,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
                         target=_office.load, daemon=True, name="office-pack-verify",
                     ).start()
             except Exception:  # noqa: BLE001 - best-effort warm-up
-                pass
+                logger.debug("office pack verification warm-up failed", exc_info=True)
             from openprogram.models.usage.harnesses import start_warm_scan
             start_warm_scan()
             try:
                 from openprogram.runtime.harnesses.claude_code.client import _login_dirs
                 await asyncio.to_thread(_login_dirs)
             except Exception:  # noqa: BLE001 - best-effort warm-up
-                pass
+                logger.debug("claude_code login_dirs warm-up failed", exc_info=True)
             from openprogram.runtime.harnesses.models import warm_all
             warm_all()
             from openprogram.interfaces.server.optional_features import update_outdated_later

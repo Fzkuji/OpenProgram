@@ -111,7 +111,7 @@ def register(app) -> None:
         })
 
     @app.get("/api/file-read")
-    async def file_read(path: str, root: str | None = None,
+    def file_read(path: str, root: str | None = None,
                         session_id: str = ""):
         """Read a single file as text.
 
@@ -173,7 +173,7 @@ def register(app) -> None:
         })
 
     @app.get("/api/file-raw")
-    async def file_raw(path: str, session_id: str = ""):
+    def file_raw(path: str, session_id: str = ""):
         """Raw bytes of an absolute path inside the attachment roots.
 
         Response headers mirror ``/files/raw``: untrusted bytes, so
@@ -207,7 +207,7 @@ def register(app) -> None:
                             filename=target.name, headers=headers)
 
     @app.get("/api/file-page")
-    async def file_page(path: str, session_id: str = "", project_id: str = ""):
+    def file_page(path: str, session_id: str = "", project_id: str = ""):
         """An HTML file as a page for the chat card's thumbnail frame or web preview.
 
         ``/api/file-raw`` serves HTML as an inert download, and a
@@ -247,7 +247,7 @@ def register(app) -> None:
         })
 
     @app.post("/api/file-reveal")
-    async def file_reveal(path: str, session_id: str = ""):
+    def file_reveal(path: str, session_id: str = ""):
         """Select an absolute path inside the attachment roots in the
         worker machine's file manager — the chat file card's "Reveal in
         Finder". Same root check as ``/api/file-raw``; it only shows the

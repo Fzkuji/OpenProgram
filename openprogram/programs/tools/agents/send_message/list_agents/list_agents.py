@@ -10,12 +10,16 @@ Design: docs/reference/design/runtime/collaboration/agent-collaboration.html (C2
 """
 from __future__ import annotations
 
+import logging
+
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.agents.send_message.shared import (
     _db,
     _last_text,
 )
 from openprogram.programs._authoring.helpers import current_session_id
+
+_log = logging.getLogger(__name__)
 
 
 _DESCRIPTION = (
@@ -87,7 +91,7 @@ def _session_harness(db, row: dict) -> tuple[str, str]:
             if isinstance(loaded, dict):
                 full = loaded
         except Exception:
-            pass
+            _log.debug("failed loading full session row %s", sid, exc_info=True)
     model = ""
     try:
         from openprogram.runtime.harnesses import HARNESS_IDS
@@ -105,7 +109,7 @@ def _session_harness(db, row: dict) -> tuple[str, str]:
             if norm and norm != "openprogram":
                 return norm, model
     except Exception:
-        pass
+        _log.debug("failed resolving harness from branch config for %s", sid, exc_info=True)
     src_norm = _normalize_harness_name(str(full.get("source") or ""))
     if src_norm in _HARNESS_ALIASES and src_norm != "openprogram":
         return src_norm, model
@@ -383,7 +387,7 @@ def _list_agents_impl(
             if harness_filter != "codex":
                 app_sync.sync(store=db)
         except Exception:
-            pass
+            _log.debug("external session sync failed (harness_filter=%s)", harness_filter, exc_info=True)
 
     if scope != "all":
         # "session" (default) lists the live branches; "archived" lists
@@ -454,7 +458,7 @@ def _list_agents_impl(
                     if b.get("name"):
                         haystack.append(str(b["name"]).casefold())
             except Exception:
-                pass
+                _log.debug("failed listing branches for session %s", sid, exc_info=True)
             if not any(query_filter in part for part in haystack if part):
                 continue
         matched.append((r, sess_harness, sess_model, sess_busy, cwd))

@@ -2,11 +2,17 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useReducedMotion } from "framer-motion";
-import { useAgents } from "@/lib/agents/agents-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { AGENTS_KEY } from "@/lib/agents/agents-query";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { botTimeLine } from "@/lib/chat/transcript/bot-view";
 import { useTranslation } from "@/lib/i18n";
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 const FADE_MS = 270;
 /** The fold starts while the steps are still fading, and the time labels
@@ -112,19 +118,51 @@ export function useBotViewTransition(
   const labelledRows = useRef<ReadonlyMap<string, number>>(new Map());
   const markerRef = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(target);
-  const reducedMotion = useReducedMotion() ?? false;
+  const queryClient = useQueryClient();
   const { locale, text } = useTranslation();
   const timeLine = (id: string, at: number) =>
     botTimeLine(selectViewRows(sessionId)(useSessionStore.getState())[id], at, new Date(), locale, text);
-  const agentsLoaded = useAgents().data !== undefined;
-  const conversationKnown = useSessionStore((state) => Boolean(sessionId && state.conversations?.[sessionId]));
+  const readAgentsLoaded = () => queryClient.getQueryData(AGENTS_KEY) !== undefined;
+  const readConversationKnown = (sid: string | null) =>
+    Boolean(sid && useSessionStore.getState().conversations?.[sid]);
   const opened = useRef({ sessionId, at: performance.now() });
   // What the view could rest on before this commit: data that lands in the
   // same commit as a change explains that change, so it is loading.
-  const settled = useRef({ agentsLoaded, conversationKnown });
+  const settled = useRef({
+    agentsLoaded: readAgentsLoaded(),
+    conversationKnown: readConversationKnown(sessionId),
+  });
   const moving = useRef<{ root: HTMLElement; animations: Animation[]; standIns: HTMLElement[] } | null>(null);
   const entering = useRef(false);
   const run = useRef(0);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        settled.current = {
+          agentsLoaded: queryClient.getQueryData(AGENTS_KEY) !== undefined,
+          conversationKnown: Boolean(sessionId && useSessionStore.getState().conversations?.[sessionId]),
+        };
+      }, 0);
+    };
+    const offQuery = queryClient.getQueryCache().subscribe((event) => {
+      if (event?.query?.queryKey?.[0] === AGENTS_KEY[0]) schedule();
+    });
+    const offStore = useSessionStore.subscribe((state, prev) => {
+      if (!sessionId) return;
+      if (Boolean(state.conversations?.[sessionId]) !== Boolean(prev.conversations?.[sessionId])) {
+        schedule();
+      }
+    });
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      offQuery();
+      offStore();
+    };
+  }, [queryClient, sessionId]);
 
   const stopMoving = () => {
     const current = moving.current;
@@ -140,13 +178,19 @@ export function useBotViewTransition(
     const sameSession = opened.current.sessionId === sessionId;
     if (!sameSession) opened.current = { sessionId, at: performance.now() };
     const before = settled.current;
-    settled.current = { agentsLoaded, conversationKnown };
+    settled.current = {
+      agentsLoaded: queryClient.getQueryData(AGENTS_KEY) !== undefined,
+      conversationKnown: Boolean(sessionId && useSessionStore.getState().conversations?.[sessionId]),
+    };
     const token = ++run.current;
     stopMoving();
     if (target === shown) return;
     const root = markerRef.current?.parentElement ?? null;
     const plays = root !== null && playsBotSwitch({
-      sameSession, reducedMotion, agentsLoaded: before.agentsLoaded, conversationKnown: before.conversationKnown,
+      sameSession,
+      reducedMotion: prefersReducedMotion(),
+      agentsLoaded: before.agentsLoaded,
+      conversationKnown: before.conversationKnown,
       msSinceOpened: performance.now() - opened.current.at,
     });
     if (!plays) { entering.current = false; setShown(target); return; }
@@ -163,7 +207,7 @@ export function useBotViewTransition(
       // The chat rows take over in this same frame; only then may the look go.
       flushSync(() => setShown(true));
     }, () => undefined);
-  }, [sessionId, target, shown, agentsLoaded, conversationKnown, reducedMotion]);
+  }, [sessionId, target, shown]);
 
   // Back to the normal rows: they start in the chat look with the steps shut.
   useLayoutEffect(() => {

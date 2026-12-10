@@ -100,6 +100,8 @@ class ControlPlaneDaemons:
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._inflight_swarms: set[str] = set()
         self._inflight_batches: set[str] = set()
+        self._last_wake_flush: dict[str, float] = {}
+        self._p2p_bound: Any = None
 
     def active_jobs_count(self) -> int:
         with self._jobs_lock:
@@ -626,6 +628,41 @@ class ControlPlaneDaemons:
         except Exception:
             return None
 
+    async def _handle_peer_wakeup(self, peer_node_id: str, reason: str) -> None:
+        coord = await asyncio.to_thread(self._resolve_mesh_coordinator)
+        if coord is None:
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(coord.store().reset_outbox_backoff_for_peer, peer_node_id)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(coord.flush_outbox(peer_node_id, force_due=True), timeout=10.0)
+        with contextlib.suppress(Exception):
+            from openprogram.operations.mesh.workspace_sync import sync_all_workspace_pairs
+
+            await asyncio.wait_for(sync_all_workspace_pairs(coord), timeout=10.0)
+
+    def _on_peer_reachable_cb(self, peer_node_id: str, reason: str) -> None:
+        if self._stop_event.is_set() or self._loop is None or self._loop.is_closed():
+            return
+        now = time.monotonic()
+        with self._lifecycle_lock:
+            if (now - self._last_wake_flush.get(peer_node_id, -1e9)) < 3.0:
+                return
+            if len(self._last_wake_flush) >= 256:
+                oldest_key = min(self._last_wake_flush, key=self._last_wake_flush.__getitem__)
+                self._last_wake_flush.pop(oldest_key, None)
+            self._last_wake_flush[peer_node_id] = now
+
+        def _schedule() -> None:
+            if self._stop_event.is_set() or len(self._active_tasks) >= 32:
+                return
+            task = asyncio.create_task(self._handle_peer_wakeup(peer_node_id, reason))
+            self._active_tasks.add(task)
+            task.add_done_callback(self._active_tasks.discard)
+
+        with contextlib.suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(_schedule)
+
     async def _sync_mesh_if_due(self) -> tuple[int, int, int, int, int, list[str]]:
         now = self._clock()
         if (now - self._last_mesh_sync) < self.mesh_sync_interval_s:
@@ -726,6 +763,27 @@ class ControlPlaneDaemons:
             _log.debug("mesh LAN beacon announce skipped", exc_info=True)
         if os.environ.get("OPENPROGRAM_DISABLE_P2P_AUTOSTART") != "1":
             try:
+                from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
+
+                cur_loop = asyncio.get_running_loop()
+
+                def _push_continuity_p2p(ev_payload: dict[str, Any]) -> None:
+                    if cur_loop.is_closed() or self._stop_event.is_set():
+                        return
+
+                    def _schedule() -> None:
+                        if cur_loop.is_closed() or self._stop_event.is_set() or len(self._active_tasks) >= 32:
+                            return
+                        task = cur_loop.create_task(coord.broadcast_continuity_push(ev_payload, timeout_s=1.5))
+                        self._track_task(task)
+
+                    with contextlib.suppress(RuntimeError):
+                        cur_loop.call_soon_threadsafe(_schedule)
+
+                register_p2p_continuity_pusher(_push_continuity_p2p)
+            except Exception:
+                _log.debug("mesh P2P continuity pusher bind skipped", exc_info=True)
+            try:
                 from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
 
                 rpc = coord.get_relay_rpc() if hasattr(coord, "get_relay_rpc") else None
@@ -736,6 +794,12 @@ class ControlPlaneDaemons:
                         rpc.attach_p2p_transport(p2p)
                     if p2p.local_port <= 0:
                         await p2p.start()
+                    if self._p2p_bound is not p2p and hasattr(p2p, "set_on_peer_reachable"):
+                        if self._p2p_bound is not None and hasattr(self._p2p_bound, "set_on_peer_reachable"):
+                            with contextlib.suppress(Exception):
+                                self._p2p_bound.set_on_peer_reachable(None)
+                        p2p.set_on_peer_reachable(self._on_peer_reachable_cb)
+                        self._p2p_bound = p2p
                     await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
                     if (now - self._last_p2p_probe) >= self.p2p_probe_interval_s:
                         self._last_p2p_probe = now
@@ -812,10 +876,15 @@ class ControlPlaneDaemons:
                     continue
         finally:
             with contextlib.suppress(Exception):
+                if self._p2p_bound is not None and hasattr(self._p2p_bound, "set_on_peer_reachable"):
+                    self._p2p_bound.set_on_peer_reachable(None)
+                self._p2p_bound = None
                 from openprogram.host.backend.mesh import register_mesh_sync_trigger
+                from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
                 from openprogram.operations.mesh.workspace_watcher import stop_mesh_workspace_watcher
 
                 register_mesh_sync_trigger(None)
+                register_p2p_continuity_pusher(None)
                 await stop_mesh_workspace_watcher()
             await self.drain_active_tasks(timeout_s=2.0)
             self._async_stop = None

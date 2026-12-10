@@ -10,16 +10,15 @@
  */
 import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
-import { useSessionWorktrees } from "@/lib/worktrees/session-worktrees";
-import { branchWorktree, markerText } from "@/lib/worktrees/worktree-model";
+import { useBranchWorktree } from "@/lib/worktrees/session-worktrees";
+import { markerText } from "@/lib/worktrees/worktree-model";
 
 export function WorktreeBranchMarker({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
   const branchId = useSessionStore((s) => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
-  const { rows } = useSessionWorktrees(sessionId);
-  const row = sessionId ? branchWorktree(rows, branchId) : null;
+  const row = useBranchWorktree(sessionId, branchId);
   if (!row) return null;
   return (
     <div className="agent-branch-banner" data-worktree-marker={row.status}>

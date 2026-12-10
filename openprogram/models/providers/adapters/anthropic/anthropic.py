@@ -539,19 +539,27 @@ def _build_messages(
                     if text:
                         content_blocks.append({"type": "text", "text": text})
                 elif isinstance(block, ThinkingContent):
+                    sig = str(getattr(block, "thinking_signature", None) or "").strip()
                     if getattr(block, "redacted", False):
-                        # Redacted block: send back as redacted_thinking with opaque data
-                        content_blocks.append({
-                            "type": "redacted_thinking",
-                            "data": block.thinking_signature or "",
-                        })
+                        # Redacted block: send back only when opaque data is present
+                        if sig:
+                            content_blocks.append({
+                                "type": "redacted_thinking",
+                                "data": sig,
+                            })
                     elif not block.thinking.strip():
                         pass  # Skip empty thinking blocks
-                    else:
+                    elif sig:
                         content_blocks.append({
                             "type": "thinking",
                             "thinking": block.thinking,
-                            "signature": block.thinking_signature or "",
+                            "signature": sig,
+                        })
+                    else:
+                        # Un-signed interrupted/failover thought: degrade cleanly so Anthropic accepts it.
+                        content_blocks.append({
+                            "type": "text",
+                            "text": f"<thought>\n{sanitize_surrogates(block.thinking)}\n</thought>",
                         })
                 elif isinstance(block, ToolCall):
                     tc_name = block.name
@@ -919,15 +927,21 @@ async def stream_simple(
             params["thinking"] = {"type": "adaptive"}
             params["output_config"] = {"effort": effort}
         else:
+            from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
+
             spec = get_thinking_spec(model.provider or "anthropic")
             budget = (spec.get("budget_map") or {}).get(opts.reasoning, 8192)
             if hasattr(opts, "thinking_budgets") and opts.thinking_budgets:
                 custom = getattr(opts.thinking_budgets, opts.reasoning, None)
                 if custom is not None:
                     budget = custom
-            params["thinking"] = {"type": "enabled", "budget_tokens": budget}
-            if budget and max_tokens <= budget:
-                raise ValueError("Output token limit must exceed the thinking budget")
+            eff_max, eff_budget = fit_thinking_budget_and_max_tokens(
+                max_tokens, model.max_tokens or max_tokens, int(budget or 0)
+            )
+            params["max_tokens"] = eff_max
+            max_tokens = eff_max
+            if eff_budget > 0:
+                params["thinking"] = {"type": "enabled", "budget_tokens": eff_budget}
 
     if opts.response_format is not None:
         params.setdefault("output_config", {})["format"] = {

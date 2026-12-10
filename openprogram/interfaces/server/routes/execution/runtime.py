@@ -249,7 +249,7 @@ def build_agent_settings_payload(
 
 def register(app):
     @app.get("/api/providers")
-    async def get_providers():
+    def get_providers():
         from openprogram.interfaces.server import server as _s
         return JSONResponse(content=_s._list_providers())
 
@@ -474,7 +474,8 @@ def register(app):
                 init_providers=False,
             )
         else:
-            content = build_agent_settings_payload(
+            content = await asyncio.to_thread(
+                build_agent_settings_payload,
                 _s,
                 session_id=None,
                 branch_id=branch_id,

@@ -31,6 +31,7 @@ tmp/
 # Frontend dependency/build artifacts
 node_modules/
 apps/web/.next/
+apps/web/out-profiling/
 apps/web/next-env.d.ts
 apps/web/tsconfig.tsbuildinfo
 # Generated Node fixture bundles and runners (not tracked source).
@@ -65,6 +66,7 @@ openprogram/webui/programs_meta.json
 .superpowers/
 docs/_site/
 docs/_site.tmp/
+docs/_site.old/
 docs/_site.build.lock
 merge-x/
 

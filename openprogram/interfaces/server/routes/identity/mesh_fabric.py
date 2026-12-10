@@ -937,6 +937,24 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": str(exc)}, status_code=403)
         except (ValueError, _BadMeshInput) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        if (
+            peer is None
+            and tun.get("token")
+            and (bool(body.get("bind_local")) or body.get("local_bind_port") is not None)
+        ):
+            try:
+                req_bind = _parse_int(body.get("local_bind_port"), 0, minimum=0, maximum=65535)
+                bound_port = await get_mesh_port_tunnel_manager().start_local_listener(
+                    coord,
+                    tunnel_id=str(tun["tunnel_id"]),
+                    token=str(tun["token"]),
+                    bind_port=req_bind,
+                )
+                tun["local_bind_port"] = bound_port
+                tun["local_url"] = f"http://127.0.0.1:{bound_port}"
+            except (PermissionError, ValueError, _BadMeshInput, OSError) as exc:
+                await asyncio.to_thread(get_mesh_port_tunnel_manager().close_tunnel, coord, str(tun["tunnel_id"]))
+                return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"tunnel": tun}, status_code=201)
 
     @router.get("/api/mesh/tunnels")
@@ -956,6 +974,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         if err is not None:
             return err
         coord = _coord()
+        await get_mesh_port_tunnel_manager().stop_local_listener(tunnel_id)
         res = await asyncio.to_thread(get_mesh_port_tunnel_manager().close_tunnel, coord, tunnel_id)
         if res is None:
             return JSONResponse({"error": "tunnel_not_found"}, status_code=404)
@@ -994,7 +1013,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         body = b"".join(body_chunks)
         raw_path = str(request.headers.get(MESH_PATH_HEADER) or "").strip()
         visited = tuple(p.strip() for p in raw_path.split(",") if p.strip())
-        status, hdrs, content = await get_mesh_port_tunnel_manager().proxy_http(
+        mgr = get_mesh_port_tunnel_manager()
+        stream_it = mgr.proxy_http_stream(
             _coord(),
             tunnel_id=tunnel_id,
             token=token,
@@ -1005,7 +1025,126 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             body=body,
             visited_path=visited,
         )
-        return Response(content=content, status_code=status, headers=hdrs)
+        head = await anext(stream_it, None)
+        if head is None or head[0] != "head":
+            return JSONResponse({"error": "tunnel_empty_response"}, status_code=502)
+        status, hdrs = int(head[1]), dict(head[2])
+        ctype = next((str(v) for k, v in hdrs.items() if k.lower() == "content-type"), "").lower()
+        if "text/event-stream" in ctype:
+            async def _sse_chunks():
+                try:
+                    async for ev_item in stream_it:
+                        if ev_item[0] == "chunk" and ev_item[1]:
+                            yield ev_item[1]
+                finally:
+                    with contextlib.suppress(Exception):
+                        await stream_it.aclose()
+
+            return StreamingResponse(_sse_chunks(), status_code=status, headers=hdrs)
+
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            async for ev_item in stream_it:
+                if ev_item[0] == "chunk" and ev_item[1]:
+                    total += len(ev_item[1])
+                    if total > _MAX_PROXY_BODY_BYTES:
+                        return JSONResponse({"error": "tunnel_response_too_large"}, status_code=502)
+                    chunks.append(ev_item[1])
+        finally:
+            with contextlib.suppress(Exception):
+                await stream_it.aclose()
+        return Response(content=b"".join(chunks), status_code=status, headers=hdrs)
+
+    async def _ws_tunnel_bridge(websocket: WebSocket, tunnel_id: str, rest: str) -> None:
+        if not _valid_safe_id(tunnel_id):
+            await websocket.close(code=1008)
+            return
+        token = str(websocket.headers.get("x-tunnel-token") or websocket.query_params.get("token") or "").strip()
+        coord = _coord()
+        mgr = get_mesh_port_tunnel_manager()
+        _rec, err_resp = await mgr._validate_active_tunnel(coord, tunnel_id=tunnel_id, token=token)
+        if err_resp is not None:
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        ws_id: str | None = None
+        try:
+            ws_id = await mgr.open_ws_session(
+                coord,
+                tunnel_id=tunnel_id,
+                token=token,
+                rest_path=rest,
+                query=websocket.url.query,
+                headers=dict(websocket.headers),
+            )
+
+            async def _c2s() -> None:
+                while True:
+                    msg = await websocket.receive()
+                    mtype = msg.get("type")
+                    if mtype == "websocket.disconnect":
+                        break
+                    if msg.get("text") is not None:
+                        await mgr.send_ws_frame(
+                            coord,
+                            tunnel_id=tunnel_id,
+                            ws_session_id=ws_id,
+                            opcode=0x1,
+                            data=str(msg["text"]).encode("utf-8"),
+                        )
+                    elif msg.get("bytes") is not None:
+                        await mgr.send_ws_frame(
+                            coord,
+                            tunnel_id=tunnel_id,
+                            ws_session_id=ws_id,
+                            opcode=0x2,
+                            data=bytes(msg["bytes"]),
+                        )
+
+            async def _s2c() -> None:
+                while True:
+                    frames, closed = await mgr.poll_ws_frames(
+                        coord,
+                        tunnel_id=tunnel_id,
+                        ws_session_id=ws_id,
+                        timeout_s=0.4,
+                    )
+                    for fr in frames:
+                        op = int(fr.get("opcode") or 1)
+                        raw_b64 = str(fr.get("data_b64") or "")
+                        raw_pl = base64.b64decode(raw_b64.encode("ascii")) if raw_b64 else b""
+                        if op == 0x1:
+                            await websocket.send_text(raw_pl.decode("utf-8", errors="replace"))
+                        else:
+                            await websocket.send_bytes(raw_pl)
+                    if closed:
+                        break
+
+            t1 = asyncio.create_task(_c2s())
+            t2 = asyncio.create_task(_s2c())
+            _done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for p in pending:
+                p.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            _log.debug("mesh tunnel WS route error on %s", tunnel_id, exc_info=True)
+        finally:
+            if ws_id is not None:
+                await mgr.close_ws_session(coord, tunnel_id=tunnel_id, ws_session_id=ws_id)
+            with contextlib.suppress(Exception):
+                await websocket.close()
+
+    @router.websocket("/api/mesh/tunnels/{tunnel_id}/ws/{rest:path}")
+    async def ws_mesh_tunnel(websocket: WebSocket, tunnel_id: str, rest: str):
+        await _ws_tunnel_bridge(websocket, tunnel_id, rest)
+
+    @router.websocket("/api/mesh/tunnels/{tunnel_id}/ws")
+    async def ws_mesh_tunnel_root(websocket: WebSocket, tunnel_id: str):
+        await _ws_tunnel_bridge(websocket, tunnel_id, "")
 
     # ── 5. Live Presence, Turn-Steering Lease & DLP Universal Clipboard ──
 
@@ -1710,6 +1849,46 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             "punched": route is not None,
             "from_node_id": from_nid,
             "direct_addr": {"ip": route.addr[0], "port": route.addr[1], "rtt_ms": route.rtt_ms} if route else None,
+        })
+
+    @router.post("/api/mesh/capabilities/egress")
+    async def post_mesh_capability_egress(request: Request):
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="remote_exec",
+            operator_scope="mesh:admin",
+        )
+        if err is not None:
+            return err
+        if peer is None:
+            return JSONResponse({"error": "peer_authentication_required"}, status_code=403)
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        raw_b64 = str(body.get("body_b64") or "")
+        try:
+            raw_body = base64.b64decode(raw_b64.encode("ascii"), validate=True) if raw_b64 else b""
+        except (binascii.Error, UnicodeEncodeError, ValueError):
+            return JSONResponse({"error": "invalid body_b64"}, status_code=400)
+        raw_hdrs = body.get("headers") if isinstance(body.get("headers"), dict) else {}
+        from openprogram.operations.mesh.capability_proxy import get_mesh_capability_broker
+
+        st_code, out_hdrs, out_body = await get_mesh_capability_broker().execute_egress(
+            peer_node_id=peer.node_id,
+            lease_id=str(body.get("lease_id") or ""),
+            lease_token=str(body.get("lease_token") or ""),
+            method=str(body.get("method") or "GET"),
+            url=str(body.get("url") or ""),
+            headers={str(k): str(v) for k, v in raw_hdrs.items()},
+            body=raw_body,
+        )
+        return JSONResponse({
+            "status_code": int(st_code),
+            "headers": out_hdrs,
+            "body_b64": base64.b64encode(out_body).decode("ascii") if out_body else "",
         })
 
     app.include_router(router)

@@ -7,7 +7,31 @@ this function's signature + docstring.
 from __future__ import annotations
 
 import json
+import logging
 import sys
+import threading
+
+_log = logging.getLogger(__name__)
+_PENDING_BASH_LOCK = threading.Lock()
+_PENDING_BASH_CHECKPOINTS: dict[str, tuple[str, dict]] = {}
+_MAX_PENDING_BASH_CHECKPOINTS = 64
+
+
+def finalize_bash_checkpoint(session_id: str, *, still_running: bool) -> None:
+    """Finalize deferred bash checkpoint capture once a yielded session exits."""
+    if still_running or not session_id:
+        return
+    with _PENDING_BASH_LOCK:
+        entry = _PENDING_BASH_CHECKPOINTS.pop(str(session_id), None)
+    if entry is None:
+        return
+    chk_dir, pre_state = entry
+    try:
+        from openprogram.state.store.snapshot.checkpoint.helpers import record_bash_mutations
+
+        record_bash_mutations(chk_dir, pre_state)
+    except Exception:
+        _log.debug("deferred bash checkpoint finalization skipped", exc_info=True)
 
 from openprogram.host.machines import get_active_backend
 from openprogram.programs._host.runtime import function
@@ -74,32 +98,57 @@ def bash(command: str,
     if not (command or "").strip():
         return "Error: command is empty. Pass the shell command to run in command."
     backend = get_active_backend()
+    # Validate sandbox path permissions BEFORE any checkpoint directory scan.
+    prepared: tuple[object, object, object] | None = None
+    try:
+        prepared = prepare_command(
+            command, workdir, backend_id=backend.backend_id,
+            worktree=current_worktree_path(),
+        )
+    except SandboxPathDenied as exc:
+        raise refusal.sandbox("bash", exc.violation) from exc
+    except (OSError, ValueError, RuntimeError):
+        prepared = None
+
     chk_dir = None
     pre_state = None
-    if getattr(backend, "backend_id", "") == "local":
+    if getattr(backend, "backend_id", "") == "local" and prepared is not None:
         import os
 
-        eff_wd = workdir or current_worktree_path() or os.getcwd()
+        _pcmd, pre_run_cwd, pre_start_cwd = prepared
+        eff_wd = pre_start_cwd or pre_run_cwd or current_worktree_path() or os.getcwd()
         if eff_wd and not os.path.isabs(str(eff_wd)):
             base_wd = current_worktree_path() or os.getcwd()
             eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
-        chk_dir = eff_wd
+        chk_dir = str(eff_wd)
         pre_state = prepare_bash_checkpoint(chk_dir)
 
+    still_running = False
     try:
         try:
             current_owner()
         except RuntimeError:
             # No conversation to own a session (a script or test calling the
             # tool directly): run to completion as a plain subprocess.
-            return _run_once(command, workdir, on_update=on_update)
-        return _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update)
+            return _run_once(command, workdir, on_update=on_update, prepared=prepared)
+        res = _run_session(command, workdir, yield_time_ms, tty, description, on_update=on_update, prepared=prepared)
+        details = getattr(res, "details", None)
+        if pre_state is not None and chk_dir is not None and isinstance(details, dict) and details.get("running"):
+            sess_id = str(details.get("session_id") or "").strip()
+            if sess_id:
+                still_running = True
+                with _PENDING_BASH_LOCK:
+                    if len(_PENDING_BASH_CHECKPOINTS) >= _MAX_PENDING_BASH_CHECKPOINTS:
+                        oldest_key = next(iter(_PENDING_BASH_CHECKPOINTS))
+                        _PENDING_BASH_CHECKPOINTS.pop(oldest_key, None)
+                    _PENDING_BASH_CHECKPOINTS[sess_id] = (chk_dir, pre_state)
+        return res
     finally:
-        if pre_state is not None and chk_dir is not None:
+        if not still_running and pre_state is not None and chk_dir is not None:
             record_bash_mutations(chk_dir, pre_state)
 
 
-def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None):
+def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):
     from openprogram.models.providers.types import AgentToolResult
     from openprogram.models.providers.types import TextContent
 
@@ -108,9 +157,13 @@ def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_u
     backend = get_active_backend()
     start_cwd = None
     try:
-        run_command, run_cwd, start_cwd = prepare_command(
-            command, workdir, backend_id=backend.backend_id,
-            worktree=current_worktree_path(),
+        run_command, run_cwd, start_cwd = (
+            prepared
+            if prepared is not None
+            else prepare_command(
+                command, workdir, backend_id=backend.backend_id,
+                worktree=current_worktree_path(),
+            )
         )
         reply = session.run(command, cwd=run_cwd, run_command=run_command, tty=bool(tty),
                             yield_ms=session.clamp_exec_yield(yield_time_ms), shown_cwd=start_cwd,
@@ -151,7 +204,7 @@ def session_result(reply):
     return AgentToolResult(content=[TextContent(text=text)], details=details, is_error=failed)
 
 
-def _run_once(command, workdir, *, on_update=None):
+def _run_once(command, workdir, *, on_update=None, prepared=None):
     # Bash output is not attributed to the current turn's exact mutation
     # journal. Only trusted file-mutating tools create recoverable receipts.
     timeout_sec = DEFAULT_MAX_TIMEOUT_MS / 1000.0
@@ -164,9 +217,13 @@ def _run_once(command, workdir, *, on_update=None):
     # the Python process. Consecutive and parallel calls remain independent.
     start_cwd = None
     try:
-        run_command, run_cwd, start_cwd = prepare_command(
-            command, workdir, backend_id=backend.backend_id,
-            worktree=current_worktree_path(),
+        run_command, run_cwd, start_cwd = (
+            prepared
+            if prepared is not None
+            else prepare_command(
+                command, workdir, backend_id=backend.backend_id,
+                worktree=current_worktree_path(),
+            )
         )
         result = backend.run(run_command, timeout=timeout_sec, cwd=run_cwd)
     except SandboxPathDenied as exc:

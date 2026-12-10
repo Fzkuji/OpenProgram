@@ -1,6 +1,12 @@
 """Symmetric N-computer mesh federation coordinator, routing & CRDT sync."""
 from __future__ import annotations
 
+from openprogram.operations.mesh.capability_proxy import (
+    MeshCapabilityBroker,
+    RemoteCapabilityLoopbackProxy,
+    get_mesh_capability_broker,
+    reset_mesh_capability_broker,
+)
 from openprogram.operations.mesh.continuity import (
     ClipboardItem,
     DevicePresence,
@@ -85,6 +91,7 @@ __all__ = [
     "GpuDevice",
     "LocalLlmModel",
     "MESH_PATH_HEADER",
+    "MeshCapabilityBroker",
     "MeshComputeScheduler",
     "MeshContinuityHub",
     "MeshCoordinator",
@@ -98,6 +105,7 @@ __all__ = [
     "PlacementCandidateScore",
     "PlacementDecision",
     "PlacementSpec",
+    "RemoteCapabilityLoopbackProxy",
     "SteeringLease",
     "SyncDelta",
     "SyncFileEntry",
@@ -112,6 +120,7 @@ __all__ = [
     "execute_local_command",
     "execute_local_file_op",
     "get_mesh_compute_scheduler",
+    "get_mesh_capability_broker",
     "get_mesh_continuity_hub",
     "get_mesh_coordinator",
     "get_mesh_inference_bridge",
@@ -124,6 +133,7 @@ __all__ = [
     "read_verified_chunk",
     "reconcile_local_pair",
     "reset_mesh_compute_scheduler",
+    "reset_mesh_capability_broker",
     "reset_mesh_continuity_hub",
     "reset_mesh_coordinator",
     "reset_mesh_inference_bridge",

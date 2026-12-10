@@ -63,6 +63,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from . import _fast_json
+
 from openprogram.state.store.appended_lines import FileMark, read_new
 
 from . import antigravity_db
@@ -214,9 +216,10 @@ def _mtime(path: Path) -> float:
 
 def _first_time(path: Path) -> float:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            first = json.loads(fh.readline() or "{}")
-    except (OSError, json.JSONDecodeError):
+        with open(path, "rb") as fh:
+            first_raw = fh.readline().strip()
+            first = _fast_json.loads(first_raw) if first_raw else {}
+    except (OSError, ValueError, UnicodeDecodeError):
         return 0.0
     return (parse_timestamp(first.get("created_at")) if isinstance(first, dict) else None) or 0.0
 
@@ -224,10 +227,12 @@ def _first_time(path: Path) -> float:
 def _steps(lines) -> tuple[list[int], dict[int, dict[str, Any]]]:
     order: list[int] = []
     steps: dict[int, dict[str, Any]] = {}
-    for raw in lines:
+    for i, raw in enumerate(lines, 1):
+        if (i & 255) == 0:
+            time.sleep(0)
         try:
-            step = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            step = _fast_json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
             continue
         if not isinstance(step, dict):
             continue
@@ -242,7 +247,7 @@ def _steps(lines) -> tuple[list[int], dict[int, dict[str, Any]]]:
 
 
 def _read_steps(path: Path) -> tuple[list[int], dict[int, dict[str, Any]]]:
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with open(path, "rb") as fh:
         return _steps(fh)
 
 

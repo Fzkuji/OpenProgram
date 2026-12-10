@@ -5,8 +5,11 @@ plus a ``_discover_functions`` server-helper call.
 """
 from __future__ import annotations
 
-import logging
 import asyncio
+from collections import OrderedDict
+import logging
+import threading
+import time
 
 from fastapi.responses import JSONResponse
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -117,7 +120,7 @@ def register(app):
         return JSONResponse(content=await asyncio.to_thread(_s._discover_functions))
 
     @app.get("/api/tools")
-    async def get_tools():
+    def get_tools():
         """The regular (non-agentic) built-in tools — bash, file edits,
         web search, … Each carries a ``disabled`` flag so the Functions
         page can render a per-tool on/off switch: a disabled tool is
@@ -218,14 +221,14 @@ def register(app):
         save_functions_meta(data)
 
     @app.get("/api/tool-profiles")
-    async def get_tool_profiles():
+    def get_tool_profiles():
         """All profiles + which is active."""
         data = _load_profiles()
         _ensure_defaults(data)
         return JSONResponse(content=data)
 
     @app.post("/api/tool-profiles")
-    async def save_tool_profiles(body: dict = None):
+    def save_tool_profiles(body: dict = None):
         _save_profiles(body or {})
         return JSONResponse(content={"ok": True})
 
@@ -390,6 +393,11 @@ def register(app):
             "nodes": _coverage_nodes(db, session_id, node_ids),
         }
 
+    _draft_cache: OrderedDict[tuple[str, str, str, str], tuple[float, dict]] = OrderedDict()
+    _draft_cache_lock = threading.Lock()
+    _DRAFT_CACHE_TTL_S = 3.0
+    _DRAFT_CACHE_MAX = 32
+
     @app.get("/api/context/draft")
     async def get_draft_context(
         provider: str = "", model: str = "", agent_id: str = "main",
@@ -398,12 +406,19 @@ def register(app):
         """The /context breakdown of a chat that has no session yet: the
         agent's system prompt and tools against the selected model, with
         the selected project's memory."""
-        import asyncio
         from openprogram.runtime.context.token_accounting import session_stats as _cs
 
+        resolved_agent = agent_id or "main"
+        cache_key = (resolved_agent, provider, model, project_id)
+        now = time.monotonic()
+        with _draft_cache_lock:
+            hit = _draft_cache.get(cache_key)
+            if hit is not None and now - hit[0] < _DRAFT_CACHE_TTL_S:
+                _draft_cache.move_to_end(cache_key)
+                return JSONResponse(content=hit[1])
         try:
             bd = await asyncio.to_thread(
-                _cs.compute_draft_breakdown, agent_id or "main", provider, model,
+                _cs.compute_draft_breakdown, resolved_agent, provider, model,
                 project_id=project_id,
             )
         except Exception as e:
@@ -412,11 +427,17 @@ def register(app):
                 content={"error": f"{type(e).__name__}: {e}", "tools": []},
             )
         window = int(bd.get("context_window") or 0) or None
-        return JSONResponse(content=_cs.finalize_breakdown(bd, {
+        payload = _cs.finalize_breakdown(bd, {
             "total_used": int(bd.get("input_used") or 0),
             "window": window,
             "basis": "estimated",
-        }))
+        })
+        with _draft_cache_lock:
+            _draft_cache[cache_key] = (time.monotonic(), payload)
+            _draft_cache.move_to_end(cache_key)
+            while len(_draft_cache) > _DRAFT_CACHE_MAX:
+                _draft_cache.popitem(last=False)
+        return JSONResponse(content=payload)
 
     @app.get("/api/sessions/{session_id}/context")
     async def get_session_context(session_id: str, head_id: str | None = None):
@@ -489,13 +510,13 @@ def register(app):
             session_id, lambda: {"tree": build_session_dag(session_id)})
 
     @app.get("/api/programs/meta")
-    async def get_programs_meta():
+    def get_programs_meta():
         from openprogram.programs._host.meta_storage import load_programs_meta
 
         return JSONResponse(content=load_programs_meta({"favorites": [], "folders": {}}))
 
     @app.post("/api/programs/meta")
-    async def save_programs_meta(body: dict = None):
+    def save_programs_meta(body: dict = None):
         from openprogram.programs._host.meta_storage import save_programs_meta as save
 
         save(body or {})

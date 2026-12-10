@@ -73,7 +73,7 @@ def register(app):
                              "max_seconds": recording.MAX_SECONDS})
 
     @app.get("/api/recordings/{recording_id}")
-    async def api_recording_status(recording_id: str, request: Request):
+    def api_recording_status(recording_id: str, request: Request):
         if (recording := _recorder()) is None:
             return JSONResponse(NOT_ENABLED, status_code=404)
         if (refused := _local_owner(request)) is not None:
@@ -187,7 +187,7 @@ def register(app):
         return JSONResponse({"ok": True})
 
     @app.get("/api/recordings/{recording_id}/steps")
-    async def api_recording_steps(recording_id: str, request: Request):
+    def api_recording_steps(recording_id: str, request: Request):
         if (recording := _recorder()) is None:
             return JSONResponse(NOT_ENABLED, status_code=404)
         if (refused := _local_owner(request)) is not None:
@@ -200,7 +200,7 @@ def register(app):
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/recordings/{recording_id}/images/{name}")
-    async def api_recording_image(recording_id: str, name: str, request: Request):
+    def api_recording_image(recording_id: str, name: str, request: Request):
         if (recording := _recorder()) is None:
             return JSONResponse(NOT_ENABLED, status_code=404)
         if (refused := _local_owner(request)) is not None:

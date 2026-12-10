@@ -190,10 +190,13 @@ def mesh_lsp_query(
             if not isinstance(loc, dict):
                 continue
             rel = str(loc.get("path") or "").strip()
-            try:
-                loc_str = format_mesh_uri(target.node_id, target.project_id, rel) if rel else "?"
-            except ValueError:
-                loc_str = rel or "?"
+            if rel.startswith("external:"):
+                loc_str = f"[{rel}]"
+            else:
+                try:
+                    loc_str = format_mesh_uri(target.node_id, target.project_id, rel) if rel else "?"
+                except ValueError:
+                    loc_str = rel or "?"
             rows.append(f"{loc_str}:{int(loc.get('line') or 1)}:{int(loc.get('column') or 1)}")
         if act == "references":
             hdr = f"{len(rows)} reference{'s' if len(rows) != 1 else ''}"

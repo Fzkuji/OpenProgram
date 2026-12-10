@@ -91,6 +91,7 @@ INCLUDED: tuple[str, ...] = (
     "evals",  # evaluation suites and run reports
     "eval_cassettes",  # recorded deterministic eval cassettes
     "audit",  # tamper-evident audit chain database
+    "security",  # dataflow taint ledger and security provenance policies
     "webhooks",  # outbound webhook subscriptions, DLQ, and inbound trigger rules
     "identity",  # org/workspace/project hierarchy and SCIM provisioning
     "always_on",  # always-on agents

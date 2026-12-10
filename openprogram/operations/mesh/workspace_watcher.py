@@ -158,6 +158,10 @@ class MeshWorkspaceWatcher:
             self._debounce_timers.clear()
             flushes = list(self._flush_tasks)
             self._flush_tasks.clear()
+            self._root_to_pairs.clear()
+            self._loop = None
+            self._coord = None
+            self._flush_sem = None
         for t in timers:
             t.cancel()
         for _root, task, stop_ev in watchers:

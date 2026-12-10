@@ -137,6 +137,8 @@ class AgentContext(BaseModel):
     # Wave 23E turn deduplication hashes for extracted KG facts & cache hit provenance.
     _extracted_kg_hashes: set[str] = PrivateAttr(default_factory=set)
     _last_cache_hit: Any = PrivateAttr(default=None)
+    # Wave 32A speculative parallel read-only tool pool handed off from streaming to tool dispatch.
+    _speculative_read_pool: Any = PrivateAttr(default=None)
     memory_prefetch: str | None = None
     # Told to the model beside this turn's message: a scheduled run's last
     # result and how to answer. Not memory, so memory settings do not touch it.

@@ -98,8 +98,12 @@ export const MessageList = memo(function MessageList({
   const lastRole = useSessionStore((s) =>
     !selectRow(viewKey, lastId)(s)?.steeringReplyId ? (selectRow(viewKey, lastId)(s)?.role ?? null) : null,
   );
-  const loadingId = useSessionStore((s) => s.transcriptLoadingId);
-  const readStatus = useSessionStore(s => sessionId ? s.transcriptReadStatus[sessionId] : undefined);
+  const showSkeletonStatus = useSessionStore((s) => {
+    if (!sessionId || (s.messageOrder[sessionId]?.length ?? 0) > 0) return false;
+    const status = s.transcriptReadStatus[sessionId];
+    return status === "loading" || status === "error" || status === "disconnected"
+      || (!status && s.transcriptLoadingId === sessionId);
+  });
   const readSettled = useTranscriptReadSettled(sessionId);
   const { showJump, jumpToLatest } = useChatAreaStick(
     chatKey,
@@ -243,8 +247,7 @@ export const MessageList = memo(function MessageList({
   // instead of an empty area / welcome flash. Minimap etc. wait too.
   // A read that failed keeps the same placeholder while it is asked again;
   // one that got a permanent answer draws what there is (nothing to wait for).
-  if (sessionId && ids.length === 0 && !readSettled && (readStatus === "loading" || readStatus === "error"
-    || readStatus === "disconnected" || (!readStatus && loadingId === sessionId))) {
+  if (sessionId && ids.length === 0 && !readSettled && showSkeletonStatus) {
     return <><TranscriptReadStatus sessionId={sessionId} /><TranscriptSkeleton /></>;
   }
 

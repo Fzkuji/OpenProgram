@@ -670,7 +670,7 @@ class CheckpointStore:
 
     def _state_with_blob(self, turn_id: str, state: dict) -> dict:
         value = dict(state)
-        if value.get("kind") == "regular":
+        if value.get("kind") in {"regular", "mesh_file"}:
             value["blob_path"] = str(
                 turn_backup_dir(self.session_dir, turn_id)
                 / str(value.get("blob_ref") or "")
@@ -679,8 +679,8 @@ class CheckpointStore:
 
     @staticmethod
     def _blob_is_exact(state: dict) -> bool:
-        if state.get("kind") != "regular":
-            return state.get("kind") == "absent"
+        if state.get("kind") not in {"regular", "mesh_file"}:
+            return state.get("kind") in {"absent", "mesh_absent"}
         blob = Path(str(state.get("blob_path") or ""))
         if not blob.is_file():
             return False
@@ -708,21 +708,24 @@ class CheckpointStore:
                 or mutation.get("recoverability") != "exact"
                 or not isinstance(source, dict)
                 or not isinstance(target, dict)
-                or source.get("kind") not in {"regular", "absent"}
-                or target.get("kind") not in {"regular", "absent"}
+                or source.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}
+                or target.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}
             ):
                 unavailable.append(path)
                 continue
-            try:
-                parent_chain = self._capture_parent_chain(path)
-            except OSError:
-                unavailable.append(path)
-                continue
+            if str(path).startswith("mesh://"):
+                parent_chain = []
+            else:
+                try:
+                    parent_chain = self._capture_parent_chain(path)
+                except OSError:
+                    unavailable.append(path)
+                    continue
             source = {**source, "parent_chain": parent_chain}
             target = {**target, "parent_chain": parent_chain}
             missing_blob = False
             for state in (source, target):
-                if state.get("kind") != "regular":
+                if state.get("kind") not in {"regular", "mesh_file"}:
                     continue
                 blob = backup_dir / str(state.get("blob_ref") or "")
                 if not state.get("blob_ref") or not blob.is_file():
@@ -797,18 +800,21 @@ class CheckpointStore:
                 or mutation.get("recoverability") != "exact"
                 or not isinstance(before, dict)
                 or not isinstance(after, dict)
-                or before.get("kind") not in {"regular", "absent"}
-                or after.get("kind") not in {"regular", "absent"}
+                or before.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}
+                or after.get("kind") not in {"regular", "absent", "mesh_file", "mesh_absent"}
             ):
                 unavailable.append(path)
                 continue
             before = self._state_with_blob(turn_id, before)
             after = self._state_with_blob(turn_id, after)
-            try:
-                parent_chain = self._capture_parent_chain(path)
-            except OSError:
-                unavailable.append(path)
-                continue
+            if str(path).startswith("mesh://"):
+                parent_chain = []
+            else:
+                try:
+                    parent_chain = self._capture_parent_chain(path)
+                except OSError:
+                    unavailable.append(path)
+                    continue
             before["parent_chain"] = parent_chain
             after["parent_chain"] = parent_chain
             if not self._blob_is_exact(before) or not self._blob_is_exact(after):
@@ -1581,7 +1587,7 @@ class CheckpointStore:
                 ):
                     conflicts.append(action["path"])
                 for state in (action.get("target") or {}, action.get("rollback") or {}):
-                    if state.get("kind") != "regular":
+                    if state.get("kind") not in {"regular", "mesh_file"}:
                         continue
                     blob = Path(str(state.get("blob_path") or backup_dir / str(state.get("blob_ref") or "")))
                     if not blob.is_file() or (state.get("digest") and _digest(blob) != state.get("digest")):
@@ -2242,6 +2248,21 @@ class CheckpointStore:
             if not original:
                 continue
             try:
+                if str(original).startswith("mesh://"):
+                    with _MESH_IO_LOCK:
+                        handler = _MESH_IO_HANDLER
+                    apply_fn = handler.get("apply") if isinstance(handler, dict) else None
+                    if not callable(apply_fn):
+                        continue
+                    if not pre_existing:
+                        apply_fn(str(original), None)
+                    else:
+                        source = backup_dir / str((entry.get("before") or {}).get("blob_ref") or backup_name)
+                        if not source.is_file():
+                            continue
+                        apply_fn(str(original), source.read_bytes())
+                    restored.append(original)
+                    continue
                 if not pre_existing:
                     if Path(original).exists():
                         Path(original).unlink()

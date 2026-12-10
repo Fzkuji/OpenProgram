@@ -246,12 +246,15 @@ fi
 # version pyproject.toml carries). The checks read the commit being
 # published, not whatever this checkout holds.
 check_docs() {
-  local parent status=0
+  local parent status=0 doctor_status=0
   parent="$(mktemp -d)"
   trap 'git worktree remove --force "$parent/tree" 2>/dev/null; rm -rf "$parent"; git worktree prune' EXIT
   git -c core.hooksPath=/dev/null worktree add --quiet --detach "$parent/tree" "$source_commit"
   (cd "$parent/tree" && "$python" -B -m scripts.docs_site.check --all \
     && "$python" -B -m scripts.docs_site.check_landing --source-only) || status=$?
+  if test "$status" -eq 0 && test -f "$parent/tree/scripts/checks/repo_doctor.py" && test -d "$parent/tree/openprogram"; then
+    (cd "$parent/tree" && "$python" -B -m scripts.checks.repo_doctor --publish-gate) || doctor_status=$?
+  fi
   git worktree remove --force "$parent/tree"
   rm -rf "$parent"
   git worktree prune
@@ -259,6 +262,11 @@ check_docs() {
   if test "$status" -ne 0; then
     printf 'refusing to publish: the docs check on %s exited %s; fix it on dev\n' \
       "$(git rev-parse --short "$source_commit")" "$status" >&2
+    exit 1
+  fi
+  if test "$doctor_status" -ne 0; then
+    printf 'refusing to publish: repo_doctor --publish-gate on %s exited %s; fix it on dev\n' \
+      "$(git rev-parse --short "$source_commit")" "$doctor_status" >&2
     exit 1
   fi
 }

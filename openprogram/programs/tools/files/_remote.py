@@ -767,6 +767,7 @@ def mesh_grep(
             glob_filter=str(glob_filter or ""),
             file_type=str(file_type or ""),
             context_lines=max(0, min(10, int(context_lines or 0))),
+            max_matches=500 if output_mode != "content" or head_limit is None else min(500, max(1, int(offset or 0) + int(head_limit))),
         )
     except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         return f"Error grepping {uri}: {exc}"

@@ -45,7 +45,7 @@ def _options_path(name: str) -> Path:
 
 def register(app):
     @app.get("/api/plugins")
-    async def list_plugins_api():
+    def list_plugins_api():
         from openprogram.extensions.plugins import loader, trust
         plugs = loader.list_plugins()
         rows = []
@@ -56,17 +56,17 @@ def register(app):
         return JSONResponse(content={"plugins": rows, "errors": loader.all_errors()})
 
     @app.get("/api/plugins/inspect")
-    async def inspect_api():
+    def inspect_api():
         from openprogram.extensions.plugins.inspect import describe
         return JSONResponse(content=describe())
 
     @app.get("/api/plugins/marketplaces")
-    async def list_marketplaces_api():
+    def list_marketplaces_api():
         from openprogram.extensions.plugins import marketplace
         return JSONResponse(content={"marketplaces": marketplace.list_marketplaces()})
 
     @app.get("/api/plugins/commands")
-    async def plugin_commands_api():
+    def plugin_commands_api():
         """Return every slash command contributed by an enabled plugin.
         The composer's slash menu fetches this and lists the commands
         alongside built-in commands + skills."""
@@ -86,7 +86,7 @@ def register(app):
         return JSONResponse(content={"commands": out})
 
     @app.get("/api/plugins/builtin")
-    async def builtin_plugins_api():
+    def builtin_plugins_api():
         """Curated built-in plugin catalog — always available even when
         no marketplace URL is registered. Mirrors skills discovery's
         suggested-sources pattern but returns full plugin entries
@@ -95,7 +95,7 @@ def register(app):
         return JSONResponse(content={"items": marketplace.builtin_plugins()})
 
     @app.post("/api/plugins/marketplaces")
-    async def add_marketplace_api(body: dict):
+    def add_marketplace_api(body: dict):
         from openprogram.extensions.plugins import marketplace
         try:
             entry = marketplace.add_marketplace(body.get("url", ""), body.get("name", ""))
@@ -104,7 +104,7 @@ def register(app):
         return JSONResponse(content=entry)
 
     @app.delete("/api/plugins/marketplaces/{mid}")
-    async def remove_marketplace_api(mid: str):
+    def remove_marketplace_api(mid: str):
         from openprogram.extensions.plugins import marketplace
         ok = marketplace.remove_marketplace(mid)
         return JSONResponse(content={"ok": ok})
@@ -140,7 +140,7 @@ def register(app):
         return JSONResponse(content=result)
 
     @app.get("/api/plugins/{name}")
-    async def get_plugin_api(name: str):
+    def get_plugin_api(name: str):
         from openprogram.extensions.plugins import paths as pp, loader, trust
         try:
             pp.sanitize_name(name)
@@ -214,7 +214,7 @@ def register(app):
         return JSONResponse(content=_plugin_to_dict(p))
 
     @app.post("/api/plugins/{name}/validate")
-    async def validate_api(name: str):
+    def validate_api(name: str):
         """Dry-run：解析 manifest + 入口文件存在性 + compatibility，不真正 load。"""
         from openprogram.extensions.plugins import paths as pp, loader, manifest as mfmod
         try:
@@ -244,7 +244,7 @@ def register(app):
         return JSONResponse(content={"checks": checks, "all_ok": all(c["ok"] for c in checks)})
 
     @app.get("/api/plugins/{name}/options")
-    async def get_options(name: str):
+    def get_options(name: str):
         from openprogram.extensions.plugins import paths as pp
         try:
             pp.sanitize_name(name)
@@ -259,7 +259,7 @@ def register(app):
             return JSONResponse(content={"error": str(e)}, status_code=500)
 
     @app.post("/api/plugins/{name}/options")
-    async def set_options(name: str, body: dict):
+    def set_options(name: str, body: dict):
         from openprogram.extensions.plugins import paths as pp
         try:
             pp.sanitize_name(name)
@@ -272,7 +272,7 @@ def register(app):
         return JSONResponse(content={"ok": True})
 
     @app.post("/api/plugins/{name}/trust")
-    async def set_trust_api(name: str, body: dict):
+    def set_trust_api(name: str, body: dict):
         from openprogram.extensions.plugins import paths as pp, trust
         try:
             pp.sanitize_name(name)

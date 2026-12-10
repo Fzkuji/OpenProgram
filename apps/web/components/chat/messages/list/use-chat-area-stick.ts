@@ -82,6 +82,7 @@ export function useChatAreaStick(
   const opRef = useRef<FollowOp | null>(null);
   // The column keeps room the composer gave back (COMPOSER_HOLD_VAR).
   const heldRef = useRef(false);
+  const selfNoteRef = useRef(false);
   const [noteTick, setNoteTick] = useState(0);
   const [detached, setDetached] = useState(false);
   const [showJump, setShowJump] = useState(false);
@@ -175,7 +176,7 @@ export function useChatAreaStick(
     const sid = sessionId ?? chatKey;
     const releaseViewport = retainTakeLatestViewport(sid, chatKey);
     const unsubscribe = subscribeTakeLatest((note) => {
-      if (note.scrollerKey === chatKey && note.sessionId === sid) {
+      if (!selfNoteRef.current && note.scrollerKey === chatKey && note.sessionId === sid && note.generation > appliedOf(chatKey)) {
         setNoteTick((n) => n + 1);
       }
     });
@@ -183,7 +184,7 @@ export function useChatAreaStick(
       unsubscribe();
       releaseViewport();
     };
-  }, [chatKey, sessionId]);
+  }, [chatKey, sessionId, appliedOf]);
 
   useEffect(() => {
     if (!paintRows) return;
@@ -451,7 +452,12 @@ export function useChatAreaStick(
     const arriving = keyChanged || becameVisible;
     let note = sid && chatKey ? peekTakeLatest(sid, chatKey) : null;
     if (arriving && sid && chatKey) {
-      note = noteTakeLatest({ sessionId: sid, scrollerKey: chatKey, turnSeed: newTurnSeed ?? "" });
+      selfNoteRef.current = true;
+      try {
+        note = noteTakeLatest({ sessionId: sid, scrollerKey: chatKey, turnSeed: newTurnSeed ?? "" });
+      } finally {
+        selfNoteRef.current = false;
+      }
       lastPointerRef.current = -Infinity;
       pointerArmedRef.current = false;
     }

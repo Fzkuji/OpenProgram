@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 from openprogram.state.store.appended_lines import FileMark, read_new
 
+from . import _fast_json
 from . import claude_code
 from .claude_code import INTERRUPTED, _Fold, _active_chain, _is_user_turn_record, _title_from, _user_message, tool_name
 from .model import Activity, ExternalSession, Turn
@@ -120,10 +121,12 @@ def _is_leaf(record: dict[str, Any]) -> bool:
 
 def _lines(read) -> list[dict[str, Any]]:
     records = []
-    for raw in read.lines:
+    for i, raw in enumerate(read.lines, 1):
+        if (i & 255) == 0:
+            time.sleep(0)
         try:
-            record = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            record = _fast_json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
             continue
         if isinstance(record, dict):
             records.append(record)

@@ -36,18 +36,37 @@ LocalRelayDispatch = Callable[
 ]
 
 
+def _infer_rpc_p2p_priority(path: str, payload_len: int) -> int:
+    clean_p = str(path or "").split("?", 1)[0]
+    if "/continuity/" in clean_p or "/events/" in clean_p or "/p2p/" in clean_p or "/waits/" in clean_p:
+        return 0  # PRIORITY_CONTROL
+    if "/sync/" in clean_p or "/chunks/" in clean_p or "/git-bundle/" in clean_p or payload_len > 16_384:
+        return 2  # PRIORITY_BULK
+    return 1  # PRIORITY_INTERACTIVE
+
+
 def required_permission_for_mesh_path(method: str, path: str) -> str | None:
     """Return the mandatory peer permission for an inbound E2EE relay RPC path, or None if denied."""
+    from urllib.parse import unquote as _unquote
+
     clean_method = str(method or "POST").strip().upper()
     raw_path = str(path or "").split("?", 1)[0].split("#", 1)[0]
-    if "%" in raw_path or "\\" in raw_path or "\x00" in raw_path or "//" in raw_path:
+    if "\\" in raw_path or "\x00" in raw_path or "//" in raw_path:
         return None
     if not raw_path.startswith("/api/mesh/"):
         return None
     if clean_method not in {"GET", "POST", "PUT", "DELETE"}:
         return None
-    parts = raw_path.strip("/").split("/")
-    if any(p in ("", ".", "..") for p in parts):
+    raw_parts = raw_path.strip("/").split("/")
+    for seg_idx, seg in enumerate(raw_parts):
+        if "%" in seg:
+            # Allow only %3A (colon for <node>:<proj>) in /api/mesh/projects/<pid>/...
+            if seg_idx != 3 or raw_parts[:3] != ["api", "mesh", "projects"]:
+                return None
+            if "%" in seg.replace("%3A", ":").replace("%3a", ":"):
+                return None
+    parts = [_unquote(p) for p in raw_parts]
+    if any(p in ("", ".", "..") or "/" in p for p in parts):
         return None
     # /api/mesh/nodes/<nid>/...
     if len(parts) >= 5 and parts[:3] == ["api", "mesh", "nodes"]:
@@ -84,6 +103,17 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
                 return "read_files"
             return None
         return None
+    if (
+        len(parts) == 6
+        and parts[:3] == ["api", "mesh", "projects"]
+        and parts[4] == "git-bundle"
+        and clean_method == "POST"
+    ):
+        if parts[5] == "export":
+            return "read_files"
+        if parts[5] == "import":
+            return "write_files"
+        return None
     if raw_path in {"/api/mesh/messages", "/api/mesh/messages/stream"}:
         return "send_messages"
     if raw_path == "/api/mesh/forward/http" and clean_method == "POST":
@@ -119,6 +149,8 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         "/api/mesh/sessions",
         "/api/mesh/events/ingest",
         "/api/mesh/p2p/signal",
+        "/api/mesh/continuity/push",
+        "/api/mesh/search/federated",
     }:
         return "read_projects"
     if raw_path.startswith("/api/mesh/inference/proxy/"):
@@ -131,6 +163,16 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         len(parts) == 5
         and parts[:3] == ["api", "mesh", "tunnels"]
         and parts[4] == "rpc-proxy"
+        and clean_method == "POST"
+    ):
+        return "port_tunnel"
+    if raw_path == "/api/mesh/capabilities/egress" and clean_method == "POST":
+        return "remote_exec"
+    if (
+        len(parts) == 6
+        and parts[:3] == ["api", "mesh", "tunnels"]
+        and parts[4] == "ws"
+        and parts[5] in {"open", "send", "poll", "close"}
         and clean_method == "POST"
     ):
         return "port_tunnel"
@@ -221,7 +263,12 @@ class MeshRelayRpcChannel:
         connected_other.sort(key=lambda c: getattr(c, "rtt_ms", None) if getattr(c, "rtt_ms", None) is not None else 100.0)
         return online_hits + connected_other + rest
 
-    async def _deliver_outbound_envelope(self, envelope: dict[str, Any]) -> bool:
+    async def _deliver_outbound_envelope(
+        self,
+        envelope: dict[str, Any],
+        *,
+        priority: int | None = None,
+    ) -> bool:
         target = str(envelope.get("to_node_id") or "").strip()
         relays = self._ordered_relays_for(target)
         relay_ready = any(
@@ -231,7 +278,7 @@ class MeshRelayRpcChannel:
         p2p = self.get_p2p_transport()
         if p2p is not None:
             p2p_timeout = 1.5 if relay_ready else 5.0
-            if await p2p.send_envelope(envelope, timeout_s=p2p_timeout):
+            if await p2p.send_envelope(envelope, timeout_s=p2p_timeout, priority=priority):
                 return True
         if self.broker.forward_frame(self.node_id, envelope):
             return True
@@ -547,7 +594,8 @@ class MeshRelayRpcChannel:
         ).encode("utf-8")
         try:
             env = self.crypto.encrypt_envelope(peer_node_id, payload, kind="rpc.req")
-            delivered = await self._deliver_outbound_envelope(env)
+            prio = _infer_rpc_p2p_priority(path, len(payload))
+            delivered = await self._deliver_outbound_envelope(env, priority=prio)
             if not delivered:
                 raise ConnectionError(f"peer {peer_node_id!r} is not connected to relay broker")
             return await asyncio.wait_for(fut, timeout=max(0.5, float(timeout_s)))
@@ -570,7 +618,7 @@ class MeshRelayRpcChannel:
             separators=(",", ":"),
         ).encode("utf-8")
         env = self.crypto.encrypt_envelope(peer_node_id, payload, kind="rpc.stream")
-        return await self._deliver_outbound_envelope(env)
+        return await self._deliver_outbound_envelope(env, priority=1)
 
     async def call_peer_stream(
         self,
@@ -623,7 +671,8 @@ class MeshRelayRpcChannel:
 
         try:
             env = self.crypto.encrypt_envelope(peer_node_id, payload, kind="rpc.req")
-            delivered = await self._deliver_outbound_envelope(env)
+            prio = _infer_rpc_p2p_priority(path, len(payload))
+            delivered = await self._deliver_outbound_envelope(env, priority=prio)
             if not delivered:
                 raise ConnectionError(f"peer {peer_node_id!r} is not connected to relay broker")
 
@@ -634,26 +683,25 @@ class MeshRelayRpcChannel:
                     await asyncio.wait_for(asyncio.shield(fut), timeout=timeout)
                     break
                 get_task = asyncio.create_task(stream_q.get())
-                done, _ = await asyncio.wait(
-                    {fut, get_task},
-                    timeout=timeout,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if not done:
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
-                    raise TimeoutError(f"peer stream {peer_node_id!r} exceeded idle_timeout_s={timeout}")
-                if get_task in done:
-                    item = get_task.result()
-                    if item is None:
-                        stream_ended = True
-                    else:
-                        await _emit(item)
-                else:
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
+                try:
+                    done, _ = await asyncio.wait(
+                        {fut, get_task},
+                        timeout=timeout,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        raise TimeoutError(f"peer stream {peer_node_id!r} exceeded idle_timeout_s={timeout}")
+                    if get_task in done:
+                        item = get_task.result()
+                        if item is None:
+                            stream_ended = True
+                        else:
+                            await _emit(item)
+                finally:
+                    if not get_task.done():
+                        get_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await get_task
 
             while not stream_q.empty():
                 trailing = stream_q.get_nowait()
@@ -1031,8 +1079,33 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     command=req.get("command") or [],
                     timeout_s=float(req.get("timeout_s") or 30.0),
                     origin_node_id=peer.node_id,
+                    capability_lease=req.get("capability_lease") if isinstance(req.get("capability_lease"), dict) else None,
                 )
                 return 200, exec_res
+
+            if clean_path == "/api/mesh/capabilities/egress" and clean_method == "POST":
+                from openprogram.operations.mesh.capability_proxy import get_mesh_capability_broker
+
+                raw_b64 = str(req.get("body_b64") or "")
+                try:
+                    raw_body = base64.b64decode(raw_b64.encode("ascii"), validate=True) if raw_b64 else b""
+                except (binascii.Error, UnicodeEncodeError, ValueError):
+                    return 400, {"error": "invalid body_b64"}
+                raw_hdrs = req.get("headers") if isinstance(req.get("headers"), dict) else {}
+                st_code, out_hdrs, out_body = await get_mesh_capability_broker().execute_egress(
+                    peer_node_id=peer.node_id,
+                    lease_id=str(req.get("lease_id") or ""),
+                    lease_token=str(req.get("lease_token") or ""),
+                    method=str(req.get("method") or "GET"),
+                    url=str(req.get("url") or ""),
+                    headers={str(k): str(v) for k, v in raw_hdrs.items()},
+                    body=raw_body,
+                )
+                return 200, {
+                    "status_code": int(st_code),
+                    "headers": out_hdrs,
+                    "body_b64": base64.b64encode(out_body).decode("ascii") if out_body else "",
+                }
 
             # /api/mesh/nodes/<nid>/files/<action>
             if len(parts) == 6 and parts[:3] == ["api", "mesh", "nodes"] and parts[4] == "files":
@@ -1342,6 +1415,86 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     return 403, {"error": "forbidden: cannot close another principal's tunnel"}
                 closed = await asyncio.to_thread(get_mesh_port_tunnel_manager().close_tunnel, coord, parts[3])
                 return 200, {"tunnel": closed}
+
+            if (
+                len(parts) == 6
+                and parts[:3] == ["api", "mesh", "tunnels"]
+                and parts[4] == "ws"
+                and parts[5] in {"open", "send", "poll", "close"}
+                and clean_method == "POST"
+            ):
+                from openprogram.operations.mesh.port_tunnel import (
+                    _MAX_WS_FRAME_BYTES,
+                    get_mesh_port_tunnel_manager,
+                )
+
+                local_ident = await asyncio.to_thread(st.get_identity)
+                tun_rec = await asyncio.to_thread(st.get_port_tunnel, parts[3])
+                if tun_rec is None:
+                    return 404, {"error": "tunnel_not_found"}
+                if str(tun_rec.get("target_node_id") or "") != local_ident.node_id:
+                    return 403, {"error": "transitive_tunnel_proxy_forbidden"}
+                if str(tun_rec.get("owner_node_id") or "") != peer.node_id:
+                    return 403, {"error": "forbidden: tunnel owned by another peer"}
+
+                mgr = get_mesh_port_tunnel_manager()
+                tok = str(req.get("token") or "")
+                _, err_resp = await mgr._validate_active_tunnel(coord, tunnel_id=parts[3], token=tok)
+                if err_resp is not None:
+                    return err_resp[0], {"error": json.loads(err_resp[2].decode("utf-8")).get("error", "tunnel_error")}
+
+                ws_op = parts[5]
+                if ws_op == "open":
+                    raw_hdrs = req.get("headers") if isinstance(req.get("headers"), dict) else {}
+                    hdrs = {
+                        str(k): str(v)
+                        for k, v in raw_hdrs.items()
+                        if (
+                            isinstance(k, str)
+                            and "\r" not in k
+                            and "\n" not in k
+                            and "\r" not in str(v)
+                            and "\n" not in str(v)
+                        )
+                    }
+                    ws_id = await mgr.open_ws_session(
+                        coord,
+                        tunnel_id=parts[3],
+                        token=tok,
+                        rest_path=str(req.get("rest_path") or ""),
+                        query=str(req.get("query") or ""),
+                        headers=hdrs,
+                    )
+                    return 200, {"ws_session_id": ws_id}
+                ws_id = str(req.get("ws_session_id") or "").strip()
+                if not ws_id:
+                    return 400, {"error": "missing ws_session_id"}
+                if ws_op == "send":
+                    raw_b64 = str(req.get("data_b64") or "")
+                    try:
+                        data = base64.b64decode(raw_b64.encode("ascii"), validate=True) if raw_b64 else b""
+                    except (binascii.Error, UnicodeEncodeError, ValueError):
+                        return 400, {"error": "invalid data_b64"}
+                    if len(data) > _MAX_WS_FRAME_BYTES:
+                        return 413, {"error": "ws frame exceeds max size"}
+                    await mgr.send_ws_frame(
+                        coord,
+                        tunnel_id=parts[3],
+                        ws_session_id=ws_id,
+                        opcode=int(req.get("opcode") or 1),
+                        data=data,
+                    )
+                    return 200, {"ok": True}
+                if ws_op == "poll":
+                    frames, closed = await mgr.poll_ws_frames(
+                        coord,
+                        tunnel_id=parts[3],
+                        ws_session_id=ws_id,
+                        timeout_s=float(req.get("timeout_s") or 0.5),
+                    )
+                    return 200, {"frames": frames, "closed": closed}
+                await mgr.close_ws_session(coord, tunnel_id=parts[3], ws_session_id=ws_id)
+                return 200, {"ok": True}
 
             # /api/mesh/inference/proxy/rpc or /api/mesh/inference/proxy/<backend>/<model>[/<subpath...>]
             if (
@@ -1760,6 +1913,82 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     return 200, res
                 return status, {"error": err_msg or "introduction_failed"}
 
+            if clean_path == "/api/mesh/continuity/push" and clean_method == "POST":
+                from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
+                if len(json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 80 * 1024:
+                    return 413, {"error": "continuity push payload too large"}
+                c_kind = str(req.get("kind") or "").strip().lower()
+                if c_kind not in {"presence", "lease", "clipboard"}:
+                    return 400, {"error": "unsupported continuity push kind"}
+                c_data = req.get("data")
+                if not isinstance(c_data, dict):
+                    return 400, {"error": "data must be an object"}
+                c_res = await asyncio.to_thread(
+                    get_mesh_continuity_hub().apply_remote_push,
+                    peer.node_id,
+                    kind=c_kind,
+                    data=c_data,
+                    deleted=bool(req.get("deleted", False)),
+                    allowed_permissions=peer.permissions,
+                )
+                return 200, {"ok": True, **c_res}
+
+            if clean_path == "/api/mesh/search/federated" and clean_method == "POST":
+                raw_limit = req.get("limit")
+                try:
+                    eff_limit = max(1, min(100, int(20 if raw_limit is None else raw_limit)))
+                except (TypeError, ValueError):
+                    return 400, {"error": "invalid limit"}
+                raw_kinds = req.get("kinds")
+                kinds = [str(k).strip().lower() for k in raw_kinds] if isinstance(raw_kinds, list) else None
+                res = await coord.federated_search(
+                    str(req.get("query") or ""),
+                    kinds=kinds,
+                    limit=eff_limit,
+                    include_peers=False,
+                )
+                return 200, res
+
+            if (
+                len(parts) == 6
+                and parts[:3] == ["api", "mesh", "projects"]
+                and parts[4] == "git-bundle"
+                and parts[5] in {"export", "import"}
+                and clean_method == "POST"
+            ):
+                from urllib.parse import unquote as _unquote
+                from openprogram.operations.mesh.remote_ops import (
+                    export_local_git_bundle,
+                    import_local_git_bundle,
+                )
+
+                proj_id = _unquote(parts[3])
+                if len(json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 2 * 1024 * 1024:
+                    return 413, {"error": "git bundle payload too large"}
+                if parts[5] == "export":
+                    raw_mc = req.get("max_commits", 32)
+                    if isinstance(raw_mc, bool):
+                        return 400, {"error": "invalid max_commits"}
+                    b_res = await asyncio.to_thread(
+                        export_local_git_bundle,
+                        st,
+                        project_id=proj_id,
+                        base_ref=str(req.get("base_ref") or ""),
+                        max_commits=int(raw_mc or 32),
+                        origin_node_id=peer.node_id,
+                    )
+                    return 200, b_res
+                i_res = await asyncio.to_thread(
+                    import_local_git_bundle,
+                    st,
+                    project_id=proj_id,
+                    bundle_b64=str(req.get("bundle_b64") or ""),
+                    target_branch=str(req.get("target_branch") or ""),
+                    origin_node_id=peer.node_id,
+                )
+                return 200, i_res
+
             # /api/mesh/projects & /api/mesh/sessions
             if clean_path == "/api/mesh/projects" and clean_method == "GET":
                 return 200, {"projects": await asyncio.to_thread(st.list_unified_projects)}
@@ -1841,6 +2070,9 @@ def bootstrap_mesh_relay_rpc(
             session_id: str,
             project_id: str,
             agent_name: str,
+            *,
+            timeout_s: float = 300.0,
+            on_frame: Any = None,
         ) -> dict[str, Any]:
             from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
 
@@ -1862,6 +2094,7 @@ def bootstrap_mesh_relay_rpc(
                 raise PermissionError(f"peer {node_id!r} lacks send_messages permission")
 
             prefixed_prompt = f"[Delegated Subagent ({agent_name})]\n\n{prompt}" if agent_name else prompt
+            eff_timeout = max(5.0, min(600.0, float(timeout_s or 300.0)))
 
             async def _run_turn() -> dict[str, Any]:
                 return await get_mesh_turn_stream_broker().dispatch_streaming_turn(
@@ -1870,10 +2103,15 @@ def bootstrap_mesh_relay_rpc(
                     content=prefixed_prompt,
                     target_node_id=node_id,
                     project_id=project_id or "default",
+                    on_frame=on_frame if callable(on_frame) else None,
                 )
 
             fut = asyncio.run_coroutine_threadsafe(_run_turn(), target_loop)
-            return fut.result(timeout=300.0)
+            try:
+                return fut.result(timeout=eff_timeout)
+            finally:
+                if not fut.done():
+                    fut.cancel()
 
         register_mesh_relay_rpc_hook(_safe_sync_hook)
         register_mesh_subagent_runner(_mesh_subagent_hook)

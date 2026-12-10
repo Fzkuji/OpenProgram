@@ -797,6 +797,17 @@ async def _stream_in_conversation(
     output_attempt: int | None,
 ) -> AssistantMessage | _SteeredResponse:
     llm_messages, sys_prompt = await _prepare_llm_messages(context, config, cancel_event, structured_plan)
+    stale_spec = getattr(context, "_speculative_read_pool", None)
+    if stale_spec is not None:
+        context._speculative_read_pool = None
+        await stale_spec.cancel_all()
+    speculative_pool: Any | None = None
+    handoff_speculative = False
+    if structured_plan is None and context.tools:
+        from openprogram.runtime.agent.loop.tool_dispatch import SpeculativeReadPool
+
+        if SpeculativeReadPool.is_enabled():
+            speculative_pool = SpeculativeReadPool(context.tools, cancel_event=cancel_event)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
     _bandit_dec = None
     if stream_fn is None:
@@ -972,6 +983,12 @@ async def _stream_in_conversation(
                         ev_stream.push(AgentEventMessageUpdate(
                             message=partial_message, assistant_message_event=event,
                         ))
+                        if (
+                            event.type == "toolcall_end"
+                            and speculative_pool is not None
+                            and getattr(event, "tool_call", None) is not None
+                        ):
+                            speculative_pool.maybe_submit(event.tool_call)
                 elif event.type == "retry" and partial_message is not None:
                     if getattr(event, "restart", None):
                         partial_message = partial_message.model_copy(update={"content": []})
@@ -980,6 +997,9 @@ async def _stream_in_conversation(
                             context.messages[-1] = partial_message
                         if repetition_guard is not None:
                             repetition_guard.reset()
+                        if speculative_pool is not None:
+                            await speculative_pool.cancel_all()
+                            speculative_pool.reset()
                     ev_stream.push(AgentEventMessageUpdate(
                         message=partial_message, assistant_message_event=event,
                     ))
@@ -998,8 +1018,22 @@ async def _stream_in_conversation(
                         and structured_plan is None
                     ):
                         await asyncio.to_thread(store_loop_semantic_cache, cache_ctx, final_msg)
+                    if (
+                        event.type == "done"
+                        and speculative_pool is not None
+                        and speculative_pool.has_entries
+                        and getattr(final_msg, "stop_reason", None) != "aborted"
+                        and any(
+                            getattr(block, "type", None) == "toolCall"
+                            for block in (getattr(final_msg, "content", None) or ())
+                        )
+                    ):
+                        context._speculative_read_pool = speculative_pool
+                        handoff_speculative = True
                     return final_msg
         finally:
+            if speculative_pool is not None and not handoff_speculative:
+                await speculative_pool.cancel_all()
             if steer_handle is not None:
                 unregister_execution(steer_handle)
 

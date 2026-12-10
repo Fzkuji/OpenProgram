@@ -456,7 +456,7 @@ def register(app: FastAPI) -> None:
 def _register_server_routes(app: FastAPI) -> None:
     """Register server CRUD, restart, enable/disable and re-authenticate routes."""
     @app.get("/api/mcp/servers")
-    async def list_servers():
+    def list_servers():
         """List every loaded server (enabled and disabled). The
         list is built from the in-memory registry, so it reflects
         actual run-time state, not just on-disk config.
@@ -464,7 +464,7 @@ def _register_server_routes(app: FastAPI) -> None:
         return JSONResponse(content={"servers": server_status()})
 
     @app.get("/api/mcp/servers/{name}")
-    async def get_one(name: str):
+    def get_one(name: str):
         snap = get_server(name)
         if snap is None:
             raise HTTPException(status_code=404,
@@ -805,7 +805,7 @@ def _register_catalog_update_routes(app: FastAPI) -> None:
 def _register_catalog_browse_routes(app: FastAPI) -> None:
     """Register the suggested-catalogs and catalog fetch routes."""
     @app.get("/api/mcp/catalog/suggested")
-    async def mcp_catalog_suggested():
+    def mcp_catalog_suggested():
         """Return a curated list of well-known MCP catalog URLs so the
         Browse-catalog dialog has one-click options without needing
         the user to type a URL.
@@ -1063,7 +1063,7 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
         return JSONResponse(content={"ok": True})
 
     @app.get("/api/mcp/logs")
-    async def get_logs(server: Optional[str] = None,
+    def get_logs(server: Optional[str] = None,
                        level: Optional[str] = None,
                        limit: int = 100):
         """Return recent MCP server log notifications.
@@ -1092,7 +1092,7 @@ def _register_completion_and_log_routes(app: FastAPI) -> None:
 def _register_roots_routes(app: FastAPI) -> None:
     """Register the roots list and replace routes."""
     @app.get("/api/mcp/roots")
-    async def list_roots():
+    def list_roots():
         """Return the host-advertised roots — workspace URIs every
         MCP server can request via the standard ``roots/list``.
         """
@@ -1153,7 +1153,7 @@ def _register_roots_routes(app: FastAPI) -> None:
 def _register_oauth_routes(app: FastAPI) -> None:
     """Register pending-OAuth listing and token clearing routes."""
     @app.get("/api/mcp/auth/pending")
-    async def pending_auth():
+    def pending_auth():
         """List in-progress OAuth flows + their authorisation URLs.
 
         Used by headless deployments where the worker's stderr isn't

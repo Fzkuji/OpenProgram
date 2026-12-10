@@ -312,7 +312,7 @@ def mount_frontend(app) -> None:
             and "/_next/static/" in path.as_posix()
         ):
             try:
-                stat = path.stat()
+                stat = await asyncio.to_thread(path.stat)
             except OSError:
                 stat = None
             if stat is not None and 0 < stat.st_size <= _cache_max_file_bytes:

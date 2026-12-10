@@ -154,16 +154,20 @@ async def _require_peer_or_operator(
     return None, None, JSONResponse({"error": "forbidden"}, status_code=403)
 
 
-async def _read_json_obj(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+async def _read_json_obj(
+    request: Request,
+    *,
+    max_bytes: int = _MAX_MESH_BODY_BYTES,
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     raw_len = request.headers.get("content-length")
     if raw_len is not None:
         try:
-            if int(raw_len) > _MAX_MESH_BODY_BYTES:
+            if int(raw_len) > max_bytes:
                 return None, JSONResponse({"error": "payload_too_large"}, status_code=413)
         except ValueError:
             pass
     raw = await request.body()
-    if len(raw) > _MAX_MESH_BODY_BYTES:
+    if len(raw) > max_bytes:
         return None, JSONResponse({"error": "payload_too_large"}, status_code=413)
     try:
         parsed = json.loads(raw) if raw and raw.strip() else {}
@@ -664,6 +668,39 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         res = await asyncio.to_thread(coord.unified_search, str(body.get("query") or ""), limit=limit)
         return JSONResponse(res)
 
+    @router.post("/api/mesh/search/federated")
+    async def post_mesh_search_federated(request: Request):
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="read_projects",
+            operator_scope="mesh:read",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        try:
+            limit = _parse_int(body.get("limit"), 20, minimum=1, maximum=100)
+            raw_timeout = float(body.get("timeout_s") if body.get("timeout_s") is not None else 3.0)
+        except (TypeError, ValueError, _BadMeshInput) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        raw_kinds = body.get("kinds")
+        kinds = [str(k).strip().lower() for k in raw_kinds] if isinstance(raw_kinds, list) else None
+        # Remote peer callers never trigger secondary fan-out (strict 1-hop anti-amplification).
+        include_peers = False if peer is not None else bool(body.get("include_peers", True))
+        res = await coord.federated_search(
+            str(body.get("query") or ""),
+            kinds=kinds,
+            limit=limit,
+            include_peers=include_peers,
+            timeout_s=raw_timeout,
+        )
+        return JSONResponse(res)
+
     @router.post("/api/mesh/events/ingest")
     async def post_mesh_event_ingest(request: Request):
         coord = _coord()
@@ -1031,6 +1068,119 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": str(exc)}, status_code=400)
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=503)
+
+    @router.post("/api/mesh/continuity/push")
+    async def post_mesh_continuity_push(request: Request):
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="read_projects",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request, max_bytes=80 * 1024)
+        if perr is not None:
+            return perr
+        assert body is not None
+        if peer is None:
+            return JSONResponse({"error": "peer authentication required"}, status_code=403)
+        c_kind = str(body.get("kind") or "").strip().lower()
+        if c_kind not in {"presence", "lease", "clipboard"}:
+            return JSONResponse({"error": "unsupported continuity push kind"}, status_code=400)
+        c_data = body.get("data")
+        if not isinstance(c_data, dict):
+            return JSONResponse({"error": "data must be an object"}, status_code=400)
+        try:
+            res = await asyncio.to_thread(
+                get_mesh_continuity_hub().apply_remote_push,
+                peer.node_id,
+                kind=c_kind,
+                data=c_data,
+                deleted=bool(body.get("deleted", False)),
+                allowed_permissions=peer.permissions,
+            )
+            return JSONResponse({"ok": True, **res})
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/mesh/projects/{project_id}/git-bundle/export")
+    async def post_mesh_project_git_bundle_export(request: Request, project_id: str):
+        from openprogram.operations.mesh.remote_ops import export_local_git_bundle
+
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="read_files",
+            operator_scope="mesh:read",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request, max_bytes=64 * 1024)
+        if perr is not None:
+            return perr
+        assert body is not None
+        try:
+            mc = _parse_int(body.get("max_commits"), 32, minimum=1, maximum=64)
+            res = await asyncio.to_thread(
+                export_local_git_bundle,
+                coord.store(),
+                project_id=project_id,
+                base_ref=str(body.get("base_ref") or ""),
+                max_commits=mc,
+                origin_node_id=peer.node_id if peer is not None else None,
+            )
+            return JSONResponse(res)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (PermissionError,) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except (_BadMeshInput, ValueError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+
+    @router.post("/api/mesh/projects/{project_id}/git-bundle/import")
+    async def post_mesh_project_git_bundle_import(request: Request, project_id: str):
+        from openprogram.operations.mesh.remote_ops import import_local_git_bundle
+
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="write_files",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request, max_bytes=2 * 1024 * 1024)
+        if perr is not None:
+            return perr
+        assert body is not None
+        try:
+            res = await asyncio.to_thread(
+                import_local_git_bundle,
+                coord.store(),
+                project_id=project_id,
+                bundle_b64=str(body.get("bundle_b64") or ""),
+                target_branch=str(body.get("target_branch") or ""),
+                origin_node_id=peer.node_id if peer is not None else None,
+            )
+            return JSONResponse(res)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
 
     coord_obj = _coord()
     if hasattr(coord_obj, "set_local_asgi_app"):

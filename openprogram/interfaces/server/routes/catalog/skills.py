@@ -133,7 +133,7 @@ def _emit(event: str, data: dict) -> None:
 
 def register(app):
     @app.get("/api/skills")
-    async def list_skills_endpoint():
+    def list_skills_endpoint():
         from openprogram.extensions.skills.loader import list_skills
         disabled = _load_disabled()
         out = []
@@ -145,7 +145,7 @@ def register(app):
         return JSONResponse(content=out)
 
     @app.get("/api/skills/_search")
-    async def skills_search(q: str = "", body: bool = False, limit: int = 50):
+    def skills_search(q: str = "", body: bool = False, limit: int = 50):
         """Full-text search across all skills. By default only matches
         ``name`` / ``description`` / ``leaf`` (cheap). Pass ``body=true``
         to also grep the SKILL.md body (reads every file on disk)."""
@@ -172,7 +172,7 @@ def register(app):
     # were a skill name and returns 404.
 
     @app.get("/api/skills/discovery/suggested")
-    async def list_discovery_suggested():
+    def list_discovery_suggested():
         added = set(_load_discovery_sources())
         out = [
             {**entry, "added": entry["url"] in added}
@@ -181,7 +181,7 @@ def register(app):
         return JSONResponse(content=out)
 
     @app.get("/api/skills/discovery/sources")
-    async def list_discovery_sources():
+    def list_discovery_sources():
         return JSONResponse(content=_load_discovery_sources())
 
     @app.post("/api/skills/discovery/sources")
@@ -275,7 +275,7 @@ def register(app):
         return JSONResponse(content={"installed": installed})
 
     @app.get("/api/skills/{name:path}")
-    async def get_skill_endpoint(name: str):
+    def get_skill_endpoint(name: str):
         from openprogram.extensions.skills.loader import get_skill, skill_resource_tree
         s = get_skill(name)
         if s is None:
@@ -360,7 +360,7 @@ def register(app):
         return JSONResponse(content={"ok": True, "path": s.path})
 
     @app.get("/api/skills/{name:path}/file")
-    async def get_skill_file(name: str, path: str = ""):
+    def get_skill_file(name: str, path: str = ""):
         """Read a single companion file under a skill's directory (e.g.
         ``references/foo.md``). Path is sandboxed to the skill dir."""
         from openprogram.extensions.skills.loader import get_skill
@@ -382,7 +382,7 @@ def register(app):
         return JSONResponse(content={"path": path, "content": text})
 
     @app.delete("/api/skills/{name:path}")
-    async def delete_skill_endpoint(name: str):
+    def delete_skill_endpoint(name: str):
         from openprogram.extensions.skills.loader import get_skill
         s = get_skill(name)
         if s is None:

@@ -1787,7 +1787,7 @@ def register(app) -> None:
             )
 
     @app.post("/api/programs/refresh")
-    async def refresh_programs():
+    def refresh_programs():
         """Re-scan ``~/.openprogram/programs/`` for newly-installed programs.
 
         Returns ``{"added": [...], "total": N}``. Broadcasts

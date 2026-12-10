@@ -136,6 +136,7 @@ _POOL_ATEXIT_REGISTERED = False
 _TS_LANG_LOCK = threading.Lock()
 _TS_LANGUAGES: dict[str, Any] = {}
 _TS_AUTO_PROBED: set[str] = set()
+_TS_PROBE_EVENTS: dict[str, threading.Event] = {}
 
 _SEMANTIC_DIM = 256
 _CONCEPT_CLUSTERS: dict[str, tuple[str, ...]] = {
@@ -209,6 +210,9 @@ def clear_tree_sitter_languages() -> None:
     with _TS_LANG_LOCK:
         _TS_LANGUAGES.clear()
         _TS_AUTO_PROBED.clear()
+        for ev in _TS_PROBE_EVENTS.values():
+            ev.set()
+        _TS_PROBE_EVENTS.clear()
 
 
 def _auto_register_ts_language(lang: str, *, suffix: str = "") -> Any | None:
@@ -217,6 +221,8 @@ def _auto_register_ts_language(lang: str, *, suffix: str = "") -> Any | None:
     if not clean:
         return None
     eff_key = "tsx" if suffix.lower() == ".tsx" and clean == "typescript" else clean
+    wait_ev: threading.Event | None = None
+    own_ev: threading.Event | None = None
     with _TS_LANG_LOCK:
         if eff_key in _TS_LANGUAGES:
             return _TS_LANGUAGES[eff_key]
@@ -224,59 +230,71 @@ def _auto_register_ts_language(lang: str, *, suffix: str = "") -> Any | None:
             return _TS_LANGUAGES[clean]
         if eff_key in _TS_AUTO_PROBED:
             return None
-        _TS_AUTO_PROBED.add(eff_key)
+        wait_ev = _TS_PROBE_EVENTS.get(eff_key)
+        if wait_ev is None:
+            own_ev = threading.Event()
+            _TS_PROBE_EVENTS[eff_key] = own_ev
+    if wait_ev is not None:
+        wait_ev.wait(timeout=5.0)
+        with _TS_LANG_LOCK:
+            return _TS_LANGUAGES.get(eff_key) or (_TS_LANGUAGES.get(clean) if eff_key == clean else None)
 
     resolved_obj: Any = None
     try:
-        import tree_sitter
-    except ImportError:
-        return None
-
-    def _wrap_lang(raw_obj: Any) -> Any | None:
-        if raw_obj is None:
+        try:
+            import tree_sitter
+        except ImportError:
             return None
-        if isinstance(raw_obj, tree_sitter.Language):
-            return raw_obj
-        try:
-            return tree_sitter.Language(raw_obj)
-        except Exception:
-            return raw_obj
 
-    for pack_mod in ("tree_sitter_language_pack", "tree_sitter_languages"):
-        try:
-            mod = __import__(pack_mod)
-            getter = getattr(mod, "get_language", None)
-            if callable(getter):
-                resolved_obj = _wrap_lang(getter(eff_key))
-                if resolved_obj is not None:
-                    break
-        except Exception:
-            resolved_obj = None
-
-    if resolved_obj is None:
-        mod_map = {
-            "python": ("tree_sitter_python", "language"),
-            "typescript": ("tree_sitter_typescript", "language_typescript"),
-            "tsx": ("tree_sitter_typescript", "language_tsx"),
-            "javascript": ("tree_sitter_javascript", "language"),
-            "go": ("tree_sitter_go", "language"),
-            "rust": ("tree_sitter_rust", "language"),
-            "java": ("tree_sitter_java", "language"),
-            "cpp": ("tree_sitter_cpp", "language"),
-        }
-        spec = mod_map.get(eff_key)
-        if spec is not None:
+        def _wrap_lang(raw_obj: Any) -> Any | None:
+            if raw_obj is None:
+                return None
+            if isinstance(raw_obj, tree_sitter.Language):
+                return raw_obj
             try:
-                mod = __import__(spec[0])
-                fn = getattr(mod, spec[1], None) or getattr(mod, "language", None)
-                if callable(fn):
-                    resolved_obj = _wrap_lang(fn())
+                return tree_sitter.Language(raw_obj)
+            except Exception:
+                return raw_obj
+
+        for pack_mod in ("tree_sitter_language_pack", "tree_sitter_languages"):
+            try:
+                mod = __import__(pack_mod)
+                getter = getattr(mod, "get_language", None)
+                if callable(getter):
+                    resolved_obj = _wrap_lang(getter(eff_key))
+                    if resolved_obj is not None:
+                        break
             except Exception:
                 resolved_obj = None
 
-    if resolved_obj is not None:
+        if resolved_obj is None:
+            mod_map = {
+                "python": ("tree_sitter_python", "language"),
+                "typescript": ("tree_sitter_typescript", "language_typescript"),
+                "tsx": ("tree_sitter_typescript", "language_tsx"),
+                "javascript": ("tree_sitter_javascript", "language"),
+                "go": ("tree_sitter_go", "language"),
+                "rust": ("tree_sitter_rust", "language"),
+                "java": ("tree_sitter_java", "language"),
+                "cpp": ("tree_sitter_cpp", "language"),
+            }
+            spec = mod_map.get(eff_key)
+            if spec is not None:
+                try:
+                    mod = __import__(spec[0])
+                    fn = getattr(mod, spec[1], None) or getattr(mod, "language", None)
+                    if callable(fn):
+                        resolved_obj = _wrap_lang(fn())
+                except Exception:
+                    resolved_obj = None
+    finally:
         with _TS_LANG_LOCK:
-            _TS_LANGUAGES[eff_key] = resolved_obj
+            if resolved_obj is not None:
+                _TS_LANGUAGES[eff_key] = resolved_obj
+            _TS_AUTO_PROBED.add(eff_key)
+            _TS_PROBE_EVENTS.pop(eff_key, None)
+            if own_ev is not None:
+                own_ev.set()
     return resolved_obj
 
 
@@ -2293,13 +2311,14 @@ def find_symbol_span(
                 _visit_py(ch)
 
         _visit_py(tree)
-        for s_l, e_l, qn, _nm in py_matches:
-            if qn == target:
-                return s_l, e_l, qn
-        if "." not in target:
-            for s_l, e_l, qn, nm in py_matches:
-                if nm == target:
-                    return s_l, e_l, qn
+        exact = [(s_l, e_l, qn) for s_l, e_l, qn, _nm in py_matches if qn == target]
+        if not exact and "." not in target:
+            exact = [(s_l, e_l, qn) for s_l, e_l, qn, nm in py_matches if nm == target]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            opts = ", ".join(f"{qn}:{s_l}" for s_l, _e_l, qn in exact[:8])
+            raise ValueError(f"ambiguous symbol {target!r}: matches {opts}")
         return None
 
     lang = _SUPPORTED_SUFFIXES.get(ext, "")
@@ -2317,11 +2336,15 @@ def find_symbol_span(
         elif lang in {"java", "cpp"}:
             syms = _extract_c_java(str(p), src, lang)[0]
 
-    hit = next((s for s in syms if s.qualname == target), None)
-    if hit is None and "." not in target:
-        hit = next((s for s in syms if s.name == target), None)
-    if hit is None:
+    exact_hits = [s for s in syms if s.qualname == target]
+    if not exact_hits and "." not in target:
+        exact_hits = [s for s in syms if s.name == target]
+    if not exact_hits:
         return None
+    if len(exact_hits) > 1:
+        opts = ", ".join(f"{s.qualname}:{s.line}" for s in exact_hits[:8])
+        raise ValueError(f"ambiguous symbol {target!r}: matches {opts}")
+    hit = exact_hits[0]
     s_line = max(1, int(hit.line))
     lines = src.splitlines()
     if hit.end_line is not None and int(hit.end_line) >= s_line:

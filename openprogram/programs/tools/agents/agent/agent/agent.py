@@ -655,17 +655,56 @@ def _agent_impl(
         if runner is None:
             release_fanout_slot(sid, aid)
             return f"[agent error] mesh subagent runner is unavailable for remote node {target_node!r}"
+        import inspect as _inspect
+        import time as _time
         import uuid as _mesh_uuid
 
         remote_sid = f"sub_{sid}_{_mesh_uuid.uuid4().hex[:8]}"
         active_project_id = project_id_for_session(sid) or "default"
+        eff_timeout = (
+            max(5.0, float(eff_env.max_wall_seconds))
+            if eff_env is not None and eff_env.max_wall_seconds is not None
+            else 300.0
+        )
+        last_delta_t = 0.0
+
+        def _on_remote_frame(frame: dict[str, Any]) -> None:
+            nonlocal last_delta_t
+            now_m = _time.monotonic()
+            ftype = str(frame.get("frame_type") or frame.get("type") or frame.get("kind") or "delta")
+            is_final = bool(frame.get("final", False) or ftype in {"done", "error"})
+            if (now_m - last_delta_t) < 1.0 and not is_final:
+                return
+            last_delta_t = now_m
+            emit_safe(
+                "subagent.remote.delta",
+                "agent",
+                {
+                    "node_id": target_node,
+                    "session_id": remote_sid,
+                    "kind": ftype,
+                    "final": is_final,
+                },
+            )
+
         try:
+            sig = _inspect.signature(runner)
+            params_sig = sig.parameters
+            accepts_kw = any(
+                p.kind == _inspect.Parameter.VAR_KEYWORD for p in params_sig.values()
+            )
+            extra_kw: dict[str, Any] = {}
+            if accepts_kw or "timeout_s" in params_sig:
+                extra_kw["timeout_s"] = eff_timeout
+            if accepts_kw or "on_frame" in params_sig:
+                extra_kw["on_frame"] = _on_remote_frame
             remote_res = runner(
                 target_node,
                 prompt,
                 remote_sid,
                 active_project_id,
                 chosen_agent or label or "worker",
+                **extra_kw,
             )
             set_chain_generations(generations + 1)
             set_chain_messages(messages + 1)

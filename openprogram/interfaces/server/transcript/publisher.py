@@ -82,12 +82,31 @@ class _Sent:
     navigation: dict[str, tuple] | None = None
 
 
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _dumps_bytes(value: Any) -> bytes:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(
+                value, default=str, option=_orjson.OPT_NON_STR_KEYS,
+            )
+        except (TypeError, ValueError):
+            pass
+    return json.dumps(
+        value, ensure_ascii=False, default=str, separators=(",", ":"),
+    ).encode("utf-8")
+
+
 def _dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+    return _dumps_bytes(value).decode("utf-8")
 
 
 def _crc(value: Any) -> int:
-    return zlib.crc32(_dumps(value).encode("utf-8"))
+    return zlib.crc32(_dumps_bytes(value))
 
 
 def _is_single_insertion(before: list[str], after: list[str]) -> bool:

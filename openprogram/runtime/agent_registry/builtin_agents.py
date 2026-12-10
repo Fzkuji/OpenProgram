@@ -826,6 +826,9 @@ def _shipped_record(agent_id: str, language: str) -> manager.AgentSpec:
     )
 
 
+_SHIPPED_FINGERPRINTS: dict[tuple[str, str], str] = {}
+
+
 def _sync_untouched(saved: manager.AgentSpec) -> manager.AgentSpec:
     """Bring a copy nobody has changed up to the current definition.
 
@@ -840,8 +843,14 @@ def _sync_untouched(saved: manager.AgentSpec) -> manager.AgentSpec:
     language = _KNOWN_FINGERPRINTS.get(saved.id, {}).get(fingerprint)
     if language is None:
         return saved
+    cache_key = (saved.id, language)
+    shipped_fp = _SHIPPED_FINGERPRINTS.get(cache_key)
+    if shipped_fp is not None and fingerprint == shipped_fp:
+        return saved
     shipped = _shipped_record(saved.id, language)
-    if fingerprint == _fingerprint(shipped):
+    shipped_fp = _fingerprint(shipped)
+    _SHIPPED_FINGERPRINTS[cache_key] = shipped_fp
+    if fingerprint == shipped_fp:
         return saved
     return manager.update(saved.id, _defined_fields(shipped), replace_tool_policy=True)
 
@@ -892,7 +901,8 @@ def create_builtin_agents(*, model_refs: dict[str, manager.AgentModelRef] | None
     refs = model_refs or {}
     rows = []
     with manager.configuration_lock():
-        installed = set(manager.installed_builtins())
+        raw_installed = set(manager.installed_builtins())
+        installed = set(raw_installed)
         if installed and _ASSISTANT["id"] not in installed:
             # An index from before Assistant became a built-in: whether main
             # is there or was deleted, it counts as installed, so a deleted
@@ -915,7 +925,8 @@ def create_builtin_agents(*, model_refs: dict[str, manager.AgentModelRef] | None
                 saved = _sync_untouched(saved)
             if saved is not None:
                 rows.append(saved)
-        manager.record_builtins(BUILTIN_IDS)
+        if not set(BUILTIN_IDS).issubset(raw_installed):
+            manager.record_builtins(BUILTIN_IDS)
     return rows
 
 

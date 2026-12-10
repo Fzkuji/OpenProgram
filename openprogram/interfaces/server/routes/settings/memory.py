@@ -87,6 +87,15 @@ def _title_of(text: str, fallback: str) -> str:
     return fallback
 
 
+def _title_from_file(path: Path, fallback: str) -> str:
+    """Read only until the first Markdown heading instead of loading whole files."""
+    with path.open(encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("# "):
+                return line[2:].strip() or fallback
+    return fallback
+
+
 def _within(root: Path, relative: str) -> Path | None:
     """Resolve inside root, or None if the path climbs out of it."""
     from openprogram.state.memory.workspace_layout import resolve_within
@@ -437,7 +446,7 @@ def register(app):
     # -- topics ------------------------------------------------------------
 
     @router.get("/api/memory/topics")
-    async def list_topics():
+    def list_topics():
         from openprogram.state.memory import store
         root = store.topics_dir()
         pages = []
@@ -446,13 +455,13 @@ def register(app):
             if relative == Path("core.md"):
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
+                title = _title_from_file(path, path.stem)
+                stat = path.stat()
             except OSError:
                 continue
-            stat = path.stat()
             pages.append({
                 "path": str(relative),
-                "title": _title_of(text, path.stem),
+                "title": title,
                 # The subject grouping is the directory: topics/people/…
                 "type": relative.parts[0] if len(relative.parts) > 1 else "",
                 "size": stat.st_size,
@@ -461,7 +470,7 @@ def register(app):
         return JSONResponse(content=pages)
 
     @router.get("/api/memory/topics/{path:path}")
-    async def get_topic(path: str):
+    def get_topic(path: str):
         from openprogram.state.memory import store
         target = _within(store.topics_dir(), path)
         if target is None:
@@ -487,7 +496,7 @@ def register(app):
         return await asyncio.to_thread(save_document, root, relative, await request.json())
 
     @router.delete("/api/memory/topics/{path:path}")
-    async def delete_topic(path: str):
+    def delete_topic(path: str):
         from openprogram.state.memory import store
         root = store.ensure()
         topics = store.topics_dir()
@@ -520,7 +529,7 @@ def register(app):
     # -- timeline ----------------------------------------------------------
 
     @router.get("/api/memory/timeline")
-    async def list_timeline_days():
+    def list_timeline_days():
         """The dates the timeline covers, newest first.
 
         ``timeline/`` nests by year and month, so the day files are found
@@ -542,7 +551,7 @@ def register(app):
         return JSONResponse(content=days)
 
     @router.get("/api/memory/timeline/{date}")
-    async def get_timeline_day(date: str):
+    def get_timeline_day(date: str):
         from openprogram.state.memory import store
         from openprogram.state.memory.markdown.models import (
             is_valid_temporal_value,
@@ -565,7 +574,7 @@ def register(app):
     # -- recent ------------------------------------------------------------
 
     @router.get("/api/memory/recent")
-    async def list_recent():
+    def list_recent():
         """The last units written, newest first.
 
         Rebuilt from topics after every write, so this is a view of what
@@ -574,6 +583,11 @@ def register(app):
         from openprogram.state.memory import store
         from openprogram.state.memory.management.config import load_memory_config
 
+        try:
+            import orjson as _orjson
+        except ImportError:
+            _orjson = None
+
         headers = {
             "X-Memory-Recent-Limit": str(load_memory_config().recent_limit),
         }
@@ -581,14 +595,18 @@ def register(app):
         if not path.is_file():
             return JSONResponse(content=[], headers=headers)
         events = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        with path.open("rb") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    if _orjson is not None:
+                        events.append(_orjson.loads(line))
+                    else:
+                        events.append(json.loads(line.decode("utf-8", errors="replace")))
+                except (ValueError, UnicodeDecodeError):
+                    continue
         events.reverse()
         return JSONResponse(content=events, headers=headers)
 

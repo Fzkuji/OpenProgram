@@ -134,7 +134,7 @@ def register(app) -> None:
     router = APIRouter()
 
     @router.get("/api/workflows")
-    async def api_list_workflows(request: Request):
+    def api_list_workflows(request: Request):
         _, _, err_code = _require_owner_actor(request)
         if err_code:
             return _auth_err(err_code)

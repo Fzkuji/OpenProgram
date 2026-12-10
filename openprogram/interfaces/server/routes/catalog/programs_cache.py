@@ -7,8 +7,14 @@ from contextvars import ContextVar
 from functools import lru_cache, wraps
 import hashlib
 import json
+import os
 from pathlib import Path
 from threading import RLock
+
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
 
 _context: ContextVar[tuple[dict, dict] | None] = ContextVar("programs_analysis", default=None)
 
@@ -16,7 +22,7 @@ _context: ContextVar[tuple[dict, dict] | None] = ContextVar("programs_analysis",
 def stamp(path: Path) -> tuple | None:
     try:
         info = path.stat()
-        return (str(path.resolve()), info.st_dev, info.st_ino, info.st_mode,
+        return (os.fspath(path), info.st_dev, info.st_ino, info.st_mode,
                 info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     except OSError:
         return None
@@ -72,7 +78,14 @@ class CatalogCache:
                     self._entries.move_to_end(key)
                 else:
                     result = build(path)
-                    digest = hashlib.sha256(json.dumps(result, sort_keys=True, default=str).encode()).hexdigest()
+                    if _orjson is not None:
+                        try:
+                            encoded = _orjson.dumps(result, option=_orjson.OPT_SORT_KEYS, default=str)
+                        except (TypeError, ValueError):
+                            encoded = json.dumps(result, sort_keys=True, default=str).encode()
+                    else:
+                        encoded = json.dumps(result, sort_keys=True, default=str).encode()
+                    digest = hashlib.sha256(encoded).hexdigest()
                     result = {**result, "revision": digest}
                     # Dependencies sampled before a read must still match after
                     # analysis. An in-flight edit gets rechecked on the next poll.

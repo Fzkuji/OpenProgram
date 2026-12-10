@@ -251,7 +251,7 @@ def register(app):
         return JSONResponse(content={"path": path, "unsupported": unsupported})
 
     @app.get("/api/history")
-    async def get_history():
+    def get_history():
         from openprogram.interfaces.server import server as _s
         with _s._sessions_lock:
             # A live session record carries no creation time of its own; the
@@ -279,7 +279,7 @@ def register(app):
         return JSONResponse(content=history)
 
     @app.post("/api/history")
-    async def save_history(body: dict = None):
+    def save_history(body: dict = None):
         from openprogram.interfaces.server import server as _s
         if body and "session_id" in body:
             session_id = body["session_id"]

@@ -20,6 +20,7 @@ from typing import Any, Optional
 
 from openprogram.state.store.appended_lines import FileMark, read_new
 
+from . import _fast_json
 from .model import Activity
 from .codex import _tool_block
 from .timeparse import parse_timestamp
@@ -78,10 +79,12 @@ class LiveRollouts:
             if read is not None:
                 if read.restarted:
                     rollout = _Rollout()
-                for raw in read.lines:
+                for i, raw in enumerate(read.lines, 1):
+                    if (i & 255) == 0:
+                        time.sleep(0)
                     try:
-                        record = json.loads(raw)
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        record = _fast_json.loads(raw)
+                    except (ValueError, UnicodeDecodeError):
                         continue
                     if isinstance(record, dict):
                         rollout.feed(record)

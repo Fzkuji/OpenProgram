@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 def register(app):
     @app.get("/api/commands")
-    async def list_commands_api(source: str | None = None,
+    def list_commands_api(source: str | None = None,
                                 include_hidden: bool = False):
         """Flattened, override-resolved list of every command the
         system knows about. ``?source=plugin`` filters to one bucket.
@@ -28,7 +28,7 @@ def register(app):
         })
 
     @app.get("/api/commands/{name}")
-    async def get_command_api(name: str):
+    def get_command_api(name: str):
         from openprogram.runtime import commands as _cmd
         spec = _cmd.get(name)
         if spec is None:

@@ -983,7 +983,21 @@ def _build_repo_map(agent: Any) -> str:
     if root is None:
         return ""
 
-    cache_key = str(root.resolve())
+    root_resolved = root.resolve()
+    raw_focus = _attr(agent, "focus_paths", None) or _attr(agent, "recent_files", None) or ()
+    focus_set: set[str] = set()
+    if isinstance(raw_focus, (list, tuple, set)):
+        for item in sorted(str(x or "").strip() for x in raw_focus if str(x or "").strip()):
+            try:
+                cand = Path(item)
+                resolved_cand = (cand if cand.is_absolute() else (root_resolved / cand)).resolve()
+                rel = resolved_cand.relative_to(root_resolved).as_posix()
+            except (OSError, ValueError):
+                continue
+            if rel and rel != ".":
+                focus_set.add(rel)
+    focus_tuple = tuple(sorted(focus_set)[:12])
+    cache_key = (str(root_resolved), focus_tuple)
     now = _time.monotonic()
     with _REPO_MAP_CACHE_LOCK:
         cached = _REPO_MAP_CACHE.get(cache_key)
@@ -995,7 +1009,7 @@ def _build_repo_map(agent: Any) -> str:
 
     try:
         idx = get_pooled_repo_index(root, refresh=True, min_interval_s=120.0, max_files=500)
-        rendered = idx.render_repo_map(max_tokens=1200)
+        rendered = idx.render_repo_map(max_tokens=1200, focus_paths=focus_tuple)
     except Exception:
         _log.debug("repo_map L1 build failed for %s", root, exc_info=True)
         return ""

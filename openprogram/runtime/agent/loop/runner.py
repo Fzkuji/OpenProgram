@@ -500,6 +500,10 @@ async def _run_loop_with_recovery(
                 raise error
 
             if not steered_response and message.stop_reason in ("error", "aborted"):
+                stale_pool = getattr(current_context, "_speculative_read_pool", None)
+                if stale_pool is not None:
+                    current_context._speculative_read_pool = None
+                    await stale_pool.cancel_all()
                 commit_assistant(message)
                 ev_stream.push(AgentEventTurnEnd(message=message, tool_results=[]))
                 ev_stream.push(AgentEventAgentEnd(messages=new_messages))
@@ -714,20 +718,27 @@ async def _run_loop_with_recovery(
                     except Exception:  # noqa: BLE001
                         est_tokens = sum(len(str(m)) // 4 for m in current_context.messages)
                     occupancy_ratio = min(1.0, max(0.0, float(est_tokens) / float(ctx_window)))
-                execution = await _execute_tool_calls(
-                    current_context.tools,
-                    message,
-                    cancel_event,
-                    ev_stream,
-                    config.get_steering_messages,
-                    repeat_failures,
-                    config.safe_point_hook,
-                    round_id=f"turn:{inner_iterations}",
-                    context_window=ctx_window,
-                    tool_output_weight=getattr(config.model, "tool_output_weight", None),
-                    history=current_context.messages,
-                    occupancy_ratio=occupancy_ratio,
-                )
+                spec_pool = getattr(current_context, "_speculative_read_pool", None)
+                current_context._speculative_read_pool = None
+                try:
+                    execution = await _execute_tool_calls(
+                        current_context.tools,
+                        message,
+                        cancel_event,
+                        ev_stream,
+                        config.get_steering_messages,
+                        repeat_failures,
+                        config.safe_point_hook,
+                        round_id=f"turn:{inner_iterations}",
+                        context_window=ctx_window,
+                        tool_output_weight=getattr(config.model, "tool_output_weight", None),
+                        history=current_context.messages,
+                        occupancy_ratio=occupancy_ratio,
+                        speculative_pool=spec_pool,
+                    )
+                finally:
+                    if spec_pool is not None:
+                        await spec_pool.cancel_all()
                 tool_results.extend(execution["tool_results"])
                 steering_after_tools = execution.get("steering_messages")
 
@@ -857,5 +868,9 @@ async def _run_loop_with_recovery(
 
         break
 
+    stale_pool = getattr(current_context, "_speculative_read_pool", None)
+    if stale_pool is not None:
+        current_context._speculative_read_pool = None
+        await stale_pool.cancel_all()
     ev_stream.push(AgentEventAgentEnd(messages=new_messages))
     ev_stream.end(new_messages)

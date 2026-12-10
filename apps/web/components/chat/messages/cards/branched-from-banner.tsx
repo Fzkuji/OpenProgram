@@ -49,19 +49,37 @@ export function branchedFromOf(sessionId: string | null): BranchedFrom | null {
   return lineage;
 }
 
+function sameLineage(a: BranchedFrom | null, b: BranchedFrom | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.session_id === b.session_id
+    && (a.msg_id ?? null) === (b.msg_id ?? null)
+    && (a.title ?? null) === (b.title ?? null)
+    && a.exists === b.exists
+    && (a.at_msg_id ?? null) === (b.at_msg_id ?? null)
+    && (a.msg_preview ?? null) === (b.msg_preview ?? null);
+}
+
 export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId?: string | null } = {}) {
   const { text } = useTranslation();
   const currentSessionId = useSessionStore((s) => s.currentSessionId);
   const sessionId = explicitSessionId === undefined ? currentSessionId : explicitSessionId;
-  // Re-read after each load of this session (it refreshes the branch list).
-  const loading = useSessionStore((s) => s.transcriptLoadingId);
   const [lineage, setLineage] = useState<BranchedFrom | null>(null);
   useEffect(() => {
-    const refresh = () => setLineage(branchedFromOf(sessionId));
+    const refresh = () => {
+      const next = branchedFromOf(sessionId);
+      setLineage((prev) => (sameLineage(prev, next) ? prev : next));
+    };
     refresh();
     window.addEventListener("branches-updated", refresh);
-    return () => window.removeEventListener("branches-updated", refresh);
-  }, [sessionId, loading]);
+    const offStore = useSessionStore.subscribe((state, prev) => {
+      if (state.transcriptLoadingId !== prev.transcriptLoadingId) refresh();
+    });
+    return () => {
+      window.removeEventListener("branches-updated", refresh);
+      offStore();
+    };
+  }, [sessionId]);
   // The live session list wins, so a rename of the source shows here.
   const source = useSessionStore((s) =>
     lineage ? s.conversations[lineage.session_id] : undefined);

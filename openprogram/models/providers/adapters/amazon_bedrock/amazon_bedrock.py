@@ -174,6 +174,25 @@ def stream_bedrock(
                 cache_retention=cache_retention,
             )
             add_fields = _build_additional_model_request_fields(model, opts)
+            if (
+                isinstance(add_fields, dict)
+                and isinstance(add_fields.get("thinking"), dict)
+                and add_fields["thinking"].get("type") == "enabled"
+            ):
+                b_tok = int(add_fields["thinking"].get("budget_tokens") or 0)
+                cur_max = int(inference_config.get("maxTokens") or model.max_tokens or 4096)
+                if b_tok > 0 and cur_max <= b_tok:
+                    from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
+
+                    eff_max, eff_budget = fit_thinking_budget_and_max_tokens(
+                        cur_max, model.max_tokens or cur_max, b_tok
+                    )
+                    if inference_config.get("maxTokens") is not None or eff_max != cur_max:
+                        inference_config["maxTokens"] = eff_max
+                    if eff_budget > 0:
+                        add_fields["thinking"]["budget_tokens"] = eff_budget
+                    else:
+                        add_fields = None
 
             request: dict[str, Any] = {
                 "modelId": model.id,
@@ -373,14 +392,17 @@ def stream_simple_bedrock(
         if _supports_adaptive_thinking(model_id):
             return stream_bedrock(model, context, {**base_dict, "reasoning": reasoning})
 
-        adj_max, adj_budget = adjust_max_tokens_for_thinking(
-            base_dict.get("max_tokens", 0) or 0,
-            model.max_tokens,
-            reasoning,
-            getattr(options, "thinking_budgets", None),
-        )
+        from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
+        from openprogram.models.providers.types import DEFAULT_THINKING_BUDGETS
+
         level_key = clamp_reasoning(reasoning) or "low"
-        budgets = {**(getattr(options, "thinking_budgets", None) or {}), level_key: adj_budget}
+        budgets = dict(getattr(options, "thinking_budgets", None) or {})
+        raw_max = int(base_dict.get("max_tokens", 0) or model.max_tokens or 4096)
+        raw_budget = int(budgets.get(level_key, DEFAULT_THINKING_BUDGETS.get(level_key, 2048)) or 0)
+        adj_max, adj_budget = fit_thinking_budget_and_max_tokens(raw_max, model.max_tokens or raw_max, raw_budget)
+        if adj_budget <= 0:
+            return stream_bedrock(model, context, {**base_dict, "max_tokens": adj_max})
+        budgets[level_key] = adj_budget
         return stream_bedrock(model, context, {
             **base_dict,
             "max_tokens": adj_max,
@@ -442,18 +464,26 @@ def _convert_messages_bedrock(
                         }
                     })
                 elif c_type == "thinking":
+                    sig = str(getattr(c, "thinking_signature", None) or "").strip()
+                    if getattr(c, "redacted", False):
+                        continue
                     thinking = getattr(c, "thinking", "") or ""
                     if not thinking.strip():
                         continue
                     if _supports_thinking_signature(model.id):
-                        content_blocks.append({
-                            "reasoningContent": {
-                                "reasoningText": {
-                                    "text": sanitize_surrogates(thinking),
-                                    "signature": getattr(c, "thinking_signature", None),
+                        if sig:
+                            content_blocks.append({
+                                "reasoningContent": {
+                                    "reasoningText": {
+                                        "text": sanitize_surrogates(thinking),
+                                        "signature": sig,
+                                    }
                                 }
-                            }
-                        })
+                            })
+                        else:
+                            content_blocks.append({
+                                "text": f"<thought>\n{sanitize_surrogates(thinking)}\n</thought>"
+                            })
                     else:
                         content_blocks.append({
                             "reasoningContent": {
@@ -597,14 +627,19 @@ def _build_additional_model_request_fields(
         effort = _map_thinking_level_to_effort(reasoning)
         return {"thinking": {"type": "adaptive", "effort": effort}}
     else:
-        from openprogram.models.providers.shared.simple_options import adjust_max_tokens_for_thinking, clamp_reasoning
-        budgets = opts.get("thinking_budgets") or {}
-        max_t = opts.get("max_tokens", 0) or 0
-        _adj_max, budget = adjust_max_tokens_for_thinking(
-            max_t, model.max_tokens, reasoning, budgets
+        from openprogram.models.providers.shared.simple_options import (
+            clamp_reasoning,
+            fit_thinking_budget_and_max_tokens,
         )
+        from openprogram.models.providers.types import DEFAULT_THINKING_BUDGETS
+
+        budgets = opts.get("thinking_budgets") or {}
+        max_t = opts.get("max_tokens", 0) or model.max_tokens or 4096
         level_key = clamp_reasoning(reasoning) or "low"
-        final_budget = budgets.get(level_key, budget)
+        raw_budget = int(budgets.get(level_key, DEFAULT_THINKING_BUDGETS.get(level_key, 2048)) or 0)
+        _eff_max, final_budget = fit_thinking_budget_and_max_tokens(max_t, model.max_tokens or max_t, raw_budget)
+        if final_budget <= 0:
+            return None
         return {"thinking": {"type": "enabled", "budget_tokens": final_budget}}
 
 

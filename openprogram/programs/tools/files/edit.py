@@ -114,7 +114,10 @@ def edit(file_path: str,
     if target_symbol:
         from openprogram.state.code_index import find_symbol_span, list_file_symbol_names
 
-        span = find_symbol_span(file_path, target_symbol, content=text)
+        try:
+            span = find_symbol_span(file_path, target_symbol, content=text)
+        except ValueError as exc:
+            return f"Error: {exc} in {file_path}. Specify a unique qualified symbol name or use old_string."
         if span is None:
             known = list_file_symbol_names(file_path, content=text, limit=15)
             hint = f" Known symbols: {', '.join(known)}" if known else ""

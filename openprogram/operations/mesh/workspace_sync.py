@@ -516,41 +516,47 @@ def apply_remote_sync_items(
     applied_writes: list[str] = []
     applied_deletes: list[str] = []
     conflict_files: list[str] = []
-    for item in writes:
-        rel = str(item.get("rel_path") or "").strip()
-        ch = str(item.get("sha256") or "").strip().lower()
-        if not rel or not ch:
-            continue
-        raw = item.get("raw_bytes")
-        data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
-        if hashlib.sha256(bytes(data)).hexdigest() != ch:
-            raise ValueError(f"hash mismatch while applying {rel}")
-        _write_confined_bytes(project_root, rel, bytes(data))
-        applied_writes.append(rel)
+    any_mutated = False
+    try:
+        for item in writes:
+            rel = str(item.get("rel_path") or "").strip()
+            ch = str(item.get("sha256") or "").strip().lower()
+            if not rel or not ch:
+                continue
+            raw = item.get("raw_bytes")
+            data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
+            if hashlib.sha256(bytes(data)).hexdigest() != ch:
+                raise ValueError(f"hash mismatch while applying {rel}")
+            record_suppressed_sync_paths(project_root, [rel])
+            any_mutated = True
+            _write_confined_bytes(project_root, rel, bytes(data))
+            applied_writes.append(rel)
 
-    for item in conflicts:
-        rel = str(item.get("rel_path") or "").strip()
-        ch = str(item.get("sha256") or "").strip().lower()
-        if not rel or not ch:
-            continue
-        raw = item.get("raw_bytes")
-        data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
-        if hashlib.sha256(bytes(data)).hexdigest() != ch:
-            raise ValueError(f"hash mismatch on conflict copy for {rel}")
-        conflict_rel = _conflict_copy_rel(rel, peer_node_id, lamport_ts)
-        _write_confined_bytes(project_root, conflict_rel, bytes(data))
-        conflict_files.append(conflict_rel)
+        for item in conflicts:
+            rel = str(item.get("rel_path") or "").strip()
+            ch = str(item.get("sha256") or "").strip().lower()
+            if not rel or not ch:
+                continue
+            raw = item.get("raw_bytes")
+            data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
+            if hashlib.sha256(bytes(data)).hexdigest() != ch:
+                raise ValueError(f"hash mismatch on conflict copy for {rel}")
+            conflict_rel = _conflict_copy_rel(rel, peer_node_id, lamport_ts)
+            record_suppressed_sync_paths(project_root, [conflict_rel])
+            any_mutated = True
+            _write_confined_bytes(project_root, conflict_rel, bytes(data))
+            conflict_files.append(conflict_rel)
 
-    for rel in deletes:
-        target = _resolve_confined_path(project_root, str(rel), allow_missing_leaf=True)
-        if target.exists() and target.is_file() and not target.is_symlink():
-            target.unlink()
-            applied_deletes.append(str(rel))
-
-    mutated_paths = [*applied_writes, *conflict_files, *applied_deletes]
-    if mutated_paths:
-        record_suppressed_sync_paths(project_root, mutated_paths)
-        invalidate_merkle_stat_cache(project_root)
+        for rel in deletes:
+            target = _resolve_confined_path(project_root, str(rel), allow_missing_leaf=True)
+            if target.exists() and target.is_file() and not target.is_symlink():
+                record_suppressed_sync_paths(project_root, [str(rel)])
+                any_mutated = True
+                target.unlink()
+                applied_deletes.append(str(rel))
+    finally:
+        if any_mutated:
+            invalidate_merkle_stat_cache(project_root)
 
     return {
         "writes": applied_writes,

@@ -1182,6 +1182,7 @@ class MeshCoordinator:
         if not nid:
             return
         st = self.store()
+        from openprogram.operations.mesh.capability_proxy import get_mesh_capability_broker
         from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
         from openprogram.operations.mesh.llm_mesh_bridge import get_mesh_inference_bridge
         from openprogram.operations.mesh.port_tunnel import get_mesh_port_tunnel_manager
@@ -1191,6 +1192,7 @@ class MeshCoordinator:
 
         get_mesh_relay_broker().disconnect_node(nid)
         await get_mesh_pty_manager().revoke_peer(nid)
+        await asyncio.to_thread(get_mesh_capability_broker().revoke_peer, nid)
         await asyncio.to_thread(get_mesh_port_tunnel_manager().revoke_peer, nid, store=st)
         await asyncio.to_thread(get_mesh_continuity_hub().revoke_peer, nid)
         await asyncio.to_thread(get_mesh_peer_visual_host().revoke_peer, nid)
@@ -1333,6 +1335,136 @@ class MeshCoordinator:
                 continue
         await asyncio.to_thread(st.set_peer_status, peer.node_id, "offline")
         return None
+
+    async def broadcast_continuity_push(
+        self,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float = 1.5,
+    ) -> dict[str, Any]:
+        """Fan out a continuity update directly to active peers via P2P UDP or direct LAN routes."""
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        peers = await asyncio.to_thread(st.list_peers)
+        targets = [p for p in peers if p.node_id != ident.node_id and p.status != "revoked"]
+        if not targets:
+            return {"sent": 0, "ok": 0}
+        relay_rpc = self.get_relay_rpc()
+        p2p = relay_rpc.get_p2p_transport() if relay_rpc is not None and hasattr(relay_rpc, "get_p2p_transport") else None
+        sem = asyncio.Semaphore(8)
+
+        async def _push_one(peer_obj: Any) -> bool:
+            async with sem:
+                pid = str(peer_obj.node_id)
+                if relay_rpc is not None and p2p is not None and p2p.can_reach_peer(pid) in {"p2p_udp", "peer_hop"}:
+                    try:
+                        status, _body = await relay_rpc.call_peer(
+                            pid,
+                            "POST",
+                            "/api/mesh/continuity/push",
+                            payload,
+                            timeout_s=timeout_s,
+                        )
+                        if 200 <= status < 300:
+                            return True
+                    except Exception:
+                        _log.debug("P2P continuity push fallback for %s", pid, exc_info=True)
+                routes = [r for r in [peer_obj.active_route, *peer_obj.routes] if r]
+                if peer_obj.outbound_token and routes:
+                    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    res = await self.request_peer_http(
+                        pid,
+                        "POST",
+                        "/api/mesh/continuity/push",
+                        headers={"content-type": "application/json"},
+                        content=raw,
+                        timeout_s=timeout_s,
+                    )
+                    if res is not None and 200 <= res[0] < 300:
+                        return True
+                return False
+
+        results = await asyncio.gather(*(_push_one(p) for p in targets), return_exceptions=True)
+        ok_cnt = sum(1 for r in results if r is True)
+        return {"sent": len(targets), "ok": ok_cnt}
+
+    async def sync_project_git_bundle(
+        self,
+        *,
+        peer_node_id: str,
+        remote_project_id: str,
+        local_project_id: str,
+        base_ref: str = "",
+        max_commits: int = 32,
+        target_branch: str = "",
+        timeout_s: float = 25.0,
+    ) -> dict[str, Any]:
+        """Pull recent git commits from a paired peer via serverless P2P git-bundle exchange."""
+        from urllib.parse import quote as _quote
+        from openprogram.operations.mesh.remote_ops import import_local_git_bundle
+
+        pid = str(peer_node_id or "").strip()
+        r_proj = str(remote_project_id or "").strip()
+        l_proj = str(local_project_id or "").strip()
+        if not pid or not r_proj or not l_proj:
+            raise MeshCoordinatorError("peer_node_id, remote_project_id, and local_project_id are required")
+        st = self.store()
+        if await asyncio.to_thread(st.is_revoked, pid):
+            raise PermissionError(f"peer {pid!r} is revoked")
+        peer = await asyncio.to_thread(st.get_peer, pid)
+        if peer is None or peer.status == "revoked":
+            raise PermissionError(f"unknown or revoked peer {pid!r}")
+
+        req_body: dict[str, Any] = {
+            "base_ref": str(base_ref or ""),
+            "max_commits": max(1, min(64, int(max_commits or 32))),
+        }
+        ep = f"/api/mesh/projects/{_quote(r_proj, safe=':')}/git-bundle/export"
+        exp_data: dict[str, Any] | None = None
+        relay_rpc = self.get_relay_rpc()
+        if relay_rpc is not None:
+            try:
+                status, data = await relay_rpc.call_peer(pid, "POST", ep, req_body, timeout_s=timeout_s)
+                if 200 <= status < 300 and isinstance(data, dict) and data.get("bundle_b64"):
+                    exp_data = data
+                elif status >= 400:
+                    raise RuntimeError(str((data or {}).get("error") or f"git-bundle export status {status}"))
+            except (ConnectionError, TimeoutError):
+                exp_data = None
+        if exp_data is None and peer.outbound_token:
+            raw = json.dumps(req_body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            http_res = await self.request_peer_http(
+                pid,
+                "POST",
+                ep,
+                headers={"content-type": "application/json"},
+                content=raw,
+                timeout_s=timeout_s,
+            )
+            if http_res is not None:
+                h_status, _h_hdrs, h_body = http_res
+                if 200 <= h_status < 300:
+                    exp_data = json.loads(h_body.decode("utf-8"))
+                else:
+                    raise RuntimeError(f"git-bundle export HTTP {h_status}")
+        if not isinstance(exp_data, dict) or not exp_data.get("bundle_b64"):
+            raise MeshCoordinatorError(f"failed to export git bundle from peer {pid!r}")
+
+        br = str(target_branch or exp_data.get("branch") or "head").strip() or "head"
+        imp_res = await asyncio.to_thread(
+            import_local_git_bundle,
+            st,
+            project_id=l_proj,
+            bundle_b64=str(exp_data["bundle_b64"]),
+            target_branch=br,
+            origin_node_id=pid,
+        )
+        return {
+            **imp_res,
+            "source_node_id": pid,
+            "remote_project_id": r_proj,
+            "remote_head_sha": exp_data.get("head_sha"),
+        }
 
     async def request_peer_http(
         self,
@@ -1571,42 +1703,96 @@ class MeshCoordinator:
             return {"status": "queued", "outbox": obx, "client_msg_id": cid}
         raise MeshCoordinatorError(f"target node {owner_nid!r} is unreachable")
 
-    async def flush_outbox(self, target_node_id: str | None = None) -> int:
+    async def flush_outbox(self, target_node_id: str | None = None, *, force_due: bool = False) -> int:
+        from urllib.parse import quote as _url_quote
+
         st = self.store()
-        queued = await asyncio.to_thread(st.list_outbox, target_node_id=target_node_id, status="queued")
+        queued = await asyncio.to_thread(
+            st.list_outbox,
+            target_node_id=target_node_id,
+            status="queued",
+            due_only=not force_due,
+        )
         delivered = 0
         ident = await asyncio.to_thread(st.get_identity)
         for item in queued:
             peer = await asyncio.to_thread(st.get_peer, item["target_node_id"])
-            if peer is None or await asyncio.to_thread(st.is_revoked, item["target_node_id"]):
+            if peer is None or peer.status == "revoked" or await asyncio.to_thread(st.is_revoked, item["target_node_id"]):
                 await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "failed", last_error="peer revoked or removed")
+                continue
+            op_kind = str(item.get("op_kind") or "message")
+            payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+            if op_kind == "message":
+                path = "/api/mesh/messages"
+            elif op_kind == "approval_resolve":
+                path = "/api/mesh/approvals/resolve"
+            elif op_kind == "crdt_push":
+                path = "/api/mesh/continuity/push"
+            elif op_kind == "git_bundle":
+                pid = str(payload.get("project_id") or "").strip()
+                if not pid:
+                    await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "failed", last_error="missing git_bundle project_id")
+                    continue
+                path = f"/api/mesh/projects/{_url_quote(pid, safe='')}/git-bundle/import"
+            elif op_kind == "exec":
+                path = "/api/mesh/exec"
+            else:
+                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "failed", last_error=f"unsupported op_kind: {op_kind}")
                 continue
             res = await self._post_to_peer_or_relay(
                 peer,
-                "/api/mesh/messages",
-                item["payload"],
+                path,
+                payload,
                 visited=(),
             )
-            if res is not None and isinstance(res.get("message"), dict):
-                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "delivered")
-                msg_doc = res["message"]
-                raw_lts = msg_doc.get("lamport_ts")
-                lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else 0
-                await asyncio.to_thread(
-                    st.record_message,
-                    str(msg_doc["client_msg_id"]),
-                    session_id=str(msg_doc["session_id"]),
-                    owner_node_id=peer.node_id,
-                    origin_node_id=str(msg_doc.get("origin_node_id") or ident.node_id),
-                    role="user",
-                    content=str(item["payload"].get("content") or ""),
-                    status="delivered",
-                    reply_text=msg_doc.get("reply_text"),
-                    lamport_ts=lts,
-                )
-                delivered += 1
+            if op_kind == "message":
+                ok = res is not None and isinstance(res.get("message"), dict)
             else:
-                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "queued", last_error="peer unreachable")
+                ok = res is not None and not res.get("error")
+            if ok and res is not None:
+                await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "delivered")
+                if op_kind == "message":
+                    msg_doc = res["message"]
+                    raw_lts = msg_doc.get("lamport_ts")
+                    lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else 0
+                    await asyncio.to_thread(
+                        st.record_message,
+                        str(msg_doc["client_msg_id"]),
+                        session_id=str(msg_doc["session_id"]),
+                        owner_node_id=peer.node_id,
+                        origin_node_id=str(msg_doc.get("origin_node_id") or ident.node_id),
+                        role="user",
+                        content=str(payload.get("content") or ""),
+                        status="delivered",
+                        reply_text=msg_doc.get("reply_text"),
+                        lamport_ts=lts,
+                    )
+                delivered += 1
+            elif res is None:
+                fresh_peer = await asyncio.to_thread(st.get_peer, item["target_node_id"])
+                revoked_now = (
+                    fresh_peer is None
+                    or fresh_peer.status == "revoked"
+                    or await asyncio.to_thread(st.is_revoked, item["target_node_id"])
+                )
+                if revoked_now:
+                    await asyncio.to_thread(st.mark_outbox, item["outbox_id"], "failed", last_error="peer revoked or unauthorized")
+                else:
+                    await asyncio.to_thread(
+                        st.mark_outbox,
+                        item["outbox_id"],
+                        "queued",
+                        last_error="peer unreachable",
+                        defer_offline=True,
+                    )
+            else:
+                await asyncio.to_thread(
+                    st.mark_outbox,
+                    item["outbox_id"],
+                    "queued",
+                    last_error=str((res or {}).get("error") or "remote delivery rejected")[:240],
+                    defer_offline=False,
+                )
         await asyncio.to_thread(st.prune_outbox)
         return delivered
 
@@ -1635,25 +1821,221 @@ class MeshCoordinator:
             })
         return entry.to_dict()
 
-    def unified_search(self, query: str, *, limit: int = 20) -> dict[str, Any]:
-        q = str(query or "").strip().lower()
+    def unified_search(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        kinds: list[str] | None = None,
+    ) -> dict[str, Any]:
+        q_raw = str(query or "").strip()
+        q = q_raw.lower()
+        all_kinds = ("projects", "sessions", "messages", "memory")
+        allowed_kinds = (
+            tuple(k for k in all_kinds if k in {str(x).strip().lower() for x in kinds})
+            if kinds is not None
+            else all_kinds
+        )
+        if not q or not allowed_kinds:
+            return {k: [] for k in allowed_kinds} if kinds is not None else {k: [] for k in all_kinds}
+
         st = self.store()
-        if not q:
-            return {"projects": [], "sessions": [], "memory": []}
         eff_limit = max(1, min(100, int(limit)))
-        projects = [
-            p for p in st.list_unified_projects()
-            if q in p["name"].lower() or q in str(p.get("workdir") or "").lower()
-        ][:eff_limit]
-        sessions = [
-            s for s in st.list_unified_sessions()
-            if q in s["title"].lower() or q in s["last_message_preview"].lower() or q in s["session_id"].lower()
-        ][:eff_limit]
-        memory = [
-            e.to_dict() for e in st.list_crdt()
-            if q in e.key.lower() or q in e.namespace.lower() or q in str(e.value).lower()
-        ][:eff_limit]
-        return {"projects": projects, "sessions": sessions, "memory": memory}
+
+        def _scrub(text: Any) -> str:
+            raw = str(text or "")
+            if not raw:
+                return ""
+            try:
+                from openprogram.state.dlp import get_dlp_engine
+
+                dec = get_dlp_engine().inspect_text(raw, workspace_id="default")
+                return "[REDACTED_BY_DLP]" if dec.blocked else dec.sanitized_text
+            except Exception:
+                return raw
+
+        out: dict[str, Any] = {}
+        if "projects" in allowed_kinds:
+            projects = []
+            for p in st.list_unified_projects():
+                if q in p["name"].lower() or q in str(p.get("workdir") or "").lower():
+                    p_copy = dict(p)
+                    p_copy["name"] = _scrub(p_copy.get("name"))
+                    if p_copy.get("workdir"):
+                        p_copy["workdir"] = _scrub(p_copy["workdir"])
+                    projects.append(p_copy)
+                    if len(projects) >= eff_limit:
+                        break
+            out["projects"] = projects
+
+        if "sessions" in allowed_kinds:
+            sessions = []
+            for s in st.list_unified_sessions():
+                if q in s["title"].lower() or q in s["last_message_preview"].lower() or q in s["session_id"].lower():
+                    s_copy = dict(s)
+                    s_copy["title"] = _scrub(s_copy.get("title"))
+                    s_copy["last_message_preview"] = _scrub(s_copy.get("last_message_preview"))
+                    sessions.append(s_copy)
+                    if len(sessions) >= eff_limit:
+                        break
+            out["sessions"] = sessions
+
+        if "messages" in allowed_kinds:
+            messages = []
+            for m in st.search_messages_fts(q_raw, limit=eff_limit):
+                m_copy = dict(m)
+                m_copy["snippet"] = _scrub(m_copy.get("snippet"))
+                messages.append(m_copy)
+            out["messages"] = messages
+
+        if "memory" in allowed_kinds:
+            memory = []
+            for e in st.list_crdt():
+                if q in e.key.lower() or q in e.namespace.lower() or q in str(e.value).lower():
+                    d = e.to_dict()
+                    raw_val = d.get("value")
+                    if isinstance(raw_val, str):
+                        d["value"] = _scrub(raw_val)
+                    elif raw_val is not None:
+                        scrubbed_json = _scrub(json.dumps(raw_val, ensure_ascii=False))
+                        try:
+                            d["value"] = json.loads(scrubbed_json)
+                        except Exception:
+                            d["value"] = scrubbed_json
+                    memory.append(d)
+                    if len(memory) >= eff_limit:
+                        break
+            out["memory"] = memory
+
+        return out
+
+    async def federated_search(
+        self,
+        query: str,
+        *,
+        kinds: list[str] | None = None,
+        limit: int = 20,
+        include_peers: bool = True,
+        timeout_s: float = 3.0,
+    ) -> dict[str, Any]:
+        q_raw = str(query or "").strip()
+        all_kinds = ("projects", "sessions", "messages", "memory")
+        allowed_kinds = (
+            [k for k in all_kinds if k in {str(x).strip().lower() for x in kinds}]
+            if kinds is not None
+            else list(all_kinds)
+        )
+        if not allowed_kinds:
+            allowed_kinds = list(all_kinds)
+        eff_limit = max(1, min(100, int(limit)))
+        raw_t = float(timeout_s) if isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool) and timeout_s == timeout_s else 3.0
+        eff_timeout = max(0.5, min(10.0, raw_t))
+
+        st = self.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        if not q_raw:
+            empty_res = {k: [] for k in allowed_kinds}
+            return {
+                "query": "",
+                "node_id": ident.node_id,
+                "results": empty_res,
+                "counts": {k: 0 for k in allowed_kinds},
+                "peers_queried": [],
+                "peer_errors": {},
+            }
+
+        local_res = await asyncio.to_thread(
+            self.unified_search,
+            q_raw,
+            limit=eff_limit,
+            kinds=allowed_kinds,
+        )
+        merged: dict[str, list[dict[str, Any]]] = {k: [] for k in allowed_kinds}
+        seen_keys: dict[str, set[tuple[Any, ...]]] = {k: set() for k in allowed_kinds}
+
+        def _ingest(bucket: str, items: Any, source_node_id: str) -> None:
+            if not isinstance(items, list):
+                return
+            for raw_item in items:
+                if not isinstance(raw_item, dict):
+                    continue
+                item = dict(raw_item)
+                item.setdefault("node_id", source_node_id)
+                if bucket == "projects":
+                    dedup = (str(item.get("owner_node_id") or item.get("node_id") or ""), str(item.get("project_id") or ""))
+                elif bucket == "sessions":
+                    dedup = (str(item.get("owner_node_id") or item.get("node_id") or ""), str(item.get("session_id") or ""))
+                elif bucket == "messages":
+                    dedup = (str(item.get("client_msg_id") or ""),)
+                else:
+                    dedup = (str(item.get("namespace") or ""), str(item.get("key") or ""))
+                if dedup in seen_keys[bucket]:
+                    continue
+                seen_keys[bucket].add(dedup)
+                merged[bucket].append(item)
+
+        for bucket in allowed_kinds:
+            _ingest(bucket, local_res.get(bucket), ident.node_id)
+
+        peers_queried: list[str] = []
+        peer_errors: dict[str, str] = {}
+        if include_peers:
+            peers = await asyncio.to_thread(st.list_peers)
+            targets = [p for p in peers if p.node_id != ident.node_id and p.status != "revoked"]
+
+            async def _query_peer(peer_obj: MeshPeer) -> tuple[str, dict[str, Any] | None, str | None]:
+                try:
+                    resp = await asyncio.wait_for(
+                        self._post_to_peer_or_relay(
+                            peer_obj,
+                            "/api/mesh/search/federated",
+                            {
+                                "query": q_raw,
+                                "kinds": allowed_kinds,
+                                "limit": eff_limit,
+                                "include_peers": False,
+                            },
+                            visited=(),
+                        ),
+                        timeout=eff_timeout,
+                    )
+                    if resp is None:
+                        return peer_obj.node_id, None, "unreachable"
+                    return peer_obj.node_id, resp, None
+                except asyncio.TimeoutError:
+                    return peer_obj.node_id, None, "timeout"
+                except Exception as exc:
+                    return peer_obj.node_id, None, f"{type(exc).__name__}: {exc}"
+
+            if targets:
+                peer_outcomes = await asyncio.gather(*(_query_peer(p) for p in targets))
+                for nid, resp, err_str in peer_outcomes:
+                    peers_queried.append(nid)
+                    if err_str is not None or not isinstance(resp, dict):
+                        peer_errors[nid] = err_str or "invalid_response"
+                        continue
+                    remote_results = resp.get("results") if isinstance(resp.get("results"), dict) else resp
+                    for bucket in allowed_kinds:
+                        _ingest(bucket, remote_results.get(bucket), nid)
+
+        for bucket in allowed_kinds:
+            if bucket == "messages":
+                merged[bucket].sort(
+                    key=lambda x: (float(x.get("score") or 0.0), float(x.get("created_at") or 0.0)),
+                    reverse=True,
+                )
+            elif bucket == "memory":
+                merged[bucket].sort(key=lambda x: int(x.get("lamport_ts") or 0), reverse=True)
+            merged[bucket] = merged[bucket][:eff_limit]
+
+        return {
+            "query": q_raw,
+            "node_id": ident.node_id,
+            "results": merged,
+            "counts": {k: len(v) for k, v in merged.items()},
+            "peers_queried": peers_queried,
+            "peer_errors": peer_errors,
+        }
 
 
 _DEFAULT_COORD: MeshCoordinator | None = None
