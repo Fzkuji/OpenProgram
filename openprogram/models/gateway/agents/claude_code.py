@@ -1472,7 +1472,7 @@ RUNS_CHOICES = [
 
 
 def _warmups() -> list[tuple[str, str]]:
-    from ..claude_plan_warm import WARMUPS
+    from ..claude_plan.warm import WARMUPS
     return list(WARMUPS)
 
 

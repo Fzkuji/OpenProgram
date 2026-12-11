@@ -24,7 +24,7 @@ control for them in the web UI; these are the calls one would make:
   POST /api/artifacts/owner-link                 {id}: {url}, which opens the shared page as its owner, once
   POST /api/artifacts/unshare                    {id}: {unshared}
 
-See ``openprogram/models/gateway/artifact_share.py``.
+See ``openprogram/models/gateway/artifacts/share.py``.
 """
 from __future__ import annotations
 
@@ -40,8 +40,8 @@ def _ident(body: Any) -> str:
 
 
 def register(app) -> None:
-    from openprogram.models.gateway import artifact_share
-    from openprogram.models.gateway import artifact_store as store
+    from openprogram.models.gateway.artifacts import share as artifact_share
+    from openprogram.models.gateway.artifacts import store
 
     @app.websocket("/gateway/shared/{sid}/_api/rt/live")
     async def gateway_shared_live(websocket: WebSocket, sid: str):

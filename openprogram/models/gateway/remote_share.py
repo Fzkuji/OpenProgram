@@ -84,7 +84,7 @@ def hub_gives() -> bool:
     """Whether this hub has servers to give another OpenProgram: a server of
     the MCP page turned on that isn't at an OpenProgram hub itself (magpie's
     info ``mcp_hub``)."""
-    from . import mcp_port, mcp_serve
+    from .mcp import port as mcp_port, serve as mcp_serve
     try:
         found = mcp_port.servers()
     except Exception:  # noqa: BLE001 - an MCP page that can't be read gives none

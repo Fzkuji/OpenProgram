@@ -29,7 +29,7 @@ CAPS = {"db": {"rules": [{"path": "votes", "read": "view", "write": "interact"},
 @pytest.fixture
 def share_mod(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    from openprogram.models.gateway import artifact_share
+    from openprogram.models.gateway.artifacts import share as artifact_share
     monkeypatch.setattr(artifact_share, "address", lambda: ADDRESS)
     artifact_share._codes.clear()
     artifact_share._signins.clear()
@@ -38,7 +38,7 @@ def share_mod(tmp_path, monkeypatch):
 
 @pytest.fixture
 def store(share_mod):
-    from openprogram.models.gateway import artifact_store
+    from openprogram.models.gateway.artifacts import store as artifact_store
     return artifact_store
 
 
@@ -251,7 +251,8 @@ def test_the_room_ranks_its_viewers_and_tells_them_what_changed(client, store) -
 # A shared page's asset at its own address (shares.js blobContent)
 
 def test_a_shared_pages_asset_is_served_to_anyone_while_it_is_shared(client, store, monkeypatch) -> None:
-    from openprogram.models.gateway import artifact_assets, mcp_serve
+    from openprogram.models.gateway.artifacts import assets as artifact_assets
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     monkeypatch.setattr(mcp_serve, "local", lambda request: False)
     a = _publish(store)
     aid = artifact_assets.upload(a.id, PNG, "image/png")["id"]

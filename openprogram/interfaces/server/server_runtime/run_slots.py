@@ -51,11 +51,23 @@ _CLUSTER_FOLLOW_UP_NS = "cluster_follow_up_answers"
 _CLUSTER_WS_OBS_NS = "cluster_ws_observers"
 _CLUSTER_RUN_SLOTS_TTL_S = 300.0
 _CLUSTER_LEASE_RENEW_INTERVAL_S = 90.0
-_CLUSTER_SYNC_POOL = concurrent.futures.ThreadPoolExecutor(
-    max_workers=1,
-    thread_name_prefix="op-cluster-slots",
-)
+_CLUSTER_SYNC_POOL_LOCK = threading.Lock()
+_CLUSTER_SYNC_POOL: concurrent.futures.ThreadPoolExecutor | None = None
 _BOOT_NONCE = uuid.uuid4().hex[:8]
+
+
+def _cluster_sync_pool() -> concurrent.futures.ThreadPoolExecutor:
+    global _CLUSTER_SYNC_POOL
+    pool = _CLUSTER_SYNC_POOL
+    if pool is not None:
+        return pool
+    with _CLUSTER_SYNC_POOL_LOCK:
+        if _CLUSTER_SYNC_POOL is None:
+            _CLUSTER_SYNC_POOL = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix="op-cluster-slots",
+            )
+        return _CLUSTER_SYNC_POOL
 _WORKER_ID: str | None = None
 _SLOT_LOCK_OWNERS_LOCK = threading.Lock()
 _SLOT_LOCK_OWNERS: dict[tuple[str, str], str] = {}
@@ -355,7 +367,7 @@ class ClusterRunSlots(dict):
             with _SLOT_LOCK_OWNERS_LOCK:
                 _SLOT_LOCK_OWNERS[norm_key] = lock_owner
             _schedule_lease_heartbeat()
-            _CLUSTER_SYNC_POOL.submit(_mirror_slot_put, norm_key, dict(value))
+            _cluster_sync_pool().submit(_mirror_slot_put, norm_key, dict(value))
 
     def __delitem__(self, key: Any) -> None:
         val = self.get(key)
@@ -365,7 +377,7 @@ class ClusterRunSlots(dict):
             with _SLOT_LOCK_OWNERS_LOCK:
                 tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
             lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
-            _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+            _cluster_sync_pool().submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
 
     def pop(self, key: Any, *args: Any) -> Any:
         sentinel = object()
@@ -380,7 +392,7 @@ class ClusterRunSlots(dict):
             with _SLOT_LOCK_OWNERS_LOCK:
                 tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
             lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
-            _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+            _cluster_sync_pool().submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
         return val
 
     def clear(self) -> None:
@@ -392,7 +404,7 @@ class ClusterRunSlots(dict):
                 with _SLOT_LOCK_OWNERS_LOCK:
                     tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
                 lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
-                _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+                _cluster_sync_pool().submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
 
     def sync_slot(self, key: Any) -> None:
         """Re-mirror an already-inserted slot dict after in-place field mutation."""
@@ -400,11 +412,11 @@ class ClusterRunSlots(dict):
             return
         val = self.get(key)
         if isinstance(val, dict):
-            _CLUSTER_SYNC_POOL.submit(_mirror_slot_put, (str(key[0]), str(key[1])), dict(val))
+            _cluster_sync_pool().submit(_mirror_slot_put, (str(key[0]), str(key[1])), dict(val))
 
 
 def _shutdown_cluster_slots() -> None:
-    global _SHUTTING_DOWN, _LEASE_TIMER
+    global _SHUTTING_DOWN, _LEASE_TIMER, _CLUSTER_SYNC_POOL
     _SHUTTING_DOWN = True
     with _LEASE_TIMER_LOCK:
         if _LEASE_TIMER is not None:
@@ -434,7 +446,11 @@ def _shutdown_cluster_slots() -> None:
             for obs_key in adapter.list_prefix(_CLUSTER_WS_OBS_NS, ""):
                 if obs_key.endswith(f"::{wid}"):
                     adapter.delete(_CLUSTER_WS_OBS_NS, obs_key)
-    _CLUSTER_SYNC_POOL.shutdown(wait=False)
+    with _CLUSTER_SYNC_POOL_LOCK:
+        pool = _CLUSTER_SYNC_POOL
+        _CLUSTER_SYNC_POOL = None
+    if pool is not None:
+        pool.shutdown(wait=False)
 
 
 atexit.register(_shutdown_cluster_slots)

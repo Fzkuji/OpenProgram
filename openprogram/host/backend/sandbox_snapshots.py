@@ -22,6 +22,7 @@ import time
 from typing import Any
 import uuid
 
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.state.object_store import (
     ObjectStore,
@@ -438,12 +439,12 @@ class LocalCowSandboxDriver:
         had_dst = dst.exists()
         try:
             if had_dst:
-                os.replace(dst, backup)
-            os.replace(staging, dst)
+                replace_file(dst, backup)
+            replace_file(staging, dst)
         except Exception:
             if had_dst and backup.exists() and not dst.exists():
                 try:
-                    os.replace(backup, dst)
+                    replace_file(backup, dst)
                 except OSError:
                     pass
             shutil.rmtree(staging, ignore_errors=True)

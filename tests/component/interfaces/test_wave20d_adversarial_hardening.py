@@ -127,7 +127,7 @@ def _clean_wave20d_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_create_app_mounts_core_routes_and_websocket():
-    from openprogram.models.gateway import claude_plan_warm
+    from openprogram.models.gateway.claude_plan import warm as claude_plan_warm
 
     try:
         app = create_app()

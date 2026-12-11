@@ -319,7 +319,7 @@ BOUNDARY_MANIFEST = (
         call_counts=(("socket.create_connection", 1),),
     ),
     BoundaryExclusion(
-        path="models/gateway/claude_plan_mcp.py",
+        path="models/gateway/claude_plan/mcp.py",
         boundary_owner="owner-control-plane",
         reason="the MCP helper the user's own claude runs for a Claude plan turn posts each tool call to the Worker's own loopback callback URL with its per-run token, proxies off; nothing leaves the computer",
         kinds=frozenset({"urllib.request.build_opener"}),

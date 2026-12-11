@@ -2,7 +2,7 @@
 import os
 import time
 
-from openprogram.models.gateway import codex_app
+from openprogram.models.gateway.codex import app as codex_app
 
 
 def test_only_an_apps_own_stdio_app_server_is_matched():

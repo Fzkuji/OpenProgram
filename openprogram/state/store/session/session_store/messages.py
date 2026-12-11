@@ -420,13 +420,35 @@ class MessagesOperations:
         return [shared._node_to_msg(nodes[row_id], session_id) for row_id in ids
                 if row_id in nodes and row_id not in hidden]
 
+    def get_tool_call_messages(self, session_id: str, function: str) -> list[dict[str, shared.Any]]:
+        """Conversation messages for tool calls to ``function`` without materializing every node."""
+        pair = self._open(session_id)
+        if pair is None:
+            return []
+        _session_log, idx = pair
+        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        out: list[dict[str, shared.Any]] = []
+        for n in idx.all_nodes():
+            meta = n.metadata or {}
+            if n.is_code():
+                fn = meta.get("function", n.name)
+                role = meta.get("role", "tool")
+            else:
+                fn = meta.get("function")
+                role = meta.get("role")
+            if fn != function or role != "tool":
+                continue
+            if _is_conversation_node(n, hidden):
+                out.append(shared._node_to_msg(n, session_id))
+        return out
+
     def get_messages(self, session_id: str, *, limit: shared.Optional[int] = None) -> list[dict[str, shared.Any]]:
         pair = self._open(session_id)
         if pair is None:
             return []
         _session_log, idx = pair
-        hidden = set(pair[1].meta.get("rewind_hidden_nodes") or [])
-        msgs = [shared._node_to_msg(n, session_id) for n in idx.all_nodes() if _is_conversation_node(n, hidden)]
+        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        nodes = [n for n in idx.all_nodes() if _is_conversation_node(n, hidden)]
         if limit is not None:
-            msgs = msgs[-limit:]
-        return msgs
+            nodes = nodes[-limit:]
+        return [shared._node_to_msg(n, session_id) for n in nodes]

@@ -37,7 +37,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "MODULES", MODULES)
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: GW)
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(row) for row in ROWS])
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     return tmp_path / "home"
 

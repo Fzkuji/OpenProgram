@@ -204,7 +204,10 @@ def test_posix_prefers_bash_and_falls_back_to_sh():
 # -- the resolver -----------------------------------------------------------
 
 def test_sandbox_and_remote_environments_resolve_in_the_same_function(monkeypatch):
+    from openprogram.host._platform import environment as platform_environment
+
     use_host(monkeypatch, ShellProfile("powershell51", POWERSHELL, "path", edition="5.1"))
+    monkeypatch.setattr(platform_environment, "windows_wsl_sandbox_reason", lambda: None)
     host = command_shell.resolve_shell(sandboxed=False, platform="win32")
     assert host.kind == "powershell51"
     sandboxed = command_shell.resolve_shell(sandboxed=True, platform="win32")
@@ -316,7 +319,10 @@ def sandboxed_windows(monkeypatch, tmp_path):
     from openprogram.host._platform import environment as platform_environment
 
     monkeypatch.setenv("OPENPROGRAM_WORKDIR", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(command_shell.sys, "platform", "win32")
+    monkeypatch.setattr(
+        platform_environment, "windows_wsl_sandbox_reason", lambda: None)
     monkeypatch.setattr(
         local._sandbox, "resolve_policy", lambda **kwargs: local._sandbox.SandboxPolicy())
     monkeypatch.setattr(local._sandbox, "unavailable_reason", lambda: None)

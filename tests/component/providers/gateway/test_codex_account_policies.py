@@ -16,9 +16,14 @@ import time
 
 import pytest
 
-from openprogram.models.gateway import codex_accounts, codex_logins, codex_policy, codex_store
+from openprogram.models.gateway.codex import (
+    accounts as codex_accounts,
+    logins as codex_logins,
+    policy as codex_policy,
+    store as codex_store,
+)
 from openprogram.models.gateway.agents import codex as codex_agent
-from openprogram.models.gateway.codex_accounts import Window
+from openprogram.models.gateway.codex.accounts import Window
 from openprogram.models.gateway.kept_picks import keep
 
 from .test_codex_beside_chatgpt import (  # noqa: F401 - fixtures

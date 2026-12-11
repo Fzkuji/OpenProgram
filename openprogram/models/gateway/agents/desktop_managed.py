@@ -86,7 +86,7 @@ def entry_for(cfg: Any, gateway: Optional[tuple[str, str]] = None) -> dict[str, 
     ``gateway`` is the gateway's address and Desktop's key there: given, a
     server OpenProgram is signed in to goes as the gateway's address for it
     (magpie ``through``)."""
-    from .. import mcp_forward, mcp_port
+    from ..mcp import forward as mcp_forward, port as mcp_port
     headers = {str(k): str(v) for k, v in (cfg.headers or {}).items()}
     url = cfg.url.strip()
     if gateway is not None and mcp_forward.lends(cfg):
@@ -121,12 +121,12 @@ def given() -> list[dict[str, Any]]:
     them, the gateway's own servers picked for Desktop (``own_mcp``), at the
     gateway's address with Desktop's own key."""
     try:
-        from .. import mcp_port
+        from ..mcp import port as mcp_port
         configs = mcp_port.servers()
     except Exception:  # noqa: BLE001 - no MCP config readable: none given
         _log.debug("MCP servers not read for Claude Desktop", exc_info=True)
         configs = []
-    from .. import mcp_forward
+    from ..mcp import forward as mcp_forward
     out = []
     gateway: Optional[tuple[str, str]] = None
     for cfg in configs:

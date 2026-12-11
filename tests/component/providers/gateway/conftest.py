@@ -26,14 +26,14 @@ class FakeKeychain:
         self.finds = 0
 
     def find(self, service: str, account: str) -> bytes:
-        from openprogram.models.gateway.codex_store import KeychainMissing
+        from openprogram.models.gateway.codex.store import KeychainMissing
         self.finds += 1
         if (service, account) not in self.items:
             raise KeychainMissing()
         return self.items[(service, account)]
 
     def stat(self, service: str, account: str) -> str:
-        from openprogram.models.gateway.codex_store import KeychainMissing
+        from openprogram.models.gateway.codex.store import KeychainMissing
         if (service, account) not in self.items:
             raise KeychainMissing()
         return str(self.dates.get((service, account), 0))
@@ -49,7 +49,7 @@ class FakeKeychain:
 @pytest.fixture(autouse=True)
 def keychain(monkeypatch) -> FakeKeychain:
     """Codex's keychain item read from a fake, on every system."""
-    from openprogram.models.gateway import codex_store
+    from openprogram.models.gateway.codex import store as codex_store
     fake = FakeKeychain()
     monkeypatch.setattr(codex_store, "keychain", fake)
     monkeypatch.setattr(codex_store, "_KEYCHAIN_HERE", True)

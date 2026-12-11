@@ -158,11 +158,7 @@ def register(app) -> None:
         agy_subagent,
         audio,
         chat_completions,
-        claude_plan,
-        claude_plan_warm,
         claude_subagent,
-        codex_app,
-        codex_beside,
         compact,
         desktop,
         gemini,
@@ -178,6 +174,8 @@ def register(app) -> None:
         videos,
         web_search,
     )
+    from openprogram.models.gateway.claude_plan import plan as claude_plan, warm as claude_plan_warm
+    from openprogram.models.gateway.codex import app as codex_app, beside as codex_beside
     from openprogram.models.gateway.agents import openmausbot
     from openprogram.models.gateway.attribution import with_clone
     from openprogram.models.gateway.conversion import GatewayError, level_in
@@ -816,26 +814,27 @@ def register(app) -> None:
     @app.get("/gateway/openai/v1/openprogram/mcp")
     def gateway_own_mcp(request: Request):
         """OpenProgram's own MCP servers and the signed-in ones it lends (own_servers.py)."""
-        from openprogram.models.gateway import mcp_serve, own_servers
+        from openprogram.models.gateway.mcp import serve as mcp_serve
+        from openprogram.models.gateway import own_servers
         return JSONResponse(own_servers.listing(mcp_serve.local(request)))
 
     # An artifact's page, its files and its runtime's calls (artifact_page.py)
 
     @app.websocket("/gateway/artifacts/{ref}/_api/live")
     async def gateway_artifact_room(websocket: WebSocket, ref: str):
-        from openprogram.models.gateway import artifact_page
+        from openprogram.models.gateway.artifacts import page as artifact_page
         await artifact_page.live(websocket, ref)
 
     @app.api_route("/gateway/artifacts/{rest:path}", methods=["GET", "HEAD", "POST"])
     async def gateway_artifact(request: Request, rest: str):
-        from openprogram.models.gateway import artifact_page
+        from openprogram.models.gateway.artifacts import page as artifact_page
         return await artifact_page.serve(request, rest)
 
     # An MCP server OpenProgram is signed in to, with its token (mcp_forward.py)
 
     @app.api_route("/gateway/mcp/{name:path}", methods=["GET", "POST", "DELETE"])
     async def gateway_mcp_forward(request: Request, name: str):
-        from openprogram.models.gateway import mcp_forward
+        from openprogram.models.gateway.mcp import forward as mcp_forward
         return await mcp_forward.forward(request, name)
 
     # Anything else under /gateway/: registered last, so it is only what no

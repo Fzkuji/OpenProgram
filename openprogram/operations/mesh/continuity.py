@@ -20,6 +20,7 @@ import time
 from typing import Any, Sequence
 from urllib.parse import quote
 
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.state import mesh_state as _mesh_state
 from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
@@ -1775,7 +1776,7 @@ async def hydrate_clipboard_cas_item(
             if not local_path.exists() and not local_path.is_symlink():
                 tmp = local_path.with_name(f".{ch}.{time.time_ns()}.tmp")
                 tmp.write_bytes(raw_chunk)
-                os.replace(tmp, local_path)
+                replace_file(tmp, local_path)
         if len(assembled) + len(raw_chunk) > _MAX_CLIPBOARD_MEDIA_BYTES:
             raise ValueError("hydrated clipboard media exceeds 16 MiB cap")
         assembled.extend(raw_chunk)

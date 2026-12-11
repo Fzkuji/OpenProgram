@@ -16,7 +16,7 @@ def homes(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
     (tmp_path / "codex").mkdir()
     (tmp_path / "claude").mkdir()
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     RESTARTS.clear()
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     monkeypatch.setattr(codex_app, "restart_app", lambda home: RESTARTS.append(str(home)))

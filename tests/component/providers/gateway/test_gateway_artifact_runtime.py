@@ -32,14 +32,14 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    from openprogram.models.gateway import artifact_store
+    from openprogram.models.gateway.artifacts import store as artifact_store
     return artifact_store
 
 
 @pytest.fixture
 def client(state, monkeypatch):
     from openprogram.interfaces.server.routes import gateway
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     monkeypatch.setattr(mcp_serve, "local", lambda request: True)
     app = FastAPI()
     gateway.register(app)
@@ -58,7 +58,7 @@ def _post(client, ident, what, body, **kw):
 # The frame and the reader (serveArtifact, artifactShell, SharedRuntime)
 
 def test_a_tab_gets_the_shell_which_frames_the_page(client, state) -> None:
-    from openprogram.models.gateway import artifact_page
+    from openprogram.models.gateway.artifacts import page as artifact_page
     a = _art(state, {"comments": {}, "tts": {}})
     shell = client.get(f"/gateway/artifacts/{a.id}/?x=1", headers={"Sec-Fetch-Dest": "document",
                                                                   "Sec-Fetch-Mode": "navigate"})
@@ -82,7 +82,7 @@ def test_a_tab_gets_the_shell_which_frames_the_page(client, state) -> None:
 
 
 def test_another_computer_reads_the_page_alone(client, state, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     a = _art(state, {"db": {}, "comments": {}})
     monkeypatch.setattr(mcp_serve, "local", lambda request: False)
     page = client.get(f"/gateway/artifacts/{a.id}/", headers={"Sec-Fetch-Dest": "document",
@@ -95,7 +95,7 @@ def test_another_computer_reads_the_page_alone(client, state, monkeypatch) -> No
 
 
 def test_a_fragment_is_served_as_a_whole_document() -> None:
-    from openprogram.models.gateway import artifact_page
+    from openprogram.models.gateway.artifacts import page as artifact_page
     assert artifact_page.served(b"<p>x</p>").startswith(b"<!doctype html>\n<html><head><meta charset")
     assert b"<title>Artifact</title>" in artifact_page.served(b"<p>x</p>")
     assert artifact_page.served(b"<html><p>x</p></html>") == b"<!doctype html>\n<html><p>x</p></html>"
@@ -139,7 +139,7 @@ def test_a_lease_is_held_by_one_holder_at_a_time(client, state) -> None:
 
 
 def test_the_page_hears_its_writes_and_new_versions(state) -> None:
-    from openprogram.models.gateway import artifact_page
+    from openprogram.models.gateway.artifacts import page as artifact_page
     a = _art(state, {"db": {}, "artifact": {}})
 
     async def run():
@@ -152,7 +152,7 @@ def test_the_page_hears_its_writes_and_new_versions(state) -> None:
         await stream.aclose()
         shell = artifact_page.shell_changes(a.id)
         await shell.__anext__()
-        from openprogram.models.gateway import artifact_comments
+        from openprogram.models.gateway.artifacts import comments as artifact_comments
         await asyncio.to_thread(artifact_comments.start, a.id, anchor=None, label="", detail="", quote="",
                                 version=2, author="u", text="hi")
         assert await asyncio.wait_for(shell.__anext__(), 5) == 'data: {"comments":true}\n\n'
@@ -209,7 +209,7 @@ def test_assets_are_uploaded_listed_served_and_deleted(client, state) -> None:
 
 
 def test_an_svg_asset_loses_its_scripts() -> None:
-    from openprogram.models.gateway import artifact_assets
+    from openprogram.models.gateway.artifacts import assets as artifact_assets
     clean = artifact_assets.sanitize_svg(
         b'<svg xmlns="http://www.w3.org/2000/svg" onload="x()"><script>alert(1)</script>'
         b'<a href="javascript:x()"><rect width="1" height="1" fill="red"/></a><foreignObject><p>x</p>'
@@ -223,7 +223,7 @@ def test_an_svg_asset_loses_its_scripts() -> None:
 # Comments, and sending one to the agent (artifactComments, sendThread)
 
 def test_the_shell_keeps_the_comments_and_the_page_only_asks(client, state, monkeypatch) -> None:
-    from openprogram.models.gateway import artifact_comments as comments
+    from openprogram.models.gateway.artifacts import comments
     monkeypatch.setattr(comments, "_find", lambda agent: "")
     a = _art(state, {"comments": {}})
     shell, page = state.shell_token(a.id), state.page_token(a.id)
@@ -250,7 +250,7 @@ def test_the_shell_keeps_the_comments_and_the_page_only_asks(client, state, monk
 
 
 def test_a_sent_comment_runs_the_publishing_agent_and_posts_its_answer(client, state, monkeypatch) -> None:
-    from openprogram.models.gateway import artifact_comments as comments
+    from openprogram.models.gateway.artifacts import comments
     monkeypatch.setattr(comments, "_find", lambda agent: "/bin/" + agent if agent in ("claude", "codex") else "")
     a = _art(state, {"comments": {}}, agent="codex-cli")
     asked = []
@@ -274,7 +274,7 @@ def test_a_sent_comment_runs_the_publishing_agent_and_posts_its_answer(client, s
 
 
 def test_each_agent_is_run_as_its_cli_takes_it(state, monkeypatch, tmp_path) -> None:
-    from openprogram.models.gateway import artifact_comments as comments
+    from openprogram.models.gateway.artifacts import comments
     monkeypatch.setattr(comments, "_find", lambda agent: "/bin/" + agent)
     monkeypatch.setattr(comments, "publisher_session", lambda a, agent: ("", ""))
     runs = []
@@ -310,7 +310,7 @@ def test_each_agent_is_run_as_its_cli_takes_it(state, monkeypatch, tmp_path) -> 
 
 
 def test_the_publishing_session_is_found_by_its_transcript(state, monkeypatch, tmp_path) -> None:
-    from openprogram.models.gateway import artifact_comments as comments
+    from openprogram.models.gateway.artifacts import comments
     from openprogram.state.store.session.external_import import claude_code
     a = _art(state, agent="claude-code", cwd=str(tmp_path))
     said = tmp_path / "5f0c.jsonl"
@@ -398,7 +398,7 @@ def test_the_shell_reads_the_projects_files_and_nothing_else(client, state, tmp_
 
 
 def test_a_long_folder_is_listed_a_page_at_a_time(tmp_path) -> None:
-    from openprogram.models.gateway import artifact_page
+    from openprogram.models.gateway.artifacts import page as artifact_page
     for i in range(artifact_page.FILES_PAGE + 3):
         (tmp_path / f"f{i:04d}").write_text("")
     first, cursor = artifact_page.files_list(str(tmp_path), ".", False, "")
@@ -410,7 +410,7 @@ def test_a_long_folder_is_listed_a_page_at_a_time(tmp_path) -> None:
 # Asking a model (artifactSample)
 
 def test_a_page_asks_a_model_and_the_next_answers_when_one_cant(client, state, monkeypatch) -> None:
-    from openprogram.models.gateway import artifact_sample as sample
+    from openprogram.models.gateway.artifacts import sample
     from openprogram.models.gateway.conversion import GatewayError
     monkeypatch.setattr(sample, "_kept", type(sample._kept)())
     monkeypatch.setattr(sample, "_models", lambda: [
@@ -455,7 +455,7 @@ def test_a_page_asks_a_model_and_the_next_answers_when_one_cant(client, state, m
 
 
 def test_a_sample_goes_to_the_tier_asked() -> None:
-    from openprogram.models.gateway import artifact_sample as sample
+    from openprogram.models.gateway.artifacts import sample
     rows = [{"id": "x/claude-haiku-4", "name": ""}, {"id": "x/claude-sonnet-4", "name": ""},
             {"id": "x/claude-opus-4", "name": ""}, {"id": "y/gemini-pro", "name": ""}]
     assert sample.pick(rows, {}, False, set())[0] == "x/claude-sonnet-4"
@@ -505,7 +505,7 @@ def test_two_tabs_meet_in_the_pages_room(client, state) -> None:
 
 
 def test_a_rooms_data_is_held_small() -> None:
-    from openprogram.models.gateway import artifact_room
+    from openprogram.models.gateway.artifacts import room as artifact_room
     deep: dict = {}
     at = deep
     for _ in range(10):
@@ -545,9 +545,9 @@ def test_the_shell_asks_the_viewer_nothing_but_a_delete() -> None:
     # in-place confirm before deleting a comment thread stays.
     from pathlib import Path
 
-    from openprogram.models.gateway import artifact_page
+    from openprogram.models.gateway.artifacts import page as artifact_page
 
-    folder = Path(artifact_page.__file__).parent / "artifact_runtime"
+    folder = Path(artifact_page.__file__).resolve().parents[1] / "artifact_runtime"
     shell = (folder / "shell.js").read_text(encoding="utf-8")
     runtime = (folder / "runtime.js").read_text(encoding="utf-8")
     for grant in ("grantOf", "mGrantOf", "fGrantOf", "cGrantOf"):

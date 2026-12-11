@@ -38,7 +38,7 @@ from .config import HTTP, MCPServerConfig, load_configs_with_revision, save_conf
 _log = logging.getLogger(__name__)
 
 #: The header that marks a request of another OpenProgram's router
-#: (``models/gateway/mcp_hub.py`` ``ROUTER_HEADER``).
+#: (``models/gateway/mcp/hub.py`` ``ROUTER_HEADER``).
 ROUTER_HEADER = "X-OpenProgram-Router"
 #: Where an OpenProgram serves its hub (``mcp_hub.path()``).
 HUB_PATH = "/gateway/mcp/openprogram/hub"

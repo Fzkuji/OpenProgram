@@ -410,7 +410,7 @@ def test_claude_code_is_given_its_picked_servers_and_they_go_on_disconnect(tmp_p
 
 
 def test_codex_is_given_its_picked_servers_as_tables(tmp_path, monkeypatch, given) -> None:
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     from openprogram.models.gateway.agents import codex as codex_agent
     from openprogram.models.gateway.agents import engine
     root = tmp_path
@@ -566,7 +566,8 @@ def test_both_managed_transports_tell_their_network_times() -> None:
 
 @pytest.mark.parametrize("scope", ["", "profile"])
 def test_shared_codex_upgrade_preserves_model_accounts_and_tools_once(store, monkeypatch, scope):
-    from openprogram.models.gateway import agent_accounts, codex_bindings, stash
+    from openprogram.models.gateway import agent_accounts, stash
+    from openprogram.models.gateway.codex import bindings as codex_bindings
     from openprogram.models.gateway.agents import engine, marks, own_mcp
 
     monkeypatch.setattr(codex_bindings, "find", lambda _id: SimpleNamespace(installed=lambda: True))
@@ -602,7 +603,7 @@ def test_shared_codex_upgrade_preserves_model_accounts_and_tools_once(store, mon
 
 
 def test_legacy_profile_restore_waits_for_cli_and_never_configures_desktop(store, monkeypatch):
-    from openprogram.models.gateway import codex_bindings
+    from openprogram.models.gateway.codex import bindings as codex_bindings
     from openprogram.models.gateway.agents import engine, lifecycle, marks
 
     values = {"model": "p/old", "scope": "profile"}

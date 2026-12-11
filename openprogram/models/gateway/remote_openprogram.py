@@ -1127,7 +1127,7 @@ def hub_name(pid: str) -> str:
 
 
 def hub_url(at: str) -> str:
-    from . import mcp_hub
+    from .mcp import hub as mcp_hub
     return root(at) + mcp_hub.path()
 
 
@@ -1135,7 +1135,7 @@ def hub_of(url: str) -> str:
     """The remote whose hub ``url`` is, or ``""``: a server of the MCP page
     at another OpenProgram's hub is that remote's, never this hub reaching
     itself (``mcp_hub.servers``)."""
-    from . import mcp_hub
+    from .mcp import hub as mcp_hub
     text = str(url or "").rstrip("/")
     for pid, pcfg in remotes().items():
         for at in addresses(pcfg):
@@ -1148,7 +1148,7 @@ def wanted_hubs() -> dict[str, dict[str, Any]]:
     """The servers the remotes' hubs are given here: each switched on whose
     hub said it has servers to give, not this OpenProgram itself, with a key
     (magpie ``RemoteHubs``, ``adoptBridge``). A remote turned off keeps its."""
-    from . import mcp_hub
+    from .mcp import hub as mcp_hub
     out: dict[str, dict[str, Any]] = {}
     for pid, pcfg in remotes().items():
         key = key_of(pid)

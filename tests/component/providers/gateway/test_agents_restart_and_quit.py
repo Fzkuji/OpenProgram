@@ -352,7 +352,7 @@ def test_wired_through_and_read_back(registry, monkeypatch) -> None:
 
 
 def test_after_quit_runs_before_the_app_opens_again(registry, monkeypatch) -> None:
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     said: list[str] = []
     monkeypatch.setattr(codex_app, "app_quit_done", lambda agent_id: said.append(f"codex_app {agent_id}"))
     agent = Agent(id="codex", name="Codex", icon="", path=lambda: registry, wire=lambda at: [],

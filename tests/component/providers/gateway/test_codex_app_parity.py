@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.models.gateway import codex_app
+from openprogram.models.gateway.codex import app as codex_app
 from openprogram.models.gateway.agents import codex as codex_agent
 from openprogram.state.store.session.external_import import codex_threads
 
@@ -42,7 +42,7 @@ def test_instructions_by_longest_prefix(home, monkeypatch):
         {"slug": "gpt-5.5-mini", "model_messages": {"instructions_template": "mini", "x": 1}},
         {"slug": "a/ours", "description": "Ours via OpenProgram", "base_instructions": "never"},
     ]}))
-    from openprogram.models.gateway.codex_bundled import INSTRUCTIONS, PROMPT
+    from openprogram.models.gateway.codex.bundled import INSTRUCTIONS, PROMPT
     models = _catalog(home, [
         {"id": "openai/gpt-5.5-mini-2026", "context_window": 300000},
         {"id": "openai/gpt-5.5", "context_window": 1000000},
@@ -122,7 +122,7 @@ def test_newest_release_first_and_the_users_keys_kept(home, monkeypatch):
 def test_base_instructions_offline_is_the_bundled_prompt(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(codex_app, "_fetch", lambda url: None)
-    from openprogram.models.gateway.codex_bundled import PROMPT
+    from openprogram.models.gateway.codex.bundled import PROMPT
     assert codex_app.base_instructions(["0.999.0"]) == PROMPT
     monkeypatch.setattr(codex_app, "_fetch", lambda url: "fetched")
     assert codex_app.base_instructions(["0.999.0"]) == "fetched"
@@ -473,7 +473,7 @@ def _token(user, account):
 
 
 def test_projects_shared_between_the_apps_accounts(tmp_path):
-    from openprogram.models.gateway import codex_projects as cp
+    from openprogram.models.gateway.codex import projects as cp
     home, record = tmp_path / "codex", tmp_path / "record.json"
     home.mkdir()
     auth = {"tokens": {"id_token": _token("u2", "a2")}}
@@ -505,7 +505,7 @@ def test_projects_shared_between_the_apps_accounts(tmp_path):
 
 
 def test_projects_left_alone_when_unknown(tmp_path):
-    from openprogram.models.gateway import codex_projects as cp
+    from openprogram.models.gateway.codex import projects as cp
     cp.state_path(tmp_path).write_text('{"a": 1}')
     assert cp.share(tmp_path, [], tmp_path / "r.json") == 0
     cp.state_path(tmp_path).write_text("[1]")
@@ -514,7 +514,7 @@ def test_projects_left_alone_when_unknown(tmp_path):
 
 
 def test_quit_hook_shares_the_codex_apps_projects(monkeypatch):
-    from openprogram.models.gateway import codex_projects
+    from openprogram.models.gateway.codex import projects as codex_projects
     called = []
     monkeypatch.setattr(codex_projects, "app_closed", lambda home=None: called.append(1))
     codex_app.app_quit_done("claude_desktop")

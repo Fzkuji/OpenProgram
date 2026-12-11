@@ -581,7 +581,7 @@ def orca_home(home, tmp_path, monkeypatch):
     (tmp_path / "claude").mkdir()
     (tmp_path / "codex" / "config.toml").write_text('model = "gpt-5.5"\n')
     (tmp_path / "claude" / "settings.json").write_text('{"theme": "dark"}\n')
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     monkeypatch.setattr(codex_app, "restart_app", lambda home_: None)
     (home / ".config" / "Orca").mkdir(parents=True)

@@ -94,7 +94,7 @@ def offer(name: str) -> Optional[Offer]:
 
 def served(name: str) -> bool:
     """Whether the gateway serves the server called ``name`` in this process."""
-    from .. import mcp_serve
+    from ..mcp import serve as mcp_serve
     try:
         return mcp_serve.find(name) is not None
     except Exception:  # noqa: BLE001 - a server that fails to load isn't served
@@ -191,7 +191,7 @@ def url_of(base: str, name: str, agent_id: str = "") -> str:
     memory calls carry the agent's name."""
     from urllib.parse import quote
 
-    from .. import mcp_serve
+    from ..mcp import serve as mcp_serve
     if name == "hub" and agent_id:
         return mcp_serve.address(base, "hub/" + quote(agent_id, safe=""))
     return mcp_serve.address(base, name)

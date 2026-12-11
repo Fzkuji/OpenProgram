@@ -684,7 +684,7 @@ def test_only_a_connection_never_made_moves_a_request():
 def test_its_hub_is_given_a_server_once_switched_on_and_taken_out_when_off(fake):
     from openprogram.extensions.mcp import remote_hub
     from openprogram.extensions.mcp.config import HTTP, MCPServerConfig, load_configs, save_configs
-    from openprogram.models.gateway import mcp_hub
+    from openprogram.models.gateway.mcp import hub as mcp_hub
     remote.sync_hub = lambda wanted: remote_hub.sync(wanted, None)
     save_configs([MCPServerConfig(name="drawio", type=HTTP, url="https://draw.example/mcp")])
     pid = add_studio(fake)
@@ -705,7 +705,7 @@ def test_its_hub_is_given_a_server_once_switched_on_and_taken_out_when_off(fake)
 
 
 def test_a_remotes_hub_is_behind_this_hub_but_not_for_another_router(fake, monkeypatch):
-    from openprogram.models.gateway import mcp_hub, mcp_port
+    from openprogram.models.gateway.mcp import hub as mcp_hub, port as mcp_port
     pid = add_studio(fake)
     tool = {"name": "search", "inputSchema": {"type": "object"}}
     monkeypatch.setattr(mcp_port, "hub_servers", lambda: [
@@ -720,7 +720,7 @@ def test_a_remotes_hub_is_behind_this_hub_but_not_for_another_router(fake, monke
 def test_the_user_server_at_its_hub_is_the_one(fake):
     from openprogram.extensions.mcp import remote_hub
     from openprogram.extensions.mcp.config import HTTP, MCPServerConfig, load_configs, save_configs
-    from openprogram.models.gateway import mcp_hub
+    from openprogram.models.gateway.mcp import hub as mcp_hub
     save_configs([MCPServerConfig(name="mine", type=HTTP, url=ADDRESS + mcp_hub.path())])
     want = {"studio": {"name": "studio", "url": ADDRESS + mcp_hub.path(),
                        "headers": {"Authorization": "Bearer k", mcp_hub.ROUTER_HEADER: "me"}}}

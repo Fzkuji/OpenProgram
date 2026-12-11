@@ -279,7 +279,7 @@ def _quit_done(agent: Any) -> None:
     projects carried to its other accounts while it can't write over them
     (``codex_app.app_quit_done``). A failure is logged; the app still opens."""
     import logging
-    from .. import codex_app
+    from ..codex import app as codex_app
     for run in (getattr(agent, "after_quit", None), lambda: codex_app.app_quit_done(agent.id)):
         if run is None:
             continue

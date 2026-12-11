@@ -26,8 +26,8 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   videos.py             OpenAI's Videos API on OpenAI, Grok, Ark and MiniMax
   audio.py              speech, transcription and translation
   dashscope.py          DashScope's own image, video, speech and transcription APIs
-  mcp_forward.py        MCP servers OpenProgram signed in to, lent to agents with its token
-  mcp_port.py           the MCP servers and their sign-ins, handed down by the extensions
+  mcp/forward.py        MCP servers OpenProgram signed in to, lent to agents with its token
+  mcp/port.py           the MCP servers and their sign-ins, handed down by the extensions
   claude_code_port.py   the user's Claude Code for the Claude plan, handed down by the runtime
   model_information.py  the model list with what clients read of each model,
                         each agent's own picks, labels and prices
@@ -45,19 +45,22 @@ the client's protocol. The design follows yetone/magpie (MIT License).
   agents/               the agent registry: one module per agent, the engine
                         that writes and restores their configs, lifecycle,
                         their desktop apps found and restarted
+  artifacts/            hosted artifact storage, pages, live rooms, comments, shares
+  claude_plan/          Claude Code subscription plan bridge, TUI driver, MCP helper
+  codex/                Codex accounts, app-server bridge, policies, bindings, store
   edit/                 surgical TOML, JSON(C), YAML and dotenv edits
+  mcp/                  MCP servers, forwarding, hubs, sessions, tool surfaces
   stash.py              original values kept until they are put back
-  codex_app.py          the Codex app's model catalog and thread history
 
 Upstream calls use only the providers configured in OpenProgram and their
 own credentials. A credential the client sends authenticates it to the
 gateway and is never forwarded; the one exception is Codex beside its
 ChatGPT sign-in, whose turns on ChatGPT's own models go on to OpenAI on
 Codex's ChatGPT accounts, remembered owner-only in OpenProgram's state
-(codex_beside.py, codex_logins.py). Claude Code beside its
+(codex/beside.py, codex/logins.py). Claude Code beside its
 Claude plan sign-in has its turns on Anthropic's own models answered by
 running the user's own `claude` on the sign-in it keeps itself, never
-relayed (claude_plan.py).
+relayed (claude_plan/plan.py).
 
 See docs/reference/design/integrations/model-gateway.html.
 """

@@ -195,7 +195,7 @@ def openai_auth(doc: dict[str, Any]) -> tuple[bool, bool]:
     chats, remote control, cloud tasks) and still sends the gateway's key.
     A ``false`` the user wrote stays, as does a sign-in that can't be read
     (the keychain); the sign-in is read here only, never sent."""
-    from ..codex_app import chatgpt_signed_in
+    from ..codex.app import chatgpt_signed_in
     if _auth_value(doc) is False:
         return False, False
     return chatgpt_signed_in(home())
@@ -213,8 +213,8 @@ def _wire(at: Wiring) -> list[Write]:
     if codex_cli.installed():
         codex_cli.prepare_split(at)
     at.record["codex_client"] = "app"
-    from ..codex_app import catalog_path, catalog_text
-    from ..codex_beside import is_join_url
+    from ..codex.app import catalog_path, catalog_text
+    from ..codex.beside import is_join_url
     path = config_path()
     doc = _doc(path)
     beside = _beside_wanted(at, doc)
@@ -281,7 +281,7 @@ app_here: Callable[[], bool] = _app_here
 
 def _used_up() -> bool:
     """The account Codex is on is known to be held (magpie ``codexUsedUp``)."""
-    from .. import codex_accounts
+    from ..codex import accounts as codex_accounts
     try:
         return codex_accounts.used_up_known()
     except Exception:  # noqa: BLE001 - not known: not held
@@ -294,8 +294,8 @@ def _beside_wanted(at: Wiring, doc: dict[str, Any]) -> bool:
     it a provider), on OpenAI's built-in provider or OpenProgram's (a
     provider of the user's is not taken down, magpie #4347), and not taken
     over for an account the Codex app holds."""
-    from ..codex_app import chatgpt_signed_in
-    from ..codex_beside import signin
+    from ..codex.app import chatgpt_signed_in
+    from ..codex.beside import signin
     login = at.values.get("login", "")
     if login not in BESIDE_LOGINS:
         return False
@@ -312,8 +312,8 @@ def _wire_beside(at: Wiring, path: Path, doc: dict[str, Any]) -> list[Write]:
     models beside its own: ``openai_base_url`` at the gateway's Codex path,
     the model picked, the Codex app's list where the app is here (magpie
     ``Join``, ``set`` beside the sign-in, ``deskList``)."""
-    from ..codex_app import CATALOG_NAME, catalog_path
-    from ..codex_beside import desk_path, desk_text, join_url
+    from ..codex.app import CATALOG_NAME, catalog_path
+    from ..codex.beside import desk_path, desk_text, join_url
     folder = path.parent
     writes: list[Write] = []
     sets: dict[str, Any] = {"openai_base_url": join_url(at.worker, at.key), "model": at.model}
@@ -348,7 +348,7 @@ def _wire_beside(at: Wiring, path: Path, doc: dict[str, Any]) -> list[Write]:
 
 def _wire_profile(at: Wiring) -> list[Write]:
     """Codex wired by its profile alone (magpie ``codexProfileIn``)."""
-    from ..codex_app import CATALOG_NAME, catalog_path, catalog_text
+    from ..codex.app import CATALOG_NAME, catalog_path, catalog_text
     folder = home()
     sets: dict[str, Any] = {"model_provider": PROVIDER_ID, "model": at.model,
                             **_table(at.base("openai-responses"), at.key, _doc(profile_path()))}
@@ -416,7 +416,7 @@ DESKTOP_EFFORTS = "desktop.enabled-reasoning-efforts"
 
 
 def _levels(rows: list[dict[str, Any]], model: str) -> Optional[list[str]]:
-    from ..codex_app import levels_of
+    from ..codex.app import levels_of
     for row in rows:
         if row.get("id") == model:
             return levels_of(row)
@@ -427,7 +427,7 @@ def _settle_effort(at: Wiring, doc: dict[str, Any], sets: dict[str, Any]) -> Non
     """A ``model_reasoning_effort`` the model doesn't take becomes the model's
     nearest (xhigh on a model of high and max becomes max); one unset stays
     unset, for Codex to take the model's own default (magpie ``settle``)."""
-    from ..codex_app import nearest_effort
+    from ..codex.app import nearest_effort
     effort = doc.get("model_reasoning_effort")
     levels = _levels(at.models, at.model)
     if not isinstance(effort, str) or not effort or not levels or effort in levels:
@@ -452,7 +452,7 @@ def _enable_efforts(path: Path, doc: dict[str, Any], rows: list[dict[str, Any]],
     is added, nothing written when nothing is; one the app doesn't know is
     left out, and a ``[desktop]`` spelled some other way (inline, dotted)
     is left alone (magpie ``codexEnableEfforts``)."""
-    from ..codex_app import levels_of
+    from ..codex.app import levels_of
     desktop = doc.get("desktop")
     on: list[str] = list(APP_EFFORTS_ON)
     if desktop is not None:
@@ -707,7 +707,7 @@ def _profile_only(record: dict[str, Any]) -> bool:
 
 
 def _on_route(codex_home: Path, connected: bool, record: dict[str, Any]) -> None:
-    from ..codex_app import move_history, moved_from, restart_app
+    from ..codex.app import move_history, moved_from, restart_app
     if _profile_only(record):
         return  # legacy profile-only record
     if connected:
@@ -738,7 +738,7 @@ def _keep() -> None:
     """While Codex is connected: the Codex app watched, the gateway's threads
     moved back once a hand edit of config.toml took Codex off it, and the
     account Codex is on looked at (:func:`_look`)."""
-    from ..codex_app import ensure_watching, keep_up
+    from ..codex.app import ensure_watching, keep_up
     record = _record()
     if _profile_only(record):
         ensure_watching(home())
@@ -771,7 +771,7 @@ def _look(record: dict[str, Any], now: Optional[float] = None) -> None:
     the app still sends, and with room again it goes back beside the sign-in."""
     global _next_look, _idle_look, _idle_checked
     import time
-    from .. import codex_accounts, codex_logins, codex_policy
+    from ..codex import accounts as codex_accounts, logins as codex_logins, policy as codex_policy
     values = dict(record.get("values") or {})
     if not values.get("model"):
         return
@@ -838,7 +838,7 @@ def _after(written: bool, record: dict[str, Any]) -> None:
     stash.update("codex", flip=False)
     if _profile_only(record):
         return
-    from ..codex_app import move_history, moved_from, restart_app
+    from ..codex.app import move_history, moved_from, restart_app
     original = original_provider(record)
     moved_from(original)
     if record.get("beside"):
@@ -851,7 +851,7 @@ def _after(written: bool, record: dict[str, Any]) -> None:
 # The ChatGPT accounts OpenProgram remembers for Codex (magpie SwitchLogin, On, Order)
 
 def _logins() -> list[Any]:
-    from .. import codex_logins
+    from ..codex import logins as codex_logins
     try:
         return codex_logins.logins()
     except Exception:  # noqa: BLE001 - none read: nothing to switch
@@ -860,7 +860,7 @@ def _logins() -> list[Any]:
 
 def _account_options() -> list[tuple[str, ...]]:
     """The accounts to sign Codex in to, when there are two or more."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     found = _logins()
     if len(found) < 2:
         return []
@@ -899,7 +899,7 @@ def _names() -> list[Any]:
 def _routing_options() -> list[tuple[str, ...]]:
     """How Codex's turns spread over its accounts, when it has two or more
     (magpie's provider Routing); Default is Quota first."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     return list(codex_policy.ROUTINGS) if _names() else []
 
 
@@ -907,7 +907,7 @@ def _keep_options() -> list[tuple[str, ...]]:
     """Keep Signed In: the account Codex is on, one of its accounts, or only
     switching its sign-in (magpie KeepLogin, KeepLoginAs, SwitchOnly);
     Default moves it on to an account with room once the one it is on is spent."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     found = _names()
     if not found:
         return []
@@ -928,7 +928,7 @@ def _keep_options() -> list[tuple[str, ...]]:
 def _cap_options() -> list[tuple[str, ...]]:
     """A usage cap per account (magpie's Usage cap): one at its cap is spent
     for OpenProgram till the window renews."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     out = []
     for login in _names():
         for n in codex_policy.CAP_SHARES:
@@ -941,7 +941,7 @@ def _cap_options() -> list[tuple[str, ...]]:
 def _credits_options() -> list[tuple[str, ...]]:
     """How an account spends its credits once a window is used up (magpie
     Use credits); Default is in its place."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     out = []
     for login in _names():
         out += [(f"{login.key}={codex_policy.CREDITS_FIRST}", f"{login.label}: before moving to another account",
@@ -955,7 +955,7 @@ def _credits_options() -> list[tuple[str, ...]]:
 
 def _weight_options() -> list[tuple[str, ...]]:
     """An account's weight under By weight; Default is 1."""
-    from .. import codex_policy
+    from ..codex import policy as codex_policy
     return [(f"{login.key}={n}", f"{login.label}: {n}", "takes that many turns for every one an account weighing 1 "
              "takes" if n == codex_policy.WEIGHTS[0] else "") for login in _names() for n in codex_policy.WEIGHTS]
 
@@ -971,7 +971,7 @@ def _access_only_options() -> list[tuple[str, ...]]:
 
 
 def _read_back() -> dict[str, str]:
-    from .. import codex_logins
+    from ..codex import logins as codex_logins
     current = codex_logins.live()
     out = {"account": current.key} if current is not None else {}
     order = codex_logins.turn()
@@ -988,7 +988,7 @@ def _apply_kept(picks: dict[str, str]) -> None:
     ``SetKeepLoginAs``); and the accounts kept access token only, never the
     one Codex is on or keeps in another folder, which Codex renews itself
     (magpie ``SetLoginAccessOnly``), one let go of no longer lapsed for it."""
-    from .. import codex_accounts, codex_logins, codex_policy
+    from ..codex import accounts as codex_accounts, logins as codex_logins, policy as codex_policy
     from ..kept_picks import keep
     from .engine import AgentConfigError
     _apply_access_only()
@@ -1009,7 +1009,7 @@ def _apply_kept(picks: dict[str, str]) -> None:
 
 
 def _apply_access_only() -> None:
-    from .. import codex_logins, codex_policy
+    from ..codex import logins as codex_logins, policy as codex_policy
     from .engine import AgentConfigError
     asked = codex_policy.access_only_keys()
     found = {login.key: login for login in _logins()}
@@ -1030,12 +1030,12 @@ def _apply_access_only() -> None:
 
 def _check() -> str:
     """What keeps the Codex app from going on by itself (``codex_app.problem``)."""
-    from ..codex_app import problem
+    from ..codex.app import problem
     return problem()
 
 
 def _notice_off() -> str:
-    from ..codex_app import problem
+    from ..codex.app import problem
     from .running import any_running
     said = problem()
     if said:
@@ -1046,12 +1046,12 @@ def _notice_off() -> str:
 
 
 def _notice() -> str:
-    from ..codex_app import problem
+    from ..codex.app import problem
     from .running import any_running
     record = _record()
     if _profile_only(record):
         return f"Start Codex with codex -p {PROVIDER_ID}; plain codex keeps its own provider."
-    from .. import codex_accounts, codex_projects
+    from ..codex import accounts as codex_accounts, projects as codex_projects
     notes = [problem()] if problem() else []
     login = (record.get("values") or {}).get("login", "")
     if record.get("beside"):
@@ -1102,14 +1102,14 @@ def _changed_at() -> Optional[float]:
 
 
 def _server_behind(_cmd: str) -> bool:
-    from .. import codex_accounts
-    from ..codex_app import server_behind
+    from ..codex import accounts as codex_accounts
+    from ..codex.app import server_behind
     # on the model list, or the ChatGPT account, it read before (magpie CodexAppBack)
     return server_behind(home(), _changed_at()) or codex_accounts.app_back(home())
 
 
 def _restart_server(run: Any) -> Optional[str]:
-    from ..codex_app import restart_server
+    from ..codex.app import restart_server
     return restart_server(home(), getattr(run, "bundle", None))
 
 

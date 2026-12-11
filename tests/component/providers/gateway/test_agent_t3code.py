@@ -32,7 +32,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "MODULES", MODULES)
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: GW)
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(row) for row in ROWS])
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     monkeypatch.setattr(t3code, "claude_managed", lambda: tmp_path / "managed-settings.json")
     return tmp_path / "home"
@@ -165,7 +165,7 @@ def test_t3_code_listed_models_and_catalog(home) -> None:
 def test_t3_code_codex_without_catalog(home, monkeypatch) -> None:
     """Codex's base instructions not to be had: the Codex instance is written
     all the same, without a catalog of OpenProgram's."""
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     from openprogram.models.gateway.agents import engine, t3code
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: None)
     engine.connect("t3code", {})

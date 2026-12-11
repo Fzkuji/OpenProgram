@@ -432,7 +432,7 @@ def codex_args(at: Wiring, path: Path, catalog: bool = True) -> str:
 
 
 def _codex_catalog(at: Wiring, rows: list[dict[str, Any]]) -> Optional[str]:
-    from ..codex_app import catalog_text
+    from ..codex.app import catalog_text
     if not rows:
         return None
     versions = list(at.options.get("codex_versions") or [])

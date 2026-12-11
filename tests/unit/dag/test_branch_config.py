@@ -1,5 +1,6 @@
 """Branch settings survive real HTTP checkout and metadata writers."""
 import asyncio
+import openprogram.interfaces.server.server_runtime.run_slots  # noqa: F401
 from tests.unit.dag.test_rewind_modes import Session, store, _append, _apply
 from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 from openprogram.interfaces.server.routes.chat_branches import post_chat_checkout

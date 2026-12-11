@@ -22,7 +22,7 @@ import logging
 from typing import Any
 from urllib.parse import quote, urlparse
 
-from . import mcp_serve
+from .mcp import serve as mcp_serve
 
 _log = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ def _offers() -> list[tuple[str, str]]:
 
 def _tools(name: str) -> list[str]:
     try:
-        module = importlib.import_module(f"{__package__}.mcp_{name.replace('-', '_')}")
+        module = importlib.import_module(f"{__package__}.mcp.{name.replace('-', '_')}")
     except ImportError:
         return []
     tools = getattr(module, "TOOLS", None)
@@ -58,7 +58,7 @@ def own() -> list[dict[str, Any]]:
 
 def signed_in() -> list[dict[str, Any]]:
     """The remote servers OpenProgram is signed in to and lends (magpie ``signedInMCP``)."""
-    from . import mcp_forward, mcp_port
+    from .mcp import forward as mcp_forward, port as mcp_port
     out = []
     for cfg in mcp_port.servers():
         url = str(getattr(cfg, "url", "") or "")

@@ -110,7 +110,7 @@ class Upstream:
 @pytest.fixture
 def upstream(tmp_path, monkeypatch) -> Upstream:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    from openprogram.models.gateway import mcp_forward
+    from openprogram.models.gateway.mcp import forward as mcp_forward
     fake = Upstream()
     clients: list[str] = []
 
@@ -245,7 +245,7 @@ def test_a_server_down_is_a_502(upstream) -> None:
 
 def test_the_requests_leave_on_the_mcp_clients_own_consumer() -> None:
     from openprogram.host.security.safe_http import CONSUMER_REGISTRY
-    from openprogram.models.gateway import mcp_forward
+    from openprogram.models.gateway.mcp import forward as mcp_forward
     client = mcp_forward._client("https://mcp.linear.app/mcp")
     assert mcp_forward.CONSUMER in CONSUMER_REGISTRY and client.follow_redirects is False
 

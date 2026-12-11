@@ -24,7 +24,7 @@ BASE = "http://127.0.0.1:18100"
 @pytest.fixture
 def mcp(monkeypatch):
     """The MCP client's servers, stood in for: one connected server, github."""
-    from openprogram.models.gateway import mcp_port
+    from openprogram.models.gateway.mcp import port as mcp_port
     monkeypatch.setattr(mcp_port, "_behaviours", {})
     seen: list = []
     tools = [{"name": "list_issues", "description": "List the issues. Open ones by default.",
@@ -52,7 +52,7 @@ def mcp(monkeypatch):
 def client(tmp_path, monkeypatch, mcp):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
     from openprogram.interfaces.server.routes import gateway
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     monkeypatch.setattr(mcp_serve, "local", lambda request: True)
     app = FastAPI()
     gateway.register(app)
@@ -92,7 +92,7 @@ def test_each_server_initializes_and_lists_its_tools(client) -> None:
 
 
 def test_the_servers_of_this_computer_refuse_another(client, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     monkeypatch.setattr(mcp_serve, "local", lambda request: False)
     for server, tool in (("memory", "memory_search"), ("sessions", "search_sessions"),
                          ("settings", "get_config"), ("artifacts", "list_artifacts")):
@@ -162,7 +162,7 @@ class _Sessions:
 
 
 def test_sessions_are_searched_and_read(client, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_sessions
+    from openprogram.models.gateway.mcp import sessions as mcp_sessions
     monkeypatch.setattr(mcp_sessions, "_store", lambda: _Sessions())
     found = _text(_call(client, "sessions", "search_sessions", {"query": "login"}))
     assert "2 sessions say" in found and "claude-code:s1" in found and "openprogram:s2" in found
@@ -205,7 +205,7 @@ def test_the_hub_gives_each_servers_tools_and_memory(client, mcp) -> None:
     unknown = _rpc(client, "hub", "tools/call", {"name": "nope__x", "arguments": {}}, sub="codex")
     assert "error" in unknown
     loop = _rpc(client, "hub", "tools/list", headers={"X-OpenProgram-Router": __import__(
-        "openprogram.models.gateway.mcp_hub", fromlist=["self_id"]).self_id()})
+        "openprogram.models.gateway.mcp.hub", fromlist=["self_id"]).self_id()})
     assert loop["result"]["tools"] == []
 
 
@@ -251,7 +251,7 @@ def test_a_publish_reads_a_relative_path_in_the_agents_folder(client, tmp_path) 
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "r.html").write_text(PAGE)
     (ident, _), _ = _publish_with(client, {"file_path": "out/r.html"}, {"X-OpenProgram-Cwd": str(tmp_path)})
-    from openprogram.models.gateway import artifact_store
+    from openprogram.models.gateway.artifacts import store as artifact_store
     assert artifact_store.get(ident).latest().cwd == str(tmp_path)
     nowhere = _call(client, "artifacts", "publish_artifact", {"file_path": "r.html"},
                     headers={"X-OpenProgram-Cwd": str(tmp_path / "missing")})
@@ -300,7 +300,7 @@ def test_the_guide_names_what_the_page_calls(client) -> None:
 
 
 def test_the_page_is_served_in_its_sandbox_with_its_runtime(client) -> None:
-    from openprogram.models.gateway import artifact_page, artifact_store
+    from openprogram.models.gateway.artifacts import page as artifact_page, store as artifact_store
     (ident, _), _ = _publish(client, html=PAGE, files={"app.js": {"text": "go()"}}, capabilities={"db": {}})
     moved = client.get(f"/gateway/artifacts/{ident}", follow_redirects=False)
     assert moved.status_code == 302 and moved.headers["location"] == f"/gateway/artifacts/{ident}/"
@@ -323,7 +323,7 @@ def test_the_page_is_served_in_its_sandbox_with_its_runtime(client) -> None:
 
 
 def test_the_pages_runtime_reaches_its_data_with_its_token_alone(client) -> None:
-    from openprogram.models.gateway import artifact_store
+    from openprogram.models.gateway.artifacts import store as artifact_store
     (ident, _), _ = _publish(client, html=PAGE, capabilities={"db": {}, "artifact": {}})
     token = artifact_store.page_token(ident)
     api = f"/gateway/artifacts/{ident}/_api/"
@@ -350,7 +350,7 @@ def test_the_pages_runtime_reaches_its_data_with_its_token_alone(client) -> None
 
 
 def test_the_pages_mcp_calls_reach_its_manifest_alone(client, mcp) -> None:
-    from openprogram.models.gateway import artifact_store
+    from openprogram.models.gateway.artifacts import store as artifact_store
     (ident, _), _ = _publish(client, html=PAGE, capabilities={
         "mcp": {"servers": [{"server": "github", "tools": ["list_issues"]}, {"server": "gone", "tools": ["x"]}]}})
     token = artifact_store.shell_token(ident)
@@ -378,7 +378,7 @@ def test_the_pages_mcp_calls_reach_its_manifest_alone(client, mcp) -> None:
 
 def test_the_store_keeps_each_version_and_its_limits(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    from openprogram.models.gateway import artifact_store as store
+    from openprogram.models.gateway.artifacts import store
     a = store.publish(page=b"<title> A  page </title>", files={"x/y.css": b"a"})
     assert store.valid_id(a.id) and a.title == "A page" and a.latest().files == ["x/y.css"]
     with pytest.raises(store.Refused):

@@ -54,6 +54,12 @@ def on(cfg: dict, **extra) -> None:
 
 def test_default_is_off_until_a_conversation_turns_it_on(cfg, monkeypatch):
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
+    assert resolve_policy() is not None
+    assert sandbox.ui_state(None)["sandbox"] is True
+    assert resolve_policy(session_enabled=False) is None
+    assert sandbox.ui_state(False)["sandbox"] is False
+
+    cfg["sandbox"] = {"mode": sandbox_settings.MODE_OFF}
     assert resolve_policy() is None
     assert sandbox.ui_state(None)["sandbox"] is False
     assert resolve_policy(session_enabled=True) is not None
@@ -584,6 +590,11 @@ def test_wrap_command_returns_a_list(monkeypatch):
     if sys.platform == "win32":
         monkeypatch.setattr(
             sandbox.platform_environment,
+            "windows_wsl_sandbox_reason",
+            lambda: None,
+        )
+        monkeypatch.setattr(
+            sandbox.platform_environment,
             "windows_wsl_exec_prefix",
             lambda: ["wsl.exe", "--distribution", "Ubuntu", "--exec"],
         )
@@ -695,6 +706,11 @@ def test_run_structures_only_likely_sandbox_denials(
     if sys.platform == "win32":
         monkeypatch.setattr(
             sandbox.platform_environment,
+            "windows_wsl_sandbox_reason",
+            lambda: None,
+        )
+        monkeypatch.setattr(
+            sandbox.platform_environment,
             "windows_wsl_exec_prefix",
             lambda: ["wsl.exe", "--distribution", "Ubuntu", "--exec"],
         )
@@ -748,7 +764,7 @@ def test_sandbox_settings_are_registered():
             "sandbox.deny_write",
             "sandbox.writable_roots", "sandbox.network",
             "sandbox.unavailable_policy", "sandbox.pass_env"} <= keys
-    assert _BY_KEY["sandbox.mode"].default == sandbox_settings.MODE_OFF
+    assert _BY_KEY["sandbox.mode"].default == sandbox_settings.MODE_AUTO
 
 
 def test_deny_read_ships_loaded():

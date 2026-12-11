@@ -217,7 +217,7 @@ def test_agy_subagent_moves_with_the_requests_headers(client, provider, monkeypa
 @pytest.fixture
 def noted(monkeypatch):
     from openprogram.interfaces.server.routes import gateway
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     log: list[str] = []
 
     def note(agent: str = "codex"):

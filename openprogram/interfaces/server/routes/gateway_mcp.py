@@ -1,6 +1,6 @@
 """OpenProgram's own MCP servers on the gateway, and what they need from above the models.
 
-  GET|POST|DELETE /gateway/mcp/openprogram/{server}[/…]   the server named (models/gateway/mcp_serve.py)
+  GET|POST|DELETE /gateway/mcp/openprogram/{server}[/…]   the server named (models/gateway/mcp/serve.py)
   GET|PUT /api/harnesses/{agent}/mcp-servers              which of them the agent is given (agents/own_mcp.py)
 
 The servers live in ``openprogram/models/gateway`` (``mcp_web_search``,
@@ -49,7 +49,7 @@ def _browsers() -> list[dict[str, Any]]:
 
 def _image(value: Any) -> tuple[str, str]:
     if isinstance(value, bytes):
-        from openprogram.models.gateway.mcp_vision import sniff
+        from openprogram.models.gateway.mcp.vision import sniff
         return sniff(value) or "image/png", base64.b64encode(value).decode("ascii")
     text = str(value)
     if text.startswith("data:"):
@@ -463,7 +463,7 @@ def register(app) -> None:
 
     @app.api_route("/gateway/mcp/openprogram/{rest:path}", methods=["GET", "POST", "DELETE"])
     async def gateway_mcp_own(request: Request, rest: str):
-        from openprogram.models.gateway import mcp_serve
+        from openprogram.models.gateway.mcp import serve as mcp_serve
         return await mcp_serve.dispatch(request, rest)
 
 

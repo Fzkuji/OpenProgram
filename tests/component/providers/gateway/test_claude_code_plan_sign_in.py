@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from openprogram.models.gateway import claude_plan
+from openprogram.models.gateway.claude_plan import plan as claude_plan
 from openprogram.models.gateway.agents import claude_code as cc
 
 from .test_agent_claude_code_env import home, _json, _off, _on  # noqa: F401 - fixtures
@@ -536,7 +536,7 @@ def test_runs_are_the_interactive_mode_unless_set_otherwise(home, monkeypatch) -
 # The interactive mode's helper (claudetui tui_test.go, whole_test.go, screen_test.go)
 
 def test_interactive_args_keep_the_run_and_drop_what_only_p_takes() -> None:
-    from openprogram.models.gateway import claude_plan_tui as tui
+    from openprogram.models.gateway.claude_plan import tui
     args = tui.interactive_args(["-p", "--output-format", "stream-json", "--input-format", "stream-json",
                                  "--verbose", "--include-partial-messages", "--model", "claude-opus-5",
                                  "--tools", "WebSearch", "--dangerously-skip-permissions", "--session-id", "s"])
@@ -545,7 +545,7 @@ def test_interactive_args_keep_the_run_and_drop_what_only_p_takes() -> None:
 
 
 def test_parts_cut_by_size_breaks_and_image_names() -> None:
-    from openprogram.models.gateway import claude_plan_tui as tui
+    from openprogram.models.gateway.claude_plan import tui
     assert [len(p) for p in tui.parts("a" * 2000)] == [780, 780, 440]
     assert tui.parts("one\ntwo\nthree\nfour") == ["one\ntwo\nthree", "\nfour"]
     # never a part that ends naming an image file: Claude Code would read it as the file
@@ -553,7 +553,7 @@ def test_parts_cut_by_size_breaks_and_image_names() -> None:
 
 
 def test_a_message_is_whole_with_the_image_paths_claude_code_took() -> None:
-    from openprogram.models.gateway import claude_plan_tui as tui
+    from openprogram.models.gateway.claude_plan import tui
     meta = {"content": [{"type": "text", "text": "[Image: source: /tmp/a.png]"}, {"type": "text", "text": "x"}]}
     taken = tui.image_sources(meta)
     assert taken == ["/tmp/a.png"]
@@ -563,14 +563,14 @@ def test_a_message_is_whole_with_the_image_paths_claude_code_took() -> None:
 
 
 def test_the_screen_is_read_as_drawn() -> None:
-    from openprogram.models.gateway import claude_plan_tui as tui
+    from openprogram.models.gateway.claude_plan import tui
     grid = tui.Grid(20, 3)
     grid.draw(b"abc\r\n\x1b[2;5Hxy")
     assert grid.text() == "abc\n    xy\n"
 
 
 def test_transcript_rows_become_stream_json() -> None:
-    from openprogram.models.gateway import claude_plan_tui as tui
+    from openprogram.models.gateway.claude_plan import tui
 
     class Shim:
         tap, sid = None, "s"
@@ -616,7 +616,7 @@ USAGE = [{"type": "system"}, {"type": "result", "result": "ok", "usage_report": 
 
 
 def test_usage_rows_are_read_as_windows() -> None:
-    from openprogram.models.gateway import claude_plan_warm as warm
+    from openprogram.models.gateway.claude_plan import warm
     windows = warm.windows_of(json.dumps(USAGE))
     assert [(w.name, w.used) for w in windows] == [("5 hours", 0.0), ("7 days", 12.5)]
     from datetime import datetime, timezone
@@ -625,7 +625,7 @@ def test_usage_rows_are_read_as_windows() -> None:
 
 
 def test_a_window_that_started_over_is_warmed_once() -> None:
-    from openprogram.models.gateway import claude_plan_warm as warm
+    from openprogram.models.gateway.claude_plan import warm
     now = 1_900_000_000.0
     sent = []
 
@@ -648,7 +648,7 @@ def test_a_window_that_started_over_is_warmed_once() -> None:
 
 
 def test_warm_up_asks_through_the_users_own_claude(tmp_path, monkeypatch, home) -> None:  # noqa: F811
-    from openprogram.models.gateway import claude_plan_warm as warm
+    from openprogram.models.gateway.claude_plan import warm
     log = tmp_path / "warm.log"
     fake = tmp_path / "warm_claude.py"
     fake.write_text(

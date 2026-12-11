@@ -21,7 +21,7 @@ def homes(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setattr("openprogram.models.gateway.address.worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
     (tmp_path / "codex").mkdir()
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     monkeypatch.setattr(codex_app, "base_instructions", lambda _versions: "You are Codex.")
     monkeypatch.setattr(codex_app, "restart_app", lambda home: None)
     monkeypatch.setattr(codex_app, "chatgpt_signed_in", lambda home: (False, True))
@@ -220,7 +220,7 @@ def _line(at, what):
 
 
 def test_app_crashed_reads_its_own_logs(tmp_path, monkeypatch) -> None:
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     root = tmp_path / "Logs" / "com.openai.codex"
     monkeypatch.setattr(codex_app, "log_roots", lambda: [root])
     since = datetime(2026, 11, 5, 23, 59, 58, tzinfo=timezone.utc).timestamp()
@@ -244,7 +244,7 @@ def test_app_crashed_reads_its_own_logs(tmp_path, monkeypatch) -> None:
 
 @pytest.fixture
 def watch(monkeypatch):
-    from openprogram.models.gateway import codex_app
+    from openprogram.models.gateway.codex import app as codex_app
     monkeypatch.setattr(codex_app, "_watch", codex_app._Watch())
     monkeypatch.setattr(codex_app, "app_open", lambda: (True, True))
     monkeypatch.setattr(codex_app, "app_servers", lambda home: [7])

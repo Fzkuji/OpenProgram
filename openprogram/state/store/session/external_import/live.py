@@ -25,8 +25,10 @@ are read, so a session being written is read as far as it is written.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -274,12 +276,38 @@ async def _watch(roots: list[Path], wake: asyncio.Event, stop: asyncio.Event) ->
     wf_log = logging.getLogger("watchfiles.main")
     if wf_log.level == logging.NOTSET or wf_log.level < logging.WARNING:
         wf_log.setLevel(logging.WARNING)
+    loop = asyncio.get_running_loop()
+    thread_stop = threading.Event()
+
+    async def _bridge_stop() -> None:
+        await stop.wait()
+        thread_stop.set()
+
+    bridge = asyncio.create_task(_bridge_stop())
+
+    def _run_watch() -> None:
+        try:
+            for _changes in watchfiles.watch(
+                *roots,
+                debounce=DEBOUNCE_MS,
+                step=100,
+                stop_event=thread_stop,
+                watch_filter=None,
+                ignore_permission_denied=True,
+            ):
+                if thread_stop.is_set():
+                    break
+                loop.call_soon_threadsafe(wake.set)
+        except Exception:  # noqa: BLE001 - a folder gone: the full pass looks again
+            _log.debug("app conversation watch ended", exc_info=True)
+
     try:
-        async for _changes in watchfiles.awatch(*roots, debounce=DEBOUNCE_MS, step=20, stop_event=stop,
-                                                 watch_filter=None, ignore_permission_denied=True):
-            wake.set()
-    except Exception:  # noqa: BLE001 - a folder gone: the full pass looks again
-        _log.debug("app conversation watch ended", exc_info=True)
+        await asyncio.to_thread(_run_watch)
+    finally:
+        thread_stop.set()
+        bridge.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await bridge
 
 
 async def run(stop: asyncio.Event, notify: Callable[[], None],

@@ -837,12 +837,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
             except Exception as e:  # noqa: BLE001
                 _log(f"[startup] reconcile_interrupted_runs failed: {e}")
 
-        threading.Thread(
-            target=_run_legacy_recovery,
-            name="openprogram-legacy-dag-recovery",
-            daemon=True,
-        ).start()
-
         def _restore_channel_aliases() -> None:
             # Chats tied to a channel account before the chip wrote routing
             # aliases get theirs, so the account's messages reach them.
@@ -857,11 +851,19 @@ def create_app(*, owner_auth=None, port: int = 18100):
             except Exception as e:  # noqa: BLE001
                 _log(f"[startup] restore_channel_aliases failed: {e}")
 
-        threading.Thread(
-            target=_restore_channel_aliases,
-            name="openprogram-channel-alias-restore",
-            daemon=True,
-        ).start()
+        def _spawn() -> None:
+            threading.Thread(
+                target=_run_legacy_recovery,
+                name="openprogram-legacy-dag-recovery",
+                daemon=True,
+            ).start()
+            threading.Thread(
+                target=_restore_channel_aliases,
+                name="openprogram-channel-alias-restore",
+                daemon=True,
+            ).start()
+
+        await asyncio.to_thread(_spawn)
 
     mcp_startup_task = None
 
@@ -1024,33 +1026,35 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # written again (models/gateway/agents/lifecycle.py). From here on a
         # change to the enabled models keeps their model lists and picks in
         # step; only the Worker does, never a CLI command or a migration.
-        from openprogram.operations.worker.runner import trial_mode
-        if trial_mode():
-            return
-        from openprogram.models import part_ports
-        from openprogram.models.gateway.agents.lifecycle import catalog_changed
-        part_ports.fill("openprogram.models.providers.catalog.enabled_models", catalog_changed=catalog_changed)
+        def _setup_gateway_rewire() -> None:
+            from openprogram.operations.worker.runner import trial_mode
+            if trial_mode():
+                return
+            from openprogram.models import part_ports
+            from openprogram.models.gateway.agents.lifecycle import catalog_changed, keep_running
+            part_ports.fill("openprogram.models.providers.catalog.enabled_models", catalog_changed=catalog_changed)
 
-        def run():
-            try:
-                from openprogram.models.gateway.agents.lifecycle import rewire
-                moved = rewire()
-                if moved:
-                    _log(f"[gateway] moved to this address: {', '.join(moved)}")
-            except Exception as e:  # noqa: BLE001
-                _log(f"[gateway] rewire failed: {type(e).__name__}: {e}")
-            try:
-                from openprogram.models.gateway.agents.cli_follow import reconcile
-                reconcile()
-            except Exception as e:  # noqa: BLE001
-                _log(f"[gateway] CLI model follows not restored: {type(e).__name__}: {e}")
+            def run():
+                try:
+                    from openprogram.models.gateway.agents.lifecycle import rewire
+                    moved = rewire()
+                    if moved:
+                        _log(f"[gateway] moved to this address: {', '.join(moved)}")
+                except Exception as e:  # noqa: BLE001
+                    _log(f"[gateway] rewire failed: {type(e).__name__}: {e}")
+                try:
+                    from openprogram.models.gateway.agents.cli_follow import reconcile
+                    reconcile()
+                except Exception as e:  # noqa: BLE001
+                    _log(f"[gateway] CLI model follows not restored: {type(e).__name__}: {e}")
 
-        threading.Thread(target=run, daemon=True, name="gateway-rewire").start()
-        # connected agents whose wiring lives outside a file: Claude
-        # Science's daemon, OpenMausBot's list it writes back over
-        from openprogram.models.gateway.agents.lifecycle import keep_running
-        threading.Thread(target=keep_running, args=(threading.Event(),), daemon=True,
-                         name="gateway-agents-keep").start()
+            threading.Thread(target=run, daemon=True, name="gateway-rewire").start()
+            # connected agents whose wiring lives outside a file: Claude
+            # Science's daemon, OpenMausBot's list it writes back over
+            threading.Thread(target=keep_running, args=(threading.Event(),), daemon=True,
+                             name="gateway-agents-keep").start()
+
+        await asyncio.to_thread(_setup_gateway_rewire)
 
     _STARTUP = (
         _capture_loop,
@@ -1120,10 +1124,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _app_loop_ref[0] = asyncio.get_running_loop()
         from openprogram.interfaces.server.server_runtime.loop_stall import watch_running_loop
         stall_watch = watch_running_loop()
+        from openprogram.operations.diagnostics import performance_log as _perf_log
         from openprogram.interfaces.server.server_runtime import loop_lag
-        lag_watch = loop_lag.watch_running_loop()
         from openprogram.interfaces.server.server_runtime.thread_sample import watch_sample_requests
-        sample_requests = await asyncio.to_thread(watch_sample_requests)
+        sample_requests, _ = await asyncio.gather(
+            asyncio.to_thread(watch_sample_requests),
+            asyncio.to_thread(_perf_log.shared),
+        )
+        lag_watch = loop_lag.watch_running_loop()
         # Requests wait for these, so the log says what a slow start waited on.
         began = time.monotonic()
         await _timed_hook(_capture_loop)
@@ -1136,8 +1144,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             _timed_hook(_load_plugins),
             _timed_hook(_start_skills_watcher),
         )
-        for hook in (_rewire_gateway_agents, _start_mcp_servers, _reconcile_interrupted_runs):
-            await _timed_hook(hook)
+        await _timed_hook(_start_mcp_servers)
         _log(f"[startup] ready after {(time.monotonic() - began) * 1000:.0f} ms of startup steps")
         _server_ready.set()
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
@@ -1217,8 +1224,12 @@ def create_app(*, owner_auth=None, port: int = 18100):
             }
 
         mesh_task = asyncio.create_task(_timed_hook(_start_mesh_transport))
+        rewire_task = asyncio.create_task(_timed_hook(_rewire_gateway_agents))
+        reconcile_task = asyncio.create_task(_timed_hook(_reconcile_interrupted_runs))
         warm_task = asyncio.create_task(_deferred_warm())
-        bg_tasks: list[asyncio.Task[Any]] = [mesh_task, warm_task, retire_task]
+        bg_tasks: list[asyncio.Task[Any]] = [
+            mesh_task, rewire_task, reconcile_task, warm_task, retire_task,
+        ]
         started_listeners: dict[str, Any] = {}
 
         async def _start_background_loops() -> None:

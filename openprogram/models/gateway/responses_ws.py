@@ -127,7 +127,7 @@ class ResponsesSocket:
         body = {k: v for k, v in frame.items() if k not in {"type", "previous_response_id", "generate"}}
         body["input"] = prior + fresh
         body["stream"] = True
-        from . import codex_app
+        from .codex import app as codex_app
         # Codex's turns in flight, for the Codex app's restarts
         end = codex_app.note_request(self.harness)
         try:
@@ -179,7 +179,7 @@ class ResponsesSocket:
         from . import responses
         from .stream import UpstreamCall
         if self.relay is not None:
-            from .codex_beside import ours
+            from .codex.beside import ours
             if not ours(body.get("model")):
                 await self._passed_on(body)
                 return

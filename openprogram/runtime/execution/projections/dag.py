@@ -720,20 +720,28 @@ def reconcile_session_projection(session_id: str) -> int:
     from openprogram.runtime.execution import default_store as execution_store
     from openprogram.state.store import SessionNodeWriter
 
+    executions = execution_store()
+    if not _canonical_anchors(executions, session_id):
+        return 0
     store = default_db()
     with hooks.session_goals().owner(store, session_id) as acquired:
         if not acquired:
             return 0
-        executions = execution_store()
         anchors = _canonical_anchors(executions, session_id)
         if not anchors:
             return 0
         shim = SessionNodeWriter(store, session_id)
         fixed = 0
-        for node in store.get_nodes(session_id):
-            execution = anchors.get(node.id)
-            if execution is not None:
-                fixed += int(_repair_canonical_node(node, execution, shim))
+        if hasattr(store, "get_node"):
+            for anchor_id, execution in anchors.items():
+                node = store.get_node(session_id, anchor_id)
+                if node is not None:
+                    fixed += int(_repair_canonical_node(node, execution, shim))
+        else:
+            for node in store.get_nodes(session_id):
+                execution = anchors.get(node.id)
+                if execution is not None:
+                    fixed += int(_repair_canonical_node(node, execution, shim))
         canonical_paused = any(
             getattr(getattr(item, "status", None), "value", None)
             in {"paused", "reconciliation_required"}

@@ -386,7 +386,7 @@ def rewire() -> list[str]:
     from .engine import AgentConfigError, connect, key_stale, owned
     now = worker_base_url(stable=True)
     moved = []
-    from ..codex_bindings import migrate_codex_cli
+    from ..codex.bindings import migrate_codex_cli
     try:
         migrated = migrate_codex_cli()
     except (AgentConfigError, OSError, stash.StashUnreadable) as exc:
@@ -444,7 +444,7 @@ def keep_running(stop: threading.Event) -> None:
     set (the Worker), and what is due of the remote OpenPrograms
     (``remote_openprogram.keep_due``)."""
     try:
-        from .. import codex_app
+        from ..codex import app as codex_app
         codex_app.ensure_watching(codex_app.codex_home())
     except Exception:  # noqa: BLE001 - the rest is kept without it
         _log.exception("the Codex app's watcher didn't start")

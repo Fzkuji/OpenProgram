@@ -25,7 +25,13 @@ import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from openprogram.models.gateway import codex_accounts, codex_app, codex_beside, codex_logins, codex_store
+from openprogram.models.gateway.codex import (
+    accounts as codex_accounts,
+    app as codex_app,
+    beside as codex_beside,
+    logins as codex_logins,
+    store as codex_store,
+)
 from openprogram.models.gateway.agents import codex as codex_agent
 
 from .test_gateway_protocols import REF, _sse, provider  # noqa: F401 - fixtures

@@ -51,6 +51,21 @@
           ],
           "description": "True archives the agent once its result is back."
         },
+        "budget": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Optional budget envelope: max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
+          "additionalProperties": true
+        },
+        "node_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional paired mesh computer node_id to run this subagent on remotely."
+        },
         "new_session": {
           "type": [
             "boolean",
@@ -279,7 +294,7 @@
   },
   {
     "name": "edit",
-    "description": "Replace an exact string in an existing file with a new string.\n\n- Paths MUST be absolute.\n- `old_string` must match the target text exactly, including indentation. Line endings, `read` line-number prefixes, trailing spaces and curly quotes are forgiven when the match stays unique. If it isn't unique in the file, add more surrounding context, or pass `replace_all=true`.\n- Use `write` instead when creating a new file or completely rewriting one.",
+    "description": "Replace an exact string or a named structural AST symbol in an existing file.\n\n- Paths MUST be absolute.\n- `old_string` must match the target text exactly, including indentation. Line endings, `read` line-number prefixes, trailing spaces and curly quotes are forgiven when the match stays unique. If it isn't unique in the file, add more surrounding context, scope via `symbol`, or pass `replace_all=true`.\n- Pass `symbol` (e.g. `MyClass.my_method` or `helper_fn`) with empty `old_string` to replace the entire function/class body structurally, or with non-empty `old_string` to scope replacement inside that symbol.\n- Use `write` instead when creating a new file or completely rewriting one.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -288,12 +303,18 @@
           "description": "Absolute path of the file to edit."
         },
         "old_string": {
-          "type": "string",
-          "description": "Text to find (exact, up to the normalizations described above)."
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Text to find (exact, up to normalizations; may be empty when `symbol` is given)."
         },
         "new_string": {
-          "type": "string",
-          "description": "Replacement text (must differ from old_string)."
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Replacement text (must differ from old_string when replacing exact text)."
         },
         "replace_all": {
           "type": [
@@ -301,18 +322,23 @@
             "null"
           ],
           "description": "Replace every occurrence of old_string. Default false."
+        },
+        "symbol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional symbol name or Class.method to replace whole-body or scope `old_string`."
         }
       },
       "required": [
-        "file_path",
-        "old_string",
-        "new_string"
+        "file_path"
       ]
     }
   },
   {
     "name": "glob",
-    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports recursive `**` and standard glob syntax.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
+    "description": "Find files matching a glob pattern (like `**/*.py`), sorted by modification time (newest first).\n\n- Use this instead of `find` or `ls` for file discovery.\n- Supports recursive `**` and standard glob syntax.\n- Respects `.gitignore` and skips build/vendor dirs (`node_modules`, `.venv`, `.git`) by default; pass `include_ignored=true` to include ignored/hidden files.\n- `path` defaults to cwd.\n- ALWAYS scope `path` to the smallest known project / target root. Do not glob `$HOME` or `/` — recursive `**` over a home directory walks tens of thousands of files and stalls the turn.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -326,6 +352,13 @@
             "null"
           ],
           "description": "Directory to search in. Absolute path. Defaults to cwd."
+        },
+        "include_ignored": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Include gitignored and hidden files. Default false."
         }
       },
       "required": [
@@ -335,13 +368,13 @@
   },
   {
     "name": "grep",
-    "description": "Search file contents for a regular expression. Uses ripgrep when available, falls back to a Python regex walker otherwise.\n\n- Pattern is a standard regex (ripgrep flavor when rg is available).\n- `path` defaults to cwd; absolute paths recommended.\n- Output modes: files_with_matches (default), content, count.\n- Use `glob` for pure filename matching.",
+    "description": "Search file contents for a regular expression or fixed string. Uses ripgrep when available, falls back to a pruned Python regex walker otherwise.\n\n- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n- `path` defaults to cwd; absolute paths recommended.\n- Output modes: `files_with_matches` (default), `content`, `count`.\n- Supports `file_type`, `context_lines`/`before_context`/`after_context`, `multiline`, `head_limit`, and `offset` pagination.\n- Use `glob` for pure filename matching.",
     "parameters": {
       "type": "object",
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "Regex pattern to search for."
+          "description": "Regex pattern (or literal text when fixed_strings=true)."
         },
         "path": {
           "type": [
@@ -370,6 +403,62 @@
             "null"
           ],
           "description": "Case-insensitive match. Default false."
+        },
+        "file_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Ripgrep file type filter (e.g. \"py\", \"ts\", \"rust\")."
+        },
+        "context_lines": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Lines of context before and after each match (content mode)."
+        },
+        "before_context": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Lines of context before each match (content mode)."
+        },
+        "after_context": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Lines of context after each match (content mode)."
+        },
+        "multiline": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Enable cross-line regex matching (`.` matches newlines)."
+        },
+        "fixed_strings": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Treat `pattern` as a literal string rather than regex."
+        },
+        "head_limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Maximum result lines to return (default 500)."
+        },
+        "offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Number of leading result lines to skip before head_limit."
         }
       },
       "required": [
@@ -520,7 +609,7 @@
   },
   {
     "name": "read",
-    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
+    "description": "Read a file from disk and return its contents as text, with line numbers in `cat -n` style (1-based).\n\n- Paths MUST be absolute.\n- By default reads up to 2000 lines from the top. Use `offset` and `limit` to page through larger files.\n- Individual lines longer than 2000 characters are truncated with an ellipsis.\n- A range too long for one result stops at the last whole line that fits and gives the offset to continue from.\n- PDF files are read as extracted text, one `[page N]` block per page. For PDFs `offset` and `limit` are PAGES (1-based; default: first 20 pages).\n- PNG/JPEG/GIF/WebP images up to 3.75 MiB (5 MiB base64) are returned directly as multimodal image blocks for visual inspection.\n- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents.",
     "parameters": {
       "type": "object",
       "properties": {

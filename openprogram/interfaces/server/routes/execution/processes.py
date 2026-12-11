@@ -232,7 +232,13 @@ def register(app):
             from openprogram.runtime.context.session_database import default_db
             from openprogram.runtime.execution.projections.activity_calls import active_tool_calls, agent_calls
             calls = active_tool_calls(default_store(), scope.values())
-            spawns = agent_calls(default_store(), session_id, list(scope.values()), default_db().get_messages)
+            db = default_db()
+            read_agent_msgs = (
+                (lambda sid: db.get_tool_call_messages(sid, "agent"))
+                if hasattr(db, "get_tool_call_messages")
+                else db.get_messages
+            )
+            spawns = agent_calls(default_store(), session_id, list(scope.values()), read_agent_msgs)
             return JSONResponse({"items": items, "calls": calls, "spawns": spawns, "now": time.time()},
                                 headers={"Cache-Control": "no-store"})
         except Exception as exc:

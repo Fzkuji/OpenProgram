@@ -155,7 +155,7 @@ def test_a_batch_is_answered_with_a_batch(client) -> None:
 
 
 def test_each_tool_call_is_a_row_of_the_call_log(client) -> None:
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     before = len(mcp_serve.calls())
     _call(client, "web-search", "web_search", {"query": ""})
     _call(client, "web-search", "web_search", {"query": "rust"})
@@ -168,7 +168,7 @@ def test_each_tool_call_is_a_row_of_the_call_log(client) -> None:
 
 
 def test_asking_the_client_waits_for_its_answer() -> None:
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
 
     async def scenario():
         exchange = mcp_serve._Exchange(True)
@@ -187,7 +187,7 @@ def test_asking_the_client_waits_for_its_answer() -> None:
 
 
 def test_a_server_that_asks_answers_with_an_event_stream(client) -> None:
-    from openprogram.models.gateway import mcp_serve
+    from openprogram.models.gateway.mcp import serve as mcp_serve
 
     async def handle(call):
         if call.method == "tools/call":
@@ -263,13 +263,13 @@ def test_the_web_fetch_port_reads_openprograms_answer(monkeypatch) -> None:
 # Image recognition (vision_mcp_test.go)
 
 def _call_of(local: bool = True):
-    from openprogram.models.gateway.mcp_serve import Call
+    from openprogram.models.gateway.mcp.serve import Call
     return Call(request=None, method="tools/call", params={}, id=1, agent="codex", local=local)
 
 
 def test_an_image_is_taken_as_a_url_a_data_url_or_a_local_file(tmp_path) -> None:
-    from openprogram.models.gateway.mcp_serve import ToolFailed
-    from openprogram.models.gateway.mcp_vision import image_source
+    from openprogram.models.gateway.mcp.serve import ToolFailed
+    from openprogram.models.gateway.mcp.vision import image_source
     assert image_source(_call_of(), "https://x.example/a.png", "t") == "https://x.example/a.png"
     assert image_source(_call_of(), PNG_URL, "t") == PNG_URL
     picture = tmp_path / "shot.png"
@@ -290,7 +290,8 @@ def test_an_image_is_taken_as_a_url_a_data_url_or_a_local_file(tmp_path) -> None
 
 
 def test_the_cheapest_model_that_sees_looks(monkeypatch) -> None:
-    from openprogram.models.gateway import conversion, mcp_vision
+    from openprogram.models.gateway import conversion
+    from openprogram.models.gateway.mcp import vision as mcp_vision
     rows = [{"id": "a/text", "vision": False, "price": {"input": 0.1, "output": 0.1}},
             {"id": "b/unpriced", "vision": True, "price": None},
             {"id": "c/dear", "vision": True, "price": {"input": 5, "output": 15}},
@@ -304,7 +305,8 @@ def test_the_cheapest_model_that_sees_looks(monkeypatch) -> None:
 
 
 def test_analyze_image_asks_the_model_with_the_image(client, monkeypatch) -> None:
-    from openprogram.models.gateway import conversion, mcp_serve, stream
+    from openprogram.models.gateway import conversion, stream
+    from openprogram.models.gateway.mcp import serve as mcp_serve
     from openprogram.models.providers.types import AssistantMessage, TextContent
     monkeypatch.setattr(conversion, "enabled_model_refs",
                         lambda: [{"id": "openai/gpt-5", "vision": True, "price": None}])
@@ -386,7 +388,7 @@ def test_an_image_file_is_let_past_the_owner_check_only_with_its_token() -> None
 
 
 def test_a_slow_image_is_waited_on_by_its_id(client, drawing, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_image
+    from openprogram.models.gateway.mcp import image as mcp_image
     monkeypatch.setattr(mcp_image, "WITHIN", 0.05)
     pending = _call(client, "image", "generate_image", {"prompt": "slow"})["result"]
     ident = pending["_meta"]["openprogram.io/pending"]
@@ -399,7 +401,7 @@ def test_a_slow_image_is_waited_on_by_its_id(client, drawing, monkeypatch) -> No
 
 
 def test_the_model_asked_for_is_one_set_up(client, drawing) -> None:
-    from openprogram.models.gateway import mcp_image
+    from openprogram.models.gateway.mcp import image as mcp_image
     tools = {t["name"]: t for t in mcp_image.tools()}
     assert tools["generate_image"]["inputSchema"]["properties"]["model"]["enum"] == [
         "openai/gpt-image-1", "openai/dall-e-3"]
@@ -414,7 +416,8 @@ def test_the_model_asked_for_is_one_set_up(client, drawing) -> None:
 
 
 def test_generate_video_waits_then_names_where_to_download(client, drawing, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_image, videos
+    from openprogram.models.gateway.mcp import image as mcp_image
+    from openprogram.models.gateway import videos
     monkeypatch.setattr(mcp_image, "POLL", 0.01)
     monkeypatch.setattr(mcp_image, "WITHIN", 0.2)
     states = iter([{"status": "queued"}, {"status": "completed", "model": "openai/sora-2", "seconds": "8"}])
@@ -438,7 +441,7 @@ def test_generate_video_waits_then_names_where_to_download(client, drawing, monk
 
 
 def test_pixels_are_read_from_each_kind() -> None:
-    from openprogram.models.gateway.mcp_image import pixels_of, pixels_said
+    from openprogram.models.gateway.mcp.image import pixels_of, pixels_said
     assert pixels_of(_png(1536, 1024)) == "1536x1024"
     assert pixels_of(b"GIF89a" + struct.pack("<HH", 7, 9)) == "7x9"
     assert pixels_of(b"nothing") == ""
@@ -448,7 +451,7 @@ def test_pixels_are_read_from_each_kind() -> None:
 # The browser (browser_one_test.go)
 
 def test_browser_actions_unfold_to_computer_use() -> None:
-    from openprogram.models.gateway.mcp_browser import unfold
+    from openprogram.models.gateway.mcp.browser import unfold
     assert unfold({"action": "click", "ref": "e3", "double": True, "button": "right"})[1:3] == (
         "click", {"element": "e3", "click_count": 2, "mouse_button": "right"})
     assert unfold({"action": "type", "ref": "e1", "text": "hi", "submit": True})[1:3] == (
@@ -463,7 +466,7 @@ def test_browser_actions_unfold_to_computer_use() -> None:
 
 
 def test_the_browser_acts_for_agents_on_this_computer_alone(client, ports, monkeypatch) -> None:
-    from openprogram.models.gateway import mcp_browser, mcp_serve
+    from openprogram.models.gateway.mcp import browser as mcp_browser, serve as mcp_serve
     remote = _call(client, "browser", "browser", {"action": "tabs"})
     assert remote["result"]["isError"] and "not another computer's" in _text(remote)
     monkeypatch.setattr(mcp_serve, "local", lambda request: True)

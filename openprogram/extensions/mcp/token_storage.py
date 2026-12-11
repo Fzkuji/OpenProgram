@@ -272,7 +272,7 @@ class PersistentOAuthProvider(OAuthClientProvider):
        token, so the *next* expiry forces a browser flow.
 
     The token file is the one source of truth: the gateway's MCP
-    forwarding (``models/gateway/mcp_forward.py``) renews the same
+    forwarding (``models/gateway/mcp/forward.py``) renews the same
     sign-in and may store a rotated refresh token. Before each request
     the provider reloads its state when the stored tokens are no longer
     the ones it holds, so it never refreshes with a spent refresh token.

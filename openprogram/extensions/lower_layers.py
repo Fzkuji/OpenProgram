@@ -109,7 +109,7 @@ async def _mcp_call_tool(server: str, tool: str, arguments):
 
 
 def register() -> None:
-    from openprogram.models.gateway import mcp_port
+    from openprogram.models.gateway.mcp import port as mcp_port
     from openprogram.runtime import extension_link
     from openprogram.runtime.commands import registry as command_registry
 

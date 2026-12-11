@@ -122,7 +122,7 @@ def release_if_unused() -> None:
 
 
 def _wire(at: Wiring) -> list[Write]:
-    from ..codex_app import catalog_path, catalog_text
+    from ..codex.app import catalog_path, catalog_text
     prepare_split(at)
     path = config_path()
     sets = {"model_provider": codex.PROVIDER_ID, "model": at.model,
@@ -140,7 +140,7 @@ def _wire(at: Wiring) -> list[Write]:
 
 def _restore_threads(native: Path) -> None:
     from .. import stash
-    from ..codex_app import threads_later
+    from ..codex.app import threads_later
     from openprogram.state.store.session.external_import import codex_threads
     if stash.entry("codex_cli"):
         return

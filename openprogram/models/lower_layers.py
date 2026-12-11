@@ -178,7 +178,7 @@ def _provider_settings(provider_id: str) -> dict:
 def _signed_in(credential: Any) -> None:
     if getattr(credential, "provider_id", "") != "openai-codex":
         return
-    from openprogram.models.gateway import codex_logins
+    from openprogram.models.gateway.codex import logins as codex_logins
     from openprogram.models.providers.adapters.openai_codex import auth_adapter
 
     auth = auth_adapter.codex_auth_of(credential)
