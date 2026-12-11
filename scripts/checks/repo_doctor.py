@@ -145,10 +145,10 @@ def check_cli_translations(root: Path = ROOT) -> dict[str, Any]:
     generator = runpy.run_path(str(gen_path))
     try:
         with tempfile.TemporaryDirectory() as tmp_dir:
-            generator["generate_cli"](Path(tmp_dir))
+            generator["generate_all"](Path(tmp_dir))
     except ValueError as exc:
         return {"ok": False, "details": str(exc)}
-    return {"ok": True, "details": "all CLI reference strings translated"}
+    return {"ok": True, "details": "all CLI, config-key, and provider reference strings translated"}
 
 
 def check_state_dir_classification(root: Path = ROOT) -> dict[str, Any]:
