@@ -21,6 +21,7 @@ every computer that uses it.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -134,6 +135,18 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
         stage.rename(target)
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
+        try:
+            from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+
+            pin_store = get_extension_supply_chain_store()
+            src_label = f"openprogram:{provider_id}"
+            for skill_name in set(added):
+                skill_md = target / Path(*_safe(skill_name).parts) / "SKILL.md"
+                if skill_md.is_file() and not skill_md.is_symlink():
+                    sha = hashlib.sha256(skill_md.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+                    pin_store.record_pin("skill", f"{src_label}:{skill_name}", sha, source=src_label)
+        except Exception:
+            _log.warning("failed recording supply-chain pins for remote library %s", provider_id, exc_info=True)
     except (ValueError, TypeError) as exc:
         shutil.rmtree(stage, ignore_errors=True)
         raise ValueError(str(exc)) from exc

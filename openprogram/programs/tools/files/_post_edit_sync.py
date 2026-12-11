@@ -265,9 +265,11 @@ def sync_after_file_mutation(
     deleted = str(op or "").strip().lower() == "delete"
     synced = 0
     try:
-        from openprogram.host.lsp import sync_warm_file
+        from openprogram.host.lsp import ensure_server_warming, sync_warm_file
 
         synced = int(sync_warm_file(file_path, deleted=deleted) or 0)
+        if synced == 0 and not deleted and os.environ.get("OPENPROGRAM_POST_EDIT_DIAGNOSTICS", "1").strip() != "0":
+            ensure_server_warming(file_path, sync_file=True)
     except Exception:
         _log.debug("post-edit LSP sync skipped for %s", file_path, exc_info=True)
     try:

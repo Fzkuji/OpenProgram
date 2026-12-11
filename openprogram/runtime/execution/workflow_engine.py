@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field, replace
 import hashlib
 import inspect
@@ -30,8 +31,23 @@ from openprogram.state.relational import (
     configured_relational_dialect,
     open_relational_store,
 )
+from openprogram.state.trace_context import (
+    bind_trace_context,
+    current_traceparent,
+    new_child_span,
+    parse_traceparent,
+)
 
 _log = logging.getLogger(__name__)
+
+
+def _enter_trace_stack(tp: str | None) -> contextlib.ExitStack:
+    stack = contextlib.ExitStack()
+    parsed = parse_traceparent(tp)
+    if parsed is not None:
+        stack.enter_context(bind_trace_context(trace_id=parsed[0], span_id=parsed[1]))
+        stack.enter_context(new_child_span())
+    return stack
 
 _WORKFLOW_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -125,6 +141,7 @@ class WorkflowRunRecord:
     updated_at: float = 0.0
     workspace_id: str = "default"
     parent_execution_id: str | None = None
+    traceparent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +159,7 @@ class WorkflowDLQRecord:
     created_at: float = 0.0
     updated_at: float = 0.0
     workspace_id: str = "default"
+    traceparent: str | None = None
 
 
 class WorkflowRegistry:
@@ -197,6 +215,12 @@ class WorkflowStateStore:
     ) -> None:
         self._relational = relational
         self._lock = threading.Lock()
+        if relational is None and configured_relational_dialect() == "postgres":
+            relational = open_relational_store(
+                "workflow_state",
+                Path(db_path) if db_path is not None else Path("workflows.sqlite"),
+            )
+            self._relational = relational
         if relational is not None:
             self.path = relational.db_path or Path("workflows.sqlite")
             self._conn: Any = relational
@@ -243,6 +267,18 @@ class WorkflowStateStore:
                             "CREATE INDEX IF NOT EXISTS idx_workflow_runs_parent ON workflow_runs(parent_execution_id);"
                         ),
                     ),
+                    SchemaMigration(
+                        version=6,
+                        description="W3C traceparent column on workflow_runs and workflow_dlq",
+                        sql_sqlite=(
+                            "ALTER TABLE workflow_runs ADD COLUMN traceparent TEXT;\n"
+                            "ALTER TABLE workflow_dlq ADD COLUMN traceparent TEXT;"
+                        ),
+                        sql_postgres=(
+                            "ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS traceparent TEXT;\n"
+                            "ALTER TABLE workflow_dlq ADD COLUMN IF NOT EXISTS traceparent TEXT;"
+                        ),
+                    ),
                 ],
             )
             return
@@ -267,6 +303,10 @@ class WorkflowStateStore:
                 self._conn.execute(
                     "ALTER TABLE workflow_runs ADD COLUMN parent_execution_id TEXT"
                 )
+            if "traceparent" not in rcols:
+                self._conn.execute(
+                    "ALTER TABLE workflow_runs ADD COLUMN traceparent TEXT"
+                )
             cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(workflow_dlq)").fetchall()}
             if "session_id" not in cols:
                 self._conn.execute(
@@ -275,6 +315,10 @@ class WorkflowStateStore:
             if "workspace_id" not in cols:
                 self._conn.execute(
                     "ALTER TABLE workflow_dlq ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
+                )
+            if "traceparent" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE workflow_dlq ADD COLUMN traceparent TEXT"
                 )
             tcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(workflow_timers)").fetchall()}
             if "claimed_by" not in tcols:
@@ -330,6 +374,11 @@ class WorkflowStateStore:
                 if "parent_execution_id" in keys and row["parent_execution_id"]
                 else None
             ),
+            traceparent=(
+                str(row["traceparent"])
+                if "traceparent" in keys and row["traceparent"]
+                else None
+            ),
         )
 
     @staticmethod
@@ -353,6 +402,11 @@ class WorkflowStateStore:
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
             workspace_id=str(row["workspace_id"]) if "workspace_id" in keys and row["workspace_id"] else "default",
+            traceparent=(
+                str(row["traceparent"])
+                if "traceparent" in keys and row["traceparent"]
+                else None
+            ),
         )
 
     def create_run_if_absent(self, rec: WorkflowRunRecord) -> bool:
@@ -364,8 +418,8 @@ class WorkflowStateStore:
                 INSERT INTO workflow_runs (
                     execution_id, attempt_id, workflow_name, session_id, status,
                     input_json, outputs_json, suspended_signal, retry_count,
-                    max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id, traceparent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(execution_id) DO NOTHING
                 """,
                 (
@@ -384,6 +438,7 @@ class WorkflowStateStore:
                     float(rec.updated_at),
                     ws,
                     rec.parent_execution_id,
+                    rec.traceparent,
                 ),
             )
             self._conn.commit()
@@ -441,8 +496,8 @@ class WorkflowStateStore:
                 INSERT INTO workflow_runs (
                     execution_id, attempt_id, workflow_name, session_id, status,
                     input_json, outputs_json, suspended_signal, retry_count,
-                    max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    max_retries, last_error, created_at, updated_at, workspace_id, parent_execution_id, traceparent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(execution_id) DO UPDATE SET
                     attempt_id = excluded.attempt_id,
                     status = excluded.status,
@@ -453,7 +508,8 @@ class WorkflowStateStore:
                     last_error = excluded.last_error,
                     updated_at = excluded.updated_at,
                     workspace_id = excluded.workspace_id,
-                    parent_execution_id = COALESCE(excluded.parent_execution_id, workflow_runs.parent_execution_id)
+                    parent_execution_id = COALESCE(excluded.parent_execution_id, workflow_runs.parent_execution_id),
+                    traceparent = COALESCE(excluded.traceparent, workflow_runs.traceparent)
                 {guard}
                 """,
                 (
@@ -472,6 +528,7 @@ class WorkflowStateStore:
                     float(rec.updated_at),
                     ws,
                     rec.parent_execution_id,
+                    rec.traceparent,
                 ),
             )
             self._conn.commit()
@@ -553,6 +610,7 @@ class WorkflowStateStore:
         workspace_id: str = "default",
         input_data: dict[str, Any],
         error: str,
+        traceparent: str | None = None,
     ) -> WorkflowDLQRecord:
         now = time.time()
         dlq_id = f"dlq_{uuid.uuid4().hex[:12]}"
@@ -571,14 +629,15 @@ class WorkflowStateStore:
             created_at=now,
             updated_at=now,
             workspace_id=ws,
+            traceparent=traceparent,
         )
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO workflow_dlq (
                     dlq_id, execution_id, workflow_name, attempt_id, session_id, input_json,
-                    error, status, replay_count, replayed_execution_id, created_at, updated_at, workspace_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    error, status, replay_count, replayed_execution_id, created_at, updated_at, workspace_id, traceparent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.dlq_id,
@@ -594,6 +653,7 @@ class WorkflowStateStore:
                     rec.created_at,
                     rec.updated_at,
                     rec.workspace_id,
+                    rec.traceparent,
                 ),
             )
             self._conn.commit()
@@ -1182,25 +1242,26 @@ class WorkflowEngine:
                     depth=_depth,
                 )
                 try:
-                    params = list(inspect.signature(definition.steps_factory).parameters.values())
-                    if len(params) >= 2:
-                        raw_steps = list(definition.steps_factory(dict(cur.input_data), rt))
-                    else:
-                        raw_steps = list(definition.steps_factory(dict(cur.input_data)))
-                    step_pairs = [
-                        item if isinstance(item, tuple) and len(item) == 2 else (item, dict(cur.input_data))
-                        for item in raw_steps
-                    ]
-                    if definition.mode == "dag":
-                        result = await rt.run_dag(
-                            raw_steps,
-                            initial_input=dict(cur.input_data),
-                            max_concurrency=conc,
-                        )
-                    elif definition.mode == "parallel":
-                        result = await rt.run_parallel(step_pairs, max_concurrency=conc)
-                    else:
-                        result = await rt.run_sequence(step_pairs)
+                    with _enter_trace_stack(cur.traceparent):
+                        params = list(inspect.signature(definition.steps_factory).parameters.values())
+                        if len(params) >= 2:
+                            raw_steps = list(definition.steps_factory(dict(cur.input_data), rt))
+                        else:
+                            raw_steps = list(definition.steps_factory(dict(cur.input_data)))
+                        step_pairs = [
+                            item if isinstance(item, tuple) and len(item) == 2 else (item, dict(cur.input_data))
+                            for item in raw_steps
+                        ]
+                        if definition.mode == "dag":
+                            result = await rt.run_dag(
+                                raw_steps,
+                                initial_input=dict(cur.input_data),
+                                max_concurrency=conc,
+                            )
+                        elif definition.mode == "parallel":
+                            result = await rt.run_parallel(step_pairs, max_concurrency=conc)
+                        else:
+                            result = await rt.run_sequence(step_pairs)
                 except asyncio.CancelledError:
                     if cur.execution_id not in self._cancel_flags and not await asyncio.to_thread(
                         state_store.is_cancelled, cur.execution_id
@@ -1230,6 +1291,7 @@ class WorkflowEngine:
                         workspace_id=failed.workspace_id,
                         input_data=failed.input_data,
                         error=err_text,
+                        traceparent=failed.traceparent,
                     )
                     await asyncio.to_thread(
                         self._transition_execution_safe, exec_store, cur.execution_id, ExecutionStatus.FAILED
@@ -1322,6 +1384,7 @@ class WorkflowEngine:
                         workspace_id=dead.workspace_id,
                         input_data=dead.input_data,
                         error=err_text,
+                        traceparent=dead.traceparent,
                     )
                     dlq_id = dlq_rec.dlq_id
                 await asyncio.to_thread(
@@ -1456,6 +1519,7 @@ class WorkflowEngine:
                 updated_at=now,
                 workspace_id=ws_clean,
                 parent_execution_id=parent_execution_id,
+                traceparent=current_traceparent(),
             )
             await asyncio.to_thread(state_store.upsert_run, initial)
             await self._emit_workflow_event_async("workflow_started", initial)
@@ -1560,6 +1624,7 @@ class WorkflowEngine:
                         "execution_id": execution_id,
                         "signal_key": signal_key,
                         "payload": payload,
+                        "traceparent": current_traceparent(),
                     },
                     ensure_ascii=False,
                     separators=(",", ":"),
@@ -1725,12 +1790,14 @@ class WorkflowEngine:
         if override_input:
             merged.update(override_input)
         try:
-            new_run = await self.start(
-                claimed.workflow_name,
-                merged,
-                session_id=claimed.session_id,
-                workspace_id=claimed.workspace_id,
-            )
+            tp_fallback = claimed.traceparent if current_traceparent() is None else None
+            with _enter_trace_stack(tp_fallback):
+                new_run = await self.start(
+                    claimed.workflow_name,
+                    merged,
+                    session_id=claimed.session_id,
+                    workspace_id=claimed.workspace_id,
+                )
         except Exception:
             await asyncio.to_thread(state_store.release_dlq_claim, dlq_id)
             raise
@@ -1962,6 +2029,7 @@ class WorkflowEngine:
                 created_at=now,
                 updated_at=now,
                 workspace_id=eff_ws,
+                traceparent=current_traceparent() or source_rec.traceparent,
             )
             created = await asyncio.to_thread(state_store.create_run_if_absent, fork_rec)
             if not created:
@@ -2258,6 +2326,7 @@ class WorkflowEngine:
                 "input_data": dict(input_data or {}),
                 "session_id": session_id,
                 "max_concurrency": max_concurrency,
+                "traceparent": current_traceparent(),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -2305,7 +2374,9 @@ class WorkflowEngine:
             eff_max_attempts = max(1, int(max_attempts))
             is_final_attempt = int(job.attempts) >= eff_max_attempts
             try:
-                rec = await self.resume_from_signal(eid, sig, payload=sig_payload)
+                queued_tp = spec.get("traceparent") if isinstance(spec.get("traceparent"), str) else None
+                with _enter_trace_stack(queued_tp if current_traceparent() is None else None):
+                    rec = await self.resume_from_signal(eid, sig, payload=sig_payload)
                 await asyncio.to_thread(adapter.ack, "workflows", job.job_id, consumer=eff_consumer)
                 return {
                     "job_id": job.job_id,
@@ -2365,13 +2436,15 @@ class WorkflowEngine:
         eff_max_attempts = max(1, int(max_attempts))
         is_final_attempt = int(job.attempts) >= eff_max_attempts
         try:
-            rec = await self.start(
-                wf_name,
-                in_data,
-                session_id=sess_id,
-                max_concurrency=int(max_conc) if isinstance(max_conc, int) else None,
-                enqueue_dlq_on_fail=is_final_attempt,
-            )
+            queued_tp = spec.get("traceparent") if isinstance(spec.get("traceparent"), str) else None
+            with _enter_trace_stack(queued_tp if current_traceparent() is None else None):
+                rec = await self.start(
+                    wf_name,
+                    in_data,
+                    session_id=sess_id,
+                    max_concurrency=int(max_conc) if isinstance(max_conc, int) else None,
+                    enqueue_dlq_on_fail=is_final_attempt,
+                )
         except KeyError as exc:
             await asyncio.to_thread(adapter.ack, "workflows", job.job_id, consumer=eff_consumer)
             return {

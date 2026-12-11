@@ -981,20 +981,18 @@ SETTINGS: list[SettingSpec] = [
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",
         label="Sandbox mode", widget="enum", apply=APPLY_LIVE,
         label_zh="沙箱模式",
-        help_zh="`off`（默认）不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`auto` 在平台支持时对所有对话启用沙箱；`workspace-write` 启用系统原生沙箱（限制写入工作目录及配置的根目录、屏蔽敏感读取并断网）；`danger-full-access` 以完整用户权限运行命令。实时生效。",
-        default="off", choices=lambda: list(sandbox_settings.MODES),
-        help="`off` (the default) runs local commands without a sandbox "
-             "unless a conversation turns Sandbox on in its composer menu, "
-             "which then uses the backend when it is available. "
-             "`auto` uses the sandbox in every conversation when its backend "
-             "is available and otherwise keeps local commands usable without "
-             "one. "
+        help_zh="`auto`（默认）在平台或内核支持时对所有对话启用系统沙箱（macOS Seatbelt / Linux bwrap 或 Landlock / Windows WSL2 或 Job Object）；`off` 不在沙箱中运行本地命令，除非对话中打开了 Sandbox 开关；`workspace-write` 强制启用系统原生沙箱；`danger-full-access` 以完整用户权限运行命令。实时生效。",
+        default=sandbox_settings.MODE_AUTO, choices=lambda: list(sandbox_settings.MODES),
+        help="`auto` (the default) confines local commands automatically when an "
+             "OS sandbox backend is available (macOS sandbox-exec, Linux "
+             "bubblewrap or kernel Landlock fallback, Windows WSL2 bubblewrap "
+             "or native Job Object) and stays usable otherwise. "
+             "`off` runs local commands without a sandbox unless a conversation "
+             "turns Sandbox on in its composer menu. "
              "`danger-full-access` runs local model-driven commands with "
              "your full user authority. "
-             "`workspace-write` applies the host-native sandbox "
-             "(macOS sandbox-exec, Linux bubblewrap, or bubblewrap delegated "
-             "to the default WSL2 distribution on Windows), restricts writes to "
-             "the working directory and configured roots, blocks the paths "
+             "`workspace-write` enforces the host-native sandbox, restricts writes "
+             "to the working directory and configured roots, blocks the paths "
              "listed under Blocked read paths, and disables network. Read per "
              "command, so a change applies to the next command everywhere "
              "— including background threads and spawned subprocesses.",

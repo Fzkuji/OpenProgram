@@ -6,8 +6,11 @@ import ipaddress
 import re
 import socket
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -107,6 +110,88 @@ class URLPolicyError(ValueError):
         self.reason = reason
         self.safe_url = safe_url
         super().__init__(f"{reason}: {safe_url}")
+
+
+_ACTIVE_EGRESS_ALLOWED_DOMAINS: ContextVar[tuple[str, ...] | None] = ContextVar(
+    "op_egress_allowed_domains", default=None
+)
+
+
+def current_egress_allowed_domains() -> tuple[str, ...] | None:
+    """Return the active turn/tenant egress domain allowlist, or ``None`` if unrestricted."""
+    return _ACTIVE_EGRESS_ALLOWED_DOMAINS.get()
+
+
+def _normalize_egress_pattern(raw: str) -> str:
+    pattern = str(raw or "").strip().lower().rstrip(".")
+    if not pattern or pattern == "*":
+        return pattern
+    prefix = ""
+    host_part = pattern
+    if pattern.startswith("*."):
+        prefix = "*."
+        host_part = pattern[2:]
+    elif pattern.startswith("."):
+        prefix = "."
+        host_part = pattern[1:]
+    try:
+        host_part = host_part.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        pass
+    return f"{prefix}{host_part}" if host_part else pattern
+
+
+def set_egress_allowed_domains(domains: Iterable[str] | None) -> Any:
+    """Bind an active egress domain allowlist in the current ContextVar scope."""
+    normalized = (
+        tuple(p for d in domains if (p := _normalize_egress_pattern(str(d or ""))))
+        if domains is not None
+        else None
+    )
+    return _ACTIVE_EGRESS_ALLOWED_DOMAINS.set(normalized)
+
+
+def reset_egress_allowed_domains(token: Any) -> None:
+    """Reset the active egress domain allowlist ContextVar."""
+    if token is not None:
+        _ACTIVE_EGRESS_ALLOWED_DOMAINS.reset(token)
+
+
+@contextmanager
+def egress_allowed_domains_scope(domains: Iterable[str] | None) -> Iterator[tuple[str, ...] | None]:
+    """Temporarily enforce *domains* for outbound HTTP URL evaluation."""
+    token = set_egress_allowed_domains(domains)
+    try:
+        yield current_egress_allowed_domains()
+    finally:
+        reset_egress_allowed_domains(token)
+
+
+def _hostname_matches_egress_allowlist(hostname: str, allowlist: tuple[str, ...]) -> bool:
+    host = str(hostname or "").strip().lower().rstrip(".")
+    if host:
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            pass
+    if not host or not allowlist:
+        return False
+    for raw in allowlist:
+        pattern = _normalize_egress_pattern(str(raw or ""))
+        if not pattern:
+            continue
+        if pattern == "*":
+            return True
+        if pattern.startswith("*."):
+            suffix = pattern[2:]
+            if suffix and host.endswith(f".{suffix}"):
+                return True
+        elif pattern.startswith("."):
+            if host.endswith(pattern):
+                return True
+        elif host == pattern:
+            return True
+    return False
 
 
 def _invalid_safe_url(url: object) -> str:
@@ -450,6 +535,7 @@ def evaluate_url(
     exceptions: tuple[OwnerURLException, ...] = (),
     resolver: Resolver = resolve_all,
     proxy_resolves: bool = False,
+    enforce_egress_policy: bool = True,
 ) -> URLDecision:
     """Decide whether ``consumer`` may send ``method`` to ``url``.
 
@@ -491,6 +577,13 @@ def evaluate_url(
             raise URLPolicyError("CALLBACK_ORIGIN_REQUIRED", normalized.safe_url)
         if normalized.origin != normalize_origin(callback_origin):
             raise URLPolicyError("CALLBACK_ORIGIN_MISMATCH", normalized.safe_url)
+
+    if enforce_egress_policy and trust_class != URLTrustClass.LOOPBACK_CALLBACK:
+        active_domains = _ACTIVE_EGRESS_ALLOWED_DOMAINS.get()
+        if active_domains is not None and not _hostname_matches_egress_allowlist(
+            normalized.hostname, active_domains
+        ):
+            raise URLPolicyError("EGRESS_DOMAIN_FORBIDDEN", normalized.safe_url)
 
     owner_tool = trust_class == URLTrustClass.OWNER_TOOL
     proxy_resolved = (
@@ -539,8 +632,12 @@ __all__ = [
     "URLDecision",
     "URLPolicyError",
     "URLTrustClass",
+    "current_egress_allowed_domains",
+    "egress_allowed_domains_scope",
     "evaluate_url",
     "normalize_origin",
     "normalize_url",
+    "reset_egress_allowed_domains",
     "resolve_all",
+    "set_egress_allowed_domains",
 ]

@@ -46,6 +46,24 @@ def _wait_allowed_for_actor(
     return False
 
 
+def _cluster_wait_allowed_for_actor(
+    meta: dict[str, Any],
+    actor: dict[str, Any] | None,
+    bound_session: str | None,
+) -> bool:
+    if bound_session is not None and str(meta.get("session_id") or "") != bound_session:
+        return False
+    if not _is_scoped(actor):
+        return True
+    assert actor is not None
+    actor_ws = actor.get("workspace_id")
+    if not isinstance(actor_ws, str) or not actor_ws:
+        return False
+    req = meta.get("request") if isinstance(meta.get("request"), dict) else {}
+    c_ws = str(meta.get("workspace_id") or req.get("workspace_id") or "")
+    return bool(c_ws) and c_ws == actor_ws
+
+
 def _authorize_any(request: Request, *scopes: str) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
     last_code = 403
     for scope in scopes:
@@ -118,6 +136,41 @@ def register(app) -> None:
                             include_all=include_all,
                         )
                     )
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            if distributed_coordination_enabled():
+                from openprogram.runtime.execution.store.distributed_wait_bridge import (
+                    get_distributed_wait_bridge,
+                )
+
+                seen_ids = {str(item.get("wait_id") or "") for item in items}
+                for cwait in get_distributed_wait_bridge().list_cluster_open_waits(
+                    session_id=eff_session,
+                    execution_id=execution_id,
+                ):
+                    cwid = str(cwait.get("wait_id") or "")
+                    if not cwid or cwid in seen_ids:
+                        continue
+                    ckind = str(cwait.get("kind") or "")
+                    if ckind == "system_access":
+                        continue
+                    if not include_all and ckind != "approval":
+                        continue
+                    if not _cluster_wait_allowed_for_actor(cwait, actor, bound_session):
+                        continue
+                    seen_ids.add(cwid)
+                    items.append({
+                        "wait_id": cwid,
+                        "execution_id": str(cwait.get("execution_id") or ""),
+                        "kind": ckind,
+                        "status": str(cwait.get("status") or "open"),
+                        "claim_generation": int(cwait.get("claim_generation") or 0),
+                        "expires_at": float(cwait.get("expires_at") or 0.0),
+                        "created_at": float(cwait.get("created_at") or 0.0),
+                        "request": dict(cwait.get("request") or {}),
+                        "escalation": None,
+                        "remote_worker_id": str(cwait.get("owner_worker_id") or ""),
+                    })
             return items
 
         approvals = await asyncio.to_thread(_load)
@@ -164,6 +217,46 @@ def register(app) -> None:
         try:
             result = await asyncio.to_thread(_decide)
         except LookupError as exc:
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            if distributed_coordination_enabled():
+                from openprogram.runtime.execution.store.distributed_wait_bridge import (
+                    get_distributed_wait_bridge,
+                )
+
+                bridge = get_distributed_wait_bridge()
+                cwait = await asyncio.to_thread(bridge.get_cluster_wait, wait_id)
+                if cwait is not None:
+                    if not _cluster_wait_allowed_for_actor(cwait, actor, bound_session):
+                        return JSONResponse({"error": "forbidden"}, status_code=403)
+                    owner_worker = str(cwait.get("owner_worker_id") or "")
+                    if owner_worker and owner_worker != bridge.worker_id:
+                        try:
+                            cluster_res = await asyncio.to_thread(
+                                bridge.forward_wait_resolution,
+                                wait_id,
+                                action="decide",
+                                payload={
+                                    "decision": decision,
+                                    "scope": scope,
+                                    "reason": reason,
+                                },
+                                actor=actor,
+                                bound_session=bound_session,
+                            )
+                            return JSONResponse(cluster_res)
+                        except LookupError:
+                            pass
+                        except PermissionError as cexc:
+                            return JSONResponse({"error": str(cexc) or "forbidden"}, status_code=403)
+                        except ConnectionError as cexc:
+                            return JSONResponse({"error": str(cexc)}, status_code=502)
+                        except ValueError as cexc:
+                            msg = str(cexc)
+                            code = 409 if ("duplicate_quorum_voter" in msg or "already terminal" in msg) else 400
+                            return JSONResponse({"error": msg}, status_code=code)
+                        except Exception as cexc:
+                            return JSONResponse({"error": str(cexc)}, status_code=409)
             if not _is_scoped(actor):
                 from openprogram.interfaces.server.remote_machines.mesh_bridge import active_mesh_store
 

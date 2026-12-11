@@ -48,13 +48,16 @@ from openprogram.interfaces.server.routes.openai_compatible import (
     v1_extract_unit_cost,
     v1_is_shadow_request,
     v1_record_cascade_outcome_async,
+    v1_reserve_tpm_budget_async,
     v1_resolve_auto_cascade_async,
     v1_resolve_routing_plan_async,
     v1_sanitize_cached_payload_async,
     v1_schedule_shadow_mirror,
+    v1_settle_tpm_budget_async,
     v1_stream_cache_replay_response,
     v1_sync_cascade_budget_downgrade,
     v1_with_cascade_outcome_stream,
+    v1_with_tpm_settlement_stream,
 )
 
 _log = logging.getLogger(__name__)
@@ -777,9 +780,17 @@ def register(app) -> None:
                             hit_payload,
                             headers={"X-OpenProgram-Cache": cache_lookup.header_value, **merged_headers},
                         )
+            reserved_tpm = 0
             session_id = resolved_conv_id or await asyncio.to_thread(
                 lambda: _new_conversation(agent_id, authority=authority)
             )
+            reserved_tpm, tpm_err = await v1_reserve_tpm_budget_async(
+                authority,
+                text,
+                max_tokens_hint=body.get("max_tokens", 1024),
+            )
+            if tpm_err is not None:
+                raise _from_openai_error(tpm_err)
             run = TurnRun(session_id)
             run.execution_id = await run_for_conversation(
                 session_id,
@@ -790,18 +801,22 @@ def register(app) -> None:
                 authority,
             )
         except AnthropicError as err:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return err.response(conversation_id if isinstance(conversation_id, str) else None)
         except OpenAIError as err:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return _from_openai_error(err).response(
                 conversation_id if isinstance(conversation_id, str) else None
             )
         except SessionLockTimeout:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return AnthropicError(
                 503,
                 f"conversation {conversation_id!r} is locked; try again",
                 error_type="overloaded_error",
             ).response(conversation_id if isinstance(conversation_id, str) else None)
         except Exception:  # noqa: BLE001
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             _log.exception("Anthropic-compatible /v1/messages request failed before turn started")
             return AnthropicError(
                 500, "the request could not be started", error_type="api_error"
@@ -809,19 +824,32 @@ def register(app) -> None:
 
         msg_id = f"msg_{run.execution_id or uuid.uuid4().hex}"
         if body.get("stream") is not True:
-            resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
-                cascade_decision=cascade_decision,
-                initial_agent_id=agent_id,
-                initial_run=run,
-                authority=authority,
-                prompt_text=text,
-                attachments=attachments or None,
-                expect_json=False,
-                make_response=lambda r_obj, ag: _anthropic_completion(
-                    r_obj, ag, f"msg_{r_obj.execution_id or uuid.uuid4().hex}", authority=authority
-                ),
-                allow_escalation=cascade_allow_escalation,
-            )
+            final_usage: Any = None
+            try:
+                resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
+                    cascade_decision=cascade_decision,
+                    initial_agent_id=agent_id,
+                    initial_run=run,
+                    authority=authority,
+                    prompt_text=text,
+                    attachments=attachments or None,
+                    expect_json=False,
+                    make_response=lambda r_obj, ag: _anthropic_completion(
+                        r_obj, ag, f"msg_{r_obj.execution_id or uuid.uuid4().hex}", authority=authority
+                    ),
+                    allow_escalation=cascade_allow_escalation,
+                )
+            finally:
+                actual_tok = (
+                    sum(
+                        int(final_usage.get(k) or 0)
+                        for k in ("input_tokens", "output_tokens")
+                        if isinstance(final_usage.get(k), int) and not isinstance(final_usage.get(k), bool)
+                    )
+                    if isinstance(final_usage, dict)
+                    else 0
+                )
+                await v1_settle_tpm_budget_async(authority, reserved_tpm, actual_tok)
             for hk, hv in budget_headers.items():
                 resp.headers[hk] = hv
             if cache_bypass and resp.status_code == 200:
@@ -892,6 +920,9 @@ def register(app) -> None:
             chunk_iter = v1_with_cascade_outcome_stream(
                 chunk_iter, decision=cascade_decision, run=run, t0=time.monotonic()
             )
+        chunk_iter = v1_with_tpm_settlement_stream(
+            chunk_iter, authority=authority, reserved_tokens=reserved_tpm
+        )
         return StreamingResponse(
             chunk_iter,
             media_type="text/event-stream",

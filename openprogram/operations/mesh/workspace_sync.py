@@ -6,14 +6,16 @@ import base64
 import binascii
 from collections import OrderedDict
 from dataclasses import dataclass
+import difflib
 import hashlib
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 import uuid
 
@@ -25,7 +27,7 @@ from openprogram.operations.mesh.remote_ops import _resolve_confined_path, _reso
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
 
-_MAX_RECONCILE_CACHE_BYTES = 32 * 1024 * 1024  # 32 MiB cap per reconcile run
+_MAX_RECONCILE_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB cap per reconcile run
 _PAIR_LOCKS_GUARD = threading.Lock()
 _PAIR_LOCKS: dict[str, asyncio.Lock] = {}
 _SYNC_BLOCKED_NETS = (
@@ -77,10 +79,199 @@ class MeshSyncError(RuntimeError):
         self.status_code = int(status_code)
 
 _CHUNK_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
-_MAX_SYNC_FILE_BYTES = 4 * 1024 * 1024  # 4 MiB per synced file
+_MAX_SINGLE_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB per individual CAS chunk
+_MAX_SYNC_FILE_BYTES = 64 * 1024 * 1024  # 64 MiB per synced file (via FastCDC)
+_CDC_THRESHOLD_BYTES = 256 * 1024
+_CDC_MIN_SIZE = 16 * 1024
+_CDC_AVG_SIZE = 64 * 1024
+_CDC_MAX_SIZE = 256 * 1024
+_MAX_AUTO_MERGE_BYTES = 2 * 1024 * 1024
 _P2P_INLINE_BATCH_MAX_BYTES = 220 * 1024
 _P2P_UPLOAD_SLICE_BYTES = 192 * 1024
+_P2P_STREAM_THRESHOLD_BYTES = 256 * 1024
 _SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", "dist", "build"})
+
+_CDC_MASK_SMALL = 0x0000D90F03530000  # tighter mask before avg size (~17 set bits)
+_CDC_MASK_LARGE = 0x0000D90303000000  # looser mask after avg size (~15 set bits)
+_GEAR_TABLE: tuple[int, ...] = tuple(
+    int.from_bytes(hashlib.sha256(f"openprogram-fastcdc-gear-{i}".encode("ascii")).digest()[:8], "little")
+    for i in range(256)
+)
+
+
+def fastcdc_chunk_bytes(data: bytes) -> list[bytes]:
+    """Deterministically slice *data* using Normalized FastCDC rolling Gear hashes."""
+    total = len(data)
+    if total == 0:
+        return [b""]
+    if total <= _CDC_MIN_SIZE:
+        return [data]
+
+    chunks: list[bytes] = []
+    pos = 0
+    table = _GEAR_TABLE
+    mask_s = _CDC_MASK_SMALL
+    mask_l = _CDC_MASK_LARGE
+    mask64 = 0xFFFFFFFFFFFFFFFF
+    while pos < total:
+        rem = total - pos
+        if rem <= _CDC_MIN_SIZE:
+            chunks.append(data[pos:])
+            break
+        max_end = pos + min(rem, _CDC_MAX_SIZE)
+        mid_end = pos + min(rem, _CDC_AVG_SIZE)
+        cut = max_end
+        fp = 0
+        idx = pos + _CDC_MIN_SIZE
+        while idx < mid_end:
+            fp = ((fp << 1) + table[data[idx]]) & mask64
+            if not (fp & mask_s):
+                cut = idx + 1
+                break
+            idx += 1
+        if cut == max_end:
+            while idx < max_end:
+                fp = ((fp << 1) + table[data[idx]]) & mask64
+                if not (fp & mask_l):
+                    cut = idx + 1
+                    break
+                idx += 1
+        chunks.append(data[pos:cut])
+        pos = cut
+    return chunks
+
+
+def build_cdc_manifest(data: bytes) -> dict[str, Any]:
+    """Return a canonical SHA-256 + FastCDC chunk manifest for *data*."""
+    pieces = fastcdc_chunk_bytes(data)
+    return {
+        "version": 1,
+        "file_sha256": hashlib.sha256(data).hexdigest(),
+        "total_size": len(data),
+        "chunks": [
+            {"sha256": hashlib.sha256(piece).hexdigest(), "size": len(piece)}
+            for piece in pieces
+        ],
+    }
+
+
+def _apply_indexed_hunks(base_lines: list[str], edits: list[tuple[int, int, list[str]]]) -> list[str]:
+    out: list[str] = []
+    cur = 0
+    for s, e, rep in edits:
+        out.extend(base_lines[cur:s])
+        out.extend(rep)
+        cur = e
+    out.extend(base_lines[cur:])
+    return out
+
+
+def merge3_text(base_text: str, local_text: str, remote_text: str) -> tuple[bool, str]:
+    """Deterministic 3-way line merge against *base_text*; returns ``(clean, merged_text)``."""
+    if local_text == remote_text:
+        return True, local_text
+    if local_text == base_text:
+        return True, remote_text
+    if remote_text == base_text:
+        return True, local_text
+
+    base_lines = base_text.splitlines(keepends=True)
+    local_lines = local_text.splitlines(keepends=True)
+    remote_lines = remote_text.splitlines(keepends=True)
+
+    l_edits = [
+        (i1, i2, local_lines[j1:j2])
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base_lines, local_lines, autojunk=False).get_opcodes()
+        if tag != "equal"
+    ]
+    r_edits = [
+        (i1, i2, remote_lines[j1:j2])
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base_lines, remote_lines, autojunk=False).get_opcodes()
+        if tag != "equal"
+    ]
+
+    merged: list[str] = []
+    pos = 0
+    li = 0
+    ri = 0
+    n_l = len(l_edits)
+    n_r = len(r_edits)
+
+    while li < n_l or ri < n_r:
+        next_l = l_edits[li] if li < n_l else None
+        next_r = r_edits[ri] if ri < n_r else None
+        start_l = next_l[0] if next_l is not None else len(base_lines) + 1
+        start_r = next_r[0] if next_r is not None else len(base_lines) + 1
+        next_start = min(start_l, start_r)
+        if pos < next_start:
+            merged.extend(base_lines[pos:next_start])
+            pos = next_start
+
+        # Pure insertions at the exact same base coordinate by both sides.
+        if (
+            next_l is not None
+            and next_r is not None
+            and next_l[0] == next_l[1] == pos
+            and next_r[0] == next_r[1] == pos
+        ):
+            if next_l[2] == next_r[2]:
+                merged.extend(next_l[2])
+                li += 1
+                ri += 1
+                continue
+            return False, ""
+
+        # Collect maximal connected/overlapping component across local & remote edits.
+        comp_start = next_start
+        comp_end = comp_start
+        l_group: list[tuple[int, int, list[str]]] = []
+        r_group: list[tuple[int, int, list[str]]] = []
+
+        if next_l is not None and next_l[0] == next_start:
+            comp_end = max(comp_end, next_l[1])
+            l_group.append(next_l)
+            li += 1
+        if next_r is not None and next_r[0] == next_start:
+            comp_end = max(comp_end, next_r[1])
+            r_group.append(next_r)
+            ri += 1
+
+        progressed = True
+        while progressed:
+            progressed = False
+            while li < n_l and (
+                l_edits[li][0] < comp_end or (l_edits[li][0] == l_edits[li][1] == comp_end and comp_end > comp_start)
+            ):
+                comp_end = max(comp_end, l_edits[li][1])
+                l_group.append(l_edits[li])
+                li += 1
+                progressed = True
+            while ri < n_r and (
+                r_edits[ri][0] < comp_end or (r_edits[ri][0] == r_edits[ri][1] == comp_end and comp_end > comp_start)
+            ):
+                comp_end = max(comp_end, r_edits[ri][1])
+                r_group.append(r_edits[ri])
+                ri += 1
+                progressed = True
+
+        span = base_lines[comp_start:comp_end]
+        l_rel = [(s - comp_start, e - comp_start, rep) for s, e, rep in l_group]
+        r_rel = [(s - comp_start, e - comp_start, rep) for s, e, rep in r_group]
+        if l_group and not r_group:
+            merged.extend(_apply_indexed_hunks(span, l_rel))
+        elif r_group and not l_group:
+            merged.extend(_apply_indexed_hunks(span, r_rel))
+        else:
+            l_out = _apply_indexed_hunks(span, l_rel)
+            r_out = _apply_indexed_hunks(span, r_rel)
+            if l_out != r_out:
+                return False, ""
+            merged.extend(l_out)
+        pos = comp_end
+
+    if pos < len(base_lines):
+        merged.extend(base_lines[pos:])
+    return True, "".join(merged)
 
 _MAX_STAT_CACHE_ROOTS = 32
 _MAX_STAT_CACHE_FILES_PER_ROOT = 12_000
@@ -288,8 +479,25 @@ def compute_workspace_merkle(project_root: Path, *, project_id: str = "default")
 
     next_cache: dict[str, tuple[int, int, int, int, str]] = {}
     entries: dict[str, SyncFileEntry] = {}
+    from openprogram.state.code_index import load_ignore_matcher
+
+    ignore_fn = load_ignore_matcher(root)
     for cur_dir, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not Path(cur_dir, d).is_symlink())
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in _SKIP_DIRS:
+                continue
+            dp = Path(cur_dir, d)
+            if dp.is_symlink():
+                continue
+            try:
+                d_rel = dp.relative_to(root).as_posix()
+                if ignore_fn(d_rel, True):
+                    continue
+            except ValueError:
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
         for fname in sorted(filenames):
             if fname.startswith(".sync_"):
                 continue
@@ -308,6 +516,8 @@ def compute_workspace_merkle(project_root: Path, *, project_id: str = "default")
             rel = resolved.relative_to(root).as_posix()
             if any(part == ".git" for part in Path(rel).parts):
                 continue
+            if ignore_fn(rel, False):
+                continue
             sig_mtime = int(st.st_mtime_ns)
             sig_ctime = int(st.st_ctime_ns)
             sig_size = int(st.st_size)
@@ -324,7 +534,17 @@ def compute_workspace_merkle(project_root: Path, *, project_id: str = "default")
                 digest = cached[4]
             else:
                 try:
-                    digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    if sig_size <= _CDC_THRESHOLD_BYTES:
+                        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+                    else:
+                        fh = hashlib.sha256()
+                        with resolved.open("rb") as fp_obj:
+                            while True:
+                                blk = fp_obj.read(1024 * 1024)
+                                if not blk:
+                                    break
+                                fh.update(blk)
+                        digest = fh.hexdigest()
                 except OSError:
                     continue
             if len(next_cache) < _MAX_STAT_CACHE_FILES_PER_ROOT:
@@ -404,6 +624,13 @@ def _chunks_root(state_dir: Path | None = None) -> Path:
     return (state_dir or get_state_dir()) / "mesh_sync_chunks"
 
 
+def _cdc_manifest_path(file_hash: str, *, state_dir: Path | None = None) -> Path:
+    ch = str(file_hash or "").strip().lower()
+    if not _CHUNK_HASH_RE.fullmatch(ch):
+        raise ValueError("invalid file chunk hash")
+    return _chunks_root(state_dir) / "cdc_manifests" / ch[:2] / f"{ch}.json"
+
+
 def store_chunk(
     raw_bytes: bytes,
     *,
@@ -411,8 +638,8 @@ def store_chunk(
     state_dir: Path | None = None,
     project_id: str = "",
 ) -> str:
-    if len(raw_bytes) > _MAX_SYNC_FILE_BYTES:
-        raise ValueError(f"chunk exceeds max sync file size {_MAX_SYNC_FILE_BYTES}")
+    if len(raw_bytes) > _MAX_SINGLE_CHUNK_BYTES:
+        raise ValueError(f"chunk exceeds max single chunk size {_MAX_SINGLE_CHUNK_BYTES}")
     chash = hashlib.sha256(raw_bytes).hexdigest()
     target = _chunks_root(state_dir) / chash[:2] / chash
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -423,6 +650,81 @@ def store_chunk(
     st = store or get_mesh_state_store()
     st.record_sync_chunk(chash, byte_size=len(raw_bytes), stored_path=str(target), project_id=project_id)
     return chash
+
+
+def store_file_content_cas(
+    raw_bytes: bytes,
+    *,
+    store: MeshStateStore | None = None,
+    state_dir: Path | None = None,
+    project_id: str = "",
+) -> dict[str, Any]:
+    """Store *raw_bytes* in CAS directly (<=256 KiB) or via FastCDC sub-chunks + manifest (<=64 MiB)."""
+    if len(raw_bytes) > _MAX_SYNC_FILE_BYTES:
+        raise ValueError(f"file exceeds max sync file size {_MAX_SYNC_FILE_BYTES}")
+    fhash = hashlib.sha256(raw_bytes).hexdigest()
+    if len(raw_bytes) <= _CDC_THRESHOLD_BYTES:
+        store_chunk(raw_bytes, store=store, state_dir=state_dir, project_id=project_id)
+        return {"file_sha256": fhash, "total_size": len(raw_bytes), "cdc_chunks": []}
+
+    pieces = fastcdc_chunk_bytes(raw_bytes)
+    chunk_meta: list[dict[str, Any]] = []
+    for piece in pieces:
+        ch = store_chunk(piece, store=store, state_dir=state_dir, project_id=project_id)
+        chunk_meta.append({"sha256": ch, "size": len(piece)})
+    manifest = {
+        "version": 1,
+        "file_sha256": fhash,
+        "total_size": len(raw_bytes),
+        "chunks": chunk_meta,
+    }
+    mpath = _cdc_manifest_path(fhash, state_dir=state_dir)
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    if not mpath.exists():
+        tmp = mpath.with_name(f".{fhash}.{uuid.uuid4().hex[:8]}.json.tmp")
+        tmp.write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+        replace_file(tmp, mpath)
+    return {"file_sha256": fhash, "total_size": len(raw_bytes), "cdc_chunks": [m["sha256"] for m in chunk_meta]}
+
+
+def read_cdc_manifest(file_hash: str, *, state_dir: Path | None = None) -> dict[str, Any] | None:
+    mpath = _cdc_manifest_path(file_hash, state_dir=state_dir)
+    if not mpath.is_file():
+        return None
+    try:
+        parsed = json.loads(mpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("file_sha256") != str(file_hash).strip().lower():
+        return None
+    chunks = parsed.get("chunks")
+    if not isinstance(chunks, list) or not chunks:
+        return None
+    return parsed
+
+
+def reassemble_cdc_chunks(
+    chunk_hashes: Sequence[str],
+    chunk_loader: Callable[[str], bytes],
+    *,
+    expected_file_sha256: str | None = None,
+) -> bytes:
+    """Reassemble and SHA-256 verify FastCDC sub-chunks into the full file payload."""
+    buf = bytearray()
+    for raw_ch in chunk_hashes:
+        ch = str(raw_ch or "").strip().lower()
+        if not _CHUNK_HASH_RE.fullmatch(ch):
+            raise ValueError("invalid cdc chunk_hash")
+        piece = chunk_loader(ch)
+        if hashlib.sha256(piece).hexdigest() != ch:
+            raise ValueError(f"corrupted cdc sub-chunk digest for {ch}")
+        if len(buf) + len(piece) > _MAX_SYNC_FILE_BYTES:
+            raise ValueError(f"reassembled CDC file exceeds max sync size {_MAX_SYNC_FILE_BYTES}")
+        buf.extend(piece)
+    out = bytes(buf)
+    if expected_file_sha256 is not None and hashlib.sha256(out).hexdigest() != expected_file_sha256:
+        raise ValueError(f"reassembled CDC file digest mismatch for {expected_file_sha256}")
+    return out
 
 
 def read_verified_chunk(chunk_hash: str, *, state_dir: Path | None = None) -> bytes:
@@ -436,6 +738,23 @@ def read_verified_chunk(chunk_hash: str, *, state_dir: Path | None = None) -> by
     if hashlib.sha256(raw).hexdigest() != ch:
         raise ValueError(f"corrupted chunk digest for {ch}")
     return raw
+
+
+def read_verified_file_or_cdc(chunk_hash: str, *, state_dir: Path | None = None) -> bytes:
+    """Read a complete file by digest from direct CAS chunk or FastCDC manifest."""
+    ch = str(chunk_hash or "").strip().lower()
+    try:
+        return read_verified_chunk(ch, state_dir=state_dir)
+    except FileNotFoundError:
+        manifest = read_cdc_manifest(ch, state_dir=state_dir)
+        if manifest is None:
+            raise
+        sub_hashes = [str(item.get("sha256") or "") for item in manifest["chunks"] if isinstance(item, dict)]
+        return reassemble_cdc_chunks(
+            sub_hashes,
+            lambda sub_h: read_verified_chunk(sub_h, state_dir=state_dir),
+            expected_file_sha256=ch,
+        )
 
 
 def read_or_materialize_peer_chunk(
@@ -467,6 +786,19 @@ def read_or_materialize_peer_chunk(
             continue
         match_rel = next((rel for rel, ent in snap.files.items() if ent.sha256 == ch), None)
         if not match_rel:
+            # Also materialize large files (> 256 KiB) lazily when a peer requests one of their FastCDC sub-chunks.
+            for rel, ent in snap.files.items():
+                if ent.byte_size <= _CDC_THRESHOLD_BYTES:
+                    continue
+                try:
+                    tpath = _resolve_confined_path(root, rel)
+                    if not tpath.is_file() or tpath.is_symlink():
+                        continue
+                    store_file_content_cas(tpath.read_bytes(), store=store, state_dir=state_dir, project_id=pid)
+                    if store.chunk_belongs_to_projects(ch, [pid]):
+                        return read_verified_chunk(ch, state_dir=state_dir)
+                except (OSError, ValueError, FileNotFoundError):
+                    continue
             continue
         try:
             target = _resolve_confined_path(root, match_rel)
@@ -475,7 +807,7 @@ def read_or_materialize_peer_chunk(
             raw = target.read_bytes()
         except OSError:
             continue
-        if len(raw) > _MAX_SYNC_FILE_BYTES or hashlib.sha256(raw).hexdigest() != ch:
+        if len(raw) > _MAX_SINGLE_CHUNK_BYTES or hashlib.sha256(raw).hexdigest() != ch:
             continue
         store_chunk(raw, store=store, state_dir=state_dir, project_id=pid)
         return raw
@@ -502,6 +834,32 @@ def _base_manifest_key(pair_id: str) -> str:
     return f"pair_base:{pair_id}"
 
 
+def _resolve_apply_item_bytes(
+    item: Mapping[str, Any],
+    *,
+    state_dir: Path | None = None,
+) -> tuple[str, bytes]:
+    ch = str(item.get("sha256") or "").strip().lower()
+    raw = item.get("raw_bytes")
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw)
+        if hashlib.sha256(data).hexdigest() != ch:
+            raise ValueError(f"hash mismatch while applying {item.get('rel_path')}")
+        return ch, data
+    cdc_list = item.get("cdc_chunks")
+    if isinstance(cdc_list, list) and cdc_list:
+        data = reassemble_cdc_chunks(
+            [str(x) for x in cdc_list],
+            lambda sub_h: read_verified_chunk(sub_h, state_dir=state_dir),
+            expected_file_sha256=ch,
+        )
+        return ch, data
+    data = read_verified_file_or_cdc(ch, state_dir=state_dir)
+    if hashlib.sha256(data).hexdigest() != ch:
+        raise ValueError(f"hash mismatch while applying {item.get('rel_path')}")
+    return ch, data
+
+
 def apply_remote_sync_items(
     project_root: Path,
     *,
@@ -511,25 +869,47 @@ def apply_remote_sync_items(
     deletes: list[str] = (),
     conflicts: list[dict[str, Any]] = (),
     state_dir: Path | None = None,
+    project_id: str | None = None,
+    enforce_leases: bool = True,
+    fencing_tokens: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Confined atomic apply of pulled files, deletions, and deterministic conflict copies."""
     applied_writes: list[str] = []
     applied_deletes: list[str] = []
     conflict_files: list[str] = []
+    lease_deferred: list[str] = []
     any_mutated = False
+    hub = None
+    if project_id and enforce_leases:
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
+        hub = get_mesh_continuity_hub()
+    tok_map = dict(fencing_tokens or {})
     try:
         for item in writes:
             rel = str(item.get("rel_path") or "").strip()
             ch = str(item.get("sha256") or "").strip().lower()
             if not rel or not ch:
                 continue
-            raw = item.get("raw_bytes")
-            data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
-            if hashlib.sha256(bytes(data)).hexdigest() != ch:
-                raise ValueError(f"hash mismatch while applying {rel}")
+            _, data = _resolve_apply_item_bytes(item, state_dir=state_dir)
+            if hub is not None and project_id:
+                allowed, _conflict = hub.check_resource_write_allowed(
+                    project_id,
+                    rel,
+                    peer_node_id,
+                    fencing_token=tok_map.get(rel),
+                )
+                if not allowed:
+                    conflict_rel = _conflict_copy_rel(rel, peer_node_id, lamport_ts)
+                    record_suppressed_sync_paths(project_root, [conflict_rel])
+                    any_mutated = True
+                    _write_confined_bytes(project_root, conflict_rel, data)
+                    conflict_files.append(conflict_rel)
+                    lease_deferred.append(rel)
+                    continue
             record_suppressed_sync_paths(project_root, [rel])
             any_mutated = True
-            _write_confined_bytes(project_root, rel, bytes(data))
+            _write_confined_bytes(project_root, rel, data)
             applied_writes.append(rel)
 
         for item in conflicts:
@@ -537,23 +917,31 @@ def apply_remote_sync_items(
             ch = str(item.get("sha256") or "").strip().lower()
             if not rel or not ch:
                 continue
-            raw = item.get("raw_bytes")
-            data = raw if isinstance(raw, (bytes, bytearray)) else read_verified_chunk(ch, state_dir=state_dir)
-            if hashlib.sha256(bytes(data)).hexdigest() != ch:
-                raise ValueError(f"hash mismatch on conflict copy for {rel}")
+            _, data = _resolve_apply_item_bytes(item, state_dir=state_dir)
             conflict_rel = _conflict_copy_rel(rel, peer_node_id, lamport_ts)
             record_suppressed_sync_paths(project_root, [conflict_rel])
             any_mutated = True
-            _write_confined_bytes(project_root, conflict_rel, bytes(data))
+            _write_confined_bytes(project_root, conflict_rel, data)
             conflict_files.append(conflict_rel)
 
         for rel in deletes:
-            target = _resolve_confined_path(project_root, str(rel), allow_missing_leaf=True)
+            rel_s = str(rel)
+            if hub is not None and project_id:
+                allowed, _conflict = hub.check_resource_write_allowed(
+                    project_id,
+                    rel_s,
+                    peer_node_id,
+                    fencing_token=tok_map.get(rel_s),
+                )
+                if not allowed:
+                    lease_deferred.append(rel_s)
+                    continue
+            target = _resolve_confined_path(project_root, rel_s, allow_missing_leaf=True)
             if target.exists() and target.is_file() and not target.is_symlink():
-                record_suppressed_sync_paths(project_root, [str(rel)])
+                record_suppressed_sync_paths(project_root, [rel_s])
                 any_mutated = True
                 target.unlink()
-                applied_deletes.append(str(rel))
+                applied_deletes.append(rel_s)
     finally:
         if any_mutated:
             invalidate_merkle_stat_cache(project_root)
@@ -562,6 +950,7 @@ def apply_remote_sync_items(
         "writes": applied_writes,
         "deletes": applied_deletes,
         "conflict_copies": conflict_files,
+        "lease_deferred": lease_deferred,
     }
 
 
@@ -585,14 +974,16 @@ def reconcile_local_pair(
     mode = str(pair["mode"])
 
     local_snap = compute_workspace_merkle(local_root, project_id=proj_id)
-    for rel, _ent in local_snap.files.items():
-        store_chunk((local_root / rel).read_bytes(), store=store, state_dir=state_dir, project_id=proj_id)
+    for rel, ent in local_snap.files.items():
+        if not store.chunk_belongs_to_projects(ent.sha256, [proj_id]):
+            store_file_content_cas((local_root / rel).read_bytes(), store=store, state_dir=state_dir, project_id=proj_id)
 
     if remote_root is not None:
         rem_snap = compute_workspace_merkle(remote_root, project_id=proj_id)
         rem_files = {k: v.sha256 for k, v in rem_snap.files.items()}
-        for rel, _ in rem_snap.files.items():
-            store_chunk((remote_root / rel).read_bytes(), store=store, state_dir=state_dir, project_id=proj_id)
+        for rel, ent in rem_snap.files.items():
+            if not store.chunk_belongs_to_projects(ent.sha256, [proj_id]):
+                store_file_content_cas((remote_root / rel).read_bytes(), store=store, state_dir=state_dir, project_id=proj_id)
     else:
         rem_files = dict(remote_snapshot or {})
 
@@ -601,7 +992,7 @@ def reconcile_local_pair(
         None,
     )
     base_files: dict[str, str] = dict(base_entry.value) if base_entry and isinstance(base_entry.value, dict) else {}
-    delta = diff_snapshots(
+    raw_delta = diff_snapshots(
         {k: v.sha256 for k, v in local_snap.files.items()},
         rem_files,
         base_files,
@@ -610,16 +1001,70 @@ def reconcile_local_pair(
     lamport = store.get_identity().lamport_clock + 1
     pull_writes: list[dict[str, Any]] = []
     conflict_writes: list[dict[str, Any]] = []
+    auto_merged_items: list[tuple[str, str, bytes]] = []
+    remaining_conflicts: list[str] = []
+
+    def _try_three_way_text_merge(rel: str, rem_raw: bytes) -> bytes | None:
+        base_hash = base_files.get(rel)
+        if not base_hash or mode != "bidirectional":
+            return None
+        try:
+            loc_raw = (local_root / rel).read_bytes()
+            base_raw = read_verified_file_or_cdc(base_hash, state_dir=state_dir)
+        except (OSError, ValueError, FileNotFoundError):
+            return None
+        if (
+            len(loc_raw) > _MAX_AUTO_MERGE_BYTES
+            or len(rem_raw) > _MAX_AUTO_MERGE_BYTES
+            or len(base_raw) > _MAX_AUTO_MERGE_BYTES
+            or b"\x00" in loc_raw
+            or b"\x00" in rem_raw
+            or b"\x00" in base_raw
+        ):
+            return None
+        try:
+            base_txt = base_raw.decode("utf-8")
+            loc_txt = loc_raw.decode("utf-8")
+            rem_txt = rem_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        clean, merged_txt = merge3_text(base_txt, loc_txt, rem_txt)
+        if not clean:
+            return None
+        merged_bytes = merged_txt.encode("utf-8")
+        store_file_content_cas(merged_bytes, store=store, state_dir=state_dir, project_id=proj_id)
+        return merged_bytes
 
     if mode in {"bidirectional", "pull_only"}:
-        for p in delta.pull_paths:
+        for p in raw_delta.pull_paths:
             ch = rem_files[p]
-            raw = remote_reader(p) if callable(remote_reader) else read_verified_chunk(ch, state_dir=state_dir)
+            raw = remote_reader(p) if callable(remote_reader) else read_verified_file_or_cdc(ch, state_dir=state_dir)
             pull_writes.append({"rel_path": p, "sha256": ch, "raw_bytes": raw})
-        for p in delta.conflict_paths:
-            ch = rem_files[p]
-            raw = remote_reader(p) if callable(remote_reader) else read_verified_chunk(ch, state_dir=state_dir)
-            conflict_writes.append({"rel_path": p, "sha256": ch, "raw_bytes": raw})
+        for p in raw_delta.conflict_paths:
+            ch = rem_files.get(p)
+            if not ch:
+                remaining_conflicts.append(p)
+                continue
+            raw = remote_reader(p) if callable(remote_reader) else read_verified_file_or_cdc(ch, state_dir=state_dir)
+            merged_bytes = _try_three_way_text_merge(p, raw)
+            if merged_bytes is not None:
+                merged_sha = hashlib.sha256(merged_bytes).hexdigest()
+                pull_writes.append({"rel_path": p, "sha256": merged_sha, "raw_bytes": merged_bytes})
+                auto_merged_items.append((p, merged_sha, merged_bytes))
+            else:
+                remaining_conflicts.append(p)
+                conflict_writes.append({"rel_path": p, "sha256": ch, "raw_bytes": raw})
+    else:
+        remaining_conflicts = list(raw_delta.conflict_paths)
+
+    auto_merged_paths = tuple(item[0] for item in auto_merged_items)
+    delta = SyncDelta(
+        push_paths=tuple(dict.fromkeys([*raw_delta.push_paths, *auto_merged_paths])),
+        pull_paths=tuple(dict.fromkeys([*raw_delta.pull_paths, *auto_merged_paths])),
+        delete_local_paths=raw_delta.delete_local_paths,
+        delete_remote_paths=raw_delta.delete_remote_paths,
+        conflict_paths=tuple(remaining_conflicts),
+    )
 
     local_res = apply_remote_sync_items(
         local_root,
@@ -629,18 +1074,25 @@ def reconcile_local_pair(
         deletes=list(delta.delete_local_paths) if mode == "bidirectional" else [],
         conflicts=conflict_writes,
         state_dir=state_dir,
+        project_id=proj_id,
     )
 
     remote_applied: dict[str, Any] = {"writes": [], "deletes": [], "conflict_copies": []}
     if remote_root is not None and mode in {"bidirectional", "push_only"}:
-        push_items = [
-            {
-                "rel_path": p,
-                "sha256": local_snap.files[p].sha256,
-                "raw_bytes": (local_root / p).read_bytes(),
-            }
-            for p in delta.push_paths
-        ]
+        auto_merged_map = {p: (sha, raw) for p, sha, raw in auto_merged_items}
+        push_items: list[dict[str, Any]] = []
+        for p in delta.push_paths:
+            if p in auto_merged_map:
+                m_sha, m_raw = auto_merged_map[p]
+                push_items.append({"rel_path": p, "sha256": m_sha, "raw_bytes": m_raw})
+            else:
+                push_items.append(
+                    {
+                        "rel_path": p,
+                        "sha256": local_snap.files[p].sha256,
+                        "raw_bytes": (local_root / p).read_bytes(),
+                    }
+                )
         rem_conflicts = [
             {
                 "rel_path": p,
@@ -686,6 +1138,7 @@ def reconcile_local_pair(
         "peer_node_id": peer_nid,
         "merkle_root": final_local.merkle_root,
         "delta": delta.to_dict(),
+        "auto_merged_paths": list(auto_merged_paths),
         "local_applied": local_res,
         "remote_applied": remote_applied,
         "lamport_ts": lamport,
@@ -728,11 +1181,172 @@ def commit_sync_pair_base(
     return updated
 
 
+_CONFLICT_FILE_RE = re.compile(
+    r"^(?P<stem>.+)\.conflict-(?P<peer>[A-Za-z0-9_-]{1,16})-(?P<lamport>\d+)(?P<ext>\.[^./\\]+)?$"
+)
+
+
+def list_sync_conflicts(
+    store: MeshStateStore,
+    pair_id: str,
+    *,
+    local_root: Path,
+) -> list[dict[str, Any]]:
+    """List unresolved ``.conflict-<peer>-<lamport>`` artifacts inside ``local_root`` for ``pair_id``."""
+    pair = store.get_sync_pair(pair_id)
+    if pair is None:
+        raise KeyError(f"unknown sync pair: {pair_id}")
+    root_res = local_root.resolve()
+    conflicts: list[dict[str, Any]] = []
+    if not root_res.is_dir():
+        return conflicts
+    for cur, dirs, files in os.walk(root_res):
+        dirs[:] = sorted(d for d in dirs if d not in {".git", "__pycache__", "node_modules", ".venv"})
+        for fname in sorted(files):
+            m = _CONFLICT_FILE_RE.match(fname)
+            if not m:
+                continue
+            fpath = Path(cur) / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                conf_rel = fpath.resolve().relative_to(root_res).as_posix()
+            except ValueError:
+                continue
+            orig_name = f"{m.group('stem')}{m.group('ext') or ''}"
+            orig_path = Path(cur) / orig_name
+            try:
+                orig_rel = orig_path.resolve().relative_to(root_res).as_posix()
+            except ValueError:
+                continue
+            local_exists = orig_path.is_file() and not orig_path.is_symlink()
+            local_sha = hashlib.sha256(orig_path.read_bytes()).hexdigest() if local_exists else ""
+            conf_bytes = fpath.read_bytes()
+            conflicts.append({
+                "pair_id": pair_id,
+                "rel_path": orig_rel,
+                "conflict_rel": conf_rel,
+                "peer_tag": m.group("peer"),
+                "lamport_ts": int(m.group("lamport")),
+                "local_exists": local_exists,
+                "local_sha256": local_sha,
+                "conflict_sha256": hashlib.sha256(conf_bytes).hexdigest(),
+                "size_bytes": len(conf_bytes),
+            })
+    return conflicts
+
+
+def diff_sync_conflict(
+    store: MeshStateStore,
+    pair_id: str,
+    rel_path: str,
+    *,
+    local_root: Path,
+    conflict_rel: str | None = None,
+) -> dict[str, Any]:
+    """Build a unified diff between the local file at ``rel_path`` and its remote conflict copy."""
+    all_c = [c for c in list_sync_conflicts(store, pair_id, local_root=local_root) if c["rel_path"] == rel_path]
+    if conflict_rel is not None:
+        all_c = [c for c in all_c if c["conflict_rel"] == conflict_rel]
+    if not all_c:
+        raise FileNotFoundError(f"no conflict copy found for {rel_path!r}")
+    chosen = sorted(all_c, key=lambda x: int(x["lamport_ts"]), reverse=True)[0]
+    conf_path = _resolve_confined_path(local_root, chosen["conflict_rel"], allow_missing_leaf=False)
+    local_path = _resolve_confined_path(local_root, rel_path, allow_missing_leaf=True)
+    conf_bytes = conf_path.read_bytes()[:2_097_152]
+    local_bytes = local_path.read_bytes()[:2_097_152] if local_path.is_file() else b""
+    local_txt = local_bytes.decode("utf-8", errors="replace")
+    conf_txt = conf_bytes.decode("utf-8", errors="replace")
+    udiff = "".join(
+        difflib.unified_diff(
+            local_txt.splitlines(keepends=True),
+            conf_txt.splitlines(keepends=True),
+            fromfile=f"local/{rel_path}",
+            tofile=f"remote/{chosen['conflict_rel']}",
+        )
+    )
+    return {
+        "pair_id": pair_id,
+        "rel_path": rel_path,
+        "conflict_rel": chosen["conflict_rel"],
+        "lamport_ts": chosen["lamport_ts"],
+        "local_text": local_txt,
+        "remote_text": conf_txt,
+        "unified_diff": udiff,
+    }
+
+
+def resolve_sync_conflict(
+    store: MeshStateStore,
+    pair_id: str,
+    rel_path: str,
+    *,
+    local_root: Path,
+    resolution: str,
+    conflict_rel: str | None = None,
+    custom_content: str | None = None,
+) -> dict[str, Any]:
+    """Resolve a conflicted file (``accept_local``, ``accept_remote``, or ``custom``) and update base."""
+    pair = store.get_sync_pair(pair_id)
+    if pair is None:
+        raise KeyError(f"unknown sync pair: {pair_id}")
+    mode = str(resolution or "").strip().lower()
+    if mode not in {"accept_local", "accept_remote", "custom"}:
+        raise ValueError(f"unsupported conflict resolution mode: {resolution!r}")
+    if mode == "custom" and custom_content is None:
+        raise ValueError("custom_content is required when resolution='custom'")
+
+    all_c = [c for c in list_sync_conflicts(store, pair_id, local_root=local_root) if c["rel_path"] == rel_path]
+    if conflict_rel is not None:
+        all_c = [c for c in all_c if c["conflict_rel"] == conflict_rel]
+    if not all_c:
+        raise FileNotFoundError(f"no conflict copy found for {rel_path!r}")
+    target_conf = sorted(all_c, key=lambda x: int(x["lamport_ts"]), reverse=True)[0]
+    conf_path = _resolve_confined_path(local_root, target_conf["conflict_rel"], allow_missing_leaf=False)
+
+    if mode == "accept_remote":
+        chosen_bytes = conf_path.read_bytes()
+        record_suppressed_sync_paths(local_root, [rel_path])
+        _write_confined_bytes(local_root, rel_path, chosen_bytes)
+    elif mode == "custom":
+        chosen_bytes = str(custom_content or "").encode("utf-8")
+        record_suppressed_sync_paths(local_root, [rel_path])
+        _write_confined_bytes(local_root, rel_path, chosen_bytes)
+
+    removed_copies: list[str] = []
+    for c_item in all_c:
+        c_p = _resolve_confined_path(local_root, c_item["conflict_rel"], allow_missing_leaf=True)
+        if c_p.is_file() and not c_p.is_symlink():
+            record_suppressed_sync_paths(local_root, [c_item["conflict_rel"]])
+            c_p.unlink()
+            removed_copies.append(c_item["conflict_rel"])
+    invalidate_merkle_stat_cache(local_root)
+
+    remaining = list_sync_conflicts(store, pair_id, local_root=local_root)
+    lamport = store.bump_lamport_clock()
+    commit_sync_pair_base(
+        store,
+        pair_id,
+        local_root=local_root,
+        project_id=str(pair["local_project_id"]),
+        lamport=lamport,
+        conflict_count=len(remaining),
+    )
+    return {
+        "pair_id": pair_id,
+        "rel_path": rel_path,
+        "resolution": mode,
+        "removed_conflict_copies": removed_copies,
+        "remaining_conflicts": len(remaining),
+    }
+
+
 async def reconcile_sync_pair_remote(
     coord: Any,
     pair_id: str,
     *,
     timeout_s: float = 20.0,
+    queue_if_offline: bool = False,
 ) -> dict[str, Any]:
     """Reconcile a paired project workspace via Merkle delta-first sync (HTTP + E2EE relay RPC)."""
     st = coord.store()
@@ -750,24 +1364,108 @@ async def reconcile_sync_pair_remote(
     route = (peer.active_route or (peer.routes[0] if peer.routes else None)) if peer.outbound_token else None
     relay_rpc = coord.get_relay_rpc() if hasattr(coord, "get_relay_rpc") else None
     if not route and relay_rpc is None:
+        if queue_if_offline:
+            obx = await asyncio.to_thread(
+                st.enqueue_outbox,
+                peer_nid,
+                f"sync:{pair_id}",
+                f"ws_delta:{pair_id}:{int(time.time())}",
+                {"pair_id": pair_id, "project_id": pid},
+                op_kind="workspace_delta",
+            )
+            return {"status": "queued", "pair_id": pair_id, "outbox": obx}
         raise MeshSyncError("peer_unreachable", status_code=502)
     if route and getattr(coord, "_transport_resolver", None) is None:
         await asyncio.to_thread(_assert_safe_sync_route_dns, route)
 
-    async with _pair_lock(pair_id):
-        return await _reconcile_sync_pair_remote_locked(
-            coord,
-            st,
-            pair_id=pair_id,
-            pid=pid,
-            peer_nid=peer_nid,
-            mode=mode,
-            local_root=local_root,
-            peer=peer,
-            route=route,
-            relay_rpc=relay_rpc,
-            timeout_s=timeout_s,
+    try:
+        async with _pair_lock(pair_id):
+            return await _reconcile_sync_pair_remote_locked(
+                coord,
+                st,
+                pair_id=pair_id,
+                pid=pid,
+                peer_nid=peer_nid,
+                mode=mode,
+                local_root=local_root,
+                peer=peer,
+                route=route,
+                relay_rpc=relay_rpc,
+                timeout_s=timeout_s,
+            )
+    except (MeshSyncError, ConnectionError, OSError):
+        if not queue_if_offline:
+            raise
+        obx = await asyncio.to_thread(
+            st.enqueue_outbox,
+            peer_nid,
+            f"sync:{pair_id}",
+            f"ws_delta:{pair_id}:{int(time.time())}",
+            {"pair_id": pair_id, "project_id": pid},
+            op_kind="workspace_delta",
         )
+        return {"status": "queued", "pair_id": pair_id, "outbox": obx}
+
+
+def build_snapshot_with_cdc(
+    store: MeshStateStore,
+    root: Path,
+    *,
+    project_id: str = "default",
+    state_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Build snapshot dict and attach FastCDC sub-chunk manifests for files > ``_CDC_THRESHOLD_BYTES``."""
+    snap = compute_workspace_merkle(root, project_id=project_id)
+    snap_dict = snap.to_dict()
+    files_map = snap_dict.get("files")
+    if not isinstance(files_map, dict):
+        return snap_dict
+    for rel, ent in snap.files.items():
+        if ent.byte_size <= _CDC_THRESHOLD_BYTES:
+            continue
+        meta = files_map.get(rel)
+        if not isinstance(meta, dict):
+            continue
+        try:
+            tpath = _resolve_confined_path(root, rel)
+            if not tpath.is_file() or tpath.is_symlink():
+                continue
+            cas_info = store_file_content_cas(
+                tpath.read_bytes(),
+                store=store,
+                state_dir=state_dir,
+                project_id=project_id,
+            )
+            if cas_info.get("cdc_chunks"):
+                meta["cdc_chunks"] = list(cas_info["cdc_chunks"])
+        except (OSError, ValueError):
+            continue
+    return snap_dict
+
+
+def find_missing_project_chunks(
+    store: MeshStateStore,
+    project_id: str,
+    candidate_hashes: Sequence[str],
+    *,
+    state_dir: Path | None = None,
+) -> list[str]:
+    """Return subset of validated SHA-256 hashes not yet stored/readable for *project_id*."""
+    missing: list[str] = []
+    seen: set[str] = set()
+    for raw_ch in candidate_hashes[:4096]:
+        ch = str(raw_ch or "").strip().lower()
+        if not _CHUNK_HASH_RE.fullmatch(ch) or ch in seen:
+            continue
+        seen.add(ch)
+        if not store.chunk_belongs_to_projects(ch, [project_id]):
+            missing.append(ch)
+            continue
+        try:
+            read_verified_chunk(ch, state_dir=state_dir)
+        except (FileNotFoundError, ValueError):
+            missing.append(ch)
+    return missing
 
 
 async def fetch_chunk_via_relay_rpc(
@@ -789,8 +1487,8 @@ async def fetch_chunk_via_relay_rpc(
             raw_chunk = base64.b64decode(payload["content_b64"].encode("ascii"), validate=True)
         except (ValueError, binascii.Error) as exc:
             raise MeshSyncError("invalid base64 in remote relay chunk", status_code=502) from exc
-        if len(raw_chunk) > _MAX_SYNC_FILE_BYTES:
-            raise MeshSyncError("remote relay chunk exceeds max sync file size", status_code=413)
+        if len(raw_chunk) > _MAX_SINGLE_CHUNK_BYTES:
+            raise MeshSyncError("remote relay chunk exceeds max single chunk size", status_code=413)
         if hashlib.sha256(raw_chunk).hexdigest() != clean_hash:
             raise MeshSyncError("remote relay chunk digest mismatch", status_code=502)
         return raw_chunk
@@ -809,7 +1507,7 @@ async def fetch_chunk_via_relay_rpc(
                     not isinstance(frame_total, int)
                     or isinstance(frame_total, bool)
                     or frame_total < 0
-                    or frame_total > _MAX_SYNC_FILE_BYTES
+                    or frame_total > _MAX_SINGLE_CHUNK_BYTES
                 ):
                     stream_errors.append("invalid stream total_size")
                     return
@@ -833,9 +1531,9 @@ async def fetch_chunk_via_relay_rpc(
             except (ValueError, binascii.Error):
                 stream_errors.append("invalid base64 in stream chunk")
                 return
-            limit = expected_total if expected_total is not None else _MAX_SYNC_FILE_BYTES
+            limit = expected_total if expected_total is not None else _MAX_SINGLE_CHUNK_BYTES
             if len(buf) + len(piece) > limit:
-                stream_errors.append("remote relay chunk exceeds max sync file size")
+                stream_errors.append("remote relay chunk exceeds max single chunk size")
                 return
             buf.extend(piece)
 
@@ -859,6 +1557,105 @@ async def fetch_chunk_via_relay_rpc(
             raise MeshSyncError("remote relay chunk digest mismatch", status_code=502)
         return raw_stream
     raise MeshSyncError(f"remote relay chunk fetch failed ({st_code})", status_code=502)
+
+
+async def _try_upload_chunks_via_p2p_stream(
+    relay_rpc: Any,
+    peer_nid: str,
+    project_id: str,
+    chunks_by_sha: dict[str, bytes],
+    *,
+    check_have_fn: Callable[[list[str]], Any] | None = None,
+    timeout_s: float = 20.0,
+) -> set[str]:
+    """Attempt direct P2P SACK/TCP binary stream transfer for large chunks, returning confirmed SHAs."""
+    if not chunks_by_sha or relay_rpc is None:
+        return set()
+    p2p = relay_rpc.get_p2p_transport() if hasattr(relay_rpc, "get_p2p_transport") else None
+    p2p_tcp = relay_rpc.get_p2p_tcp_transport() if hasattr(relay_rpc, "get_p2p_tcp_transport") else None
+    stream_transport = None
+    if p2p is not None and hasattr(p2p, "can_reach_peer") and p2p.can_reach_peer(peer_nid) == "p2p_udp":
+        stream_transport = p2p
+    elif (
+        p2p_tcp is not None
+        and hasattr(p2p_tcp, "can_reach_peer")
+        and p2p_tcp.can_reach_peer(peer_nid) in {"p2p_tcp", "p2p_tcp_candidate"}
+        and hasattr(p2p_tcp, "send_stream_bytes")
+    ):
+        stream_transport = p2p_tcp
+    if stream_transport is None:
+        return set()
+    streamed: list[str] = []
+    for sha, raw in chunks_by_sha.items():
+        if len(raw) < _P2P_STREAM_THRESHOLD_BYTES:
+            continue
+        stream_id = f"cas_put:{sha}:{project_id}"
+        if len(stream_id.encode("utf-8")) > 255:
+            continue
+        try:
+            ok = await stream_transport.send_stream_bytes(peer_nid, stream_id, raw, timeout_s=timeout_s)
+            if ok:
+                streamed.append(sha)
+        except Exception:
+            continue
+    if not streamed or not callable(check_have_fn):
+        return set()
+    # Brief retry check to confirm async stream handler persisted chunks on the peer before /sync/apply.
+    pending = list(streamed)
+    confirmed: set[str] = set()
+    for _ in range(4):
+        still_missing = set(await check_have_fn(pending))
+        for h in pending:
+            if h not in still_missing:
+                confirmed.add(h)
+        pending = [h for h in pending if h in still_missing]
+        if not pending:
+            break
+        await asyncio.sleep(0.03)
+    return confirmed
+
+
+async def _upload_chunks_via_parts(
+    send_part: Callable[[str, int, int, bytes, bool], Any],
+    chunks_by_sha: dict[str, bytes],
+) -> None:
+    """Upload arbitrary CAS chunks via sequential part uploads."""
+    for sha, raw in chunks_by_sha.items():
+        total_size = len(raw)
+        if total_size == 0:
+            st_p, _ = await send_part(sha, 0, 0, b"", True)
+            if st_p != 200:
+                raise MeshSyncError(f"remote chunk part upload failed ({st_p})", status_code=502)
+            continue
+        for off in range(0, total_size, _P2P_UPLOAD_SLICE_BYTES):
+            piece = raw[off : off + _P2P_UPLOAD_SLICE_BYTES]
+            is_last = (off + len(piece)) >= total_size
+            st_p, _ = await send_part(sha, off, total_size, piece, is_last)
+            if st_p != 200:
+                raise MeshSyncError(f"remote chunk part upload failed ({st_p})", status_code=502)
+
+
+def _prepare_cdc_push_plan(
+    raw_items: Sequence[tuple[str, str, bytes]],
+) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    """Convert large files into FastCDC descriptors and collect unique CAS chunks to upload."""
+    descriptors: list[dict[str, Any]] = []
+    chunks_needed: dict[str, bytes] = {}
+    for rel, sha, raw in raw_items:
+        if len(raw) <= _CDC_THRESHOLD_BYTES:
+            chunks_needed[sha] = raw
+            descriptors.append({"rel_path": rel, "sha256": sha, "raw_len": len(raw), "cdc_chunks": None})
+        else:
+            pieces = fastcdc_chunk_bytes(raw)
+            sub_hashes: list[str] = []
+            for piece in pieces:
+                sub_sha = hashlib.sha256(piece).hexdigest()
+                sub_hashes.append(sub_sha)
+                chunks_needed.setdefault(sub_sha, piece)
+            descriptors.append(
+                {"rel_path": rel, "sha256": sha, "raw_len": len(raw), "cdc_chunks": sub_hashes}
+            )
+    return descriptors, chunks_needed
 
 
 async def _push_apply_via_relay_rpc(
@@ -904,50 +1701,88 @@ async def _push_apply_via_relay_rpc(
             timeout_s=timeout_s,
         )
 
-    part_path = f"/api/mesh/nodes/{quoted_peer}/sync/chunks/part"
-    uploaded: set[str] = set()
-    for _rel, sha, raw in (*raw_writes, *raw_conflicts):
-        if sha in uploaded:
-            continue
-        total_size = len(raw)
-        if total_size == 0:
-            st_p, _ = await relay_rpc.call_peer(
+    write_desc, write_chunks = _prepare_cdc_push_plan(raw_writes)
+    conf_desc, conf_chunks = _prepare_cdc_push_plan(raw_conflicts)
+    all_chunks = {**write_chunks, **conf_chunks}
+
+    missing_set = set(all_chunks.keys())
+    if all_chunks:
+        have_path = f"/api/mesh/nodes/{quoted_peer}/sync/chunks/have"
+        all_keys = list(all_chunks.keys())
+        batched_missing: set[str] = set()
+        have_supported = True
+        for off in range(0, len(all_keys), 4096):
+            batch_keys = all_keys[off : off + 4096]
+            st_have, have_data = await relay_rpc.call_peer(
                 peer_nid,
                 "POST",
-                part_path,
-                {
-                    "project_id": project_id,
-                    "sha256": sha,
-                    "offset": 0,
-                    "total_size": 0,
-                    "chunk_b64": "",
-                    "final": True,
-                },
+                have_path,
+                {"project_id": project_id, "hashes": batch_keys},
                 timeout_s=timeout_s,
             )
-            if st_p != 200:
-                raise MeshSyncError(f"remote chunk part upload failed ({st_p})", status_code=502)
-        else:
-            for off in range(0, total_size, _P2P_UPLOAD_SLICE_BYTES):
-                piece = raw[off : off + _P2P_UPLOAD_SLICE_BYTES]
-                is_last = (off + len(piece)) >= total_size
-                st_p, _ = await relay_rpc.call_peer(
-                    peer_nid,
-                    "POST",
-                    part_path,
-                    {
-                        "project_id": project_id,
-                        "sha256": sha,
-                        "offset": off,
-                        "total_size": total_size,
-                        "chunk_b64": base64.b64encode(piece).decode("ascii"),
-                        "final": is_last,
-                    },
-                    timeout_s=timeout_s,
-                )
-                if st_p != 200:
-                    raise MeshSyncError(f"remote chunk part upload failed ({st_p})", status_code=502)
-        uploaded.add(sha)
+            if st_have == 200 and isinstance(have_data.get("missing"), list):
+                batched_missing.update(str(h).strip().lower() for h in have_data["missing"])
+            else:
+                have_supported = False
+                break
+        if have_supported:
+            missing_set = batched_missing
+
+    part_path = f"/api/mesh/nodes/{quoted_peer}/sync/chunks/part"
+
+    async def _send_relay_part(sha: str, off: int, total: int, piece: bytes, is_last: bool) -> tuple[int, dict[str, Any]]:
+        return await relay_rpc.call_peer(
+            peer_nid,
+            "POST",
+            part_path,
+            {
+                "project_id": project_id,
+                "sha256": sha,
+                "offset": off,
+                "total_size": total,
+                "chunk_b64": base64.b64encode(piece).decode("ascii"),
+                "final": is_last,
+            },
+            timeout_s=timeout_s,
+        )
+
+    async def _check_relay_have(hashes_list: list[str]) -> list[str]:
+        if not hashes_list:
+            return []
+        have_path = f"/api/mesh/nodes/{quoted_peer}/sync/chunks/have"
+        miss_out: list[str] = []
+        for off in range(0, len(hashes_list), 4096):
+            st_h, hd = await relay_rpc.call_peer(
+                peer_nid,
+                "POST",
+                have_path,
+                {"project_id": project_id, "hashes": hashes_list[off : off + 4096]},
+                timeout_s=timeout_s,
+            )
+            if st_h != 200 or not isinstance(hd.get("missing"), list):
+                return list(hashes_list)
+            miss_out.extend(str(h).strip().lower() for h in hd["missing"])
+        return miss_out
+
+    to_upload = {h: b for h, b in all_chunks.items() if h in missing_set}
+    streamed_ok = await _try_upload_chunks_via_p2p_stream(
+        relay_rpc,
+        peer_nid,
+        project_id,
+        to_upload,
+        check_have_fn=_check_relay_have,
+        timeout_s=timeout_s,
+    )
+    await _upload_chunks_via_parts(
+        _send_relay_part,
+        {h: b for h, b in to_upload.items() if h not in streamed_ok},
+    )
+
+    def _to_apply_item(desc: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {"rel_path": desc["rel_path"], "sha256": desc["sha256"]}
+        if desc["cdc_chunks"]:
+            out["cdc_chunks"] = desc["cdc_chunks"]
+        return out
 
     return await relay_rpc.call_peer(
         peer_nid,
@@ -955,9 +1790,9 @@ async def _push_apply_via_relay_rpc(
         apply_path,
         {
             "project_id": project_id,
-            "writes": [{"rel_path": rel, "sha256": sha} for rel, sha, _ in raw_writes],
+            "writes": [_to_apply_item(d) for d in write_desc],
             "deletes": deletes,
-            "conflicts": [{"rel_path": rel, "sha256": sha} for rel, sha, _ in raw_conflicts],
+            "conflicts": [_to_apply_item(d) for d in conf_desc],
             "lamport_ts": lamport_ts,
         },
         timeout_s=timeout_s,
@@ -1002,8 +1837,8 @@ async def _reconcile_sync_pair_remote_locked(
                 async with coord._make_client(route, token=peer.outbound_token, timeout_s=timeout_s) as cli:
                     rc = await cli.get(path)
                 if rc.status_code == 200:
-                    if len(rc.content) > _MAX_SYNC_FILE_BYTES:
-                        raise MeshSyncError("remote chunk exceeds max sync file size", status_code=413)
+                    if len(rc.content) > _MAX_SINGLE_CHUNK_BYTES:
+                        raise MeshSyncError("remote chunk exceeds max single chunk size", status_code=413)
                     if hashlib.sha256(rc.content).hexdigest() != clean_hash:
                         raise MeshSyncError("remote chunk digest mismatch", status_code=502)
                     return rc.content
@@ -1039,16 +1874,35 @@ async def _reconcile_sync_pair_remote_locked(
             rhash = rem_hashes.get(rel)
             if not rhash:
                 continue
-            chunk_bytes = await _peer_chunk(rhash)
-            total_cached_bytes += len(chunk_bytes)
-            if total_cached_bytes > _MAX_RECONCILE_CACHE_BYTES:
-                raise MeshSyncError("reconcile delta exceeds max memory/transfer budget", status_code=413)
-            raw_cache_hashes[rel] = await asyncio.to_thread(
-                store_chunk,
-                chunk_bytes,
-                store=st,
-                project_id=pid,
-            )
+            rmeta = rem_files_meta.get(rel) if isinstance(rem_files_meta.get(rel), dict) else {}
+            cdc_list = rmeta.get("cdc_chunks") if isinstance(rmeta, dict) else None
+            if isinstance(cdc_list, list) and cdc_list:
+                assembled_pieces: list[bytes] = []
+                for sub_raw in cdc_list:
+                    sub_h = str(sub_raw or "").strip().lower()
+                    if not _CHUNK_HASH_RE.fullmatch(sub_h):
+                        raise MeshSyncError(f"invalid remote CDC sub-chunk hash for {rel}", status_code=502)
+                    try:
+                        piece = await asyncio.to_thread(read_verified_chunk, sub_h)
+                    except FileNotFoundError:
+                        piece = await _peer_chunk(sub_h)
+                        total_cached_bytes += len(piece)
+                        if total_cached_bytes > _MAX_RECONCILE_CACHE_BYTES:
+                            raise MeshSyncError("reconcile delta exceeds max memory/transfer budget", status_code=413)
+                        await asyncio.to_thread(store_chunk, piece, store=st, project_id=pid)
+                    assembled_pieces.append(piece)
+                full_bytes = b"".join(assembled_pieces)
+                if len(full_bytes) > _MAX_SYNC_FILE_BYTES or hashlib.sha256(full_bytes).hexdigest() != rhash:
+                    raise MeshSyncError(f"reassembled remote CDC digest mismatch for {rel}", status_code=502)
+                cas_info = await asyncio.to_thread(store_file_content_cas, full_bytes, store=st, project_id=pid)
+                raw_cache_hashes[rel] = str(cas_info["file_sha256"])
+            else:
+                chunk_bytes = await _peer_chunk(rhash)
+                total_cached_bytes += len(chunk_bytes)
+                if total_cached_bytes > _MAX_RECONCILE_CACHE_BYTES:
+                    raise MeshSyncError("reconcile delta exceeds max memory/transfer budget", status_code=413)
+                cas_info = await asyncio.to_thread(store_file_content_cas, chunk_bytes, store=st, project_id=pid)
+                raw_cache_hashes[rel] = str(cas_info["file_sha256"])
 
     needs_remote_push = mode in {"bidirectional", "push_only"} and bool(
         pre_delta.push_paths or pre_delta.conflict_paths or pre_delta.delete_remote_paths
@@ -1059,54 +1913,156 @@ async def _reconcile_sync_pair_remote_locked(
         pair_id,
         local_root=local_root,
         remote_snapshot=rem_hashes,
-        remote_reader=lambda rel: read_verified_chunk(raw_cache_hashes[rel]),
+        remote_reader=lambda rel: read_verified_file_or_cdc(raw_cache_hashes[rel]),
         defer_base_commit=needs_remote_push,
     )
     delta = report["delta"]
     if needs_remote_push:
         raw_writes: list[tuple[str, str, bytes]] = []
+        push_budget = 0
         for p in delta["push_paths"]:
             b = await asyncio.to_thread((local_root / p).read_bytes)
+            push_budget += len(b)
+            if push_budget > _MAX_RECONCILE_CACHE_BYTES:
+                raise MeshSyncError("reconcile push exceeds max memory/transfer budget", status_code=413)
             raw_writes.append((p, hashlib.sha256(b).hexdigest(), b))
         raw_conflicts: list[tuple[str, str, bytes]] = []
         for p in delta["conflict_paths"]:
             b = await asyncio.to_thread((local_root / p).read_bytes)
+            push_budget += len(b)
+            if push_budget > _MAX_RECONCILE_CACHE_BYTES:
+                raise MeshSyncError("reconcile push exceeds max memory/transfer budget", status_code=413)
             raw_conflicts.append((p, hashlib.sha256(b).hexdigest(), b))
         remote_deletes = list(delta["delete_remote_paths"]) if mode == "bidirectional" else []
 
         apply_code = 0
         if route:
-            push_writes = [
-                {
-                    "rel_path": p,
-                    "sha256": sha,
-                    "content_b64": base64.b64encode(b).decode("ascii"),
-                }
-                for p, sha, b in raw_writes
-            ]
-            push_conflicts = [
-                {
-                    "rel_path": p,
-                    "sha256": sha,
-                    "content_b64": base64.b64encode(b).decode("ascii"),
-                }
-                for p, sha, b in raw_conflicts
-            ]
+            total_push_raw = sum(len(b) for _, _, b in (*raw_writes, *raw_conflicts))
+            has_large = any(len(b) > _MAX_SINGLE_CHUNK_BYTES for _, _, b in (*raw_writes, *raw_conflicts))
+            has_cdc = any(len(b) > _CDC_THRESHOLD_BYTES for _, _, b in (*raw_writes, *raw_conflicts))
             try:
                 async with coord._make_client(route, token=peer.outbound_token, timeout_s=timeout_s) as cli:
-                    resp = await cli.request(
-                        "POST",
-                        f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/apply",
-                        json={
-                            "project_id": pid,
-                            "writes": push_writes,
-                            "deletes": remote_deletes,
-                            "conflicts": push_conflicts,
-                            "lamport_ts": report["lamport_ts"],
-                        },
-                    )
-                apply_code = int(resp.status_code)
-            except httpx.HTTPError:
+                    if not has_cdc and not has_large and total_push_raw <= (8 * 1024 * 1024):
+                        push_writes = [
+                            {
+                                "rel_path": p,
+                                "sha256": sha,
+                                "content_b64": base64.b64encode(b).decode("ascii"),
+                            }
+                            for p, sha, b in raw_writes
+                        ]
+                        push_conflicts = [
+                            {
+                                "rel_path": p,
+                                "sha256": sha,
+                                "content_b64": base64.b64encode(b).decode("ascii"),
+                            }
+                            for p, sha, b in raw_conflicts
+                        ]
+                        resp = await cli.request(
+                            "POST",
+                            f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/apply",
+                            json={
+                                "project_id": pid,
+                                "writes": push_writes,
+                                "deletes": remote_deletes,
+                                "conflicts": push_conflicts,
+                                "lamport_ts": report["lamport_ts"],
+                            },
+                        )
+                        apply_code = int(resp.status_code)
+                    else:
+                        write_desc, write_chunks = _prepare_cdc_push_plan(raw_writes)
+                        conf_desc, conf_chunks = _prepare_cdc_push_plan(raw_conflicts)
+                        all_chunks = {**write_chunks, **conf_chunks}
+                        missing_set = set(all_chunks.keys())
+                        if all_chunks:
+                            all_keys = list(all_chunks.keys())
+                            batched_missing: set[str] = set()
+                            have_ok = True
+                            for off in range(0, len(all_keys), 4096):
+                                r_have = await cli.post(
+                                    f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/chunks/have",
+                                    json={"project_id": pid, "hashes": all_keys[off : off + 4096]},
+                                )
+                                if r_have.status_code == 200:
+                                    hdata = r_have.json() if r_have.content else {}
+                                    if isinstance(hdata, dict) and isinstance(hdata.get("missing"), list):
+                                        batched_missing.update(str(h).strip().lower() for h in hdata["missing"])
+                                    else:
+                                        have_ok = False
+                                        break
+                                else:
+                                    have_ok = False
+                                    break
+                            if have_ok:
+                                missing_set = batched_missing
+
+                        part_http_path = f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/chunks/part"
+
+                        async def _send_http_part(sha: str, off: int, total: int, piece: bytes, is_last: bool) -> tuple[int, dict[str, Any]]:
+                            rp = await cli.post(
+                                part_http_path,
+                                json={
+                                    "project_id": pid,
+                                    "sha256": sha,
+                                    "offset": off,
+                                    "total_size": total,
+                                    "chunk_b64": base64.b64encode(piece).decode("ascii"),
+                                    "final": is_last,
+                                },
+                            )
+                            pdata = rp.json() if rp.content and "json" in (rp.headers.get("content-type") or "") else {}
+                            return int(rp.status_code), (pdata if isinstance(pdata, dict) else {})
+
+                        async def _check_http_have(hashes_list: list[str]) -> list[str]:
+                            if not hashes_list:
+                                return []
+                            miss_out: list[str] = []
+                            for off in range(0, len(hashes_list), 4096):
+                                rh = await cli.post(
+                                    f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/chunks/have",
+                                    json={"project_id": pid, "hashes": hashes_list[off : off + 4096]},
+                                )
+                                hdata2 = rh.json() if rh.content else {}
+                                if rh.status_code != 200 or not isinstance(hdata2, dict) or not isinstance(hdata2.get("missing"), list):
+                                    return list(hashes_list)
+                                miss_out.extend(str(h).strip().lower() for h in hdata2["missing"])
+                            return miss_out
+
+                        to_upload_http = {h: b for h, b in all_chunks.items() if h in missing_set}
+                        streamed_ok_http = await _try_upload_chunks_via_p2p_stream(
+                            relay_rpc,
+                            peer_nid,
+                            pid,
+                            to_upload_http,
+                            check_have_fn=_check_http_have,
+                            timeout_s=timeout_s,
+                        )
+                        await _upload_chunks_via_parts(
+                            _send_http_part,
+                            {h: b for h, b in to_upload_http.items() if h not in streamed_ok_http},
+                        )
+
+                        def _to_http_item(desc: dict[str, Any]) -> dict[str, Any]:
+                            out: dict[str, Any] = {"rel_path": desc["rel_path"], "sha256": desc["sha256"]}
+                            if desc["cdc_chunks"]:
+                                out["cdc_chunks"] = desc["cdc_chunks"]
+                            return out
+
+                        resp = await cli.request(
+                            "POST",
+                            f"/api/mesh/nodes/{quote(peer_nid, safe='')}/sync/apply",
+                            json={
+                                "project_id": pid,
+                                "writes": [_to_http_item(d) for d in write_desc],
+                                "deletes": remote_deletes,
+                                "conflicts": [_to_http_item(d) for d in conf_desc],
+                                "lamport_ts": report["lamport_ts"],
+                            },
+                        )
+                        apply_code = int(resp.status_code)
+            except (httpx.HTTPError, MeshSyncError):
                 if relay_rpc is None:
                     raise MeshSyncError("peer_unreachable", status_code=502)
                 apply_code = 0
@@ -1172,19 +2128,31 @@ __all__ = [
     "SyncFileEntry",
     "WorkspaceSnapshot",
     "apply_remote_sync_items",
+    "build_cdc_manifest",
+    "build_snapshot_with_cdc",
     "commit_sync_pair_base",
     "compute_workspace_merkle",
     "diff_snapshots",
+    "diff_sync_conflict",
+    "fastcdc_chunk_bytes",
     "fetch_chunk_via_relay_rpc",
+    "find_missing_project_chunks",
     "invalidate_merkle_stat_cache",
     "is_sync_path_suppressed",
+    "list_sync_conflicts",
+    "merge3_text",
+    "read_cdc_manifest",
     "read_or_materialize_peer_chunk",
     "read_verified_chunk",
+    "read_verified_file_or_cdc",
+    "reassemble_cdc_chunks",
     "reconcile_local_pair",
     "reconcile_sync_pair_remote",
     "record_suppressed_sync_paths",
+    "resolve_sync_conflict",
     "should_ignore_watch_rel_path",
     "store_chunk",
+    "store_file_content_cas",
     "subscribe_sync_events",
     "sync_all_workspace_pairs",
     "unsubscribe_sync_events",

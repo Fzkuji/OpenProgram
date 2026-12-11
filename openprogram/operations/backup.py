@@ -112,6 +112,8 @@ INCLUDED: tuple[str, ...] = (
     "sandboxes",  # durable sandbox metadata, CoW workspaces, snapshots, and PR watchdog state
     "sandboxes.sqlite",  # durable managed sandbox lease registry
     "object_store",  # local filesystem object storage blobs when local backend is active
+    "extension-pins.json",  # extension supply-chain SHA-256 trust pins
+    "audit_siem_outbox.db",  # durable SIEM audit delivery outbox
 )
 
 # Whole top-level credential trees included only with --include-credentials.
@@ -152,7 +154,8 @@ REGENERATED: tuple[str, ...] = (
     "worktrees", "system-access-grant.json", "ssh", "source",
     "desktop-shell",  # the development App's shell, built again when it is missing
     # live process files and secrets that are issued again
-    "web", "web.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",
+    "web", "web.lock", "web.bootstrap.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",
+    "sandbox_hook_cwd",
     "worker.lock", "worker.log", "worker.pid", "worker.port", "worker.stop",
     "worker-service.cmd",
     "web-port",  # the free port this machine had at the first start; chosen again

@@ -26,15 +26,463 @@ one execution. Anything else is refused as before.
 """
 from __future__ import annotations
 
+import atexit
+import concurrent.futures
 import contextlib
-
+import json
+import logging
+import os
+import socket
 import threading
 import time
 import uuid
 from collections.abc import MutableMapping
 from typing import Any, Iterator
 
+from openprogram.state.backend_adapter import (
+    distributed_coordination_enabled,
+    get_state_backend_adapter,
+)
 from openprogram.state.store.session.operations import OPERATION_KINDS, REPLY_KINDS
+
+_log = logging.getLogger(__name__)
+_CLUSTER_RUN_SLOTS_NS = "cluster_run_slots"
+_CLUSTER_FOLLOW_UP_NS = "cluster_follow_up_answers"
+_CLUSTER_WS_OBS_NS = "cluster_ws_observers"
+_CLUSTER_RUN_SLOTS_TTL_S = 300.0
+_CLUSTER_LEASE_RENEW_INTERVAL_S = 90.0
+_CLUSTER_SYNC_POOL = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1,
+    thread_name_prefix="op-cluster-slots",
+)
+_BOOT_NONCE = uuid.uuid4().hex[:8]
+_WORKER_ID: str | None = None
+_SLOT_LOCK_OWNERS_LOCK = threading.Lock()
+_SLOT_LOCK_OWNERS: dict[tuple[str, str], str] = {}
+_LEASE_TIMER_LOCK = threading.Lock()
+_LEASE_TIMER: threading.Timer | None = None
+_SHUTTING_DOWN = False
+
+
+def cluster_worker_id() -> str:
+    """Return a stable worker identifier for multi-worker cluster state."""
+    global _WORKER_ID
+    explicit = os.environ.get("OPENPROGRAM_WORKER_ID", "").strip()
+    if explicit:
+        return f"{explicit}:{_BOOT_NONCE}"
+    if _WORKER_ID is None:
+        _WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{_BOOT_NONCE}"
+    return _WORKER_ID
+
+
+def _cluster_slot_sync_enabled() -> bool:
+    if distributed_coordination_enabled():
+        return True
+    return os.environ.get("OPENPROGRAM_MULTI_WORKER", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _cluster_slot_key(key: tuple[str, str]) -> str:
+    sid, branch_key = key
+    return f"{sid}::{branch_key or 'SELECTED'}"
+
+
+def _lock_owner_for(value: dict[str, Any] | None = None, *, op_id: str | None = None) -> str:
+    oid = str(op_id or (value or {}).get("op_id") or "").strip()
+    return f"{cluster_worker_id()}:{oid}" if oid else cluster_worker_id()
+
+
+def _schedule_lease_heartbeat() -> None:
+    global _LEASE_TIMER
+    if not _cluster_slot_sync_enabled() or _SHUTTING_DOWN:
+        return
+    with _LEASE_TIMER_LOCK:
+        if _SHUTTING_DOWN:
+            return
+        with _SLOT_LOCK_OWNERS_LOCK:
+            has_locks = bool(_SLOT_LOCK_OWNERS)
+        if not has_locks:
+            return
+        if _LEASE_TIMER is not None and _LEASE_TIMER.is_alive():
+            return
+        t = threading.Timer(_CLUSTER_LEASE_RENEW_INTERVAL_S, _run_lease_heartbeat)
+        t.daemon = True
+        _LEASE_TIMER = t
+        t.start()
+
+
+def _run_lease_heartbeat() -> None:
+    global _LEASE_TIMER
+    with _LEASE_TIMER_LOCK:
+        _LEASE_TIMER = None
+    if _SHUTTING_DOWN or not _cluster_slot_sync_enabled():
+        return
+    with _SLOT_LOCK_OWNERS_LOCK:
+        items = list(_SLOT_LOCK_OWNERS.items())
+    if not items:
+        return
+    try:
+        adapter = get_state_backend_adapter()
+        renew_fn = getattr(adapter, "renew", None)
+        for key, owner in items:
+            skey = _cluster_slot_key(key)
+            if callable(renew_fn):
+                renew_fn(f"run_slot:{skey}", owner=owner, ttl_s=_CLUSTER_RUN_SLOTS_TTL_S)
+            else:
+                adapter.acquire(f"run_slot:{skey}", owner=owner, ttl_s=_CLUSTER_RUN_SLOTS_TTL_S)
+            raw = adapter.get(_CLUSTER_RUN_SLOTS_NS, skey)
+            if raw:
+                with contextlib.suppress(Exception):
+                    cur = json.loads(raw.decode("utf-8"))
+                    if isinstance(cur, dict) and cur.get("worker_id") == cluster_worker_id():
+                        cur["updated_at"] = time.time()
+                        adapter.set(
+                            _CLUSTER_RUN_SLOTS_NS,
+                            skey,
+                            json.dumps(cur, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+                            ttl_s=_CLUSTER_RUN_SLOTS_TTL_S,
+                        )
+    except Exception:
+        _log.debug("cluster run slot lease heartbeat failed", exc_info=True)
+    _schedule_lease_heartbeat()
+
+
+def _mirror_slot_put(key: tuple[str, str], value: dict[str, Any]) -> None:
+    try:
+        sid, branch_key = key
+        lock_owner = _lock_owner_for(value)
+        payload = {
+            "session_id": sid,
+            "branch_id": branch_key or None,
+            "op_id": value.get("op_id"),
+            "op_kind": value.get("op_kind") or "reply",
+            "op_version": value.get("op_version"),
+            "op_scope": value.get("op_scope"),
+            "execution_id": value.get("execution_id"),
+            "func_name": value.get("func_name"),
+            "msg_id": value.get("msg_id"),
+            "started_at": value.get("started_at") or time.time(),
+            "updated_at": time.time(),
+            "worker_id": cluster_worker_id(),
+            "lock_owner": lock_owner,
+        }
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        adapter = get_state_backend_adapter()
+        skey = _cluster_slot_key(key)
+        adapter.set(_CLUSTER_RUN_SLOTS_NS, skey, raw, ttl_s=_CLUSTER_RUN_SLOTS_TTL_S)
+        adapter.publish("cluster:run_slots", json.dumps({"event": "upsert", "key": skey, **payload}))
+    except Exception:
+        _log.debug("cluster run slot put failed", exc_info=True)
+
+
+def _mirror_slot_delete(key: tuple[str, str], *, lock_owner: str | None = None) -> None:
+    try:
+        adapter = get_state_backend_adapter()
+        skey = _cluster_slot_key(key)
+        raw = adapter.get(_CLUSTER_RUN_SLOTS_NS, skey)
+        if raw:
+            try:
+                cur = json.loads(raw.decode("utf-8"))
+                if isinstance(cur, dict):
+                    if cur.get("worker_id") != cluster_worker_id():
+                        return
+                    cur_owner = cur.get("lock_owner")
+                    if lock_owner and cur_owner and cur_owner != lock_owner:
+                        return
+                    if not lock_owner and isinstance(cur_owner, str) and cur_owner:
+                        lock_owner = cur_owner
+            except (ValueError, UnicodeDecodeError):
+                _log.debug("corrupt cluster run slot entry on delete: %s", skey, exc_info=True)
+        adapter.delete(_CLUSTER_RUN_SLOTS_NS, skey)
+        adapter.release(f"run_slot:{skey}", owner=lock_owner or cluster_worker_id())
+        adapter.publish("cluster:run_slots", json.dumps({"event": "delete", "key": skey, "worker_id": cluster_worker_id()}))
+    except Exception:
+        _log.debug("cluster run slot delete failed", exc_info=True)
+
+
+def try_acquire_cluster_run_slot(
+    session_id: str,
+    branch_key: str = "",
+    *,
+    op_id: str | None = None,
+) -> bool:
+    """Acquire a distributed lease for ``(session_id, branch_key)`` when multi-worker sync is active."""
+    if not _cluster_slot_sync_enabled():
+        return True
+    sid = str(session_id or "")
+    bk = str(branch_key or "")
+    if get_remote_run_slot(sid, bk) is not None:
+        return False
+    lock_owner = _lock_owner_for(op_id=op_id)
+    try:
+        adapter = get_state_backend_adapter()
+        ok = bool(
+            adapter.acquire(
+                f"run_slot:{_cluster_slot_key((sid, bk))}",
+                owner=lock_owner,
+                ttl_s=_CLUSTER_RUN_SLOTS_TTL_S,
+            )
+        )
+        if ok:
+            with _SLOT_LOCK_OWNERS_LOCK:
+                _SLOT_LOCK_OWNERS[(sid, bk)] = lock_owner
+            _schedule_lease_heartbeat()
+        return ok
+    except Exception:
+        _log.debug("cluster run slot lock acquire failed for %s", sid, exc_info=True)
+        return True
+
+
+def release_cluster_run_slot(
+    session_id: str,
+    branch_key: str = "",
+    *,
+    op_id: str | None = None,
+) -> None:
+    """Release the distributed lease for ``(session_id, branch_key)`` if held by this worker."""
+    if not _cluster_slot_sync_enabled():
+        return
+    key = (str(session_id or ""), str(branch_key or ""))
+    with _SLOT_LOCK_OWNERS_LOCK:
+        tracked = _SLOT_LOCK_OWNERS.pop(key, None)
+    lock_owner = tracked or _lock_owner_for(op_id=op_id)
+    try:
+        get_state_backend_adapter().release(
+            f"run_slot:{_cluster_slot_key(key)}",
+            owner=lock_owner,
+        )
+    except Exception:
+        _log.debug("cluster run slot lock release failed for %s", session_id, exc_info=True)
+
+
+def publish_ws_observer(session_id: str, active: bool) -> None:
+    """Record or clear this worker as an active WebSocket observer of *session_id*."""
+    if not _cluster_slot_sync_enabled():
+        return
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    obs_key = f"{sid}::{cluster_worker_id()}"
+    try:
+        adapter = get_state_backend_adapter()
+        if active:
+            raw = json.dumps({"worker_id": cluster_worker_id(), "ts": time.time()}, separators=(",", ":")).encode("utf-8")
+            adapter.set(_CLUSTER_WS_OBS_NS, obs_key, raw, ttl_s=60.0)
+        else:
+            adapter.delete(_CLUSTER_WS_OBS_NS, obs_key)
+    except Exception:
+        _log.debug("publish_ws_observer failed for %s", sid, exc_info=True)
+
+
+def has_other_cluster_ws_observer(session_id: str) -> bool:
+    """Return True when another cluster worker currently has an active WS observer for *session_id*."""
+    if not _cluster_slot_sync_enabled():
+        return False
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    own_key = f"{sid}::{cluster_worker_id()}"
+    now_wall = time.time()
+    try:
+        adapter = get_state_backend_adapter()
+        for key in adapter.list_prefix(_CLUSTER_WS_OBS_NS, f"{sid}::"):
+            if key == own_key:
+                continue
+            raw = adapter.get(_CLUSTER_WS_OBS_NS, key)
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+                if isinstance(rec, dict) and (now_wall - float(rec.get("ts") or 0.0)) <= 60.0:
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        _log.debug("has_other_cluster_ws_observer failed for %s", sid, exc_info=True)
+    return False
+
+
+def publish_cluster_follow_up(session_id: str, payload: dict[str, Any]) -> None:
+    """Publish a follow-up answer or disconnect signal for a turn running on another worker."""
+    if not _cluster_slot_sync_enabled():
+        return
+    sid = str(session_id or "").strip()
+    if not sid:
+        return
+    try:
+        stamped = dict(payload)
+        stamped.setdefault("ts", time.time())
+        raw = json.dumps(stamped, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        get_state_backend_adapter().set(_CLUSTER_FOLLOW_UP_NS, sid, raw, ttl_s=310.0)
+    except Exception:
+        _log.debug("publish_cluster_follow_up failed for %s", sid, exc_info=True)
+
+
+def poll_cluster_follow_up(session_id: str, *, min_ts: float = 0.0) -> dict[str, Any] | None:
+    """Atomically read and consume a follow-up answer/signal published by another worker."""
+    if not _cluster_slot_sync_enabled():
+        return None
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    try:
+        adapter = get_state_backend_adapter()
+        raw = adapter.get(_CLUSTER_FOLLOW_UP_NS, sid)
+        if not raw:
+            return None
+        if not adapter.delete(_CLUSTER_FOLLOW_UP_NS, sid):
+            return None
+        doc = json.loads(raw.decode("utf-8"))
+        if not isinstance(doc, dict):
+            return None
+        if min_ts > 0.0 and float(doc.get("ts") or 0.0) < min_ts:
+            return None
+        return doc
+    except Exception:
+        _log.debug("poll_cluster_follow_up failed for %s", sid, exc_info=True)
+        return None
+
+
+class ClusterRunSlots(dict):
+    """In-process ``_run_slots`` dict that mirrors active slots to the state backend in multi-worker mode."""
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        if _cluster_slot_sync_enabled() and isinstance(key, tuple) and len(key) == 2 and isinstance(value, dict):
+            norm_key = (str(key[0]), str(key[1]))
+            lock_owner = _lock_owner_for(value)
+            with _SLOT_LOCK_OWNERS_LOCK:
+                _SLOT_LOCK_OWNERS[norm_key] = lock_owner
+            _schedule_lease_heartbeat()
+            _CLUSTER_SYNC_POOL.submit(_mirror_slot_put, norm_key, dict(value))
+
+    def __delitem__(self, key: Any) -> None:
+        val = self.get(key)
+        super().__delitem__(key)
+        if _cluster_slot_sync_enabled() and isinstance(key, tuple) and len(key) == 2:
+            norm_key = (str(key[0]), str(key[1]))
+            with _SLOT_LOCK_OWNERS_LOCK:
+                tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
+            lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
+            _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        sentinel = object()
+        had = key in self
+        val = super().pop(key, sentinel)
+        if val is sentinel:
+            if args:
+                return args[0]
+            raise KeyError(key)
+        if had and _cluster_slot_sync_enabled() and isinstance(key, tuple) and len(key) == 2:
+            norm_key = (str(key[0]), str(key[1]))
+            with _SLOT_LOCK_OWNERS_LOCK:
+                tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
+            lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
+            _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+        return val
+
+    def clear(self) -> None:
+        items = [(k, self.get(k)) for k in list(self.keys())] if _cluster_slot_sync_enabled() else []
+        super().clear()
+        for key, val in items:
+            if isinstance(key, tuple) and len(key) == 2:
+                norm_key = (str(key[0]), str(key[1]))
+                with _SLOT_LOCK_OWNERS_LOCK:
+                    tracked = _SLOT_LOCK_OWNERS.pop(norm_key, None)
+                lock_owner = tracked or (_lock_owner_for(val) if isinstance(val, dict) else None)
+                _CLUSTER_SYNC_POOL.submit(_mirror_slot_delete, norm_key, lock_owner=lock_owner)
+
+    def sync_slot(self, key: Any) -> None:
+        """Re-mirror an already-inserted slot dict after in-place field mutation."""
+        if not (_cluster_slot_sync_enabled() and isinstance(key, tuple) and len(key) == 2):
+            return
+        val = self.get(key)
+        if isinstance(val, dict):
+            _CLUSTER_SYNC_POOL.submit(_mirror_slot_put, (str(key[0]), str(key[1])), dict(val))
+
+
+def _shutdown_cluster_slots() -> None:
+    global _SHUTTING_DOWN, _LEASE_TIMER
+    _SHUTTING_DOWN = True
+    with _LEASE_TIMER_LOCK:
+        if _LEASE_TIMER is not None:
+            _LEASE_TIMER.cancel()
+            _LEASE_TIMER = None
+    with _SLOT_LOCK_OWNERS_LOCK:
+        tracked = dict(_SLOT_LOCK_OWNERS)
+        _SLOT_LOCK_OWNERS.clear()
+    if _cluster_slot_sync_enabled():
+        with contextlib.suppress(Exception):
+            adapter = get_state_backend_adapter()
+            wid = cluster_worker_id()
+            for key in adapter.list_prefix(_CLUSTER_RUN_SLOTS_NS, ""):
+                raw = adapter.get(_CLUSTER_RUN_SLOTS_NS, key)
+                if not raw:
+                    continue
+                try:
+                    cur = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(cur, dict) and cur.get("worker_id") == wid:
+                    adapter.delete(_CLUSTER_RUN_SLOTS_NS, key)
+                    owner = str(cur.get("lock_owner") or wid)
+                    adapter.release(f"run_slot:{key}", owner=owner)
+            for key, owner in tracked.items():
+                adapter.release(f"run_slot:{_cluster_slot_key(key)}", owner=owner)
+            for obs_key in adapter.list_prefix(_CLUSTER_WS_OBS_NS, ""):
+                if obs_key.endswith(f"::{wid}"):
+                    adapter.delete(_CLUSTER_WS_OBS_NS, obs_key)
+    _CLUSTER_SYNC_POOL.shutdown(wait=False)
+
+
+atexit.register(_shutdown_cluster_slots)
+
+
+def list_cluster_run_slots(*, include_local: bool = False) -> list[dict[str, Any]]:
+    """Return active run slots mirrored across cluster workers."""
+    if not _cluster_slot_sync_enabled():
+        return []
+    local_wid = cluster_worker_id()
+    out: list[dict[str, Any]] = []
+    try:
+        adapter = get_state_backend_adapter()
+        for key in adapter.list_prefix(_CLUSTER_RUN_SLOTS_NS, ""):
+            raw = adapter.get(_CLUSTER_RUN_SLOTS_NS, key)
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if not include_local and rec.get("worker_id") == local_wid:
+                continue
+            out.append(rec)
+    except Exception:
+        _log.debug("list_cluster_run_slots failed", exc_info=True)
+    return out
+
+
+def get_remote_run_slot(session_id: str, branch_key: str = "") -> dict[str, Any] | None:
+    """Return a remote worker's run slot for ``(session_id, branch_key)``, if active."""
+    if not _cluster_slot_sync_enabled():
+        return None
+    try:
+        raw = get_state_backend_adapter().get(
+            _CLUSTER_RUN_SLOTS_NS,
+            _cluster_slot_key((str(session_id), str(branch_key))),
+        )
+        if not raw:
+            return None
+        rec = json.loads(raw.decode("utf-8"))
+        if not isinstance(rec, dict) or rec.get("worker_id") == cluster_worker_id():
+            return None
+        return rec
+    except Exception:
+        return None
 
 SELECTED = ""
 

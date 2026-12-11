@@ -10,8 +10,8 @@ action. Both go to the performance log, never to the screen.
 from __future__ import annotations
 
 import logging
+import random
 import re
-import secrets
 import time
 from typing import Any, Callable
 
@@ -102,8 +102,8 @@ class SlowReplyMiddleware:
                 raw_traceparent = v.decode("ascii", errors="ignore")
                 break
         parsed = parse_traceparent(raw_traceparent)
-        trace_id = parsed[0] if parsed is not None else secrets.token_hex(16)
-        span_id = secrets.token_hex(8)
+        trace_id = parsed[0] if parsed is not None else f"{random.getrandbits(128) or 1:032x}"
+        span_id = f"{random.getrandbits(64) or 1:016x}"
         trace_flags = parsed[2] if parsed is not None else "01"
         trace_hdr_bytes = format_traceparent(trace_id, span_id, trace_flags).encode("ascii")
 

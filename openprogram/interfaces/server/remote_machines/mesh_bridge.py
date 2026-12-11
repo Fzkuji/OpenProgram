@@ -244,6 +244,102 @@ def mesh_remote_session_rows(
     return rows
 
 
+class _CaptureWS:
+    """Virtual WebSocket sink capturing JSON frames emitted by local WS action handlers."""
+
+    def __init__(
+        self,
+        *,
+        peer_node_id: str,
+        session_id: str | None = None,
+        peer_permissions: tuple[str, ...] = (),
+    ) -> None:
+        self.frames: list[dict[str, Any]] = []
+        self._total_bytes = 0
+        self._focused_session_id = session_id
+        perms = set(peer_permissions or ())
+        granted_scopes: list[str] = []
+        if "read_projects" in perms or "send_messages" in perms:
+            granted_scopes.extend(["chat:read", "files:read", "branches:read", "executions:read"])
+        if "send_messages" in perms:
+            granted_scopes.extend(["chat:write", "branches:write", "executions:write"])
+        role = "operator" if "send_messages" in perms else "viewer"
+        self.scope: dict[str, Any] = {
+            "state": {
+                "session_id": None,
+                "authority": {
+                    "speaker_kind": "mesh_peer",
+                    "speaker_id": f"mesh:{peer_node_id}",
+                    "speaker_display": f"mesh:{peer_node_id}",
+                    "principal_id": f"mesh:{peer_node_id}/{role}",
+                    "authority_tier": "paired",
+                    "interaction": "non-interactive",
+                    "role": role,
+                    "workspace_id": "default",
+                    "scopes": granted_scopes,
+                },
+            }
+        }
+
+    async def send_text(self, text: str) -> None:
+        if len(self.frames) >= 64:
+            return
+        raw = str(text or "").encode("utf-8", errors="replace")
+        if self._total_bytes + len(raw) > 2 * 1024 * 1024:
+            return
+        self._total_bytes += len(raw)
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            doc = {"type": "text", "text": text}
+        if isinstance(doc, dict):
+            self.frames.append(doc)
+
+    async def send_json(self, obj: Any) -> None:
+        if len(self.frames) >= 64:
+            return
+        if isinstance(obj, dict):
+            encoded = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+            if self._total_bytes + len(encoded) > 2 * 1024 * 1024:
+                return
+            self._total_bytes += len(encoded)
+            self.frames.append(dict(obj))
+
+
+async def dispatch_local_ws_action_for_mesh(
+    peer_node_id: str,
+    action: str,
+    cmd: dict[str, Any],
+    peer_permissions: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Invoke a local WebSocket action handler safely inside a virtual peer-scoped sink."""
+    from openprogram.interfaces.server.rbac import authorize_ws_action
+    from openprogram.interfaces.server.server_runtime.websocket_dispatch import _build_ws_action_registry
+
+    sid = str(cmd.get("session_id") or "").strip() or None
+    sink = _CaptureWS(
+        peer_node_id=peer_node_id,
+        session_id=sid,
+        peer_permissions=tuple(peer_permissions or ()),
+    )
+    allowed, reason = await asyncio.to_thread(authorize_ws_action, sink.scope, action, cmd=cmd)
+    if not allowed:
+        return [{"type": "operation_error", "error": reason or "forbidden", "code": "forbidden"}]
+    registry = _build_ws_action_registry()
+    handler = registry.get(action)
+    if handler is None:
+        return [{"type": "operation_error", "error": f"unknown ws action: {action}", "code": "unknown_action"}]
+    await handler(sink, dict(cmd))
+    return sink.frames
+
+
+def install_mesh_ws_action_dispatcher() -> None:
+    """Register the server WS action dispatcher into ``relay_rpc`` (layer-clean IoC)."""
+    from openprogram.operations.mesh.relay_rpc import register_mesh_ws_action_dispatcher
+
+    register_mesh_ws_action_dispatcher(dispatch_local_ws_action_for_mesh)
+
+
 async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any]) -> bool:
     """Execute a WebSocket command against a mesh peer and stream frames live back to *page*."""
     from openprogram.operations.mesh.coordinator import get_mesh_coordinator
@@ -355,7 +451,47 @@ async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any
         })
         return True
 
-    return False
+    from openprogram.operations.mesh.relay_rpc import (
+        allowed_permission_for_ws_action,
+        sanitize_ws_action_cmd,
+    )
+
+    req_perm = allowed_permission_for_ws_action(action)
+    if req_perm is None or req_perm not in peer.permissions:
+        return False
+    try:
+        sanitized_cmd = sanitize_ws_action_cmd(action, cmd)
+        envelope = json.dumps({"action": action, "cmd": sanitized_cmd}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        res = await coord.request_peer_http(
+            node_id,
+            "POST",
+            "/api/mesh/ws/action",
+            headers={"content-type": "application/json"},
+            content=envelope,
+            timeout_s=20.0,
+        )
+    except Exception:
+        _log.debug("mesh WS action %r forward to %s failed", action, node_id, exc_info=True)
+        return False
+    if res is None or res[0] >= 400:
+        return False
+    try:
+        doc = json.loads((res[2] or b"{}").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    frames = doc.get("frames") if isinstance(doc, dict) else None
+    if not isinstance(frames, list):
+        return False
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        out_frame = {
+            **frame,
+            "machine_id": node_id,
+            **({"request_id": req_id} if req_id is not None else {}),
+        }
+        await _send_ws(out_frame)
+    return True
 
 
 async def proxy_http_via_mesh(
@@ -416,7 +552,9 @@ async def proxy_http_via_mesh(
 
 __all__ = [
     "active_mesh_store",
+    "dispatch_local_ws_action_for_mesh",
     "forward_ws_action_via_mesh",
+    "install_mesh_ws_action_dispatcher",
     "is_mesh_peer",
     "mesh_owner_of",
     "mesh_project_for",

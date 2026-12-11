@@ -24,6 +24,7 @@ audit and revoke it. Design: docs/reference/design/ui/remote-web-access.html.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -35,7 +36,20 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Iterator
+
+_CLUSTER_PAIRINGS_NS = "cluster_device_pairings"
+
+
+def _multi_worker_sync_enabled() -> bool:
+    if os.environ.get("OPENPROGRAM_MULTI_WORKER", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    try:
+        from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+        return distributed_coordination_enabled()
+    except Exception:
+        return False
 
 _log = logging.getLogger(__name__)
 
@@ -135,21 +149,66 @@ class DeviceRegistry:
         self._pairings: dict[str, _Pairing] = {}
         self._watchers: dict[str, set[Callable[[], None]]] = {}
         self._persisted_use: dict[str, float] = {}
+        self._loaded_stat: tuple[int, int] | None = None
         self._load()
 
     # ── storage ──────────────────────────────────────────────────────────
+    @contextlib.contextmanager
+    def _file_lock(self) -> Iterator[None]:
+        if self._path is None or not _multi_worker_sync_enabled():
+            yield
+            return
+        from openprogram.host._platform import locking
+        from openprogram.host._platform.filesystem import restrict_to_user
+
+        lock_path = self._path.with_name(f"{self._path.name}.lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lock_path, flags, 0o600)
+        try:
+            restrict_to_user(lock_path)
+        except Exception:
+            os.close(fd)
+            raise
+        handle = os.fdopen(fd, "a+", encoding="utf-8")
+        try:
+            locking.flock(handle.fileno(), locking.LOCK_EX)
+            try:
+                yield
+            finally:
+                locking.flock(handle.fileno(), locking.LOCK_UN)
+        finally:
+            handle.close()
+
+    def _reload_if_changed_locked(self) -> None:
+        if self._path is None:
+            return
+        try:
+            st = self._path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return
+        if self._loaded_stat == sig:
+            return
+        self._load()
+
     def _load(self) -> None:
         if self._path is None:
             return
         try:
+            st = self._path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
             payload = json.loads(self._path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
+        self._loaded_stat = sig
         if not isinstance(payload, dict) or payload.get("version") != 1:
             return
         entries = payload.get("devices")
         if not isinstance(entries, list):
             return
+        loaded_devices: dict[str, Device] = {}
+        loaded_use: dict[str, float] = {}
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -164,8 +223,16 @@ class DeviceRegistry:
             except (KeyError, TypeError, ValueError):
                 continue
             if _DEVICE_ID_RE.match(device.id) and re.fullmatch(r"[0-9a-f]{64}", device.secret_hash):
-                self._devices[device.id] = device
-                self._persisted_use[device.id] = device.last_used_at
+                loaded_devices[device.id] = device
+                loaded_use[device.id] = device.last_used_at
+        prev_ids = set(self._devices)
+        self._devices = loaded_devices
+        self._persisted_use = loaded_use
+        removed_ids = prev_ids - set(loaded_devices)
+        for rid in removed_ids:
+            for notify in list(self._watchers.pop(rid, ())):
+                with contextlib.suppress(Exception):
+                    notify()
 
     def _save(self) -> None:
         """Write the device list atomically, readable by this user only."""
@@ -210,6 +277,11 @@ class DeviceRegistry:
                 pass
             raise
         self._persisted_use = {d.id: d.last_used_at for d in self._devices.values()}
+        try:
+            st = self._path.stat()
+            self._loaded_stat = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
 
     # ── expiry ───────────────────────────────────────────────────────────
     def _expire(self, now: float) -> bool:
@@ -226,17 +298,26 @@ class DeviceRegistry:
         """Mint a single-use code; return it with its expiry time."""
         code = _b64(secrets.token_bytes(32))
         now = self._clock()
-        with self._lock:
+        clean_lbl = clean_label(label) if label else None
+        code_hash = _digest(code)
+        expires_at = now + PAIRING_TTL_SECONDS
+        with self._lock, self._file_lock():
+            self._reload_if_changed_locked()
             if self._expire(now):
                 self._save()
             if len(self._pairings) >= _MAX_PENDING_PAIRINGS:
                 oldest = min(self._pairings, key=lambda k: self._pairings[k].expires_at)
                 del self._pairings[oldest]
-            expires_at = now + PAIRING_TTL_SECONDS
-            self._pairings[_digest(code)] = _Pairing(
-                label=clean_label(label) if label else None,
+            self._pairings[code_hash] = _Pairing(
+                label=clean_lbl,
                 expires_at=expires_at,
             )
+        if _multi_worker_sync_enabled():
+            with contextlib.suppress(Exception):
+                from openprogram.state.backend_adapter import get_state_backend_adapter
+
+                raw = json.dumps({"label": clean_lbl, "expires_at": expires_at}).encode("utf-8")
+                get_state_backend_adapter().set(_CLUSTER_PAIRINGS_NS, code_hash, raw, ttl_s=PAIRING_TTL_SECONDS)
         return code, expires_at
 
     def redeem(self, code: str, *, label_hint: str | None = None) -> tuple[Device, str] | None:
@@ -244,9 +325,24 @@ class DeviceRegistry:
         if not isinstance(code, str) or not _PAIRING_CODE_RE.match(code):
             return None
         now = self._clock()
-        with self._lock:
+        code_hash = _digest(code)
+        with self._lock, self._file_lock():
+            self._reload_if_changed_locked()
             self._expire(now)
-            pairing = self._pairings.pop(_digest(code), None)
+            pairing = self._pairings.pop(code_hash, None)
+            if _multi_worker_sync_enabled():
+                with contextlib.suppress(Exception):
+                    from openprogram.state.backend_adapter import get_state_backend_adapter
+
+                    adapter = get_state_backend_adapter()
+                    raw = adapter.get(_CLUSTER_PAIRINGS_NS, code_hash)
+                    if raw is not None and adapter.delete(_CLUSTER_PAIRINGS_NS, code_hash):
+                        data = json.loads(raw.decode("utf-8"))
+                        if isinstance(data, dict) and float(data.get("expires_at") or 0) > now:
+                            pairing = _Pairing(
+                                label=data.get("label") if isinstance(data.get("label"), str) else None,
+                                expires_at=float(data["expires_at"]),
+                            )
             if pairing is None:
                 return None
             device_id = secrets.token_hex(8)
@@ -275,27 +371,47 @@ class DeviceRegistry:
         device_id, secret = match.groups()
         now = self._clock()
         with self._lock:
-            changed = self._expire(now)
+            self._reload_if_changed_locked()
             device = self._devices.get(device_id)
-            if device is None or not hmac.compare_digest(device.secret_hash, _digest(secret)):
-                if changed:
-                    self._save()
+            needs_expire = any(now - d.last_used_at > IDLE_LIMIT_SECONDS for d in self._devices.values())
+            valid = device is not None and hmac.compare_digest(device.secret_hash, _digest(secret))
+            needs_touch = valid and (now - self._persisted_use.get(device_id, 0.0) >= _TOUCH_INTERVAL_SECONDS)
+            if needs_expire or needs_touch:
+                with self._file_lock():
+                    self._reload_if_changed_locked()
+                    changed = self._expire(now)
+                    device = self._devices.get(device_id)
+                    valid = device is not None and hmac.compare_digest(device.secret_hash, _digest(secret))
+                    if not valid:
+                        if changed:
+                            self._save()
+                        return None
+                    assert device is not None
+                    device.last_used_at = now
+                    if changed or now - self._persisted_use.get(device_id, 0.0) >= _TOUCH_INTERVAL_SECONDS:
+                        self._save()
+                return device_id
+            if not valid:
                 return None
+            assert device is not None
             device.last_used_at = now
-            if changed or now - self._persisted_use.get(device_id, 0.0) >= _TOUCH_INTERVAL_SECONDS:
-                self._save()
         return device_id
 
     # ── management ───────────────────────────────────────────────────────
     def list(self) -> list[dict]:
         with self._lock:
-            if self._expire(self._clock()):
-                self._save()
+            self._reload_if_changed_locked()
+            if any(self._clock() - d.last_used_at > IDLE_LIMIT_SECONDS for d in self._devices.values()):
+                with self._file_lock():
+                    self._reload_if_changed_locked()
+                    if self._expire(self._clock()):
+                        self._save()
             devices = sorted(self._devices.values(), key=lambda d: d.created_at)
             return [d.public() for d in devices]
 
     def rename(self, device_id: str, label: str) -> bool:
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._reload_if_changed_locked()
             device = self._devices.get(device_id)
             if device is None:
                 return False
@@ -305,7 +421,8 @@ class DeviceRegistry:
 
     def revoke(self, device_id: str) -> bool:
         """Forget a device and close its live connections."""
-        with self._lock:
+        with self._lock, self._file_lock():
+            self._reload_if_changed_locked()
             if self._devices.pop(device_id, None) is None:
                 return False
             self._save()

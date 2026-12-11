@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from ..types import (
     AssistantMessage,
+    CompactionContent,
     Message,
     Model,
     ServerToolUse,
@@ -189,6 +190,11 @@ def transform_messages(
                     else:
                         new_content.append(TextContent(type="text", text=block.thinking))
 
+                elif isinstance(block, CompactionContent):
+                    if getattr(msg, "api", None) == model.api:
+                        new_content.append(block)
+                    else:
+                        new_content.append(TextContent(type="text", text=block.content))
                 elif isinstance(block, TextContent):
                     if is_same_model:
                         new_content.append(block)
@@ -197,6 +203,8 @@ def transform_messages(
 
                 elif isinstance(block, ToolCall):
                     normalized_tc = block
+                    same_api = getattr(msg, "api", None) == model.api
+                    kept_caller = getattr(block, "caller", None) if same_api else None
 
                     if not is_same_model and getattr(block, "thought_signature", None):
                         normalized_tc = ToolCall(
@@ -204,6 +212,16 @@ def transform_messages(
                             id=block.id,
                             name=block.name,
                             arguments=block.arguments,
+                            caller=kept_caller,
+                        )
+                    elif not same_api and getattr(block, "caller", None) is not None:
+                        normalized_tc = ToolCall(
+                            type="toolCall",
+                            id=block.id,
+                            name=block.name,
+                            arguments=block.arguments,
+                            thought_signature=getattr(block, "thought_signature", None),
+                            caller=None,
                         )
 
                     if normalize_tool_call_id:
@@ -216,12 +234,17 @@ def transform_messages(
                                 name=normalized_tc.name,
                                 arguments=normalized_tc.arguments,
                                 thought_signature=getattr(normalized_tc, "thought_signature", None),
+                                caller=kept_caller,
                             )
 
                     new_content.append(normalized_tc)
                 else:
                     new_content.append(block)
 
+            same_container_origin = (
+                getattr(msg, "api", None) == model.api
+                and getattr(msg, "provider", None) == model.provider
+            )
             transformed.append(AssistantMessage(
                 role="assistant",
                 content=new_content,
@@ -232,6 +255,7 @@ def transform_messages(
                 stop_reason=msg.stop_reason,
                 error_message=getattr(msg, "error_message", None),
                 carried_tools=getattr(msg, "carried_tools", None),
+                container_id=getattr(msg, "container_id", None) if same_container_origin else None,
                 timestamp=msg.timestamp,
             ))
             continue

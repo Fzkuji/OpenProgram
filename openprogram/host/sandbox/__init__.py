@@ -161,20 +161,61 @@ _execution_policy_override: contextvars.ContextVar[
 
 def unavailable_reason() -> str | None:
     """Why the sandbox cannot run here, or None when it can."""
+    from openprogram.host.sandbox import native_isolation
+
     if sys.platform == "darwin":
         if os.path.exists("/usr/bin/sandbox-exec"):
             return None
         return "macOS needs /usr/bin/sandbox-exec"
     if sys.platform.startswith("linux"):
-        return bubblewrap_unavailable_reason()
-    if sys.platform == "win32":
-        reason = platform_environment.windows_wsl_sandbox_reason()
-        if reason is None:
+        bwrap_err = bubblewrap_unavailable_reason()
+        if bwrap_err is None:
             return None
-        # Shown on the Sandbox switch and by doctor: what is missing, and how to add it.
-        return (f"Sandbox unavailable: needs WSL2 ({reason}). Install it with `wsl --install`, "
-                "then install bubblewrap in the default distribution")
+        allow_landlock = os.environ.get("OPENPROGRAM_ALLOW_LANDLOCK_FALLBACK", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if allow_landlock and native_isolation.landlock_unavailable_reason() is None:
+            return None
+        return bwrap_err
+    if sys.platform == "win32":
+        if platform_environment.windows_wsl_sandbox_reason() is None:
+            return None
+        if os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        } and native_isolation.windows_native_unavailable_reason() is None:
+            return None
+        reason = platform_environment.windows_wsl_sandbox_reason()
+        return (
+            f"Sandbox unavailable: needs WSL2 ({reason}). Install it with `wsl --install`, "
+            "then install bubblewrap in the default distribution"
+        )
     return f"no sandbox backend for platform {sys.platform!r}"
+
+
+def active_backend_name() -> str:
+    """Return active OS sandbox backend identifier for diagnostics and telemetry."""
+    from openprogram.host.sandbox import native_isolation
+
+    if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
+        return "seatbelt"
+    if sys.platform.startswith("linux"):
+        if bubblewrap_unavailable_reason() is None:
+            return "bwrap"
+        allow_landlock = os.environ.get("OPENPROGRAM_ALLOW_LANDLOCK_FALLBACK", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        if allow_landlock and native_isolation.landlock_unavailable_reason() is None:
+            return f"landlock-v{native_isolation.landlock_abi_version()}"
+        return "none"
+    if sys.platform == "win32":
+        if platform_environment.windows_wsl_sandbox_reason() is None:
+            return "wsl-bwrap"
+        if os.environ.get("OPENPROGRAM_WINDOWS_NATIVE_JOB_SANDBOX", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        } and native_isolation.windows_native_unavailable_reason() is None:
+            return "windows-job-object"
+        return "none"
+    return "none"
 
 
 def bubblewrap_unavailable_reason() -> str | None:
@@ -245,7 +286,7 @@ def _config_section() -> dict:
 
 
 def _config_mode_on(sb: dict) -> bool:
-    mode = str(sb.get("mode") or MODE_OFF).strip().lower()
+    mode = str(sb.get("mode") or MODE_AUTO).strip().lower()
     if mode == MODE_AUTO:
         return unavailable_reason() is None
     return mode == MODE_WORKSPACE_WRITE
@@ -293,7 +334,11 @@ def _resolve_configured_policy(
         return None
     sb = _config_section()
     if session_enabled is not True and not _config_mode_on(sb):
-        if not (sb.get("mode") == MODE_AUTO and sb.get("network_domains") is not None):
+        if not (
+            sys.platform == "darwin"
+            and sb.get("mode") == MODE_AUTO
+            and sb.get("network_domains") is not None
+        ):
             return None
     return _policy_from_section(sb)
 
@@ -950,10 +995,11 @@ def wrap_command(command: str, cwd: str,
     cwd = os.path.realpath(cwd)
     if policy.network and policy.network_domains is not None:
         if sys.platform != "darwin":
-            raise SandboxUnavailable("network domain restrictions currently require macOS")
+            raise SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
         payload = dict(command=command, cwd=cwd, policy=policy_to_dict(policy),
                        private_tmp=private_tmp, allow_subprocesses=allow_subprocesses,
-                       host_process_info=policy.host_process_info)
+                       host_process_info=policy.host_process_info,
+                       read_only_roots=list(read_only_roots))
         return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.network_runner", json.dumps(payload)], False)
     if sys.platform == "darwin":
         profile = _seatbelt_profile(cwd, policy, private_tmp=private_tmp,
@@ -961,8 +1007,25 @@ def wrap_command(command: str, cwd: str,
         return (["/usr/bin/sandbox-exec", "-p", profile,
                  "/bin/bash", "-c", command], False)
     if sys.platform == "win32":
-        return (_wsl_bwrap_args(command, cwd, policy), False)
-    return (_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), False)
+        if platform_environment.windows_wsl_sandbox_reason() is None:
+            return (_wsl_bwrap_args(command, cwd, policy), False)
+        raise SandboxUnavailable(
+            f"Sandbox requires WSL2 + bubblewrap on Windows ({platform_environment.windows_wsl_sandbox_reason()})"
+        )
+    if bubblewrap_unavailable_reason() is None:
+        return (_bwrap_args(command, cwd, policy, read_only_roots=read_only_roots), False)
+    from openprogram.host.sandbox import native_isolation
+
+    ok_ll, ll_reason = native_isolation.landlock_can_enforce_policy(cwd, policy)
+    if not ok_ll:
+        raise SandboxUnavailable(ll_reason or "Linux Landlock cannot enforce sandbox policy here")
+    payload = dict(
+        command=command,
+        cwd=cwd,
+        policy=policy_to_dict(policy),
+        read_only_roots=list(read_only_roots),
+    )
+    return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.native_isolation", json.dumps(payload)], False)
 
 
 def _writable_roots(cwd: str, policy: SandboxPolicy) -> list[str]:

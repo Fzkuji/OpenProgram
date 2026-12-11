@@ -67,18 +67,25 @@ def _prices(conn, since: float, until: float) -> dict[tuple[str, str], Optional[
 
 def _grouped(conn, prices, since: float, until: float, dims: Iterable[str]) -> list:
     dims = list(dims)
+    is_pg = getattr(conn, "dialect", "sqlite") == "postgres"
     cases, params = [], []
     for (agent, model), p in prices.items():
         if p is not None and p.tier_above:
-            cases.append("WHEN agent = ? AND model = ? THEN (input + cache_read + cache_write) > ?")
+            if is_pg:
+                cases.append(
+                    "WHEN agent = ? AND model = ? THEN CASE WHEN (input + cache_read + cache_write) > ? THEN 1 ELSE 0 END"
+                )
+            else:
+                cases.append("WHEN agent = ? AND model = ? THEN (input + cache_read + cache_write) > ?")
             params += [agent, model, p.tier_above]
     over = f"CASE {' '.join(cases)} ELSE 0 END" if cases else "0"
     dim_sql = "".join(f", {d}" for d in dims)
-    sql = (f"SELECT agent, model, speed, {over} AS over{dim_sql}, COUNT(*) AS calls, "
+    day_expr = "to_char(to_timestamp(ts), 'YYYY-MM-DD')" if is_pg else "date(ts, 'unixepoch', 'localtime')"
+    sql = (f"SELECT agent, model, speed, {over} AS is_over_tier{dim_sql}, COUNT(*) AS calls, "
            "MIN(ts) AS first, MAX(ts) AS last, "
            + ", ".join(f"SUM({k}) AS {k}" for k in _TOKENS)
-           + f" FROM (SELECT *, date(ts, 'unixepoch', 'localtime') AS day FROM calls WHERE ts >= ? AND ts < ?)"
-           + f" GROUP BY agent, model, speed, over{dim_sql}")
+           + f" FROM (SELECT *, {day_expr} AS day FROM calls WHERE ts >= ? AND ts < ?) AS sub"
+           + f" GROUP BY agent, model, speed, is_over_tier{dim_sql}")
     return conn.execute(sql, params + [since, until]).fetchall()
 
 
@@ -86,7 +93,7 @@ def _cost(prices, row) -> Optional[float]:
     p = prices.get((row["agent"], row["model"]))
     if p is None:
         return None
-    return p.cost(row["speed"], bool(row["over"]), *(row[k] or 0 for k in _TOKENS))
+    return p.cost(row["speed"], bool(row["is_over_tier"]), *(row[k] or 0 for k in _TOKENS))
 
 
 def _fold(rows, prices, key) -> dict:

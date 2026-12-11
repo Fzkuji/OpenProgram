@@ -109,9 +109,11 @@ def _atomic_private_write_text(path: Path, text: str, *, encoding: str = "utf-8"
             tmp.unlink(missing_ok=True)
 
 
-def _read_keyring_file(keyring_path: Path) -> tuple[str | None, dict[str, bytes]]:
+def _read_keyring_file_detailed(
+    keyring_path: Path,
+) -> tuple[str | None, dict[str, bytes], dict[str, dict[str, Any]], float | None]:
     if not keyring_path.is_file():
-        return None, {}
+        return None, {}, {}, None
     try:
         payload = json.loads(keyring_path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -129,6 +131,24 @@ def _read_keyring_file(keyring_path: Path) -> tuple[str | None, dict[str, bytes]
     active_kid = payload.get("active_kid")
     if active_kid is not None and (not isinstance(active_kid, str) or active_kid not in keys):
         raise ValueError("invalid active_kid in master.keyring.json")
+    raw_upd = payload.get("updated_at")
+    updated_at = (
+        float(raw_upd)
+        if isinstance(raw_upd, (int, float)) and not isinstance(raw_upd, bool)
+        else keyring_path.stat().st_mtime
+    )
+    raw_meta = payload.get("key_metadata")
+    meta: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_meta, dict):
+        for kid in keys:
+            entry = raw_meta.get(kid)
+            if isinstance(entry, dict) and isinstance(entry.get("created_at"), (int, float)) and not isinstance(entry.get("created_at"), bool):
+                meta[kid] = {"created_at": float(entry["created_at"])}
+    return active_kid, keys, meta, updated_at
+
+
+def _read_keyring_file(keyring_path: Path) -> tuple[str | None, dict[str, bytes]]:
+    active_kid, keys, _meta, _upd = _read_keyring_file_detailed(keyring_path)
     return active_kid, keys
 
 
@@ -137,18 +157,38 @@ def _write_keyring_file(
     *,
     active_kid: str,
     keys: dict[str, bytes],
+    key_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> None:
+    now = time.time()
+    clean_meta: dict[str, dict[str, Any]] = {}
+    for kid in keys:
+        existing = (key_metadata or {}).get(kid) or {}
+        created = existing.get("created_at")
+        clean_meta[kid] = {
+            "created_at": float(created)
+            if isinstance(created, (int, float)) and not isinstance(created, bool)
+            else now
+        }
     payload = {
         "v": 1,
         "active_kid": active_kid,
-        "updated_at": time.time(),
+        "updated_at": now,
         "keys": {kid: key.hex() for kid, key in keys.items()},
+        "key_metadata": clean_meta,
     }
     _atomic_private_write_text(
         keyring_path,
         json.dumps(payload, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+
+
+def _stat_fingerprint(path: Path) -> tuple[int, int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return (-1, -1, -1)
 
 
 def resolve_keyring(state_dir: Path | str | None = None) -> tuple[str, dict[str, bytes]]:
@@ -163,9 +203,7 @@ def resolve_keyring(state_dir: Path | str | None = None) -> tuple[str, dict[str,
     env_key = _decode_master_key(env_val, strict=False) if env_val.strip() else None
 
     with _KEY_LOCK:
-        kr_mtime = keyring_path.stat().st_mtime_ns if keyring_path.is_file() else -1
-        k_mtime = key_path.stat().st_mtime_ns if key_path.is_file() else -1
-        cache_key = (str(base), kr_mtime, k_mtime, env_val)
+        cache_key = (str(base), _stat_fingerprint(keyring_path), _stat_fingerprint(key_path), env_val)
         cached = _KEYRING_CACHE.get(cache_key)
         if cached is not None:
             return cached[0], dict(cached[1])
@@ -195,9 +233,7 @@ def resolve_keyring(state_dir: Path | str | None = None) -> tuple[str, dict[str,
                     if not keyring_had_active:
                         active_kid = env_kid
                 assert active_kid is not None
-                kr_mtime2 = keyring_path.stat().st_mtime_ns if keyring_path.is_file() else -1
-                k_mtime2 = key_path.stat().st_mtime_ns if key_path.is_file() else -1
-                cache_key2 = (str(base), kr_mtime2, k_mtime2, env_val)
+                cache_key2 = (str(base), _stat_fingerprint(keyring_path), _stat_fingerprint(key_path), env_val)
                 if len(_KEYRING_CACHE) >= 32:
                     _KEYRING_CACHE.clear()
                 _KEYRING_CACHE[cache_key2] = (active_kid, dict(keys))
@@ -226,6 +262,9 @@ def rotate_master_key(
     lock_path = base / ".master.key.lock"
     from openprogram.host._platform import locking
 
+    env_val = os.environ.get(_MASTER_KEY_ENV, "")
+    env_key = _decode_master_key(env_val, strict=False) if env_val.strip() else None
+
     next_key = (
         _normalize_key(new_master_key)
         if new_master_key is not None
@@ -239,27 +278,101 @@ def rotate_master_key(
         try:
             locking.flock(lock_fd, locking.LOCK_EX)
             try:
-                old_kid, keys = _read_keyring_file(keyring_path)
+                old_kid, keys, key_meta, upd_at = _read_keyring_file_detailed(keyring_path)
+                now_ts = time.time()
                 if key_path.is_file():
                     file_key = _decode_master_key(key_path.read_text(encoding="utf-8"), strict=True)
                     if file_key is not None:
                         file_kid = _key_id(file_key)
                         keys.setdefault(file_kid, file_key)
+                        if file_kid not in key_meta:
+                            key_meta[file_kid] = {"created_at": float(key_path.stat().st_mtime)}
                         if old_kid is None:
                             old_kid = file_kid
+                if env_key is not None:
+                    env_kid = _key_id(env_key)
+                    keys.setdefault(env_kid, env_key)
+                    if env_kid not in key_meta:
+                        key_meta[env_kid] = {"created_at": float(upd_at or now_ts)}
+                    if old_kid is None:
+                        old_kid = env_kid
                 if old_kid is None:
                     seed_key = secrets.token_bytes(32)
                     old_kid = _key_id(seed_key)
                     keys[old_kid] = seed_key
+                    key_meta[old_kid] = {"created_at": float(upd_at or now_ts)}
                 keys[next_kid] = next_key
-                _write_keyring_file(keyring_path, active_kid=next_kid, keys=keys)
+                key_meta[next_kid] = {"created_at": now_ts}
+                _write_keyring_file(keyring_path, active_kid=next_kid, keys=keys, key_metadata=key_meta)
                 _atomic_private_write_text(key_path, next_key.hex() + "\n", encoding="ascii")
-                _KEYRING_CACHE.clear()
                 return old_kid, next_kid
             finally:
+                _KEYRING_CACHE.clear()
                 locking.flock(lock_fd, locking.LOCK_UN)
         finally:
             os.close(lock_fd)
+
+
+def get_keyring_metadata(state_dir: Path | str | None = None) -> dict[str, Any]:
+    """Return non-secret key lifecycle metadata (`created_at`, active status) for all keyring keys."""
+    base = _resolve_state_dir(state_dir)
+    active_kid, keys = resolve_keyring(base)
+    keyring_path = base / "master.keyring.json"
+    key_path = base / "master.key"
+    _kr_active, _kr_keys, raw_meta, upd_at = _read_keyring_file_detailed(keyring_path)
+    default_ts = float(upd_at) if upd_at is not None else (
+        float(key_path.stat().st_mtime) if key_path.is_file() else None
+    )
+    entries: dict[str, dict[str, Any]] = {}
+    for kid in keys:
+        created = raw_meta.get(kid, {}).get("created_at")
+        eff_created = float(created) if isinstance(created, (int, float)) else default_ts
+        entries[kid] = {
+            "created_at": eff_created,
+            "is_active": kid == active_kid,
+        }
+    return {
+        "active_kid": active_kid,
+        "key_count": len(entries),
+        "keys": entries,
+    }
+
+
+def check_rotation_policy(
+    state_dir: Path | str | None = None,
+    *,
+    max_key_age_days: float = 90.0,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate active master key age against *max_key_age_days*."""
+    meta = get_keyring_metadata(state_dir)
+    active_kid = str(meta["active_kid"])
+    active_info = meta["keys"].get(active_kid) or {}
+    eff_now = time.time() if now is None else float(now)
+    raw_created = active_info.get("created_at")
+    max_days = max(1.0, float(max_key_age_days))
+    if raw_created is None:
+        return {
+            "status": "env_managed",
+            "rotation_due": False,
+            "active_kid": active_kid,
+            "active_created_at": None,
+            "active_key_age_days": 0.0,
+            "max_key_age_days": max_days,
+            "key_count": int(meta["key_count"]),
+        }
+    created_at = float(raw_created)
+    age_days = max(0.0, (eff_now - created_at) / 86400.0)
+    rotation_due = age_days >= max_days
+    return {
+        "status": "rotation_due" if rotation_due else "compliant",
+        "rotation_due": rotation_due,
+        "active_kid": active_kid,
+        "active_created_at": created_at,
+        "active_key_age_days": round(age_days, 3),
+        "max_key_age_days": max_days,
+        "key_count": int(meta["key_count"]),
+    }
 
 
 def _hkdf_expand(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
@@ -391,28 +504,39 @@ def decrypt_bytes(
         doc = envelope
     if not is_envelope(doc):
         raise ValueError("not an OpenProgram encrypted envelope")
-    if master_key is not None:
-        key = _normalize_key(master_key)
-    else:
-        if keyring is not None:
-            resolved_keys = keyring
-            active_kid = next(iter(keyring), None)
-        else:
-            active_kid, resolved_keys = resolve_keyring(state_dir)
-        kid = doc.get("kid")
-        if isinstance(kid, str) and kid:
-            if kid not in resolved_keys:
-                raise EnvelopeDecryptionError(f"unknown envelope key id: {kid}")
-            key = resolved_keys[kid]
-        elif active_kid is not None and active_kid in resolved_keys:
-            key = resolved_keys[active_kid]
-        else:
-            raise EnvelopeDecryptionError("no master key available for decryption")
     nonce = base64.b64decode(str(doc["nonce"]))
     ct = base64.b64decode(str(doc["ct"]))
     tag = base64.b64decode(str(doc["tag"]))
     alg = str(doc.get("alg") or "")
-    return _aead_decrypt_raw(key, alg, nonce, ct, tag, aad)
+    if master_key is not None:
+        return _aead_decrypt_raw(_normalize_key(master_key), alg, nonce, ct, tag, aad)
+    if keyring is not None:
+        resolved_keys = keyring
+        active_kid = next(iter(keyring), None)
+    else:
+        active_kid, resolved_keys = resolve_keyring(state_dir)
+    kid = doc.get("kid")
+    if isinstance(kid, str) and kid:
+        if kid not in resolved_keys:
+            raise EnvelopeDecryptionError(f"unknown envelope key id: {kid}")
+        return _aead_decrypt_raw(resolved_keys[kid], alg, nonce, ct, tag, aad)
+    if not resolved_keys:
+        raise EnvelopeDecryptionError("no master key available for decryption")
+    # Legacy v1 envelope without kid: try active key first, then prior keyring keys.
+    ordered_kids = []
+    if active_kid is not None and active_kid in resolved_keys:
+        ordered_kids.append(active_kid)
+    for rk in resolved_keys:
+        if rk != active_kid:
+            ordered_kids.append(rk)
+    last_exc: Exception | None = None
+    for rk in ordered_kids:
+        try:
+            return _aead_decrypt_raw(resolved_keys[rk], alg, nonce, ct, tag, aad)
+        except EnvelopeDecryptionError as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
 
 
 def rotate_envelope(
@@ -691,6 +815,182 @@ class VaultTransitKMSProvider:
         return dek
 
 
+class GCPKMSProvider:
+    """Google Cloud KMS provider wrapping 256-bit DEKs via ``projects/.../cryptoKeys/...``."""
+
+    def __init__(self, *, client: Any = None) -> None:
+        self._client = client
+
+    @property
+    def provider_name(self) -> str:
+        return "gcp_kms"
+
+    def _kms_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        try:
+            from google.cloud import kms  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise KMSError("GCPKMSProvider requires the 'google-cloud-kms' package") from exc
+        self._client = kms.KeyManagementServiceClient()
+        return self._client
+
+    @staticmethod
+    def _validate_key_name(key_id: str) -> str:
+        clean = str(key_id or "").strip()
+        if "/keyRings/" not in clean or "/cryptoKeys/" not in clean or not clean.startswith("projects/"):
+            raise KMSError(f"invalid GCP KMS key resource name: {key_id!r}")
+        return clean
+
+    @staticmethod
+    def _aad(key_id: str, context: dict[str, str] | None) -> bytes:
+        return _canonical_kms_aad(key_id, context)
+
+    def generate_data_key(
+        self,
+        key_id: str,
+        context: dict[str, str] | None = None,
+    ) -> tuple[bytes, str]:
+        name = self._validate_key_name(key_id)
+        dek = secrets.token_bytes(32)
+        aad = self._aad(name, context)
+        try:
+            client = self._kms_client()
+            resp = client.encrypt(request={"name": name, "plaintext": dek, "additional_authenticated_data": aad})
+        except KMSError:
+            raise
+        except Exception as exc:
+            raise KMSError(f"GCP KMS encrypt failed: {exc}") from exc
+        ct = getattr(resp, "ciphertext", None)
+        if not isinstance(ct, (bytes, bytearray)) or not ct:
+            raise KMSError("GCP KMS encrypt returned empty ciphertext")
+        return dek, base64.b64encode(bytes(ct)).decode("ascii")
+
+    def unwrap_data_key(
+        self,
+        key_id: str,
+        wrapped_key: str,
+        context: dict[str, str] | None = None,
+    ) -> bytes:
+        name = self._validate_key_name(key_id)
+        aad = self._aad(name, context)
+        try:
+            ct = base64.b64decode(str(wrapped_key or ""))
+        except Exception as exc:
+            raise KMSError(f"invalid base64 wrapped_key for GCP KMS: {exc}") from exc
+        try:
+            resp = self._kms_client().decrypt(
+                request={"name": name, "ciphertext": ct, "additional_authenticated_data": aad}
+            )
+        except KMSError:
+            raise
+        except Exception as exc:
+            raise KMSError(f"GCP KMS decrypt failed: {exc}") from exc
+        dek = getattr(resp, "plaintext", None)
+        if not isinstance(dek, (bytes, bytearray)) or len(dek) != 32:
+            raise KMSError("GCP KMS decrypt returned unexpected DEK length")
+        return bytes(dek)
+
+
+_AZURE_KV_HOST_SUFFIXES = (
+    ".vault.azure.net",
+    ".vault.usgovcloudapi.net",
+    ".vault.azure.cn",
+    ".managedhsm.azure.net",
+    ".managedhsm.usgovcloudapi.net",
+)
+
+
+class AzureKeyVaultKMSProvider:
+    """Azure Key Vault cryptography provider using RSA-OAEP-256 key wrap/unwrap."""
+
+    def __init__(self, *, client_factory: Any = None, credential: Any = None) -> None:
+        self._client_factory = client_factory
+        self._credential = credential
+
+    @property
+    def provider_name(self) -> str:
+        return "azure_kv"
+
+    def _crypto_client(self, key_id: str) -> Any:
+        from urllib.parse import urlsplit
+
+        clean = str(key_id or "").strip()
+        try:
+            parsed = urlsplit(clean)
+        except ValueError as exc:
+            raise KMSError(f"invalid Azure Key Vault key identifier URL: {key_id!r}") from exc
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme != "https"
+            or parsed.username
+            or parsed.password
+            or not any(host.endswith(suf) for suf in _AZURE_KV_HOST_SUFFIXES)
+        ):
+            raise KMSError(f"invalid Azure Key Vault key identifier URL: {key_id!r}")
+        if self._client_factory is not None:
+            return self._client_factory(clean)
+        try:
+            from azure.identity import DefaultAzureCredential  # type: ignore[import-not-found]
+            from azure.keyvault.keys.crypto import CryptographyClient  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise KMSError("AzureKeyVaultKMSProvider requires 'azure-identity' and 'azure-keyvault-keys'") from exc
+        if self._credential is None:
+            self._credential = DefaultAzureCredential()
+        return CryptographyClient(clean, credential=self._credential)
+
+    @staticmethod
+    def _wrap_alg() -> Any:
+        try:
+            from azure.keyvault.keys.crypto import KeyWrapAlgorithm  # type: ignore[import-not-found]
+
+            return KeyWrapAlgorithm.rsa_oaep_256
+        except ImportError:
+            return "RSA-OAEP-256"
+
+    def generate_data_key(
+        self,
+        key_id: str,
+        context: dict[str, str] | None = None,
+    ) -> tuple[bytes, str]:
+        del context
+        dek = secrets.token_bytes(32)
+        try:
+            client = self._crypto_client(key_id)
+            res = client.wrap_key(self._wrap_alg(), dek)
+        except KMSError:
+            raise
+        except Exception as exc:
+            raise KMSError(f"Azure Key Vault wrap_key failed: {exc}") from exc
+        ct = getattr(res, "encrypted_key", None)
+        if not isinstance(ct, (bytes, bytearray)) or not ct:
+            raise KMSError("Azure Key Vault wrap_key returned empty ciphertext")
+        return dek, base64.b64encode(bytes(ct)).decode("ascii")
+
+    def unwrap_data_key(
+        self,
+        key_id: str,
+        wrapped_key: str,
+        context: dict[str, str] | None = None,
+    ) -> bytes:
+        del context
+        try:
+            ct = base64.b64decode(str(wrapped_key or ""))
+        except Exception as exc:
+            raise KMSError(f"invalid base64 wrapped_key for Azure Key Vault: {exc}") from exc
+        try:
+            client = self._crypto_client(key_id)
+            res = client.unwrap_key(self._wrap_alg(), ct)
+        except KMSError:
+            raise
+        except Exception as exc:
+            raise KMSError(f"Azure Key Vault unwrap_key failed: {exc}") from exc
+        dek = getattr(res, "key", None)
+        if not isinstance(dek, (bytes, bytearray)) or len(dek) != 32:
+            raise KMSError("Azure Key Vault unwrap_key returned unexpected DEK length")
+        return bytes(dek)
+
+
 class BYOKKeyManager:
     """Tenant Bring-Your-Own-Key envelope orchestrator backed by a :class:`KMSProvider`."""
 
@@ -910,17 +1210,21 @@ class BYOKKeyManager:
 
 __all__ = [
     "AWSKMSProvider",
+    "AzureKeyVaultKMSProvider",
     "BYOKKeyManager",
     "ENVELOPE_MARKER",
     "ENVELOPE_VERSION",
     "EnvelopeDecryptionError",
+    "GCPKMSProvider",
     "KMSError",
     "KMSProvider",
     "LocalKMSProvider",
     "VaultTransitKMSProvider",
+    "check_rotation_policy",
     "decrypt_bytes",
     "encrypt_bytes",
     "encrypt_secrets_enabled",
+    "get_keyring_metadata",
     "is_envelope",
     "resolve_keyring",
     "resolve_master_key",

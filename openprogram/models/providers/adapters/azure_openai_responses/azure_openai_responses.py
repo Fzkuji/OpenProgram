@@ -9,8 +9,11 @@ Mirrors azure-openai-responses.ts
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import threading
 from typing import TYPE_CHECKING, Any
+import weakref
 
 from openprogram.models.providers.shared.openai_responses import (
     convert_responses_messages,
@@ -52,11 +55,17 @@ def stream_azure_openai_responses(
         output = AssistantMessage.empty(model, api="azure-openai-responses")
 
         try:
-            api_key = opts.get("api_key") or ""
-            if not api_key:
-                raise ValueError("Azure OpenAI API key is required.")
+            use_entra = (
+                bool(opts.get("azure_ad_token"))
+                or bool(opts.get("azure_ad_token_provider"))
+                or str(opts.get("auth_kind") or "").strip().lower() in {"entra_id", "managed_identity"}
+                or os.environ.get("OPENPROGRAM_AZURE_USE_ENTRA_ID", "").strip().lower() in {"1", "true", "yes", "on"}
+            )
+            api_key = str(opts.get("api_key") or "").strip()
+            if not api_key and not use_entra:
+                raise ValueError("Azure OpenAI API key or Entra ID credential is required.")
 
-            client = _create_client(model, api_key, opts)
+            client = _create_client(model, api_key, opts, use_entra=use_entra)
             params = _build_params(model, context, opts, deployment_name)
 
             if opts.get("on_payload"):
@@ -116,13 +125,30 @@ def stream_simple_azure_openai_responses(
 ) -> EventStream:
     """Simple interface for Azure OpenAI Responses API streaming."""
     api_key = getattr(options, "api_key", None) if options else None
-    if not api_key:
+    extra_opts = (getattr(options, "extra", None) or {}) if options else {}
+    ad_token = getattr(options, "azure_ad_token", None) or extra_opts.get("azure_ad_token") if options else None
+    ad_provider = getattr(options, "azure_ad_token_provider", None) or extra_opts.get("azure_ad_token_provider") if options else None
+    use_entra = (
+        bool(ad_token)
+        or bool(ad_provider)
+        or bool(extra_opts.get("use_entra_id"))
+        or str(extra_opts.get("auth_kind") or "").strip().lower() in {"entra_id", "managed_identity"}
+        or os.environ.get("OPENPROGRAM_AZURE_USE_ENTRA_ID", "").strip().lower() in {"1", "true", "yes", "on"}
+        or bool((os.environ.get("AZURE_OPENAI_AD_TOKEN") or "").strip())
+    )
+    if not api_key and not use_entra:
         raise ValueError(f"No API key for provider: {model.provider}")
 
     base = build_base_options(model, options, api_key)
     base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
     if base.response_format is not None:
         base_dict["response_format"] = base.response_format
+    if ad_token:
+        base_dict["azure_ad_token"] = ad_token
+    if ad_provider is not None:
+        base_dict["azure_ad_token_provider"] = ad_provider
+    if use_entra:
+        base_dict.setdefault("auth_kind", "entra_id")
     reasoning = getattr(options, "reasoning", None) if options else None
     if reasoning:
         from openprogram.models.providers.settings.thinking_spec import translate_reasoning
@@ -175,7 +201,66 @@ def _resolve_azure_config(model: "Model", opts: dict[str, Any]) -> tuple[str, st
     return base_url.rstrip("/"), api_version
 
 
-def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
+_ENTRA_LOCKS_GUARD = threading.Lock()
+_ENTRA_TOKEN_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+_ENTRA_CREDENTIAL: Any = None
+_ENTRA_CREDENTIAL_LOOP: asyncio.AbstractEventLoop | None = None
+_ENTRA_CACHED_TOKEN: tuple[str, float] | None = None
+
+
+def _get_entra_lock(loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+    with _ENTRA_LOCKS_GUARD:
+        lock = _ENTRA_TOKEN_LOCKS.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _ENTRA_TOKEN_LOCKS[loop] = lock
+        return lock
+
+
+async def _default_entra_token_provider() -> str:
+    import time
+
+    global _ENTRA_CREDENTIAL, _ENTRA_CREDENTIAL_LOOP, _ENTRA_CACHED_TOKEN
+    now = time.time()
+    cached = _ENTRA_CACHED_TOKEN
+    if cached is not None and cached[1] - now > 60.0:
+        return cached[0]
+    loop = asyncio.get_running_loop()
+    async with _get_entra_lock(loop):
+        now = time.time()
+        cached = _ENTRA_CACHED_TOKEN
+        if cached is not None and cached[1] - now > 60.0:
+            return cached[0]
+        if _ENTRA_CREDENTIAL is None or _ENTRA_CREDENTIAL_LOOP is not loop:
+            if _ENTRA_CREDENTIAL is not None:
+                old_cred = _ENTRA_CREDENTIAL
+                _ENTRA_CREDENTIAL = None
+                _ENTRA_CREDENTIAL_LOOP = None
+                if hasattr(old_cred, "close"):
+                    with contextlib.suppress(Exception):
+                        await old_cred.close()
+            try:
+                from azure.identity.aio import DefaultAzureCredential  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise ValueError(
+                    "Azure Entra ID auth requires 'azure-identity' or explicit azure_ad_token"
+                ) from exc
+            _ENTRA_CREDENTIAL = DefaultAzureCredential()
+            _ENTRA_CREDENTIAL_LOOP = loop
+        tok = await _ENTRA_CREDENTIAL.get_token("https://cognitiveservices.azure.com/.default")
+        token_str = str(tok.token)
+        exp_ts = float(getattr(tok, "expires_on", 0.0) or (now + 300.0))
+        _ENTRA_CACHED_TOKEN = (token_str, exp_ts)
+        return token_str
+
+
+def _create_client(
+    model: "Model",
+    api_key: str,
+    opts: dict[str, Any],
+    *,
+    use_entra: bool = False,
+) -> Any:
     from openai import AsyncAzureOpenAI
     from openprogram.models.providers.http_transport.http_client import get_shared_async_client
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
@@ -187,13 +272,21 @@ def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send see every
     # failure once.
     sdk_max_retries = 0
-    client = AsyncAzureOpenAI(
-        api_key=api_key,
-        api_version=api_version,
-        base_url=base_url,
-        default_headers=headers if headers else None,
-        max_retries=sdk_max_retries,
-        http_client=get_shared_async_client(
+    ad_token = opts.get("azure_ad_token")
+    ad_provider = opts.get("azure_ad_token_provider")
+    if use_entra and not ad_token and ad_provider is None:
+        env_ad_token = (os.environ.get("AZURE_OPENAI_AD_TOKEN") or "").strip()
+        if env_ad_token and str(opts.get("auth_kind") or "").strip().lower() not in {"entra_id", "managed_identity"}:
+            ad_token = env_ad_token
+        else:
+            ad_provider = _default_entra_token_provider
+
+    client_kw: dict[str, Any] = {
+        "api_version": api_version,
+        "base_url": base_url,
+        "default_headers": headers if headers else None,
+        "max_retries": sdk_max_retries,
+        "http_client": get_shared_async_client(
             "azure-openai-sdk",
             consumer="provider.openai.sdk",
             configured_origin=configured_origin,
@@ -201,9 +294,22 @@ def _create_client(model: "Model", api_key: str, opts: dict[str, Any]) -> Any:
                 consumer="provider.openai.sdk", origin=configured_origin
             ),
         ),
-    )
-    # The SDK prioritizes AZURE_OPENAI_AD_TOKEN even with an explicit API key.
-    client._azure_ad_token = None
+    }
+    if use_entra:
+        if ad_token:
+            client_kw["azure_ad_token"] = str(ad_token)
+        elif ad_provider is not None:
+            client_kw["azure_ad_token_provider"] = ad_provider
+    else:
+        client_kw["api_key"] = api_key
+    client = AsyncAzureOpenAI(**client_kw)
+    if not use_entra:
+        # The SDK prioritizes AZURE_OPENAI_AD_TOKEN even with an explicit API key.
+        client._azure_ad_token = None
+    elif ad_provider is not None and not ad_token:
+        # Ensure stale AZURE_OPENAI_AD_TOKEN env vars do not shadow an Entra token provider.
+        client._azure_ad_token = None
+        client.api_key = "<unused-entra-id>"  # prevent stale AZURE_OPENAI_API_KEY env header if any
     return client
 
 

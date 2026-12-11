@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useTranslation } from "@/lib/i18n";
-import { SolarIcon } from "@/components/solar-icons";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 export type ThinkingViewMode = "original" | "en" | "zh";
@@ -57,33 +56,58 @@ export function useThinkingTranslation(source: string, running?: boolean) {
     [source],
   );
   const oppositeLang: "en" | "zh" = sourceLang === "zh" ? "en" : "zh";
-  const [mode, setMode] = useState<ThinkingViewMode>("original");
-  const [translated, setTranslated] = useState<string>("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>("");
+  const [state, setState] = useState<{
+    source: string;
+    mode: ThinkingViewMode;
+    translated: string;
+    loading: boolean;
+    error: string;
+  }>(() => ({
+    source,
+    mode: "original",
+    translated: "",
+    loading: false,
+    error: "",
+  }));
   const latestSourceRef = useRef(source);
-  latestSourceRef.current = source;
 
   useEffect(() => {
-    setMode("original");
-    setTranslated("");
-    setError("");
-    setLoading(false);
+    latestSourceRef.current = source;
   }, [source]);
 
+  const active = state.source === source
+    ? state
+    : { source, mode: "original" as ThinkingViewMode, translated: "", loading: false, error: "" };
+
   const selectMode = useCallback(async (next: ThinkingViewMode) => {
-    setError("");
     if (next === "original") {
-      setMode("original");
+      setState((prev) => ({
+        source,
+        mode: "original",
+        translated: prev.source === source ? prev.translated : "",
+        loading: false,
+        error: "",
+      }));
       return;
     }
     const cached = getCachedTranslation(source, next);
     if (cached) {
-      setTranslated(cached);
-      setMode(next);
+      setState({
+        source,
+        mode: next,
+        translated: cached,
+        loading: false,
+        error: "",
+      });
       return;
     }
-    setLoading(true);
+    setState((prev) => ({
+      source,
+      mode: prev.source === source ? prev.mode : "original",
+      translated: prev.source === source ? prev.translated : "",
+      loading: true,
+      error: "",
+    }));
     try {
       const res = await jsonFetch<TranslateResponse>("/api/chat/translate-thinking", {
         method: "POST",
@@ -92,28 +116,44 @@ export function useThinkingTranslation(source: string, running?: boolean) {
       if (latestSourceRef.current !== source) return;
       const out = (res.translated || "").trim();
       if (!out) {
-        setError("Empty translation");
+        setState((prev) => ({
+          source,
+          mode: prev.source === source ? prev.mode : "original",
+          translated: prev.source === source ? prev.translated : "",
+          loading: false,
+          error: "Empty translation",
+        }));
         return;
       }
-      setCachedTranslation(source, res.target_lang || next, out);
-      setTranslated(out);
-      setMode(res.target_lang || next);
+      const target = res.target_lang || next;
+      setCachedTranslation(source, target, out);
+      setState({
+        source,
+        mode: target,
+        translated: out,
+        loading: false,
+        error: "",
+      });
     } catch (err) {
       if (latestSourceRef.current !== source) return;
-      setError(err instanceof Error ? err.message : "Translation failed");
-    } finally {
-      if (latestSourceRef.current === source) setLoading(false);
+      setState((prev) => ({
+        source,
+        mode: prev.source === source ? prev.mode : "original",
+        translated: prev.source === source ? prev.translated : "",
+        loading: false,
+        error: err instanceof Error ? err.message : "Translation failed",
+      }));
     }
   }, [source]);
 
-  const displayText = mode !== "original" && translated ? translated : source;
+  const displayText = active.mode !== "original" && active.translated ? active.translated : source;
 
   return {
     sourceLang,
     oppositeLang,
-    mode,
-    loading,
-    error,
+    mode: active.mode,
+    loading: active.loading,
+    error: active.error,
     displayText,
     disabled: Boolean(running || !source.trim()),
     selectMode,
@@ -137,29 +177,22 @@ export function ThinkingTranslateBar({
 
   return (
     <div
-      className="mb-[6px] flex flex-wrap items-center justify-between gap-[6px] border-b border-[var(--border)] pb-[6px] text-fs-xs text-text-muted"
+      className="mb-[4px] flex flex-wrap items-center justify-end gap-[6px] text-fs-xs text-text-muted"
       onClick={(e) => e.stopPropagation()}
     >
-      <span className="inline-flex items-center gap-[5px] text-[var(--timeline-thinking)]">
-        <SolarIcon name="global" size={14} />
-        <span>
-          {mode === "original"
-            ? text("Reasoning", "思考过程")
-            : mode === "zh"
-              ? text("Reasoning · 中文", "思考过程 · 中文译文")
-              : text("Reasoning · English", "思考过程 · English")}
+      {mode !== "original" && (
+        <span className="mr-auto text-text-muted">
+          {mode === "zh" ? text("Translated · 中文", "已译为中文") : text("Translated · English", "Translated · English")}
         </span>
-      </span>
+      )}
 
-      <div className="inline-flex items-center gap-[6px]">
-        {error && (
-          <span
-            className="max-w-[220px] truncate text-[var(--accent-red)]"
-            title={error}
-          >
-            {error}
-          </span>
-        )}
+      {error && (
+        <span className="max-w-[260px] break-words text-[var(--accent-red)]">
+          {error}
+        </span>
+      )}
+
+      <div className="inline-flex items-center opacity-75 transition-opacity hover:opacity-100 focus-within:opacity-100">
         <ToggleGroup
           type="single"
           variant="segmented"

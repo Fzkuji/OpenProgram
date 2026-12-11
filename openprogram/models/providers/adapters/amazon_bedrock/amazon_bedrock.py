@@ -207,6 +207,40 @@ def stream_bedrock(
                 request["additionalModelRequestFields"] = add_fields
             if opts.get("response_format") is not None:
                 request["outputConfig"] = _build_output_config(opts["response_format"])
+            guardrail_raw = opts.get("guardrail_config") or opts.get("guardrailConfig")
+            if isinstance(guardrail_raw, dict) and guardrail_raw:
+                gid = str(
+                    guardrail_raw.get("guardrailIdentifier") or guardrail_raw.get("guardrail_identifier") or ""
+                ).strip()
+                gver = str(
+                    guardrail_raw.get("guardrailVersion") or guardrail_raw.get("guardrail_version") or ""
+                ).strip()
+                if gid and gver:
+                    gcfg: dict[str, Any] = {"guardrailIdentifier": gid, "guardrailVersion": gver}
+                    trace_val = guardrail_raw.get("trace")
+                    if trace_val is not None:
+                        t_clean = str(trace_val).strip().lower()
+                        if t_clean not in {"enabled", "disabled", "enabled_full"}:
+                            raise ValueError(f"invalid Bedrock guardrail trace mode: {trace_val!r}")
+                        gcfg["trace"] = t_clean
+                    spm = guardrail_raw.get("streamProcessingMode") or guardrail_raw.get("stream_processing_mode")
+                    if spm is not None:
+                        s_clean = str(spm).strip().lower()
+                        if s_clean not in {"sync", "async"}:
+                            raise ValueError(f"invalid Bedrock streamProcessingMode: {spm!r}")
+                        gcfg["streamProcessingMode"] = s_clean
+                    request["guardrailConfig"] = gcfg
+            perf_raw = opts.get("performance_config") or opts.get("performanceConfig")
+            lat_val = (
+                perf_raw.get("latency")
+                if isinstance(perf_raw, dict) and perf_raw.get("latency") is not None
+                else opts.get("latency")
+            )
+            if lat_val is not None and str(lat_val).strip():
+                l_clean = str(lat_val).strip().lower()
+                if l_clean not in {"standard", "optimized"}:
+                    raise ValueError(f"invalid Bedrock performanceConfig latency: {lat_val!r}")
+                request["performanceConfig"] = {"latency": l_clean}
 
             if opts.get("on_payload"):
                 opts["on_payload"](request)
@@ -392,8 +426,10 @@ def stream_simple_bedrock(
         if _supports_adaptive_thinking(model_id):
             return stream_bedrock(model, context, {**base_dict, "reasoning": reasoning})
 
-        from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
-        from openprogram.models.providers.types import DEFAULT_THINKING_BUDGETS
+        from openprogram.models.providers.shared.simple_options import (
+            DEFAULT_THINKING_BUDGETS,
+            fit_thinking_budget_and_max_tokens,
+        )
 
         level_key = clamp_reasoning(reasoning) or "low"
         budgets = dict(getattr(options, "thinking_budgets", None) or {})
@@ -628,10 +664,10 @@ def _build_additional_model_request_fields(
         return {"thinking": {"type": "adaptive", "effort": effort}}
     else:
         from openprogram.models.providers.shared.simple_options import (
+            DEFAULT_THINKING_BUDGETS,
             clamp_reasoning,
             fit_thinking_budget_and_max_tokens,
         )
-        from openprogram.models.providers.types import DEFAULT_THINKING_BUDGETS
 
         budgets = opts.get("thinking_budgets") or {}
         max_t = opts.get("max_tokens", 0) or model.max_tokens or 4096

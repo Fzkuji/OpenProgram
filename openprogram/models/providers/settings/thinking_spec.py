@@ -71,6 +71,28 @@ def get_thinking_spec(provider_id: str) -> dict[str, Any]:
     return _OPENAI_COMPAT_FALLBACK
 
 
+_GEMINI_3_FLASH_LEVELS = ("minimal", "low", "medium", "high")
+_GEMINI_3_PRO_LEVELS = ("low", "high")
+
+
+def _is_gemini_3(provider_id: str, model_id: str) -> bool:
+    return (provider_id or "").strip().lower() in {"google", "gemini", "google-vertex"} and "gemini-3" in (model_id or "").strip().lower()
+
+
+def _translate_gemini_3_level(model_id: str, level: str) -> str:
+    norm = (level or "medium").strip().lower()
+    if "-pro" in (model_id or "").strip().lower():
+        return "low" if norm in {"minimal", "low"} else "high"
+    return {
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "high",
+        "max": "high",
+    }.get(norm, "medium")
+
+
 def translate_reasoning(
     provider_id: str,
     model_id: str,
@@ -81,6 +103,11 @@ def translate_reasoning(
     Returns a string (effort_string) or int (budget_tokens), or None
     if the provider has no thinking support.
     """
+    if _is_gemini_3(provider_id, model_id):
+        if level in ("off", "none"):
+            return None
+        return _translate_gemini_3_level(model_id, level)
+
     spec = get_thinking_spec(provider_id)
     wire = spec.get("wire_format")
     if not wire or wire == "none":
@@ -201,6 +228,9 @@ def derive_thinking_levels(
     """
     if not reasoning:
         return []
+
+    if _is_gemini_3(provider_id, model_id):
+        return list(_GEMINI_3_PRO_LEVELS if "-pro" in (model_id or "").lower() else _GEMINI_3_FLASH_LEVELS)
 
     spec = get_thinking_spec(provider_id)
     wire = spec.get("wire_format")

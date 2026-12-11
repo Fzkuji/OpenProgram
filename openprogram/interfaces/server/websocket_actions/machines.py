@@ -181,6 +181,22 @@ async def handle_connect_openprogram(ws, cmd: dict):
     from openprogram.host.machines.peer import PairingError
 
     link = str(cmd.get("link") or "")
+    if link.strip().startswith("op2p://"):
+        from openprogram.interfaces.server.routes.identity.mesh_fabric import _ensure_p2p
+        from openprogram.operations.mesh.coordinator import MeshCoordinatorError, get_mesh_coordinator
+        from openprogram.operations.mesh.p2p_pairing import P2PPairingError, accept_serverless_p2p_invite
+
+        try:
+            coord = get_mesh_coordinator()
+            _rpc, p2p = _ensure_p2p(coord, asyncio.get_running_loop())
+            res = await accept_serverless_p2p_invite(coord, p2p, link.strip())
+        except (P2PPairingError, MeshCoordinatorError, PermissionError, ValueError, OSError) as exc:
+            await _reply(ws, "machine_result", {"ok": False, "error": str(exc)}, cmd)
+            return
+        await _reply(ws, "machine_result", {"ok": True, "mesh": res}, cmd)
+        await asyncio.to_thread(_machines_changed)
+        return
+
     if "#mesh-pair=" in link:
         from openprogram.operations.mesh.coordinator import MeshCoordinatorError, get_mesh_coordinator
 

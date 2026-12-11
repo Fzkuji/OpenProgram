@@ -106,18 +106,36 @@ class ConfigReloader:
                 new_cfg = copy.deepcopy(dict(read_config() or {}))
             with self._lock:
                 changed = tuple(_diff_keys(self._last_config, new_cfg))
+                prev_snapshot = copy.deepcopy(self._last_config)
                 hooks = list(self._hooks.items())
             applied: list[str] = []
             errors: list[str] = []
+            failed_sections: set[str] = set()
             for name, fn in hooks:
                 try:
                     fn(copy.deepcopy(new_cfg), changed)
                     applied.append(name)
                 except Exception as exc:
                     errors.append(f"{name}: {type(exc).__name__}: {exc}")
+                    failed_sections.add(name)
+            # Update last_config even on partial hook failure so valid sections don't re-fire every 5s.
             if not errors:
                 with self._lock:
                     self._last_config = new_cfg
+            elif len(applied) > 0:
+                updated_cfg = copy.deepcopy(new_cfg)
+                if "spend_circuit_breaker" in failed_sections:
+                    if "spend" in prev_snapshot:
+                        updated_cfg["spend"] = prev_snapshot["spend"]
+                    else:
+                        updated_cfg.pop("spend", None)
+                if "rate_limit_validation" in failed_sections:
+                    if "rate_limit" in prev_snapshot:
+                        updated_cfg["rate_limit"] = prev_snapshot["rate_limit"]
+                    else:
+                        updated_cfg.pop("rate_limit", None)
+                with self._lock:
+                    self._last_config = updated_cfg
             return ReloadReport(
                 reloaded_at=time.time(),
                 changed_keys=changed,
@@ -166,9 +184,61 @@ def _apply_rate_limit(cfg: dict[str, Any], _changed: tuple[str, ...]) -> None:
             raise ValueError(f"rate_limit.{field_name} must be an integer >= {min_val}")
 
 
+def _section_changed(changed: tuple[str, ...], section: str) -> bool:
+    if not changed:
+        return False
+    prefix = f"{section}."
+    return any(k == section or k.startswith(prefix) for k in changed)
+
+
+def _apply_dlp_policy(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
+    if not (_section_changed(changed, "dlp") or _section_changed(changed, "security")):
+        return
+    from openprogram.state import dlp as dlp_mod
+
+    inst = getattr(dlp_mod, "_DEFAULT_DLP_ENGINE", None)
+    if inst is not None:
+        inst.reload()
+
+
+def _apply_hooks_registry(cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
+    if not _section_changed(changed, "hooks"):
+        return
+    from openprogram.runtime.events.shell_hooks import reload_config_hooks
+
+    hooks_cfg = cfg.get("hooks") if isinstance(cfg.get("hooks"), dict) else None
+    reload_config_hooks(hooks_config=hooks_cfg)
+
+
+def _apply_sandbox_policy(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
+    if not _section_changed(changed, "sandbox"):
+        return
+    from openprogram.host import sandbox as sandbox_mod
+    from openprogram.state.config import clear_config_cache
+
+    clear_config_cache()
+    bwrap_probe = getattr(sandbox_mod, "_bwrap_unavailable_reason", None)
+    if hasattr(bwrap_probe, "cache_clear"):
+        bwrap_probe.cache_clear()
+
+
+def _apply_mesh_relays(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
+    if not _section_changed(changed, "mesh"):
+        return
+    from openprogram.operations.worker import control_plane_daemons as cpd
+
+    daemons = getattr(cpd, "_DEFAULT_DAEMONS", None)
+    if daemons is not None:
+        daemons.trigger_mesh_sync()
+
+
 def install_default_reload_hooks(reloader: ConfigReloader) -> None:
     reloader.register_hook("spend_circuit_breaker", _apply_spend_caps)
     reloader.register_hook("rate_limit_validation", _apply_rate_limit)
+    reloader.register_hook("dlp_policy", _apply_dlp_policy)
+    reloader.register_hook("hooks_registry", _apply_hooks_registry)
+    reloader.register_hook("sandbox_policy", _apply_sandbox_policy)
+    reloader.register_hook("mesh_relays", _apply_mesh_relays)
 
 
 _RELOADER_LOCK = threading.Lock()

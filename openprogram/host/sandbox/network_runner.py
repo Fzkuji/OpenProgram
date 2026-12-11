@@ -492,27 +492,49 @@ class ManagedEgressProxy:
 
 
 async def run(payload) -> int:
-    from . import _seatbelt_profile, policy_from_dict, SandboxUnavailable
+    from . import _seatbelt_profile, child_env as _sandbox_child_env, policy_from_dict, SandboxUnavailable
+
     if sys.platform != 'darwin':
-        raise SandboxUnavailable('network domain restrictions currently require macOS')
+        raise SandboxUnavailable('network domain restrictions require macOS Seatbelt proxy confinement')
     policy = policy_from_dict(payload['policy'])
     policy = replace(policy, host_process_info=bool(payload.get('host_process_info')))
     if not policy.network or policy.network_domains is None:
         raise ValueError('managed proxy requires an active domain policy')
+
     token = secrets.token_urlsafe(32)
     proxy = DomainProxy(policy.network_domains, token)
     port = await proxy.start()
     proc = None
     try:
-        profile = _seatbelt_profile(payload['cwd'], policy, proxy_port=port,
-            private_tmp=payload.get('private_tmp', False), allow_subprocesses=payload.get('allow_subprocesses', True))
-        env = dict(os.environ)
         proxy_url = f'http://openprogram:{token}@127.0.0.1:{port}'
-        for key in ('http_proxy', 'https_proxy', 'all_proxy', 'ws_proxy', 'wss_proxy'):
-            env[key] = env[key.upper()] = proxy_url
-        env['no_proxy'] = env['NO_PROXY'] = ''
-        proc = await asyncio.create_subprocess_exec('/usr/bin/sandbox-exec', '-p', profile,
-                    '/bin/bash', '-c', payload['command'], cwd=payload['cwd'], env=env)
+        proxy_env = {
+            'http_proxy': proxy_url,
+            'HTTP_PROXY': proxy_url,
+            'https_proxy': proxy_url,
+            'HTTPS_PROXY': proxy_url,
+            'all_proxy': proxy_url,
+            'ALL_PROXY': proxy_url,
+            'ws_proxy': proxy_url,
+            'WS_PROXY': proxy_url,
+            'wss_proxy': proxy_url,
+            'WSS_PROXY': proxy_url,
+            'no_proxy': '',
+            'NO_PROXY': '',
+        }
+        profile = _seatbelt_profile(
+            payload['cwd'],
+            policy,
+            proxy_port=port,
+            private_tmp=payload.get('private_tmp', False),
+            allow_subprocesses=payload.get('allow_subprocesses', True),
+        )
+        env = _sandbox_child_env(policy, dict(os.environ))
+        env.update(proxy_env)
+        proc = await asyncio.create_subprocess_exec(
+            '/usr/bin/sandbox-exec', '-p', profile, '/bin/bash', '-c', payload['command'],
+            cwd=payload['cwd'],
+            env=env,
+        )
         return await proc.wait()
     finally:
         if proc is not None and proc.returncode is None:
@@ -531,8 +553,9 @@ def main():
     async def entry():
         task = asyncio.current_task()
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, task.cancel)
+        if sys.platform != 'win32':
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, task.cancel)
         try:
             return await run(json.loads(sys.argv[1]))
         except asyncio.CancelledError:

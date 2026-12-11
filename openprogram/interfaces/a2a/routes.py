@@ -120,8 +120,9 @@ def register(app: FastAPI) -> None:
     @router.get("/.well-known/agent.json")
     async def get_public_agent_card(request: Request):
         origin = canonical_origin(request)
+        ver = request.headers.get("a2a-version") or request.query_params.get("version")
         return JSONResponse(
-            build_agent_card(base_url=origin, extended=False),
+            build_agent_card(base_url=origin, extended=False, protocol_version=ver),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -131,8 +132,9 @@ def register(app: FastAPI) -> None:
         if err_resp is not None:
             return err_resp
         origin = canonical_origin(request)
+        ver = request.headers.get("a2a-version") or request.query_params.get("version")
         return JSONResponse(
-            build_agent_card(base_url=origin, extended=True),
+            build_agent_card(base_url=origin, extended=True, protocol_version=ver),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -179,16 +181,38 @@ def register(app: FastAPI) -> None:
         has_invoke = is_owner or authority_has_scope(actor, "a2a:invoke")
         has_read = is_owner or authority_has_scope(actor, "a2a:read")
 
-        resp_obj, sse_gen = await get_a2a_service().handle_rpc(
-            payload,
-            workspace_id=ws_id,
-            org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
-            principal_id=principal_id,
-            is_owner=is_owner,
-            base_url=canonical_origin(request),
-            has_invoke_scope=has_invoke,
-            has_read_scope=has_read,
+        import contextlib
+        from openprogram.state.trace_context import (
+            bind_trace_context,
+            current_traceparent,
+            new_child_span,
+            parse_traceparent,
         )
+
+        # Fallback if A2A router is mounted without SlowRepliesMiddleware
+        with contextlib.ExitStack() as tp_stack:
+            if current_traceparent() is None:
+                parsed_tp = parse_traceparent(request.headers.get("traceparent"))
+                if parsed_tp is not None:
+                    tp_stack.enter_context(
+                        bind_trace_context(
+                            trace_id=parsed_tp[0],
+                            span_id=parsed_tp[1],
+                            tenant_id=principal_id,
+                            workspace_id=ws_id,
+                        )
+                    )
+                    tp_stack.enter_context(new_child_span())
+            resp_obj, sse_gen = await get_a2a_service().handle_rpc(
+                payload,
+                workspace_id=ws_id,
+                org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
+                principal_id=principal_id,
+                is_owner=is_owner,
+                base_url=canonical_origin(request),
+                has_invoke_scope=has_invoke,
+                has_read_scope=has_read,
+            )
         if sse_gen is not None:
             async def _disconnect_aware_sse():
                 try:
@@ -334,6 +358,120 @@ def register(app: FastAPI) -> None:
         except A2AClientError as exc:
             status = 403 if exc.is_ssrf_blocked else 502
             return JSONResponse({"error": str(exc)}, status_code=status)
+
+    def _rpc_error_status(resp_obj: dict[str, Any] | None) -> int:
+        if not isinstance(resp_obj, dict) or "error" not in resp_obj:
+            return 200
+        err = resp_obj.get("error") or {}
+        code = int(err.get("code") or -32603) if isinstance(err, dict) else -32603
+        if code in (-32001, -32602):
+            return 400
+        if code == -32003:
+            return 403
+        if code == -32004:
+            return 404
+        return 500
+
+    @router.post("/api/a2a/messages")
+    async def post_a2a_message_rest(request: Request):
+        from openprogram.state.authority import authority_has_scope, extract_tenant_context, is_scoped_principal
+
+        actor, err_resp = _authorize_a2a(request, required_scope="a2a:invoke")
+        if err_resp is not None:
+            return err_resp
+        assert actor is not None
+        body, parse_err = await _read_json_obj(request)
+        if parse_err is not None:
+            return parse_err
+        assert body is not None
+        is_owner = not is_scoped_principal(actor)
+        ctx = extract_tenant_context(actor)
+        ws_id = str(ctx.get("workspace_id") or "default")
+        org_id = ctx.get("org_id")
+        principal_id = str(ctx.get("principal_id") or "owner/local")
+        method = "message/stream" if bool(body.get("stream")) else "message/send"
+        rpc_payload = {
+            "jsonrpc": "2.0",
+            "id": "rest-1",
+            "method": method,
+            "params": {
+                "message": body.get("message")
+                if isinstance(body.get("message"), dict)
+                else {"role": "user", "parts": [{"kind": "text", "text": str(body.get("text") or "")}]},
+                **({"metadata": body["metadata"]} if isinstance(body.get("metadata"), dict) else {}),
+            },
+        }
+        has_read = is_owner or authority_has_scope(actor, "a2a:read")
+        resp_obj, sse_gen = await get_a2a_service().handle_rpc(
+            rpc_payload,
+            workspace_id=ws_id,
+            org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
+            principal_id=principal_id,
+            is_owner=is_owner,
+            base_url=canonical_origin(request),
+            has_invoke_scope=True,
+            has_read_scope=has_read,
+        )
+        if sse_gen is not None:
+            async def _rest_sse():
+                try:
+                    async for chunk in sse_gen:
+                        if await request.is_disconnected():
+                            break
+                        yield chunk
+                finally:
+                    aclose = getattr(sse_gen, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
+
+            return StreamingResponse(_rest_sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+        return JSONResponse(resp_obj or {}, status_code=_rpc_error_status(resp_obj), headers={"Cache-Control": "no-store"})
+
+    @router.post("/api/a2a/tasks/{task_id}/push-config")
+    @router.get("/api/a2a/tasks/{task_id}/push-config")
+    async def a2a_task_push_config_rest(task_id: str, request: Request):
+        from openprogram.state.authority import (
+            authority_has_scope,
+            extract_tenant_context,
+            is_scoped_principal,
+        )
+
+        need_scope = "a2a:read" if request.method == "GET" else "a2a:invoke"
+        actor, err_resp = _authorize_a2a(request, required_scope=need_scope)
+        if err_resp is not None:
+            return err_resp
+        assert actor is not None
+        is_owner = not is_scoped_principal(actor)
+        ctx = extract_tenant_context(actor)
+        ws_id = str(ctx.get("workspace_id") or "default")
+        org_id = ctx.get("org_id")
+        principal_id = str(ctx.get("principal_id") or "owner/local")
+        has_invoke = is_owner or authority_has_scope(actor, "a2a:invoke")
+        has_read = is_owner or authority_has_scope(actor, "a2a:read")
+        if request.method == "GET":
+            rpc_payload = {"jsonrpc": "2.0", "id": "rest-push", "method": "tasks/pushNotificationConfig/list", "params": {"id": task_id}}
+        else:
+            body, parse_err = await _read_json_obj(request)
+            if parse_err is not None:
+                return parse_err
+            assert body is not None
+            rpc_payload = {
+                "jsonrpc": "2.0",
+                "id": "rest-push",
+                "method": "tasks/pushNotificationConfig/set",
+                "params": {"id": task_id, "pushNotificationConfig": body},
+            }
+        resp_obj, _ = await get_a2a_service().handle_rpc(
+            rpc_payload,
+            workspace_id=ws_id,
+            org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
+            principal_id=principal_id,
+            is_owner=is_owner,
+            base_url=canonical_origin(request),
+            has_invoke_scope=has_invoke,
+            has_read_scope=has_read,
+        )
+        return JSONResponse(resp_obj or {}, status_code=_rpc_error_status(resp_obj), headers={"Cache-Control": "no-store"})
 
     @router.get("/api/mcp/elicitations")
     async def list_mcp_elicitations(request: Request):

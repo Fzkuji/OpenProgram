@@ -35,10 +35,18 @@ def _require_project_owner(
     *,
     scope: str = "projects:write",
     project_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    from openprogram.interfaces.server.rbac import authorize_route_actor
+    from openprogram.interfaces.server.rbac import (
+        authorize_route_actor,
+        resolve_project_workspace_id,
+    )
 
-    actor, _, err_code = authorize_route_actor(request, scope, workspace_id=project_id)
+    if workspace_id is not None:
+        eff_ws = str(workspace_id or "").strip() or "default"
+    else:
+        eff_ws = resolve_project_workspace_id(project_id) if project_id is not None else None
+    actor, _, err_code = authorize_route_actor(request, scope, workspace_id=eff_ws)
     if err_code == 401:
         return None, JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
     if err_code == 403 or actor is None:
@@ -129,7 +137,10 @@ def register(app) -> None:
     router = APIRouter()
 
     @router.get("/api/projects/logo-capabilities")
-    async def get_logo_capabilities():
+    async def get_logo_capabilities(request: Request):
+        _, auth_err = _require_project_owner(request, scope="projects:read")
+        if auth_err is not None:
+            return auth_err
         if (
             available_image_models is _project_logo_mod.available_image_models
             and default_image_model is _project_logo_mod.default_image_model
@@ -154,6 +165,13 @@ def register(app) -> None:
 
     @router.post("/api/projects/logos/generate-all")
     async def post_generate_all_logos(request: Request):
+        actor, auth_err = _require_project_owner(request, scope="projects:write")
+        if auth_err is not None:
+            return auth_err
+        from openprogram.state.authority import is_scoped_principal
+
+        if is_scoped_principal(actor) and "*" not in (actor.get("scopes") or ()):
+            return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
         try:
             body = await _json_body(request)
         except ValueError as exc:
@@ -182,7 +200,10 @@ def register(app) -> None:
             )
 
     @router.get("/api/projects/{project_id}/logo")
-    async def get_project_logo(project_id: str, v: str = ""):
+    async def get_project_logo(project_id: str, request: Request, v: str = ""):
+        _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
         found = await asyncio.to_thread(project_store.read_project_logo, project_id)
         if found is None:
             return JSONResponse({"error": "project logo not found"}, status_code=404)
@@ -205,6 +226,9 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/logo/generate")
     async def post_generate_project_logo(project_id: str, request: Request):
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
         try:
             body = await _json_body(request)
         except ValueError as exc:
@@ -242,7 +266,10 @@ def register(app) -> None:
         return JSONResponse(payload)
 
     @router.delete("/api/projects/{project_id}/logo")
-    async def delete_project_logo(project_id: str):
+    async def delete_project_logo(project_id: str, request: Request):
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
         from openprogram.interfaces.server.websocket_actions.project import (
             _project_dict,
             _projects_changed,
@@ -332,7 +359,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/work-board/items", openapi_extra=_openapi_body(WorkBoardItemCreateRequest))
     async def post_work_board_item(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -371,7 +398,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/work-board/items/{item_id}/claim", openapi_extra=_openapi_body(WorkBoardClaimRequest))
     async def post_work_board_claim(project_id: str, item_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -403,7 +430,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/work-board/items/{item_id}/transition", openapi_extra=_openapi_body(WorkBoardTransitionRequest))
     async def post_work_board_transition(project_id: str, item_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -444,7 +471,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/work-board/reclaim")
     async def post_work_board_reclaim(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
 
@@ -477,7 +504,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/team/members", openapi_extra=_openapi_body(TeamMemberRegisterRequest))
     async def post_team_member(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -515,7 +542,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/team/assign", openapi_extra=_openapi_body(TeamAssignRequest))
     async def post_team_assign(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -548,7 +575,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/team/handoff", openapi_extra=_openapi_body(TeamHandoffRequest))
     async def post_team_handoff(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -588,7 +615,7 @@ def register(app) -> None:
 
     @router.post("/api/projects/{project_id}/team/messages", openapi_extra=_openapi_body(TeamMessageCreateRequest))
     async def post_team_message(project_id: str, request: Request):
-        _, auth_err = _require_project_owner(request)
+        _, auth_err = _require_project_owner(request, project_id=project_id)
         if auth_err is not None:
             return auth_err
         try:
@@ -640,7 +667,7 @@ def register(app) -> None:
 
     @router.post("/api/workspaces/{workspace_id}/purge", openapi_extra=_openapi_body(WorkspacePurgeRequest))
     async def post_workspace_purge(workspace_id: str, request: Request):
-        actor, auth_err = _require_project_owner(request, scope="projects:write", project_id=workspace_id)
+        actor, auth_err = _require_project_owner(request, scope="projects:write", workspace_id=workspace_id)
         if auth_err is not None:
             return auth_err
         role = str((actor or {}).get("role") or "owner").lower()

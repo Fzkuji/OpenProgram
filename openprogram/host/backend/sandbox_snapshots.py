@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import queue
 import selectors
 import shutil
 import signal
@@ -44,6 +45,20 @@ _SNAPSHOT_MIGRATIONS = (
             "execution_id TEXT, "
             "checkpoint_id TEXT, "
             "created_at REAL NOT NULL, "
+            "metadata_json TEXT NOT NULL DEFAULT '{}');"
+            "CREATE INDEX IF NOT EXISTS idx_sandbox_snap_exec ON sandbox_snapshots(execution_id, created_at DESC);"
+            "CREATE INDEX IF NOT EXISTS idx_sandbox_snap_ckpt ON sandbox_snapshots(execution_id, checkpoint_id, created_at DESC);"
+        ),
+        sql_postgres=(
+            "CREATE TABLE IF NOT EXISTS sandbox_snapshots ("
+            "snapshot_id TEXT PRIMARY KEY, "
+            "backend_id TEXT NOT NULL, "
+            "source_ref TEXT NOT NULL, "
+            "artifact_ref TEXT NOT NULL, "
+            "parent_snapshot_id TEXT, "
+            "execution_id TEXT, "
+            "checkpoint_id TEXT, "
+            "created_at DOUBLE PRECISION NOT NULL, "
             "metadata_json TEXT NOT NULL DEFAULT '{}');"
             "CREATE INDEX IF NOT EXISTS idx_sandbox_snap_exec ON sandbox_snapshots(execution_id, created_at DESC);"
             "CREATE INDEX IF NOT EXISTS idx_sandbox_snap_ckpt ON sandbox_snapshots(execution_id, checkpoint_id, created_at DESC);"
@@ -403,6 +418,40 @@ class LocalCowSandboxDriver:
             "cow_mode": cow_mode,
         }
 
+    def restore(self, snapshot_dir: str | Path, target_dir: str | Path) -> str:
+        """Restore ``target_dir`` contents safely from ``snapshot_dir`` via atomic CoW stage-and-swap."""
+        src = Path(snapshot_dir).resolve()
+        dst = Path(target_dir).resolve()
+        if not src.is_dir():
+            raise FileNotFoundError(f"snapshot directory not found: {src}")
+        if src == dst or src.is_relative_to(dst) or dst.is_relative_to(src):
+            raise ValueError(f"refusing destructive nested snapshot restore ({src} -> {dst})")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        suffix = uuid.uuid4().hex[:8]
+        staging = dst.parent / f".restore_tmp_{dst.name}_{suffix}"
+        backup = dst.parent / f".restore_bak_{dst.name}_{suffix}"
+        try:
+            mode = self._clone_tree(src, staging, system_name=self._system)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        had_dst = dst.exists()
+        try:
+            if had_dst:
+                os.replace(dst, backup)
+            os.replace(staging, dst)
+        except Exception:
+            if had_dst and backup.exists() and not dst.exists():
+                try:
+                    os.replace(backup, dst)
+                except OSError:
+                    pass
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        if had_dst and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        return mode
+
     def fork(
         self,
         snapshot_dir: str | Path,
@@ -437,6 +486,115 @@ class LocalCowSandboxDriver:
         }
 
 
+class CowWarmForkPool:
+    """Pre-forked APFS/reflink CoW worktree pool for sub-millisecond speculative branching."""
+
+    def __init__(
+        self,
+        base_dir: str | Path,
+        *,
+        pool_size: int = 2,
+        staging_root: str | Path | None = None,
+        driver: LocalCowSandboxDriver | None = None,
+    ) -> None:
+        self.base_dir = Path(base_dir).resolve()
+        if not self.base_dir.is_dir():
+            raise FileNotFoundError(f"base directory not found: {self.base_dir}")
+        self.pool_size = max(1, min(8, int(pool_size)))
+        self._driver = driver or LocalCowSandboxDriver()
+        if staging_root is not None:
+            self.staging_root = Path(staging_root).resolve()
+            self.staging_root.mkdir(parents=True, exist_ok=True)
+            self._owns_root = False
+        else:
+            import tempfile
+
+            self.staging_root = Path(tempfile.mkdtemp(prefix="op_cow_pool_")).resolve()
+            self._owns_root = True
+        if (
+            self.staging_root == self.base_dir
+            or self.staging_root.is_relative_to(self.base_dir)
+            or self.base_dir.is_relative_to(self.staging_root)
+        ):
+            raise ValueError("staging_root and base_dir cannot be identical or nested")
+        self._lock = threading.Lock()
+        self._ready: list[Path] = []
+        self._checked_out: set[Path] = set()
+        self._closed = False
+
+    def _spawn_fork(self) -> Path:
+        target = self.staging_root / f"fork_{uuid.uuid4().hex[:12]}"
+        self._driver.clone_directory(self.base_dir, target)
+        return target
+
+    def warm(self) -> int:
+        created = 0
+        with self._lock:
+            if self._closed:
+                return 0
+            needed = max(0, self.pool_size - len(self._ready))
+        for _ in range(needed):
+            fork_dir = self._spawn_fork()
+            keep = False
+            with self._lock:
+                if not self._closed and len(self._ready) < self.pool_size:
+                    self._ready.append(fork_dir)
+                    created += 1
+                    keep = True
+            if not keep:
+                shutil.rmtree(fork_dir, ignore_errors=True)
+        return created
+
+    def acquire(self) -> Path:
+        fork_dir: Path | None = None
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("CowWarmForkPool is closed")
+            if self._ready:
+                fork_dir = self._ready.pop(0)
+        if fork_dir is None:
+            fork_dir = self._spawn_fork()
+        with self._lock:
+            self._checked_out.add(fork_dir)
+        return fork_dir
+
+    def release(self, fork_dir: str | Path, *, refill: bool = False) -> None:
+        resolved = Path(fork_dir).resolve()
+        with self._lock:
+            self._checked_out.discard(resolved)
+        if resolved != self.staging_root and resolved.is_relative_to(self.staging_root):
+            shutil.rmtree(resolved, ignore_errors=True)
+        if refill:
+            with self._lock:
+                is_closed = self._closed
+            if not is_closed:
+                self.warm()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            pending = list(self._ready) + list(self._checked_out)
+            self._ready.clear()
+            self._checked_out.clear()
+        for p in pending:
+            if p != self.staging_root and p.is_relative_to(self.staging_root):
+                shutil.rmtree(p, ignore_errors=True)
+        if self._owns_root:
+            shutil.rmtree(self.staging_root, ignore_errors=True)
+
+    async def awarm(self) -> int:
+        return await asyncio.to_thread(self.warm)
+
+    async def aacquire(self) -> Path:
+        return await asyncio.to_thread(self.acquire)
+
+    async def arelease(self, fork_dir: str | Path, *, refill: bool = False) -> None:
+        await asyncio.to_thread(self.release, fork_dir, refill=refill)
+
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self.close)
+
+
 class PtySessionStream:
     """Async-safe interactive PTY stream wrapper (all blocking I/O runs via ``asyncio.to_thread``)."""
 
@@ -460,6 +618,9 @@ class PtySessionStream:
         self.rows = max(4, int(rows))
         self._master_fd: int | None = None
         self._proc: subprocess.Popen[bytes] | None = None
+        self._pipe_queue: queue.Queue[bytes | None] | None = None
+        self._pipe_buf = bytearray()
+        self._pipe_reader_thread: threading.Thread | None = None
         self._io_lock = threading.Lock()
         self._reader_done = threading.Condition(self._io_lock)
         self._active_readers = 0
@@ -519,6 +680,39 @@ class PtySessionStream:
                 creationflags=no_window_creation_flags(),
             )
             self._master_fd = None
+            pq: queue.Queue[bytes | None] = queue.Queue(maxsize=128)
+            self._pipe_queue = pq
+
+            def _pump_pipe_stdout() -> None:
+                proc = self._proc
+                stdout = proc.stdout if proc is not None else None
+                if stdout is None:
+                    pq.put(None)
+                    return
+                try:
+                    fd = stdout.fileno()
+                    while not self._closed:
+                        chunk = os.read(fd, 4096)
+                        if not chunk:
+                            break
+                        while not self._closed:
+                            try:
+                                pq.put(chunk, timeout=0.1)
+                                break
+                            except queue.Full:
+                                continue
+                except (OSError, ValueError):
+                    _log.debug("PTY pipe reader stopped", exc_info=True)
+                finally:
+                    with self._io_lock:
+                        try:
+                            pq.put(None, timeout=0.1)
+                        except queue.Full:
+                            _log.debug("PTY pipe queue full on EOF")
+
+            t = threading.Thread(target=_pump_pipe_stdout, name="pty-pipe-reader", daemon=True)
+            t.start()
+            self._pipe_reader_thread = t
 
     async def start(self) -> None:
         await asyncio.to_thread(self._start_sync)
@@ -553,15 +747,39 @@ class PtySessionStream:
         with self._io_lock:
             if self._closed:
                 return b""
-            fd: int | None = None
-            if self._master_fd is not None:
+            limit = max(1, int(max_bytes))
+            if self._master_fd is None and self._pipe_queue is not None:
+                if self._pipe_buf:
+                    out = bytes(self._pipe_buf[:limit])
+                    del self._pipe_buf[:limit]
+                    return out
+                pq = self._pipe_queue
+                fd = None
+            else:
+                pq = None
                 fd = self._master_fd
-            elif self._proc is not None and self._proc.stdout is not None:
-                fd = self._proc.stdout.fileno()
-            if fd is None:
-                return b""
+                if fd is None:
+                    return b""
             self._active_readers += 1
         try:
+            if pq is not None:
+                try:
+                    item = pq.get(timeout=max(0.0, float(timeout_s)))
+                except queue.Empty:
+                    return b""
+                if item is None:
+                    with self._io_lock:
+                        try:
+                            pq.put_nowait(None)
+                        except queue.Full:
+                            _log.debug("PTY pipe queue already full at EOF")
+                    return b""
+                if len(item) <= limit:
+                    return item
+                with self._io_lock:
+                    self._pipe_buf.extend(item[limit:])
+                return item[:limit]
+            assert fd is not None
             selector = selectors.DefaultSelector()
             try:
                 selector.register(fd, selectors.EVENT_READ)
@@ -573,7 +791,7 @@ class PtySessionStream:
             if not events or self._closed:
                 return b""
             try:
-                return os.read(fd, max(1, int(max_bytes)))
+                return os.read(fd, limit)
             except OSError as exc:
                 if exc.errno in {errno.EIO, errno.EBADF}:
                     return b""
@@ -660,6 +878,7 @@ class PtySessionStream:
 
 
 __all__ = [
+    "CowWarmForkPool",
     "LocalCowSandboxDriver",
     "PtySessionStream",
     "SandboxSnapshot",

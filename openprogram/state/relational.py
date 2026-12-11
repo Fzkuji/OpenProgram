@@ -13,7 +13,7 @@ import re
 import sqlite3
 import threading
 import time
-from typing import Any, Iterator, Literal, Sequence
+from typing import Any, Iterable, Iterator, Literal, Sequence
 
 _log = logging.getLogger(__name__)
 
@@ -22,6 +22,14 @@ _PRAGMA_RE = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
 _JSONB_HINT_RE = re.compile(r"/\*\s*jsonb\s*\*/", re.IGNORECASE)
 _JSONB_FOLLOW_TEXT_RE = re.compile(r"\s*TEXT\b", re.IGNORECASE)
 _MISSING = object()
+_SAFE_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validate_identifier(name: str) -> str:
+    clean = str(name or "").strip()
+    if not _SAFE_SQL_IDENTIFIER_RE.fullmatch(clean):
+        raise ValueError(f"invalid SQL identifier: {name!r}")
+    return clean
 
 
 def jsonb_value(raw: Any, default: Any = None) -> Any:
@@ -130,6 +138,9 @@ class _CursorProxy:
         rows = fn() or ()
         return [w for r in rows if (w := self._wrap(r)) is not None]
 
+    def __iter__(self) -> Iterator[RowProxy]:
+        return iter(self.fetchall())
+
 
 class _MaterializedCursorProxy:
     """Cursor wrapper holding materialized rows so pooled connections return immediately."""
@@ -160,6 +171,9 @@ class _MaterializedCursorProxy:
         self._idx = len(self._rows)
         return rest
 
+    def __iter__(self) -> Iterator[RowProxy]:
+        return iter(self.fetchall())
+
 
 class _NoOpCursor:
     rowcount: int = 0
@@ -170,6 +184,9 @@ class _NoOpCursor:
 
     def fetchall(self) -> list[RowProxy]:
         return []
+
+    def __iter__(self) -> Iterator[RowProxy]:
+        return iter(())
 
 
 def _rewrite_unquoted_pg_segment(seg: str) -> str:
@@ -510,6 +527,9 @@ class RelationalStore:
         store_name: str = "default",
         sqlite_lock_max_retries: int | None = None,
         sqlite_lock_base_delay_s: float = 0.015,
+        read_dsn: str | None = None,
+        read_pool: Any = None,
+        read_your_writes_window_s: float = 2.0,
     ) -> None:
         self.dialect: Literal["sqlite", "postgres"] = (
             "postgres" if str(dialect or "").strip().lower() == "postgres" else "sqlite"
@@ -522,6 +542,10 @@ class RelationalStore:
         self._sqlite_lock_retries = 0
         self._pg_pool_retries = 0
         self._pg_reconnects = 0
+        self._read_ro_hits = 0
+        self._read_primary_fallbacks = 0
+        self._last_write_mono = 0.0
+        self._ryw_window_s = max(0.0, float(read_your_writes_window_s))
         self._sqlite_lock_max_retries = (
             max(0, min(10, int(sqlite_lock_max_retries)))
             if sqlite_lock_max_retries is not None
@@ -536,6 +560,9 @@ class RelationalStore:
         self._tx_depth = 0
         self._pool: Any = None
         self._owns_pool = False
+        self._read_pool: Any = read_pool
+        self._owns_read_pool = False
+        self._read_dsn: str | None = None
         self._conn: Any = None
         self._dsn: str | None = None
         self._tx_local = _TxState()
@@ -599,6 +626,20 @@ class RelationalStore:
                 if stmt_ms > 0:
                     conn_opts["options"] = f"-c statement_timeout={stmt_ms}"
                 self._conn = psycopg.connect(eff_dsn, **conn_opts)
+            if self._read_pool is None:
+                eff_ro = (read_dsn if read_dsn is not None else os.environ.get("OPENPROGRAM_POSTGRES_READ_DSN", "")).strip()
+                if eff_ro and eff_ro != eff_dsn:
+                    self._read_dsn = eff_ro
+                    if share_pool:
+                        ro_pool = _get_shared_pg_pool(eff_ro, min_size=min_sz, max_size=max_sz, timeout_s=timeout)
+                        if ro_pool is not None:
+                            self._read_pool = ro_pool
+                            self._owns_read_pool = False
+                    else:
+                        ro_pool = _open_pg_pool(eff_ro, min_size=min_sz, max_size=max_sz, timeout_s=timeout)
+                        if ro_pool is not None:
+                            self._read_pool = ro_pool
+                            self._owns_read_pool = True
 
         self._ensure_migration_table()
 
@@ -701,6 +742,9 @@ class RelationalStore:
         if self.dialect == "postgres" and _PRAGMA_RE.match(sql):
             return _NoOpCursor()
         prepared = self._prepare(sql)
+        stripped_op = prepared.lstrip().upper()
+        if stripped_op.startswith(("INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "TRUNCATE", "MERGE")):
+            self._last_write_mono = time.monotonic()
 
         if self._pool is not None:
             tx = self._tx_local
@@ -800,6 +844,85 @@ class RelationalStore:
 
     def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[RowProxy]:
         return self.execute(sql, params).fetchall()
+
+    def _can_use_read_replica(self) -> bool:
+        if self.dialect != "postgres" or self._read_pool is None:
+            return False
+        tx = self._tx_local
+        if int(getattr(tx, "depth", 0)) > 0 or getattr(tx, "conn", None) is not None or self._in_tx:
+            return False
+        return (time.monotonic() - self._last_write_mono) >= self._ryw_window_s
+
+    def _execute_ro(self, sql: str, params: Sequence[Any] = ()) -> _MaterializedCursorProxy | _CursorProxy | _NoOpCursor:
+        if self._can_use_read_replica():
+            prepared = self._prepare(sql)
+            try:
+                with self._read_pool.connection() as conn:
+                    res = self._materialize_on_conn(conn, prepared, params, "postgres")
+                with self._stats_lock:
+                    self._read_ro_hits += 1
+                return res
+            except Exception:
+                _log.debug("read-replica query falling back to primary (store=%s)", self.store_name, exc_info=True)
+        with self._stats_lock:
+            self._read_primary_fallbacks += 1
+        return self.execute(sql, params)
+
+    def fetchone_ro(self, sql: str, params: Sequence[Any] = ()) -> RowProxy | None:
+        """Fetch one read-only row via read-replica when eligible (respecting RYW window)."""
+        return self._execute_ro(sql, params).fetchone()
+
+    def fetchall_ro(self, sql: str, params: Sequence[Any] = ()) -> list[RowProxy]:
+        """Fetch all read-only rows via read-replica when eligible (respecting RYW window)."""
+        return self._execute_ro(sql, params).fetchall()
+
+    def pool_stats(self) -> dict[str, Any]:
+        with self._stats_lock:
+            out: dict[str, Any] = {
+                "dialect": self.dialect,
+                "store_name": self.store_name,
+                "has_primary_pool": bool(self._pool is not None),
+                "has_read_replica": bool(self._read_pool is not None),
+                "read_ro_hits": self._read_ro_hits,
+                "read_primary_fallbacks": self._read_primary_fallbacks,
+                "sqlite_lock_retries": self._sqlite_lock_retries,
+                "pg_pool_retries": self._pg_pool_retries,
+                "pg_reconnects": self._pg_reconnects,
+            }
+        for label, pool in (("primary_pool", self._pool), ("read_pool", self._read_pool)):
+            if pool is not None:
+                stats_fn = getattr(pool, "get_stats", None)
+                if callable(stats_fn):
+                    try:
+                        out[label] = stats_fn()
+                    except Exception:
+                        _log.debug("%s get_stats failed", label, exc_info=True)
+        return out
+
+    def executemany(self, sql: str, seq_of_params: Iterable[Sequence[Any]]) -> _NoOpCursor:
+        rows = list(seq_of_params)
+        if not rows:
+            return _NoOpCursor()
+        in_tx = (
+            int(getattr(self._tx_local, "depth", 0)) > 0
+            if self._pool is not None
+            else self._in_tx
+        )
+        total = 0
+        if in_tx:
+            for params in rows:
+                cur = self.execute(sql, params)
+                if cur.rowcount > 0:
+                    total += cur.rowcount
+        else:
+            with self.transaction():
+                for params in rows:
+                    cur = self.execute(sql, params)
+                    if cur.rowcount > 0:
+                        total += cur.rowcount
+        res = _NoOpCursor()
+        res.rowcount = total
+        return res
 
     def executescript(self, script: str) -> None:
         if self._closed:
@@ -1129,6 +1252,70 @@ class RelationalStore:
                     _run_migrations()
         return applied_now
 
+    @contextlib.contextmanager
+    def tenant_scope(
+        self,
+        *,
+        workspace_id: str | None = None,
+        org_id: str | None = None,
+    ) -> Iterator[None]:
+        """Bind transaction-local Postgres tenant settings (``app.workspace_id`` / ``app.org_id``) for RLS."""
+        with self.transaction():
+            prev_ws: str | None = None
+            prev_org: str | None = None
+            if self.dialect == "postgres":
+                if workspace_id is not None:
+                    row = self.fetchone("SELECT current_setting('app.workspace_id', true) AS v")
+                    prev_ws = str(row["v"]) if row and row["v"] is not None else ""
+                    self.execute("SELECT set_config('app.workspace_id', ?, true)", (str(workspace_id),))
+                if org_id is not None:
+                    row = self.fetchone("SELECT current_setting('app.org_id', true) AS v")
+                    prev_org = str(row["v"]) if row and row["v"] is not None else ""
+                    self.execute("SELECT set_config('app.org_id', ?, true)", (str(org_id),))
+            try:
+                yield
+            finally:
+                if self.dialect == "postgres":
+                    if prev_ws is not None:
+                        with contextlib.suppress(Exception):
+                            self.execute("SELECT set_config('app.workspace_id', ?, true)", (prev_ws,))
+                    if prev_org is not None:
+                        with contextlib.suppress(Exception):
+                            self.execute("SELECT set_config('app.org_id', ?, true)", (prev_org,))
+
+    def ensure_tenant_rls(
+        self,
+        table: str,
+        *,
+        column: str = "workspace_id",
+        setting: str = "app.workspace_id",
+        allow_empty_setting: bool = True,
+    ) -> bool:
+        """Enable idempotent PostgreSQL Row-Level Security policy on ``table`` (no-op on SQLite)."""
+        if self.dialect != "postgres":
+            return False
+        tbl = _validate_identifier(table)
+        col = _validate_identifier(column)
+        setting_name = str(setting or "").strip()
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*", setting_name):
+            raise ValueError(f"invalid PostgreSQL setting name: {setting!r}")
+        policy_name = f"{tbl}_{col}_rls"
+        empty_clause = (
+            f"COALESCE(current_setting('{setting_name}', true), '') = '' OR "
+            if allow_empty_setting
+            else ""
+        )
+        expr = f"({empty_clause}{col} = current_setting('{setting_name}', true))"
+        with self.transaction():
+            self.execute(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY")
+            existing = self.fetchone(
+                "SELECT 1 FROM pg_policies WHERE tablename = ? AND policyname = ? LIMIT 1",
+                (tbl, policy_name),
+            )
+            if existing is None:
+                self.execute(f"CREATE POLICY {policy_name} ON {tbl} USING {expr} WITH CHECK {expr}")
+        return True
+
     def health_check(self) -> dict[str, Any]:
         row = self.fetchone("SELECT 1 AS ok")
         with self._stats_lock:
@@ -1158,6 +1345,10 @@ class RelationalStore:
             if self._closed:
                 return
             self._closed = True
+            if self._read_pool is not None and self._owns_read_pool:
+                close_ro = getattr(self._read_pool, "close", None)
+                if callable(close_ro):
+                    close_ro()
             if self._pool is not None:
                 if self._owns_pool:
                     close_pool = getattr(self._pool, "close", None)

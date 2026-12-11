@@ -7,14 +7,32 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import math
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 import uuid
 
-from openprogram.state.envelope import resolve_master_key
+_log = logging.getLogger(__name__)
+_AUDIT_HOOK_LOCK = threading.Lock()
+_AUDIT_ENTRY_HOOKS: list[Callable[["AuditChainEntry"], None]] = []
+
+
+def register_audit_entry_hook(hook: Callable[["AuditChainEntry"], None]) -> None:
+    """Register an idempotent process-wide callback notified after every appended audit entry."""
+    with _AUDIT_HOOK_LOCK:
+        if all(existing is not hook for existing in _AUDIT_ENTRY_HOOKS):
+            _AUDIT_ENTRY_HOOKS.append(hook)
+
+
+def unregister_audit_entry_hook(hook: Callable[["AuditChainEntry"], None]) -> None:
+    """Remove a previously registered audit entry callback."""
+    with _AUDIT_HOOK_LOCK:
+        _AUDIT_ENTRY_HOOKS[:] = [existing for existing in _AUDIT_ENTRY_HOOKS if existing is not hook]
+
+from openprogram.state.envelope import resolve_keyring, resolve_master_key
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 _AUDIT_MIGRATIONS = (
@@ -49,6 +67,12 @@ _AUDIT_MIGRATIONS = (
             "updated_at REAL NOT NULL);"
         ),
     ),
+    SchemaMigration(
+        version=2,
+        description="add key_id column to audit_chain for multi-key verification",
+        sql_sqlite="ALTER TABLE audit_chain ADD COLUMN key_id TEXT NOT NULL DEFAULT '';",
+        sql_postgres="ALTER TABLE audit_chain ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT '';",
+    ),
 )
 
 
@@ -67,6 +91,25 @@ class AuditChainEntry:
     prev_hash: str
     entry_hash: str
     hmac_sig: str
+    key_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "event_id": self.event_id,
+            "ts": self.ts,
+            "category": self.category,
+            "action": self.action,
+            "actor_principal": self.actor_principal,
+            "workspace_id": self.workspace_id,
+            "resource": self.resource,
+            "outcome": self.outcome,
+            "metadata": dict(self.metadata),
+            "prev_hash": self.prev_hash,
+            "entry_hash": self.entry_hash,
+            "hmac_sig": self.hmac_sig,
+            "key_id": self.key_id,
+        }
 
 
 @dataclass(frozen=True)
@@ -130,26 +173,41 @@ class AuditChainStore:
         self._store = store or open_relational_store("audit_chain", self.path)
         self._store.apply_migrations("audit_chain", _AUDIT_MIGRATIONS)
 
-    def _signing_key(self) -> bytes:
-        if self._explicit_key is not None:
-            return self._explicit_key
+    def _resolve_key_state_dir(self) -> Path:
         if self._state_dir_override is not None:
-            _, key = resolve_master_key(self._state_dir_override)
-            return key
+            return self._state_dir_override
         import os
 
         if os.environ.get("OPENPROGRAM_DATA_DIR"):
             from openprogram.state.paths import get_state_dir
 
-            _, key = resolve_master_key(get_state_dir())
-            return key
-        target = self.path.parent.parent if self.path.parent.name == "audit" else self.path.parent
-        _, key = resolve_master_key(target)
+            return get_state_dir()
+        return self.path.parent.parent if self.path.parent.name == "audit" else self.path.parent
+
+    def _signing_key_with_id(self) -> tuple[str, bytes]:
+        if self._explicit_key is not None:
+            return "", self._explicit_key
+        return resolve_master_key(self._resolve_key_state_dir())
+
+    def _signing_key(self) -> bytes:
+        _, key = self._signing_key_with_id()
         return key
+
+    def _verification_keyring(self) -> tuple[str, dict[str, bytes]]:
+        if self._explicit_key is not None:
+            return "", {"": self._explicit_key}
+        return resolve_keyring(self._resolve_key_state_dir())
 
     def close(self) -> None:
         with self._lock:
             self._store.close()
+
+    @staticmethod
+    def _row_key_id(row: Any) -> str:
+        try:
+            return str(row["key_id"] or "")
+        except (KeyError, IndexError, TypeError):
+            return ""
 
     @staticmethod
     def _row_to_entry(row: Any) -> AuditChainEntry:
@@ -171,6 +229,7 @@ class AuditChainStore:
             prev_hash=str(row["prev_hash"]),
             entry_hash=str(row["entry_hash"]),
             hmac_sig=str(row["hmac_sig"]),
+            key_id=AuditChainStore._row_key_id(row),
         )
 
     def append(
@@ -197,7 +256,7 @@ class AuditChainStore:
             else raw_meta
         )
         meta_json = json.dumps(clean_meta, ensure_ascii=False, sort_keys=True, default=str)
-        sig_key = self._signing_key()
+        sig_kid, sig_key = self._signing_key_with_id()
         with self._lock:
             with self._store.transaction():
                 if self._store.dialect == "postgres":
@@ -218,13 +277,18 @@ class AuditChainStore:
                     metadata_json=meta_json,
                     prev_hash=prev_hash,
                 )
-                hmac_sig = hmac.new(sig_key, entry_hash.encode("ascii"), hashlib.sha256).hexdigest()
+                hmac_payload = (
+                    f"{sig_kid}:{entry_hash}".encode("ascii")
+                    if sig_kid
+                    else entry_hash.encode("ascii")
+                )
+                hmac_sig = hmac.new(sig_key, hmac_payload, hashlib.sha256).hexdigest()
                 cur = self._store.execute(
                     """
                     INSERT INTO audit_chain (
                         event_id, ts, category, action, actor_principal, workspace_id,
-                        resource, outcome, metadata_json, prev_hash, entry_hash, hmac_sig
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        resource, outcome, metadata_json, prev_hash, entry_hash, hmac_sig, key_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     RETURNING seq
                     """,
                     (
@@ -240,11 +304,12 @@ class AuditChainStore:
                         prev_hash,
                         entry_hash,
                         hmac_sig,
+                        sig_kid,
                     ),
                 )
                 seq_row = cur.fetchone()
                 seq = int(seq_row["seq"]) if seq_row is not None else int(cur.lastrowid or 0)
-        return AuditChainEntry(
+        entry = AuditChainEntry(
             seq=seq,
             event_id=event_id,
             ts=stamp,
@@ -258,7 +323,16 @@ class AuditChainStore:
             prev_hash=prev_hash,
             entry_hash=entry_hash,
             hmac_sig=hmac_sig,
+            key_id=sig_kid,
         )
+        with _AUDIT_HOOK_LOCK:
+            hooks = list(_AUDIT_ENTRY_HOOKS)
+        for hook in hooks:
+            try:
+                hook(entry)
+            except Exception:
+                _log.debug("audit entry hook failed", exc_info=True)
+        return entry
 
     def query(
         self,
@@ -291,11 +365,12 @@ class AuditChainStore:
             return [self._row_to_entry(r) for r in rows]
 
     def verify_chain(self) -> AuditVerifyResult:
-        sig_key = self._signing_key()
+        active_kid, keyring = self._verification_keyring()
         with self._lock:
             rows = self._store.fetchall("SELECT * FROM audit_chain ORDER BY seq ASC")
         expected_prev = _GENESIS_HASH
         checked = 0
+        seen_v2 = False
         for row in rows:
             checked += 1
             seq = int(row["seq"])
@@ -315,9 +390,52 @@ class AuditChainStore:
             )
             if not hmac.compare_digest(recomputed, str(row["entry_hash"])):
                 return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="entry_hash_mismatch")
-            expected_sig = hmac.new(sig_key, recomputed.encode("ascii"), hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(expected_sig, str(row["hmac_sig"])):
-                return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="hmac_sig_mismatch")
+            got_sig = str(row["hmac_sig"])
+            row_kid = self._row_key_id(row)
+            if self._explicit_key is not None:
+                if seen_v2 and not row_kid:
+                    return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="key_id_downgrade")
+                if row_kid:
+                    seen_v2 = True
+                payload_sig = (
+                    f"{row_kid}:{recomputed}".encode("ascii")
+                    if row_kid
+                    else recomputed.encode("ascii")
+                )
+                expected_sig = hmac.new(self._explicit_key, payload_sig, hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(expected_sig, got_sig):
+                    return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="hmac_sig_mismatch")
+            else:
+                if row_kid:
+                    seen_v2 = True
+                    key_bytes = keyring.get(row_kid)
+                    if key_bytes is None:
+                        return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="unknown_key_id")
+                    expected_sig = hmac.new(
+                        key_bytes,
+                        f"{row_kid}:{recomputed}".encode("ascii"),
+                        hashlib.sha256,
+                    ).hexdigest()
+                    if not hmac.compare_digest(expected_sig, got_sig):
+                        return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="hmac_sig_mismatch")
+                else:
+                    if seen_v2:
+                        return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="key_id_downgrade")
+                    # v1 legacy rows without recorded key_id (only valid before any v2 key_id row).
+                    matched = False
+                    if active_kid and active_kid in keyring:
+                        cand_sig = hmac.new(keyring[active_kid], recomputed.encode("ascii"), hashlib.sha256).hexdigest()
+                        matched = hmac.compare_digest(cand_sig, got_sig)
+                    if not matched:
+                        for kid, kb in keyring.items():
+                            if kid == active_kid:
+                                continue
+                            cand_sig = hmac.new(kb, recomputed.encode("ascii"), hashlib.sha256).hexdigest()
+                            if hmac.compare_digest(cand_sig, got_sig):
+                                matched = True
+                                break
+                    if not matched:
+                        return AuditVerifyResult(valid=False, checked=checked, broken_seq=seq, reason="hmac_sig_mismatch")
             expected_prev = recomputed
         return AuditVerifyResult(valid=True, checked=checked)
 
@@ -488,12 +606,43 @@ class AuditChainStore:
     ) -> tuple[bool, str | None]:
         ts = time.time() if now is None else float(now)
         lock = self.get_retention_lock(workspace_id)
-        if lock is None:
-            return False, None
-        if lock["legal_hold"]:
-            return True, "legal_hold"
-        if lock["retain_until"] > ts:
-            return True, "worm_retention_active"
+        if lock is not None:
+            if lock["legal_hold"]:
+                return True, "legal_hold"
+            if lock["retain_until"] > ts:
+                return True, "worm_retention_active"
+        ws = str(workspace_id or "").strip()
+        if ws:
+            state_dir = self._resolve_key_state_dir()
+            org_db = state_dir / "identity" / "org_hierarchy.db"
+            try:
+                from openprogram.state import org_hierarchy
+                from openprogram.state.relational import configured_relational_dialect
+
+                db_exists = (
+                    self._state_dir_override is None and org_hierarchy._DEFAULT_HIERARCHY is not None
+                ) or configured_relational_dialect() == "postgres" or org_db.exists()
+                if db_exists:
+                    store = (
+                        org_hierarchy.OrgHierarchyStore(org_db)
+                        if (self._state_dir_override is not None and org_db.exists())
+                        else org_hierarchy.get_org_hierarchy_store()
+                    )
+                    eff = store.resolve_policy(workspace_id=ws)
+                    lock_days = getattr(eff, "audit_retention_lock_days", None)
+                    if isinstance(lock_days, int) and lock_days > 0:
+                        with self._lock:
+                            row = self._store.fetchone(
+                                "SELECT MAX(ts) AS max_ts FROM audit_chain WHERE workspace_id = ?",
+                                (ws,),
+                            )
+                        max_ts = row["max_ts"] if row is not None else None
+                        if max_ts is not None and (float(max_ts) + float(lock_days) * 86400.0) > ts:
+                            return True, "policy_retention_lock_active"
+            except Exception:
+                _log.warning("policy audit retention lock check failed for %s", ws, exc_info=True)
+                if org_db.exists():
+                    return True, "policy_retention_check_error"
         return False, None
 
 
@@ -526,5 +675,7 @@ __all__ = [
     "AuditChainStore",
     "AuditVerifyResult",
     "get_audit_chain_store",
+    "register_audit_entry_hook",
     "reset_audit_chain_store",
+    "unregister_audit_entry_hook",
 ]

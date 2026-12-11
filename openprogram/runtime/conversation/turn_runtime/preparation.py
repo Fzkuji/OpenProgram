@@ -56,6 +56,91 @@ def _own_branch_tip(session: dict, req: "TurnRequest") -> str | None:
     return ref.get("head_id") or None
 
 
+def _prefetch_code_context(
+    query: str,
+    *,
+    req: "TurnRequest",
+    session: dict[str, Any],
+) -> str:
+    """Return compact query-focused symbol matches from already-indexed owner workspace repos."""
+    import hashlib
+    import os
+    from pathlib import Path
+    import re
+    from openprogram.host import sandbox
+    from openprogram.state.authority import normalize_authority
+    from openprogram.state.code_index import get_pooled_repo_index
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+    from openprogram.state.taint_ledger import contains_secret_material
+
+    flag = os.environ.get("OPENPROGRAM_PROACTIVE_CODE_PREFETCH", "1").strip().lower()
+    if flag in {"0", "false", "off"}:
+        return ""
+    if normalize_authority(req).get("authority_tier") != "owner":
+        return ""
+    clean_q = str(query or "").strip()
+    if len(clean_q) < 12:
+        return ""
+    if not re.search(r"[A-Za-z0-9_]{3,}(?:\.[A-Za-z0-9_]+|_[A-Za-z0-9_]+|[A-Z][a-z]+|\(\))", clean_q):
+        return ""
+    raw_wd = (
+        getattr(req, "workdir", None)
+        or getattr(req, "workspace_dir", None)
+        or (session or {}).get("workdir")
+        or (session or {}).get("workspace_dir")
+    )
+    if not raw_wd:
+        return ""
+    root = Path(str(raw_wd)).resolve()
+    if not root.is_dir():
+        return ""
+    repo_hash = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:16]
+    if configured_relational_dialect() != "postgres":
+        db_file = get_state_dir() / "repo_index" / f"{repo_hash}.sqlite"
+        if not db_file.exists():
+            return ""
+
+    idx = get_pooled_repo_index(root, refresh=False)
+    hits = idx.hybrid_search(clean_q, top_k=4)
+    if not hits:
+        return ""
+    policy = sandbox.SandboxPolicy()
+
+    def _esc(val: str) -> str:
+        return val.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    lines: list[str] = ["<proactive-code-context>"]
+    total_chars = len(lines[0])
+    for item in hits:
+        rel = str(item.get("relpath") or item.get("file") or "").strip()
+        if not rel:
+            continue
+        try:
+            abs_p = (root / rel).resolve()
+            if not abs_p.is_relative_to(root) or sandbox.read_is_denied(str(abs_p), policy):
+                continue
+        except OSError:
+            continue
+        qname = str(item.get("qualname") or item.get("name") or "")
+        s_line = item.get("start_line") or item.get("line") or 0
+        e_line = item.get("end_line") or s_line
+        snippet = str(item.get("snippet") or item.get("signature") or "").strip().replace("\n", " ")[:180]
+        if contains_secret_material(snippet) or contains_secret_material(rel) or contains_secret_material(qname):
+            continue
+        entry = f"- {_esc(qname)} ({_esc(rel)}:{s_line}-{e_line})" + (
+            f" :: {_esc(snippet)}" if snippet else ""
+        )
+        if total_chars + len(entry) > 1800:
+            break
+        lines.append(entry)
+        total_chars += len(entry)
+    if len(lines) <= 1:
+        return ""
+    lines.append("</proactive-code-context>")
+    return "\n".join(lines)
+
+
 def prepare_turn(
     *,
     db,
@@ -144,6 +229,12 @@ def prepare_turn(
             from openprogram.state.memory.policy import require_or_empty
             require_or_empty(exc)
             memory_prefetch = ""
+        try:
+            code_ctx = _prefetch_code_context(recall_query, req=req, session=session)
+            if code_ctx:
+                memory_prefetch = f"{memory_prefetch}\n\n{code_ctx}" if memory_prefetch else code_ctx
+        except Exception:
+            memory_prefetch = memory_prefetch
     user_msg: dict[str, Any] = {
         "id": user_msg_id,
         "role": "user",

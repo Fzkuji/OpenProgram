@@ -12,9 +12,13 @@
 - **`llm_mesh_bridge.py`** — Zero-cost peer GPU local-LLM inference pool discovery & TenantProviderPoolStore bridge
 - **`p2p_nat.py`** — Serverless P2P NAT traversal helpers: Global IPv6 discovery, dual CN/Global RFC 5389 STUN & NAT-PMP/UPnP
 - **`p2p_pairing.py`** — Zero-server serverless ``op2p://v1/`` peer pairing bootstrap using X25519 + NAT endpoint bundles
+- **`p2p_quic.py`** — Zero-server QUIC / HTTP/3 & MASQUE CONNECT-UDP P2P transport for OpenProgram Mesh
+- **`p2p_rendezvous.py`** — Zero-server encrypted blind-mailbox P2P rendezvous & BYO TURN discovery
+- **`p2p_tcp.py`** — Serverless P2P E2EE direct TCP/TLS-grade transport with simultaneous-open and UPnP mapping
+- **`p2p_turn.py`** — RFC 5766 / 8656 async TURN/TURNS relay client for symmetric NAT traversal
 - **`p2p_udp.py`** — Serverless P2P E2EE UDP hole-punching, reliable MTU-safe framing & 1-hop Peer-Hop bounce transport
 - **`port_tunnel.py`** — Signed Cross-Node Loopback Port Tunneling (127.0.0.1 proxying w/ SHA-256 token & CSP sandbox)
-- **`pty_bridge.py`** — Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY + DLP scrubbing + instant revocation)
+- **`pty_bridge.py`** — Cross-Node Streaming Multiplayer PTY Manager (POSIX PTY + Windows pipe fallback + DLP scrubbing + instant revocation)
 - **`relay_client.py`** — Outbound WebSocket client connecting NAT-isolated nodes to remote blind E2EE relay servers
 - **`relay_rpc.py`** — Wire-live E2EE RPC multiplex channel over MeshRelayBroker with zero-trust peer ACLs
 - **`relay_tunnel.py`** — Zero-Config E2EE NAT Relay & Blind Frame Broker (X25519 + HKDF-SHA256 + AES-256-GCM)

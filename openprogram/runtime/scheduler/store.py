@@ -57,7 +57,93 @@ def _resolve_path() -> str:
     return str(get_state_dir() / DEFAULT_REL_PATH)
 
 
-def _load(path: str) -> list[dict[str, Any]]:
+_SCHED_REL_LOCK = threading.RLock()
+_SCHED_REL_STORE: Any = None
+
+
+def _get_relational_scheduler_store() -> Any | None:
+    from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
+    if configured_relational_dialect() != "postgres":
+        return None
+    global _SCHED_REL_STORE
+    with _SCHED_REL_LOCK:
+        if _SCHED_REL_STORE is not None:
+            return _SCHED_REL_STORE
+        from pathlib import Path
+
+        sched_dir = Path(os.path.dirname(_resolve_path()) or ".")
+        store = open_relational_store("scheduler", sched_dir / "scheduler.db", dialect="postgres")
+        with store.transaction():
+            store.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    entry_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            store.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduler_leases (
+                    task_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    minute_stamp TEXT NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            store.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduler_secrets (
+                    secret_key TEXT PRIMARY KEY,
+                    key_hex TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+        _SCHED_REL_STORE = store
+        return store
+
+
+def claim_scheduler_lease(
+    task_id: str,
+    *,
+    minute_stamp: str,
+    owner: str,
+    lease_s: float = 60.0,
+) -> bool:
+    """Atomically claim a per-minute Postgres lease for ``task_id`` when running in PG cluster mode."""
+    rel = _get_relational_scheduler_store()
+    if rel is None:
+        return True
+    now = time.time()
+    expires_at = now + max(5.0, float(lease_s))
+    tid = str(task_id or "").strip()
+    stamp = str(minute_stamp or "").strip()
+    own = str(owner or "worker").strip()[:120]
+    if not tid or not stamp:
+        return False
+    with rel.transaction():
+        row = rel.fetchone(
+            """
+            INSERT INTO scheduler_leases (task_id, owner_id, minute_stamp, expires_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (task_id) DO UPDATE SET
+                owner_id = excluded.owner_id,
+                minute_stamp = excluded.minute_stamp,
+                expires_at = excluded.expires_at
+            WHERE scheduler_leases.expires_at <= ?
+               OR scheduler_leases.minute_stamp <> excluded.minute_stamp
+            RETURNING task_id
+            """,
+            (tid, own, stamp, expires_at, now),
+        )
+        return row is not None
+
+
+def _load_file_only(path: str) -> list[dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -72,7 +158,41 @@ def _load(path: str) -> list[dict[str, Any]]:
     return []
 
 
-def _save(path: str, entries: list[dict[str, Any]]) -> None:
+def _load(path: str) -> list[dict[str, Any]]:
+    if os.path.abspath(path) == os.path.abspath(_resolve_path()):
+        rel = _get_relational_scheduler_store()
+        if rel is not None:
+            rows = rel.fetchall("SELECT task_id, entry_json FROM scheduled_tasks ORDER BY updated_at ASC")
+            if not rows:
+                legacy = _load_file_only(path)
+                if legacy:
+                    now_ts = time.time()
+                    with rel.transaction():
+                        for entry in legacy:
+                            eid = str(entry.get("id") or "").strip()
+                            if not eid:
+                                continue
+                            rel.execute(
+                                """
+                                INSERT INTO scheduled_tasks (task_id, entry_json, updated_at)
+                                VALUES (?, ?, ?)
+                                ON CONFLICT (task_id) DO NOTHING
+                                """,
+                                (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                            )
+                    return legacy
+                return []
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                with contextlib.suppress(ValueError):
+                    parsed = json.loads(str(r["entry_json"]))
+                    if isinstance(parsed, dict):
+                        out.append(parsed)
+            return out
+    return _load_file_only(path)
+
+
+def _write_entries_file(path: str, entries: list[dict[str, Any]]) -> None:
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix="schedule-", dir=directory)
@@ -90,6 +210,67 @@ def _save(path: str, entries: list[dict[str, Any]]) -> None:
             os.unlink(temporary)
     from openprogram.host._platform import changes
     changes.signal(TOPIC)
+
+
+def upsert_task_entry(path: str, entries: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Persist one updated/created task without deleting concurrent cluster entries."""
+    eid = str(entry.get("id") or "").strip()
+    if eid and os.path.abspath(path) == os.path.abspath(_resolve_path()):
+        rel = _get_relational_scheduler_store()
+        if rel is not None:
+            now_ts = time.time()
+            with rel.transaction():
+                rel.execute(
+                    """
+                    INSERT INTO scheduled_tasks (task_id, entry_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (task_id) DO UPDATE SET
+                        entry_json = excluded.entry_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                )
+    _write_entries_file(path, entries)
+
+
+def delete_task_entry(path: str, entries: list[dict[str, Any]], task_id: str) -> None:
+    """Delete one task atomically without overwriting concurrent cluster entries."""
+    tid = str(task_id or "").strip()
+    if tid and os.path.abspath(path) == os.path.abspath(_resolve_path()):
+        rel = _get_relational_scheduler_store()
+        if rel is not None:
+            with rel.transaction():
+                rel.execute("DELETE FROM scheduled_tasks WHERE task_id = ?", (tid,))
+    _write_entries_file(path, entries)
+
+
+def _save(path: str, entries: list[dict[str, Any]]) -> None:
+    if os.path.abspath(path) == os.path.abspath(_resolve_path()):
+        rel = _get_relational_scheduler_store()
+        if rel is not None:
+            now_ts = time.time()
+            keep_ids = {str(e.get("id") or "").strip() for e in entries if e.get("id")}
+            with rel.transaction():
+                existing = rel.fetchall("SELECT task_id FROM scheduled_tasks")
+                for row in existing:
+                    tid = str(row["task_id"])
+                    if tid not in keep_ids:
+                        rel.execute("DELETE FROM scheduled_tasks WHERE task_id = ?", (tid,))
+                for entry in entries:
+                    eid = str(entry.get("id") or "").strip()
+                    if not eid:
+                        continue
+                    rel.execute(
+                        """
+                        INSERT INTO scheduled_tasks (task_id, entry_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT (task_id) DO UPDATE SET
+                            entry_json = excluded.entry_json,
+                            updated_at = excluded.updated_at
+                        """,
+                        (eid, json.dumps(entry, ensure_ascii=False), now_ts),
+                    )
+    _write_entries_file(path, entries)
 
 
 PREVIOUS_SUFFIX = ".previous"
@@ -140,10 +321,17 @@ def _signing_key_path() -> str:
 
 
 def _signing_key(*, create: bool) -> bytes:
+    rel = _get_relational_scheduler_store()
+    if rel is not None:
+        row = rel.fetchone("SELECT key_hex FROM scheduler_secrets WHERE secret_key = ?", ("primary",))
+        if row is not None:
+            return bytes.fromhex(str(row["key_hex"]))
     path = _signing_key_path()
     try:
         key = open(path, "rb").read()
     except FileNotFoundError:
+        if not create and rel is None:
+            raise ValueError("cron signing key is missing")
         if not create:
             raise ValueError("cron signing key is missing")
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -162,6 +350,19 @@ def _signing_key(*, create: bool) -> bytes:
             os.chmod(path, 0o600)
     if len(key) != 32:
         raise ValueError("cron signing key is invalid")
+    if rel is not None:
+        with rel.transaction():
+            rel.execute(
+                """
+                INSERT INTO scheduler_secrets (secret_key, key_hex, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (secret_key) DO NOTHING
+                """,
+                ("primary", key.hex(), time.time()),
+            )
+        row2 = rel.fetchone("SELECT key_hex FROM scheduler_secrets WHERE secret_key = ?", ("primary",))
+        if row2 is not None:
+            return bytes.fromhex(str(row2["key_hex"]))
     return key
 
 

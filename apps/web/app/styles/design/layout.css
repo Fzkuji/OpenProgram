@@ -7,9 +7,9 @@
      shell's two 8px gutters — components/layout/use-resizable-rail.ts
      carries the same number. */
   --rail-collapsed-w: 62px;
-  /* 聊天列（消息列 + 输入框三条带共用）：空间够就扩，封顶 900。
+  /* 聊天列（消息列 + 输入框三条带共用）：空间够就扩，封顶 780。
      消息正文左右不再内缩，文字边缘与输入框边缘对齐。 */
-  --chat-column-max: 900px;
+  --chat-column-max: 780px;
   /* The column's least side margin, the same on both sides: the
      floating controls at the pane's top right take 16px edge + 36px
      strip + 16px gap, so a narrow column ends where the side column of

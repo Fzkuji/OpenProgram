@@ -239,6 +239,50 @@ EVENT_CATALOG: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "audit.entry": {
+        "version": EVENT_CATALOG_VERSION,
+        "category": "security",
+        "description": "Emitted when a tamper-evident hash-chained audit entry is appended for SIEM forwarding.",
+        "payload_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "required": ["seq", "event_id", "category", "action", "outcome"],
+            "properties": {
+                "seq": {"type": "integer"},
+                "event_id": {"type": "string"},
+                "ts": {"type": "number"},
+                "category": {"type": "string"},
+                "action": {"type": "string"},
+                "actor_principal": {"type": "string"},
+                "workspace_id": {"type": "string"},
+                "resource": {"type": "string"},
+                "outcome": {"type": "string"},
+                "entry_hash": {"type": "string"},
+            },
+        },
+    },
+    "audit.entry_appended": {
+        "version": EVENT_CATALOG_VERSION,
+        "category": "security",
+        "description": "Canonical alias for tamper-evident audit entry appends streamed to external SIEM endpoints.",
+        "payload_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "required": ["seq", "event_id", "category", "action", "outcome"],
+            "properties": {
+                "seq": {"type": "integer"},
+                "event_id": {"type": "string"},
+                "ts": {"type": "number"},
+                "category": {"type": "string"},
+                "action": {"type": "string"},
+                "actor_principal": {"type": "string"},
+                "workspace_id": {"type": "string"},
+                "resource": {"type": "string"},
+                "outcome": {"type": "string"},
+                "entry_hash": {"type": "string"},
+            },
+        },
+    },
 }
 
 _JSON_TO_TS = {

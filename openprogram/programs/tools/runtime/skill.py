@@ -1,9 +1,12 @@
 """The ``skill`` tool implementation."""
 from __future__ import annotations
 
+import logging
 import os
 
 from openprogram.programs._host.runtime import function
+
+_log = logging.getLogger(__name__)
 
 _DESC = (
     "Load a skill's instructions into this turn. Skills are the named "
@@ -59,6 +62,35 @@ def skill(name: str = "") -> str:
         body = invoke(found.name)
     except Exception as e:  # noqa: BLE001 — tool results report, never raise
         return f"[skill error] {type(e).__name__}: {e}"
+
+    from openprogram.models.usage.context import current_usage_context
+    from openprogram.runtime.agent.loop.tool_dispatch import resolve_current_session_id
+    from openprogram.runtime.context.prompt_assembly.taint import (
+        record_skill_taint,
+        set_active_skill_allowed_tools,
+    )
+
+    uctx = current_usage_context()
+    sid = resolve_current_session_id()
+    try:
+        record_skill_taint(
+            sid,
+            skill_name=found.name,
+            source=found.source,
+            content=body,
+            workspace_id=uctx.workspace_id,
+            org_id=uctx.org_id,
+        )
+    except Exception as exc:
+        _log.warning("failed recording skill taint for %s: %s", found.name, exc)
+    try:
+        if found.allowed_tools and not sid:
+            _log.warning("active skill %s declared allowed_tools without session_id", found.name)
+        set_active_skill_allowed_tools(sid, found.name, found.allowed_tools)
+    except Exception as exc:
+        if found.allowed_tools:
+            return f"[skill error] failed to enforce allowed_tools for {found.name!r}: {exc}"
+        _log.warning("failed setting active skill allowed_tools for %s: %s", found.name, exc)
 
     base_dir = os.path.dirname(found.path)
     files = skill_resource_tree(found)

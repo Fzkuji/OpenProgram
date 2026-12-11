@@ -7,7 +7,6 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from openprogram.extensions.mcp.registry import resync_server_tools
 from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.mcp_supply_chain import get_mcp_supply_chain_store
@@ -349,11 +348,11 @@ async def approve_mcp_pin(request: Request, server: str, tool: str):
         return JSONResponse({"error": str(exc)}, status_code=409)
     # Only unscoped global operators mutate shared process-global tool registry;
     # workspace-scoped approvals are enforced per-workspace at permission_decision time.
-    registered = (
-        await asyncio.to_thread(resync_server_tools, server)
-        if not _is_scoped(actor)
-        else []
-    )
+    if not _is_scoped(actor):
+        from openprogram.extensions.mcp.registry import resync_server_tools
+        registered = await asyncio.to_thread(resync_server_tools, server)
+    else:
+        registered = []
     return JSONResponse({"pin": pin.to_dict(), "registered_tools": registered})
 
 
@@ -389,11 +388,11 @@ async def quarantine_mcp_pin(request: Request, server: str, tool: str):
         )
     except KeyError:
         return JSONResponse({"error": "pin_not_found"}, status_code=404)
-    registered = (
-        await asyncio.to_thread(resync_server_tools, server)
-        if not _is_scoped(actor)
-        else []
-    )
+    if not _is_scoped(actor):
+        from openprogram.extensions.mcp.registry import resync_server_tools
+        registered = await asyncio.to_thread(resync_server_tools, server)
+    else:
+        registered = []
     return JSONResponse({"pin": pin.to_dict(), "registered_tools": registered})
 
 

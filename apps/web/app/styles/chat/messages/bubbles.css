@@ -32,12 +32,16 @@
    obvious. */
 
 .message.user {
-  padding-top: 6px;
-  padding-bottom: 6px;
+  padding-top: 18px;
+  padding-bottom: 4px;
   background: transparent;          /* the bubble carries the colour, not the row */
   display: flex;
   flex-direction: column;
   align-items: flex-end;            /* bubble sits on the right */
+}
+.chat-messages > .msg-slot:first-child .message.user,
+.chat-messages > .message.user:first-child {
+  padding-top: 4px;
 }
 .message.user .message-content {
   /* Bubble: rounded like the composer, clear background, hugs its content
@@ -122,6 +126,9 @@
 }
 
 .message.assistant {
+  --reply-gap: 16px;
+  padding-top: 8px;
+  padding-bottom: 14px;
   background: transparent;          /* no bubble — assistant text flows on the left */
 }
 /* Transcript turns run edge to edge in the column, so assistant text and
@@ -240,8 +247,9 @@
   padding-right: 0;
   /* Transcript and embedded cards share the same text size. */
   font-size: var(--fs-chat);
-  line-height: 1.7;
+  line-height: 1.65;
   color: var(--text-primary);
+  text-autospace: normal;
   /* `break-word` only breaks at the *end* of an overflowing line, which
      a single unbroken token (long URL, base64 blob, hash) never reaches
      — `anywhere` breaks mid-token so the bubble can't be pushed wider
@@ -261,6 +269,7 @@
   font-size: 0.867em;
   line-height: 1.55;
   color: var(--text-primary);
+  text-autospace: no-autospace;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -268,41 +277,54 @@
 .message-content code {
   font-family: var(--font-mono);
   font-size: 0.875em;
-  /* The Claude app's chip: a faint ink wash, a half-pixel hairline and
-     the danger tone on the text. */
-  background: color-mix(in srgb, var(--text-bright) 5%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 16%, transparent);
-  color: var(--accent-red);
-  padding: 1px 4px;
-  border-radius: var(--radius-sm);
+  font-weight: 400;
+  text-autospace: no-autospace;
+  /* Neutral high-contrast pill across all light and dark themes. */
+  background: color-mix(in srgb, var(--text-bright) 6%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--text-bright) 8%, transparent);
+  color: var(--text-bright);
+  padding: 0.08em 0.38em;
+  border-radius: var(--radius-xs);
   /* Inline code is one unbroken token by nature (paths, identifiers) —
      let it wrap rather than widen the column. `pre code` opts back out
      via the rule below, since the <pre> scrolls instead. */
   overflow-wrap: anywhere;
 }
-.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; overflow-wrap: inherit; }
+.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; font-weight: 400; overflow-wrap: inherit; }
 
-/* Fenced code block chrome (lib/chat/markdown/code-card.ts), the
-   Claude app's: one hairline card, the language as a quiet label inside
-   it rather than a header bar, the copy button only while hovered. */
+/* Fenced code block chrome (lib/chat/markdown/code-card.ts):
+   recessed surface, sticky header bar with language + Wrap / Copy controls,
+   and default horizontal scrolling (Wrap toggles soft wrapping). */
 .md-rendered .md-code {
   position: relative;
-  background: color-mix(in srgb, var(--bg-input) 50%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 18%, transparent);
-  border-radius: var(--radius-md);
-  overflow: hidden;
+  --md-code-bg: light-dark(
+    color-mix(in srgb, var(--bg-secondary) 52%, var(--bg-primary)),
+    color-mix(in srgb, var(--bg-secondary) 92%, var(--bg-primary))
+  );
+  background: var(--md-code-bg);
+  border: 0.5px solid color-mix(in srgb, var(--text-bright) 11%, transparent);
+  border-radius: var(--radius-xl);
+  overflow: clip;
 }
 .md-rendered .md-code pre {
   margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 8px 16px 16px;
+  padding: 10px 16px 14px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  line-height: 1.625;
+  line-height: 1.6;
   color: var(--text-primary);
+  tab-size: 2;
+  text-autospace: no-autospace;
+  white-space: pre;
+  word-break: normal;
+}
+.md-rendered .md-code[data-wrap="true"] pre {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .md-rendered .md-code pre code {
   background: none;
@@ -310,30 +332,44 @@
   color: inherit;
   padding: 0;
   font-size: inherit;
+  font-weight: 400;
   overflow-wrap: normal;
 }
 .md-code-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 30px;
-  padding: 6px 6px 0 16px;
+  min-height: 32px;
+  padding: 4px 8px 4px 14px;
+  background: var(--md-code-bg);
+  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 6%, transparent);
   font-family: var(--font-sans);
   font-size: var(--fs-xs);
   color: var(--text-muted);
 }
-.md-code-head .md-code-copy { opacity: 0; transition: opacity var(--motion-medium) var(--ease-standard), background var(--transition), color var(--transition); }
-.md-code:is(:hover, :focus-within) .md-code-head .md-code-copy,
+.md-code-head :is(.md-code-wrap, .md-code-copy) {
+  opacity: 0.38;
+  transition: opacity var(--motion-medium) var(--ease-standard), background var(--transition), color var(--transition);
+}
+.md-code:is(:hover, :focus-within) .md-code-head :is(.md-code-wrap, .md-code-copy),
+.md-code-head .md-code-wrap[aria-pressed="true"],
 .md-code-head .md-code-copy.copied { opacity: 1; }
+@media (hover: none) {
+  .md-code-head :is(.md-code-wrap, .md-code-copy) { opacity: 1; }
+}
 .md-code-lang { text-transform: lowercase; letter-spacing: 0.02em; }
 .md-code-actions { display: inline-flex; align-items: center; gap: 4px; }
 .md-code-svg-toggle {
-  height: 22px;
+  height: var(--ui-button-h-xs);
   padding: 0 8px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-light);
   background: transparent;
   color: var(--text-secondary);
+  font-family: var(--font-sans);
   font-size: var(--fs-xs);
   cursor: pointer;
 }
@@ -341,12 +377,13 @@
 .md-code-svg-toggle[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
 .md-code-svg-preview { padding: 12px 16px 16px; overflow: auto; }
 .md-code-svg-preview img { display: block; max-width: 100%; height: auto; }
+.md-code-wrap,
 .md-code-copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: var(--ui-button-h-xs);
+  height: var(--ui-button-h-xs);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   background: transparent;
@@ -354,7 +391,10 @@
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
 }
+.md-code-wrap:hover,
 .md-code-copy:hover { background: var(--bg-hover); color: var(--text-primary); }
+.md-code-wrap[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
+.md-code[data-mermaid="diagram"] .md-code-wrap { display: none; }
 .md-code-copy .md-code-icon-done { display: none; }
 .md-code-copy.copied { color: var(--accent-green); }
 .md-code-copy.copied .md-code-icon-copy { display: none; }
@@ -378,83 +418,101 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
-  font: inherit;
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
 }
 .md-mermaid-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
-/* Reply block rhythm (the Claude app's): a reply's markdown is one column
-   with a single gap, --reply-gap, between every pair of blocks — text,
-   lists, code cards, tables, quotes, rules. Blocks carry no margins of
-   their own, so nothing collapses or adds up and no pair needs its own
-   rule. The one exception is a heading: half a gap more above it and a
-   third of one less below, so it belongs to what follows. A reply's gap
-   is clearly wider than the ~11px between the lines of a paragraph, or
-   paragraphs run together. */
-.message.assistant { --reply-gap: 22px; }
-/* The Claude app's reply leading. */
-.message.assistant .message-content { line-height: 1.6; }
+/* Reply block rhythm: prose follows classic editorial block flow so lead-in
+   sentences bond with their lists, headings create clear hierarchy, and
+   code cards / tables / quotes get generous breathing room. */
+.message.assistant .message-content {
+  color: color-mix(in srgb, var(--text-bright) 88%, var(--text-primary));
+  line-height: 1.68;
+}
 .message-content .md-rendered {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--reply-gap);
+  display: block;
 }
 .message-content .md-rendered > * { margin: 0; }
-.message-content .md-rendered > :is(h1, h2, h3, h4, h5, h6) {
-  margin: calc(var(--reply-gap) / 2) 0 calc(var(--reply-gap) / -3);
-}
+.message-content .md-rendered > * + * { margin-top: var(--reply-gap); }
+.message.assistant .message-content .md-rendered > p + p { margin-top: 12px; }
+.message.assistant .message-content .md-rendered > p + :is(ul, ol) { margin-top: 8px; }
+.message.assistant .message-content .md-rendered > :is(ul, ol) + p { margin-top: 14px; }
+.message.assistant .message-content .md-rendered > :is(ul, ol) + :is(ul, ol) { margin-top: 12px; }
+.message.assistant .message-content .md-rendered > * + :is(.md-code, .md-table, .callout, blockquote) { margin-top: 16px; }
+.message.assistant .message-content .md-rendered > :is(.md-code, .md-table, .callout, blockquote) + * { margin-top: 16px; }
+.message.assistant .message-content .md-rendered > * + hr { margin-top: 20px; }
+.message.assistant .message-content .md-rendered > hr + * { margin-top: 20px; }
+.message.assistant .message-content .md-rendered > * + h1 { margin-top: 28px; }
+.message.assistant .message-content .md-rendered > h1 + * { margin-top: 10px; }
+.message.assistant .message-content .md-rendered > * + h2 { margin-top: 24px; }
+.message.assistant .message-content .md-rendered > h2 + * { margin-top: 8px; }
+.message.assistant .message-content .md-rendered > * + h3 { margin-top: 20px; }
+.message.assistant .message-content .md-rendered > h3 + * { margin-top: 6px; }
+.message.assistant .message-content .md-rendered > * + :is(h4, h5, h6) { margin-top: 16px; }
+.message.assistant .message-content .md-rendered > :is(h4, h5, h6) + * { margin-top: 6px; }
+.message.assistant .message-content .md-rendered > :is(h1, h2, h3) + :is(h2, h3, h4) { margin-top: 10px; }
 .message-content .md-rendered > :first-child { margin-top: 0; }
 .message-content .md-rendered > :last-child { margin-bottom: 0; }
 .message-content p { margin: 0; }
-/* A gap only reads as the same gap when every block's box ends where its
-   ink does. A card's border already does; a text block's line box carries
-   ~5px of leading above and below the glyphs. So in a reply, text blocks
-   trim their first and last lines to cap height and baseline, then give
-   back the ~1.6px Chinese glyphs reach past those lines. An inline-code
-   pill is taller still (more below the baseline than above), so a
-   paragraph holding one gives back what the pill reaches past. Measured
-   on screen pixels, every pair of blocks then sits one gap apart. */
-.chat-stream-body > .chat-text > .md-rendered > :is(p, ul, ol, h1, h2, h3, h4, h5, h6) {
-  text-box: trim-both cap alphabetic;
-  padding-block: 1.6px;
-}
-.chat-stream-body > .chat-text > .md-rendered > p:has(> code) { padding-block: 3.8px 6.1px; }
-/* Inside a quote or a loose list item, blocks keep the same gap. */
-.message-content :is(blockquote, li) > * + :is(p, pre, .md-code, .md-table, blockquote) { margin-top: var(--reply-gap); }
-.message-content ul, .message-content ol { padding-left: 32px; }
-.message-content li { padding-left: 8px; }
-.message-content li + li { margin-top: 4px; }
+.message-content strong { font-weight: 600; color: var(--text-bright); }
+.message-content del { color: var(--text-muted); }
+/* Inside a quote, callout, or loose list item, blocks and nested headings keep clean spacing. */
+.message-content :is(blockquote, li) > * + :is(p, pre, .md-code, .md-table, blockquote, .callout, hr) { margin-top: 10px; }
+.message-content .callout-content > * + * { margin-top: 10px; }
+.message-content .callout-content > :last-child { margin-bottom: 0; }
+.message-content :is(blockquote, li, .callout-content) :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 4px; }
+.message-content :is(blockquote, li, .callout-content) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
+.message-content ul, .message-content ol { padding-left: 22px; }
+.message-content li { padding-left: 4px; }
+.message-content li + li { margin-top: 6px; }
 /* Tailwind preflight strips list markers; chat markdown needs them back. */
 .message-content ul { list-style: disc; }
 .message-content ol { list-style: decimal; }
 .message-content ul ul { list-style: circle; }
+.message-content ul ul ul { list-style: square; }
 .message-content li::marker { color: var(--text-muted); }
 .message-content ul > li::marker { font-size: 0.7em; }
 .message-content li { margin: 0; }
-.message-content li > :is(ul, ol) { margin: 4px 0 0; }
-/* A task item's checkbox stands where its bullet would, the text in line
-   with the other items' (as on GitHub and in the Claude app). */
+.message-content li > :is(ul, ol) { margin: 6px 0 0; }
+/* A task item's checkbox stands where its bullet would, aligned with sibling items. */
 .message-content li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
 .message-content li > input[type="checkbox"]:first-child,
-.message-content li > p:first-child > input[type="checkbox"]:first-child { margin: 0 0.5em 0 -1.4em; vertical-align: -0.1em; }
-/* Headings, the Claude app's: bold (Tailwind's preflight drops it) at
-   22 / 18 / 16 / 16 / 14 / 14px. They were rem, which the 14px root
-   shrank to 19.25 / 15.75 / 14px. */
-.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 700; line-height: 1.4; }
-.message-content h1 { font-size: var(--fs-lg); }
-.message-content h2 { font-size: var(--fs-title); }
+.message-content li > p:first-child > input[type="checkbox"]:first-child {
+  width: 14px;
+  height: 14px;
+  margin: 0 6px 0 -20px;
+  vertical-align: -2px;
+  accent-color: var(--accent-blue);
+}
+.message-content li:has(> input[type="checkbox"]:checked:first-child, > p:first-child > input[type="checkbox"]:checked:first-child) {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+/* Restrained transcript heading ladder (20 / 18 / 16 / 16 / 14 / 14px). */
+.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 600; line-height: 1.35; }
+.message-content h1 { font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.015em; }
+.message-content h2 { font-size: var(--fs-title); letter-spacing: -0.01em; }
 .message-content :is(h3, h4) { font-size: var(--fs-md); }
-.message-content :is(h5, h6) { font-size: var(--fs-base); }
+.message-content :is(h5, h6) { font-size: var(--fs-base); color: var(--text-secondary); }
 .message-content a[href],
-.message-content a.md-file-link { color: var(--accent-blue); text-decoration: none; }
+.message-content a.md-file-link {
+  color: var(--accent-blue);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent-blue) 38%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--motion-fast) var(--ease-standard);
+}
 .message-content a[href]:hover,
-.message-content a.md-file-link:hover { text-decoration: underline; }
+.message-content a.md-file-link:hover { text-decoration-color: currentColor; }
 .md-rendered img { display: block; max-width: 100%; height: auto; max-height: 420px; border-radius: var(--radius-lg); }
 .md-rendered img.md-local-img-pending { display: none; }
 .md-rendered img.md-file-image { cursor: pointer; }
 .md-rendered .md-local-img-missing { color: var(--text-muted); font-size: var(--fs-sm); }
 /* The sources a text block cited: one row of numbered chips under it. */
 .message-citations { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; }
+.chat-stream-body > .message-citations { margin: calc(-1 * var(--reply-gap, 16px) + 6px) 0 0; }
 .message-citation {
   display: inline-flex;
   align-items: center;
@@ -471,50 +529,54 @@
 .message-citation:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .message-citation-index { flex: none; color: var(--text-muted); }
 .message-citation-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.message-content blockquote { margin: 0 0 0 8px; border-left: 4px solid color-mix(in srgb, var(--text-bright) 10%, transparent); padding: 0 0 0 16px; color: var(--text-secondary); }
-.message-content hr { margin: 0 6px; border: 0; border-top: 0.5px solid var(--border); }
-/* Tables, the Codex app's: the full column wide, a hairline under each
-   row (a firmer one under the header, none under the last row), no grid
-   and no fills. The renderer wraps each table in .md-table, the scroll
-   container, so the table itself can span the column and still scroll
-   when its cells cannot fit. */
-.message-content .md-table { overflow-x: auto; }
+.message-content blockquote {
+  margin: 0;
+  border-left: 2.5px solid color-mix(in srgb, var(--text-bright) 20%, transparent);
+  padding: 2px 0 2px 14px;
+  color: var(--text-secondary);
+}
+.message-content hr { margin: 0; border: 0; border-top: 0.5px solid color-mix(in srgb, var(--text-bright) 12%, transparent); }
+/* Console-framed tables: subtle outer hairline + tinted header band,
+   horizontal row dividers, and horizontal scrolling inside .md-table. */
+.message-content .md-table {
+  overflow-x: auto;
+  border-radius: var(--radius-xl);
+  border: 0.5px solid color-mix(in srgb, var(--text-bright) 11%, transparent);
+  background: light-dark(
+    color-mix(in srgb, var(--bg-secondary) 40%, var(--bg-primary)),
+    color-mix(in srgb, var(--bg-secondary) 55%, var(--bg-primary))
+  );
+}
 .message-content table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   margin: 0;
   font-size: var(--fs-xs);
-  line-height: 1.71429;
+  line-height: 1.55;
 }
-/* With no rule on top, a table's visible top is its header text, inside
-   the cell padding; it gives that back (and, with no rule under the last
-   row, the bottom too) so the reply gap reads the same around a table as
-   around anything else. */
-.message-content .md-rendered > .md-table:not(:first-child) { margin-top: -9px; }
-.message-content .md-rendered > .md-table:not(:last-child) { margin-bottom: -13px; }
 .message-content th, .message-content td {
   border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--text-bright) 9%, transparent);
-  padding: 10px 8px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 8%, transparent);
+  padding: 8px 12px;
   text-align: start;
+  vertical-align: top;
   /* The table scrolls, so cells keep their natural width instead of
      inheriting the bubble's mid-token breaking. */
   overflow-wrap: normal;
 }
 .message-content th {
-  padding-block: 8px;
-  background: transparent;
+  background: color-mix(in srgb, var(--text-bright) 3.5%, transparent);
   color: var(--text-bright);
   font-weight: 600;
-  line-height: 1.125rem;
-  border-bottom-color: color-mix(in srgb, var(--text-bright) 16%, transparent);
+  line-height: 1.45;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 12%, transparent);
   /* A squeezed column never breaks a CJK heading between its characters
      ("宽表" stacked one per line); it still breaks at spaces. */
   word-break: keep-all;
 }
-.message-content :is(th, td):first-child { padding-inline-start: 0; }
-.message-content :is(th, td):last-child { padding-inline-end: 0; }
+.message-content td { background: var(--bg-primary); }
+.message-content tbody tr:hover td { background: color-mix(in srgb, var(--text-bright) 2.5%, var(--bg-primary)); }
 .message-content tbody tr:last-child td { border-bottom: 0; }
 .message-content :is(th, td)[align="center"] { text-align: center; }
 .message-content :is(th, td)[align="right"] { text-align: end; }
@@ -528,7 +590,7 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-bright) 8%, transparent);
   border-radius: var(--radius-xs);
   padding: 1px 0.3rem;
-  font-weight: 500;
+  font-weight: 400;
   overflow-wrap: normal;
 }
 /* Footnotes (marked-footnote): a small number in the text, and the notes
@@ -677,7 +739,7 @@
 .turn-error-details summary:hover { color: var(--text-primary); }
 .turn-error-details summary svg { transition: transform var(--motion-medium) var(--ease-standard); }
 .turn-error-details[open] summary svg { transform: rotate(180deg); }
-.turn-error-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.turn-error-details summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); }
 .turn-error-details pre {
   margin: 8px 0 0;
   padding: 10px 12px;
@@ -694,12 +756,10 @@
 }
 
 /* User bubbles render their markdown (messages/bubbles/markdown.ts
-   renderUserMarkdown). Keep spacing bubble-tight and give code a surface
-   that stands apart from the bubble's own surface. */
-.message.user .user-md p { margin: 0 0 8px; }
-.message.user .user-md p:last-child { margin-bottom: 0; }
-.message.user .user-md :is(ul, ol) { margin: 4px 0; }
-.message.user .user-md .md-code { margin: 8px 0; background: var(--bg-primary); }
+   renderUserMarkdown). Keep spacing bubble-tight via --reply-gap and give
+   code a surface that stands apart from the bubble's own surface. */
+.message.user .user-md { --reply-gap: 8px; }
+.message.user .user-md .md-code { background: var(--bg-primary); }
 .message.user .user-md code { background: color-mix(in srgb, var(--bg-primary) 70%, transparent); }
 .message.user .user-md .md-code code { background: none; }
 
@@ -782,12 +842,7 @@
 .bot-said .message.user .message-content,
 [data-bot-look] .message.user .message-content { background: var(--bot-said-bg); color: var(--text-primary); }
 /* The normal rows take the chat look while the view switches (use-bot-view-transition.ts). */
-[data-bot-look] .message.assistant .chat-stream-body > .chat-text { --reply-gap: 12px; padding: 10px 16px; line-height: 1.7; background: var(--bg-input); box-shadow: var(--composer-shadow); }
-/* A chat bubble keeps full line boxes; the normal view trims them. Padding
-   gives each trimmed block its line box back (Inter's cap height and descent
-   at that block's line height), so the rows land on the bubbles' height. */
-[data-bot-look] .message.assistant .chat-stream-body > .chat-text > .md-rendered > :is(p, ul, ol) { padding-block: 0.486em; }
-[data-bot-look] .message.assistant .chat-stream-body > .chat-text > .md-rendered > :is(h1, h2, h3, h4, h5, h6) { padding-block: 0.336em; }
+[data-bot-look] .message.assistant .chat-stream-body > .chat-text { --reply-gap: 12px; padding: 10px 16px; line-height: 1.65; background: var(--bg-input); box-shadow: var(--composer-shadow); }
 [data-bot-look] .message.assistant { padding-block: 3px; }
 [data-bot-look] .message.assistant .chat-stream-body { gap: 0; }
 [data-bot-look] .message.assistant .chat-stream-body > .chat-text,

@@ -13,8 +13,9 @@ import secrets
 import socket
 import threading
 import time
-from typing import Any
+from typing import Any, Mapping, Sequence
 import weakref
+import zlib
 
 from openprogram.state.envelope import decrypt_bytes, encrypt_bytes
 from openprogram.state.paths import get_state_dir
@@ -49,6 +50,7 @@ _MESH_TOKEN_RE = re.compile(r"^opm1\.([A-Za-z0-9_-]{8,64})\.([A-Za-z0-9_-]{24,12
 _SAFE_MESH_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _OUTBOUND_ENC_PREFIX = "encv1:"
 _OUTBOUND_TOKEN_AAD = b"openprogram-mesh-peer-token-v1"
+_STATIC_ED25519_AAD = b"openprogram-mesh-static-ed25519-v1"
 _MAX_LAMPORT_SKEW = 1_000_000
 MAX_OUTBOX_ATTEMPTS = 20
 MAX_OUTBOX_ROWS = 2000
@@ -460,6 +462,38 @@ ALTER TABLE mesh_outbox ADD COLUMN expires_at REAL;
 CREATE INDEX IF NOT EXISTS idx_mesh_outbox_due ON mesh_outbox(status, next_retry_at, target_node_id);
 """
 
+_SQL_V7 = """
+ALTER TABLE mesh_identity ADD COLUMN IF NOT EXISTS static_ed25519_priv_enc TEXT;
+ALTER TABLE mesh_identity ADD COLUMN IF NOT EXISTS static_ed25519_pub_b64 TEXT;
+ALTER TABLE mesh_identity ADD COLUMN IF NOT EXISTS key_epoch BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE mesh_peers ADD COLUMN IF NOT EXISTS static_ed25519_pub_b64 TEXT;
+ALTER TABLE mesh_peers ADD COLUMN IF NOT EXISTS pubkey_b64 TEXT;
+ALTER TABLE mesh_peers ADD COLUMN IF NOT EXISTS key_epoch BIGINT NOT NULL DEFAULT 0;
+"""
+
+_SQL_V7_SQLITE = """
+ALTER TABLE mesh_identity ADD COLUMN static_ed25519_priv_enc TEXT;
+ALTER TABLE mesh_identity ADD COLUMN static_ed25519_pub_b64 TEXT;
+ALTER TABLE mesh_identity ADD COLUMN key_epoch INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE mesh_peers ADD COLUMN static_ed25519_pub_b64 TEXT;
+ALTER TABLE mesh_peers ADD COLUMN pubkey_b64 TEXT;
+ALTER TABLE mesh_peers ADD COLUMN key_epoch INTEGER NOT NULL DEFAULT 0;
+"""
+
+_SQL_V8 = """
+CREATE TABLE IF NOT EXISTS mesh_peer_version_vectors (
+    peer_node_id TEXT NOT NULL,
+    origin_node_id TEXT NOT NULL,
+    max_lamport_ts BIGINT NOT NULL DEFAULT 0,
+    updated_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (peer_node_id, origin_node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mesh_peer_vv_peer
+    ON mesh_peer_version_vectors(peer_node_id);
+"""
+
+_SQL_V8_SQLITE = _SQL_V8.replace("BIGINT", "INTEGER").replace("DOUBLE PRECISION", "REAL")
+
 _MIGRATIONS = (
     SchemaMigration(
         version=1,
@@ -497,6 +531,18 @@ _MIGRATIONS = (
         sql_sqlite=_SQL_V6_SQLITE,
         sql_postgres=_SQL_V6,
     ),
+    SchemaMigration(
+        version=7,
+        description="add Wave 33A persistent Ed25519 node identity and peer key_epoch tracking",
+        sql_sqlite=_SQL_V7_SQLITE,
+        sql_postgres=_SQL_V7,
+    ),
+    SchemaMigration(
+        version=8,
+        description="add Wave 36B per-origin peer version vectors for anti-starvation sync",
+        sql_sqlite=_SQL_V8_SQLITE,
+        sql_postgres=_SQL_V8,
+    ),
 )
 
 
@@ -511,7 +557,7 @@ def _fts_normalize_cjk(text: str) -> str:
 
 
 def _fts_build_match_query(query: str) -> str:
-    tokens = _FTS_TOKEN_RE.findall(str(query or ""))
+    tokens = _FTS_TOKEN_RE.findall(_fts_normalize_cjk(str(query or "")))
     if not tokens:
         return ""
     parts: list[str] = []
@@ -618,6 +664,8 @@ class MeshIdentity:
     capabilities: tuple[str, ...]
     created_at: float
     updated_at: float
+    static_ed25519_pub_b64: str = ""
+    key_epoch: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -626,6 +674,8 @@ class MeshIdentity:
             "display_name": self.display_name,
             "lamport_clock": self.lamport_clock,
             "capabilities": list(self.capabilities),
+            "static_ed25519_pub_b64": self.static_ed25519_pub_b64,
+            "key_epoch": self.key_epoch,
         }
 
 
@@ -644,6 +694,9 @@ class MeshPeer:
     last_seen_at: float
     last_sync_clock: int
     created_at: float
+    static_ed25519_pub_b64: str = ""
+    pubkey_b64: str = ""
+    key_epoch: int = 0
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -658,6 +711,9 @@ class MeshPeer:
             "online": self.status == "online",
             "last_seen_at": self.last_seen_at,
             "last_sync_clock": self.last_sync_clock,
+            "static_ed25519_pub_b64": self.static_ed25519_pub_b64,
+            "pubkey_b64": self.pubkey_b64,
+            "key_epoch": self.key_epoch,
         }
 
 
@@ -711,22 +767,60 @@ class MeshStateStore:
         with self._lock:
             self._store.close()
 
+    def _generate_sealed_ed25519(self) -> tuple[str, str]:
+        import base64 as _b64
+        from cryptography.hazmat.primitives.asymmetric import ed25519 as _ed25519
+        from cryptography.hazmat.primitives import serialization as _ser
+
+        priv = _ed25519.Ed25519PrivateKey.generate()
+        raw_priv = priv.private_bytes(
+            encoding=_ser.Encoding.Raw,
+            format=_ser.PrivateFormat.Raw,
+            encryption_algorithm=_ser.NoEncryption(),
+        )
+        raw_pub = priv.public_key().public_bytes(
+            encoding=_ser.Encoding.Raw,
+            format=_ser.PublicFormat.Raw,
+        )
+        sealed = _OUTBOUND_ENC_PREFIX + json.dumps(
+            encrypt_bytes(raw_priv, aad=_STATIC_ED25519_AAD),
+            separators=(",", ":"),
+        )
+        return sealed, _b64.b64encode(raw_pub).decode("ascii")
+
     def _ensure_identity(self) -> None:
         now = time.time()
         nid = f"node_{secrets.token_urlsafe(10)}"
         mid = f"mesh_{secrets.token_urlsafe(10)}"
         caps = ["projects", "sessions", "messages", "crdt_kv", "outbox", "transitive_mesh"]
+        sealed_priv, pub_b64 = self._generate_sealed_ed25519()
         with self._lock, self._store.transaction():
             self._store.execute(
                 """
                 INSERT INTO mesh_identity (
                     singleton_id, node_id, mesh_id, display_name, lamport_clock,
-                    capabilities_json, created_at, updated_at
-                ) VALUES (1, ?, ?, ?, 0, ?, ?, ?)
+                    capabilities_json, static_ed25519_priv_enc, static_ed25519_pub_b64,
+                    key_epoch, created_at, updated_at
+                ) VALUES (1, ?, ?, ?, 0, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT(singleton_id) DO NOTHING
                 """,
-                (nid, mid, _default_display_name(), json.dumps(caps), now, now),
+                (nid, mid, _default_display_name(), json.dumps(caps), sealed_priv, pub_b64, now, now),
             )
+            row = self._store.fetchone(
+                "SELECT static_ed25519_priv_enc, static_ed25519_pub_b64 FROM mesh_identity WHERE singleton_id = 1"
+            )
+            if row is not None and not str(row["static_ed25519_priv_enc"] or "").strip():
+                self._store.execute(
+                    """
+                    UPDATE mesh_identity
+                    SET static_ed25519_priv_enc = ?,
+                        static_ed25519_pub_b64 = ?,
+                        key_epoch = COALESCE(key_epoch, 1),
+                        updated_at = ?
+                    WHERE singleton_id = 1
+                    """,
+                    (sealed_priv, pub_b64, now),
+                )
 
     @staticmethod
     def _row_to_identity(row: Any) -> MeshIdentity:
@@ -738,10 +832,13 @@ class MeshStateStore:
             capabilities=tuple(json.loads(str(row["capabilities_json"] or "[]"))),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
+            static_ed25519_pub_b64=str(row["static_ed25519_pub_b64"] or "") if "static_ed25519_pub_b64" in row.keys() else "",
+            key_epoch=max(1, _safe_int(row["key_epoch"], 1)) if "key_epoch" in row.keys() else 1,
         )
 
     @staticmethod
     def _row_to_peer(row: Any) -> MeshPeer:
+        rkeys = row.keys()
         return MeshPeer(
             node_id=str(row["node_id"]),
             mesh_id=str(row["mesh_id"]),
@@ -758,7 +855,83 @@ class MeshStateStore:
             last_seen_at=float(row["last_seen_at"]),
             last_sync_clock=int(row["last_sync_clock"]),
             created_at=float(row["created_at"]),
+            static_ed25519_pub_b64=str(row["static_ed25519_pub_b64"] or "") if "static_ed25519_pub_b64" in rkeys else "",
+            pubkey_b64=str(row["pubkey_b64"] or "") if "pubkey_b64" in rkeys else "",
+            key_epoch=max(0, _safe_int(row["key_epoch"], 0)) if "key_epoch" in rkeys else 0,
         )
+
+    def get_identity_ed25519_private_bytes(self) -> bytes:
+        with self._lock:
+            row = self._store.fetchone(
+                "SELECT static_ed25519_priv_enc FROM mesh_identity WHERE singleton_id = 1"
+            )
+        raw = str(row["static_ed25519_priv_enc"] or "") if row is not None else ""
+        if not raw.startswith(_OUTBOUND_ENC_PREFIX):
+            self._ensure_identity()
+            with self._lock:
+                row = self._store.fetchone(
+                    "SELECT static_ed25519_priv_enc FROM mesh_identity WHERE singleton_id = 1"
+                )
+            raw = str(row["static_ed25519_priv_enc"] or "") if row is not None else ""
+        env = json.loads(raw[len(_OUTBOUND_ENC_PREFIX) :])
+        return decrypt_bytes(env, aad=_STATIC_ED25519_AAD)
+
+    def bump_identity_key_epoch(self) -> int:
+        now = time.time()
+        with self._lock, self._store.transaction():
+            self._store.execute(
+                """
+                UPDATE mesh_identity
+                SET key_epoch = COALESCE(key_epoch, 1) + 1,
+                    updated_at = ?
+                WHERE singleton_id = 1
+                """,
+                (now,),
+            )
+            row = self._store.fetchone("SELECT key_epoch FROM mesh_identity WHERE singleton_id = 1")
+            return max(1, _safe_int(row["key_epoch"], 1)) if row is not None else 1
+
+    def update_peer_crypto_keys(
+        self,
+        node_id: str,
+        *,
+        pubkey_b64: str | None = None,
+        static_ed25519_pub_b64: str | None = None,
+        key_epoch: int | None = None,
+    ) -> MeshPeer | None:
+        nid = str(node_id or "").strip()
+        if not nid:
+            return None
+        now = time.time()
+        with self._lock, self._store.transaction():
+            cur = self.get_peer(nid)
+            if cur is None:
+                return None
+            new_static = cur.static_ed25519_pub_b64
+            if static_ed25519_pub_b64:
+                clean_s = str(static_ed25519_pub_b64).strip()
+                if cur.static_ed25519_pub_b64 and not hmac.compare_digest(cur.static_ed25519_pub_b64, clean_s):
+                    raise ValueError(f"peer {nid!r} static Ed25519 public key mismatch")
+                new_static = clean_s
+            new_epoch = cur.key_epoch
+            new_pub = cur.pubkey_b64
+            eff_epoch = _safe_int(key_epoch, cur.key_epoch) if key_epoch is not None else cur.key_epoch
+            if eff_epoch > cur.key_epoch or (eff_epoch == cur.key_epoch and pubkey_b64 and not cur.pubkey_b64):
+                new_epoch = max(cur.key_epoch, eff_epoch)
+                if pubkey_b64:
+                    new_pub = str(pubkey_b64).strip()
+            self._store.execute(
+                """
+                UPDATE mesh_peers
+                SET static_ed25519_pub_b64 = ?,
+                    pubkey_b64 = ?,
+                    key_epoch = ?,
+                    last_seen_at = ?
+                WHERE node_id = ?
+                """,
+                (new_static or None, new_pub or None, new_epoch, now, nid),
+            )
+            return self.get_peer(nid)
 
     def get_identity(self) -> MeshIdentity:
         with self._lock:
@@ -1756,7 +1929,19 @@ class MeshStateStore:
 
     def _ensure_messages_fts(self) -> None:
         if self.dialect == "postgres":
-            self._fts_enabled = False
+            try:
+                with self._lock, self._store.transaction():
+                    self._store.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_mesh_messages_tsv_gin
+                        ON mesh_messages
+                        USING GIN (to_tsvector('simple', COALESCE(content, '') || ' ' || COALESCE(reply_text, '')))
+                        """
+                    )
+                    self._fts_enabled = True
+                    self._fts_backfilled = True
+            except Exception:
+                self._fts_enabled = False
             return
         try:
             with self._lock, self._store.transaction():
@@ -1787,7 +1972,7 @@ class MeshStateStore:
         content: str,
         reply_text: str,
     ) -> None:
-        if not self._fts_enabled:
+        if not self._fts_enabled or self.dialect == "postgres":
             return
         try:
             self._store.execute(
@@ -1809,8 +1994,9 @@ class MeshStateStore:
             logging.getLogger(__name__).debug("FTS5 message indexing skipped", exc_info=True)
 
     def _backfill_messages_fts_locked(self, *, max_rows: int = 2000) -> None:
-        if not self._fts_enabled or self._fts_backfilled:
+        if not self._fts_enabled or self._fts_backfilled or self.dialect == "postgres":
             return
+        eff_max = max(1, int(max_rows))
         try:
             rows = self._store.fetchall(
                 """
@@ -1822,7 +2008,7 @@ class MeshStateStore:
                 ORDER BY m.created_at DESC
                 LIMIT ?
                 """,
-                (max(1, int(max_rows)),),
+                (eff_max,),
             )
             for r in rows:
                 self._index_message_fts_locked(
@@ -1833,7 +2019,8 @@ class MeshStateStore:
                     content=str(r["content"] or ""),
                     reply_text=str(r["reply_text"] or ""),
                 )
-            self._fts_backfilled = True
+            if len(rows) < eff_max:
+                self._fts_backfilled = True
         except Exception:
             self._fts_backfilled = True
 
@@ -1851,35 +2038,65 @@ class MeshStateStore:
         eff_limit = max(1, min(100, int(limit)))
         results: list[dict[str, Any]] = []
         match_expr = _fts_build_match_query(q_raw)
-        if self._fts_enabled and match_expr:
+        if self._fts_enabled and (self.dialect == "postgres" or match_expr):
             try:
-                with self._lock, self._store.transaction():
-                    if not self._fts_backfilled:
-                        self._backfill_messages_fts_locked()
-                    clauses = ["mesh_messages_fts MATCH ?"]
-                    params: list[Any] = [match_expr]
-                    if session_id is not None:
-                        clauses.append("m.session_id = ?")
-                        params.append(str(session_id))
-                    if owner_node_id is not None:
-                        clauses.append("m.owner_node_id = ?")
-                        params.append(str(owner_node_id))
-                    params.append(eff_limit)
-                    rows = self._store.fetchall(
-                        f"""
-                        SELECT m.*, bm25(mesh_messages_fts) AS fts_rank
-                        FROM mesh_messages_fts
-                        JOIN mesh_messages m ON m.client_msg_id = mesh_messages_fts.client_msg_id
-                        WHERE {" AND ".join(clauses)}
-                        ORDER BY fts_rank ASC, m.created_at DESC
-                        LIMIT ?
-                        """,
-                        tuple(params),
-                    )
+                if self.dialect == "postgres":
+                    with self._lock:
+                        clauses = [
+                            "to_tsvector('simple', COALESCE(m.content, '') || ' ' || COALESCE(m.reply_text, '')) @@ plainto_tsquery('simple', ?)"
+                        ]
+                        params = [q_raw, q_raw]
+                        if session_id is not None:
+                            clauses.append("m.session_id = ?")
+                            params.append(str(session_id))
+                        if owner_node_id is not None:
+                            clauses.append("m.owner_node_id = ?")
+                            params.append(str(owner_node_id))
+                        params.append(eff_limit)
+                        rows = self._store.fetchall(
+                            f"""
+                            SELECT m.*,
+                                   ts_rank(
+                                       to_tsvector('simple', COALESCE(m.content, '') || ' ' || COALESCE(m.reply_text, '')),
+                                       plainto_tsquery('simple', ?)
+                                   ) AS fts_rank
+                            FROM mesh_messages m
+                            WHERE {" AND ".join(clauses)}
+                            ORDER BY fts_rank DESC, m.created_at DESC
+                            LIMIT ?
+                            """,
+                            tuple(params),
+                        )
+                else:
+                    with self._lock, self._store.transaction():
+                        if not self._fts_backfilled:
+                            self._backfill_messages_fts_locked()
+                        clauses = ["mesh_messages_fts MATCH ?"]
+                        params: list[Any] = [match_expr]
+                        if session_id is not None:
+                            clauses.append("m.session_id = ?")
+                            params.append(str(session_id))
+                        if owner_node_id is not None:
+                            clauses.append("m.owner_node_id = ?")
+                            params.append(str(owner_node_id))
+                        params.append(eff_limit)
+                        rows = self._store.fetchall(
+                            f"""
+                            SELECT m.*, bm25(mesh_messages_fts) AS fts_rank
+                            FROM mesh_messages_fts
+                            JOIN mesh_messages m ON m.client_msg_id = mesh_messages_fts.client_msg_id
+                            WHERE {" AND ".join(clauses)}
+                            ORDER BY fts_rank ASC, m.created_at DESC
+                            LIMIT ?
+                            """,
+                            tuple(params),
+                        )
                 for r in rows:
                     combined = str(r["content"] or "")
                     if r["reply_text"]:
                         combined = f"{combined}\n{r['reply_text']}".strip()
+                    rank_val = float(r["fts_rank"] or 0.0)
+                    score = round(rank_val if self.dialect == "postgres" else -rank_val, 4)
                     results.append({
                         "client_msg_id": str(r["client_msg_id"]),
                         "session_id": str(r["session_id"]),
@@ -1890,7 +2107,7 @@ class MeshStateStore:
                         "snippet": _fts_snippet(combined, q_raw),
                         "lamport_ts": int(r["lamport_ts"]),
                         "created_at": float(r["created_at"]),
-                        "score": round(-float(r["fts_rank"] or 0.0), 4),
+                        "score": score,
                     })
             except Exception:
                 results = []
@@ -2283,18 +2500,208 @@ class MeshStateStore:
         with self._lock, self._store.transaction():
             return self._prune_outbox_locked(max_age_s=max_age_s)
 
+    def get_peer_version_vector(self, peer_node_id: str) -> dict[str, int]:
+        """Return known ``{origin_node_id: max_lamport_ts}`` watermark vector for *peer_node_id*."""
+        pnid = str(peer_node_id or "").strip()
+        if not pnid:
+            return {}
+        with self._lock:
+            rows = self._store.fetchall(
+                "SELECT origin_node_id, max_lamport_ts FROM mesh_peer_version_vectors WHERE peer_node_id = ?",
+                (pnid,),
+            )
+        return {str(r["origin_node_id"]): max(0, int(r["max_lamport_ts"])) for r in rows}
+
+    def update_peer_version_vector(self, peer_node_id: str, vector: Mapping[str, Any]) -> dict[str, int]:
+        """Monotonically advance per-origin version vector watermarks for *peer_node_id* (capped at 512 origins)."""
+        pnid = str(peer_node_id or "").strip()
+        if not pnid or not isinstance(vector, Mapping):
+            return self.get_peer_version_vector(pnid)
+        now = time.time()
+        with self._lock, self._store.transaction():
+            for raw_orig, raw_ts in vector.items():
+                orig = str(raw_orig or "").strip()[:128]
+                if not orig or isinstance(raw_ts, bool) or not isinstance(raw_ts, int) or raw_ts < 0:
+                    continue
+                self._store.execute(
+                    """
+                    INSERT INTO mesh_peer_version_vectors (peer_node_id, origin_node_id, max_lamport_ts, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(peer_node_id, origin_node_id) DO UPDATE SET
+                        max_lamport_ts = excluded.max_lamport_ts,
+                        updated_at = excluded.updated_at
+                    WHERE excluded.max_lamport_ts > mesh_peer_version_vectors.max_lamport_ts
+                    """,
+                    (pnid, orig, int(raw_ts), now),
+                )
+            rows = self._store.fetchall(
+                "SELECT origin_node_id, max_lamport_ts, updated_at FROM mesh_peer_version_vectors WHERE peer_node_id = ?",
+                (pnid,),
+            )
+            if len(rows) > 512:
+                rows_sorted = sorted(rows, key=lambda r: (float(r["updated_at"]), int(r["max_lamport_ts"])))
+                for stale in rows_sorted[: len(rows) - 512]:
+                    self._store.execute(
+                        "DELETE FROM mesh_peer_version_vectors WHERE peer_node_id = ? AND origin_node_id = ?",
+                        (pnid, str(stale["origin_node_id"])),
+                    )
+        return self.get_peer_version_vector(pnid)
+
+    def local_version_vector(self) -> dict[str, int]:
+        """Compute local maximum Lamport timestamp observed per ``origin_node_id``."""
+        with self._lock:
+            ident = self.get_identity()
+            vec: dict[str, int] = {ident.node_id: int(ident.lamport_clock)}
+            for table, col in (
+                ("mesh_kv_crdt", "origin_node_id"),
+                ("mesh_messages", "origin_node_id"),
+                ("mesh_revocations", "revoked_by_node_id"),
+            ):
+                rows = self._store.fetchall(
+                    f"SELECT {col} AS orig, MAX(lamport_ts) AS max_ts FROM {table} GROUP BY {col}"
+                )
+                for r in rows:
+                    orig = str(r["orig"] or "").strip()
+                    if orig:
+                        mts = max(0, _safe_int(r["max_ts"], 0))
+                        if mts > vec.get(orig, -1):
+                            vec[orig] = mts
+        return vec
+
+    @staticmethod
+    def _anti_entropy_bucket(kind: str, item_key: str, num_buckets: int) -> int:
+        raw = f"{kind}:{item_key}".encode("utf-8", errors="replace")
+        return zlib.crc32(raw) % max(1, int(num_buckets))
+
+    def compute_anti_entropy_buckets(
+        self,
+        *,
+        num_buckets: int = 32,
+        include_crdt: bool = True,
+        include_messages: bool = True,
+    ) -> dict[str, Any]:
+        """Compute deterministic Merkle-bucket SHA-256 digests across CRDT and message records."""
+        eff_buckets = max(4, min(128, int(num_buckets)))
+        bucket_items: list[list[str]] = [[] for _ in range(eff_buckets)]
+        with self._lock:
+            if include_crdt:
+                crdt_rows = self._store.fetchall(
+                    "SELECT namespace, key, lamport_ts, origin_node_id, deleted FROM mesh_kv_crdt"
+                )
+                for r in crdt_rows:
+                    ns = str(r["namespace"])
+                    k = str(r["key"])
+                    bidx = self._anti_entropy_bucket("c", f"{ns}\x00{k}", eff_buckets)
+                    bucket_items[bidx].append(
+                        f"c|{ns}|{k}|{int(r['lamport_ts'])}|{str(r['origin_node_id'])}|{int(r['deleted'])}"
+                    )
+            if include_messages:
+                msg_rows = self._store.fetchall(
+                    "SELECT client_msg_id, session_id, lamport_ts, origin_node_id FROM mesh_messages"
+                )
+                for r in msg_rows:
+                    cid = str(r["client_msg_id"])
+                    sid = str(r["session_id"])
+                    bidx = self._anti_entropy_bucket("m", f"{sid}\x00{cid}", eff_buckets)
+                    bucket_items[bidx].append(
+                        f"m|{sid}|{cid}|{int(r['lamport_ts'])}|{str(r['origin_node_id'])}"
+                    )
+        digests: list[str] = []
+        for items in bucket_items:
+            items.sort()
+            h = hashlib.sha256("\n".join(items).encode("utf-8", errors="replace")).hexdigest()
+            digests.append(h)
+        root_hash = hashlib.sha256(":".join(digests).encode("ascii")).hexdigest()
+        return {"num_buckets": eff_buckets, "buckets": digests, "root_hash": root_hash}
+
+    def export_anti_entropy_buckets(
+        self,
+        bucket_ids: Sequence[int],
+        *,
+        num_buckets: int = 32,
+        limit: int = 500,
+        include_crdt: bool = True,
+        include_messages: bool = True,
+    ) -> dict[str, Any]:
+        """Export bounded CRDT and message records belonging to *bucket_ids* for partitioned repair."""
+        eff_buckets = max(4, min(128, int(num_buckets)))
+        wanted = {int(b) for b in bucket_ids if not isinstance(b, bool) and isinstance(b, int) and 0 <= int(b) < eff_buckets}
+        eff_limit = max(1, min(1000, int(limit)))
+        if not wanted:
+            return {"crdt": [], "messages": [], "truncated": False}
+        crdt_out: list[dict[str, Any]] = []
+        msgs_out: list[dict[str, Any]] = []
+        truncated = False
+        with self._lock:
+            if include_crdt:
+                for r in self._store.fetchall(
+                    "SELECT * FROM mesh_kv_crdt ORDER BY lamport_ts ASC, namespace ASC, key ASC"
+                ):
+                    ns = str(r["namespace"])
+                    k = str(r["key"])
+                    if self._anti_entropy_bucket("c", f"{ns}\x00{k}", eff_buckets) not in wanted:
+                        continue
+                    if len(crdt_out) >= eff_limit:
+                        truncated = True
+                        break
+                    crdt_out.append(
+                        CRDTEntry(
+                            namespace=ns,
+                            key=k,
+                            value=json.loads(str(r["value_json"])),
+                            lamport_ts=int(r["lamport_ts"]),
+                            origin_node_id=str(r["origin_node_id"]),
+                            deleted=bool(int(r["deleted"])),
+                            updated_at=float(r["updated_at"]),
+                        ).to_dict()
+                    )
+            if include_messages:
+                rem = eff_limit - len(crdt_out)
+                for r in self._store.fetchall(
+                    "SELECT * FROM mesh_messages ORDER BY lamport_ts ASC, client_msg_id ASC"
+                ):
+                    cid = str(r["client_msg_id"])
+                    sid = str(r["session_id"])
+                    if self._anti_entropy_bucket("m", f"{sid}\x00{cid}", eff_buckets) not in wanted:
+                        continue
+                    if rem <= 0 or len(msgs_out) >= rem:
+                        truncated = True
+                        break
+                    msgs_out.append({
+                        "client_msg_id": cid,
+                        "session_id": sid,
+                        "owner_node_id": str(r["owner_node_id"]),
+                        "origin_node_id": str(r["origin_node_id"]),
+                        "role": str(r["role"]),
+                        "content": str(r["content"]),
+                        "status": str(r["status"]),
+                        "reply_text": r["reply_text"],
+                        "lamport_ts": int(r["lamport_ts"]),
+                    })
+        return {"crdt": crdt_out, "messages": msgs_out, "truncated": truncated}
+
     def export_delta_snapshot(
         self,
         *,
         since_lamport: int = 0,
+        since_vector: Mapping[str, int] | None = None,
+        message_cursor: tuple[int, str] | None = None,
         include_projects: bool = True,
         include_crdt: bool = True,
         include_messages: bool = True,
+        include_crdt_on_page: bool = True,
         message_limit: int = 500,
     ) -> dict[str, Any]:
         ident = self.get_identity()
         eff_since = max(0, _safe_int(since_lamport, 0))
         eff_limit = max(1, min(1000, _safe_int(message_limit, 500)))
+        clean_vec: dict[str, int] | None = None
+        if since_vector is not None:
+            clean_vec = {
+                str(k): max(0, _safe_int(v, 0))
+                for k, v in since_vector.items()
+                if str(k or "").strip()
+            }
         with self._lock:
             projs = (
                 self._store.fetchall("SELECT * FROM mesh_projects ORDER BY updated_at DESC LIMIT 200")
@@ -2306,29 +2713,88 @@ class MeshStateStore:
                 if include_projects
                 else []
             )
-            msg_rows = (
-                self._store.fetchall(
-                    "SELECT * FROM mesh_messages WHERE lamport_ts > ? ORDER BY lamport_ts ASC, client_msg_id ASC LIMIT ?",
-                    (eff_since, eff_limit + 1),
+            if include_messages:
+                if clean_vec is not None:
+                    raw_msgs = self._store.fetchall(
+                        "SELECT * FROM mesh_messages ORDER BY lamport_ts ASC, client_msg_id ASC"
+                    )
+                    filtered_msgs = [
+                        r
+                        for r in raw_msgs
+                        if int(r["lamport_ts"]) > clean_vec.get(str(r["origin_node_id"]), 0)
+                    ]
+                    if message_cursor is not None:
+                        c_ts, c_cid = int(message_cursor[0]), str(message_cursor[1])
+                        filtered_msgs = [
+                            r
+                            for r in filtered_msgs
+                            if (int(r["lamport_ts"]), str(r["client_msg_id"])) > (c_ts, c_cid)
+                        ]
+                    msg_rows = filtered_msgs[: eff_limit + 1]
+                elif message_cursor is not None:
+                    c_ts, c_cid = int(message_cursor[0]), str(message_cursor[1])
+                    msg_rows = self._store.fetchall(
+                        "SELECT * FROM mesh_messages "
+                        "WHERE (lamport_ts > ? OR (lamport_ts = ? AND client_msg_id > ?)) "
+                        "ORDER BY lamport_ts ASC, client_msg_id ASC LIMIT ?",
+                        (c_ts, c_ts, c_cid, eff_limit + 1),
+                    )
+                else:
+                    msg_rows = self._store.fetchall(
+                        "SELECT * FROM mesh_messages WHERE lamport_ts > ? ORDER BY lamport_ts ASC, client_msg_id ASC LIMIT ?",
+                        (eff_since, eff_limit + 1),
+                    )
+            else:
+                msg_rows = []
+            if clean_vec is not None:
+                all_revs = self._store.fetchall("SELECT * FROM mesh_revocations ORDER BY lamport_ts ASC")
+                revs = [
+                    r
+                    for r in all_revs
+                    if int(r["lamport_ts"]) > clean_vec.get(str(r["revoked_by_node_id"]), 0)
+                ]
+            else:
+                revs = self._store.fetchall(
+                    "SELECT * FROM mesh_revocations WHERE lamport_ts > ?",
+                    (eff_since,),
                 )
-                if include_messages
-                else []
-            )
-            revs = self._store.fetchall(
-                "SELECT * FROM mesh_revocations WHERE lamport_ts > ?",
-                (eff_since,),
-            )
+            crdt_rows: list[dict[str, Any]] = []
+            if include_crdt and include_crdt_on_page:
+                if clean_vec is not None:
+                    raw_crdt = self._store.fetchall("SELECT * FROM mesh_kv_crdt ORDER BY lamport_ts ASC")
+                    for r in raw_crdt:
+                        if int(r["lamport_ts"]) > clean_vec.get(str(r["origin_node_id"]), 0):
+                            crdt_rows.append(
+                                CRDTEntry(
+                                    namespace=str(r["namespace"]),
+                                    key=str(r["key"]),
+                                    value=json.loads(str(r["value_json"])),
+                                    lamport_ts=int(r["lamport_ts"]),
+                                    origin_node_id=str(r["origin_node_id"]),
+                                    deleted=bool(int(r["deleted"])),
+                                    updated_at=float(r["updated_at"]),
+                                ).to_dict()
+                            )
+                else:
+                    crdt_rows = [
+                        e.to_dict() for e in self.list_crdt(since_lamport=eff_since, include_deleted=True)
+                    ]
         has_more = len(msg_rows) > eff_limit
         msgs = msg_rows[:eff_limit]
+        next_cursor = (
+            [int(msgs[-1]["lamport_ts"]), str(msgs[-1]["client_msg_id"])]
+            if has_more and msgs
+            else None
+        )
         next_clock = (
             max((int(r["lamport_ts"]) for r in msgs), default=eff_since)
             if has_more
             else ident.lamport_clock
         )
-        crdt = (
-            [e.to_dict() for e in self.list_crdt(since_lamport=eff_since, include_deleted=True)]
-            if include_crdt
-            else []
+        local_vec = self.local_version_vector()
+        ae_summary = self.compute_anti_entropy_buckets(
+            include_crdt=include_crdt,
+            include_messages=include_messages,
         )
         return {
             "source_node_id": ident.node_id,
@@ -2336,7 +2802,10 @@ class MeshStateStore:
             "display_name": ident.display_name,
             "lamport_clock": ident.lamport_clock,
             "next_clock": next_clock,
+            "next_cursor": next_cursor,
             "has_more": has_more,
+            "version_vector": local_vec,
+            "anti_entropy_root": ae_summary["root_hash"],
             "projects": [
                 {
                     "mesh_project_id": str(r["mesh_project_id"]),
@@ -2381,7 +2850,7 @@ class MeshStateStore:
                 }
                 for r in msgs
             ],
-            "crdt": crdt,
+            "crdt": crdt_rows,
             "revocations": [
                 {
                     "node_id": str(r["node_id"]),
@@ -2413,6 +2882,7 @@ class MeshStateStore:
             with self._lock, self._store.transaction():
                 self._advance_clock_locked(snap_clock)
 
+        applied_vector: dict[str, int] = {}
         rev_applied = 0
         revoked_node_ids: list[str] = []
         if allow_revocations:
@@ -2425,14 +2895,17 @@ class MeshStateStore:
                 rts = _safe_int(rev.get("lamport_ts"), 0)
                 if rts < 0 or rts > ident.lamport_clock + _MAX_LAMPORT_SKEW:
                     continue
+                rev_by = str(rev.get("revoked_by_node_id") or effective_sender)
                 if self.apply_revocation(
                     target_rev_nid,
-                    revoked_by_node_id=str(rev.get("revoked_by_node_id") or effective_sender),
+                    revoked_by_node_id=rev_by,
                     reason=str(rev.get("reason") or ""),
                     lamport_ts=rts,
                 ):
                     rev_applied += 1
                     revoked_node_ids.append(target_rev_nid)
+                    if rts > applied_vector.get(rev_by, -1):
+                        applied_vector[rev_by] = rts
 
         def _valid_owner(onid: str) -> bool:
             if not onid or onid == ident.node_id or self.is_revoked(onid):
@@ -2482,6 +2955,8 @@ class MeshStateStore:
                 )
                 if created:
                     m_cnt += 1
+                if mts > applied_vector.get(orig_nid, -1):
+                    applied_vector[orig_nid] = mts
 
         c_cnt = 0
         if allow_crdt:
@@ -2506,6 +2981,8 @@ class MeshStateStore:
                 )
                 if applied:
                     c_cnt += 1
+                if cts > applied_vector.get(orig, -1):
+                    applied_vector[orig] = cts
 
         return {
             "projects": p_cnt,
@@ -2514,6 +2991,7 @@ class MeshStateStore:
             "crdt": c_cnt,
             "revocations": rev_applied,
             "revoked_node_ids": revoked_node_ids,
+            "applied_vector": applied_vector,
         }
 
     # ── Wave 21A: Relay Endpoints, Merkle Sync, Live PTY & Port Tunnels ───

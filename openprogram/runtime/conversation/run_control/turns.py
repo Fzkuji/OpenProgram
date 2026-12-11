@@ -207,6 +207,12 @@ def unregister_cancel_event(
         retire_execution_owner(doomed.execution_id)
 
 
+def active_turn_count() -> int:
+    """Return number of distinct active foreground/background turns currently registered."""
+    with _cancel_flags_lock:
+        return len({id(tok) for tok in _current_tokens.values()})
+
+
 def is_turn_running(session_id: str) -> bool:
     """True while a turn is in flight on this session.
 

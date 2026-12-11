@@ -6,6 +6,9 @@ from contextlib import contextmanager
 import contextvars
 import re
 import secrets
+import threading
+import time
+from typing import Any, Callable
 
 _TRACE_ID_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar("op_trace_id", default=None)
 _SPAN_ID_CV: contextvars.ContextVar[str | None] = contextvars.ContextVar("op_span_id", default=None)
@@ -99,11 +102,96 @@ def current_traceparent() -> str | None:
     return None
 
 
+_SPAN_SINK_LOCK = threading.Lock()
+_SPAN_SINKS: list[Callable[[dict[str, Any]], None]] = []
+
+
+def register_span_sink(sink: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+    """Register an in-process span sink (e.g., OTLP exporter bridge) returning an unregister callback."""
+    with _SPAN_SINK_LOCK:
+        _SPAN_SINKS.append(sink)
+
+    def _unregister() -> None:
+        with _SPAN_SINK_LOCK:
+            if sink in _SPAN_SINKS:
+                _SPAN_SINKS.remove(sink)
+
+    return _unregister
+
+
+class ActiveTraceSpan:
+    """Lightweight attribute bag populated inside ``traced_span``."""
+
+    def __init__(self, name: str, trace_id: str, span_id: str, parent_span_id: str | None) -> None:
+        self.name = name
+        self.trace_id = trace_id
+        self.span_id = span_id
+        self.parent_span_id = parent_span_id
+        self.attributes: dict[str, Any] = {}
+        self.status_code = "OK"
+        self.error_message: str | None = None
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        if value is not None:
+            self.attributes[str(key)] = value
+
+    def record_error(self, exc: BaseException) -> None:
+        self.status_code = "ERROR"
+        self.error_message = f"{type(exc).__name__}: {exc}"
+
+
+@contextmanager
+def traced_span(
+    name: str,
+    attributes: dict[str, Any] | None = None,
+    *,
+    tenant_id: str | None = None,
+    workspace_id: str | None = None,
+) -> Iterator[ActiveTraceSpan]:
+    """Open a W3C child span and emit it to registered span sinks on exit."""
+    parent_span_id = _SPAN_ID_CV.get()
+    start_ns = time.time_ns()
+    with new_child_span(tenant_id=tenant_id, workspace_id=workspace_id) as (trace_id, span_id):
+        span = ActiveTraceSpan(name, trace_id, span_id, parent_span_id)
+        if attributes:
+            for k, v in attributes.items():
+                span.set_attribute(k, v)
+        try:
+            yield span
+        except BaseException as exc:
+            span.record_error(exc)
+            raise
+        finally:
+            end_ns = time.time_ns()
+            with _SPAN_SINK_LOCK:
+                sinks = list(_SPAN_SINKS)
+            if sinks:
+                record = {
+                    "name": span.name,
+                    "trace_id": span.trace_id,
+                    "span_id": span.span_id,
+                    "parent_span_id": span.parent_span_id,
+                    "start_time_unix_nano": start_ns,
+                    "end_time_unix_nano": end_ns,
+                    "attributes": dict(span.attributes),
+                    "status_code": span.status_code,
+                    "error_message": span.error_message,
+                }
+                for sink in sinks:
+                    try:
+                        sink(record)
+                    except Exception:
+                        continue
+
+
 __all__ = [
+    "ActiveTraceSpan",
     "bind_trace_context",
     "current_trace_context",
     "current_traceparent",
     "format_traceparent",
     "new_child_span",
     "parse_traceparent",
+    "register_span_sink",
+    "traced_span",
 ]

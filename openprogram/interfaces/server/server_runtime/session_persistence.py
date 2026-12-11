@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import queue
 from contextlib import contextmanager
+from typing import Any
 
 from openprogram.runtime.execution.run_control.tokens import turn_ended
 
@@ -350,10 +351,33 @@ def _web_follow_up(session_id: str, msg_id: str, func_name: str, tree_cb=None):
         })
         if tree_cb is not None:
             tree_cb("follow_up", {})
-        try:
-            answer = fq.get(timeout=300)
-        except queue.Empty:
-            return None
+        from .run_slots import _cluster_slot_sync_enabled, poll_cluster_follow_up
+
+        answer: Any = None
+        if _cluster_slot_sync_enabled():
+            follow_up_started_at = state.time.time()
+            deadline = state.time.monotonic() + 300.0
+            while state.time.monotonic() < deadline and not ended.is_set():
+                try:
+                    answer = fq.get(timeout=0.5)
+                    break
+                except queue.Empty:
+                    remote_ans = poll_cluster_follow_up(session_id, min_ts=follow_up_started_at)
+                    if remote_ans is not None:
+                        if remote_ans.get("_disconnected"):
+                            answer = state._FOLLOW_UP_DISCONNECTED
+                        elif "answer" in remote_ans:
+                            answer = remote_ans["answer"]
+                        else:
+                            answer = remote_ans
+                        break
+            else:
+                return None
+        else:
+            try:
+                answer = fq.get(timeout=300)
+            except queue.Empty:
+                return None
         if answer is state._FOLLOW_UP_DISCONNECTED:
             ended.set()
             return None

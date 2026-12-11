@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import stat as stat_mod
 import subprocess
+import threading
 from pathlib import Path
 
 from starlette.requests import Request
@@ -291,6 +293,9 @@ def mount_frontend(app) -> None:
     _cache_max_total_bytes = 32 * 1024 * 1024
     _static_cache: OrderedDict[tuple[str, int, int, str], tuple[bytes, str]] = OrderedDict()
     _static_cache_bytes = 0
+    _path_cache_lock = threading.Lock()
+    _path_cache: OrderedDict[str, Path] = OrderedDict()
+    _path_cache_max = 512
 
     def _compress_static_file(path: Path) -> bytes:
         return gzip.compress(path.read_bytes(), compresslevel=1)
@@ -303,7 +308,84 @@ def mount_frontend(app) -> None:
             return {"Cache-Control": "public, max-age=31536000, immutable"}
         return {"Cache-Control": "no-cache"}
 
-    async def _file_response(path: Path, request: Request | None = None):
+    def _stat_reg(path: Path) -> os.stat_result | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return st if stat_mod.S_ISREG(st.st_mode) else None
+
+    def _spa_fallback_path(rel: str) -> tuple[Path | None, os.stat_result | None]:
+        # /skills/foo → skills.html, /settings/providers/x →
+        # settings/providers.html … nearest ancestor page, then the chat
+        # shell (the app's home), then the export root.
+        parts = [p for p in rel.split("/") if p]
+        while parts:
+            candidate = out / ("/".join(parts) + ".html")
+            st = _stat_reg(candidate)
+            if st is not None:
+                return candidate, st
+            parts.pop()
+        for name in ("chat.html", "index.html"):
+            candidate = out / name
+            st = _stat_reg(candidate)
+            if st is not None:
+                return candidate, st
+        return None, None
+
+    def _resolve_target_sync(rel: str) -> tuple[Path | None, os.stat_result | None]:
+        with _path_cache_lock:
+            cached = _path_cache.get(rel)
+            if cached is not None:
+                _path_cache.move_to_end(rel)
+        if cached is not None:
+            st = _stat_reg(cached)
+            if st is not None:
+                return cached, st
+            with _path_cache_lock:
+                _path_cache.pop(rel, None)
+
+        target = (out / rel) if rel else (out / "index.html")
+        try:
+            resolved = target.resolve()
+            resolved.relative_to(out_resolved)  # path-traversal guard
+        except (OSError, ValueError):
+            return _spa_fallback_path("")
+
+        def _cache_hit(path: Path, st: os.stat_result) -> tuple[Path, os.stat_result]:
+            with _path_cache_lock:
+                _path_cache[rel] = path
+                _path_cache.move_to_end(rel)
+                while len(_path_cache) > _path_cache_max:
+                    _path_cache.popitem(last=False)
+            return path, st
+
+        try:
+            st = os.stat(resolved)
+        except OSError:
+            st = None
+        if st is not None:
+            if stat_mod.S_ISREG(st.st_mode):
+                return _cache_hit(resolved, st)
+            if stat_mod.S_ISDIR(st.st_mode):
+                idx = resolved / "index.html"
+                idx_st = _stat_reg(idx)
+                if idx_st is not None:
+                    return _cache_hit(idx, idx_st)
+        # extensionless page path → its exported .html
+        if not resolved.suffix:
+            html = resolved.with_suffix(".html")
+            html_st = _stat_reg(html)
+            if html_st is not None:
+                return _cache_hit(html, html_st)
+        return _spa_fallback_path(rel)
+
+    async def _file_response(
+        path: Path,
+        request: Request | None = None,
+        *,
+        stat: os.stat_result | None = None,
+    ):
         nonlocal _static_cache_bytes
         headers = _file_headers(path)
         if (
@@ -311,10 +393,11 @@ def mount_frontend(app) -> None:
             and request.method == "GET"
             and "/_next/static/" in path.as_posix()
         ):
-            try:
-                stat = await asyncio.to_thread(path.stat)
-            except OSError:
-                stat = None
+            if stat is None:
+                try:
+                    stat = await asyncio.to_thread(path.stat)
+                except OSError:
+                    stat = None
             if stat is not None and 0 < stat.st_size <= _cache_max_file_bytes:
                 use_gzip = (
                     path.suffix.lower() in _cache_extensions
@@ -349,26 +432,7 @@ def mount_frontend(app) -> None:
                     media_type=media_type,
                     headers=resp_headers,
                 )
-        return FileResponse(path, headers=headers)
-
-    def _spa_fallback(rel: str):
-        # /skills/foo → skills.html, /settings/providers/x →
-        # settings/providers.html … nearest ancestor page, then the chat
-        # shell (the app's home), then the export root.
-        parts = [p for p in rel.split("/") if p]
-        while parts:
-            candidate = out / ("/".join(parts) + ".html")
-            if candidate.is_file():
-                return FileResponse(candidate, headers=_file_headers(candidate))
-            parts.pop()
-        for name in ("chat.html", "index.html"):
-            candidate = out / name
-            if candidate.is_file():
-                return FileResponse(candidate, headers=_file_headers(candidate))
-        return PlainTextResponse(
-            "frontend not built — run `npx next build` in web/ or restart the worker",
-            status_code=503,
-        )
+        return FileResponse(path, headers=headers, stat_result=stat)
 
     # HEAD as well as GET: Next.js <Link> prefetch probes page routes with
     # HEAD, and a GET-only catch-all answered every probe with 405.
@@ -386,18 +450,10 @@ def mount_frontend(app) -> None:
         # the SPA shell with a 200.
         if rel.split("/", 1)[0] in ("api", "ws", "files"):
             return PlainTextResponse("not found", status_code=404)
-        target = (out / rel) if rel else (out / "index.html")
-        try:
-            resolved = target.resolve()
-            resolved.relative_to(out_resolved)  # path-traversal guard
-        except (OSError, ValueError):
-            return _spa_fallback("")
-        if resolved.is_file():
-            return await _file_response(resolved, request)
-        if resolved.is_dir() and (resolved / "index.html").is_file():
-            return await _file_response(resolved / "index.html", request)
-        # extensionless page path → its exported .html
-        html = resolved.with_suffix(".html") if not resolved.suffix else None
-        if html is not None and html.is_file():
-            return await _file_response(html, request)
-        return _spa_fallback(rel)
+        path, st = await asyncio.to_thread(_resolve_target_sync, rel)
+        if path is None:
+            return PlainTextResponse(
+                "frontend not built — run `npx next build` in web/ or restart the worker",
+                status_code=503,
+            )
+        return await _file_response(path, request, stat=st)

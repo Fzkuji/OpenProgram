@@ -39,6 +39,7 @@ What the boundary is for every available platform backend:
 ## Files in this directory
 
 - **`credential_proxy.py`** — Zero-secret-exposure credential placeholder injection & egress exfiltration guard
+- **`native_isolation.py`** — Native OS sandbox isolation backends: Linux Landlock (ABI v1–v5) and Windows Job Object
 - **`network_policy.py`** — Destination policy and declarative egress evaluator for managed sandboxes
 - **`network_runner.py`** — Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots

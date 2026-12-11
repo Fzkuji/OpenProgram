@@ -162,6 +162,35 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
                         part["thoughtSignature"] = effective_sig
                     parts.append(part)
 
+                elif block_type == "serverToolUse":
+                    raw_st = getattr(block, "raw", None)
+                    if isinstance(raw_st, dict) and ("executable_code" in raw_st or "code_execution_result" in raw_st):
+                        sig_st = _resolve_thought_signature(is_same, raw_st.get("thought_signature"))
+                        ec = raw_st.get("executable_code")
+                        if isinstance(ec, dict):
+                            ec_part: dict[str, Any] = {
+                                "executableCode": {
+                                    "language": str(ec.get("language") or "PYTHON"),
+                                    "code": str(ec.get("code") or ""),
+                                }
+                            }
+                            if ec.get("id"):
+                                ec_part["executableCode"]["id"] = str(ec["id"])
+                            if sig_st:
+                                ec_part["thoughtSignature"] = sig_st
+                            parts.append(ec_part)
+                        cer = raw_st.get("code_execution_result")
+                        if isinstance(cer, dict):
+                            cer_part: dict[str, Any] = {
+                                "codeExecutionResult": {
+                                    "outcome": str(cer.get("outcome") or "OUTCOME_OK"),
+                                    "output": str(cer.get("output") or ""),
+                                }
+                            }
+                            if cer.get("id"):
+                                cer_part["codeExecutionResult"]["id"] = str(cer["id"])
+                            parts.append(cer_part)
+
             if not parts:
                 continue
             contents.append({"role": "model", "parts": parts})

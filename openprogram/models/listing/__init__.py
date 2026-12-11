@@ -61,25 +61,33 @@ from .listing import (
     spec_row_for,
 )
 
-# Public mutators ---------------------------------------------------
-from .toggle import (
-    toggle_model,
-    toggle_provider,
-)
-
-# Public RPC entry points ------------------------------------------
-from .fetchers import fetch_models_remote
-from .test_provider import test_provider
-from .credentials import (
-    validate_credential,
-    provider_id_for_env_var,
-)
-
 # Private symbols still imported by name from other modules --------
 # (``setup_sections``). Provider metadata (labels / env vars / api routing)
 # lives in ``openprogram.models.providers.catalog.metadata``; config persistence in
 # ``openprogram.models.providers.settings.storage`` — import those there, not here.
 from .setup_hints import _setup_hint
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "fetch_models_remote": ("fetchers", "fetch_models_remote"),
+    "test_provider": ("test_provider", "test_provider"),
+    "toggle_model": ("toggle", "toggle_model"),
+    "toggle_provider": ("toggle", "toggle_provider"),
+    "validate_credential": ("credentials", "validate_credential"),
+    "provider_id_for_env_var": ("credentials", "provider_id_for_env_var"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = target
+    from importlib import import_module
+
+    module = import_module(f".{mod_name}", __name__)
+    value = getattr(module, attr_name)
+    globals()[name] = value
+    return value
 
 
 __all__ = [

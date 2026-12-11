@@ -22,11 +22,13 @@ The order matters and is the whole point of the module:
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Mapping
 import math
 import os
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 import logging
 
 _log = logging.getLogger(__name__)
@@ -115,10 +117,20 @@ def _resolve_org_policy_if_present(
     if not db_exists:
         return None
     try:
-        return org_hierarchy.get_org_hierarchy_store().resolve_policy(
+        store = org_hierarchy.get_org_hierarchy_store()
+        eff_proj = None
+        if project_id:
+            proj = store.get_project(str(project_id))
+            if proj is not None:
+                if workspace_id and proj.workspace_id != workspace_id:
+                    raise ValueError(
+                        f"project {project_id!r} belongs to workspace {proj.workspace_id!r}, not {workspace_id!r}"
+                    )
+                eff_proj = str(project_id)
+        return store.resolve_policy(
             org_id=org_id,
             workspace_id=workspace_id,
-            project_id=project_id,
+            project_id=eff_proj,
         )
     except Exception as exc:
         raise QuotaExceeded(
@@ -161,6 +173,75 @@ def _model_matches_allowlist(model_id: str, allowlist: tuple[str, ...]) -> bool:
         if "/" not in allowed and candidate_short == allowed:
             return True
     return False
+
+
+def _infer_provider_region(
+    provider: str | None,
+    *,
+    base_url: str | None = None,
+    model: Any = None,
+) -> str | None:
+    """Best-effort geographic residency classification from model metadata, endpoint URL, provider, or env."""
+    explicit_model = getattr(model, "region", None) if model is not None else None
+    if isinstance(explicit_model, str) and explicit_model.strip():
+        return explicit_model.strip().lower()
+    prov = str(provider or (getattr(model, "provider", None) if model is not None else "") or "").strip().lower()
+    host = ""
+    raw_url = base_url or (getattr(model, "base_url", None) if model is not None else None) or ""
+    if isinstance(raw_url, str) and raw_url.strip():
+        try:
+            host = (urlsplit(raw_url.strip()).hostname or "").lower()
+        except ValueError:
+            host = raw_url.strip().lower()
+    if host:
+        if host.endswith(".cn") or any(tok in host for tok in ("minimaxi.com", "aliyuncs.com", "moonshot.cn", "bigmodel.cn")):
+            return "cn"
+        if any(tok in host for tok in (".eu.", "eu-west", "eu-central", "eu-north", "europe-")):
+            return "eu"
+        if any(tok in host for tok in ("ap-southeast", "ap-northeast", "asia-")):
+            return "ap"
+        if (
+            any(tok in host for tok in ("us-east", "us-west", "us-central", "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"))
+            or (host == "api.minimaxi.chat")
+        ):
+            return "us"
+    if not host and prov in {"alibaba_token_plan_cn", "minimax_cn", "deepseek", "kimi_coding", "zai"}:
+        return "cn"
+    env_region = os.environ.get("OPENPROGRAM_PROVIDER_REGION", "").strip().lower()
+    if env_region:
+        return env_region
+    return None
+
+
+def _enforce_org_residency_policy(
+    effective_policy: Any,
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    model: Any = None,
+) -> None:
+    if effective_policy is None:
+        return
+    allowed_regs = getattr(effective_policy, "allowed_regions", None)
+    pinned = getattr(effective_policy, "data_residency_region", None)
+    if allowed_regs is None and pinned:
+        allowed_regs = (pinned,)
+    if allowed_regs is None:
+        return
+    allowed_norm = tuple(str(r or "").strip().lower() for r in allowed_regs if str(r or "").strip())
+    if not allowed_norm:
+        raise QuotaExceeded(
+            "policy.residency_violation",
+            "conflicting data residency policies allow no regions",
+        )
+    ep_region = _infer_provider_region(provider, base_url=base_url, model=model)
+    raw_strict = os.environ.get("OPENPROGRAM_STRICT_DATA_RESIDENCY", "").strip().lower()
+    strict = (raw_strict not in {"0", "false", "no", "off"}) if raw_strict else True
+    if (ep_region is None and strict) or (ep_region is not None and ep_region not in allowed_norm):
+        raise QuotaExceeded(
+            "policy.residency_violation",
+            f"provider region {ep_region!r} violates allowed data residency {sorted(allowed_norm)}",
+        )
 
 
 def enforce_org_model_policy(
@@ -465,6 +546,9 @@ class SpendCircuitBreaker:
         org_id: str | None = None,
         project_id: str | None = None,
         model_id: str | None = None,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: Any = None,
     ) -> None:
         enforce_org_model_policy(
             model_id,
@@ -476,6 +560,12 @@ class SpendCircuitBreaker:
             org_id=org_id,
             workspace_id=tenant_id,
             project_id=project_id,
+        )
+        _enforce_org_residency_policy(
+            effective_policy,
+            provider=provider,
+            base_url=base_url,
+            model=model,
         )
         effective_tenant = tenant_id or org_id
         ws_quota = _resolve_tenant_quota_if_present(effective_tenant)
@@ -940,25 +1030,28 @@ class BudgetedRequest:
         tenant_id = getattr(options, "tenant_id", None) if options is not None else None
         org_id = getattr(options, "org_id", None) if options is not None else None
         project_id = getattr(options, "project_id", None) if options is not None else None
+        workspace_only_id = getattr(options, "workspace_id", None) if options is not None else None
         if tenant_id is None and options is not None:
-            tenant_id = getattr(options, "workspace_id", None) or getattr(options, "principal_id", None)
-        if _USAGE_CONTEXT_GETTER is not None and (
-            session_id is None or tenant_id is None or org_id is None or project_id is None
-        ):
+            tenant_id = workspace_only_id or getattr(options, "principal_id", None)
+        if _USAGE_CONTEXT_GETTER is not None:
             u_ctx = _USAGE_CONTEXT_GETTER()
             if u_ctx is not None:
                 if session_id is None:
                     session_id = getattr(u_ctx, "session_id", None)
+                if workspace_only_id is None:
+                    workspace_only_id = getattr(u_ctx, "workspace_id", None) or getattr(u_ctx, "tenant_id", None)
                 if tenant_id is None:
-                    tenant_id = (
-                        getattr(u_ctx, "tenant_id", None)
-                        or getattr(u_ctx, "workspace_id", None)
-                        or getattr(u_ctx, "principal_id", None)
-                    )
+                    tenant_id = workspace_only_id or getattr(u_ctx, "principal_id", None)
                 if org_id is None:
                     org_id = getattr(u_ctx, "org_id", None)
                 if project_id is None:
                     project_id = getattr(u_ctx, "project_id", None)
+        if org_id is not None or workspace_only_id is not None or project_id is not None:
+            _resolve_org_policy_if_present(
+                org_id=str(org_id) if org_id else None,
+                workspace_id=str(workspace_only_id) if workspace_only_id else None,
+                project_id=str(project_id) if project_id else None,
+            )
         raw_mid = getattr(model, "id", None) if model is not None else None
         prov = str(provider or getattr(model, "provider", "") or "").strip()
         qualified_mid = (
@@ -966,12 +1059,20 @@ class BudgetedRequest:
             if (raw_mid and prov and "/" not in str(raw_mid))
             else raw_mid
         )
+        resolved_base_url = (
+            getattr(getattr(options, "credential", None), "base_url", None)
+            or (getattr(model, "base_url", None) if model is not None else None)
+            or (getattr(model, "baseUrl", None) if model is not None else None)
+        )
         get_spend_circuit_breaker().check_before_request(
-            tenant_id=str(tenant_id) if tenant_id else None,
+            tenant_id=str(workspace_only_id) if workspace_only_id else (str(tenant_id) if tenant_id else None),
             session_id=str(session_id) if session_id else None,
             org_id=str(org_id) if org_id else None,
             project_id=str(project_id) if project_id else None,
             model_id=qualified_mid,
+            provider=prov or None,
+            base_url=str(resolved_base_url) if resolved_base_url else None,
+            model=model,
         )
         try:
             from openprogram.state.execution_facts import current_job_resource_context

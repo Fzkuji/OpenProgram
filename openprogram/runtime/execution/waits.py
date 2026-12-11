@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import math
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -25,6 +26,43 @@ from .store import ExecutionConflict, ExecutionStore
 _log = logging.getLogger(__name__)
 _APPROVAL_WAIT_ON_OPEN: Callable[..., None] | None = None
 _APPROVAL_WAIT_ON_RESOLVE: Callable[..., None] | None = None
+_WAIT_LISTENERS_LOCK = threading.Lock()
+_WAIT_CHANGE_LISTENERS: set[Callable[[str, str, str], None]] = set()
+
+
+def register_wait_change_listener(cb: Callable[[str, str, str], None]) -> None:
+    """Register a thread-safe callback invoked after durable wait open/settlement commits."""
+    if cb is not None:
+        with _WAIT_LISTENERS_LOCK:
+            _WAIT_CHANGE_LISTENERS.add(cb)
+
+
+def unregister_wait_change_listener(cb: Callable[[str, str, str], None]) -> None:
+    """Remove a previously registered durable wait change listener."""
+    with _WAIT_LISTENERS_LOCK:
+        _WAIT_CHANGE_LISTENERS.discard(cb)
+
+
+def _notify_wait_change(event_kind: str, wait_id: str, execution_id: str) -> None:
+    with _WAIT_LISTENERS_LOCK:
+        listeners = tuple(_WAIT_CHANGE_LISTENERS)
+    for cb in listeners:
+        try:
+            cb(event_kind, wait_id, execution_id)
+        except Exception:
+            _log.debug("wait change listener failed for %s (%s)", wait_id, event_kind, exc_info=True)
+
+
+def _clear_distributed_wait(wait_id: str) -> None:
+    wid = str(wait_id or "").strip()
+    if not wid:
+        return
+    try:
+        from .store.distributed_wait_bridge import get_distributed_wait_bridge
+
+        get_distributed_wait_bridge().clear_wait(wid)
+    except Exception:
+        _log.debug("distributed wait clear failed for %s", wid, exc_info=True)
 
 
 def register_approval_wait_hooks(
@@ -154,7 +192,7 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
     }
 
 
-def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None) -> str:
+def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None, *, fallback: str = "default") -> str:
     """Resolve canonical workspace_id for *wait_rec*: ``wait.request['workspace_id']`` -> exec -> session project."""
     req = getattr(wait_rec, "request", None) if wait_rec is not None else None
     if isinstance(req, Mapping):
@@ -182,7 +220,47 @@ def resolve_wait_workspace_id(wait_rec: Any, exec_rec: Any = None) -> str:
                 pws = str(project_id_for_session(str(sid)) or "").strip()
                 if pws:
                     return pws
-    return "default"
+    return fallback
+
+
+def publish_wait_opened(
+    record: Any,
+    *,
+    executions: Any = None,
+    exec_rec: Any = None,
+    session_id: str | None = None,
+) -> None:
+    """Broadcast wait-open hooks and publish open wait metadata to the distributed bridge."""
+    if record is None:
+        return
+    from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+    if not (distributed_coordination_enabled() or (record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None)):
+        _notify_wait_change("opened", record.wait_id, record.execution_id)
+        return
+    eff_session = str(session_id or record.request.get("asked_in_session") or "")
+    if exec_rec is None and executions is not None and (not eff_session or distributed_coordination_enabled()):
+        exec_rec = executions.get_execution(record.execution_id)
+    if not eff_session and exec_rec is not None:
+        eff_session = str(exec_rec.session_id or "")
+    if record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None:
+        try:
+            _APPROVAL_WAIT_ON_OPEN(record, session_id=eff_session)
+        except Exception:
+            _log.debug("approval escalation on_open failed for %s", record.wait_id, exc_info=True)
+    if distributed_coordination_enabled():
+        try:
+            from .store.distributed_wait_bridge import get_distributed_wait_bridge
+
+            sess_id = eff_session or str(record.request.get("session_id") or "") or None
+            get_distributed_wait_bridge().publish_open_wait(
+                record,
+                session_id=sess_id,
+                workspace_id=resolve_wait_workspace_id(record, exec_rec, fallback=""),
+            )
+        except Exception:
+            _log.debug("distributed wait bridge publish failed for %s", record.wait_id, exc_info=True)
+    _notify_wait_change("opened", record.wait_id, record.execution_id)
 
 
 def resolve_wait_requester_actor(wait_rec: Any, fallback_actor: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -248,6 +326,7 @@ class DurableWaitStore:
                           generation=None, producer_id=None, wait_id=None):
         """Close one exited producer's waits, or all orphaned live waits."""
         closed = []
+        closed_execs: dict[str, str] = {}
         closed_approvals = []
         now = time.time()
         with self.executions._transaction() as connection:
@@ -284,6 +363,7 @@ class DurableWaitStore:
                     payload={"wait_id": row["wait_id"], "reason": "live_owner_ended"}, created_at=now,
                 )
                 closed.append(row["wait_id"])
+                closed_execs[row["wait_id"]] = str(row["execution_id"])
                 if row["kind"] == "approval":
                     closed_approvals.append(row["wait_id"])
         if closed_approvals and _APPROVAL_WAIT_ON_RESOLVE is not None:
@@ -296,6 +376,9 @@ class DurableWaitStore:
                     )
                 except Exception:
                     _log.debug("approval escalation cancel sync skipped", exc_info=True)
+        for wid in closed:
+            _clear_distributed_wait(wid)
+            _notify_wait_change("cancelled", wid, closed_execs.get(wid, ""))
         return tuple(closed)
 
     def open_wait(
@@ -326,16 +409,7 @@ class DurableWaitStore:
             )
         record = self.get_wait(wait_id)
         assert record is not None
-        if record.kind == "approval" and _APPROVAL_WAIT_ON_OPEN is not None:
-            try:
-                session_id = str(record.request.get("asked_in_session") or "")
-                if not session_id:
-                    exec_rec = self.executions.get_execution(record.execution_id)
-                    if exec_rec is not None:
-                        session_id = str(exec_rec.session_id or "")
-                _APPROVAL_WAIT_ON_OPEN(record, session_id=session_id)
-            except Exception:
-                _log.debug("approval escalation on_open failed for %s", wait_id, exc_info=True)
+        publish_wait_opened(record, executions=self.executions)
         return record
 
     def _open_in_transaction(
@@ -730,6 +804,7 @@ class DurableWaitStore:
 
     def expire_due(self, *, now: float | None = None) -> int:
         current = time.time() if now is None else float(now)
+        expired_items: list[tuple[str, str]] = []
         with self.executions._transaction() as connection:
             rows = connection.rows(
                 "execution_waits", where=lambda wait: 0 < wait["expires_at"] <= current, status=["open", "claimed"],
@@ -750,11 +825,25 @@ class DurableWaitStore:
                 )
                 execution = self.executions._require_execution(connection, row["execution_id"])
                 self.executions._append_event(connection, execution_id=row["execution_id"], execution_version=execution.status_version, kind="execution.wait.expired", payload={"wait_id": row["wait_id"]}, created_at=current)
-            return len(rows)
+                expired_items.append((str(row["wait_id"]), str(row["execution_id"])))
+        for wid, eid in expired_items:
+            _clear_distributed_wait(wid)
+            _notify_wait_change("expired", wid, eid)
+        return len(expired_items)
 
     def cancel_execution(self, execution_id: str) -> int:
         with self.executions._transaction() as connection:
-            return self.cancel_execution_in_transaction(connection, execution_id)
+            wait_ids = [
+                str(r["wait_id"])
+                for r in connection.rows("execution_waits", execution_id=execution_id, status=["open", "claimed"])
+                if r.get("wait_id")
+            ]
+            count = self.cancel_execution_in_transaction(connection, execution_id)
+        if count > 0:
+            for wid in wait_ids:
+                _clear_distributed_wait(wid)
+            _notify_wait_change("cancelled", "", execution_id)
+        return count
 
     def cancel_execution_in_transaction(self, connection, execution_id: str) -> int:
         """Cancel unresolved waits in the caller's canonical transaction."""
@@ -841,7 +930,11 @@ class DurableWaitStore:
                 payload={"wait_id": wait_id, "generation": int(row["claim_generation"]), "outcome": "granted"},
                 created_at=now,
             )
-        return self.get_wait(wait_id)
+        rec = self.get_wait(wait_id)
+        if rec is not None:
+            _clear_distributed_wait(rec.wait_id)
+            _notify_wait_change("resolved", rec.wait_id, rec.execution_id)
+        return rec
 
     def _enforce_quorum_before_answer(self, wait_id: str, *, actor: Mapping[str, Any]) -> None:
         from openprogram.state.abac_policy import get_abac_policy_engine
@@ -1038,7 +1131,17 @@ class DurableWaitStore:
                 )
             except Exception:
                 _log.debug("approval escalation on_resolve failed for %s", wait_id, exc_info=True)
+        if record.status in _TERMINAL_WAIT_STATUSES:
+            _clear_distributed_wait(record.wait_id)
+            _notify_wait_change(record.status.value, record.wait_id, record.execution_id)
         return result_command, record, resolved_duplicate
 
 
-__all__ = ["DurableWaitStore", "WaitRecord", "WaitStatus", "register_approval_wait_hooks"]
+__all__ = [
+    "DurableWaitStore",
+    "WaitRecord",
+    "WaitStatus",
+    "register_approval_wait_hooks",
+    "register_wait_change_listener",
+    "unregister_wait_change_listener",
+]

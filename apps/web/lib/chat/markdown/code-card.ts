@@ -8,6 +8,13 @@
 import { copyText } from "@/lib/clipboard";
 import { highlightEscapedCode } from "./code-highlight";
 
+function labelText(en: string, zh: string): string {
+  return typeof document !== "undefined" && /^zh/i.test(document.documentElement.lang) ? zh : en;
+}
+
+const WRAP_ICON =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><path d="M3 18h7"/></svg>';
+
 const COPY_ICON =
   '<svg class="md-code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
   + '<svg class="md-code-icon-done" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
@@ -22,15 +29,21 @@ function escapeAttribute(value: string): string {
  *  spans to it. */
 export function codeCard(lang: string | undefined, escapedBody: string): string {
   const label = escapeAttribute((lang || "").trim());
+  const previewTitle = escapeAttribute(labelText("Preview SVG", "预览 SVG"));
+  const previewText = escapeAttribute(labelText("Preview", "预览"));
+  const wrapLabel = escapeAttribute(labelText("Wrap lines", "自动换行"));
+  const copyLabel = escapeAttribute(labelText("Copy code", "复制代码"));
   const svgBtn = label.toLowerCase() === "svg" && /&lt;svg\b/i.test(escapedBody)
-    ? '<button type="button" class="md-code-svg-toggle" aria-pressed="false" title="Preview SVG">Preview</button>'
+    ? `<button type="button" class="md-code-svg-toggle" aria-pressed="false" title="${previewTitle}">${previewText}</button>`
     : "";
+  const wrapBtn = `<button type="button" class="md-code-wrap" aria-pressed="false" aria-label="${wrapLabel}" title="${wrapLabel}">${WRAP_ICON}</button>`;
   const highlighted = label ? highlightEscapedCode(escapedBody, label) : escapedBody;
   return '<div class="md-code"><div class="md-code-head">'
     + `<span class="md-code-lang">${label || "text"}</span>`
     + '<span class="md-code-actions">'
     + svgBtn
-    + `<button type="button" class="md-code-copy" aria-label="Copy code" title="Copy code">${COPY_ICON}</button>`
+    + wrapBtn
+    + `<button type="button" class="md-code-copy" aria-label="${copyLabel}" title="${copyLabel}">${COPY_ICON}</button>`
     + "</span>"
     + "</div><pre><code" + (label ? ` class="language-${label}"` : "") + `>${highlighted}</code></pre></div>`;
 }
@@ -46,7 +59,7 @@ function toggleSvgCodePreview(btn: HTMLButtonElement): void {
     if (box) box.hidden = true;
     pre.hidden = false;
     btn.setAttribute("aria-pressed", "false");
-    btn.textContent = "Preview";
+    btn.textContent = labelText("Preview", "预览");
     return;
   }
   if (!box) {
@@ -57,7 +70,7 @@ function toggleSvgCodePreview(btn: HTMLButtonElement): void {
     box = card.ownerDocument.createElement("div");
     box.className = "md-code-svg-preview";
     const img = card.ownerDocument.createElement("img");
-    img.alt = "SVG preview";
+    img.alt = labelText("SVG preview", "SVG 预览");
     img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`;
     box.append(img);
     pre.after(box);
@@ -65,7 +78,16 @@ function toggleSvgCodePreview(btn: HTMLButtonElement): void {
   box.hidden = false;
   pre.hidden = true;
   btn.setAttribute("aria-pressed", "true");
-  btn.textContent = "Code";
+  btn.textContent = labelText("Code", "源码");
+}
+
+function toggleCodeWrap(btn: HTMLButtonElement): void {
+  const card = btn.closest<HTMLElement>(".md-code");
+  if (!card) return;
+  const wrapped = card.dataset.wrap === "true";
+  if (wrapped) delete card.dataset.wrap;
+  else card.dataset.wrap = "true";
+  btn.setAttribute("aria-pressed", String(!wrapped));
 }
 
 if (typeof document !== "undefined") {
@@ -75,6 +97,11 @@ if (typeof document !== "undefined") {
     const svgToggle = target.closest<HTMLButtonElement>(".md-code-svg-toggle");
     if (svgToggle) {
       toggleSvgCodePreview(svgToggle);
+      return;
+    }
+    const wrapToggle = target.closest<HTMLButtonElement>(".md-code-wrap");
+    if (wrapToggle) {
+      toggleCodeWrap(wrapToggle);
       return;
     }
     const btn = target.closest(".md-code-copy");

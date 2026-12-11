@@ -16,6 +16,7 @@ import signal as _signal
 import sys
 import threading
 import time
+from typing import Any
 
 from .lifecycle import (
     clear_pid_file,
@@ -25,6 +26,161 @@ from .lifecycle import (
 )
 from openprogram.host.worker.lock import WorkerLock
 from .startup_log import worker_print
+
+
+_DRAINING = threading.Event()
+_DRAIN_STATE_LOCK = threading.Lock()
+_ACTIVE_FLEET_WORKER_ID: str | None = None
+_DRAIN_CALLBACKS: list[object] = []
+
+
+def register_worker_drain_callback(cb: object) -> None:
+    """Register an idempotent callback invoked when graceful drain starts."""
+    if not callable(cb):
+        return
+    with _DRAIN_STATE_LOCK:
+        if cb not in _DRAIN_CALLBACKS:
+            _DRAIN_CALLBACKS.append(cb)
+
+
+def is_worker_draining() -> bool:
+    """Return True once graceful drain mode has been requested on this worker."""
+    return _DRAINING.is_set()
+
+
+def reset_worker_drain(*, clear_fleet_worker_id: bool = False) -> None:
+    """Clear worker draining latches across runner, turn admission, tunnels & PTYs."""
+    import logging
+
+    global _ACTIVE_FLEET_WORKER_ID
+    log = logging.getLogger(__name__)
+    _DRAINING.clear()
+    with _DRAIN_STATE_LOCK:
+        if clear_fleet_worker_id:
+            _ACTIVE_FLEET_WORKER_ID = None
+    try:
+        from openprogram.runtime.conversation.run_control import reset_worker_shutdown
+
+        reset_worker_shutdown()
+    except Exception:
+        log.debug("reset_worker_shutdown skipped", exc_info=True)
+    try:
+        from openprogram.operations.mesh.port_tunnel import set_port_tunnel_draining
+
+        set_port_tunnel_draining(False)
+    except Exception:
+        log.debug("set_port_tunnel_draining(False) skipped", exc_info=True)
+    try:
+        from openprogram.operations.mesh.pty_bridge import set_pty_draining
+
+        set_pty_draining(False)
+    except Exception:
+        log.debug("set_pty_draining(False) skipped", exc_info=True)
+
+
+def begin_worker_drain(fleet_worker_id: str | None = None) -> None:
+    """Enter graceful drain mode and advertise draining state across server, fleet & mesh admissions."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    _DRAINING.set()
+    with _DRAIN_STATE_LOCK:
+        eff_wid = fleet_worker_id or _ACTIVE_FLEET_WORKER_ID
+        callbacks = list(_DRAIN_CALLBACKS)
+    try:
+        from openprogram.runtime.conversation.run_control import set_worker_draining
+
+        set_worker_draining(True)
+    except Exception:
+        log.debug("set_worker_draining(True) skipped", exc_info=True)
+    try:
+        from openprogram.operations.mesh.port_tunnel import set_port_tunnel_draining
+
+        set_port_tunnel_draining(True)
+    except Exception:
+        log.debug("set_port_tunnel_draining(True) skipped", exc_info=True)
+    try:
+        from openprogram.operations.mesh.pty_bridge import set_pty_draining
+
+        set_pty_draining(True)
+    except Exception:
+        log.debug("set_pty_draining(True) skipped", exc_info=True)
+    for cb in callbacks:
+        try:
+            cb()  # type: ignore[operator]
+        except Exception as exc:  # noqa: BLE001
+            worker_print(f"worker drain callback failed: {exc}")
+    if eff_wid:
+        try:
+            from openprogram.operations.worker.fleet import get_worker_registry
+
+            get_worker_registry().mark_draining(eff_wid)
+        except Exception as exc:  # noqa: BLE001
+            worker_print(f"worker fleet drain mark failed: {exc}")
+
+
+def _snapshot_active_work() -> tuple[int, int, int]:
+    import logging
+
+    log = logging.getLogger(__name__)
+    turns = 0
+    tunnels = 0
+    ptys = 0
+    try:
+        from openprogram.runtime.conversation.run_control import active_turn_count
+
+        turns = int(active_turn_count())
+    except Exception:
+        log.debug("active_turn_count check skipped during drain", exc_info=True)
+    try:
+        from openprogram.operations.mesh.port_tunnel import active_tunnel_session_count
+
+        tunnels = int(active_tunnel_session_count())
+    except Exception:
+        log.debug("active_tunnel_session_count check skipped during drain", exc_info=True)
+    try:
+        from openprogram.operations.mesh.pty_bridge import active_pty_session_count
+
+        ptys = int(active_pty_session_count())
+    except Exception:
+        log.debug("active_pty_session_count check skipped during drain", exc_info=True)
+    return turns, tunnels, ptys
+
+
+def drain_active_work(
+    *,
+    timeout_s: float | None = None,
+    default_timeout_s: float = 15.0,
+    fleet_worker_id: str | None = None,
+) -> dict[str, object]:
+    """Wait up to ``OPENPROGRAM_DRAIN_TIMEOUT_S`` for active turns, tunnels & PTYs to complete."""
+    begin_worker_drain(fleet_worker_id=fleet_worker_id)
+    if timeout_s is None:
+        raw_env = os.environ.get("OPENPROGRAM_DRAIN_TIMEOUT_S", "").strip()
+        try:
+            budget = float(raw_env) if raw_env else float(default_timeout_s)
+        except ValueError:
+            budget = float(default_timeout_s)
+    else:
+        budget = float(timeout_s)
+    budget = max(0.0, min(300.0, budget))
+
+    started = time.monotonic()
+    deadline = started + budget
+    turns, tunnels, ptys = _snapshot_active_work()
+    while (turns > 0 or tunnels > 0 or ptys > 0) and time.monotonic() < deadline:
+        time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+        turns, tunnels, ptys = _snapshot_active_work()
+
+    elapsed = round(max(0.0, time.monotonic() - started), 3)
+    return {
+        "draining": True,
+        "drained": (turns == 0 and tunnels == 0 and ptys == 0),
+        "elapsed_s": elapsed,
+        "remaining_turns": turns,
+        "remaining_tunnels": tunnels,
+        "remaining_ptys": ptys,
+    }
 
 
 def _settle_web_port() -> int | None:
@@ -856,6 +1012,8 @@ def run_foreground() -> int:
                 capabilities=("workflows", "swarms", "sessions", "webhooks"),
             )
             fleet_worker_id = node.worker_id
+            with _DRAIN_STATE_LOCK:
+                _ACTIVE_FLEET_WORKER_ID = fleet_worker_id
 
             def _live_active_jobs() -> int:
                 total = cp_daemons.active_jobs_count() if cp_daemons is not None else 0
@@ -952,13 +1110,14 @@ def run_foreground() -> int:
     except KeyboardInterrupt:
         print()
         worker_print("stopping...")
-        if fleet_worker_id is not None:
-            try:
-                from openprogram.operations.worker.fleet import get_worker_registry
-
-                get_worker_registry().mark_draining(fleet_worker_id)
-            except Exception as exc:  # noqa: BLE001
-                worker_print(f"worker fleet drain mark failed: {exc}")
+        drain_summary = drain_active_work(default_timeout_s=3.0, fleet_worker_id=fleet_worker_id)
+        if float(drain_summary.get("elapsed_s") or 0.0) > 0.0:
+            worker_print(
+                f"drain finished ({drain_summary['elapsed_s']}s): "
+                f"turns={drain_summary['remaining_turns']} "
+                f"tunnels={drain_summary['remaining_tunnels']} "
+                f"ptys={drain_summary['remaining_ptys']}"
+            )
         from openprogram.runtime.execution.recovery.restart import prepare_shutdown
         try:
             prepare_shutdown(get_job_runner())
@@ -1253,11 +1412,29 @@ async def execute_swarm_task_with_context(spec: Any, ctx: dict[str, Any]):
                     worktree_branch=None,
                 )
 
+            synced_worktree_branch: str | None = None
             if pair is not None and pair.get("pair_id"):
                 try:
                     await reconcile_sync_pair_remote(coord, str(pair["pair_id"]))
                 except Exception as _pull_exc:  # noqa: BLE001
                     _swarm_log.debug("post-task swarm workspace pull skipped: %s", _pull_exc)
+                if worktree_branch:
+                    try:
+                        bundle_res = await coord.sync_project_git_bundle(
+                            peer_node_id=target_nid,
+                            remote_project_id=str(pair.get("remote_project_id") or proj_id),
+                            local_project_id=proj_id,
+                            target_branch=str(worktree_branch),
+                            timeout_s=20.0,
+                        )
+                        if isinstance(bundle_res, dict) and (
+                            bundle_res.get("imported") or bundle_res.get("branch") or bundle_res.get("target_branch")
+                        ):
+                            synced_worktree_branch = str(
+                                bundle_res.get("target_branch") or bundle_res.get("branch") or worktree_branch
+                            )
+                    except Exception as _bundle_exc:  # noqa: BLE001
+                        _swarm_log.debug("post-task swarm git-bundle sync skipped: %s", _bundle_exc)
 
             reply_out = str(turn_res.get("reply_text") or "")
             if remote_tokens <= 0:
@@ -1277,7 +1454,7 @@ async def execute_swarm_task_with_context(spec: Any, ctx: dict[str, Any]):
                 tokens_used=remote_tokens,
                 cost_usd=remote_cost,
                 worker_id=f"mesh:{target_nid}",
-                worktree_branch=None,
+                worktree_branch=synced_worktree_branch,
             )
 
     requested_model = getattr(spec, "agent_id", None) or getattr(spec, "model", None)

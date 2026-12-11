@@ -139,6 +139,12 @@ class StreamOptions(BaseModel):
     # Read via ``opts.get("web_search")``.
     web_search: bool | None = None
     response_format: JsonSchemaOutput | None = None
+    # Provider-native server compaction & Anthropic Programmatic Tool Calling (PTC)
+    server_compaction: bool | None = None
+    compact_trigger: dict[str, Any] | None = None
+    pause_after_compaction: bool | None = None
+    programmatic_tool_calling: bool | None = None
+    container_id: str | None = None
     # Sequences the reply stops at, before writing them: Chat Completions'
     # ``stop``, Anthropic's ``stop_sequences``, Gemini's and Bedrock's
     # ``stopSequences``. OpenAI's Responses API has none, so it is left out
@@ -235,6 +241,14 @@ class ThinkingContent(BaseModel):
     reasoning_field: str | None = None
 
 
+class CompactionContent(BaseModel):
+    """Server-side compaction boundary block (e.g. Anthropic compact-2026-01-12)."""
+
+    type: Literal["compaction"] = "compaction"
+    content: str = ""
+    encrypted_content: str | None = None
+
+
 class ImageContent(BaseModel):
     type: Literal["image"] = "image"
     data: str  # base64 encoded
@@ -263,6 +277,7 @@ class ToolCall(BaseModel):
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     thought_signature: str | None = None  # Google-specific
+    caller: dict[str, Any] | None = None  # Provider PTC caller attribution
 
 
 class ServerToolUse(BaseModel):
@@ -339,7 +354,7 @@ class UserMessage(BaseModel):
 
 class AssistantMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
-    content: list[TextContent | ThinkingContent | ToolCall | ServerToolUse]
+    content: list[TextContent | ThinkingContent | CompactionContent | ToolCall | ServerToolUse]
     api: Api
     provider: Provider
     model: str
@@ -386,6 +401,7 @@ class AssistantMessage(BaseModel):
     # (``shared.tool_loads.carried_records``). Rendered from the summary
     # node on every request, never stored with a message.
     carried_tools: list[dict[str, Any]] | None = Field(default=None, exclude=True)
+    container_id: str | None = None
     timestamp: int  # Unix ms
 
     @classmethod
@@ -423,6 +439,7 @@ class Tool(BaseModel):
     # form, settings/tool_search_spec.py): outside the cached prefix and the
     # tool-set check until a ``tool_reference`` names it.
     defer_loading: bool = False
+    allowed_callers: list[str] | None = None
 
 
 # AgentTool — a Tool with the function that runs it, and what running it returns.
@@ -447,6 +464,7 @@ class AgentTool(Tool):
         [str, dict[str, Any], asyncio.Event | None, AgentToolUpdateCallback | None],
         Awaitable["AgentToolResult"],
     ]
+    output_schema: dict[str, Any] | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 

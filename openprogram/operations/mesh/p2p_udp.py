@@ -1,6 +1,7 @@
 """Serverless P2P E2EE UDP hole-punching, reliable MTU-safe framing & 1-hop Peer-Hop bounce transport."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 import asyncio
 import base64
@@ -13,9 +14,11 @@ import json
 import logging
 import math
 import os
+from pathlib import Path
 import secrets
 import socket
 import struct
+import tempfile
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -23,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from openprogram.operations.mesh import p2p_nat as _p2p_nat
 from openprogram.operations.mesh.p2p_nat import (
     NatProfile,
+    _derive_nat_diagnostics,
     build_stun_binding_request,
     classify_nat_type,
     default_stun_servers,
@@ -49,10 +53,27 @@ _PKT_PAIR_HELLO = 0x06
 _PKT_PAIR_WELCOME = 0x07
 _PKT_KEEPALIVE_ACK = 0x08
 _PKT_HOP_NACK = 0x09
+_PKT_DATA_BIN = 0x0A
+_PKT_STREAM_DATA = 0x0B
+_PKT_STREAM_SACK = 0x0C
+_BIN_DATA_HDR_STRUCT = struct.Struct("!BBBBHHdI")
+_STREAM_DATA_HDR_STRUCT = struct.Struct("!BBBBQQBdI")
+_STREAM_SACK_HDR_STRUCT = struct.Struct("!BBBBQQQdI")
+_BIN_MAC_LEN = 16
 
 MAX_CHUNK_BYTES = 1024
 _MAX_PENDING_REASSEMBLY = 128
 _MAX_MSG_BYTES = 2 * 1024 * 1024
+_MAX_STREAM_BYTES = 64 * 1024 * 1024
+_MAX_ACTIVE_STREAMS = 32
+_STREAM_TTL_S = 120.0
+_STREAM_CHUNK_BYTES = MAX_CHUNK_BYTES
+_STREAM_FLAG_FIN = 0x01
+_STREAM_FLAG_AEAD = 0x02
+_STREAM_AEAD_OVERHEAD = 28
+_STREAM_SPILL_THRESHOLD_BYTES = 1024 * 1024  # 1 MiB
+_MAX_STREAM_SPILL_BYTES = _MAX_STREAM_BYTES * 4  # 256 MiB disk spill cap
+_ROAM_DEBOUNCE_S = 2.0
 _REASSEMBLY_TTL_S = 30.0
 _MAX_INFLIGHT_TASKS = 256
 _MAX_PUNCH_NONCES = 256
@@ -171,6 +192,12 @@ def _nat_endpoint_signature(profile: NatProfile | None) -> tuple[Any, ...] | Non
     )
 
 
+def _local_interface_fingerprint() -> tuple[str | None, tuple[str, ...]]:
+    lan_v4 = _p2p_nat.discover_lan_ipv4()
+    global_v6 = tuple(sorted(str(ip) for ip in _p2p_nat.discover_global_ipv6_addresses()))
+    return (lan_v4, global_v6)
+
+
 def _canonical_packet_bytes(pkt_type: int, body: dict[str, Any]) -> bytes:
     clean = {k: v for k, v in body.items() if k != "mac"}
     clean["_pkt_type"] = int(pkt_type)
@@ -197,6 +224,12 @@ def _decode_packet(data: bytes) -> tuple[int, dict[str, Any]] | None:
     ver, pkt_type = struct.unpack("!BB", data[4:6])
     if ver != _VERSION:
         return None
+    if pkt_type == _PKT_DATA_BIN:
+        return _decode_binary_data_packet(data)
+    if pkt_type == _PKT_STREAM_DATA:
+        return _decode_stream_data_packet(data)
+    if pkt_type == _PKT_STREAM_SACK:
+        return _decode_stream_sack_packet(data)
     try:
         body = _json_loads_strict(data[6:])
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -204,6 +237,273 @@ def _decode_packet(data: bytes) -> tuple[int, dict[str, Any]] | None:
     if not isinstance(body, dict):
         return None
     return pkt_type, body
+
+
+def _encode_binary_data_packet(
+    *,
+    from_node_id: str,
+    to_node_id: str,
+    mesh_id: str,
+    msg_id: str,
+    chunk_idx: int,
+    total_chunks: int,
+    chunk: bytes,
+    mac_key: bytes | None,
+    ts: float | None = None,
+) -> bytes:
+    """Pack a raw binary UDP data chunk frame without base64/JSON overhead."""
+    fb = from_node_id.encode("utf-8")
+    tb = to_node_id.encode("utf-8")
+    mb = mesh_id.encode("utf-8")
+    midb = msg_id.encode("utf-8")
+    if any(len(x) > 255 or len(x) == 0 for x in (fb, tb, mb, midb)):
+        raise ValueError("binary packet identifier length out of [1, 255]")
+    if chunk_idx < 0 or total_chunks <= 0 or total_chunks > 65535 or chunk_idx >= total_chunks:
+        raise ValueError("binary packet chunk indices out of uint16 range")
+    eff_ts = round(time.time() if ts is None else float(ts), 6)
+    prefix = (
+        _MAGIC
+        + struct.pack("!BB", _VERSION, _PKT_DATA_BIN)
+        + _BIN_DATA_HDR_STRUCT.pack(len(fb), len(tb), len(mb), len(midb), int(chunk_idx), int(total_chunks), eff_ts, len(chunk))
+        + fb
+        + tb
+        + mb
+        + midb
+    )
+    if mac_key is not None:
+        tag = hmac.new(mac_key, prefix + chunk, hashlib.sha256).digest()[:_BIN_MAC_LEN]
+    else:
+        tag = b"\x00" * _BIN_MAC_LEN
+    return prefix + tag + chunk
+
+
+def _decode_binary_data_packet(data: bytes) -> tuple[int, dict[str, Any]] | None:
+    hdr_end = 6 + _BIN_DATA_HDR_STRUCT.size
+    if len(data) < hdr_end + _BIN_MAC_LEN:
+        return None
+    fl, tl, ml, midl, chunk_idx, total_chunks, pkt_ts, chunk_len = _BIN_DATA_HDR_STRUCT.unpack(data[6:hdr_end])
+    if fl == 0 or tl == 0 or ml == 0 or midl == 0:
+        return None
+    ids_end = hdr_end + fl + tl + ml + midl
+    if len(data) != ids_end + _BIN_MAC_LEN + chunk_len:
+        return None
+    if chunk_len > MAX_CHUNK_BYTES * 2:
+        return None
+    if not math.isfinite(pkt_ts):
+        return None
+    pos = hdr_end
+    try:
+        from_nid = data[pos : pos + fl].decode("utf-8")
+        pos += fl
+        to_nid = data[pos : pos + tl].decode("utf-8")
+        pos += tl
+        mesh_id = data[pos : pos + ml].decode("utf-8")
+        pos += ml
+        mid = data[pos : pos + midl].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    mac_tag = data[ids_end : ids_end + _BIN_MAC_LEN]
+    chunk = data[ids_end + _BIN_MAC_LEN :]
+    signed_bytes = data[:ids_end] + chunk
+    return _PKT_DATA_BIN, {
+        "from_node_id": from_nid,
+        "to_node_id": to_nid,
+        "mesh_id": mesh_id,
+        "msg_id": mid,
+        "chunk_idx": int(chunk_idx),
+        "total_chunks": int(total_chunks),
+        "ts": float(pkt_ts),
+        "chunk_bytes": chunk,
+        "mac_tag": mac_tag,
+        "signed_bytes": signed_bytes,
+    }
+
+
+def _encode_stream_data_packet(
+    *,
+    from_node_id: str,
+    to_node_id: str,
+    mesh_id: str,
+    stream_id: str,
+    offset: int,
+    total_len: int,
+    flags: int,
+    chunk: bytes,
+    mac_key: bytes,
+    ts: float | None = None,
+) -> bytes:
+    """Pack an authenticated binary stream data chunk (_PKT_STREAM_DATA)."""
+    fb = from_node_id.encode("utf-8")
+    tb = to_node_id.encode("utf-8")
+    mb = mesh_id.encode("utf-8")
+    sidb = stream_id.encode("utf-8")
+    if any(len(x) > 255 or len(x) == 0 for x in (fb, tb, mb, sidb)):
+        raise ValueError("stream packet identifier length out of [1, 255]")
+    if offset < 0 or total_len < 0 or total_len > _MAX_STREAM_BYTES:
+        raise ValueError("stream offset/total_len out of bounds")
+    if len(chunk) > MAX_CHUNK_BYTES * 2:
+        raise ValueError("stream chunk length exceeds max")
+    eff_ts = round(time.time() if ts is None else float(ts), 6)
+    prefix = (
+        _MAGIC
+        + struct.pack("!BB", _VERSION, _PKT_STREAM_DATA)
+        + _STREAM_DATA_HDR_STRUCT.pack(
+            len(fb),
+            len(tb),
+            len(mb),
+            len(sidb),
+            int(offset),
+            int(total_len),
+            int(flags) & 0xFF,
+            eff_ts,
+            len(chunk),
+        )
+        + fb
+        + tb
+        + mb
+        + sidb
+    )
+    tag = hmac.new(mac_key, prefix + chunk, hashlib.sha256).digest()[:_BIN_MAC_LEN]
+    return prefix + tag + chunk
+
+
+def _decode_stream_data_packet(data: bytes) -> tuple[int, dict[str, Any]] | None:
+    hdr_end = 6 + _STREAM_DATA_HDR_STRUCT.size
+    if len(data) < hdr_end + _BIN_MAC_LEN:
+        return None
+    fl, tl, ml, sidl, offset, total_len, flags, pkt_ts, chunk_len = _STREAM_DATA_HDR_STRUCT.unpack(data[6:hdr_end])
+    if fl == 0 or tl == 0 or ml == 0 or sidl == 0:
+        return None
+    ids_end = hdr_end + fl + tl + ml + sidl
+    if len(data) != ids_end + _BIN_MAC_LEN + chunk_len:
+        return None
+    if chunk_len > MAX_CHUNK_BYTES * 2 or total_len > _MAX_STREAM_BYTES:
+        return None
+    if not math.isfinite(pkt_ts):
+        return None
+    overhead = _STREAM_AEAD_OVERHEAD if (flags & _STREAM_FLAG_AEAD) != 0 else 0
+    if total_len == 0:
+        if offset != 0 or chunk_len != overhead or (flags & _STREAM_FLAG_FIN) == 0:
+            return None
+    else:
+        if offset >= total_len or offset + (chunk_len - overhead) > total_len:
+            return None
+        if offset % _STREAM_CHUNK_BYTES != 0:
+            return None
+        expected_plain = min(_STREAM_CHUNK_BYTES, total_len - offset)
+        if chunk_len != expected_plain + overhead:
+            return None
+    pos = hdr_end
+    try:
+        from_nid = data[pos : pos + fl].decode("utf-8")
+        pos += fl
+        to_nid = data[pos : pos + tl].decode("utf-8")
+        pos += tl
+        mesh_id = data[pos : pos + ml].decode("utf-8")
+        pos += ml
+        stream_id = data[pos : pos + sidl].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    mac_tag = data[ids_end : ids_end + _BIN_MAC_LEN]
+    chunk = data[ids_end + _BIN_MAC_LEN :]
+    signed_bytes = data[:ids_end] + chunk
+    return _PKT_STREAM_DATA, {
+        "from_node_id": from_nid,
+        "to_node_id": to_nid,
+        "mesh_id": mesh_id,
+        "stream_id": stream_id,
+        "offset": int(offset),
+        "total_len": int(total_len),
+        "flags": int(flags),
+        "ts": float(pkt_ts),
+        "chunk_bytes": chunk,
+        "mac_tag": mac_tag,
+        "signed_bytes": signed_bytes,
+    }
+
+
+def _encode_stream_sack_packet(
+    *,
+    from_node_id: str,
+    to_node_id: str,
+    mesh_id: str,
+    stream_id: str,
+    ack_offset: int,
+    sack_bitmap: int,
+    rwnd_bytes: int,
+    mac_key: bytes,
+    flags: int = 0,
+    ts: float | None = None,
+) -> bytes:
+    """Pack an authenticated binary selective ACK packet (_PKT_STREAM_SACK)."""
+    fb = from_node_id.encode("utf-8")
+    tb = to_node_id.encode("utf-8")
+    mb = mesh_id.encode("utf-8")
+    sidb = stream_id.encode("utf-8")
+    if any(len(x) > 255 or len(x) == 0 for x in (fb, tb, mb, sidb)):
+        raise ValueError("stream sack identifier length out of [1, 255]")
+    eff_ts = round(time.time() if ts is None else float(ts), 6)
+    prefix = (
+        _MAGIC
+        + struct.pack("!BB", _VERSION, _PKT_STREAM_SACK)
+        + _STREAM_SACK_HDR_STRUCT.pack(
+            len(fb),
+            len(tb),
+            len(mb),
+            len(sidb),
+            max(0, int(ack_offset)),
+            int(sack_bitmap) & 0xFFFFFFFFFFFFFFFF,
+            max(0, int(rwnd_bytes)),
+            eff_ts,
+            int(flags) & 0xFFFFFFFF,
+        )
+        + fb
+        + tb
+        + mb
+        + sidb
+    )
+    tag = hmac.new(mac_key, prefix, hashlib.sha256).digest()[:_BIN_MAC_LEN]
+    return prefix + tag
+
+
+def _decode_stream_sack_packet(data: bytes) -> tuple[int, dict[str, Any]] | None:
+    hdr_end = 6 + _STREAM_SACK_HDR_STRUCT.size
+    if len(data) < hdr_end + _BIN_MAC_LEN:
+        return None
+    fl, tl, ml, sidl, ack_offset, sack_bitmap, rwnd_bytes, pkt_ts, flags = _STREAM_SACK_HDR_STRUCT.unpack(data[6:hdr_end])
+    if fl == 0 or tl == 0 or ml == 0 or sidl == 0:
+        return None
+    ids_end = hdr_end + fl + tl + ml + sidl
+    if len(data) != ids_end + _BIN_MAC_LEN:
+        return None
+    if ack_offset > _MAX_STREAM_BYTES or not math.isfinite(pkt_ts):
+        return None
+    pos = hdr_end
+    try:
+        from_nid = data[pos : pos + fl].decode("utf-8")
+        pos += fl
+        to_nid = data[pos : pos + tl].decode("utf-8")
+        pos += tl
+        mesh_id = data[pos : pos + ml].decode("utf-8")
+        pos += ml
+        stream_id = data[pos : pos + sidl].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    mac_tag = data[ids_end : ids_end + _BIN_MAC_LEN]
+    signed_bytes = data[:ids_end]
+    return _PKT_STREAM_SACK, {
+        "from_node_id": from_nid,
+        "to_node_id": to_nid,
+        "mesh_id": mesh_id,
+        "stream_id": stream_id,
+        "ack_offset": int(ack_offset),
+        "sack_bitmap": int(sack_bitmap),
+        "rwnd_bytes": int(rwnd_bytes),
+        "flags": int(flags),
+        "ts": float(pkt_ts),
+        "mac_tag": mac_tag,
+        "signed_bytes": signed_bytes,
+    }
 
 
 @dataclass
@@ -218,6 +518,8 @@ class _DirectPeerRoute:
     rttvar_ms: float = 25.0
     rtt_samples: int = 0
     cwnd: int = _INITIAL_CWND
+    ssthresh: int = 32
+    ca_accum: float = 0.0
 
     def update_rtt(self, sample_ms: float) -> None:
         """Update smoothed RTT/RTTVAR using RFC 6298 EWMA gain factors (1/8 and 1/4)."""
@@ -251,6 +553,70 @@ class _ReassemblySlot:
     chunks: dict[int, bytes] = field(default_factory=dict)
     total_bytes: int = 0
     created_at: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class _StreamRxSlot:
+    stream_id: str
+    sender_node_id: str
+    total_len: int
+    ack_offset: int = 0
+    first_chunk_sig: bytes = b""
+    ooo: dict[int, bytes] = field(default_factory=dict)
+    assembled_chunks: list[bytes] = field(default_factory=list)
+    pending_spill: list[bytes] = field(default_factory=list)
+    spill_path: Path | None = None
+    spill_lock: asyncio.Lock | None = None
+    evicted: bool = False
+    total_buffered: int = 0
+    spilled_bytes: int = 0
+    fin_seen: bool = False
+    created_at: float = field(default_factory=time.monotonic)
+    updated_at: float = field(default_factory=time.monotonic)
+
+
+def _append_spill_chunks(
+    spill_path: Path | None,
+    chunks: list[bytes],
+    *,
+    created_ref: list[Path] | None = None,
+) -> Path:
+    """Create or append ordered chunks to an owner-only spill file on disk."""
+    target = spill_path
+    if target is None:
+        fd, raw_path = tempfile.mkstemp(prefix="op_p2p_stream_", suffix=".bin")
+        target = Path(raw_path)
+        if created_ref is not None:
+            created_ref.append(target)
+        if os.name == "posix":
+            with contextlib.suppress(OSError):
+                os.chmod(target, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            for piece in chunks:
+                fh.write(piece)
+        return target
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, "ab") as fh:
+        for piece in chunks:
+            fh.write(piece)
+    return target
+
+
+def _read_and_cleanup_spill(spill_path: Path) -> bytes:
+    """Read completed stream bytes from disk and remove the spill file."""
+    try:
+        return spill_path.read_bytes()
+    finally:
+        with contextlib.suppress(OSError):
+            spill_path.unlink(missing_ok=True)
+
+
+def _unlink_spill_paths(paths: list[Path]) -> None:
+    """Remove expired or aborted spill files safely."""
+    for p in paths:
+        with contextlib.suppress(OSError):
+            p.unlink(missing_ok=True)
 
 
 class _P2PDatagramProtocol(asyncio.DatagramProtocol):
@@ -368,12 +734,31 @@ class P2PUDPTransport:
         self._birthday_punches_attempted = 0
         self._birthday_punches_succeeded = 0
         self._peer_rwnd: dict[str, int] = {}
+        self._peer_bin_capable: set[str] = set()
+        self._completed_msg_ids: OrderedDict[tuple[str, str], float] = OrderedDict()
         self._priority_sent: dict[int, int] = {PRIORITY_CONTROL: 0, PRIORITY_INTERACTIVE: 0, PRIORITY_BULK: 0}
         self._backpressure_yields = 0
         self._last_nat_renewal_at = time.monotonic()
         self._nat_renewal_interval_s = 900.0
         self._nat_renewals_attempted = 0
         self._nat_renewals_succeeded = 0
+        self._last_iface_fingerprint: tuple[str | None, tuple[str, ...]] | None = None
+        self._roam_events = 0
+        self._last_roam_at = 0.0
+        self._last_roam_monotonic = -1e9
+        self._stream_rx: dict[tuple[str, str], _StreamRxSlot] = {}
+        self._stream_rx_total_bytes = 0
+        self._stream_rx_spilled_bytes = 0
+        self._stream_tx: dict[tuple[str, str], dict[str, Any]] = {}
+        self._completed_streams: OrderedDict[tuple[str, str], tuple[int, bytes, float]] = OrderedDict()
+        self._seen_punch_nonces: OrderedDict[tuple[str, str], float] = OrderedDict()
+        self._roam_lock: asyncio.Lock | None = None
+        self._roam_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._stream_handlers: list[Callable[[str, str, bytes], Any]] = []
+        self._streams_sent = 0
+        self._streams_received = 0
+        self._stream_bytes_sent = 0
+        self._stream_bytes_received = 0
 
     @property
     def local_port(self) -> int:
@@ -396,6 +781,13 @@ class P2PUDPTransport:
                 self._start_lock = asyncio.Lock()
                 self._start_lock_loop = loop
             return self._start_lock
+
+    def _get_roam_lock(self, loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+        with self._lock:
+            if self._roam_lock is None or self._roam_lock_loop is not loop:
+                self._roam_lock = asyncio.Lock()
+                self._roam_lock_loop = loop
+            return self._roam_lock
 
     def has_direct_peer(self, peer_node_id: str) -> bool:
         with self._lock:
@@ -545,6 +937,24 @@ class P2PUDPTransport:
             eph_transports = list(self._ephemeral_transports)
             self._ephemeral_transports.clear()
             self._reassembly.clear()
+            self._completed_msg_ids.clear()
+            spill_paths: list[Path] = []
+            for slot in self._stream_rx.values():
+                slot.evicted = True
+                if slot.spill_path is not None:
+                    spill_paths.append(slot.spill_path)
+                    slot.spill_path = None
+            self._stream_rx.clear()
+            self._stream_rx_total_bytes = 0
+            self._stream_rx_spilled_bytes = 0
+            for tx_rec in self._stream_tx.values():
+                tx_ev = tx_rec.get("event")
+                if tx_ev is not None:
+                    tx_ev.set()
+            self._stream_tx.clear()
+            self._completed_streams.clear()
+            self._seen_punch_nonces.clear()
+            self._last_iface_fingerprint = None
             self._punch_nonces.clear()
             self._punch_events.clear()
             self._ka_nonces.clear()
@@ -585,6 +995,8 @@ class P2PUDPTransport:
                 for et in eph_transports:
                     with contextlib.suppress(Exception):
                         et.close()
+            if spill_paths:
+                await asyncio.to_thread(_unlink_spill_paths, spill_paths)
             return
 
         def _cleanup_on_owner() -> None:
@@ -603,6 +1015,8 @@ class P2PUDPTransport:
             for et in eph_transports:
                 with contextlib.suppress(Exception):
                     et.close()
+            if spill_paths:
+                _unlink_spill_paths(spill_paths)
 
         if owner_loop.is_running():
             with contextlib.suppress(RuntimeError):
@@ -670,15 +1084,43 @@ class P2PUDPTransport:
             self._gossip_inbound_last.pop(pid, None)
             self._multipath_last_probe.pop(pid, None)
             self._peer_rwnd.pop(pid, None)
+            self._peer_bin_capable.discard(pid)
             for kan in [k for k, rec in self._ka_nonces.items() if rec[0] == pid]:
                 self._ka_nonces.pop(kan, None)
             for cid in [k for k, slot in self._dcutr_pending.items() if slot[0] == pid]:
                 self._dcutr_pending.pop(cid, None)
             for mid in [k for k, slot in self._reassembly.items() if slot.sender_node_id == pid]:
                 self._reassembly.pop(mid, None)
+            for ck in [k for k in self._completed_msg_ids if k[0] == pid]:
+                self._completed_msg_ids.pop(ck, None)
+            spill_paths: list[Path] = []
+            for sk in [k for k in self._stream_rx if k[0] == pid]:
+                evicted = self._stream_rx.pop(sk)
+                evicted.evicted = True
+                if evicted.spill_path is not None:
+                    spill_paths.append(evicted.spill_path)
+                    evicted.spill_path = None
+                self._stream_rx_total_bytes = max(0, self._stream_rx_total_bytes - evicted.total_buffered)
+                self._stream_rx_spilled_bytes = max(0, self._stream_rx_spilled_bytes - evicted.spilled_bytes)
+            for sk in [k for k in self._stream_tx if k[0] == pid]:
+                tx_rec = self._stream_tx.pop(sk)
+                tx_ev = tx_rec.get("event")
+                if tx_ev is not None:
+                    tx_ev.set()
+            for sk in [k for k in self._completed_streams if k[0] == pid]:
+                self._completed_streams.pop(sk, None)
+            for pn in [k for k in self._seen_punch_nonces if k[0] == pid]:
+                self._seen_punch_nonces.pop(pn, None)
         if stale_eph is not None:
             with contextlib.suppress(Exception):
                 stale_eph.close()
+        if spill_paths:
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                _unlink_spill_paths(spill_paths)
+            else:
+                running_loop.run_in_executor(None, _unlink_spill_paths, spill_paths)
 
     def local_candidates(self) -> list[tuple[str, int]]:
         """Return sanitized local/external IP:port candidates for hole-punch & DCUtR coordination."""
@@ -822,6 +1264,42 @@ class P2PUDPTransport:
             signed["mac"] = hmac.new(mac_key, canonical, hashlib.sha256).hexdigest()[:32]
         return signed
 
+    def _local_key_fields(self) -> dict[str, Any]:
+        crypto = self.channel.crypto
+        out: dict[str, Any] = {"pubkey_b64": crypto.public_key_b64, "cap_bin": 1}
+        if hasattr(crypto, "sign_key_announcement"):
+            out["key_epoch"] = getattr(crypto, "key_epoch", 1)
+            out["static_pubkey_b64"] = getattr(crypto, "static_public_key_b64", "")
+            out["key_announcement"] = crypto.sign_key_announcement()
+        return out
+
+    def _note_peer_bin_cap(self, sender: str, body: dict[str, Any]) -> None:
+        if body.get("cap_bin") == 1 and sender:
+            with self._lock:
+                self._peer_bin_capable.add(sender)
+
+    def _try_rotate_from_announcement(self, sender: str, body: dict[str, Any]) -> bool:
+        ann = body.get("key_announcement")
+        if not isinstance(ann, dict):
+            return False
+        cur_epoch = self.channel.crypto.get_peer_epoch(sender) if hasattr(self.channel.crypto, "get_peer_epoch") else 0
+        raw_epoch = ann.get("key_epoch")
+        ann_epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else 0
+        has_key = self._peer_known_crypto(sender)
+        if has_key and ann_epoch <= cur_epoch:
+            return False
+        try:
+            pub_val = str(ann.get("pubkey_b64") or body.get("pubkey_b64") or "").strip()
+            self.channel.register_peer_key(
+                sender,
+                pub_val,
+                key_announcement=ann,
+                allow_rotate=True,
+            )
+            return True
+        except Exception:
+            return False
+
     def _verify_packet_body(
         self,
         sender_node_id: str,
@@ -911,6 +1389,7 @@ class P2PUDPTransport:
             "from_node_id": self.node_id,
             "mesh_id": self.mesh_id,
             "ka_nonce": ka_nonce,
+            "cap_bin": 1,
         }
         if probe:
             ka_body["probe"] = True
@@ -940,6 +1419,7 @@ class P2PUDPTransport:
                 and self._verify_packet_body(sender, _PKT_KEEPALIVE, body, check_ts=True)
                 and await self._is_authorized_peer(sender)
             ):
+                self._note_peer_bin_cap(sender, body)
                 if not bool(body.get("probe")):
                     self._record_authenticated_peer_addr(sender, addr, pkt_ts=float(body.get("ts") or 0.0))
                 ka_nonce = str(body.get("ka_nonce") or "").strip()
@@ -954,6 +1434,7 @@ class P2PUDPTransport:
                                 "to_node_id": sender,
                                 "mesh_id": self.mesh_id,
                                 "ka_nonce": ka_nonce,
+                                "cap_bin": 1,
                             },
                         ),
                     )
@@ -974,6 +1455,7 @@ class P2PUDPTransport:
                 or not await self._is_authorized_peer(sender)
             ):
                 return
+            self._note_peer_bin_cap(sender, body)
             with self._lock:
                 rec = self._ka_nonces.get(ka_nonce)
                 if rec is None or rec[0] != sender:
@@ -1077,31 +1559,45 @@ class P2PUDPTransport:
             has_key = self._peer_known_crypto(sender)
             if has_key:
                 if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
-                    return
-            else:
-                if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
-                    return
-                if not pub:
-                    return
-                with self._lock:
-                    if sender in self._direct_peers:
+                    if not self._try_rotate_from_announcement(sender, body):
                         return
-                try:
-                    self.channel.register_peer_key(sender, pub)
-                except Exception:
-                    return
-            now = time.time()
+                    if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
+                        return
+            else:
+                if isinstance(body.get("key_announcement"), dict):
+                    if not self._try_rotate_from_announcement(sender, body):
+                        return
+                    if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
+                        return
+                else:
+                    if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
+                        return
+                    if not pub:
+                        return
+                    with self._lock:
+                        if sender in self._direct_peers:
+                            return
+                    try:
+                        self.channel.register_peer_key(sender, pub)
+                    except Exception:
+                        return
+            self._note_peer_bin_cap(sender, body)
+            now_m = time.monotonic()
             pkt_ts = float(body.get("ts") or 0.0)
+            p_nonce_key = (sender, nonce)
             with self._lock:
+                for pnk in [k for k, t_seen in self._seen_punch_nonces.items() if (now_m - t_seen) > (_PUNCH_TS_MAX_SKEW_S * 2)]:
+                    self._seen_punch_nonces.pop(pnk, None)
+                if p_nonce_key in self._seen_punch_nonces:
+                    return
+                self._seen_punch_nonces[p_nonce_key] = now_m
+                self._seen_punch_nonces.move_to_end(p_nonce_key)
+                while len(self._seen_punch_nonces) > 512:
+                    self._seen_punch_nonces.popitem(last=False)
                 existing = self._direct_peers.get(sender)
-                self._direct_peers[sender] = _DirectPeerRoute(
-                    node_id=sender,
-                    addr=addr,
-                    rtt_ms=existing.rtt_ms if existing is not None else 1.0,
-                    last_seen_at=now,
-                    consecutive_failures=0,
-                    last_auth_ts=max(existing.last_auth_ts if existing is not None else 0.0, pkt_ts),
-                )
+            if existing is None or existing.addr == addr or pkt_ts > existing.last_auth_ts:
+                self._record_authenticated_peer_addr(sender, addr, pkt_ts=pkt_ts)
+            with self._lock:
                 if (
                     transport is not None
                     and transport is not self._transport4
@@ -1121,7 +1617,7 @@ class P2PUDPTransport:
                         "from_node_id": self.node_id,
                         "to_node_id": sender,
                         "mesh_id": self.mesh_id,
-                        "pubkey_b64": self.channel.crypto.public_key_b64,
+                        **self._local_key_fields(),
                         "nonce": nonce,
                     },
                 ),
@@ -1146,11 +1642,21 @@ class P2PUDPTransport:
                 rec_n = self._punch_nonces.get(nonce)
             if rec_n is None or rec_n[0] != sender:
                 return
-            if not self._peer_known_crypto(sender) and pub:
-                with contextlib.suppress(Exception):
-                    self.channel.register_peer_key(sender, pub)
+            if not self._peer_known_crypto(sender):
+                if isinstance(body.get("key_announcement"), dict):
+                    if not self._try_rotate_from_announcement(sender, body):
+                        return
+                elif pub:
+                    try:
+                        self.channel.register_peer_key(sender, pub)
+                    except Exception:
+                        return
             if not self._verify_packet_body(sender, _PKT_PUNCH_ACK, body, check_ts=True):
-                return
+                if not self._try_rotate_from_announcement(sender, body):
+                    return
+                if not self._verify_packet_body(sender, _PKT_PUNCH_ACK, body, check_ts=True):
+                    return
+            self._note_peer_bin_cap(sender, body)
             now_m = time.monotonic()
             now_w = time.time()
             pkt_ts = float(body.get("ts") or 0.0)
@@ -1215,6 +1721,18 @@ class P2PUDPTransport:
 
         if pkt_type == _PKT_DATA:
             await self._handle_data_chunk(body, addr)
+            return
+
+        if pkt_type == _PKT_DATA_BIN:
+            await self._handle_binary_data_chunk(body, addr)
+            return
+
+        if pkt_type == _PKT_STREAM_DATA:
+            await self._handle_stream_data_chunk(body, addr)
+            return
+
+        if pkt_type == _PKT_STREAM_SACK:
+            await self._handle_stream_sack(body, addr)
             return
 
         if pkt_type == _PKT_PAIR_HELLO:
@@ -1288,6 +1806,9 @@ class P2PUDPTransport:
             if canon not in caller_routes:
                 caller_routes.append(canon)
         caller_name = str(inner.get("display_name") or sender)[:64]
+        caller_static_pub = str(inner.get("static_ed25519_pub_b64") or "").strip()
+        raw_epoch = inner.get("key_epoch")
+        caller_epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 1 else 1
 
         grant = await asyncio.to_thread(st.consume_pairing_code, pairing_token)
         if grant is None:
@@ -1308,11 +1829,19 @@ class P2PUDPTransport:
                 permissions=perms,
                 status="online",
             )
+            with contextlib.suppress(Exception):
+                self.channel.register_peer_key(
+                    sender,
+                    pub,
+                    static_pubkey_b64=caller_static_pub or None,
+                    key_epoch=caller_epoch,
+                    allow_rotate=True,
+                    persist=True,
+                    allow_unannounced_initial=True,
+                )
             return st.get_identity()
 
         ident = await asyncio.to_thread(_persist_paired)
-        with contextlib.suppress(Exception):
-            self.channel.register_peer_key(sender, pub)
 
         now = time.time()
         with self._lock:
@@ -1328,6 +1857,19 @@ class P2PUDPTransport:
                 "node_id": self.node_id,
                 "mesh_id": self.mesh_id,
                 "display_name": str(ident.display_name or self.node_id)[:64],
+                "static_ed25519_pub_b64": str(
+                    getattr(self.channel.crypto, "static_public_key_b64", "")
+                    or getattr(ident, "static_ed25519_pub_b64", "")
+                    or ""
+                ).strip(),
+                "key_epoch": max(
+                    1,
+                    int(
+                        getattr(self.channel.crypto, "key_epoch", 1)
+                        or getattr(ident, "key_epoch", 1)
+                        or 1
+                    ),
+                ),
                 "peer_token": token_for_caller,
                 "permissions": list(perms),
                 "nonce": nonce,
@@ -1447,6 +1989,10 @@ class P2PUDPTransport:
                     "mesh_id": self.mesh_id,
                     "display_name": str(display_name or self.node_id)[:64],
                     "pubkey_b64": self.channel.crypto.public_key_b64,
+                    "static_ed25519_pub_b64": str(
+                        getattr(self.channel.crypto, "static_public_key_b64", "") or ""
+                    ).strip(),
+                    "key_epoch": max(1, int(getattr(self.channel.crypto, "key_epoch", 1) or 1)),
                     "peer_token": str(peer_token_for_target),
                     "routes": [str(r) for r in routes[:6] if isinstance(r, str) and r.strip()],
                     "nonce": nonce,
@@ -1526,10 +2072,661 @@ class P2PUDPTransport:
             return
         if len(raw_chunk) > MAX_CHUNK_BYTES * 2:
             return
+        await self._reassemble_and_dispatch_chunk(
+            sender=sender,
+            mid=mid,
+            chunk_idx=chunk_idx,
+            total_chunks=total_chunks,
+            raw_chunk=raw_chunk,
+            addr=addr,
+        )
+
+    async def _verify_binary_packet(
+        self,
+        *,
+        sender: str,
+        target: str,
+        mesh_id: str,
+        body: dict[str, Any],
+    ) -> bytes | None:
+        raw_ts = body.get("ts")
+        mac_tag = body.get("mac_tag")
+        signed_bytes = body.get("signed_bytes")
+        if (
+            not sender
+            or sender == self.node_id
+            or target != self.node_id
+            or mesh_id != self.mesh_id
+            or not isinstance(mac_tag, (bytes, bytearray))
+            or not isinstance(signed_bytes, (bytes, bytearray))
+        ):
+            return None
+        if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)) or not math.isfinite(float(raw_ts)):
+            return None
+        if abs(time.time() - float(raw_ts)) > _PUNCH_TS_MAX_SKEW_S:
+            return None
+        if not await self._is_authorized_peer(sender):
+            return None
+        crypto = getattr(self.channel, "crypto", None)
+        if not self._peer_known_crypto(sender):
+            return None
+        candidate_keys: tuple[bytes, ...]
+        if crypto is not None and hasattr(crypto, "derive_peer_mac_keys"):
+            candidate_keys = tuple(crypto.derive_peer_mac_keys(sender))
+        else:
+            mk = self._peer_mac_key(sender)
+            candidate_keys = (mk,) if mk is not None else ()
+        matched_key: bytes | None = None
+        for mk in candidate_keys:
+            expected = hmac.new(mk, bytes(signed_bytes), hashlib.sha256).digest()[:_BIN_MAC_LEN]
+            if hmac.compare_digest(bytes(mac_tag), expected):
+                matched_key = mk
+                break
+        if matched_key is None:
+            return None
+        with self._lock:
+            self._peer_bin_capable.add(sender)
+        return matched_key
+
+    async def _handle_binary_data_chunk(self, body: dict[str, Any], addr: tuple[str, int]) -> None:
+        sender = str(body.get("from_node_id") or "").strip()
+        target = str(body.get("to_node_id") or "").strip()
+        mesh_id = str(body.get("mesh_id") or "").strip()
+        mid = str(body.get("msg_id") or "").strip()
+        chunk_idx = body.get("chunk_idx")
+        total_chunks = body.get("total_chunks")
+        raw_ts = body.get("ts")
+        raw_chunk = body.get("chunk_bytes")
+        if (
+            not mid
+            or not isinstance(chunk_idx, int)
+            or not isinstance(total_chunks, int)
+            or chunk_idx < 0
+            or total_chunks <= 0
+            or total_chunks > 2048
+            or chunk_idx >= total_chunks
+            or not isinstance(raw_chunk, (bytes, bytearray))
+            or len(raw_chunk) > MAX_CHUNK_BYTES * 2
+        ):
+            return
+        mac_key = await self._verify_binary_packet(sender=sender, target=target, mesh_id=mesh_id, body=body)
+        if mac_key is None:
+            return
+        self._record_authenticated_peer_addr(sender, addr, pkt_ts=float(raw_ts))
+        await self._reassemble_and_dispatch_chunk(
+            sender=sender,
+            mid=mid,
+            chunk_idx=chunk_idx,
+            total_chunks=total_chunks,
+            raw_chunk=bytes(raw_chunk),
+            addr=addr,
+        )
+
+    def register_stream_handler(self, handler: Callable[[str, str, bytes], Any]) -> None:
+        """Register a sync or async callback invoked as ``handler(sender_node_id, stream_id, data)``."""
+        with self._lock:
+            if handler not in self._stream_handlers:
+                self._stream_handlers.append(handler)
+
+    async def _handle_stream_data_chunk(self, body: dict[str, Any], addr: tuple[str, int]) -> None:
+        sender = str(body.get("from_node_id") or "").strip()
+        target = str(body.get("to_node_id") or "").strip()
+        mesh_id = str(body.get("mesh_id") or "").strip()
+        stream_id = str(body.get("stream_id") or "").strip()
+        offset = body.get("offset")
+        total_len = body.get("total_len")
+        flags = int(body.get("flags") or 0)
+        raw_ts = body.get("ts")
+        raw_chunk = body.get("chunk_bytes")
+        if (
+            not stream_id
+            or not isinstance(offset, int)
+            or not isinstance(total_len, int)
+            or offset < 0
+            or total_len < 0
+            or total_len > _MAX_STREAM_BYTES
+            or not isinstance(raw_chunk, (bytes, bytearray))
+        ):
+            return
+        mac_key = await self._verify_binary_packet(sender=sender, target=target, mesh_id=mesh_id, body=body)
+        if mac_key is None:
+            return
+        self._record_authenticated_peer_addr(sender, addr, pkt_ts=float(raw_ts))
+
+        now_m = time.monotonic()
+        key = (sender, stream_id)
+        chunk_bytes = bytes(raw_chunk)
+        crypto = getattr(self.channel, "crypto", None)
+        has_stream_key = bool(
+            crypto is not None
+            and hasattr(crypto, "derive_peer_stream_key")
+            and hasattr(crypto, "decrypt_stream_chunk")
+            and crypto.derive_peer_stream_key(sender) is not None
+        )
+        if has_stream_key and (flags & _STREAM_FLAG_AEAD) == 0:
+            _log.debug("dropping unencrypted P2P stream chunk from paired peer %s/%s", sender, stream_id)
+            return
+        if (flags & _STREAM_FLAG_AEAD) != 0:
+            if not has_stream_key:
+                return
+            try:
+                chunk_bytes = crypto.decrypt_stream_chunk(
+                    sender,
+                    stream_id=stream_id,
+                    offset=offset,
+                    total_len=total_len,
+                    flags=flags,
+                    ciphertext=chunk_bytes,
+                )
+            except (PermissionError, ValueError):
+                return
+
+        completed_payload: bytes | None = None
+        completed_slot: _StreamRxSlot | None = None
+        spill_slot_ref: _StreamRxSlot | None = None
+        evicted_spills: list[Path] = []
+        rwnd_zero_pkt: bytes | None = None
+        sack_ack_offset = 0
+        sack_bitmap = 0
+        adv_rwnd = _MAX_STREAM_BYTES
+        handlers: list[Callable[[str, str, bytes], Any]] = []
+
+        def _retire_rx_slot_locked(evicted: _StreamRxSlot) -> None:
+            evicted.evicted = True
+            self._stream_rx_total_bytes = max(0, self._stream_rx_total_bytes - evicted.total_buffered)
+            self._stream_rx_spilled_bytes = max(0, self._stream_rx_spilled_bytes - evicted.spilled_bytes)
+            if evicted.spill_path is not None:
+                evicted_spills.append(evicted.spill_path)
+                evicted.spill_path = None
+
+        with self._lock:
+            for ck in [
+                k
+                for k, (_tl, _sig, done_at) in self._completed_streams.items()
+                if (now_m - done_at) > (_PUNCH_TS_MAX_SKEW_S * 2)
+            ]:
+                self._completed_streams.pop(ck, None)
+            if key in self._completed_streams:
+                done_len, done_sig, _done_at = self._completed_streams[key]
+                chunk_sig = hashlib.sha256(chunk_bytes).digest()[:8] if (offset == 0 and chunk_bytes) else b""
+                if offset == 0 and (total_len != done_len or (chunk_sig and done_sig and chunk_sig != done_sig)):
+                    self._completed_streams.pop(key, None)
+                else:
+                    sack_ack_offset = done_len
+                    adv_rwnd = max(0, min(_MAX_STREAM_BYTES, (_MAX_STREAM_BYTES * 2) - self._stream_rx_total_bytes))
+            if key not in self._completed_streams:
+                for ek in [k for k, v in self._stream_rx.items() if (now_m - v.updated_at) > _STREAM_TTL_S]:
+                    _retire_rx_slot_locked(self._stream_rx.pop(ek))
+                slot = self._stream_rx.get(key)
+                if slot is None:
+                    if len(self._stream_rx) >= _MAX_ACTIVE_STREAMS:
+                        oldest_k = min(self._stream_rx, key=lambda k: self._stream_rx[k].updated_at)
+                        _retire_rx_slot_locked(self._stream_rx.pop(oldest_k))
+                    slot = _StreamRxSlot(
+                        stream_id=stream_id,
+                        sender_node_id=sender,
+                        total_len=total_len,
+                        spill_lock=asyncio.Lock() if total_len > _STREAM_SPILL_THRESHOLD_BYTES else None,
+                    )
+                    self._stream_rx[key] = slot
+                elif slot.total_len != total_len:
+                    _retire_rx_slot_locked(self._stream_rx.pop(key))
+                    if evicted_spills:
+                        # Cleaned below outside lock
+                        pass
+                    else:
+                        return
+
+                if key in self._stream_rx:
+                    slot.updated_at = now_m
+                    base_idx = slot.ack_offset // _STREAM_CHUNK_BYTES
+                    if total_len == 0:
+                        slot.fin_seen = True
+                    else:
+                        c_idx = offset // _STREAM_CHUNK_BYTES
+                        if offset == 0 and chunk_bytes and not slot.first_chunk_sig:
+                            slot.first_chunk_sig = hashlib.sha256(chunk_bytes).digest()[:8]
+                        if c_idx >= base_idx and c_idx not in slot.ooo:
+                            if (
+                                self._stream_rx_total_bytes + len(chunk_bytes) > _MAX_STREAM_BYTES * 2
+                                or self._stream_rx_spilled_bytes + len(chunk_bytes) > _MAX_STREAM_SPILL_BYTES
+                            ):
+                                for ooo_idx in slot.ooo:
+                                    bit = ooo_idx - (base_idx + 1)
+                                    if 0 <= bit < 64:
+                                        sack_bitmap |= 1 << bit
+                                rwnd_zero_pkt = _encode_stream_sack_packet(
+                                    from_node_id=self.node_id,
+                                    to_node_id=sender,
+                                    mesh_id=self.mesh_id,
+                                    stream_id=stream_id,
+                                    ack_offset=slot.ack_offset,
+                                    sack_bitmap=sack_bitmap,
+                                    rwnd_bytes=0,
+                                    mac_key=mac_key,
+                                )
+                            else:
+                                slot.ooo[c_idx] = chunk_bytes
+                                slot.total_buffered += len(chunk_bytes)
+                                self._stream_rx_total_bytes += len(chunk_bytes)
+                        if rwnd_zero_pkt is None:
+                            while base_idx in slot.ooo:
+                                piece = slot.ooo.pop(base_idx)
+                                if slot.spill_lock is not None:
+                                    slot.pending_spill.append(piece)
+                                else:
+                                    slot.assembled_chunks.append(piece)
+                                slot.ack_offset = min(slot.total_len, slot.ack_offset + len(piece))
+                                base_idx += 1
+                            if (flags & _STREAM_FLAG_FIN) != 0 or (offset + len(chunk_bytes) == total_len):
+                                slot.fin_seen = True
+                            for ooo_idx in slot.ooo:
+                                bit = ooo_idx - (base_idx + 1)
+                                if 0 <= bit < 64:
+                                    sack_bitmap |= 1 << bit
+
+                    if rwnd_zero_pkt is None:
+                        sack_ack_offset = slot.ack_offset
+                        if slot.fin_seen and slot.ack_offset == slot.total_len:
+                            completed_slot = self._stream_rx.pop(key)
+                            self._stream_rx_total_bytes = max(0, self._stream_rx_total_bytes - completed_slot.total_buffered)
+                            self._stream_rx_spilled_bytes = max(0, self._stream_rx_spilled_bytes - completed_slot.spilled_bytes)
+                            self._completed_streams[key] = (completed_slot.total_len, completed_slot.first_chunk_sig, now_m)
+                            self._completed_streams.move_to_end(key)
+                            while len(self._completed_streams) > 512:
+                                self._completed_streams.popitem(last=False)
+                            handlers = list(self._stream_handlers)
+                        elif slot.spill_lock is not None and slot.pending_spill:
+                            spill_slot_ref = slot
+                        adv_rwnd = max(0, min(_MAX_STREAM_BYTES, (_MAX_STREAM_BYTES * 2) - self._stream_rx_total_bytes))
+
+        if evicted_spills:
+            await asyncio.to_thread(_unlink_spill_paths, evicted_spills)
+        if rwnd_zero_pkt is not None:
+            self._raw_send(rwnd_zero_pkt, addr)
+            return
+        if key not in self._completed_streams and key not in self._stream_rx and completed_slot is None:
+            return
+
+        if spill_slot_ref is not None and spill_slot_ref.spill_lock is not None:
+            async with spill_slot_ref.spill_lock:
+                with self._lock:
+                    batch = list(spill_slot_ref.pending_spill)
+                    spill_slot_ref.pending_spill.clear()
+                    sp_path = spill_slot_ref.spill_path
+                    is_evicted = spill_slot_ref.evicted
+                if batch and not is_evicted:
+                    created_ref: list[Path] = []
+                    committed = False
+                    try:
+                        new_sp = await asyncio.to_thread(
+                            _append_spill_chunks,
+                            sp_path,
+                            batch,
+                            created_ref=created_ref,
+                        )
+                        batch_bytes = sum(len(piece) for piece in batch)
+                        orphan_sp: Path | None = None
+                        with self._lock:
+                            if spill_slot_ref.evicted:
+                                orphan_sp = new_sp
+                                spill_slot_ref.spill_path = None
+                            else:
+                                spill_slot_ref.spill_path = new_sp
+                                spill_slot_ref.total_buffered = max(0, spill_slot_ref.total_buffered - batch_bytes)
+                                spill_slot_ref.spilled_bytes += batch_bytes
+                                self._stream_rx_total_bytes = max(0, self._stream_rx_total_bytes - batch_bytes)
+                                self._stream_rx_spilled_bytes += batch_bytes
+                                committed = True
+                                adv_rwnd = max(
+                                    0,
+                                    min(_MAX_STREAM_BYTES, (_MAX_STREAM_BYTES * 2) - self._stream_rx_total_bytes),
+                                )
+                        if orphan_sp is not None:
+                            created_ref.clear()
+                            await asyncio.to_thread(_unlink_spill_paths, [orphan_sp])
+                    finally:
+                        if not committed and created_ref:
+                            with contextlib.suppress(BaseException):
+                                await asyncio.to_thread(_unlink_spill_paths, created_ref)
+
+        if completed_slot is not None:
+            if completed_slot.spill_lock is not None:
+                async with completed_slot.spill_lock:
+                    with self._lock:
+                        tail = list(completed_slot.pending_spill)
+                        completed_slot.pending_spill.clear()
+                        sp_done = completed_slot.spill_path
+                        completed_slot.spill_path = None
+                    prefix = await asyncio.to_thread(_read_and_cleanup_spill, sp_done) if sp_done is not None else b""
+                    completed_payload = prefix + b"".join(tail)
+            else:
+                completed_payload = b"".join(completed_slot.assembled_chunks)
+            with self._lock:
+                self._streams_received += 1
+                self._stream_bytes_received += len(completed_payload)
+
+        sack_pkt = _encode_stream_sack_packet(
+            from_node_id=self.node_id,
+            to_node_id=sender,
+            mesh_id=self.mesh_id,
+            stream_id=stream_id,
+            ack_offset=sack_ack_offset,
+            sack_bitmap=sack_bitmap,
+            rwnd_bytes=adv_rwnd,
+            mac_key=mac_key,
+        )
+        self._raw_send(sack_pkt, addr)
+
+        if completed_payload is not None:
+            for handler in handlers:
+                try:
+                    outcome = handler(sender, stream_id, completed_payload)
+                    if asyncio.iscoroutine(outcome) or isinstance(outcome, asyncio.Future):
+                        await outcome
+                except Exception:
+                    _log.debug("P2P stream handler error for %s/%s", sender, stream_id, exc_info=True)
+
+    async def _handle_stream_sack(self, body: dict[str, Any], addr: tuple[str, int]) -> None:
+        sender = str(body.get("from_node_id") or "").strip()
+        target = str(body.get("to_node_id") or "").strip()
+        mesh_id = str(body.get("mesh_id") or "").strip()
+        stream_id = str(body.get("stream_id") or "").strip()
+        ack_offset = body.get("ack_offset")
+        sack_bitmap = body.get("sack_bitmap")
+        rwnd_bytes = body.get("rwnd_bytes")
+        raw_ts = body.get("ts")
+        if (
+            not stream_id
+            or not isinstance(ack_offset, int)
+            or not isinstance(sack_bitmap, int)
+            or not isinstance(rwnd_bytes, int)
+        ):
+            return
+        mac_key = await self._verify_binary_packet(sender=sender, target=target, mesh_id=mesh_id, body=body)
+        if mac_key is None:
+            return
+        self._record_authenticated_peer_addr(sender, addr, pkt_ts=float(raw_ts))
+        tx_ev: asyncio.Event | None = None
+        now_m = time.monotonic()
+        with self._lock:
+            tx = self._stream_tx.get((sender, stream_id))
+            if tx is not None:
+                prev_ack = int(tx["ack_offset"])
+                if ack_offset > prev_ack:
+                    tx["ack_offset"] = ack_offset
+                    tx["sack_bitmap"] = sack_bitmap
+                    cur_route = self._direct_peers.get(sender)
+                    if cur_route is not None:
+                        acked_chunks = max(1, (ack_offset - prev_ack + _STREAM_CHUNK_BYTES - 1) // _STREAM_CHUNK_BYTES)
+                        if cur_route.cwnd < cur_route.ssthresh:
+                            cur_route.cwnd = min(_MAX_CWND, cur_route.cwnd + acked_chunks)
+                        else:
+                            cur_route.ca_accum += acked_chunks / max(1, cur_route.cwnd)
+                            while cur_route.ca_accum >= 1.0:
+                                cur_route.ca_accum -= 1.0
+                                cur_route.cwnd = min(_MAX_CWND, cur_route.cwnd + 1)
+                        sent_first_at = tx.get("sent_first_at")
+                        if isinstance(sent_first_at, dict) and ack_offset > 0:
+                            last_idx = (ack_offset - 1) // _STREAM_CHUNK_BYTES
+                            first_ts = sent_first_at.get(last_idx)
+                            if acked_chunks == 1 and first_ts is not None:
+                                cur_route.update_rtt((now_m - first_ts) * 1000.0)
+                            for done_idx in [idx for idx in sent_first_at if idx <= last_idx]:
+                                sent_first_at.pop(done_idx, None)
+                elif ack_offset == prev_ack:
+                    tx["sack_bitmap"] = int(tx["sack_bitmap"]) | sack_bitmap
+                if rwnd_bytes > 0:
+                    tx["rwnd_bytes"] = min(_MAX_STREAM_BYTES, rwnd_bytes)
+                tx["last_sack_at"] = now_m
+                tx["sack_count"] = int(tx.get("sack_count") or 0) + 1
+                tx_ev = tx["event"]
+        if tx_ev is not None:
+            tx_ev.set()
+
+    async def send_stream_bytes(
+        self,
+        peer_node_id: str,
+        stream_id: str,
+        data: bytes,
+        *,
+        timeout_s: float = 30.0,
+    ) -> bool:
+        """Send an AEAD-encrypted multiplexed binary byte-stream (up to 64 MiB) with 64-bit SACK + AIMD."""
+        pid = str(peer_node_id or "").strip()
+        sid = str(stream_id or "").strip()
+        if not pid or pid == self.node_id:
+            raise ValueError("invalid peer_node_id")
+        if not sid or len(sid.encode("utf-8")) > 255:
+            raise ValueError("stream_id must be 1..255 UTF-8 bytes")
+        raw = bytes(data)
+        total_len = len(raw)
+        if total_len > _MAX_STREAM_BYTES:
+            raise ValueError(f"stream payload exceeds max {_MAX_STREAM_BYTES} bytes")
+        if not await self._is_authorized_peer(pid):
+            return False
+        mac_key = self._peer_mac_key(pid)
+        if mac_key is None or not self._peer_known_crypto(pid):
+            return False
+        crypto = getattr(self.channel, "crypto", None)
+        use_aead = bool(
+            crypto is not None
+            and hasattr(crypto, "derive_peer_stream_key")
+            and hasattr(crypto, "encrypt_stream_chunk")
+            and crypto.derive_peer_stream_key(pid) is not None
+        )
+        if self.local_port <= 0:
+            await self.start()
+        with self._lock:
+            route = self._direct_peers.get(pid)
+        if route is None:
+            route = await self.punch_peer(pid, timeout_s=min(2.0, max(0.3, float(timeout_s))))
+            if route is None:
+                return False
+
+        if total_len == 0:
+            slices: list[tuple[int, int, bytes]] = [(0, _STREAM_FLAG_FIN, b"")]
+        else:
+            slices = []
+            off = 0
+            while off < total_len:
+                end = min(total_len, off + _STREAM_CHUNK_BYTES)
+                fl = _STREAM_FLAG_FIN if end == total_len else 0
+                slices.append((off, fl, raw[off:end]))
+                off = end
+
+        total_chunks = len(slices)
+        tx_key = (pid, sid)
+        tx_ev = asyncio.Event()
+        tx_state: dict[str, Any] = {
+            "ack_offset": 0,
+            "sack_bitmap": 0,
+            "rwnd_bytes": 64 * _STREAM_CHUNK_BYTES,
+            "event": tx_ev,
+            "last_sack_at": time.monotonic(),
+            "sack_count": 0,
+            "sent_first_at": {},
+        }
+        with self._lock:
+            if tx_key in self._stream_tx:
+                raise ValueError(f"stream_id already active for {pid}: {sid}")
+            self._stream_tx[tx_key] = tx_state
+
+        sent_meta: dict[int, tuple[float, int]] = {}
+        next_idx = 0
+        last_loss_at = 0.0
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+
+        def _build_stream_chunk_packet(off: int, fl: int, plain_chunk: bytes) -> bytes:
+            eff_mac_key = mac_key
+            if use_aead and crypto is not None:
+                eff_stream_key: bytes | None = None
+                if hasattr(crypto, "derive_peer_stream_keys"):
+                    pair = crypto.derive_peer_stream_keys(pid)
+                    if pair is None:
+                        raise PermissionError(f"missing E2EE stream key for peer {pid!r}")
+                    eff_mac_key, eff_stream_key = pair
+                eff_flags = fl | _STREAM_FLAG_AEAD
+                wire_chunk = crypto.encrypt_stream_chunk(
+                    pid,
+                    stream_id=sid,
+                    offset=off,
+                    total_len=total_len,
+                    flags=eff_flags,
+                    plaintext=plain_chunk,
+                    stream_key=eff_stream_key,
+                )
+            else:
+                eff_flags = fl
+                wire_chunk = plain_chunk
+            return _encode_stream_data_packet(
+                from_node_id=self.node_id,
+                to_node_id=pid,
+                mesh_id=self.mesh_id,
+                stream_id=sid,
+                offset=off,
+                total_len=total_len,
+                flags=eff_flags,
+                chunk=wire_chunk,
+                mac_key=eff_mac_key,
+            )
+
+        def _is_chunk_sacked(c_idx: int, cur_ack: int, cur_bitmap: int, cur_sacks: int) -> bool:
+            base_idx = (
+                total_chunks
+                if ((total_len == 0 and cur_sacks > 0) or (total_len > 0 and cur_ack >= total_len))
+                else (cur_ack // _STREAM_CHUNK_BYTES)
+            )
+            if c_idx < base_idx:
+                return True
+            bit = c_idx - (base_idx + 1)
+            return 0 <= bit < 64 and bool((cur_bitmap >> bit) & 1)
+
+        try:
+            repunch_attempted = False
+            while time.monotonic() < deadline:
+                with self._lock:
+                    cur_route = self._direct_peers.get(pid)
+                    if cur_route is not None:
+                        repunch_attempted = False
+                        dest_addr = cur_route.addr
+                        cwnd = int(cur_route.cwnd)
+                        base_rto = cur_route.compute_rto_s()
+                        cur_ack = int(tx_state["ack_offset"])
+                        cur_bitmap = int(tx_state["sack_bitmap"])
+                        cur_rwnd = int(tx_state["rwnd_bytes"])
+                        cur_sacks = int(tx_state["sack_count"])
+                if cur_route is None:
+                    if repunch_attempted:
+                        return False
+                    repunch_attempted = True
+                    punched = await self.punch_peer(pid, timeout_s=min(1.0, max(0.2, deadline - time.monotonic())))
+                    if punched is None:
+                        return False
+                    continue
+
+                if total_len > 0 and cur_ack >= total_len:
+                    with self._lock:
+                        self._streams_sent += 1
+                        self._stream_bytes_sent += total_len
+                    return True
+                if total_len == 0 and cur_sacks > 0:
+                    with self._lock:
+                        self._streams_sent += 1
+                    return True
+
+                base_idx = 0 if total_len == 0 else (cur_ack // _STREAM_CHUNK_BYTES)
+                for done_i in [i for i in sent_meta if _is_chunk_sacked(i, cur_ack, cur_bitmap, cur_sacks)]:
+                    sent_meta.pop(done_i, None)
+
+                if cur_rwnd <= 0:
+                    eff_win = 1 if not sent_meta else 0
+                else:
+                    rwnd_chunks = max(1, cur_rwnd // _STREAM_CHUNK_BYTES)
+                    eff_win = max(1, min(cwnd, rwnd_chunks))
+
+                while next_idx < total_chunks and next_idx < base_idx + eff_win and len(sent_meta) < eff_win:
+                    if not _is_chunk_sacked(next_idx, cur_ack, cur_bitmap, cur_sacks):
+                        off, fl, chunk = slices[next_idx]
+                        pkt = _build_stream_chunk_packet(off, fl, chunk)
+                        now_send = time.monotonic()
+                        sent_meta[next_idx] = (now_send, 1)
+                        with self._lock:
+                            tx_state["sent_first_at"][next_idx] = now_send
+                        self._raw_send(pkt, dest_addr)
+                    next_idx += 1
+
+                now_m = time.monotonic()
+                expired = [
+                    i
+                    for i, (s_at, cnt) in list(sent_meta.items())
+                    if (now_m - s_at) >= min(_MAX_RTO_S, base_rto * (1.7 ** (cnt - 1)))
+                ]
+                if expired:
+                    actually_retransmitted = 0
+                    for i in expired:
+                        if _is_chunk_sacked(i, cur_ack, cur_bitmap, cur_sacks):
+                            sent_meta.pop(i, None)
+                            continue
+                        off, fl, chunk = slices[i]
+                        _, prev_cnt = sent_meta[i]
+                        sent_meta[i] = (now_m, prev_cnt + 1)
+                        pkt = _build_stream_chunk_packet(off, fl, chunk)
+                        self._raw_send(pkt, dest_addr)
+                        actually_retransmitted += 1
+                    if actually_retransmitted > 0:
+                        with self._lock:
+                            self._retransmits += actually_retransmitted
+                            for i in expired:
+                                tx_state["sent_first_at"].pop(i, None)
+                            r_cur = self._direct_peers.get(pid)
+                            if r_cur is not None and (now_m - last_loss_at) >= max(0.05, r_cur.srtt_ms / 1000.0):
+                                last_loss_at = now_m
+                                r_cur.ssthresh = max(_MIN_CWND, r_cur.cwnd // 2)
+                                r_cur.cwnd = max(_MIN_CWND, r_cur.cwnd // 2)
+                                r_cur.ca_accum = 0.0
+
+                next_wake = deadline
+                for s_at, cnt in sent_meta.values():
+                    next_wake = min(next_wake, s_at + min(_MAX_RTO_S, base_rto * (1.7 ** (cnt - 1))))
+                wait_for_s = max(0.01, min(0.15, next_wake - time.monotonic(), deadline - time.monotonic()))
+                tx_ev.clear()
+                with self._lock:
+                    if (total_len == 0 and int(tx_state["sack_count"]) > 0) or (
+                        total_len > 0 and int(tx_state["ack_offset"]) >= total_len
+                    ):
+                        continue
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(tx_ev.wait(), timeout=wait_for_s)
+            return False
+        finally:
+            with self._lock:
+                self._stream_tx.pop(tx_key, None)
+
+    async def _reassemble_and_dispatch_chunk(
+        self,
+        *,
+        sender: str,
+        mid: str,
+        chunk_idx: int,
+        total_chunks: int,
+        raw_chunk: bytes,
+        addr: tuple[str, int],
+    ) -> None:
 
         now_m = time.monotonic()
         completed_bytes: bytes | None = None
+        comp_key = (sender, mid)
         with self._lock:
+            stale_comp = [
+                ck
+                for ck, done_at in self._completed_msg_ids.items()
+                if (now_m - done_at) > _PUNCH_TS_MAX_SKEW_S
+            ]
+            for ck in stale_comp:
+                self._completed_msg_ids.pop(ck, None)
+            if comp_key in self._completed_msg_ids:
+                return
             expired = [k for k, v in self._reassembly.items() if (now_m - v.created_at) > _REASSEMBLY_TTL_S]
             for k in expired:
                 self._reassembly.pop(k, None)
@@ -1552,6 +2749,10 @@ class P2PUDPTransport:
             if len(slot.chunks) == slot.total_chunks:
                 completed_bytes = b"".join(slot.chunks[i] for i in range(slot.total_chunks))
                 self._reassembly.pop(mid, None)
+                self._completed_msg_ids[comp_key] = now_m
+                self._completed_msg_ids.move_to_end(comp_key)
+                while len(self._completed_msg_ids) > 1024:
+                    self._completed_msg_ids.popitem(last=False)
 
         with self._lock:
             adv_rwnd = max(1, _MAX_PENDING_REASSEMBLY - len(self._reassembly))
@@ -1641,30 +2842,42 @@ class P2PUDPTransport:
         env: dict[str, Any],
         sender_addr: tuple[str, int] | None = None,
     ) -> None:
-        """Zero-knowledge 1-hop E2EE bounce for Symmetric<->Symmetric NAT traversal (never decrypts)."""
-        if int(wrapper.get("hop", -1)) != 0:
+        """Zero-knowledge bounded multi-hop E2EE forwarder for Symmetric NAT traversal (never decrypts)."""
+        try:
+            hop = int(wrapper.get("hop", -1))
+            max_hops = min(4, max(1, int(wrapper.get("max_hops", 3))))
+        except (TypeError, ValueError):
+            return
+        if hop < 0 or hop >= max_hops:
             return
         origin = str(wrapper.get("origin") or "").strip()
         target = str(wrapper.get("target") or "").strip()
         hop_msg_id = str(wrapper.get("msg_id") or "").strip()
+        raw_visited = wrapper.get("visited") or ()
+        visited = [str(v).strip() for v in raw_visited if isinstance(v, str) and str(v).strip()]
+        if self.node_id in visited or len(visited) >= (max_hops + 1):
+            return
         if (
             not origin
             or not target
-            or origin != sender
+            or (hop == 0 and origin != sender)
             or origin != str(env.get("from_node_id") or "").strip()
             or target != str(env.get("to_node_id") or "").strip()
             or target == self.node_id
             or target == origin
         ):
             return
+        if hop >= 1 and not await self._is_authorized_peer(sender):
+            return
         if not await self._is_authorized_peer(origin) or not await self._is_authorized_peer(target):
             return
+
         def _send_hop_nack() -> None:
             if sender_addr is not None and hop_msg_id:
                 nack = _encode_packet(
                     _PKT_HOP_NACK,
                     self._sign_packet_body(
-                        origin,
+                        sender,
                         _PKT_HOP_NACK,
                         {
                             "from_node_id": self.node_id,
@@ -1679,22 +2892,45 @@ class P2PUDPTransport:
 
         with self._lock:
             route = self._direct_peers.get(target)
-        if route is None:
-            _send_hop_nack()
-            return
-        forwarded_wrapper = {
-            "kind": "direct_hop",
-            "hop": 1,
-            "origin": origin,
-            "via": self.node_id,
-            "envelope": env,
-        }
-        ok = await self._send_reliable_wrapper(target, route.addr, forwarded_wrapper, timeout_s=4.0)
-        if ok:
-            with self._lock:
-                self._peer_hop_forwards += 1
-        else:
-            _send_hop_nack()
+            fallback_hops = [
+                (nid, rt)
+                for nid, rt in self._direct_peers.items()
+                if nid not in visited and nid not in {self.node_id, origin, sender, target}
+            ]
+        next_visited = [*visited, self.node_id]
+        if route is not None:
+            forwarded_wrapper = {
+                "kind": "direct_hop",
+                "hop": hop + 1,
+                "origin": origin,
+                "via": self.node_id,
+                "visited": next_visited,
+                "envelope": env,
+            }
+            ok = await self._send_reliable_wrapper(target, route.addr, forwarded_wrapper, timeout_s=4.0)
+            if ok:
+                with self._lock:
+                    self._peer_hop_forwards += 1
+                return
+        if (hop + 1) < max_hops:
+            for nh_id, nh_route in fallback_hops[:3]:
+                if not await self._is_authorized_peer(nh_id):
+                    continue
+                relay_wrapper = {
+                    "kind": "hop",
+                    "hop": hop + 1,
+                    "max_hops": max_hops,
+                    "origin": origin,
+                    "target": target,
+                    "msg_id": hop_msg_id,
+                    "visited": next_visited,
+                    "envelope": env,
+                }
+                if await self._send_reliable_wrapper(nh_id, nh_route.addr, relay_wrapper, timeout_s=3.0):
+                    with self._lock:
+                        self._peer_hop_forwards += 1
+                    return
+        _send_hop_nack()
 
     async def _handle_dcutr_envelope(
         self,
@@ -1958,7 +3194,7 @@ class P2PUDPTransport:
                             "from_node_id": self.node_id,
                             "to_node_id": pid,
                             "mesh_id": self.mesh_id,
-                            "pubkey_b64": self.channel.crypto.public_key_b64,
+                            **self._local_key_fields(),
                             "nonce": nonce,
                         },
                     ),
@@ -2116,7 +3352,7 @@ class P2PUDPTransport:
                             "from_node_id": self.node_id,
                             "to_node_id": pid,
                             "mesh_id": self.mesh_id,
-                            "pubkey_b64": self.channel.crypto.public_key_b64,
+                            **self._local_key_fields(),
                             "nonce": nonce,
                         },
                     ),
@@ -2184,23 +3420,39 @@ class P2PUDPTransport:
             route = self._direct_peers.get(next_hop_node_id)
             cwnd = max(_MIN_CWND, min(_MAX_CWND, route.cwnd if route is not None else _INITIAL_CWND))
 
+        with self._lock:
+            use_binary = next_hop_node_id in self._peer_bin_capable
+
         def _send_chunk(idx: int) -> None:
-            pkt = _encode_packet(
-                _PKT_DATA,
-                self._sign_packet_body(
-                    next_hop_node_id,
+            mac_key = self._peer_mac_key(next_hop_node_id) if use_binary else None
+            if use_binary and mac_key is not None and len(msg_id.encode("utf-8")) <= 255:
+                pkt = _encode_binary_data_packet(
+                    from_node_id=self.node_id,
+                    to_node_id=next_hop_node_id,
+                    mesh_id=self.mesh_id,
+                    msg_id=msg_id,
+                    chunk_idx=idx,
+                    total_chunks=total,
+                    chunk=chunks[idx],
+                    mac_key=mac_key,
+                )
+            else:
+                pkt = _encode_packet(
                     _PKT_DATA,
-                    {
-                        "from_node_id": self.node_id,
-                        "to_node_id": next_hop_node_id,
-                        "mesh_id": self.mesh_id,
-                        "msg_id": msg_id,
-                        "chunk_idx": idx,
-                        "total_chunks": total,
-                        "chunk_b64": base64.b64encode(chunks[idx]).decode("ascii"),
-                    },
-                ),
-            )
+                    self._sign_packet_body(
+                        next_hop_node_id,
+                        _PKT_DATA,
+                        {
+                            "from_node_id": self.node_id,
+                            "to_node_id": next_hop_node_id,
+                            "mesh_id": self.mesh_id,
+                            "msg_id": msg_id,
+                            "chunk_idx": idx,
+                            "total_chunks": total,
+                            "chunk_b64": base64.b64encode(chunks[idx]).decode("ascii"),
+                        },
+                    ),
+                )
             self._raw_send(pkt, addr)
 
         in_flight: dict[int, tuple[float, int]] = {}
@@ -2487,9 +3739,54 @@ class P2PUDPTransport:
             with contextlib.suppress(Exception):
                 await self.notify_endpoint_change(updated_prof, include_known_peers=True)
 
+    async def check_network_roam(self) -> bool:
+        """Detect local IPv4/IPv6 interface changes and trigger NAT re-probe + peer re-punching."""
+        loop = asyncio.get_running_loop()
+        async with self._get_roam_lock(loop):
+            fp = await asyncio.to_thread(_local_interface_fingerprint)
+            now_m = time.monotonic()
+            with self._lock:
+                if self._last_iface_fingerprint is None:
+                    self._last_iface_fingerprint = fp
+                    return False
+                if fp == self._last_iface_fingerprint:
+                    return False
+                if (now_m - self._last_roam_monotonic) < _ROAM_DEBOUNCE_S:
+                    return False
+                self._last_iface_fingerprint = fp
+                self._roam_events += 1
+                self._last_roam_at = time.time()
+                self._last_roam_monotonic = now_m
+                direct_ids = list(self._direct_peers.keys())
+
+            prof: NatProfile | None = None
+            try:
+                prof = await self.probe_nat_on_socket(timeout_s=1.2)
+            except Exception:
+                _log.debug("network roam NAT probe failed", exc_info=True)
+            for start_i in range(0, len(direct_ids), 16):
+                await asyncio.gather(
+                    *(self.punch_peer(pid, timeout_s=1.2, rounds=2) for pid in direct_ids[start_i : start_i + 16]),
+                    return_exceptions=True,
+                )
+            if prof is not None:
+                try:
+                    await self.notify_endpoint_change(prof, include_known_peers=True, force=True)
+                except Exception:
+                    _log.debug("network roam endpoint notification failed", exc_info=True)
+            tcp_tr = self.channel.get_p2p_tcp_transport() if hasattr(self.channel, "get_p2p_tcp_transport") else None
+            if tcp_tr is not None and hasattr(tcp_tr, "on_network_roam"):
+                with contextlib.suppress(Exception):
+                    await tcp_tr.on_network_roam()
+            return True
+
     async def _keepalive_loop(self) -> None:
         while True:
             await asyncio.sleep(self._keepalive_interval_s)
+            try:
+                await self.check_network_roam()
+            except Exception:
+                _log.debug("keepalive roam check failed", exc_info=True)
             with self._lock:
                 peers = list(self._direct_peers.values())
             for route in peers:
@@ -2827,6 +4124,11 @@ class P2PUDPTransport:
         )
         best = min(results, key=lambda item: item[2]) if results else None
         obs = tuple((str(r[0]), int(r[1])) for r in results)
+        cgnat, double_nat, mapping_behavior = _derive_nat_diagnostics(
+            nat_type=nat_type,
+            lan_ipv4=lan_v4,
+            results=results,
+        )
         upnp_ip = ""
         upnp_port = 0
         disable_upnp = os.environ.get("OPENPROGRAM_P2P_DISABLE_UPNP", "").strip().lower() in {"1", "true", "yes", "on"}
@@ -2857,6 +4159,9 @@ class P2PUDPTransport:
             stun_rtt_ms=best[2] if best else None,
             stun_observations=obs,
             port_stride=estimate_port_stride(obs),
+            cgnat_detected=cgnat,
+            double_nat=double_nat,
+            mapping_behavior=mapping_behavior,
             probed_at=time.time(),
         )
         with self._lock:
@@ -2874,14 +4179,33 @@ class P2PUDPTransport:
         with self._lock:
             self._last_nat_profile = nat_profile
             self._last_published_nat_sig = _nat_endpoint_signature(nat_profile)
+        tcp_tr = self.channel.get_p2p_tcp_transport() if hasattr(self.channel, "get_p2p_tcp_transport") else None
+        tcp_cands = nat_profile.tcp_endpoint_candidates()
+        if not tcp_cands and tcp_tr is not None and int(getattr(tcp_tr, "local_port", 0) or 0) > 0:
+            tcp_cands = NatProfile(
+                local_port=nat_profile.local_port,
+                lan_ipv4=nat_profile.lan_ipv4,
+                global_ipv6=nat_profile.global_ipv6,
+                upnp_external_ip=nat_profile.upnp_external_ip,
+                tcp_local_port=int(getattr(tcp_tr, "local_ipv4_port", 0) or getattr(tcp_tr, "local_port", 0) or 0),
+                tcp_ipv6_port=int(getattr(tcp_tr, "local_ipv6_port", 0) or 0),
+                tcp_router_mapped_port=int(getattr(tcp_tr, "_router_mapped_port", 0) or 0),
+            ).tcp_endpoint_candidates()
+        cert_pin = ""
+        if tcp_tr is not None and callable(getattr(tcp_tr, "local_tls_cert_sha256", None)):
+            raw_pin = str(tcp_tr.local_tls_cert_sha256() or "").strip().lower()
+            if len(raw_pin) == 64:
+                cert_pin = raw_pin
         doc = {
             "node_id": self.node_id,
             "mesh_id": self.mesh_id,
-            "pubkey_b64": self.channel.crypto.public_key_b64,
+            **self._local_key_fields(),
             "nat_type": nat_profile.nat_type,
             "local_port": self.local_ipv4_port,
             "ipv6_port": self.local_ipv6_port,
             "candidates": nat_profile.endpoint_candidates(),
+            "tcp_candidates": tcp_cands,
+            **({"tls_cert_sha256": cert_pin} if cert_pin else {}),
             "updated_at": time.time(),
         }
         st.put_crdt(_DEFAULT_CRDT_NS, self.node_id, doc)
@@ -2943,7 +4267,20 @@ class P2PUDPTransport:
             if peer is None or peer.status == "revoked":
                 continue
             pub = str(entry.value.get("pubkey_b64") or "").strip()
-            if pub and (not hasattr(self.channel.crypto, "has_peer") or not self.channel.crypto.has_peer(pid)):
+            ann = entry.value.get("key_announcement") if isinstance(entry.value.get("key_announcement"), dict) else None
+            cur_epoch = self.channel.crypto.get_peer_epoch(pid) if hasattr(self.channel.crypto, "get_peer_epoch") else 0
+            raw_epoch = ann.get("key_epoch") if ann is not None else None
+            ann_epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else 0
+            has_peer_crypto = hasattr(self.channel.crypto, "has_peer") and self.channel.crypto.has_peer(pid)
+            if ann is not None and (not has_peer_crypto or ann_epoch > cur_epoch):
+                with contextlib.suppress(Exception):
+                    self.channel.register_peer_key(
+                        pid,
+                        pub or str(ann.get("pubkey_b64") or ""),
+                        key_announcement=ann,
+                        allow_rotate=True,
+                    )
+            elif pub and not has_peer_crypto:
                 with contextlib.suppress(Exception):
                     self.channel.register_peer_key(pid, pub)
             raw_cands = entry.value.get("candidates")
@@ -2971,6 +4308,7 @@ class P2PUDPTransport:
                         "rtt_ms": r.rtt_ms,
                         "rttvar_ms": r.rttvar_ms,
                         "cwnd": r.cwnd,
+                        "ssthresh": r.ssthresh,
                         "last_seen_at": r.last_seen_at,
                     }
                     for nid, r in self._direct_peers.items()
@@ -3000,6 +4338,17 @@ class P2PUDPTransport:
                 },
                 "nat_renewals_attempted": self._nat_renewals_attempted,
                 "nat_renewals_succeeded": self._nat_renewals_succeeded,
+                "roam_events": self._roam_events,
+                "last_roam_at": self._last_roam_at,
+                "stream_stats": {
+                    "streams_sent": self._streams_sent,
+                    "streams_received": self._streams_received,
+                    "stream_bytes_sent": self._stream_bytes_sent,
+                    "stream_bytes_received": self._stream_bytes_received,
+                    "active_rx_streams": len(self._stream_rx),
+                    "active_tx_streams": len(self._stream_tx),
+                    "aead_stream_enabled": hasattr(getattr(self.channel, "crypto", None), "encrypt_stream_chunk"),
+                },
                 "nat_profile": self._last_nat_profile.to_dict() if self._last_nat_profile is not None else None,
             }
 

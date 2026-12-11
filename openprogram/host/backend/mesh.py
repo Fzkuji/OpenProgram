@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as _wait_futures
 from dataclasses import dataclass
 import hashlib
 import ipaddress
 import logging
 import re
+import secrets
 import shlex
 import threading
+import time
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
+import uuid
 
 import httpx
 
@@ -18,6 +22,7 @@ from openprogram.host.backend.base import Backend, RunResult, running_on
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
+from openprogram.state.trace_context import current_traceparent
 
 _MAX_MESH_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB response cap
 _METADATA_NETS = (
@@ -28,6 +33,19 @@ _METADATA_NETS = (
 
 _SAFE_MESH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _log = logging.getLogger(__name__)
+_ROUTE_HEALTH_LOCK = threading.Lock()
+_ROUTE_HEALTH: dict[str, dict[str, tuple[float, int]]] = {}
+
+
+def _record_route_health(node_id: str, route: str, ok: bool, rtt_ms: float) -> None:
+    with _ROUTE_HEALTH_LOCK:
+        table = _ROUTE_HEALTH.setdefault(node_id, {})
+        prev_score, prev_fails = table.get(route, (100.0, 0))
+        if ok:
+            table[route] = ((prev_score * 0.7) + (max(1.0, rtt_ms) * 0.3), 0)
+        else:
+            fails = min(prev_fails + 1, 10)
+            table[route] = (min(30000.0, (prev_score * 0.7) + 400.0 * fails), fails)
 _BLOCKED_HOSTS = frozenset({
     "metadata",
     "metadata.google.internal",
@@ -50,10 +68,13 @@ MeshRelayRpcHook = Callable[
 ]
 # Signature: (node_id, prompt, session_id, project_id, agent_name[, *, timeout_s, on_frame]) -> dict
 MeshSubagentRunnerHook = Callable[..., dict[str, Any]]
+# Signature: async (node_id, code, broker, timeout_s) -> dict | None
+MeshPtcRpcHook = Callable[..., Any]
 
 _RPC_HOOK_LOCK = threading.Lock()
 _RELAY_RPC_HOOK: MeshRelayRpcHook | None = None
 _SUBAGENT_RUNNER_HOOK: MeshSubagentRunnerHook | None = None
+_MESH_PTC_RPC_HOOK: MeshPtcRpcHook | None = None
 
 
 def register_mesh_relay_rpc_hook(hook: MeshRelayRpcHook | None) -> None:
@@ -80,6 +101,19 @@ def get_mesh_subagent_runner() -> MeshSubagentRunnerHook | None:
     """Return the registered cross-computer subagent runner hook, if any."""
     with _RPC_HOOK_LOCK:
         return _SUBAGENT_RUNNER_HOOK
+
+
+def register_mesh_ptc_rpc_hook(hook: MeshPtcRpcHook | None) -> None:
+    """Register (or clear) the bidirectional remote mesh PTC RPC runner hook."""
+    global _MESH_PTC_RPC_HOOK
+    with _RPC_HOOK_LOCK:
+        _MESH_PTC_RPC_HOOK = hook
+
+
+def get_mesh_ptc_rpc_hook() -> MeshPtcRpcHook | None:
+    """Return the registered bidirectional remote mesh PTC RPC runner hook, if any."""
+    with _RPC_HOOK_LOCK:
+        return _MESH_PTC_RPC_HOOK
 
 
 _MESH_SYNC_TRIGGER: Callable[[str], None] | None = None
@@ -283,38 +317,123 @@ class MeshExecutionBackend(Backend):
     ) -> tuple[int, dict[str, Any]]:
         routes, token = self._resolve_routes_and_token()
         eff_timeout = max(1.0, float(timeout_s if timeout_s is not None else self.timeout_s))
+        hook = self._rpc_fallback if self._rpc_fallback is not None else get_mesh_relay_rpc_hook()
+
+        req_idemp_key = uuid.uuid4().hex if hasattr(uuid, "uuid4") else secrets.token_hex(12)
+        upper_method = method.upper()
+        is_idempotent = upper_method in {"GET", "HEAD", "OPTIONS"}
+
+        def _try_http(route: str) -> tuple[int, dict[str, Any]]:
+            class _BorrowedTransport(httpx.BaseTransport):
+                def __init__(self, inner: httpx.BaseTransport) -> None:
+                    self._inner = inner
+
+                def handle_request(self, request: httpx.Request) -> httpx.Response:
+                    return self._inner.handle_request(request)
+
+                def close(self) -> None:
+                    return None
+
+            hdrs = {"Authorization": f"Bearer {token}", "X-Mesh-Idempotency-Key": req_idemp_key}
+            if tp := current_traceparent():
+                hdrs["traceparent"] = tp
+            tx = _BorrowedTransport(self._transport) if self._transport is not None else None
+            with httpx.Client(
+                transport=tx,
+                base_url=route,
+                headers=hdrs,
+                timeout=eff_timeout,
+                follow_redirects=False,
+            ) as client:
+                resp = client.request(upper_method, path, json=body)
+            data: dict[str, Any] = {}
+            if resp.content:
+                if len(resp.content) > _MAX_MESH_RESPONSE_BYTES:
+                    raise ConnectionError(f"mesh response exceeds {_MAX_MESH_RESPONSE_BYTES} byte limit")
+                try:
+                    parsed = resp.json()
+                    if isinstance(parsed, dict):
+                        data = parsed
+                except ValueError:
+                    data = {"raw": resp.text[:512]}
+            return int(resp.status_code), data
+
+        attempts: list[tuple[str, Callable[[], tuple[int, dict[str, Any]] | None]]] = [
+            (r, lambda rt=r: _try_http(rt)) for r in routes
+        ]
+        if hook is not None:
+            attempts.append(
+                ("rpc_fallback", lambda: hook(self.node_id, upper_method, path, body, eff_timeout))
+            )
+
+        if not attempts:
+            raise ConnectionError(f"mesh node {self.node_id!r} has no routes or relay RPC fallback")
+
+        with _ROUTE_HEALTH_LOCK:
+            node_health = dict(_ROUTE_HEALTH.get(self.node_id, {}))
+        if node_health and len(attempts) > 1:
+            attempts.sort(key=lambda item: (node_health.get(item[0], (100.0, 0))[1] > 0, node_health.get(item[0], (100.0, 0))[0]))
 
         last_exc: Exception | None = None
-        for route in routes:
-            try:
-                with httpx.Client(
-                    transport=self._transport,
-                    base_url=route,
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=eff_timeout,
-                    follow_redirects=False,
-                ) as client:
-                    resp = client.request(method.upper(), path, json=body)
-                data: dict[str, Any] = {}
-                if resp.content:
-                    if len(resp.content) > _MAX_MESH_RESPONSE_BYTES:
-                        raise ConnectionError(f"mesh response exceeds {_MAX_MESH_RESPONSE_BYTES} byte limit")
-                    try:
-                        parsed = resp.json()
-                        if isinstance(parsed, dict):
-                            data = parsed
-                    except ValueError:
-                        data = {"raw": resp.text[:512]}
-                return int(resp.status_code), data
-            except httpx.HTTPError as exc:
-                last_exc = exc
-                continue
+        if len(attempts) == 1 or not is_idempotent:
+            # Non-idempotent mutations run sequentially in EWMA-health order so slow execs never double-execute.
+            for label, fn in attempts:
+                t0 = time.monotonic()
+                try:
+                    res = fn()
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
+                    if res is not None:
+                        _record_route_health(self.node_id, label, True, elapsed_ms)
+                        return int(res[0]), dict(res[1] or {})
+                    _record_route_health(self.node_id, label, False, elapsed_ms)
+                except Exception as exc:
+                    last_exc = exc
+                    _record_route_health(self.node_id, label, False, (time.monotonic() - t0) * 1000.0)
+            detail = f": {last_exc}" if last_exc is not None else ""
+            raise ConnectionError(f"mesh node {self.node_id!r} unreachable across direct & relay routes{detail}")
 
-        hook = self._rpc_fallback if self._rpc_fallback is not None else get_mesh_relay_rpc_hook()
-        if hook is not None:
-            relayed = hook(self.node_id, method.upper(), path, body, eff_timeout)
-            if relayed is not None:
-                return int(relayed[0]), dict(relayed[1] or {})
+        # Staggered concurrent Happy-Eyeballs race (200ms stagger) for idempotent reads across routes.
+        pool = ThreadPoolExecutor(max_workers=min(4, len(attempts)))
+        try:
+            in_flight: dict[Any, tuple[str, float]] = {}
+            idx = 0
+            stagger_s = 0.20
+
+            def _submit_next() -> None:
+                nonlocal idx
+                if idx < len(attempts):
+                    lbl, call = attempts[idx]
+                    idx += 1
+                    fut = pool.submit(call)
+                    in_flight[fut] = (lbl, time.monotonic())
+
+            _submit_next()
+            while in_flight or idx < len(attempts):
+                if not in_flight:
+                    _submit_next()
+                done, _ = _wait_futures(
+                    list(in_flight.keys()),
+                    timeout=stagger_s if idx < len(attempts) else None,
+                    return_when=FIRST_COMPLETED,
+                )
+                for fut in done:
+                    lbl, ts = in_flight.pop(fut)
+                    elapsed_ms = (time.monotonic() - ts) * 1000.0
+                    try:
+                        res = fut.result()
+                        if res is not None:
+                            _record_route_health(self.node_id, lbl, True, elapsed_ms)
+                            for rem in in_flight:
+                                rem.cancel()
+                            return int(res[0]), dict(res[1] or {})
+                        _record_route_health(self.node_id, lbl, False, elapsed_ms)
+                    except Exception as exc:
+                        last_exc = exc
+                        _record_route_health(self.node_id, lbl, False, elapsed_ms)
+                if idx < len(attempts):
+                    _submit_next()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
         detail = f": {last_exc}" if last_exc is not None else ""
         raise ConnectionError(f"mesh node {self.node_id!r} unreachable across direct & relay routes{detail}")
@@ -414,6 +533,8 @@ class MeshExecutionBackend(Backend):
         status, data = self._request_json("POST", path, body)
         if status == 403:
             raise PermissionError(str(data.get("error") or "forbidden"))
+        if status == 409:
+            raise PermissionError(str(data.get("error") or "resource write lease conflict"))
         if status == 404:
             raise FileNotFoundError(str(data.get("error") or f"not found: {clean_rel}"))
         if status >= 400:
@@ -427,11 +548,13 @@ class MeshExecutionBackend(Backend):
         res = self.read_file_result(rel_path, max_bytes=max_bytes)
         return str(res.get("content") or "")
 
-    def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
-        return self._file_op("write", rel_path, content=content)
+    def write_file(self, rel_path: str, content: str, *, fencing_token: int | None = None) -> dict[str, Any]:
+        opts = {"fencing_token": int(fencing_token)} if fencing_token is not None else None
+        return self._file_op("write", rel_path, content=content, options=opts)
 
-    def delete_file(self, rel_path: str) -> dict[str, Any]:
-        return self._file_op("delete", rel_path)
+    def delete_file(self, rel_path: str, *, fencing_token: int | None = None) -> dict[str, Any]:
+        opts = {"fencing_token": int(fencing_token)} if fencing_token is not None else None
+        return self._file_op("delete", rel_path, options=opts)
 
     def list_files(self, rel_path: str = "") -> list[dict[str, Any]]:
         res = self._file_op("list", rel_path)

@@ -52,6 +52,58 @@ class LiveGuardrailRegistry:
         self._pipelines: dict[str, tuple[GuardrailPipeline, str, dict[str, Any] | None]] = {}
         self._db_path = Path(db_path) if db_path is not None else None
         self._store = store
+        self._pubsub_seq: int = 0
+        self._pubsub_drain_lock = threading.Lock()
+
+    @staticmethod
+    def _publish_invalidation(ws: str) -> None:
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                get_state_backend_adapter().publish("guardrails:invalidate", ws)
+        except Exception:
+            _log.debug("guardrail pubsub invalidation skipped", exc_info=True)
+
+    def _drain_remote_invalidations(self) -> None:
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if not distributed_coordination_enabled():
+                return
+            all_events: list[tuple[int, Any]] = []
+            saturated = False
+            with self._pubsub_drain_lock:
+                adapter = get_state_backend_adapter()
+                for _ in range(64):
+                    events = adapter.replay_since("guardrails:invalidate", self._pubsub_seq, limit=64)
+                    if not events:
+                        break
+                    last_seq = int(events[-1][0])
+                    if last_seq <= self._pubsub_seq:
+                        break
+                    self._pubsub_seq = last_seq
+                    all_events.extend(events)
+                    if len(events) < 64:
+                        break
+                else:
+                    saturated = True
+            if not all_events and not saturated:
+                return
+            with self._lock:
+                if saturated:
+                    self._pipelines.clear()
+                    return
+                for _seq, target_ws in all_events:
+                    self._pipelines.pop(str(target_ws or "").strip() or "default", None)
+        except Exception:
+            _log.debug("guardrail pubsub replay skipped", exc_info=True)
 
     def _ensure_store(self) -> Any:
         with self._lock:
@@ -84,8 +136,10 @@ class LiveGuardrailRegistry:
             else:
                 clean_rules = dict(rules) if isinstance(rules, dict) else None
                 self._pipelines[ws] = (pipeline, str(mode or "enforce"), clean_rules)
+        self._publish_invalidation(ws)
 
     def get_pipeline(self, workspace_id: str | None = None) -> GuardrailPipeline | None:
+        self._drain_remote_invalidations()
         ws = self._norm_ws(workspace_id)
         with self._lock:
             entry = self._pipelines.get(ws) or self._pipelines.get("default")
@@ -119,6 +173,7 @@ class LiveGuardrailRegistry:
                 self._pipelines[ws] = (get_guardrail_pipeline(), clean_mode, clean_rules)
             else:
                 self._pipelines.pop(ws, None)
+        self._publish_invalidation(ws)
         return {
             "workspace_id": ws,
             "enabled": bool(enabled),
@@ -154,9 +209,12 @@ class LiveGuardrailRegistry:
         with self._lock, st.transaction():
             cur = st.execute("DELETE FROM guardrail_policies WHERE workspace_id = ?", (ws,))
             self._pipelines.pop(ws, None)
-            return int(getattr(cur, "rowcount", 0) or 0) > 0
+            deleted = int(getattr(cur, "rowcount", 0) or 0) > 0
+        self._publish_invalidation(ws)
+        return deleted
 
     def _resolve_entry(self, ws: str) -> tuple[GuardrailPipeline, str, dict[str, Any] | None] | None:
+        self._drain_remote_invalidations()
         with self._lock:
             entry = self._pipelines.get(ws) or self._pipelines.get("default")
         if entry is not None:

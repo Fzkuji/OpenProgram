@@ -1,6 +1,7 @@
 """Server broadcasts."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from typing import Any
@@ -110,50 +111,99 @@ def _prepare_and_record(
     )
 
     buf = get_replay_buffer()
+    bridge = _REMOTE_BRIDGE
+    on_event_loop = False
+    if bridge is not None:
+        try:
+            import asyncio as _asyncio
+
+            _asyncio.get_running_loop()
+            on_event_loop = True
+        except RuntimeError:
+            on_event_loop = False
     if isinstance(msg, dict):
         session_id = extract_session_id(msg)
         workspace_id = _resolve_frame_workspace(msg, session_id)
+        cluster_seq: int | None = None
+        if bridge is not None and not on_event_loop:
+            try:
+                raw_unstamped = json.dumps(msg, default=str)
+                cluster_seq = bridge.publish_local(
+                    raw_unstamped,
+                    session_id=session_id,
+                    principal_id=principal_id,
+                    workspace_id=workspace_id,
+                )
+            except Exception:
+                cluster_seq = None
         _seq, stamped_payload, stamped_env = buf.record_envelope(
             msg,
             session_id=session_id,
             principal_id=principal_id,
             workspace_id=workspace_id,
+            seq=cluster_seq,
         )
         prepared = prepare_preencoded_frame(stamped_payload, envelope=stamped_env)
-        _publish_to_bridge(
-            stamped_payload,
-            session_id=session_id,
-            principal_id=principal_id,
-            workspace_id=workspace_id,
-        )
+        if cluster_seq is None:
+            _publish_to_bridge(
+                stamped_payload,
+                session_id=session_id,
+                principal_id=principal_id,
+                workspace_id=workspace_id,
+            )
         return prepared, session_id, workspace_id
 
     prepared = prepare_frame(msg)
     session_id = extract_session_id(prepared.envelope)
     workspace_id = _resolve_frame_workspace(prepared.envelope, session_id)
     if isinstance(prepared.envelope, dict) and "seq" not in prepared.envelope:
+        cluster_seq = None
+        if bridge is not None and not on_event_loop:
+            try:
+                cluster_seq = bridge.publish_local(
+                    prepared.payload if isinstance(prepared, PreparedFrame) else msg,
+                    session_id=session_id,
+                    principal_id=principal_id,
+                    workspace_id=workspace_id,
+                )
+            except Exception:
+                cluster_seq = None
         _seq, stamped_payload, stamped_env = buf.record_envelope(
             prepared.envelope,
             session_id=session_id,
             principal_id=principal_id,
             workspace_id=workspace_id,
+            seq=cluster_seq,
         )
         prepared = prepare_preencoded_frame(stamped_payload, envelope=stamped_env)
         bridge_payload = stamped_payload
     else:
+        cluster_seq = None
         bridge_payload = prepared.payload if isinstance(prepared, PreparedFrame) else msg
+        if bridge is not None and not on_event_loop:
+            try:
+                cluster_seq = bridge.publish_local(
+                    bridge_payload,
+                    session_id=session_id,
+                    principal_id=principal_id,
+                    workspace_id=workspace_id,
+                )
+            except Exception:
+                cluster_seq = None
         buf.record(
             bridge_payload,
             session_id=session_id,
             principal_id=principal_id,
             workspace_id=workspace_id,
+            seq=cluster_seq,
         )
-    _publish_to_bridge(
-        bridge_payload,
-        session_id=session_id,
-        principal_id=principal_id,
-        workspace_id=workspace_id,
-    )
+    if cluster_seq is None:
+        _publish_to_bridge(
+            bridge_payload,
+            session_id=session_id,
+            principal_id=principal_id,
+            workspace_id=workspace_id,
+        )
     return prepared, session_id, workspace_id
 
 

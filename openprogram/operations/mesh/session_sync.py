@@ -1,6 +1,7 @@
 """Bidirectional secret-scrubbed SessionStore DAG replication across paired mesh computers."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -12,8 +13,52 @@ from openprogram.state.secret_removal import remove_secrets
 from openprogram.state.taint_ledger import contains_secret_material
 
 _log = logging.getLogger(__name__)
-_REPL_ROLES = frozenset({"user", "assistant"})
+_REPL_ROLES = frozenset({"user", "assistant", "tool"})
+_DAG_CRDT_NS = "mesh_session_dag"
+_MAX_DAG_META_BYTES = 65_536
 _SAFE_MESH_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def _scrub_structured_value(val: Any, *, workspace_id: str, depth: int = 0) -> Any:
+    """Recursively DLP-scrub and bound structured DAG fields (tool calls/results/thinking)."""
+    if depth >= 4:
+        return None
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        clean, _ = _scrub_mesh_text(val[:2048], workspace_id=workspace_id)
+        return clean
+    if isinstance(val, list):
+        return [_scrub_structured_value(item, workspace_id=workspace_id, depth=depth + 1) for item in val[:16]]
+    if isinstance(val, dict):
+        out: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(val.items()):
+            if idx >= 16:
+                break
+            sk = str(k)[:128]
+            out[sk] = _scrub_structured_value(v, workspace_id=workspace_id, depth=depth + 1)
+        return out
+    clean_s, _ = _scrub_mesh_text(str(val)[:1024], workspace_id=workspace_id)
+    return clean_s
+
+
+def _extract_dag_metadata(msg: dict[str, Any], *, workspace_id: str) -> dict[str, Any] | None:
+    meta: dict[str, Any] = {}
+    for field_name in ("parent_id", "branch_id", "tool_call_id", "tool_name"):
+        val = msg.get(field_name)
+        if isinstance(val, str) and val.strip():
+            meta[field_name] = val.strip()[:128]
+    for struct_key in ("tool_calls", "tool_results", "thinking", "thinking_blocks"):
+        if msg.get(struct_key) is not None:
+            scrubbed = _scrub_structured_value(msg.get(struct_key), workspace_id=workspace_id)
+            if scrubbed:
+                meta[struct_key] = scrubbed
+    if not meta:
+        return None
+    encoded = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 16_384:
+        meta = {k: v for k, v in meta.items() if k in {"parent_id", "branch_id", "tool_call_id", "tool_name"}}
+    return meta or None
 
 
 def _is_safe_mesh_id(val: str) -> bool:
@@ -121,7 +166,11 @@ def export_session_to_mesh(
         if not msg_id:
             continue
         raw_content = str(msg.get("content") or "")
-        if not raw_content.strip():
+        dag_meta = _extract_dag_metadata(msg, workspace_id=ws_eff)
+        has_structured = bool(
+            dag_meta and any(k in dag_meta for k in ("tool_calls", "tool_results", "thinking", "thinking_blocks"))
+        )
+        if not raw_content.strip() and not has_structured:
             continue
         clean_content, _ = _scrub_mesh_text(raw_content, workspace_id=ws_eff)
         explicit_cid = str(msg.get("mesh_client_msg_id") or "").strip()
@@ -138,6 +187,9 @@ def export_session_to_mesh(
             reply_text=None,
             mesh_project_id=mpid,
         )
+        if dag_meta is not None:
+            dag_payload = json.dumps({"role": role, **dag_meta}, ensure_ascii=False, separators=(",", ":"))
+            st.crdt_put(_DAG_CRDT_NS, f"{sid}:{msg_id}", dag_payload)
         if created:
             exported += 1
     return {"session_id": sid, "exported": exported}
@@ -241,6 +293,27 @@ def hydrate_mesh_session_into_store(
             str(m.get("client_msg_id") or ""),
         ),
     )
+    dag_meta_by_msg_id: dict[str, dict[str, Any]] = {}
+    with_prefix = f"{sid}:"
+    for entry in st.crdt_list(_DAG_CRDT_NS):
+        ekey = str(entry.get("key") or "")
+        if not ekey.startswith(with_prefix) or entry.get("deleted"):
+            continue
+        raw_val = entry.get("value")
+        if not isinstance(raw_val, str) or not raw_val.strip() or len(raw_val.encode("utf-8", errors="ignore")) > _MAX_DAG_META_BYTES:
+            continue
+        try:
+            parsed_meta = json.loads(raw_val)
+            if isinstance(parsed_meta, dict):
+                scrubbed_meta = _extract_dag_metadata(parsed_meta, workspace_id=workspace_id) or {}
+                raw_role = parsed_meta.get("role")
+                if isinstance(raw_role, str) and raw_role.strip().lower() in _REPL_ROLES:
+                    scrubbed_meta["role"] = raw_role.strip().lower()
+                if scrubbed_meta:
+                    dag_meta_by_msg_id[ekey[len(with_prefix) :]] = scrubbed_meta
+        except ValueError:
+            continue
+
     prefix = f"ss:{sid}:"
     hydrated = 0
     for msg in ordered:
@@ -252,22 +325,34 @@ def hydrate_mesh_session_into_store(
         node_id = cid[len(prefix) :] if cid.startswith(prefix) and len(cid) > len(prefix) else f"mesh_{cid}"
         if not _is_safe_mesh_id(node_id):
             continue
-        role = str(msg.get("role") or "user").strip().lower()
+        dag_meta = dag_meta_by_msg_id.get(node_id) or {}
+        role = str(dag_meta.get("role") or msg.get("role") or "user").strip().lower()
         if role not in _REPL_ROLES:
             role = "user"
         clean_content, _ = _scrub_mesh_text(str(msg.get("content") or ""), workspace_id=workspace_id)
-        if node_id not in seen_ids and not ss.message_exists(sid, node_id) and clean_content:
-            ss.append_after_head(
-                sid,
-                {
-                    "id": node_id,
-                    "role": role,
-                    "content": clean_content,
-                    "timestamp": float(msg.get("created_at") or time.time()),
-                    "mesh_origin_node_id": str(msg.get("origin_node_id") or ""),
-                    "mesh_client_msg_id": cid,
-                },
-            )
+        has_structured = any(k in dag_meta for k in ("tool_calls", "tool_results", "thinking", "thinking_blocks"))
+        if node_id not in seen_ids and not ss.message_exists(sid, node_id) and (clean_content or has_structured):
+            msg_doc: dict[str, Any] = {
+                "id": node_id,
+                "role": role,
+                "content": clean_content,
+                "timestamp": float(msg.get("created_at") or time.time()),
+                "mesh_origin_node_id": str(msg.get("origin_node_id") or ""),
+                "mesh_client_msg_id": cid,
+            }
+            for id_field in ("parent_id", "branch_id", "tool_call_id"):
+                val = dag_meta.get(id_field)
+                if isinstance(val, str) and _is_safe_mesh_id(val):
+                    msg_doc[id_field] = val
+            for field_name in ("tool_name", "tool_calls", "tool_results", "thinking", "thinking_blocks"):
+                if field_name in dag_meta:
+                    msg_doc[field_name] = dag_meta[field_name]
+            parent_ref = msg_doc.get("parent_id")
+            if isinstance(parent_ref, str) and (parent_ref in seen_ids or ss.message_exists(sid, parent_ref)):
+                msg_doc["predecessor"] = parent_ref
+                ss.append_message(sid, msg_doc)
+            else:
+                ss.append_after_head(sid, msg_doc)
             seen_ids.add(node_id)
             seen_cids.add(cid)
             hydrated += 1

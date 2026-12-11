@@ -22,7 +22,23 @@ def broadcast(frame: dict) -> None:
 
 
 def broadcast_chat_response(session_id: str, msg_id: str, response: dict) -> None:
+    payload_copy = dict(response) if isinstance(response, dict) else {}
     _server()._broadcast_chat_response(session_id, msg_id, response)
+    try:
+        from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
+        from openprogram.runtime.conversation.run_control import is_cancelled
+
+        if is_cancelled(session_id) and not (
+            payload_copy.get("type") == "status" and bool(payload_copy.get("stopped"))
+        ):
+            return
+        broker = get_mesh_turn_stream_broker()
+        if broker.has_session_followers(session_id):
+            broker.mirror_local_chat_response(session_id, msg_id, payload_copy)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("mirror_local_chat_response skipped for %s", session_id, exc_info=True)
 
 
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:

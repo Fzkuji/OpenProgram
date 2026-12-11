@@ -12,6 +12,8 @@ import time
 from typing import Any, Iterable, Sequence
 import uuid
 
+from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
 _CITE_RE = re.compile(r"\[cite:([^:\]\s]+):([^\]\s]+)\]")
 _KV_LINE_RE = re.compile(r"^\s*[-*]\s+([^:\n]{1,64}):\s+(.+?)\s*$")
 _BULLET_LINE_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
@@ -82,44 +84,51 @@ def _normalize_citations(citations: Sequence[FactCitation | dict[str, Any]]) -> 
 
 
 class MemoryFactStore:
-    """WAL SQLite store for atomic claims with provenance citations and supersession links."""
+    """Dual-dialect (WAL SQLite / PostgreSQL) store for atomic claims with provenance citations."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._dialect = configured_relational_dialect()
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS memory_facts (
-                    fact_id TEXT PRIMARY KEY,
-                    topic TEXT NOT NULL,
-                    subject_key TEXT NOT NULL,
-                    claim TEXT NOT NULL,
-                    claim_norm TEXT NOT NULL,
-                    citations_json TEXT NOT NULL,
-                    confidence REAL NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    superseded_by TEXT,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_facts_topic_subj_status
-                    ON memory_facts(topic, subject_key, status);
-                """
-            )
+        self._rel: Any = None
+        schema_sql = """
+            CREATE TABLE IF NOT EXISTS memory_facts (
+                fact_id TEXT PRIMARY KEY,
+                topic TEXT NOT NULL,
+                subject_key TEXT NOT NULL,
+                claim TEXT NOT NULL,
+                claim_norm TEXT NOT NULL,
+                citations_json TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                superseded_by TEXT,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_facts_topic_subj_status
+                ON memory_facts(topic, subject_key, status);
+        """
+        if self._dialect == "postgres":
+            self._rel = open_relational_store("memory_facts", self.db_path)
+            self._conn = self._rel
+            with self._lock:
+                self._rel.executescript(schema_sql)
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
+            self._conn.row_factory = sqlite3.Row
+            with self._lock:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA busy_timeout=5000")
+                self._conn.executescript(schema_sql)
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
     @staticmethod
-    def _row_to_fact(row: sqlite3.Row) -> MemoryFact:
+    def _row_to_fact(row: Any) -> MemoryFact:
         try:
             raw_cites = json.loads(str(row["citations_json"] or "[]"))
         except ValueError:
@@ -158,77 +167,83 @@ class MemoryFactStore:
         conf = max(0.0, min(1.0, float(confidence)))
         now = time.time()
 
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                active_rows = self._conn.execute(
-                    """
-                    SELECT * FROM memory_facts
-                     WHERE topic = ? AND subject_key = ? AND status = 'active'
-                     ORDER BY updated_at DESC
-                    """,
-                    (cleaned_topic, skey),
-                ).fetchall()
-                for r in active_rows:
-                    if str(r["claim_norm"]) == cnorm:
-                        old_fact = self._row_to_fact(r)
-                        merged_cites = _normalize_citations([*old_fact.citations, *cites])
-                        merged_conf = max(old_fact.confidence, conf)
-                        self._conn.execute(
-                            """
-                            UPDATE memory_facts
-                               SET citations_json = ?, confidence = ?, updated_at = ?
-                             WHERE fact_id = ?
-                            """,
-                            (
-                                json.dumps([asdict(c) for c in merged_cites], ensure_ascii=False),
-                                merged_conf,
-                                now,
-                                old_fact.fact_id,
-                            ),
-                        )
-                        updated_row = self._conn.execute(
-                            "SELECT * FROM memory_facts WHERE fact_id = ?", (old_fact.fact_id,)
-                        ).fetchone()
-                        assert updated_row is not None
-                        self._conn.execute("COMMIT")
-                        return self._row_to_fact(updated_row)
-
-                new_id = f"fact_{uuid.uuid4().hex[:12]}"
-                for r in active_rows:
+        def _upsert_tx() -> MemoryFact:
+            active_rows = self._conn.execute(
+                """
+                SELECT * FROM memory_facts
+                 WHERE topic = ? AND subject_key = ? AND status = 'active'
+                 ORDER BY updated_at DESC
+                """,
+                (cleaned_topic, skey),
+            ).fetchall()
+            for r in active_rows:
+                if str(r["claim_norm"]) == cnorm:
+                    old_fact = self._row_to_fact(r)
+                    merged_cites = _normalize_citations([*old_fact.citations, *cites])
+                    merged_conf = max(old_fact.confidence, conf)
                     self._conn.execute(
                         """
                         UPDATE memory_facts
-                           SET status = 'superseded', superseded_by = ?, updated_at = ?
+                           SET citations_json = ?, confidence = ?, updated_at = ?
                          WHERE fact_id = ?
                         """,
-                        (new_id, now, str(r["fact_id"])),
+                        (
+                            json.dumps([asdict(c) for c in merged_cites], ensure_ascii=False),
+                            merged_conf,
+                            now,
+                            old_fact.fact_id,
+                        ),
                     )
+                    updated_row = self._conn.execute(
+                        "SELECT * FROM memory_facts WHERE fact_id = ?", (old_fact.fact_id,)
+                    ).fetchone()
+                    assert updated_row is not None
+                    return self._row_to_fact(updated_row)
+
+            new_id = f"fact_{uuid.uuid4().hex[:12]}"
+            for r in active_rows:
                 self._conn.execute(
                     """
-                    INSERT INTO memory_facts (
-                        fact_id, topic, subject_key, claim, claim_norm,
-                        citations_json, confidence, status, superseded_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?)
+                    UPDATE memory_facts
+                       SET status = 'superseded', superseded_by = ?, updated_at = ?
+                     WHERE fact_id = ?
                     """,
-                    (
-                        new_id,
-                        cleaned_topic,
-                        skey,
-                        cleaned_claim,
-                        cnorm,
-                        json.dumps([asdict(c) for c in cites], ensure_ascii=False),
-                        conf,
-                        now,
-                        now,
-                    ),
+                    (new_id, now, str(r["fact_id"])),
                 )
-                created_row = self._conn.execute(
-                    "SELECT * FROM memory_facts WHERE fact_id = ?", (new_id,)
-                ).fetchone()
-                assert created_row is not None
+            self._conn.execute(
+                """
+                INSERT INTO memory_facts (
+                    fact_id, topic, subject_key, claim, claim_norm,
+                    citations_json, confidence, status, superseded_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?)
+                """,
+                (
+                    new_id,
+                    cleaned_topic,
+                    skey,
+                    cleaned_claim,
+                    cnorm,
+                    json.dumps([asdict(c) for c in cites], ensure_ascii=False),
+                    conf,
+                    now,
+                    now,
+                ),
+            )
+            created_row = self._conn.execute(
+                "SELECT * FROM memory_facts WHERE fact_id = ?", (new_id,)
+            ).fetchone()
+            assert created_row is not None
+            return self._row_to_fact(created_row)
+
+        with self._lock:
+            if self._rel is not None:
+                with self._rel.transaction():
+                    return _upsert_tx()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                res = _upsert_tx()
                 self._conn.execute("COMMIT")
-                return self._row_to_fact(created_row)
+                return res
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise

@@ -1,19 +1,71 @@
 """A2A v0.3/v1.0 AgentCard, Message, Artifact & SSE event schemas/helpers."""
 from __future__ import annotations
 
+import base64
+import contextlib
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import secrets
 from typing import Any
 
 A2A_PROTOCOL_VERSION = "0.3.0"
+SUPPORTED_A2A_VERSIONS: tuple[str, ...] = ("0.3.0", "1.0.0")
 _MAX_MESSAGE_TEXT_BYTES = 262_144
 _MAX_PARTS = 32
 _ALLOWED_ROLES = frozenset({"user", "agent"})
+_MAX_AGENT_CARD_SKILLS = 32
 
 
 def _iso_utc() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _discover_dynamic_skills() -> list[dict[str, Any]]:
+    discovered: list[dict[str, Any]] = []
+    with contextlib.suppress(Exception):
+        from openprogram.extensions.skills.loader import list_skills
+
+        for sk in list_skills():
+            name = str(getattr(sk, "name", "") or "").strip()
+            if not name:
+                continue
+            desc = str(getattr(sk, "description", "") or f"Execute skill {name}").strip()
+            cat = str(getattr(sk, "category", "") or "skill").strip()
+            discovered.append(
+                {
+                    "id": f"skill.{name}",
+                    "name": f"Skill: {name}",
+                    "description": desc[:240],
+                    "tags": ["skill", cat],
+                    "inputModes": ["text/plain", "application/json"],
+                    "outputModes": ["text/plain", "application/json"],
+                }
+            )
+            if len(discovered) >= _MAX_AGENT_CARD_SKILLS - 4:
+                break
+    with contextlib.suppress(Exception):
+        from openprogram.models.gateway.agents import detected
+
+        for ag in detected():
+            ag_id = str(getattr(ag, "id", "") or "").strip()
+            ag_name = str(getattr(ag, "name", ag_id) or ag_id).strip()
+            if not ag_id:
+                continue
+            discovered.append(
+                {
+                    "id": f"agent.{ag_id}",
+                    "name": ag_name,
+                    "description": f"Local detected agent runtime: {ag_name}",
+                    "tags": ["agent", ag_id],
+                    "inputModes": ["text/plain"],
+                    "outputModes": ["text/plain"],
+                }
+            )
+            if len(discovered) >= _MAX_AGENT_CARD_SKILLS:
+                break
+    return discovered
 
 
 def build_agent_card(
@@ -21,9 +73,11 @@ def build_agent_card(
     base_url: str,
     skills: list[dict[str, Any]] | None = None,
     extended: bool = False,
+    protocol_version: str | None = None,
 ) -> dict[str, Any]:
     """Build an A2A v0.3/v1.0 compliant ``AgentCard`` payload."""
     base = str(base_url or "http://127.0.0.1:18100").rstrip("/")
+    eff_proto = negotiate_a2a_version(protocol_version)
     default_skills = [
         {
             "id": "openprogram.agent.execute",
@@ -42,13 +96,36 @@ def build_agent_card(
             "outputModes": ["application/json", "text/plain"],
         },
     ]
-    eff_skills = list(skills) if skills is not None else default_skills
+    if skills is not None:
+        eff_skills = list(skills)
+    else:
+        seen_ids = {s["id"] for s in default_skills}
+        eff_skills = list(default_skills)
+        for item in _discover_dynamic_skills():
+            sid = item["id"]
+            if sid not in seen_ids:
+                seen_ids.add(sid)
+                eff_skills.append(item)
+            if len(eff_skills) >= _MAX_AGENT_CARD_SKILLS:
+                break
     card: dict[str, Any] = {
         "name": "OpenProgram Agent Platform",
         "description": "Autonomous agent harness, durable workflows, sandbox execution & semantic code engine.",
         "url": f"{base}/a2a",
         "version": "1.0.0",
-        "protocolVersion": A2A_PROTOCOL_VERSION,
+        "protocolVersion": eff_proto,
+        "supportedInterfaces": [
+            {
+                "url": f"{base}/a2a",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            },
+            {
+                "url": f"{base}/api/a2a",
+                "protocolBinding": "HTTP+JSON",
+                "protocolVersion": "1.0",
+            },
+        ],
         "provider": {
             "organization": "OpenProgram",
             "url": base,
@@ -57,6 +134,7 @@ def build_agent_card(
             "streaming": True,
             "pushNotifications": True,
             "stateTransitionHistory": True,
+            "extendedAgentCard": True,
         },
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["text/plain", "application/json"],
@@ -208,11 +286,80 @@ def make_artifact_update_event(
     }
 
 
+def negotiate_a2a_version(requested: str | None = None) -> str:
+    """Negotiate requested A2A protocol version, defaulting cleanly to ``A2A_PROTOCOL_VERSION``."""
+    raw = str(requested or "").strip()
+    if raw in SUPPORTED_A2A_VERSIONS:
+        return raw
+    if raw.startswith("1."):
+        return "1.0.0"
+    if raw.startswith("0."):
+        return "0.3.0"
+    return A2A_PROTOCOL_VERSION
+
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(s: str) -> bytes:
+    pad = "=" * (-len(s) % 4)
+    return base64.urlsafe_b64decode(s + pad)
+
+
+def sign_agent_card(card: dict[str, Any], *, hmac_secret: bytes) -> dict[str, Any]:
+    """Return a copy of ``card`` carrying an A2A v1.0 HS256 JWS ``signatures`` entry."""
+    if not isinstance(hmac_secret, (bytes, bytearray)) or not hmac_secret:
+        raise ValueError("non-empty hmac_secret is required to sign an AgentCard")
+    body_doc = {k: v for k, v in card.items() if k != "signatures"}
+    protected = _b64u(json.dumps({"alg": "HS256", "typ": "JWS"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64u(json.dumps(body_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    signing_input = f"{protected}.{payload}".encode("ascii")
+    sig = _b64u(hmac.new(bytes(hmac_secret), signing_input, hashlib.sha256).digest())
+    return {
+        **body_doc,
+        "signatures": [{"protected": protected, "signature": sig}],
+    }
+
+
+def verify_agent_card_jws(card: dict[str, Any], *, hmac_secret: bytes) -> bool:
+    """Verify the HS256 JWS ``signatures`` entry on an A2A v1.0 AgentCard."""
+    if not isinstance(hmac_secret, (bytes, bytearray)) or not hmac_secret:
+        return False
+    sigs = card.get("signatures")
+    if not isinstance(sigs, list) or not sigs:
+        return False
+    body_doc = {k: v for k, v in card.items() if k != "signatures"}
+    payload = _b64u(json.dumps(body_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    for item in sigs:
+        if not isinstance(item, dict):
+            continue
+        protected = str(item.get("protected") or "")
+        sig = str(item.get("signature") or "")
+        if not protected or not sig:
+            continue
+        try:
+            hdr = json.loads(_b64u_decode(protected).decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(hdr, dict) or hdr.get("alg") != "HS256":
+            continue
+        signing_input = f"{protected}.{payload}".encode("ascii")
+        expected = _b64u(hmac.new(hmac_secret, signing_input, hashlib.sha256).digest())
+        if hmac.compare_digest(sig, expected):
+            return True
+    return False
+
+
 __all__ = [
     "A2A_PROTOCOL_VERSION",
+    "SUPPORTED_A2A_VERSIONS",
     "build_agent_card",
     "extract_text_from_message",
     "make_artifact_update_event",
     "make_status_update_event",
+    "negotiate_a2a_version",
+    "sign_agent_card",
     "validate_a2a_message",
+    "verify_agent_card_jws",
 ]

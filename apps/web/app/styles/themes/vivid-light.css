@@ -59,8 +59,8 @@
   /* Deeper amber for the same reason — `#d4a346` is 2.18:1 as text
      on cream; this one is 3.60:1. */
   --accent-yellow: #a67c2e;
-  --accent-purple: #a371f7;
-  --accent-cyan: #3bc9db;
+  --accent-purple: #7c3aed;
+  --accent-cyan: #087f8c;
   /* White-on-coral, same as dark. */
   --primary-foreground: #ffffff;
   /* Soft danger-tier accents — a touch deeper than the dark-theme set

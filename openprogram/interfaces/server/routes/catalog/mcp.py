@@ -1314,6 +1314,14 @@ def _parse_body(body: dict) -> MCPServerConfig:
     if entry["type"] == "local":
         entry["command"] = body.get("command")
         entry["env"] = body.get("env", {})
+        if "sandbox" in body:
+            entry["sandbox"] = body.get("sandbox")
+        if "network_domains" in body:
+            entry["network_domains"] = body.get("network_domains")
+        if "writable_roots" in body:
+            entry["writable_roots"] = body.get("writable_roots")
+        if "resource_quotas" in body:
+            entry["resource_quotas"] = body.get("resource_quotas")
     else:
         entry["url"] = body.get("url")
         entry["headers"] = body.get("headers", {})

@@ -15,6 +15,24 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 MESH_WAITS_NS = "mesh:waits"
+_P2P_APPROVAL_PUSH_LOCK = threading.Lock()
+_P2P_APPROVAL_PUSH_FN: Any | None = None
+
+
+def register_p2p_approval_pusher(fn: Any | None) -> None:
+    """Register or clear the event-driven P2P approval/wait delta fan-out callback."""
+    global _P2P_APPROVAL_PUSH_FN
+    with _P2P_APPROVAL_PUSH_LOCK:
+        _P2P_APPROVAL_PUSH_FN = fn
+
+
+def notify_approval_wait_changed(event_kind: str, wait_id: str, execution_id: str = "") -> None:
+    """Trigger immediate P2P publication + peer push when a local wait opens or settles."""
+    with _P2P_APPROVAL_PUSH_LOCK:
+        fn = _P2P_APPROVAL_PUSH_FN
+    if fn is not None:
+        with contextlib.suppress(Exception):
+            fn({"event_kind": event_kind, "wait_id": wait_id, "execution_id": execution_id})
 
 
 def _scrub_wait_summary(text: str, workspace_id: str | None = None) -> str:
@@ -69,7 +87,9 @@ class MeshApprovalBridge:
 
         open_waits = wstore.list_open()
         active_ids: set[str] = set()
+        existing_map = {e.key: e for e in st.list_crdt(namespace=MESH_WAITS_NS)}
         published = 0
+        changed_entries: list[dict[str, Any]] = []
         for wait in open_waits:
             if wait.kind == "system_access":
                 continue
@@ -92,7 +112,14 @@ class MeshApprovalBridge:
                 "created_at": float(wait.created_at or time.time()),
             }
             active_ids.add(wait.wait_id)
-            _, applied = st.put_crdt(
+            existing_entry = existing_map.get(wait.wait_id)
+            if (
+                existing_entry is not None
+                and not existing_entry.deleted
+                and existing_entry.value == payload
+            ):
+                continue
+            entry, applied = st.put_crdt(
                 MESH_WAITS_NS,
                 wait.wait_id,
                 payload,
@@ -100,13 +127,14 @@ class MeshApprovalBridge:
             )
             if applied:
                 published += 1
+                changed_entries.append(entry.to_dict())
 
         tombstoned = 0
-        for entry in st.list_crdt(namespace=MESH_WAITS_NS):
+        for entry in existing_map.values():
             if entry.deleted or entry.origin_node_id != ident.node_id:
                 continue
             if entry.key not in active_ids:
-                st.put_crdt(
+                tomb_entry, tomb_applied = st.put_crdt(
                     MESH_WAITS_NS,
                     entry.key,
                     None,
@@ -114,8 +142,33 @@ class MeshApprovalBridge:
                     origin_node_id=ident.node_id,
                 )
                 tombstoned += 1
+                if tomb_applied:
+                    changed_entries.append(tomb_entry.to_dict())
 
-        return {"published": published, "tombstoned": tombstoned, "active_count": len(active_ids)}
+        return {
+            "published": published,
+            "tombstoned": tombstoned,
+            "active_count": len(active_ids),
+            "changed_entries": changed_entries,
+        }
+
+    async def push_local_waits_delta(
+        self,
+        coord: MeshCoordinator,
+        *,
+        wait_store: Any | None = None,
+    ) -> dict[str, Any]:
+        """Publish local wait changes to CRDT and push deltas immediately to permitted peers."""
+        res = await asyncio.to_thread(self.publish_local_waits, coord, wait_store=wait_store)
+        deltas = res.get("changed_entries") or []
+        pushed = 0
+        for entry_doc in deltas[:32]:
+            await coord.broadcast_event_to_peers(
+                {"type": "mesh.crdt_updated", "entry": entry_doc},
+                required_permission="read_projects",
+            )
+            pushed += 1
+        return {**res, "pushed_deltas": pushed}
 
     def list_mesh_pending_waits(
         self,
@@ -352,5 +405,7 @@ __all__ = [
     "MESH_WAITS_NS",
     "MeshApprovalBridge",
     "get_mesh_approval_bridge",
+    "notify_approval_wait_changed",
+    "register_p2p_approval_pusher",
     "reset_mesh_approval_bridge",
 ]

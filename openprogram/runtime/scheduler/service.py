@@ -174,7 +174,7 @@ def create_task(
         )
         entries = store._load(path)
         entries.append(entry)
-        store._save(path, entries)
+        store.upsert_task_entry(path, entries, entry)
     _tasks_changed()
     return entry
 
@@ -292,7 +292,7 @@ def update_task(
             )
             updated.pop("cwd", None)
             entries[index] = updated
-            store._save(path, entries)
+            store.upsert_task_entry(path, entries, updated)
             break
         else:
             raise KeyError(task_id)
@@ -314,7 +314,7 @@ def delete_task(task_id: str, *, by: str = "") -> bool:
         if len(kept) == len(entries):
             return False
         gone = next(row for row in entries if row.get("id") == task_id)
-        store._save(path, kept)
+        store.delete_task_entry(path, kept, task_id)
     _tasks_changed()
     logger.info("scheduler task %s (%s, %s) deleted by %s", task_id, gone.get("type") or "task",
                 str(gone.get("title") or "")[:60], by or "an unnamed caller")

@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any
 
-from openprogram.state.envelope import EnvelopeDecryptionError, decrypt_bytes, encrypt_bytes
+from openprogram.state.envelope import EnvelopeDecryptionError, decrypt_bytes, encrypt_bytes, resolve_keyring
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
@@ -265,6 +265,55 @@ class SecretVaultStore:
                 (ws,),
             )
             return int(cur.rowcount or 0)
+
+    def reencrypt_all(self, *, target_kid: str | None = None) -> dict[str, Any]:
+        """Re-encrypt all stored vault secrets under the active master key ID."""
+        now = time.time()
+        total = 0
+        reencrypted = 0
+        skipped = 0
+        with self._lock:
+            active_kid, resolved_keys = resolve_keyring(self._state_dir)
+            if target_kid is not None and str(target_kid) != active_kid:
+                raise ValueError(f"target_kid {target_kid!r} does not match active key {active_kid!r}")
+            active_key = resolved_keys[active_kid]
+            with self._store.transaction():
+                rows = self._store.fetchall(
+                    "SELECT scope_type, scope_id, name, cipher_json FROM vault_secrets ORDER BY scope_type, scope_id, name"
+                )
+                for row in rows:
+                    total += 1
+                    st = str(row["scope_type"])
+                    sid = str(row["scope_id"])
+                    nm = str(row["name"])
+                    try:
+                        env = json.loads(str(row["cipher_json"]))
+                    except ValueError as exc:
+                        raise EnvelopeDecryptionError(f"corrupted secret envelope for {st}:{sid}:{nm}") from exc
+                    aad = f"vault:{st}:{sid}:{nm}".encode("utf-8")
+                    plaintext = decrypt_bytes(
+                        env,
+                        state_dir=self._state_dir,
+                        keyring=resolved_keys,
+                        aad=aad,
+                    )
+                    if isinstance(env, dict) and str(env.get("kid") or "") == active_kid:
+                        skipped += 1
+                        continue
+                    new_env = encrypt_bytes(plaintext, master_key=active_key, aad=aad)
+                    new_cipher = json.dumps(new_env, ensure_ascii=False, separators=(",", ":"))
+                    self._store.execute(
+                        "UPDATE vault_secrets SET cipher_json = ?, updated_at = ? "
+                        "WHERE scope_type = ? AND scope_id = ? AND name = ?",
+                        (new_cipher, now, st, sid, nm),
+                    )
+                    reencrypted += 1
+        return {
+            "total": total,
+            "reencrypted": reencrypted,
+            "skipped": skipped,
+            "active_kid": active_kid,
+        }
 
 
 _VAULT_LOCK = threading.Lock()

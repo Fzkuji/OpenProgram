@@ -6,12 +6,15 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import hmac
 import inspect
 import json
 import logging
 import math
+import os
 import re
 import secrets
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
@@ -24,6 +27,12 @@ from openprogram.operations.mesh.relay_tunnel import (
 )
 from openprogram.operations.mesh.remote_ops import audit_denied_remote_op
 from openprogram.state.mesh_state import MeshPeer, MeshStateStore, get_mesh_state_store
+from openprogram.state.trace_context import (
+    bind_trace_context,
+    current_traceparent,
+    new_child_span,
+    parse_traceparent,
+)
 
 if TYPE_CHECKING:
     from openprogram.operations.mesh.coordinator import MeshCoordinator
@@ -34,6 +43,122 @@ LocalRelayDispatch = Callable[
     [MeshPeer, str, str, dict[str, Any] | None],
     Awaitable[tuple[int, dict[str, Any]]] | tuple[int, dict[str, Any]],
 ]
+MeshWsActionDispatcherHook = Callable[
+    [str, str, dict[str, Any], tuple[str, ...]],
+    Awaitable[list[dict[str, Any]]],
+]
+
+_WS_ACTION_LOCK = threading.Lock()
+_WS_ACTION_DISPATCHER: MeshWsActionDispatcherHook | None = None
+
+_MESH_WS_READ_ACTIONS = frozenset({
+    "get_run_state",
+    "get_running_sessions",
+    "list_branches",
+    "list_projects",
+    "list_project_sessions",
+    "load_session",
+    "get_history",
+    "search_session",
+    "search_messages",
+    "review_scope",
+    "review_file_diff",
+    "turn_history_state",
+    "rewind_list",
+    "rewind_marks",
+    "project_file_tree",
+    "project_file_read",
+    "project_file_info",
+    "project_file_search",
+})
+_MESH_WS_WRITE_ACTIONS = frozenset({
+    "chat",
+    "send_message",
+    "stop_generation",
+    "execution.cancel",
+    "operation.cancel",
+    "steer_message",
+    "follow_up_answer",
+    "switch_branch",
+    "branch_session",
+    "rename_branch",
+    "delete_branch",
+    "new_session",
+    "rename_session",
+    "revert_turn",
+    "rewind",
+    "reapply_turn",
+})
+_STRIPPED_WS_CMD_KEYS = frozenset({
+    "authority",
+    "speaker_kind",
+    "speaker_id",
+    "principal_id",
+    "authority_tier",
+    "machine_id",
+    "remote_machine_id",
+    "scopes",
+})
+
+
+def register_mesh_ws_action_dispatcher(hook: MeshWsActionDispatcherHook | None) -> None:
+    """Register (or clear) the server-layer dispatcher for peer-forwarded WS actions."""
+    global _WS_ACTION_DISPATCHER
+    with _WS_ACTION_LOCK:
+        _WS_ACTION_DISPATCHER = hook
+
+
+def get_mesh_ws_action_dispatcher() -> MeshWsActionDispatcherHook | None:
+    """Return the registered server-layer WS action dispatcher hook, if any."""
+    with _WS_ACTION_LOCK:
+        return _WS_ACTION_DISPATCHER
+
+
+def allowed_permission_for_ws_action(action: str) -> str | None:
+    """Return required peer permission for a peer-forwarded WS action, or None if forbidden."""
+    act = str(action or "").strip()
+    if act in _MESH_WS_READ_ACTIONS:
+        return "read_projects"
+    if act in _MESH_WS_WRITE_ACTIONS:
+        return "send_messages"
+    return None
+
+
+def sanitize_ws_action_cmd(action: str, cmd: Any) -> dict[str, Any]:
+    """Validate and strip identity/routing fields from a peer-forwarded WS command payload."""
+    if not isinstance(cmd, dict):
+        raise ValueError("ws action cmd must be a JSON object")
+    clean = {k: v for k, v in cmd.items() if isinstance(k, str) and k not in _STRIPPED_WS_CMD_KEYS}
+    clean["action"] = str(action or "").strip()
+    encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 65_536:
+        raise ValueError("ws action cmd exceeds 64 KiB limit")
+    return clean
+
+
+async def dispatch_mesh_ws_action(peer: MeshPeer, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Enforce WS action ACLs and run the registered WS dispatcher for an inbound mesh peer."""
+    action = str(body.get("action") or "").strip()
+    req_perm = allowed_permission_for_ws_action(action)
+    if req_perm is None:
+        return 403, {"error": f"ws action {action!r} not allowed over mesh"}
+    if req_perm not in peer.permissions:
+        await asyncio.to_thread(
+            audit_denied_remote_op,
+            "mesh_ws_action",
+            origin_node_id=peer.node_id,
+            detail=f"missing permission {req_perm!r} for ws action {action!r}",
+        )
+        return 403, {"error": f"peer lacks permission {req_perm!r}"}
+    try:
+        cmd = sanitize_ws_action_cmd(action, body.get("cmd") if "cmd" in body else {})
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    dispatcher = get_mesh_ws_action_dispatcher()
+    if dispatcher is None:
+        return 503, {"error": "mesh_ws_dispatcher_unavailable"}
+    frames = await dispatcher(peer.node_id, action, cmd, tuple(peer.permissions or ()))
+    return 200, {"ok": True, "action": action, "frames": list(frames or ())}
 
 
 def _infer_rpc_p2p_priority(path: str, payload_len: int) -> int:
@@ -92,7 +217,7 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
             return None
         if sub == "visual":
             vis_op = parts[5].lower() if len(parts) == 6 else ""
-            if vis_op in {"open", "action", "snapshot", "cdp", "close"} and clean_method == "POST":
+            if vis_op in {"open", "action", "snapshot", "cdp", "close", "export_state", "import_state"} and clean_method == "POST":
                 return "visual_control"
             return None
         if sub == "files":
@@ -116,6 +241,8 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         return None
     if raw_path in {"/api/mesh/messages", "/api/mesh/messages/stream"}:
         return "send_messages"
+    if raw_path == "/api/mesh/ws/action" and clean_method == "POST":
+        return "read_projects"
     if raw_path == "/api/mesh/forward/http" and clean_method == "POST":
         return "read_projects"
     if (
@@ -145,6 +272,7 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         return "transitive_introduce"
     if raw_path in {
         "/api/mesh/sync/delta",
+        "/api/mesh/sync/anti-entropy",
         "/api/mesh/projects",
         "/api/mesh/sessions",
         "/api/mesh/events/ingest",
@@ -176,6 +304,14 @@ def required_permission_for_mesh_path(method: str, path: str) -> str | None:
         and clean_method == "POST"
     ):
         return "port_tunnel"
+    if (
+        len(parts) == 6
+        and parts[:3] == ["api", "mesh", "tunnels"]
+        and parts[4] == "tcp"
+        and parts[5] in {"open", "send", "poll", "close"}
+        and clean_method == "POST"
+    ):
+        return "port_tunnel"
     return None
 
 
@@ -190,6 +326,8 @@ class MeshRelayRpcChannel:
         broker: MeshRelayBroker | None = None,
         store: MeshStateStore | None = None,
         local_dispatch: LocalRelayDispatch | None = None,
+        static_ed25519_priv_bytes: bytes | None = None,
+        key_epoch: int | None = None,
     ) -> None:
         self.node_id = str(node_id or "").strip()
         if not self.node_id:
@@ -198,11 +336,27 @@ class MeshRelayRpcChannel:
         self.broker = broker if broker is not None else get_mesh_relay_broker()
         self._store = store
         self._local_dispatch = local_dispatch
-        self.crypto = E2EECryptoSession(self.node_id, mesh_id=self.mesh_id)
+        ed_priv = static_ed25519_priv_bytes
+        eff_epoch = int(key_epoch) if key_epoch is not None else 1
+        if ed_priv is None and store is not None:
+            try:
+                if hasattr(store, "get_identity_ed25519_private_bytes"):
+                    ed_priv = store.get_identity_ed25519_private_bytes()
+                if key_epoch is None and hasattr(store, "bump_identity_key_epoch"):
+                    eff_epoch = int(store.bump_identity_key_epoch())
+            except Exception:
+                _log.debug("failed loading persistent mesh Ed25519 key; falling back to ephemeral", exc_info=True)
+        self.crypto = E2EECryptoSession(
+            self.node_id,
+            mesh_id=self.mesh_id,
+            static_ed25519_priv_bytes=ed_priv,
+            key_epoch=eff_epoch,
+        )
         self.queue = self.broker.register_node(
             self.node_id,
             mesh_id=self.mesh_id,
             pubkey_b64=self.crypto.public_key_b64,
+            key_announcement=self.crypto.sign_key_announcement(),
         )
         self._lock = threading.Lock()
         self._pending: dict[
@@ -217,16 +371,85 @@ class MeshRelayRpcChannel:
         self._rpc_sem: asyncio.Semaphore | None = None
         self._outbound_relay: Any | None = None
         self._relay_clients: dict[str, Any] = {}
+        self._path_health: dict[str, dict[str, tuple[float, int]]] = {}
         self._p2p_transport: Any | None = None
+        self._p2p_tcp_transport: Any | None = None
+        self._p2p_quic_transport: Any | None = None
+        self._rpc_dedup_cache: dict[tuple[str, str], tuple[float, int, Any]] = {}
+        self._rpc_inflight: dict[tuple[str, str], asyncio.Future[tuple[int, dict[str, Any]]]] = {}
 
     def attach_p2p_transport(self, transport: Any | None) -> None:
         """Attach a serverless ``P2PUDPTransport`` for direct hole-punched & peer-hop E2EE delivery."""
         with self._lock:
             self._p2p_transport = transport
+        if (
+            transport is not None
+            and hasattr(transport, "register_stream_handler")
+            and not getattr(transport, "_openprogram_cas_stream_bound", False)
+        ):
+            transport.register_stream_handler(self._handle_cas_p2p_stream)
+            transport._openprogram_cas_stream_bound = True
+
+    async def _handle_cas_p2p_stream(self, sender_node_id: str, stream_id: str, payload: bytes) -> None:
+        """Persist verified CAS chunk bytes arriving over direct P2P SACK binary streams."""
+        sid = str(stream_id or "")
+        if not sid.startswith("cas_put:"):
+            return
+        rest = sid[len("cas_put:") :]
+        sha, sep, pid = rest.partition(":")
+        sha = sha.strip().lower()
+        pid = pid.strip()
+        st = self._store
+        if sep != ":" or not pid or st is None:
+            return
+        from openprogram.operations.mesh.workspace_sync import (
+            _CHUNK_HASH_RE,
+            _MAX_SINGLE_CHUNK_BYTES,
+            store_chunk,
+        )
+
+        if not _CHUNK_HASH_RE.fullmatch(sha) or len(payload) > _MAX_SINGLE_CHUNK_BYTES:
+            return
+        if hashlib.sha256(payload).hexdigest() != sha:
+            return
+        peer = await asyncio.to_thread(st.get_peer, sender_node_id)
+        if peer is None or peer.status == "revoked" or await asyncio.to_thread(st.is_revoked, sender_node_id):
+            return
+        if "sync_workspace" not in peer.permissions:
+            return
+        pair = await asyncio.to_thread(st.get_sync_pair_for_peer_project, pid, sender_node_id)
+        if pair is None or str(pair.get("status") or "") == "revoked" or str(pair.get("mode") or "") == "push_only":
+            return
+        await asyncio.to_thread(store_chunk, payload, store=st, project_id=pid)
 
     def get_p2p_transport(self) -> Any | None:
         with self._lock:
             return self._p2p_transport
+
+    def attach_p2p_tcp_transport(self, transport: Any | None) -> None:
+        """Attach a serverless ``P2PTCPTransport`` for direct TCP fallback when UDP is blocked."""
+        with self._lock:
+            self._p2p_tcp_transport = transport
+        if (
+            transport is not None
+            and hasattr(transport, "register_stream_handler")
+            and not getattr(transport, "_openprogram_cas_stream_bound", False)
+        ):
+            transport.register_stream_handler(self._handle_cas_p2p_stream)
+            transport._openprogram_cas_stream_bound = True
+
+    def get_p2p_tcp_transport(self) -> Any | None:
+        with self._lock:
+            return self._p2p_tcp_transport
+
+    def attach_p2p_quic_transport(self, transport: Any | None) -> None:
+        """Attach a serverless ``P2PQUICTransport`` for 0-RTT multiplexed QUIC transport."""
+        with self._lock:
+            self._p2p_quic_transport = transport
+
+    def get_p2p_quic_transport(self) -> Any | None:
+        with self._lock:
+            return self._p2p_quic_transport
 
     def attach_outbound_relay(self, client: Any | None, *, replace: bool = True) -> None:
         """Attach one or more ``OutboundMeshRelayClient`` instances for NAT-isolated relay delivery."""
@@ -240,6 +463,27 @@ class MeshRelayRpcChannel:
             key = str(getattr(client, "_ws_url", None) or getattr(client, "relay_url", None) or id(client))
             self._relay_clients[key] = client
             self._outbound_relay = client
+
+    def detach_outbound_relay(self, client_or_key: Any) -> Any | None:
+        """Detach a specific outbound relay client without clearing other active edges."""
+        target_key = str(
+            getattr(client_or_key, "_ws_url", None)
+            or getattr(client_or_key, "relay_url", None)
+            or client_or_key
+            or ""
+        )
+        with self._lock:
+            removed = self._relay_clients.pop(target_key, None)
+            if removed is None:
+                for k, val in list(self._relay_clients.items()):
+                    if val is client_or_key:
+                        removed = self._relay_clients.pop(k)
+                        break
+            if self._outbound_relay is removed or (
+                removed is None and getattr(self._outbound_relay, "_ws_url", None) == target_key
+            ):
+                self._outbound_relay = next(iter(self._relay_clients.values()), None)
+            return removed
 
     def get_outbound_relay(self) -> Any | None:
         with self._lock:
@@ -263,6 +507,18 @@ class MeshRelayRpcChannel:
         connected_other.sort(key=lambda c: getattr(c, "rtt_ms", None) if getattr(c, "rtt_ms", None) is not None else 100.0)
         return online_hits + connected_other + rest
 
+    def _record_path_outcome(self, target_node_id: str, path_name: str, ok: bool, rtt_ms: float) -> None:
+        with self._lock:
+            table = self._path_health.setdefault(target_node_id, {})
+            prev_score, prev_fails = table.get(path_name, (100.0, 0))
+            if ok:
+                new_score = (prev_score * 0.7) + (max(1.0, rtt_ms) * 0.3)
+                table[path_name] = (new_score, 0)
+            else:
+                fails = min(prev_fails + 1, 10)
+                new_score = min(30000.0, (prev_score * 0.7) + 400.0 * fails)
+                table[path_name] = (new_score, fails)
+
     async def _deliver_outbound_envelope(
         self,
         envelope: dict[str, Any],
@@ -276,32 +532,228 @@ class MeshRelayRpcChannel:
             for r in relays
         )
         p2p = self.get_p2p_transport()
+        p2p_tcp = self.get_p2p_tcp_transport()
+        p2p_quic = self.get_p2p_quic_transport()
+
+        candidates: list[tuple[str, float, Callable[[], Any]]] = []
         if p2p is not None:
-            p2p_timeout = 1.5 if relay_ready else 5.0
-            if await p2p.send_envelope(envelope, timeout_s=p2p_timeout, priority=priority):
-                return True
-        if self.broker.forward_frame(self.node_id, envelope):
-            return True
-        for relay_cli in relays:
-            if await relay_cli.send_envelope(envelope):
-                return True
-        return False
+            p2p_timeout = 1.5 if (relay_ready or p2p_tcp is not None or p2p_quic is not None) else 5.0
+            candidates.append(
+                ("p2p", 0.0, lambda _p=p2p, _t=p2p_timeout: _p.send_envelope(envelope, timeout_s=_t, priority=priority))
+            )
+        if p2p_quic is not None:
+            quic_timeout = 1.5 if (relay_ready or p2p_tcp is not None) else 3.5
+            candidates.append(
+                ("p2p_quic", 5.0, lambda _pq=p2p_quic, _t=quic_timeout: _pq.send_envelope(envelope, timeout_s=_t, priority=priority))
+            )
+        if p2p_tcp is not None:
+            tcp_timeout = 1.5 if relay_ready else 3.5
+            candidates.append(
+                ("p2p_tcp", 10.0, lambda _pt=p2p_tcp, _t=tcp_timeout: _pt.send_envelope(envelope, timeout_s=_t, priority=priority))
+            )
+        if relays or self.broker is not None:
+            async def _try_broker_then_relays() -> bool:
+                if self.broker.forward_frame(self.node_id, envelope):
+                    return True
+                for relay_cli in relays:
+                    if await relay_cli.send_envelope(envelope):
+                        return True
+                return False
+
+            candidates.append(("relay", 50.0, _try_broker_then_relays))
+
+        if not candidates:
+            return False
+
+        with self._lock:
+            health = dict(self._path_health.get(target, {}))
+        if health:
+            candidates.sort(
+                key=lambda item: (
+                    health[item[0]][1] > 0 if item[0] in health else False,
+                    health[item[0]][0] if item[0] in health else item[1],
+                    item[1],
+                )
+            )
+
+        if len(candidates) == 1:
+            pname, _base, fn = candidates[0]
+            t0 = time.monotonic()
+            ok = bool(await fn())
+            self._record_path_outcome(target, pname, ok, (time.monotonic() - t0) * 1000.0)
+            return ok
+
+        # RFC 8305 Happy-Eyeballs staggered concurrent multipath race (200ms stagger).
+        stagger_s = 0.20
+        idx = 0
+        pending: set[asyncio.Task[tuple[str, float, bool]]] = set()
+
+        def _spawn_next() -> None:
+            nonlocal idx
+            if idx >= len(candidates):
+                return
+            pname, _base, fn = candidates[idx]
+            idx += 1
+            started_at = time.monotonic()
+
+            async def _run_probe(n: str = pname, call: Callable[[], Any] = fn, ts: float = started_at) -> tuple[str, float, bool]:
+                try:
+                    res = bool(await call())
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    res = False
+                return n, (time.monotonic() - ts) * 1000.0, res
+
+            pending.add(asyncio.create_task(_run_probe()))
+
+        try:
+            _spawn_next()
+            while pending or idx < len(candidates):
+                if not pending:
+                    _spawn_next()
+                wait_timeout = stagger_s if idx < len(candidates) else None
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=wait_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in done:
+                    if task.cancelled():
+                        continue
+                    try:
+                        pname, elapsed_ms, ok = task.result()
+                    except Exception:
+                        continue
+                    self._record_path_outcome(target, pname, ok, elapsed_ms)
+                    if ok:
+                        for rem in pending:
+                            rem.cancel()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
+                        return True
+                if idx < len(candidates):
+                    _spawn_next()
+            return False
+        finally:
+            for rem in pending:
+                if not rem.done():
+                    rem.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     def store(self) -> MeshStateStore:
         return self._store if self._store is not None else get_mesh_state_store()
 
-    def register_peer_key(self, peer_node_id: str, pubkey_b64: str) -> None:
-        """Bind peer X25519 public key into this node's monotonic AES-256-GCM session."""
-        self.crypto.register_peer_pubkey(peer_node_id, pubkey_b64)
+    def register_peer_key(
+        self,
+        peer_node_id: str,
+        pubkey_b64: str,
+        *,
+        key_announcement: dict[str, Any] | None = None,
+        key_epoch: int | None = None,
+        static_pubkey_b64: str | None = None,
+        allow_rotate: bool = False,
+        persist: bool = True,
+        allow_unannounced_initial: bool = False,
+    ) -> bool:
+        """Bind or rotate peer X25519 public key into this node's monotonic AES-256-GCM session."""
+        pnid = str(peer_node_id or "").strip()
+        eff_pub = str(pubkey_b64 or "").strip()
+        eff_epoch = key_epoch
+        eff_static = str(static_pubkey_b64 or "").strip()
+        st = self._store
+        pinned_static = ""
+        pinned_epoch = 0
+        pinned_pub = ""
+        if st is not None:
+            with contextlib.suppress(Exception):
+                peer_rec = st.get_peer(pnid)
+                if peer_rec is not None:
+                    pinned_static = str(getattr(peer_rec, "static_ed25519_pub_b64", "") or "").strip()
+                    pinned_epoch = max(0, int(getattr(peer_rec, "key_epoch", 0) or 0))
+                    pinned_pub = str(getattr(peer_rec, "pubkey_b64", "") or "").strip()
+        if not pinned_static and hasattr(self.crypto, "get_peer_static_pubkey"):
+            pinned_static = str(self.crypto.get_peer_static_pubkey(pnid) or "").strip()
+
+        if key_announcement is not None:
+            if not E2EECryptoSession.verify_key_announcement(
+                key_announcement,
+                expected_node_id=pnid,
+                expected_mesh_id=self.mesh_id,
+                expected_static_pubkey_b64=pinned_static or None,
+            ):
+                raise ValueError(f"invalid Ed25519 key announcement for peer {pnid!r}")
+            eff_pub = str(key_announcement.get("pubkey_b64") or eff_pub).strip()
+            eff_static = str(key_announcement.get("static_pubkey_b64") or eff_static).strip()
+            eff_epoch = int(key_announcement.get("key_epoch") or 1)
+            allow_rotate = True
+        else:
+            if pinned_static and eff_static and not hmac.compare_digest(pinned_static, eff_static):
+                raise ValueError(f"peer {pnid!r} static Ed25519 public key mismatch")
+            if pinned_static and not allow_unannounced_initial:
+                raise ValueError(f"signed key_announcement required for Ed25519-pinned peer {pnid!r}")
+
+        cand_epoch = int(eff_epoch or 1)
+        if pinned_epoch > 0 and not allow_unannounced_initial:
+            if cand_epoch < pinned_epoch:
+                raise ValueError(f"peer {pnid!r} key_epoch {cand_epoch} < pinned {pinned_epoch}")
+            if (
+                cand_epoch == pinned_epoch
+                and pinned_pub
+                and eff_pub
+                and not hmac.compare_digest(pinned_pub, eff_pub)
+            ):
+                raise ValueError(f"peer {pnid!r} X25519 key mismatch at epoch {cand_epoch}")
+
+        changed = self.crypto.register_peer_pubkey(
+            pnid,
+            eff_pub,
+            key_epoch=eff_epoch,
+            static_pubkey_b64=eff_static or pinned_static or None,
+            allow_rotate=allow_rotate,
+        )
+        if persist and st is not None and hasattr(st, "update_peer_crypto_keys"):
+            with contextlib.suppress(Exception):
+                st.update_peer_crypto_keys(
+                    pnid,
+                    pubkey_b64=eff_pub or None,
+                    static_ed25519_pub_b64=(eff_static or pinned_static) or None,
+                    key_epoch=eff_epoch,
+                )
+        return changed
 
     def sync_peer_keys_from_broker(self) -> int:
-        """Discover connected broker peers that are paired & non-revoked and bind their X25519 keys."""
+        """Discover connected broker & persisted peers, binding initial or higher-epoch X25519 keys."""
+        if hasattr(self.broker, "update_key_announcement"):
+            with contextlib.suppress(Exception):
+                self.broker.update_key_announcement(self.node_id, self.crypto.sign_key_announcement())
         st = self.store()
         bound = 0
+        for peer_rec in st.list_peers():
+            if peer_rec.node_id == self.node_id or peer_rec.status == "revoked" or st.is_revoked(peer_rec.node_id):
+                continue
+            cached_pub = str(getattr(peer_rec, "pubkey_b64", "") or "").strip()
+            cached_static = str(getattr(peer_rec, "static_ed25519_pub_b64", "") or "").strip()
+            cached_epoch = int(getattr(peer_rec, "key_epoch", 0) or 0)
+            if cached_pub and not self.crypto.has_peer(peer_rec.node_id):
+                with contextlib.suppress(Exception):
+                    if self.register_peer_key(
+                        peer_rec.node_id,
+                        cached_pub,
+                        key_epoch=cached_epoch,
+                        static_pubkey_b64=cached_static or None,
+                        allow_rotate=False,
+                        persist=False,
+                        allow_unannounced_initial=True,
+                    ):
+                        bound += 1
+
         for row in self.broker.list_connected(mesh_id=self.mesh_id):
             cid = str(row.get("node_id") or "").strip()
             pub = str(row.get("pubkey_b64") or "").strip()
-            if not cid or cid == self.node_id or not pub:
+            ann = row.get("key_announcement") if isinstance(row.get("key_announcement"), dict) else None
+            if not cid or cid == self.node_id or (not pub and ann is None):
                 continue
             if st.is_revoked(cid):
                 continue
@@ -309,13 +761,21 @@ class MeshRelayRpcChannel:
             if peer is None or peer.status == "revoked":
                 continue
             existing_pub = self.crypto.get_peer_pubkey(cid) if hasattr(self.crypto, "get_peer_pubkey") else None
-            if existing_pub:
-                continue
-            try:
-                self.register_peer_key(cid, pub)
-                bound += 1
-            except Exception:
-                _log.debug("relay peer key registration skipped for %s", cid, exc_info=True)
+            cur_epoch = self.crypto.get_peer_epoch(cid) if hasattr(self.crypto, "get_peer_epoch") else 0
+            if ann is not None:
+                ann_epoch = int(ann.get("key_epoch") or 0) if not isinstance(ann.get("key_epoch"), bool) and isinstance(ann.get("key_epoch"), int) else 0
+                if not existing_pub or ann_epoch > cur_epoch:
+                    try:
+                        if self.register_peer_key(cid, pub or str(ann.get("pubkey_b64") or ""), key_announcement=ann, allow_rotate=True):
+                            bound += 1
+                    except Exception:
+                        _log.debug("relay peer key rotation skipped for %s", cid, exc_info=True)
+            elif not existing_pub and pub:
+                try:
+                    self.register_peer_key(cid, pub)
+                    bound += 1
+                except Exception:
+                    _log.debug("relay peer key registration skipped for %s", cid, exc_info=True)
         return bound
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> asyncio.Task[None]:
@@ -491,8 +951,61 @@ class MeshRelayRpcChannel:
         method = str(msg.get("method") or "POST").upper()
         path = str(msg.get("path") or "")
         req_body = msg.get("body") if isinstance(msg.get("body"), dict) else None
+        raw_tp = msg.get("traceparent")
+        parsed_tp = parse_traceparent(raw_tp) if isinstance(raw_tp, str) else None
+        dedup_key = (sender, rpc_id) if rpc_id else None
+        created_fut: asyncio.Future[tuple[int, dict[str, Any]]] | None = None
+        wait_fut: asyncio.Future[tuple[int, dict[str, Any]]] | None = None
+        cached_resp: tuple[int, Any] | None = None
+        if dedup_key is not None:
+            now_mono = time.monotonic()
+            lp = asyncio.get_running_loop()
+            with self._lock:
+                for dk in list(self._rpc_dedup_cache.keys()):
+                    if (now_mono - self._rpc_dedup_cache[dk][0]) > 120.0:
+                        self._rpc_dedup_cache.pop(dk, None)
+                    else:
+                        break
+                cached = self._rpc_dedup_cache.get(dedup_key)
+                if cached is not None:
+                    cached_resp = (cached[1], cached[2])
+                else:
+                    existing_fut = self._rpc_inflight.get(dedup_key)
+                    if existing_fut is not None and not existing_fut.done():
+                        wait_fut = existing_fut
+                    else:
+                        created_fut = lp.create_future()
+                        self._rpc_inflight[dedup_key] = created_fut
 
-        status, resp_body = await self._authorize_and_dispatch(sender, method, path, req_body)
+        if cached_resp is not None:
+            status, resp_body = cached_resp
+        elif wait_fut is not None:
+            status, resp_body = await wait_fut
+        else:
+            try:
+                with contextlib.ExitStack() as tp_stack:
+                    if parsed_tp is not None:
+                        tp_stack.enter_context(
+                            bind_trace_context(trace_id=parsed_tp[0], span_id=parsed_tp[1])
+                        )
+                        tp_stack.enter_context(new_child_span())
+                    status, resp_body = await self._authorize_and_dispatch(sender, method, path, req_body)
+            except BaseException as exc:
+                if dedup_key is not None:
+                    with self._lock:
+                        self._rpc_inflight.pop(dedup_key, None)
+                    if created_fut is not None and not created_fut.done():
+                        created_fut.set_exception(exc)
+                raise
+            if dedup_key is not None:
+                with self._lock:
+                    self._rpc_inflight.pop(dedup_key, None)
+                    self._rpc_dedup_cache[dedup_key] = (time.monotonic(), status, resp_body)
+                    while len(self._rpc_dedup_cache) > 512:
+                        self._rpc_dedup_cache.pop(next(iter(self._rpc_dedup_cache)), None)
+                if created_fut is not None and not created_fut.done():
+                    created_fut.set_result((status, resp_body))
+
         resp_bytes = json.dumps(
             {"rpc_id": rpc_id, "status": status, "body": resp_body},
             ensure_ascii=False,
@@ -582,13 +1095,16 @@ class MeshRelayRpcChannel:
         fut: asyncio.Future[tuple[int, dict[str, Any]]] = loop.create_future()
         with self._lock:
             self._pending[rpc_id] = (peer_node_id, loop, fut)
+        rpc_msg: dict[str, Any] = {
+            "rpc_id": rpc_id,
+            "method": str(method or "POST").upper(),
+            "path": str(path or ""),
+            "body": body,
+        }
+        if tp := current_traceparent():
+            rpc_msg["traceparent"] = tp
         payload = json.dumps(
-            {
-                "rpc_id": rpc_id,
-                "method": str(method or "POST").upper(),
-                "path": str(path or ""),
-                "body": body,
-            },
+            rpc_msg,
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -652,13 +1168,16 @@ class MeshRelayRpcChannel:
             "mode": "rpc_stream",
             "stream_rpc_id": rpc_id,
         }
+        rpc_msg: dict[str, Any] = {
+            "rpc_id": rpc_id,
+            "method": str(method or "POST").upper(),
+            "path": str(path or ""),
+            "body": req_body,
+        }
+        if tp := current_traceparent():
+            rpc_msg["traceparent"] = tp
         payload = json.dumps(
-            {
-                "rpc_id": rpc_id,
-                "method": str(method or "POST").upper(),
-                "path": str(path or ""),
-                "body": req_body,
-            },
+            rpc_msg,
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -773,13 +1292,16 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
         req: dict[str, Any],
         st: MeshStateStore,
     ) -> tuple[int, dict[str, Any]]:
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
         from openprogram.operations.mesh.remote_ops import _resolve_local_project_root
         from openprogram.operations.mesh.workspace_sync import (
             _CHUNK_HASH_RE,
-            _MAX_SYNC_FILE_BYTES,
+            _MAX_SINGLE_CHUNK_BYTES,
             apply_remote_sync_items,
-            compute_workspace_merkle,
+            build_snapshot_with_cdc,
+            find_missing_project_chunks,
             read_or_materialize_peer_chunk,
+            read_verified_chunk,
             store_chunk,
         )
 
@@ -802,28 +1324,61 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
             if pair is None:
                 return 403, {"error": "sync_pair_required"}
             _proj, root = await asyncio.to_thread(_resolve_local_project_root, st, pid)
-            snap = await asyncio.to_thread(compute_workspace_merkle, root, project_id=pid)
-            return 200, {"snapshot": snap.to_dict()}
+            snap_dict = await asyncio.to_thread(build_snapshot_with_cdc, st, root, project_id=pid)
+            return 200, {"snapshot": snap_dict}
+
+        # POST /api/mesh/nodes/<nid>/sync/chunks/have
+        if len(parts) == 7 and parts[5] == "chunks" and parts[6] == "have" and clean_method == "POST":
+            pid = str(req.get("project_id") or "").strip()
+            if not pid:
+                return 400, {"error": "project_id is required"}
+            pair = await asyncio.to_thread(st.get_sync_pair_for_peer_project, pid, peer.node_id)
+            if pair is None:
+                return 403, {"error": "sync_pair_required"}
+            hashes_in = req.get("hashes")
+            if not isinstance(hashes_in, (list, tuple)):
+                return 400, {"error": "hashes must be a list"}
+            missing = await asyncio.to_thread(
+                find_missing_project_chunks,
+                st,
+                pid,
+                [str(h) for h in hashes_in[:4096]],
+            )
+            return 200, {"missing": missing}
 
         # GET /api/mesh/nodes/<nid>/sync/chunks/<hash>
         if len(parts) == 7 and parts[5] == "chunks" and clean_method == "GET":
             ch = parts[6].strip().lower()
             if not _CHUNK_HASH_RE.fullmatch(ch):
                 return 400, {"error": "invalid_chunk_hash"}
-            pairs = await asyncio.to_thread(st.list_sync_pairs)
-            paired_pids = [
-                str(p["local_project_id"])
-                for p in pairs
-                if str(p.get("peer_node_id") or "") == peer.node_id and str(p.get("status") or "") != "revoked"
-            ]
-            try:
-                data = await asyncio.to_thread(
-                    read_or_materialize_peer_chunk,
-                    st,
-                    ch,
-                    paired_project_ids=paired_pids,
-                )
-            except FileNotFoundError:
+            can_workspace = "sync_workspace" in peer.permissions
+            can_clipboard = "sync_clipboard" in peer.permissions
+            if not (can_workspace or can_clipboard):
+                return 403, {"error": "peer_lacks_sync_permission"}
+            data: bytes | None = None
+            if can_workspace:
+                pairs = await asyncio.to_thread(st.list_sync_pairs)
+                paired_pids = [
+                    str(p["local_project_id"])
+                    for p in pairs
+                    if str(p.get("peer_node_id") or "") == peer.node_id and str(p.get("status") or "") != "revoked"
+                ]
+                try:
+                    data = await asyncio.to_thread(
+                        read_or_materialize_peer_chunk,
+                        st,
+                        ch,
+                        paired_project_ids=paired_pids,
+                    )
+                except FileNotFoundError:
+                    data = None
+            if data is None and can_clipboard:
+                if await asyncio.to_thread(get_mesh_continuity_hub().has_clipboard_chunk, ch):
+                    try:
+                        data = await asyncio.to_thread(read_verified_chunk, ch)
+                    except FileNotFoundError:
+                        data = None
+            if data is None:
                 return 404, {"error": "chunk_not_found"}
             if len(data) <= _P2P_INLINE_CHUNK_MAX_BYTES:
                 return 200, {
@@ -842,20 +1397,34 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
             ch = parts[6].strip().lower()
             if not _CHUNK_HASH_RE.fullmatch(ch):
                 return 400, {"error": "invalid_chunk_hash"}
-            pairs = await asyncio.to_thread(st.list_sync_pairs)
-            paired_pids = [
-                str(p["local_project_id"])
-                for p in pairs
-                if str(p.get("peer_node_id") or "") == peer.node_id and str(p.get("status") or "") != "revoked"
-            ]
-            try:
-                data = await asyncio.to_thread(
-                    read_or_materialize_peer_chunk,
-                    st,
-                    ch,
-                    paired_project_ids=paired_pids,
-                )
-            except FileNotFoundError:
+            can_workspace = "sync_workspace" in peer.permissions
+            can_clipboard = "sync_clipboard" in peer.permissions
+            if not (can_workspace or can_clipboard):
+                return 403, {"error": "peer_lacks_sync_permission"}
+            data: bytes | None = None
+            if can_workspace:
+                pairs = await asyncio.to_thread(st.list_sync_pairs)
+                paired_pids = [
+                    str(p["local_project_id"])
+                    for p in pairs
+                    if str(p.get("peer_node_id") or "") == peer.node_id and str(p.get("status") or "") != "revoked"
+                ]
+                try:
+                    data = await asyncio.to_thread(
+                        read_or_materialize_peer_chunk,
+                        st,
+                        ch,
+                        paired_project_ids=paired_pids,
+                    )
+                except FileNotFoundError:
+                    data = None
+            if data is None and can_clipboard:
+                if await asyncio.to_thread(get_mesh_continuity_hub().has_clipboard_chunk, ch):
+                    try:
+                        data = await asyncio.to_thread(read_verified_chunk, ch)
+                    except FileNotFoundError:
+                        data = None
+            if data is None:
                 return 404, {"error": "chunk_not_found"}
             chan = coord.get_relay_rpc()
             stream_rpc_id = str(req.get("stream_rpc_id") or "").strip()
@@ -905,7 +1474,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                 or offset < 0
                 or total_size < 0
                 or offset > total_size
-                or total_size > _MAX_SYNC_FILE_BYTES
+                or total_size > _MAX_SINGLE_CHUNK_BYTES
             ):
                 return 400, {"error": "invalid offset or total_size"}
             chunk_b64 = req.get("chunk_b64")
@@ -1002,12 +1571,13 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     if not _CHUNK_HASH_RE.fullmatch(ch):
                         return [], (400, {"error": "invalid_chunk_hash"})
                     b64 = item.get("content_b64")
+                    cdc_raw = item.get("cdc_chunks")
                     if isinstance(b64, str):
                         try:
                             raw = base64.b64decode(b64.encode("ascii"), validate=True)
                         except (ValueError, binascii.Error):
                             return [], (400, {"error": "invalid_content_b64"})
-                        if len(raw) > _MAX_SYNC_FILE_BYTES:
+                        if len(raw) > _MAX_SINGLE_CHUNK_BYTES:
                             return [], (413, {"error": "write payload exceeds chunk size cap"})
                         total_decoded += len(raw)
                         if total_decoded > _MAX_SYNC_APPLY_TOTAL_BYTES:
@@ -1016,6 +1586,16 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                             return [], (400, {"error": "chunk_digest_mismatch"})
                         await asyncio.to_thread(store_chunk, raw, store=st, project_id=pid)
                         out.append({"rel_path": rel_path, "sha256": ch, "raw_bytes": raw})
+                    elif isinstance(cdc_raw, (list, tuple)) and 1 <= len(cdc_raw) <= 4096:
+                        cdc_clean: list[str] = []
+                        for sub_item in cdc_raw:
+                            sub_h = str(sub_item or "").strip().lower()
+                            if not _CHUNK_HASH_RE.fullmatch(sub_h):
+                                return [], (400, {"error": "invalid_cdc_chunk_hash"})
+                            if not await asyncio.to_thread(st.chunk_belongs_to_projects, sub_h, [pid]):
+                                return [], (404, {"error": "cdc_chunk_not_found"})
+                            cdc_clean.append(sub_h)
+                        out.append({"rel_path": rel_path, "sha256": ch, "raw_bytes": None, "cdc_chunks": cdc_clean})
                     else:
                         if not await asyncio.to_thread(st.chunk_belongs_to_projects, ch, [pid]):
                             return [], (404, {"error": "chunk_not_found"})
@@ -1031,6 +1611,17 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
 
             if any(not isinstance(d, str) or not d.strip() for d in raw_deletes):
                 return 400, {"error": "invalid_delete_path"}
+            raw_ftoks = req.get("fencing_tokens")
+            fencing_tokens: dict[str, int] | None = None
+            if raw_ftoks is not None:
+                if not isinstance(raw_ftoks, dict) or len(raw_ftoks) > 1000:
+                    return 400, {"error": "invalid_fencing_tokens"}
+                fencing_tokens = {}
+                for fk, fv in raw_ftoks.items():
+                    fks = str(fk or "").strip()
+                    if not fks or isinstance(fv, bool) or not isinstance(fv, int) or fv < 0:
+                        return 400, {"error": "invalid_fencing_tokens"}
+                    fencing_tokens[fks] = int(fv)
             raw_lts = req.get("lamport_ts")
             lts = int(raw_lts) if isinstance(raw_lts, int) and not isinstance(raw_lts, bool) else local_ident.lamport_clock + 1
             res = await asyncio.to_thread(
@@ -1041,6 +1632,8 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                 writes=writes_in,
                 deletes=[d.strip() for d in raw_deletes],
                 conflicts=conflicts_in,
+                project_id=pid,
+                fencing_tokens=fencing_tokens,
             )
             return 200, {"applied": res}
 
@@ -1072,6 +1665,9 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
         try:
             # /api/mesh/nodes/<nid>/exec
             if len(parts) == 5 and parts[:3] == ["api", "mesh", "nodes"] and parts[4] == "exec":
+                local_ident = await asyncio.to_thread(st.get_identity)
+                if parts[3] != local_ident.node_id:
+                    return 403, {"error": "transitive_exec_relay_forbidden"}
                 exec_res = await dispatch_node_exec(
                     coord,
                     node_id=parts[3],
@@ -1109,6 +1705,9 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
 
             # /api/mesh/nodes/<nid>/files/<action>
             if len(parts) == 6 and parts[:3] == ["api", "mesh", "nodes"] and parts[4] == "files":
+                f_opts = dict(req.get("options")) if isinstance(req.get("options"), dict) else {}
+                if "fencing_token" in req and "fencing_token" not in f_opts:
+                    f_opts["fencing_token"] = req.get("fencing_token")
                 res = await dispatch_node_file_op(
                     coord,
                     node_id=parts[3],
@@ -1118,7 +1717,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     content=req.get("content") if isinstance(req.get("content"), str) else None,
                     pattern=req.get("pattern") if isinstance(req.get("pattern"), str) else None,
                     max_bytes=int(req.get("max_bytes") or 262_144),
-                    options=req.get("options") if isinstance(req.get("options"), dict) else None,
+                    options=f_opts or None,
                     origin_node_id=peer.node_id,
                 )
                 return 200, res
@@ -1174,7 +1773,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                             return 400, {"error": "command must be a non-empty list"}
                         cmd = [str(x) for x in raw_cmd]
                     else:
-                        cmd = ["/bin/sh"]
+                        cmd = [os.environ.get("COMSPEC") or "cmd.exe"] if sys.platform == "win32" else ["/bin/sh"]
                     rec = await mgr.spawn_session(
                         project_id=pid,
                         command=cmd,
@@ -1453,18 +2052,23 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                             isinstance(k, str)
                             and "\r" not in k
                             and "\n" not in k
+                            and "\x00" not in k
                             and "\r" not in str(v)
                             and "\n" not in str(v)
+                            and "\x00" not in str(v)
                         )
                     }
-                    ws_id = await mgr.open_ws_session(
-                        coord,
-                        tunnel_id=parts[3],
-                        token=tok,
-                        rest_path=str(req.get("rest_path") or ""),
-                        query=str(req.get("query") or ""),
-                        headers=hdrs,
-                    )
+                    try:
+                        ws_id = await mgr.open_ws_session(
+                            coord,
+                            tunnel_id=parts[3],
+                            token=tok,
+                            rest_path=str(req.get("rest_path") or ""),
+                            query=str(req.get("query") or ""),
+                            headers=hdrs,
+                        )
+                    except ValueError as exc:
+                        return 400, {"error": str(exc)}
                     return 200, {"ws_session_id": ws_id}
                 ws_id = str(req.get("ws_session_id") or "").strip()
                 if not ws_id:
@@ -1494,6 +2098,82 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     )
                     return 200, {"frames": frames, "closed": closed}
                 await mgr.close_ws_session(coord, tunnel_id=parts[3], ws_session_id=ws_id)
+                return 200, {"ok": True}
+
+            # /api/mesh/tunnels/<tid>/tcp/{open,send,poll,close}
+            if (
+                len(parts) == 6
+                and parts[:3] == ["api", "mesh", "tunnels"]
+                and parts[4] == "tcp"
+                and parts[5] in {"open", "send", "poll", "close"}
+                and clean_method == "POST"
+            ):
+                from openprogram.operations.mesh.port_tunnel import (
+                    _MAX_TCP_CHUNK_BYTES,
+                    get_mesh_port_tunnel_manager,
+                )
+
+                local_ident = await asyncio.to_thread(st.get_identity)
+                tun_rec = await asyncio.to_thread(st.get_port_tunnel, parts[3])
+                if tun_rec is None:
+                    return 404, {"error": "tunnel_not_found"}
+                if str(tun_rec.get("target_node_id") or "") != local_ident.node_id:
+                    return 403, {"error": "transitive_tunnel_proxy_forbidden"}
+                if str(tun_rec.get("owner_node_id") or "") != peer.node_id:
+                    return 403, {"error": "forbidden: tunnel owned by another peer"}
+                if str(tun_rec.get("protocol") or "http").strip().lower() != "tcp":
+                    return 400, {"error": "tunnel_protocol_mismatch"}
+
+                mgr = get_mesh_port_tunnel_manager()
+                tok = str(req.get("token") or "")
+                _, err_resp = await mgr._validate_active_tunnel(coord, tunnel_id=parts[3], token=tok)
+                if err_resp is not None:
+                    return err_resp[0], {"error": json.loads(err_resp[2].decode("utf-8")).get("error", "tunnel_error")}
+
+                tcp_op = parts[5]
+                if tcp_op == "open":
+                    tcp_id = await mgr.open_tcp_session(
+                        coord,
+                        tunnel_id=parts[3],
+                        token=tok,
+                    )
+                    return 200, {"tcp_session_id": tcp_id}
+                tcp_id = str(req.get("tcp_session_id") or "").strip()
+                if not tcp_id:
+                    return 400, {"error": "missing tcp_session_id"}
+                if tcp_op == "send":
+                    raw_b64 = str(req.get("data_b64") or "")
+                    try:
+                        data = base64.b64decode(raw_b64.encode("ascii"), validate=True) if raw_b64 else b""
+                    except (binascii.Error, UnicodeEncodeError, ValueError):
+                        return 400, {"error": "invalid data_b64"}
+                    if len(data) > _MAX_TCP_CHUNK_BYTES:
+                        return 413, {"error": "tcp chunk exceeds max size"}
+                    await mgr.send_tcp_chunk(
+                        coord,
+                        tunnel_id=parts[3],
+                        tcp_session_id=tcp_id,
+                        data=data,
+                    )
+                    return 200, {"ok": True}
+                if tcp_op == "poll":
+                    raw_to = req.get("timeout_s", 0.5)
+                    if isinstance(raw_to, bool):
+                        return 400, {"error": "invalid timeout_s"}
+                    try:
+                        poll_to = float(0.5 if raw_to is None else raw_to)
+                    except (TypeError, ValueError):
+                        return 400, {"error": "invalid timeout_s"}
+                    if not math.isfinite(poll_to):
+                        return 400, {"error": "invalid timeout_s"}
+                    chunks_b64, closed = await mgr.poll_tcp_chunks(
+                        coord,
+                        tunnel_id=parts[3],
+                        tcp_session_id=tcp_id,
+                        timeout_s=poll_to,
+                    )
+                    return 200, {"chunks": chunks_b64, "closed": closed}
+                await mgr.close_tcp_session(coord, tunnel_id=parts[3], tcp_session_id=tcp_id)
                 return 200, {"ok": True}
 
             # /api/mesh/inference/proxy/rpc or /api/mesh/inference/proxy/<backend>/<model>[/<subpath...>]
@@ -1618,6 +2298,10 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     "content_type": str(ct or "application/json"),
                     "body_b64": base64.b64encode(out_bytes).decode("ascii"),
                 }
+
+            # /api/mesh/ws/action
+            if clean_path == "/api/mesh/ws/action" and clean_method == "POST":
+                return await dispatch_mesh_ws_action(peer, req)
 
             # /api/mesh/forward/http
             if clean_path == "/api/mesh/forward/http" and clean_method == "POST":
@@ -1797,15 +2481,90 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     await asyncio.to_thread(get_mesh_continuity_hub().sync_from_crdt, st)
                 for rev_nid in applied.get("revoked_node_ids") or ():
                     await coord.apply_local_peer_teardown(str(rev_nid))
+                raw_vec = req.get("peer_version_vector")
+                req_vec: dict[str, int] | None = None
+                if isinstance(raw_vec, dict):
+                    req_vec = {
+                        str(k): int(v)
+                        for k, v in raw_vec.items()
+                        if str(k or "").strip() and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                    }
+                raw_cur = req.get("delta_cursor")
+                msg_cursor: tuple[int, str] | None = None
+                if (
+                    isinstance(raw_cur, (list, tuple))
+                    and len(raw_cur) == 2
+                    and isinstance(raw_cur[0], int)
+                    and not isinstance(raw_cur[0], bool)
+                    and isinstance(raw_cur[1], str)
+                ):
+                    msg_cursor = (int(raw_cur[0]), str(raw_cur[1]))
                 snap = await asyncio.to_thread(
                     st.export_delta_snapshot,
                     since_lamport=since_clk,
+                    since_vector=req_vec,
+                    message_cursor=msg_cursor,
                     include_projects=allow_projs,
                     include_crdt=allow_crdt,
                     include_messages=allow_msgs,
+                    include_crdt_on_page=(msg_cursor is None),
                 )
+                applied_vec = dict(applied.get("applied_vector") or {})
+                if applied_vec:
+                    await asyncio.to_thread(st.update_peer_version_vector, peer.node_id, applied_vec)
                 await asyncio.to_thread(st.set_peer_status, peer.node_id, "online", sync_clock=remote_clk)
                 return 200, {"applied": applied, "snapshot": snap}
+
+            # /api/mesh/sync/anti-entropy
+            if clean_path == "/api/mesh/sync/anti-entropy" and clean_method == "POST":
+                raw_nb = req.get("num_buckets", 32)
+                raw_lim = req.get("limit", 500)
+                if isinstance(raw_nb, bool) or isinstance(raw_lim, bool):
+                    return 400, {"error": "invalid anti-entropy num_buckets or limit"}
+                try:
+                    num_buckets = max(4, min(128, int(raw_nb)))
+                    limit = max(1, min(1000, int(raw_lim)))
+                except (TypeError, ValueError):
+                    return 400, {"error": "invalid anti-entropy num_buckets or limit"}
+                local_ident = await asyncio.to_thread(st.get_identity)
+                allow_crdt = "sync_memory" in peer.permissions
+                allow_msgs = "send_messages" in peer.permissions
+                local_ae = await asyncio.to_thread(
+                    st.compute_anti_entropy_buckets,
+                    num_buckets=num_buckets,
+                    include_crdt=allow_crdt,
+                    include_messages=allow_msgs,
+                )
+                mismatched: list[int] = []
+                caller_buckets = req.get("buckets")
+                if isinstance(caller_buckets, list):
+                    for idx, local_h in enumerate(local_ae["buckets"]):
+                        rem_h = str(caller_buckets[idx]) if idx < len(caller_buckets) else ""
+                        if rem_h != local_h:
+                            mismatched.append(idx)
+                explicit_ids = req.get("bucket_ids")
+                if isinstance(explicit_ids, list):
+                    for raw_id in explicit_ids:
+                        if isinstance(raw_id, int) and not isinstance(raw_id, bool) and 0 <= raw_id < num_buckets:
+                            if raw_id not in mismatched:
+                                mismatched.append(raw_id)
+                repair = await asyncio.to_thread(
+                    st.export_anti_entropy_buckets,
+                    mismatched,
+                    num_buckets=num_buckets,
+                    limit=limit,
+                    include_crdt=allow_crdt,
+                    include_messages=allow_msgs,
+                )
+                return 200, {
+                    "lamport_clock": local_ident.lamport_clock,
+                    "root_hash": local_ae["root_hash"],
+                    "num_buckets": local_ae["num_buckets"],
+                    "buckets": local_ae["buckets"],
+                    "mismatched_buckets": mismatched,
+                    "version_vector": await asyncio.to_thread(st.local_version_vector),
+                    **repair,
+                }
 
             # /api/mesh/events/ingest
             if clean_path == "/api/mesh/events/ingest" and clean_method == "POST":
@@ -1919,7 +2678,7 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                 if len(json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 80 * 1024:
                     return 413, {"error": "continuity push payload too large"}
                 c_kind = str(req.get("kind") or "").strip().lower()
-                if c_kind not in {"presence", "lease", "clipboard"}:
+                if c_kind not in {"presence", "lease", "clipboard", "resource_lease", "runtime_snapshot"}:
                     return 400, {"error": "unsupported continuity push kind"}
                 c_data = req.get("data")
                 if not isinstance(c_data, dict):
@@ -1942,12 +2701,19 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                     return 400, {"error": "invalid limit"}
                 raw_kinds = req.get("kinds")
                 kinds = [str(k).strip().lower() for k in raw_kinds] if isinstance(raw_kinds, list) else None
-                res = await coord.federated_search(
-                    str(req.get("query") or ""),
-                    kinds=kinds,
-                    limit=eff_limit,
-                    include_peers=False,
-                )
+                try:
+                    res = await coord.federated_search(
+                        str(req.get("query") or ""),
+                        kinds=kinds,
+                        limit=eff_limit,
+                        include_peers=False,
+                        for_peer=True,
+                        allowed_permissions=peer.permissions,
+                    )
+                except PermissionError as exc:
+                    return 403, {"error": str(exc)}
+                except ValueError as exc:
+                    return 400, {"error": str(exc)}
                 return 200, res
 
             if (
@@ -1997,7 +2763,9 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
 
             return 404, {"error": "relay_rpc_route_not_found"}
         except PermissionError as exc:
-            return 403, {"error": str(exc)}
+            err_txt = str(exc)
+            status_code = 409 if "lease conflict" in err_txt.lower() else 403
+            return status_code, {"error": err_txt}
         except FileNotFoundError as exc:
             return 404, {"error": str(exc)}
         except (ValueError, KeyError, RuntimeError) as exc:
@@ -2121,7 +2889,13 @@ def bootstrap_mesh_relay_rpc(
 __all__ = [
     "LocalRelayDispatch",
     "MeshRelayRpcChannel",
+    "MeshWsActionDispatcherHook",
+    "allowed_permission_for_ws_action",
     "bootstrap_mesh_relay_rpc",
     "build_local_mesh_relay_dispatch",
+    "dispatch_mesh_ws_action",
+    "get_mesh_ws_action_dispatcher",
+    "register_mesh_ws_action_dispatcher",
     "required_permission_for_mesh_path",
+    "sanitize_ws_action_cmd",
 ]

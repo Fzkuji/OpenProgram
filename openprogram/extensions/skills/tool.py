@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 from typing import Iterable
@@ -42,13 +43,28 @@ def invoke(name: str, cwd: str | None = None) -> str:
     if skill is None:
         raise KeyError(f"skill not found: {name}")
     text = Path(skill.path).read_text(encoding="utf-8")
-    md_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if skill.source in {"remote-cache", "project"} or skill.source.startswith("openprogram:"):
+        from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+
+        pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "strict").strip().lower() or "strict"
+        pin_ok, pin_reason = get_extension_supply_chain_store().verify_pin(
+            "skill",
+            f"{skill.source}:{skill.name}",
+            full_sha,
+            auto_pin_missing=(skill.source == "remote-cache"),
+            source=skill.source,
+        )
+        if not pin_ok and pin_mode != "warn":
+            raise PermissionError(pin_reason)
+    md_hash = full_sha[:16]
     _append_log({
         "ts": time.time(),
         "skill": skill.name,
         "query": name,
         "source": skill.source,
         "md_hash": md_hash,
+        "sha256": full_sha,
     })
     return text
 

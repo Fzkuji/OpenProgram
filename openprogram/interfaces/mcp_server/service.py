@@ -295,9 +295,17 @@ class MCPService:
         cancel_execution: Callable[[str], Any] | None = None,
         question_registry_getter: Callable[[], Any] | None = None,
         event_bus_getter: Callable[[], Any] | None = None,
+        workspace_id: str | None = None,
+        org_id: str | None = None,
+        bound_session: str | None = None,
+        is_wildcard: bool = True,
     ) -> None:
         self.context = context
         self._session_db = session_db or default_db()
+        self._workspace_id = workspace_id.strip() if isinstance(workspace_id, str) and workspace_id.strip() else None
+        self._org_id = org_id.strip() if isinstance(org_id, str) and org_id.strip() else None
+        self._bound_session = bound_session.strip() if isinstance(bound_session, str) and bound_session.strip() else None
+        self._is_wildcard = bool(is_wildcard)
         self._config_getter = config_getter or _default_config
         self._registry_get = registry_get or _default_registry_get
         self._registry_exposed_names = (
@@ -335,6 +343,7 @@ class MCPService:
         self._cleaning_sessions: set[str] = set()
         self._closed = False
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._logging_level = "info"
         self._unsubscribe_questions = self._event_bus.subscribe(
             self._on_question_asked, types={"question.asked"}
         )
@@ -912,6 +921,451 @@ class MCPService:
                 for tool in self.exposed_runtime_tools()
             ]
         )
+
+    def _resolve_scope(self) -> tuple[str | None, str | None, bool]:
+        return self._workspace_id, self._org_id, self._is_wildcard
+
+    def _session_in_scope(self, session: Mapping[str, Any]) -> bool:
+        ws_id, _org_id, is_owner = self._resolve_scope()
+        sid = session.get("id")
+        if self._bound_session is not None and sid != self._bound_session:
+            return False
+        if is_owner:
+            return True
+        if not ws_id:
+            return False
+        proj = session.get("project_id")
+        if isinstance(proj, str) and proj.strip():
+            return proj.strip() == ws_id
+        if isinstance(sid, str) and sid:
+            try:
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                return project_id_for_session(sid) == ws_id
+            except Exception:
+                return False
+        return False
+
+    def _accessible_sessions(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        try:
+            rows = self._session_db.list_sessions(limit=max(1, min(limit, 500)))
+        except Exception:
+            return []
+        if not isinstance(rows, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, Mapping) or not self._session_in_scope(row):
+                continue
+            try:
+                out.append(_session_row(row))
+            except ValueError:
+                continue
+        return out
+
+    @staticmethod
+    def _paginate(items: list[dict[str, Any]], cursor: str | None, limit: int) -> tuple[list[dict[str, Any]], str | None]:
+        eff_limit = max(1, min(int(limit) if isinstance(limit, int) and not isinstance(limit, bool) else 50, 200))
+        offset = 0
+        if cursor is not None and str(cursor).strip():
+            try:
+                offset = max(0, int(str(cursor).strip()))
+            except ValueError as exc:
+                raise _mcp_error(-32602, "invalid pagination cursor") from exc
+        page = items[offset : offset + eff_limit]
+        next_cur = str(offset + eff_limit) if (offset + eff_limit) < len(items) else None
+        return page, next_cur
+
+    def list_resources(self, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
+        ws_id, _org_id, _is_owner = self._resolve_scope()
+        items: list[dict[str, Any]] = [
+            {
+                "uri": "openprogram://sessions",
+                "name": "workspace-sessions",
+                "description": "Sessions accessible to the current MCP caller",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "openprogram://tools",
+                "name": "exposed-tools",
+                "description": "Runtime tools exposed via MCP in this host",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "openprogram://skills",
+                "name": "workspace-skills",
+                "description": "Enabled skills available in this workspace",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "openprogram://workspace/status",
+                "name": "workspace-status",
+                "description": "Current workspace metadata and P2P mesh status",
+                "mimeType": "application/json",
+            },
+        ]
+        if ws_id:
+            items.append(
+                {
+                    "uri": f"openprogram://workspace/{ws_id}/status",
+                    "name": f"workspace-{ws_id}-status",
+                    "description": f"Status snapshot for workspace {ws_id}",
+                    "mimeType": "application/json",
+                }
+            )
+        for sess in self._accessible_sessions(limit=100):
+            items.append(
+                {
+                    "uri": f"openprogram://session/{sess['id']}",
+                    "name": f"session-{sess['id']}",
+                    "description": sess.get("title") or f"Session {sess['id']}",
+                    "mimeType": "application/json",
+                }
+            )
+        page, next_cur = self._paginate(items, cursor, limit)
+        res: dict[str, Any] = {"resources": page}
+        if next_cur is not None:
+            res["nextCursor"] = next_cur
+        return res
+
+    def list_resource_templates(self) -> dict[str, Any]:
+        return {
+            "resourceTemplates": [
+                {
+                    "uriTemplate": "openprogram://session/{session_id}",
+                    "name": "session-transcript",
+                    "description": "Conversation messages for an accessible session",
+                    "mimeType": "application/json",
+                },
+                {
+                    "uriTemplate": "openprogram://workspace/{workspace_id}/status",
+                    "name": "workspace-status",
+                    "description": "Workspace and mesh status snapshot",
+                    "mimeType": "application/json",
+                },
+                {
+                    "uriTemplate": "openprogram://skill/{name}",
+                    "name": "skill-definition",
+                    "description": "Skill prompt instructions and metadata",
+                    "mimeType": "text/markdown",
+                },
+            ]
+        }
+
+    def read_resource(self, uri: str) -> dict[str, Any]:
+        import json as _json
+
+        clean = str(uri or "").strip()
+        if not clean or len(clean) > 2048 or not clean.startswith("openprogram://"):
+            raise _mcp_error(-32602, "uri must use the openprogram:// scheme")
+        ws_id, org_id, is_owner = self._resolve_scope()
+        path = clean[len("openprogram://") :]
+
+        if path == "sessions":
+            payload = self._accessible_sessions(limit=100)
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": _json.dumps(payload, ensure_ascii=False),
+                    }
+                ]
+            }
+        if path == "tools":
+            tools_payload = [
+                {"name": t.name, "description": t.description, "inputSchema": t.parameters}
+                for t in self.exposed_runtime_tools()
+            ]
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": _json.dumps(tools_payload, ensure_ascii=False),
+                    }
+                ]
+            }
+        if path == "skills":
+            skills_payload: list[dict[str, Any]] = []
+            try:
+                from openprogram.extensions.skills.loader import list_skills
+
+                for sk in list_skills(workspace_id=ws_id):
+                    skills_payload.append(
+                        {
+                            "name": sk.name,
+                            "description": getattr(sk, "description", "") or "",
+                            "category": getattr(sk, "category", None),
+                        }
+                    )
+            except Exception:
+                _log.debug("workspace skill resource enumeration failed", exc_info=True)
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": _json.dumps(skills_payload, ensure_ascii=False),
+                    }
+                ]
+            }
+        if path == "workspace/status" or path.startswith("workspace/"):
+            target_ws = ws_id or "default"
+            if path.startswith("workspace/"):
+                seg = path[len("workspace/") :].split("/", 1)[0].strip()
+                if seg and seg != "status":
+                    if not is_owner and ws_id != seg:
+                        raise _mcp_error(-32003, "Forbidden: cross-workspace resource access denied")
+                    target_ws = seg
+            status_doc: dict[str, Any] = {
+                "workspace_id": target_ws,
+                "org_id": org_id,
+                "logging_level": self._logging_level,
+            }
+            try:
+                from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+
+                coord = get_mesh_coordinator()
+                status_doc["mesh_peers"] = len(coord.list_peers()) if coord is not None else 0
+            except Exception:
+                status_doc["mesh_peers"] = 0
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": _json.dumps(status_doc, ensure_ascii=False),
+                    }
+                ]
+            }
+        if path.startswith("session/"):
+            sid = path[len("session/") :].split("/", 1)[0].strip()
+            if not sid:
+                raise _mcp_error(-32602, "session_id is required")
+            try:
+                sess = self._session_db.get_session(sid)
+            except Exception as exc:
+                raise _mcp_error(-32000, "session data unavailable") from exc
+            if sess is None or not isinstance(sess, Mapping):
+                raise _mcp_error(-32001, f"Unknown session: {sid}")
+            if not self._session_in_scope(sess):
+                raise _mcp_error(-32003, "Forbidden: cross-workspace session access denied")
+            rows = self._session_db.get_branch(sid) or []
+            msgs = []
+            for r in rows:
+                try:
+                    msgs.append(_message_row(r))
+                except ValueError:
+                    continue
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "application/json",
+                        "text": _json.dumps(msgs, ensure_ascii=False),
+                    }
+                ]
+            }
+        if path.startswith("skill/"):
+            skill_name = path[len("skill/") :].strip()
+            if not skill_name:
+                raise _mcp_error(-32602, "skill name is required")
+            try:
+                from openprogram.extensions.skills.loader import list_skills
+
+                matched = next(
+                    (s for s in list_skills(workspace_id=ws_id) if s.name == skill_name),
+                    None,
+                )
+            except Exception:
+                matched = None
+            if matched is None:
+                raise _mcp_error(-32001, f"Unknown skill: {skill_name}")
+            body = getattr(matched, "content", None) or getattr(matched, "description", "") or ""
+            return {
+                "contents": [
+                    {
+                        "uri": clean,
+                        "mimeType": "text/markdown",
+                        "text": str(body),
+                    }
+                ]
+            }
+        raise _mcp_error(-32001, f"Resource not found: {clean}")
+
+    def _collect_prompts(self) -> list[dict[str, Any]]:
+        ws_id, _org_id, _is_owner = self._resolve_scope()
+        prompts: list[dict[str, Any]] = [
+            {
+                "name": "code-review",
+                "description": "Review code or a patch for correctness, concurrency, and security.",
+                "arguments": [
+                    {"name": "target", "description": "File path or diff snippet to review", "required": True},
+                    {"name": "focus", "description": "Optional review focus area", "required": False},
+                ],
+            },
+            {
+                "name": "debug-failure",
+                "description": "Diagnose a failing test, traceback, or runtime incident.",
+                "arguments": [
+                    {"name": "symptom", "description": "Error output or failure description", "required": True},
+                ],
+            },
+            {
+                "name": "session-summary",
+                "description": "Summarize progress and decisions from an OpenProgram session.",
+                "arguments": [
+                    {"name": "session_id", "description": "Accessible OpenProgram session ID", "required": True},
+                ],
+            },
+        ]
+        seen = {p["name"] for p in prompts}
+        try:
+            from openprogram.extensions.skills.loader import list_skills
+
+            for sk in list_skills(workspace_id=ws_id):
+                pname = f"skill:{sk.name}"
+                if pname in seen:
+                    continue
+                seen.add(pname)
+                prompts.append(
+                    {
+                        "name": pname,
+                        "description": (getattr(sk, "description", "") or f"Run skill {sk.name}")[:240],
+                        "arguments": [
+                            {"name": "task", "description": "Task instructions for this skill", "required": False},
+                        ],
+                    }
+                )
+        except Exception:
+            _log.debug("workspace skill prompt enumeration failed", exc_info=True)
+        return prompts
+
+    def list_prompts(self, *, cursor: str | None = None, limit: int = 50) -> dict[str, Any]:
+        prompts = self._collect_prompts()
+        page, next_cur = self._paginate(prompts, cursor, limit)
+        res: dict[str, Any] = {"prompts": page}
+        if next_cur is not None:
+            res["nextCursor"] = next_cur
+        return res
+
+    def get_prompt(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean:
+            raise _mcp_error(-32602, "prompt name is required")
+        args = {str(k): str(v) for k, v in (arguments or {}).items() if v is not None}
+        ws_id, _org_id, _is_owner = self._resolve_scope()
+
+        if clean == "code-review":
+            target = args.get("target")
+            if not target:
+                raise _mcp_error(-32602, "argument 'target' is required")
+            focus = f"\nFocus: {args['focus']}" if args.get("focus") else ""
+            text = f"Review the following target for correctness, security, and edge cases:{focus}\n\n{target}"
+            return {
+                "description": "Code review prompt",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+            }
+        if clean == "debug-failure":
+            symptom = args.get("symptom")
+            if not symptom:
+                raise _mcp_error(-32602, "argument 'symptom' is required")
+            text = f"Diagnose the root cause and propose a minimal fix for:\n\n{symptom}"
+            return {
+                "description": "Failure diagnosis prompt",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+            }
+        if clean == "session-summary":
+            sid = args.get("session_id")
+            if not sid:
+                raise _mcp_error(-32602, "argument 'session_id' is required")
+            sess = self._session_db.get_session(sid)
+            if sess is None or not isinstance(sess, Mapping):
+                raise _mcp_error(-32001, f"Unknown session: {sid}")
+            if not self._session_in_scope(sess):
+                raise _mcp_error(-32003, "Forbidden: cross-workspace session access denied")
+            rows = self._session_db.get_branch(sid) or []
+            snippets = [f"[{r.get('role', 'user')}] {str(r.get('content', ''))[:300]}" for r in rows[-12:]]
+            text = f"Summarize key outcomes and open items for session {sid}:\n\n" + "\n".join(snippets)
+            return {
+                "description": f"Summary prompt for session {sid}",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+            }
+        if clean.startswith("skill:"):
+            skill_name = clean[len("skill:") :]
+            try:
+                from openprogram.extensions.skills.loader import list_skills
+
+                matched = next((s for s in list_skills(workspace_id=ws_id) if s.name == skill_name), None)
+            except Exception:
+                matched = None
+            if matched is None:
+                raise _mcp_error(-32001, f"Unknown prompt: {clean}")
+            instr = str(getattr(matched, "content", None) or getattr(matched, "description", "") or clean)
+            task = args.get("task", "").strip()
+            body = f"{instr}\n\nTask: {task}" if task else instr
+            return {
+                "description": getattr(matched, "description", None) or f"Skill {skill_name}",
+                "messages": [{"role": "user", "content": {"type": "text", "text": body}}],
+            }
+        raise _mcp_error(-32001, f"Unknown prompt: {clean}")
+
+    def complete(
+        self,
+        ref: dict[str, Any],
+        argument: dict[str, Any],
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        del context
+        if not isinstance(ref, Mapping) or not isinstance(argument, Mapping):
+            raise _mcp_error(-32602, "ref and argument must be objects")
+        ref_type = str(ref.get("type") or "").strip()
+        arg_name = str(argument.get("name") or "").strip()
+        prefix = str(argument.get("value") or "")
+        candidates: list[str] = []
+
+        if ref_type == "ref/prompt":
+            prompt_name = str(ref.get("name") or "").strip()
+            if arg_name == "session_id" or prompt_name == "session-summary":
+                candidates = [s["id"] for s in self._accessible_sessions(limit=200)]
+            else:
+                candidates = [p["name"] for p in self._collect_prompts()]
+        elif ref_type == "ref/resource":
+            uri = str(ref.get("uri") or "")
+            if "session_id" in uri or arg_name == "session_id":
+                candidates = [s["id"] for s in self._accessible_sessions(limit=200)]
+            elif "skill" in uri or arg_name == "name":
+                ws_id, _org, _own = self._resolve_scope()
+                try:
+                    from openprogram.extensions.skills.loader import list_skills
+
+                    candidates = [s.name for s in list_skills(workspace_id=ws_id)]
+                except Exception:
+                    candidates = []
+            elif "workspace_id" in uri or arg_name == "workspace_id":
+                ws_id, _org, _own = self._resolve_scope()
+                candidates = [ws_id or "default"]
+        else:
+            raise _mcp_error(-32602, f"unsupported completion ref type: {ref_type!r}")
+
+        matches = [c for c in dict.fromkeys(candidates) if c.startswith(prefix)]
+        capped = matches[:100]
+        return {
+            "completion": {
+                "values": capped,
+                "total": len(matches),
+                "hasMore": len(matches) > len(capped),
+            }
+        }
+
+    def set_logging_level(self, level: str) -> str:
+        norm = str(level or "").strip().lower()
+        allowed = {"debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"}
+        if norm not in allowed:
+            raise _mcp_error(-32602, f"invalid MCP logging level: {level!r}")
+        self._logging_level = norm
+        return norm
 
     async def tool_call(
         self,

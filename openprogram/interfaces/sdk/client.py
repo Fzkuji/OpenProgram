@@ -3214,11 +3214,158 @@ class AsyncOpenProgram:
         params: dict[str, Any] = {"message": msg}
         if metadata is not None:
             params["metadata"] = dict(metadata)
+        res = await self._a2a_rpc("message/send", params)
+        return res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else (res if isinstance(res, dict) else {})
+
+    async def _a2a_rpc(self, method: str, params: dict[str, Any]) -> Any:
         connection = await self._connected()
         res = await connection.http(
             "POST",
             "/a2a",
-            body={"jsonrpc": "2.0", "id": "sdk-1", "method": "message/send", "params": params},
+            body={
+                "jsonrpc": "2.0",
+                "id": f"sdk-{uuid.uuid4().hex[:8]}",
+                "method": method,
+                "params": params,
+            },
+        )
+        if isinstance(res, dict) and res.get("error") is not None:
+            err = res["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            code = str(err.get("code") or "a2a_rpc_error") if isinstance(err, dict) else "a2a_rpc_error"
+            raise RequestError(str(msg or "A2A RPC error"), status=400, code=code, payload=res)
+        return res
+
+    async def _stream_a2a_sse(self, method: str, params: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        import json
+        import time
+        import httpx
+        from openprogram.state.trace_context import current_traceparent
+
+        connection = await self._connected()
+        url = f"{connection.endpoint.origin.rstrip('/')}/a2a"
+        hdrs = {
+            "Authorization": f"Bearer {connection.endpoint.token}",
+            "Accept": "text/event-stream",
+        }
+        if tp := current_traceparent():
+            hdrs["traceparent"] = tp
+        req = {
+            "jsonrpc": "2.0",
+            "id": f"sdk-{uuid.uuid4().hex[:8]}",
+            "method": method,
+            "params": params,
+        }
+        deadline = time.monotonic() + 120.0
+        events_seen = 0
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(None, connect=10.0),
+            follow_redirects=False,
+        ) as client:
+            async with client.stream("POST", url, headers=hdrs, json=req) as resp:
+                if resp.status_code >= 400:
+                    body = await resp.aread()
+                    raise RequestError(
+                        f"A2A stream HTTP {resp.status_code}: {body.decode('utf-8', errors='replace')[:256]}",
+                        status=resp.status_code,
+                        code="a2a_stream_http_error",
+                    )
+                async for line in resp.aiter_lines():
+                    if time.monotonic() > deadline:
+                        raise RequestError("A2A stream exceeded timeout", status=504, code="a2a_stream_timeout")
+                    if len(line.encode("utf-8")) > 1_048_576:
+                        raise RequestError("A2A SSE frame exceeded size limit", status=502, code="a2a_stream_frame_too_large")
+                    clean = line.strip()
+                    if not clean.startswith("data:"):
+                        continue
+                    data_str = clean[5:].strip()
+                    if not data_str:
+                        continue
+                    events_seen += 1
+                    if events_seen > 10_000:
+                        raise RequestError("A2A stream exceeded event limit", status=502, code="a2a_stream_overflow")
+                    try:
+                        parsed = json.loads(data_str)
+                    except ValueError as exc:
+                        raise RequestError(f"invalid A2A SSE JSON frame: {exc}", status=502, code="a2a_stream_parse_error") from exc
+                    if isinstance(parsed, dict):
+                        if parsed.get("error") is not None:
+                            err = parsed["error"]
+                            msg = err.get("message") if isinstance(err, dict) else str(err)
+                            code = str(err.get("code") or "a2a_rpc_error") if isinstance(err, dict) else "a2a_rpc_error"
+                            raise RequestError(str(msg or "A2A stream error"), status=400, code=code, payload=parsed)
+                        if "result" in parsed and isinstance(parsed["result"], dict):
+                            yield parsed["result"]
+
+    async def stream_a2a_message(
+        self,
+        text: str,
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream A2A ``message/stream`` status/artifact events as async dicts."""
+        msg: dict[str, Any] = {
+            "role": "user",
+            "parts": [{"kind": "text", "text": str(text)}],
+        }
+        if context_id is not None:
+            msg["contextId"] = context_id
+        if task_id is not None:
+            msg["taskId"] = task_id
+        params: dict[str, Any] = {"message": msg}
+        if metadata is not None:
+            params["metadata"] = dict(metadata)
+        async for ev_item in self._stream_a2a_sse("message/stream", params):
+            yield ev_item
+
+    async def resubscribe_a2a_task(self, task_id: str) -> AsyncIterator[dict[str, Any]]:
+        """Resubscribe to SSE events for an active A2A task (``tasks/resubscribe``)."""
+        async for ev_item in self._stream_a2a_sse("tasks/resubscribe", {"id": task_id}):
+            yield ev_item
+
+    async def set_a2a_push_config(
+        self,
+        task_id: str,
+        push_notification_config: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Configure webhook push notifications for an A2A task."""
+        res = await self._a2a_rpc(
+            "tasks/pushNotificationConfig/set",
+            {"id": task_id, "pushNotificationConfig": dict(push_notification_config)},
+        )
+        return res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else (res if isinstance(res, dict) else {})
+
+    async def get_a2a_push_config(
+        self,
+        task_id: str,
+        *,
+        config_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch an A2A task push notification configuration."""
+        params: dict[str, Any] = {"id": task_id}
+        if config_id is not None:
+            params["pushNotificationConfigId"] = config_id
+        res = await self._a2a_rpc("tasks/pushNotificationConfig/get", params)
+        return res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else (res if isinstance(res, dict) else {})
+
+    async def list_a2a_push_configs(self, task_id: str) -> list[dict[str, Any]]:
+        """List push notification configurations for an A2A task."""
+        res = await self._a2a_rpc("tasks/pushNotificationConfig/list", {"id": task_id})
+        if isinstance(res, dict):
+            inner = res.get("result")
+            if isinstance(inner, list):
+                return list(inner)
+            if isinstance(inner, dict) and isinstance(inner.get("configs"), list):
+                return list(inner["configs"])
+        return []
+
+    async def delete_a2a_push_config(self, task_id: str, config_id: str) -> dict[str, Any]:
+        """Delete an A2A task push notification configuration."""
+        res = await self._a2a_rpc(
+            "tasks/pushNotificationConfig/delete",
+            {"id": task_id, "pushNotificationConfigId": config_id},
         )
         return res.get("result") if isinstance(res, dict) and isinstance(res.get("result"), dict) else (res if isinstance(res, dict) else {})
 

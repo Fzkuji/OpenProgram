@@ -14,6 +14,7 @@ import uuid
 import math
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
@@ -92,9 +93,77 @@ def _revision(state: dict | None) -> str | None:
 class DocumentHistory:
     """A durable, paginated metadata index referring to shared transaction blobs."""
 
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, *, relational=None):
         from openprogram.state.paths import get_state_dir
+        from openprogram.state.relational import (
+            SchemaMigration,
+            configured_relational_dialect,
+            open_relational_store,
+        )
+
         self.root = Path(root) if root is not None else get_state_dir() / "project-file-history"
+        if relational is None and configured_relational_dialect() == "postgres":
+            relational = open_relational_store("document_history", self.root / "history.sqlite3")
+        self._rel = relational
+        self._is_pg = bool(self._rel is not None and self._rel.dialect == "postgres")
+        if self._rel is not None:
+            self._rel.apply_migrations(
+                "document_history",
+                [
+                    SchemaMigration(
+                        version=1,
+                        description="create document history tables",
+                        sql_sqlite="""
+                            CREATE TABLE IF NOT EXISTS operations (
+                                operation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+                                path TEXT NOT NULL, request_key TEXT NOT NULL,
+                                fingerprint TEXT NOT NULL, group_id TEXT NOT NULL,
+                                result_json TEXT, UNIQUE(project_id, path, request_key));
+                            CREATE TABLE IF NOT EXISTS groups (
+                                sequence INTEGER PRIMARY KEY AUTOINCREMENT, version_id TEXT UNIQUE NOT NULL,
+                                project_id TEXT NOT NULL, path TEXT NOT NULL, editor_id TEXT NOT NULL,
+                                started REAL NOT NULL, updated REAL NOT NULL, closed INTEGER NOT NULL,
+                                first_op TEXT NOT NULL, last_op TEXT NOT NULL);
+                            CREATE INDEX IF NOT EXISTS group_path ON groups(project_id,path,sequence DESC);
+                            CREATE TABLE IF NOT EXISTS model_versions (
+                                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                                version_id TEXT UNIQUE NOT NULL, project_id TEXT NOT NULL,
+                                path TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                                original_path TEXT NOT NULL, started REAL NOT NULL, entry_json TEXT NOT NULL);
+                            CREATE INDEX IF NOT EXISTS model_version_path ON model_versions(project_id,path,started);
+                            CREATE TABLE IF NOT EXISTS model_backfills (
+                                project_id TEXT PRIMARY KEY, queue_json TEXT NOT NULL,
+                                status TEXT NOT NULL, issues INTEGER NOT NULL DEFAULT 0);
+                        """,
+                        sql_postgres="""
+                            CREATE TABLE IF NOT EXISTS operations (
+                                operation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+                                path TEXT NOT NULL, request_key TEXT NOT NULL,
+                                fingerprint TEXT NOT NULL, group_id TEXT NOT NULL,
+                                result_json TEXT, UNIQUE(project_id, path, request_key));
+                            CREATE TABLE IF NOT EXISTS groups (
+                                sequence BIGSERIAL PRIMARY KEY, version_id TEXT UNIQUE NOT NULL,
+                                project_id TEXT NOT NULL, path TEXT NOT NULL, editor_id TEXT NOT NULL,
+                                started DOUBLE PRECISION NOT NULL, updated DOUBLE PRECISION NOT NULL, closed INTEGER NOT NULL,
+                                first_op TEXT NOT NULL, last_op TEXT NOT NULL);
+                            CREATE INDEX IF NOT EXISTS group_path ON groups(project_id,path,sequence DESC);
+                            CREATE TABLE IF NOT EXISTS model_versions (
+                                sequence BIGSERIAL PRIMARY KEY,
+                                version_id TEXT UNIQUE NOT NULL, project_id TEXT NOT NULL,
+                                path TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                                original_path TEXT NOT NULL, started DOUBLE PRECISION NOT NULL, entry_json TEXT NOT NULL);
+                            CREATE INDEX IF NOT EXISTS model_version_path ON model_versions(project_id,path,started);
+                            CREATE TABLE IF NOT EXISTS model_backfills (
+                                project_id TEXT PRIMARY KEY, queue_json TEXT NOT NULL,
+                                status TEXT NOT NULL, issues INTEGER NOT NULL DEFAULT 0);
+                        """,
+                    )
+                ],
+            )
+
+    def _commit_db(self, db: Any) -> None:
+        if self._rel is None:
+            db.commit()
 
     def _dir(self, project_id: str, relative: str) -> Path:
         return self.root / hashlib.sha256(project_id.encode()).hexdigest() / hashlib.sha256(relative.encode()).hexdigest()
@@ -104,6 +173,15 @@ class DocumentHistory:
 
     @contextmanager
     def _database(self):
+        if self._rel is not None:
+            try:
+                with self._rel.transaction():
+                    yield self._rel
+            except Exception as exc:
+                if isinstance(exc, DocumentHistoryError):
+                    raise
+                raise DocumentHistoryError("document history index is unavailable", "HISTORY_CORRUPT") from exc
+            return
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with registry_file_lock(self.root, "documents"):
             db = sqlite3.connect(self.root / "history.sqlite3", timeout=15.0)
@@ -246,7 +324,7 @@ class DocumentHistory:
             # autosave must not hide the previous confirmed group's after version.
             db.execute("INSERT INTO groups(version_id,project_id,path,editor_id,started,updated,closed,first_op,last_op) VALUES(?,?,?,?,?,?,?,?,?)",
                        (group_id, project_id, relative, editor_id, now, now, int(close), operation_id, operation_id))
-            db.commit()  # Intent locator is durable before any target mutation.
+            self._commit_db(db)  # Intent locator is durable before any target mutation.
             with tempfile.TemporaryDirectory(prefix="document-", dir=self.root) as staging:
                 source = Path(staging) / "content"
                 with source.open("xb") as handle:
@@ -264,7 +342,7 @@ class DocumentHistory:
                 db.execute("UPDATE operations SET group_id=? WHERE operation_id=?",
                            (previous["version_id"], operation_id))
                 db.execute("DELETE FROM groups WHERE version_id=?", (group_id,))
-                db.commit()
+                self._commit_db(db)
             row = db.execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
             return self._operation_result(db, row)
 
@@ -283,7 +361,7 @@ class DocumentHistory:
             result["error"] = result.get("error") or "document publication did not complete"
         if status in {"committed", "aborted", "rolled_back", "recovery_required"}:
             db.execute("UPDATE operations SET result_json=? WHERE operation_id=?", (json.dumps(result), operation["operation_id"]))
-            db.commit()
+            self._commit_db(db)
         return result
 
     @staticmethod
@@ -353,7 +431,7 @@ class DocumentHistory:
                 db.executemany("""INSERT INTO model_versions
                     (version_id,project_id,path,session_id,turn_id,original_path,started,entry_json)
                     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(version_id) DO UPDATE SET entry_json=excluded.entry_json""", values)
-                db.commit()
+                self._commit_db(db)
 
     def backfill_project(self, project_id: str, *, limit: int = 20) -> dict:
         """Resume a bounded manifest batch over a captured project registry list."""
@@ -391,7 +469,7 @@ class DocumentHistory:
             with self._database() as db:
                 db.execute("INSERT OR IGNORE INTO model_backfills VALUES(?,?,?,?)",
                            (project_id, json.dumps(queue), "partial", issues))
-                db.commit()
+                self._commit_db(db)
         remaining = max(1, min(int(limit), 100))
         from openprogram.state.store.snapshot.checkpoint.paths import session_backup_root, turn_manifest_path
         from openprogram.state.store.snapshot.checkpoint import manifest
@@ -431,7 +509,7 @@ class DocumentHistory:
         with self._database() as db:
             db.execute("UPDATE model_backfills SET queue_json=?, status=?, issues=? WHERE project_id=?",
                        (json.dumps(queue), status, issues, project.id))
-            db.commit()
+            self._commit_db(db)
         return {"state": status, "unavailable_count": issues}
 
     def _model_entry(self, row) -> dict | None:
@@ -496,9 +574,9 @@ class DocumentHistory:
             id_key = last["id"] if last else "~"
             with self._database() as db:
                 rows = db.execute("""SELECT version_id,started,kind FROM (
-                    SELECT version_id,started,'manual' kind FROM groups WHERE project_id=? AND path=? AND sequence<=?
-                    UNION ALL SELECT version_id,started,'model' kind FROM model_versions WHERE project_id=? AND path=? AND sequence<=?
-                    ) WHERE started < ? OR (started=? AND version_id<?)
+                    SELECT version_id,started,'manual' AS kind FROM groups WHERE project_id=? AND path=? AND sequence<=?
+                    UNION ALL SELECT version_id,started,'model' AS kind FROM model_versions WHERE project_id=? AND path=? AND sequence<=?
+                    ) AS combined WHERE started < ? OR (started=? AND version_id<?)
                     ORDER BY started DESC,version_id DESC LIMIT ? OFFSET ?""",
                     (project_id, relative, caps["manual"], project_id, relative, caps["model"],
                      time_key, time_key, id_key, limit + 1, offset)).fetchall()

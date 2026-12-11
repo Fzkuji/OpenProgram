@@ -27,7 +27,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -299,13 +299,20 @@ _HOURLY_GROUP_EXPR = {
 # One event's sums, as usage_events rows add up: a row written before the
 # recorder counted cached tokens in its total (DeepSeek: cache reads above the
 # "total") reads as the sum of its parts, the larger of the two.
+_TOTAL_TOKENS_EXPR = (
+    "CASE WHEN COALESCE(total_tokens, 0) >= ("
+    "COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
+    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)) "
+    "THEN COALESCE(total_tokens, 0) ELSE ("
+    "COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
+    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0)) END"
+)
 _EVENT_SUMS = (
     "SUM(input_tokens) AS input_tokens, "
     "SUM(output_tokens) AS output_tokens, "
     "SUM(cache_read_tokens) AS cache_read_tokens, "
     "SUM(cache_write_tokens) AS cache_write_tokens, "
-    "SUM(MAX(COALESCE(total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
-    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))) AS total_tokens, "
+    f"SUM({_TOTAL_TOKENS_EXPR}) AS total_tokens, "
     "SUM(cost_total) AS cost_total, "
     "SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS unknown_cost_events, "
     "COUNT(*) AS events"
@@ -320,11 +327,169 @@ _HOURLY_FILL = (
     "CAST(ts / 3600 AS INTEGER), model_id, provider, call_kind, call_label, credential_id, "
     "COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
     "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_write_tokens), 0), "
-    "SUM(MAX(COALESCE(total_tokens, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) "
-    "+ COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))), "
+    f"SUM({_TOTAL_TOKENS_EXPR}), "
     "COALESCE(SUM(cost_total), 0), "
     "SUM(CASE WHEN COALESCE(cost_source, 'unknown') = 'unknown' THEN 1 ELSE 0 END), COUNT(*)"
 )
+_POSTGRES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS usage_events (
+    event_id        TEXT PRIMARY KEY,
+    ts              DOUBLE PRECISION NOT NULL,
+    session_id      TEXT,
+    parent_session_id TEXT,
+    agent_id        TEXT,
+    call_kind       TEXT NOT NULL,
+    call_label      TEXT,
+    origin_pid      BIGINT,
+    provider        TEXT NOT NULL,
+    api             TEXT,
+    model_id        TEXT NOT NULL,
+    input_tokens    BIGINT NOT NULL DEFAULT 0,
+    output_tokens   BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens  BIGINT NOT NULL DEFAULT 0,
+    cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+    total_tokens    BIGINT NOT NULL DEFAULT 0,
+    cost_total      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cost_input      DOUBLE PRECISION,
+    cost_output     DOUBLE PRECISION,
+    cost_cache_read DOUBLE PRECISION,
+    cost_cache_write DOUBLE PRECISION,
+    cost_source     TEXT,
+    token_source    TEXT,
+    schema_version  INTEGER NOT NULL DEFAULT 1,
+    job_id          TEXT,
+    budget_scope_id TEXT,
+    reservation_id  TEXT,
+    request_id      TEXT,
+    goal_id         TEXT,
+    goal_revision   BIGINT,
+    goal_session_id TEXT,
+    execution_id    TEXT,
+    tokens_known    INTEGER NOT NULL DEFAULT 1,
+    first_token_ms  BIGINT,
+    first_text_ms   BIGINT,
+    prefix_hash     TEXT,
+    break_at        BIGINT,
+    break_cause     TEXT,
+    expected        TEXT,
+    credential_id   TEXT,
+    principal_id    TEXT,
+    tenant_id       TEXT,
+    org_id          TEXT,
+    workspace_id    TEXT,
+    billing_mode    TEXT DEFAULT 'platform',
+    base_cost_total DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS ix_usage_ts ON usage_events(ts);
+CREATE INDEX IF NOT EXISTS ix_usage_model_ts ON usage_events(model_id, ts);
+CREATE INDEX IF NOT EXISTS ix_usage_session ON usage_events(session_id);
+CREATE INDEX IF NOT EXISTS ix_usage_kind_ts ON usage_events(call_kind, ts);
+CREATE INDEX IF NOT EXISTS ix_usage_job ON usage_events(job_id);
+CREATE INDEX IF NOT EXISTS ix_usage_goal ON usage_events(goal_session_id, goal_id);
+CREATE INDEX IF NOT EXISTS ix_usage_execution ON usage_events(execution_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_usage_request ON usage_events(request_id) WHERE request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_usage_reservation ON usage_events(reservation_id);
+CREATE INDEX IF NOT EXISTS ix_usage_budget_scope ON usage_events(budget_scope_id);
+CREATE INDEX IF NOT EXISTS ix_usage_principal ON usage_events(principal_id);
+CREATE INDEX IF NOT EXISTS ix_usage_workspace ON usage_events(workspace_id);
+CREATE INDEX IF NOT EXISTS ix_usage_org ON usage_events(org_id);
+CREATE INDEX IF NOT EXISTS ix_usage_billing_mode ON usage_events(billing_mode);
+CREATE TABLE IF NOT EXISTS usage_hourly (
+    hour BIGINT NOT NULL,
+    model_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    call_kind TEXT NOT NULL,
+    call_label TEXT,
+    credential_id TEXT,
+    input_tokens BIGINT NOT NULL,
+    output_tokens BIGINT NOT NULL,
+    cache_read_tokens BIGINT NOT NULL,
+    cache_write_tokens BIGINT NOT NULL,
+    total_tokens BIGINT NOT NULL,
+    cost_total DOUBLE PRECISION NOT NULL,
+    unknown_cost_events BIGINT NOT NULL,
+    events BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_derived (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS prefix_baselines (
+    lane TEXT PRIMARY KEY,
+    family TEXT,
+    session_id TEXT,
+    ts DOUBLE PRECISION NOT NULL,
+    fingerprint_json TEXT NOT NULL,
+    cache_read BIGINT,
+    expected TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_prefix_baselines_session ON prefix_baselines(session_id);
+CREATE TABLE IF NOT EXISTS usage_requests (
+    request_id TEXT PRIMARY KEY,
+    goal_session_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
+    goal_revision INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('prepared','started','settled','released')),
+    metadata_json TEXT NOT NULL,
+    receipt_json TEXT,
+    observed_json TEXT,
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_requests_goal ON usage_requests(goal_session_id, goal_id);
+CREATE TABLE IF NOT EXISTS route_events (
+    event_id TEXT PRIMARY KEY,
+    ts DOUBLE PRECISION NOT NULL,
+    session_id TEXT,
+    parent_session_id TEXT,
+    from_provider TEXT NOT NULL,
+    from_model TEXT NOT NULL,
+    to_provider TEXT NOT NULL,
+    to_model TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_route_events_ts ON route_events(ts);
+CREATE TABLE IF NOT EXISTS probe_events (
+    event_id TEXT PRIMARY KEY,
+    ts DOUBLE PRECISION NOT NULL,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    status INTEGER,
+    elapsed_ms INTEGER NOT NULL,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_probe_events_ts ON probe_events(ts);
+CREATE TABLE IF NOT EXISTS quota_snapshots (
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    limit_key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    used DOUBLE PRECISION, lim DOUBLE PRECISION, remaining DOUBLE PRECISION, used_fraction DOUBLE PRECISION,
+    window_minutes INTEGER, resets_at DOUBLE PRECISION,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fetched_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (provider, account, limit_key)
+);
+CREATE TABLE IF NOT EXISTS quota_samples (
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    limit_key TEXT NOT NULL,
+    ts DOUBLE PRECISION NOT NULL,
+    remaining DOUBLE PRECISION,
+    used_fraction DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS ix_quota_samples ON quota_samples(provider, account, limit_key, ts);
+CREATE TABLE IF NOT EXISTS quota_reads (
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    read_at DOUBLE PRECISION,
+    status INTEGER,
+    error TEXT,
+    held_until DOUBLE PRECISION,
+    failure_read_at DOUBLE PRECISION,
+    PRIMARY KEY (provider, account)
+);
+"""
 _METRICS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
             "total_tokens", "cost_total", "unknown_cost_events", "events")
 
@@ -407,15 +572,21 @@ class UsageLedger:
     def __init__(self, db_path: Optional[Path] = None) -> None:
         self._explicit_path = db_path
         self._lock = threading.RLock()
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: Any = None
         self._conn_pid: Optional[int] = None
+        self._rel: Any = None
         self._after_commit: list[Callable[[], Any]] = []
         self._run_tables: Any = None
         # The reader answers for accounting while the run tables are held, so
         # its lock is never held while waiting for any other.
         self._reader_lock = threading.Lock()
-        self._reader: Optional[sqlite3.Connection] = None
+        self._reader: Any = None
         self._reader_pid: Optional[int] = None
+
+    def _is_postgres(self) -> bool:
+        from openprogram.state.relational import configured_relational_dialect
+
+        return self._explicit_path is None and configured_relational_dialect() == "postgres"
 
     # connection (per-process; reopened after fork)
 
@@ -425,9 +596,20 @@ class UsageLedger:
         from openprogram.state.paths import get_usage_db_path
         return get_usage_db_path()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> Any:
         # A connection can't cross a fork; reopen if the pid changed so a
         # Agent method subprocess gets its own handle to the shared db.
+        if self._is_postgres():
+            if self._rel is not None and self._conn_pid == os.getpid():
+                return self._rel
+            from openprogram.state.relational import open_relational_store
+
+            rel = open_relational_store("usage_ledger", self._path())
+            rel.executescript(_POSTGRES_SCHEMA)
+            self._rel = rel
+            self._conn = rel
+            self._conn_pid = os.getpid()
+            return rel
         if self._conn is not None and self._conn_pid == os.getpid():
             return self._conn
         path = self._path()
@@ -540,6 +722,19 @@ class UsageLedger:
         """
         with self._lock:
             conn = self._connect()
+            if self._rel is not None and conn is self._rel:
+                self._after_commit = []
+                try:
+                    with self._rel.transaction():
+                        yield conn
+                except Exception:
+                    self._after_commit = []
+                    raise
+                else:
+                    work, self._after_commit = self._after_commit, []
+                    for step in work:
+                        step()
+                return
             conn.execute("BEGIN IMMEDIATE")
             self._after_commit = []
             try:
@@ -578,7 +773,11 @@ class UsageLedger:
         with self._lock:
             self._connect()
 
-    def _accounting_rows(self, sql: str, parameters: tuple) -> list[sqlite3.Row]:
+    def _accounting_rows(self, sql: str, parameters: tuple) -> list[Any]:
+        if self._is_postgres():
+            with self._lock:
+                rel = self._connect()
+            return rel.fetchall(sql, parameters)
         with self._reader_lock:
             if self._reader is None or self._reader_pid != os.getpid():
                 self._reader = sqlite3.connect(
@@ -615,11 +814,17 @@ class UsageLedger:
         """Run-table rows still in this file, by table; None once they are gone."""
         with self._lock:
             conn = self._connect()
-            marks = ", ".join("?" for _ in MOVED_TABLES)
-            present = {str(row[0]) for row in sqlite3.Connection.execute(
-                conn, f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({marks})",
-                MOVED_TABLES,
-            )}
+            if self._rel is not None and conn is self._rel:
+                present = {
+                    t for t in MOVED_TABLES
+                    if (r := conn.fetchone("SELECT to_regclass(?)", (t,))) is not None and r[0] is not None
+                }
+            else:
+                marks = ", ".join("?" for _ in MOVED_TABLES)
+                present = {str(row[0]) for row in conn.execute(
+                    f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({marks})",
+                    MOVED_TABLES,
+                )}
             if not present:
                 return None
             return {
@@ -630,6 +835,11 @@ class UsageLedger:
     def drop_stored_run_tables(self) -> None:
         with self._lock:
             conn = self._connect()
+            if self._rel is not None and conn is self._rel:
+                with self._rel.transaction():
+                    for table in MOVED_TABLES:
+                        conn.execute(f"DROP TABLE IF EXISTS {table}")
+                return
             conn.execute("BEGIN IMMEDIATE")
             try:
                 for table in MOVED_TABLES:
@@ -796,7 +1006,18 @@ class UsageLedger:
                     WHERE goal_session_id = ? AND goal_id = ? AND state = 'started' AND receipt_json IS NOT NULL""",
                     (session_id, goal_id)).fetchall():
                 self.flush_request(conn, pending)
-            row = conn.execute("""
+            row_sql = (
+                """
+                SELECT COALESCE(SUM(COALESCE(e.total_tokens, (r.observed_json::jsonb ->> 'total_tokens')::BIGINT, 0)), 0) AS tokens,
+                       COALESCE(SUM(COALESCE(e.cost_total, (r.observed_json::jsonb ->> 'cost_total')::DOUBLE PRECISION, 0)), 0) AS cost,
+                       COALESCE(SUM(CASE WHEN e.event_id IS NULL OR e.tokens_known = 0 THEN 1 ELSE 0 END), 0) AS unknown_tokens,
+                       COALESCE(SUM(CASE WHEN e.event_id IS NULL OR e.cost_source = 'unknown' THEN 1 ELSE 0 END), 0) AS unknown_cost,
+                       COUNT(*) AS requests
+                FROM usage_requests r LEFT JOIN usage_events e ON e.request_id = r.request_id
+                WHERE r.goal_session_id = ? AND r.goal_id = ? AND r.state IN ('started','settled')
+                """
+                if self._is_postgres()
+                else """
                 SELECT COALESCE(SUM(COALESCE(e.total_tokens, json_extract(r.observed_json, '$.total_tokens'), 0)), 0) AS tokens,
                        COALESCE(SUM(COALESCE(e.cost_total, json_extract(r.observed_json, '$.cost_total'), 0)), 0) AS cost,
                        COALESCE(SUM(CASE WHEN e.event_id IS NULL OR e.tokens_known = 0 THEN 1 ELSE 0 END), 0) AS unknown_tokens,
@@ -804,7 +1025,9 @@ class UsageLedger:
                        COUNT(*) AS requests
                 FROM usage_requests r LEFT JOIN usage_events e ON e.request_id = r.request_id
                 WHERE r.goal_session_id = ? AND r.goal_id = ? AND r.state IN ('started','settled')
-            """, (session_id, goal_id)).fetchone()
+                """
+            )
+            row = conn.execute(row_sql, (session_id, goal_id)).fetchone()
         return {"total_tokens": row["tokens"], "cost_usd": row["cost"],
                 "tokens_known": row["unknown_tokens"] == 0, "cost_known": row["unknown_cost"] == 0,
                 "unknown_token_requests": row["unknown_tokens"], "unknown_cost_requests": row["unknown_cost"],
@@ -831,7 +1054,8 @@ class UsageLedger:
         rows instead of every call."""
         group_by = [g for g in (group_by or []) if g in _GROUP_EXPR]
         filters = {col: val for col, val in (filters or {}).items() if col in _COLUMNS}
-        hourly = (execution_ids is None and all(g in _HOURLY_GROUP_EXPR for g in group_by)
+        hourly = (not self._is_postgres() and execution_ids is None
+                  and all(g in _HOURLY_GROUP_EXPR for g in group_by)
                   and all(col in _HOURLY_GROUP_EXPR for col in filters))
         parts: list[tuple[str, list]] = []
         if hourly:
@@ -850,16 +1074,20 @@ class UsageLedger:
 
         with self._lock:
             conn = self._connect()
-            # One snapshot across the parts, so an event written meanwhile
-            # counts in all of them or none.
-            opened = not conn.in_transaction and len(parts) > 1
-            if opened:
-                conn.execute("BEGIN")
-            try:
-                results = [conn.execute(sql, params).fetchall() for sql, params in parts]
-            finally:
+            if self._rel is not None and conn is self._rel:
+                with self._rel.transaction():
+                    results = [conn.execute(sql, params).fetchall() for sql, params in parts]
+            else:
+                # One snapshot across the parts, so an event written meanwhile
+                # counts in all of them or none.
+                opened = not conn.in_transaction and len(parts) > 1
                 if opened:
-                    conn.commit()
+                    conn.execute("BEGIN")
+                try:
+                    results = [conn.execute(sql, params).fetchall() for sql, params in parts]
+                finally:
+                    if opened:
+                        conn.commit()
 
         sums: dict[tuple, list] = {}
         if not group_by:
@@ -901,7 +1129,7 @@ class UsageLedger:
         where, params = [], []
         if execution_ids is not None:
             ids = tuple(execution_ids)
-            where.append(f"execution_id IN ({', '.join('?' for _ in ids)})" if ids else "0")
+            where.append(f"execution_id IN ({', '.join('?' for _ in ids)})" if ids else "1 = 0")
             params.extend(ids)
         if since is not None:
             where.append("ts >= ?")
@@ -1024,14 +1252,16 @@ class UsageLedger:
         import uuid
         now = time.time() if ts is None else ts
         with self._lock:
-            conn = self._connect()
-            conn.execute("DELETE FROM probe_events WHERE ts < ?", (now - PROBE_EVENTS_KEPT_S,))
-            conn.execute(
-                "INSERT INTO probe_events (event_id, ts, provider, kind, method, url, "
-                "status, elapsed_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (uuid.uuid4().hex, now, provider, kind, method, url, status, elapsed_ms, error),
-            )
-            conn.commit()
+            tx = self._rel.transaction() if self._rel is not None else nullcontext()
+            with tx:
+                conn = self._connect()
+                conn.execute("DELETE FROM probe_events WHERE ts < ?", (now - PROBE_EVENTS_KEPT_S,))
+                conn.execute(
+                    "INSERT INTO probe_events (event_id, ts, provider, kind, method, url, "
+                    "status, elapsed_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (uuid.uuid4().hex, now, provider, kind, method, url, status, elapsed_ms, error),
+                )
+                conn.commit()
 
     def probe_events(
         self, *, since: float, provider: Optional[str] = None, limit: int = 50
@@ -1061,27 +1291,35 @@ class UsageLedger:
             return
         columns = ", ".join(_QUOTA_FIELDS)
         marks = ", ".join("?" for _ in _QUOTA_FIELDS)
+        upsert_cols = ", ".join(
+            f"{c} = excluded.{c}"
+            for c in _QUOTA_FIELDS
+            if c not in {"provider", "account", "limit_key"}
+        )
         with self._lock:
-            conn = self._connect()
-            now = max(float(row["fetched_at"]) for row in rows)
-            conn.execute("DELETE FROM quota_samples WHERE ts < ?", (now - QUOTA_SAMPLES_KEPT_S,))
-            for row in rows:
-                conn.execute(
-                    f"INSERT OR REPLACE INTO quota_snapshots ({columns}) VALUES ({marks})",
-                    tuple(row.get(name) for name in _QUOTA_FIELDS),
-                )
-                last = conn.execute(
-                    "SELECT MAX(ts) FROM quota_samples WHERE provider = ? AND account = ? AND limit_key = ?",
-                    (row["provider"], row["account"], row["limit_key"]),
-                ).fetchone()[0]
-                if last is None or float(row["fetched_at"]) - float(last) >= QUOTA_SAMPLE_EVERY_S:
+            tx = self._rel.transaction() if self._rel is not None else nullcontext()
+            with tx:
+                conn = self._connect()
+                now = max(float(row["fetched_at"]) for row in rows)
+                conn.execute("DELETE FROM quota_samples WHERE ts < ?", (now - QUOTA_SAMPLES_KEPT_S,))
+                for row in rows:
                     conn.execute(
-                        "INSERT INTO quota_samples (provider, account, limit_key, ts, remaining, used_fraction) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (row["provider"], row["account"], row["limit_key"], row["fetched_at"],
-                         row.get("remaining"), row.get("used_fraction")),
+                        f"INSERT INTO quota_snapshots ({columns}) VALUES ({marks}) "
+                        f"ON CONFLICT (provider, account, limit_key) DO UPDATE SET {upsert_cols}",
+                        tuple(row.get(name) for name in _QUOTA_FIELDS),
                     )
-            conn.commit()
+                    last = conn.execute(
+                        "SELECT MAX(ts) FROM quota_samples WHERE provider = ? AND account = ? AND limit_key = ?",
+                        (row["provider"], row["account"], row["limit_key"]),
+                    ).fetchone()[0]
+                    if last is None or float(row["fetched_at"]) - float(last) >= QUOTA_SAMPLE_EVERY_S:
+                        conn.execute(
+                            "INSERT INTO quota_samples (provider, account, limit_key, ts, remaining, used_fraction) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (row["provider"], row["account"], row["limit_key"], row["fetched_at"],
+                             row.get("remaining"), row.get("used_fraction")),
+                        )
+                conn.commit()
 
     def drop_quota_rows(self, provider: str, account: str, limit_keys: Iterable[str]) -> None:
         """Forget stored limits a newer report of the same source no longer carries."""
@@ -1115,16 +1353,18 @@ class UsageLedger:
         if not names:
             return
         with self._lock:
-            conn = self._connect()
-            conn.execute(
-                "INSERT OR IGNORE INTO quota_reads (provider, account) VALUES (?, ?)", (provider, account),
-            )
-            conn.execute(
-                f"UPDATE quota_reads SET {', '.join(f'{n} = ?' for n in names)} "
-                "WHERE provider = ? AND account = ?",
-                (*(fields[n] for n in names), provider, account),
-            )
-            conn.commit()
+            tx = self._rel.transaction() if self._rel is not None else nullcontext()
+            with tx:
+                conn = self._connect()
+                conn.execute(
+                    "INSERT OR IGNORE INTO quota_reads (provider, account) VALUES (?, ?)", (provider, account),
+                )
+                conn.execute(
+                    f"UPDATE quota_reads SET {', '.join(f'{n} = ?' for n in names)} "
+                    "WHERE provider = ? AND account = ?",
+                    (*(fields[n] for n in names), provider, account),
+                )
+                conn.commit()
 
     def quota_reads(self, provider: str, account: Optional[str] = None) -> list[dict]:
         """The read records of a provider's keys (or of one key)."""

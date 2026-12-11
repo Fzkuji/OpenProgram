@@ -117,6 +117,40 @@ def _collect() -> list[dict]:
         _log.debug("running chat turns not listed", exc_info=True)
 
     try:
+        # Merge remote-worker active run slots when distributed coordination / multi-worker is active.
+        from openprogram.interfaces.server.owner_auth import multi_worker_enabled
+        from openprogram.interfaces.server.server_runtime.run_slots import list_cluster_run_slots
+        from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+        if distributed_coordination_enabled() or multi_worker_enabled():
+            for rec in list_cluster_run_slots(include_local=False):
+                ex_id = rec.get("execution_id")
+                sid = rec.get("session_id")
+                branch_id = rec.get("branch_id")
+                if ex_id and any(i.get("execution_id") == ex_id for i in items):
+                    continue
+                if any(
+                    i.get("kind") == "run"
+                    and i.get("session_id") == sid
+                    and i.get("branch_id") == branch_id
+                    for i in items
+                ):
+                    continue
+                items.append({
+                    "kind": "run",
+                    "id": ex_id or rec.get("op_id") or "",
+                    "session_id": sid,
+                    "execution_id": ex_id,
+                    "label": rec.get("func_name") or "chat",
+                    "status": "running",
+                    "started_at": rec.get("started_at"),
+                    "worker_id": rec.get("worker_id"),
+                    **({"branch_id": branch_id} if branch_id else {}),
+                })
+    except Exception:
+        _log.debug("cluster running chat turns not listed", exc_info=True)
+
+    try:
         # Import the loop package by name: it holds the table of running tool calls.
         import importlib
         _loop = importlib.import_module("openprogram.runtime.agent.loop")
@@ -133,6 +167,27 @@ def _collect() -> list[dict]:
                 "status": "running",
                 "started_at": call.get("started_at"),
             })
+        from openprogram.interfaces.server.owner_auth import multi_worker_enabled
+        from openprogram.runtime.agent.loop.tool_dispatch import list_cluster_running_tool_calls
+        from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+        if distributed_coordination_enabled() or multi_worker_enabled():
+            seen_tool_ids = {i.get("id") for i in items if i.get("kind") == "tool"}
+            for rec in list_cluster_running_tool_calls(include_local=False):
+                cid = rec.get("id")
+                if not cid or cid in seen_tool_ids:
+                    continue
+                items.append({
+                    "kind": "tool",
+                    "id": cid,
+                    "session_id": rec.get("session_id"),
+                    "execution_id": rec.get("execution_id"),
+                    "label": rec.get("label") or rec.get("tool_name") or "tool",
+                    "tool_name": rec.get("tool_name"),
+                    "status": "running",
+                    "started_at": rec.get("started_at"),
+                    "worker_id": rec.get("worker_id"),
+                })
     except Exception:
         # Each source of running items is listed independently; one failing
         # must not empty the list.

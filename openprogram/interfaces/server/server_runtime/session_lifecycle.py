@@ -954,7 +954,11 @@ def _try_reserve_run_locked(session_id: str, msg_id: str, *, kind: str = "reply"
         if conversation_wide_operation(session_id) is not None:
             # A rewind that changes files holds every branch until it ends.
             return False
+        from .run_slots import try_acquire_cluster_run_slot
+
         slot = new_slot(msg_id, kind, scope=scope, key=key)
+        if not try_acquire_cluster_run_slot(session_id, SELECTED, op_id=slot.get("op_id")):
+            return False
         if selected:
             slot["branch_id"] = selected
         state._running_tasks[session_id] = slot
@@ -1005,6 +1009,8 @@ def _activate_run_reservation(session_id: str, msg_id: str, runtime) -> bool:
             task["thread"] = runtime
             task["started_at"] = state.time.time()
             task["last_event_at"] = task["started_at"]
+            if hasattr(state._run_slots, "sync_slot"):
+                state._run_slots.sync_slot(key)
             return True
         task = state._running_tasks.get(session_id)
         if not (task and task.get("_reserved")
@@ -1017,6 +1023,8 @@ def _activate_run_reservation(session_id: str, msg_id: str, runtime) -> bool:
         task.pop("_reserved", None)
         task["started_at"] = state.time.time()
         task["last_event_at"] = task["started_at"]
+        if hasattr(state._run_slots, "sync_slot"):
+            state._run_slots.sync_slot((session_id, SELECTED))
     return True
 
 
@@ -1166,6 +1174,15 @@ def _side_branch_tasks(session_id: str) -> list[dict]:
         durable = []
     for task in durable:
         found.setdefault(task["branch_id"], task)
+    from .run_slots import _cluster_slot_sync_enabled, list_cluster_run_slots
+
+    if _cluster_slot_sync_enabled():
+        for rec in list_cluster_run_slots(include_local=False):
+            if rec.get("session_id") != session_id:
+                continue
+            bid = rec.get("branch_id")
+            if isinstance(bid, str) and bid:
+                found.setdefault(bid, rec)
     return list(found.values())
 
 
@@ -1269,7 +1286,12 @@ def _reserve_branch_slot_locked(session_id: str, branch_id: str, msg_id: str, *,
             return False
         if conversation_wide_operation(session_id) is not None:
             return False
-        state._branch_running_tasks[(session_id, branch_id)] = new_slot(msg_id, kind, scope=scope, key=key)
+        from .run_slots import try_acquire_cluster_run_slot
+
+        slot = new_slot(msg_id, kind, scope=scope, key=key)
+        if not try_acquire_cluster_run_slot(session_id, branch_id, op_id=slot.get("op_id")):
+            return False
+        state._branch_running_tasks[(session_id, branch_id)] = slot
     return True
 
 
@@ -1291,6 +1313,8 @@ def _set_branch_run_execution(session_id: str, msg_id: str, *, execution_id: str
             task["execution_id"] = execution_id
         if status_version is not None:
             task["status_version"] = status_version
+        if hasattr(state._run_slots, "sync_slot"):
+            state._run_slots.sync_slot((session_id, where))
         return where
 
 
@@ -1397,6 +1421,9 @@ def _reselect_slots(session_id: str, left: str | None, entered: str | None):
         home = (outgoing or {}).get("branch_id") or left
         if (outgoing is not None and home and home != entered
                 and (session_id, home) not in state._branch_running_tasks):
+            from .run_slots import try_acquire_cluster_run_slot
+
+            try_acquire_cluster_run_slot(session_id, home, op_id=outgoing.get("op_id"))
             state._running_tasks.pop(session_id, None)
             outgoing["branch_id"] = home
             if not outgoing.get("_reserved") and outgoing.get("thread") is None:
@@ -1409,6 +1436,9 @@ def _reselect_slots(session_id: str, left: str | None, entered: str | None):
         if entered and session_id not in state._running_tasks:
             incoming = state._branch_running_tasks.pop((session_id, entered), None)
             if incoming is not None:
+                from .run_slots import try_acquire_cluster_run_slot
+
+                try_acquire_cluster_run_slot(session_id, SELECTED, op_id=incoming.get("op_id"))
                 incoming["branch_id"] = entered
                 thread = incoming.pop("thread", None)
                 if thread is not None and not incoming.get("_reserved"):

@@ -391,8 +391,13 @@ def resolve_shell(environment: Any = None, *, sandboxed: bool | None = None,
         sandboxed = _sandbox_in_force(policy)
     if not sandboxed:
         return host
-    kind = "wsl-bash" if platform == "win32" else "bash"
-    return ShellProfile(kind, "/bin/bash", "sandbox", sandboxed=True, host=host)
+    if platform == "win32":
+        from openprogram.host._platform import environment as platform_environment
+
+        if platform_environment.windows_wsl_sandbox_reason() is None:
+            return ShellProfile("wsl-bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
+        return ShellProfile(host.kind, host.path, "sandbox", sandboxed=True, host=host)
+    return ShellProfile("bash", "/bin/bash", "sandbox", sandboxed=True, host=host)
 
 
 def msys_path(path: str) -> str:

@@ -90,11 +90,31 @@ class DistributedLockAdapter(Protocol):
 
 @runtime_checkable
 class RateLimitCountersAdapter(Protocol):
-    """Sliding-window atomic counters for multi-worker RPM/TPM/spend limits."""
+    """Sliding-window & atomic token-bucket/concurrency limiters for multi-worker clusters."""
 
     def incr_window(self, bucket_key: str, amount: int = 1, *, window_s: float = 60.0) -> int: ...
 
     def get_window(self, bucket_key: str, *, window_s: float = 60.0) -> int: ...
+
+    def acquire_rate_slot(
+        self, bucket_key: str, *, max_concurrent: int, owner: str, ttl_s: float = 60.0
+    ) -> tuple[bool, int]: ...
+
+    def release_rate_slot(self, bucket_key: str, *, owner: str) -> int: ...
+
+    def check_token_bucket(
+        self, bucket_key: str, *, cost: float = 1.0, capacity: float = 60.0, refill_per_s: float = 1.0
+    ) -> tuple[bool, float, float]: ...
+
+    def window_retry_after(self, bucket_key: str, *, window_s: float = 60.0) -> float: ...
+
+    def reserve_budget_slot(
+        self, bucket_key: str, *, amount: int, limit: int, window_s: float = 60.0
+    ) -> tuple[bool, int, float]: ...
+
+    def settle_budget_slot(
+        self, bucket_key: str, *, reserved: int, actual: int, window_s: float = 60.0
+    ) -> int: ...
 
 
 @runtime_checkable
@@ -196,6 +216,17 @@ class LocalSQLiteStateAdapter:
                 );
                 CREATE INDEX IF NOT EXISTS idx_adapter_counter_buckets_slot
                     ON adapter_counter_buckets(bucket_key, slot);
+                CREATE TABLE IF NOT EXISTS adapter_rate_slots (
+                    bucket_key TEXT NOT NULL,
+                    owner TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    PRIMARY KEY (bucket_key, owner)
+                );
+                CREATE TABLE IF NOT EXISTS adapter_token_buckets (
+                    bucket_key TEXT PRIMARY KEY,
+                    tokens REAL NOT NULL,
+                    last_refill REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS adapter_pubsub (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     channel TEXT NOT NULL,
@@ -482,6 +513,209 @@ class LocalSQLiteStateAdapter:
         )
         return int(row["total"] if row is not None else 0)
 
+    def window_retry_after(self, bucket_key: str, *, window_s: float = 60.0) -> float:
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        min_slot = int(math.floor(now - win))
+        row = self._read_query(
+            lambda conn: conn.execute(
+                "SELECT MIN(slot) AS oldest FROM adapter_counter_buckets WHERE bucket_key = ? AND slot > ?",
+                (bucket_key, min_slot),
+            ).fetchone()
+        )
+        oldest = row["oldest"] if row is not None else None
+        if oldest is None:
+            return 1.0
+        return max(1.0, (float(oldest) + win) - now)
+
+    def reserve_budget_slot(
+        self, bucket_key: str, *, amount: int, limit: int, window_s: float = 60.0
+    ) -> tuple[bool, int, float]:
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        slot = int(math.floor(now))
+        min_slot = int(math.floor(now - win))
+        amt = max(0, int(amount))
+        lim = max(0, int(limit))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "DELETE FROM adapter_counter_buckets WHERE bucket_key = ? AND slot <= ?",
+                    (bucket_key, min_slot),
+                )
+                row = self._conn.execute(
+                    "SELECT COALESCE(SUM(count), 0) AS total, MIN(slot) AS oldest FROM adapter_counter_buckets "
+                    "WHERE bucket_key = ? AND slot > ?",
+                    (bucket_key, min_slot),
+                ).fetchone()
+                cur_total = int(row["total"] if row is not None else 0)
+                if lim > 0 and (cur_total + amt) > lim:
+                    oldest = row["oldest"] if row is not None else None
+                    self._conn.execute("COMMIT")
+                    retry_s = max(1.0, (float(oldest) + win) - now) if oldest is not None else win
+                    return False, max(0, lim - cur_total), retry_s
+                if amt > 0:
+                    self._conn.execute(
+                        """
+                        INSERT INTO adapter_counter_buckets (bucket_key, slot, count)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(bucket_key, slot) DO UPDATE SET count = count + excluded.count
+                        """,
+                        (bucket_key, slot, amt),
+                    )
+                self._conn.execute("COMMIT")
+                new_total = cur_total + amt
+                return True, max(0, lim - new_total) if lim > 0 else 0, 0.0
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def settle_budget_slot(
+        self, bucket_key: str, *, reserved: int, actual: int, window_s: float = 60.0
+    ) -> int:
+        delta = int(actual) - max(0, int(reserved))
+        if delta == 0:
+            return self.get_window(bucket_key, window_s=window_s)
+        if delta > 0:
+            return self.incr_window(bucket_key, delta, window_s=window_s)
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        min_slot = int(math.floor(now - win))
+        to_refund = -delta
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "DELETE FROM adapter_counter_buckets WHERE bucket_key = ? AND slot <= ?",
+                    (bucket_key, min_slot),
+                )
+                rows = self._conn.execute(
+                    "SELECT slot, count FROM adapter_counter_buckets "
+                    "WHERE bucket_key = ? AND slot > ? AND count > 0 ORDER BY slot DESC",
+                    (bucket_key, min_slot),
+                ).fetchall()
+                for row in rows:
+                    if to_refund <= 0:
+                        break
+                    slot_id = int(row["slot"])
+                    cnt = int(row["count"])
+                    if cnt <= to_refund:
+                        self._conn.execute(
+                            "DELETE FROM adapter_counter_buckets WHERE bucket_key = ? AND slot = ?",
+                            (bucket_key, slot_id),
+                        )
+                        to_refund -= cnt
+                    else:
+                        self._conn.execute(
+                            "UPDATE adapter_counter_buckets SET count = ? WHERE bucket_key = ? AND slot = ?",
+                            (cnt - to_refund, bucket_key, slot_id),
+                        )
+                        to_refund = 0
+                tot_row = self._conn.execute(
+                    "SELECT COALESCE(SUM(MAX(0, count)), 0) AS total FROM adapter_counter_buckets "
+                    "WHERE bucket_key = ? AND slot > ?",
+                    (bucket_key, min_slot),
+                ).fetchone()
+                self._conn.execute("COMMIT")
+                return max(0, int(tot_row["total"] if tot_row is not None else 0))
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def acquire_rate_slot(
+        self, bucket_key: str, *, max_concurrent: int, owner: str, ttl_s: float = 60.0
+    ) -> tuple[bool, int]:
+        now = float(self._clock())
+        exp = now + max(1.0, float(ttl_s))
+        cap = max(1, int(max_concurrent))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "DELETE FROM adapter_rate_slots WHERE bucket_key = ? AND expires_at <= ?",
+                    (bucket_key, now),
+                )
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM adapter_rate_slots WHERE bucket_key = ? AND owner != ?",
+                    (bucket_key, owner),
+                ).fetchone()
+                others = int(row["cnt"] if row is not None else 0)
+                if others >= cap:
+                    self._conn.execute("COMMIT")
+                    return False, others
+                self._conn.execute(
+                    "INSERT INTO adapter_rate_slots (bucket_key, owner, expires_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(bucket_key, owner) DO UPDATE SET expires_at = excluded.expires_at",
+                    (bucket_key, owner, exp),
+                )
+                self._conn.execute("COMMIT")
+                return True, others + 1
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def release_rate_slot(self, bucket_key: str, *, owner: str) -> int:
+        now = float(self._clock())
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "DELETE FROM adapter_rate_slots WHERE bucket_key = ? AND (owner = ? OR expires_at <= ?)",
+                    (bucket_key, owner, now),
+                )
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM adapter_rate_slots WHERE bucket_key = ?",
+                    (bucket_key,),
+                ).fetchone()
+                self._conn.execute("COMMIT")
+                return int(row["cnt"] if row is not None else 0)
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def check_token_bucket(
+        self, bucket_key: str, *, cost: float = 1.0, capacity: float = 60.0, refill_per_s: float = 1.0
+    ) -> tuple[bool, float, float]:
+        now = float(self._clock())
+        cap = max(1.0, float(capacity))
+        rate = max(0.0, float(refill_per_s))
+        need = max(0.0, float(cost))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT tokens, last_refill FROM adapter_token_buckets WHERE bucket_key = ?",
+                    (bucket_key,),
+                ).fetchone()
+                if row is None:
+                    toks = cap
+                    last_r = now
+                else:
+                    elapsed = max(0.0, now - float(row["last_refill"]))
+                    toks = min(cap, float(row["tokens"]) + elapsed * rate)
+                    last_r = now
+                if toks >= need:
+                    toks -= need
+                    self._conn.execute(
+                        "INSERT INTO adapter_token_buckets (bucket_key, tokens, last_refill) VALUES (?, ?, ?) "
+                        "ON CONFLICT(bucket_key) DO UPDATE SET tokens = excluded.tokens, last_refill = excluded.last_refill",
+                        (bucket_key, toks, last_r),
+                    )
+                    self._conn.execute("COMMIT")
+                    return True, toks, 0.0
+                self._conn.execute(
+                    "INSERT INTO adapter_token_buckets (bucket_key, tokens, last_refill) VALUES (?, ?, ?) "
+                    "ON CONFLICT(bucket_key) DO UPDATE SET tokens = excluded.tokens, last_refill = excluded.last_refill",
+                    (bucket_key, toks, last_r),
+                )
+                self._conn.execute("COMMIT")
+                retry_s = (need - toks) / rate if rate > 0 else 60.0
+                return False, toks, max(0.05, retry_s)
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
     # -- PubSubReplayAdapter --------------------------------------------------
 
     def head_seq(self, channel: str) -> int:
@@ -723,9 +957,85 @@ end
 return val
 """
 
+_REDIS_ACQUIRE_SLOT_LUA = """
+redis.call('zremrangebyscore', KEYS[1], '-inf', tonumber(ARGV[1]))
+local cur = redis.call('zcard', KEYS[1])
+local existing = redis.call('zscore', KEYS[1], ARGV[2])
+if cur < tonumber(ARGV[3]) or (existing ~= false and existing ~= nil) then
+  redis.call('zadd', KEYS[1], tonumber(ARGV[4]), ARGV[2])
+  redis.call('expire', KEYS[1], tonumber(ARGV[5]))
+  return {1, redis.call('zcard', KEYS[1])}
+end
+return {0, cur}
+"""
+
+_REDIS_RELEASE_SLOT_LUA = """
+redis.call('zrem', KEYS[1], ARGV[1])
+return redis.call('zcard', KEYS[1])
+"""
+
+_REDIS_TOKEN_BUCKET_LUA = """
+local now = tonumber(ARGV[1])
+local cap = tonumber(ARGV[2])
+local rate = tonumber(ARGV[3])
+local cost = tonumber(ARGV[4])
+local raw_t = redis.call('hget', KEYS[1], 'tokens')
+local raw_r = redis.call('hget', KEYS[1], 'last_refill')
+local toks = cap
+if raw_t ~= false and raw_t ~= nil and raw_r ~= false and raw_r ~= nil then
+  local elapsed = math.max(0.0, now - tonumber(raw_r))
+  toks = math.min(cap, tonumber(raw_t) + elapsed * rate)
+end
+local allowed = 0
+if toks >= cost then
+  toks = toks - cost
+  allowed = 1
+end
+redis.call('hset', KEYS[1], 'tokens', tostring(toks), 'last_refill', tostring(now))
+redis.call('expire', KEYS[1], tonumber(ARGV[5]))
+return {allowed, tostring(toks)}
+"""
+
+_REDIS_RESERVE_BUDGET_LUA = """
+local cur = tonumber(redis.call('get', KEYS[1]) or '0')
+local amt = tonumber(ARGV[1])
+local lim = tonumber(ARGV[2])
+local ttl_i = tonumber(ARGV[3])
+if lim > 0 and (cur + amt) > lim then
+  local rem = redis.call('ttl', KEYS[1])
+  if rem < 1 then rem = ttl_i end
+  return {0, math.max(0, lim - cur), rem}
+end
+local val = redis.call('incrby', KEYS[1], amt)
+if redis.call('ttl', KEYS[1]) < 0 then
+  redis.call('expire', KEYS[1], ttl_i)
+end
+return {1, math.max(0, lim - val), 0}
+"""
+
+_REDIS_SETTLE_BUDGET_LUA = """
+local exists = redis.call('exists', KEYS[1])
+if exists == 0 then
+  return 0
+end
+local cur = tonumber(redis.call('get', KEYS[1]) or '0')
+local delta = tonumber(ARGV[1])
+local next_val = math.max(0, cur + delta)
+local pttl = redis.call('pttl', KEYS[1])
+if next_val == cur then
+  return next_val
+end
+if pttl > 0 then
+  redis.call('set', KEYS[1], tostring(next_val), 'PX', pttl)
+else
+  redis.call('set', KEYS[1], tostring(next_val))
+end
+return next_val
+"""
+
 
 class RedisStateAdapter:
-    """Optional Redis-backed KV/lock/counter/pubsub adapter (requires ``redis`` package or injected client)."""
+    """Optional Redis-backed KV/lock/counter/pubsub adapter supporting standalone, Sentinel, Cluster & mTLS."""
 
     def __init__(
         self,
@@ -734,9 +1044,16 @@ class RedisStateAdapter:
         client: Any = None,
         key_prefix: str = "op:",
         clock=time.time,
+        sentinel_hosts: str | None = None,
+        sentinel_master: str | None = None,
+        cluster_nodes: str | None = None,
+        ssl_certfile: str | None = None,
+        ssl_keyfile: str | None = None,
+        ssl_ca_certs: str | None = None,
     ) -> None:
         self._prefix = key_prefix
         self._clock = clock
+        self._topology = "custom" if client is not None else "standalone"
         if client is not None:
             self._client = client
         else:
@@ -746,7 +1063,84 @@ class RedisStateAdapter:
                 raise RuntimeError(
                     "OPENPROGRAM_STATE_BACKEND=redis requires the optional 'redis' package"
                 ) from exc
-            self._client = redis.Redis.from_url(url or os.environ.get("OPENPROGRAM_REDIS_URL", "redis://127.0.0.1:6379/0"))
+            ssl_kw: dict[str, Any] = {}
+            cert = (ssl_certfile if ssl_certfile is not None else os.environ.get("OPENPROGRAM_REDIS_SSL_CERT", "")).strip()
+            keyf = (ssl_keyfile if ssl_keyfile is not None else os.environ.get("OPENPROGRAM_REDIS_SSL_KEY", "")).strip()
+            caf = (ssl_ca_certs if ssl_ca_certs is not None else os.environ.get("OPENPROGRAM_REDIS_SSL_CA", "")).strip()
+            if cert:
+                ssl_kw["ssl_certfile"] = cert
+            if keyf:
+                ssl_kw["ssl_keyfile"] = keyf
+            if caf:
+                ssl_kw["ssl_ca_certs"] = caf
+            if ssl_kw:
+                ssl_kw["ssl"] = True
+
+            s_hosts = (sentinel_hosts if sentinel_hosts is not None else os.environ.get("OPENPROGRAM_REDIS_SENTINEL_HOSTS", "")).strip()
+            s_master = (sentinel_master if sentinel_master is not None else os.environ.get("OPENPROGRAM_REDIS_SENTINEL_MASTER", "")).strip()
+            c_nodes = (cluster_nodes if cluster_nodes is not None else os.environ.get("OPENPROGRAM_REDIS_CLUSTER_NODES", "")).strip()
+            eff_url = (url or os.environ.get("OPENPROGRAM_REDIS_URL", "")).strip()
+            url_auth: dict[str, Any] = {}
+            if eff_url:
+                from urllib.parse import unquote, urlsplit
+
+                parsed_url = urlsplit(eff_url)
+                if parsed_url.username:
+                    url_auth["username"] = unquote(parsed_url.username)
+                if parsed_url.password:
+                    url_auth["password"] = unquote(parsed_url.password)
+                db_str = (parsed_url.path or "").lstrip("/")
+                if db_str.isdigit():
+                    url_auth["db"] = int(db_str)
+
+            def _split_hp(raw_item: str, default_port: int) -> tuple[str, int]:
+                s = raw_item.strip()
+                if s.startswith("[") and "]" in s:
+                    end_idx = s.index("]")
+                    host_part = s[1:end_idx]
+                    rest = s[end_idx + 1 :]
+                    port_part = rest[1:] if rest.startswith(":") else ""
+                    return host_part, (int(port_part) if port_part.isdigit() else default_port)
+                h, _, p_s = s.rpartition(":")
+                return (h.strip("[]") or s.strip("[]"), int(p_s) if p_s.isdigit() else default_port)
+
+            if s_hosts and s_master:
+                from redis.sentinel import Sentinel  # type: ignore[import-not-found]
+
+                parsed_sentinels = [
+                    _split_hp(item, 26379) for item in s_hosts.split(",") if item.strip()
+                ]
+                conn_kw = {**ssl_kw, **url_auth}
+                sent_kw = {**ssl_kw}
+                if "username" in url_auth:
+                    sent_kw["username"] = url_auth["username"]
+                if "password" in url_auth:
+                    sent_kw["password"] = url_auth["password"]
+                sentinel = Sentinel(parsed_sentinels, sentinel_kwargs=sent_kw, **conn_kw)
+                self._client = sentinel.master_for(s_master, **conn_kw)
+                self._topology = "sentinel"
+            elif c_nodes:
+                from redis.cluster import ClusterNode, RedisCluster  # type: ignore[import-not-found]
+
+                nodes = [
+                    ClusterNode(*_split_hp(item, 6379)) for item in c_nodes.split(",") if item.strip()
+                ]
+                cluster_kw = {**ssl_kw}
+                if "username" in url_auth:
+                    cluster_kw["username"] = url_auth["username"]
+                if "password" in url_auth:
+                    cluster_kw["password"] = url_auth["password"]
+                self._client = RedisCluster(startup_nodes=nodes, **cluster_kw)
+                self._topology = "cluster"
+            else:
+                standalone_url = eff_url or "redis://127.0.0.1:6379/0"
+                if ssl_kw and standalone_url.startswith("redis://"):
+                    standalone_url = "rediss://" + standalone_url[len("redis://"):]
+                # Standalone redis_cls.from_url only passes tls params on rediss:// or explicit ssl=True
+                self._client = redis.Redis.from_url(
+                    standalone_url, **{k: v for k, v in ssl_kw.items() if k != "ssl"}
+                )
+                self._topology = "standalone"
 
     def _k(self, namespace: str, key: str) -> str:
         return f"{self._prefix}kv:{namespace}:{key}"
@@ -880,6 +1274,97 @@ class RedisStateAdapter:
         k, _ = self._bucket_key(bucket_key, window_s)
         val = self._client.get(k)
         return int(val) if val is not None else 0
+
+    def window_retry_after(self, bucket_key: str, *, window_s: float = 60.0) -> float:
+        k, win_ttl = self._bucket_key(bucket_key, window_s)
+        ttl_fn = getattr(self._client, "ttl", None)
+        if callable(ttl_fn):
+            rem = int(ttl_fn(k))
+            if rem > 0:
+                return float(min(max(1, rem), max(1, int(window_s))))
+        return float(max(1.0, min(float(window_s), float(win_ttl // 2))))
+
+    def reserve_budget_slot(
+        self, bucket_key: str, *, amount: int, limit: int, window_s: float = 60.0
+    ) -> tuple[bool, int, float]:
+        k, ttl_i = self._bucket_key(bucket_key, window_s)
+        amt = max(0, int(amount))
+        lim = max(0, int(limit))
+        eval_fn = getattr(self._client, "eval", None)
+        if callable(eval_fn):
+            res = eval_fn(_REDIS_RESERVE_BUDGET_LUA, 1, k, amt, lim, ttl_i)
+            return bool(int(res[0])), int(res[1]), (float(res[2]) if not int(res[0]) else 0.0)
+        new_total = self.incr_window(bucket_key, amt, window_s=window_s)
+        if lim > 0 and new_total > lim:
+            self.incr_window(bucket_key, -amt, window_s=window_s)
+            return False, max(0, lim - (new_total - amt)), self.window_retry_after(bucket_key, window_s=window_s)
+        return True, max(0, lim - new_total) if lim > 0 else 0, 0.0
+
+    def settle_budget_slot(
+        self, bucket_key: str, *, reserved: int, actual: int, window_s: float = 60.0
+    ) -> int:
+        delta = int(actual) - max(0, int(reserved))
+        if delta == 0:
+            return self.get_window(bucket_key, window_s=window_s)
+        if delta > 0:
+            return self.incr_window(bucket_key, delta, window_s=window_s)
+        k, _ttl_i = self._bucket_key(bucket_key, window_s)
+        eval_fn = getattr(self._client, "eval", None)
+        if callable(eval_fn):
+            return max(0, int(eval_fn(_REDIS_SETTLE_BUDGET_LUA, 1, k, delta)))
+        raw = self._client.get(k)
+        if raw is None:
+            return 0
+        cur = int(raw)
+        if cur <= 0:
+            return 0
+        return max(0, int(self._client.incrby(k, max(-cur, delta))))
+
+    def acquire_rate_slot(
+        self, bucket_key: str, *, max_concurrent: int, owner: str, ttl_s: float = 60.0
+    ) -> tuple[bool, int]:
+        now = float(self._clock())
+        exp = now + max(1.0, float(ttl_s))
+        ttl_i = max(2, int(ttl_s) + 5)
+        k = f"{self._prefix}slots:{bucket_key}"
+        eval_fn = getattr(self._client, "eval", None)
+        if callable(eval_fn):
+            res = eval_fn(_REDIS_ACQUIRE_SLOT_LUA, 1, k, now, owner, max(1, int(max_concurrent)), exp, ttl_i)
+            return bool(int(res[0])), int(res[1])
+        val = self._client.incrby(f"{k}:fallback", 1)
+        self._client.expire(f"{k}:fallback", ttl_i)
+        if int(val) > max(1, int(max_concurrent)):
+            self._client.incrby(f"{k}:fallback", -1)
+            return False, max(1, int(max_concurrent))
+        return True, int(val)
+
+    def release_rate_slot(self, bucket_key: str, *, owner: str) -> int:
+        k = f"{self._prefix}slots:{bucket_key}"
+        eval_fn = getattr(self._client, "eval", None)
+        if callable(eval_fn):
+            return int(eval_fn(_REDIS_RELEASE_SLOT_LUA, 1, k, owner))
+        val = int(self._client.incrby(f"{k}:fallback", -1))
+        return max(0, val)
+
+    def check_token_bucket(
+        self, bucket_key: str, *, cost: float = 1.0, capacity: float = 60.0, refill_per_s: float = 1.0
+    ) -> tuple[bool, float, float]:
+        now = float(self._clock())
+        cap = max(1.0, float(capacity))
+        rate = max(0.0, float(refill_per_s))
+        need = max(0.0, float(cost))
+        k = f"{self._prefix}tb:{bucket_key}"
+        eval_fn = getattr(self._client, "eval", None)
+        if callable(eval_fn):
+            ttl_i = max(60, int(cap / rate) + 60 if rate > 0 else 120)
+            res = eval_fn(_REDIS_TOKEN_BUCKET_LUA, 1, k, now, cap, rate, need, ttl_i)
+            allowed = bool(int(res[0]))
+            toks = float(res[1])
+            retry_s = 0.0 if allowed else max(0.05, (need - toks) / rate if rate > 0 else 60.0)
+            return allowed, toks, retry_s
+        used = self.incr_window(bucket_key, max(1, int(math.ceil(need))), window_s=60.0)
+        allowed = used <= int(cap)
+        return allowed, float(max(0, int(cap) - used)), 0.0 if allowed else 1.0
 
     def head_seq(self, channel: str) -> int:
         raw = self._client.get(f"{self._prefix}ps_seq:{channel}")
@@ -1269,6 +1754,8 @@ class PostgresStateAdapter:
         self._t_kv = f"{cleaned_prefix}_kv"
         self._t_locks = f"{cleaned_prefix}_locks"
         self._t_cnt = f"{cleaned_prefix}_counters"
+        self._t_slots = f"{cleaned_prefix}_rate_slots"
+        self._t_tb = f"{cleaned_prefix}_token_buckets"
         self._t_ps = f"{cleaned_prefix}_pubsub"
         self._t_q = f"{cleaned_prefix}_queue"
         self._clock = clock
@@ -1410,6 +1897,8 @@ class PostgresStateAdapter:
                 f"CREATE TABLE IF NOT EXISTS {self._t_kv} (namespace TEXT NOT NULL, k TEXT NOT NULL, val BYTEA NOT NULL, expires_at DOUBLE PRECISION, PRIMARY KEY (namespace, k))",
                 f"CREATE TABLE IF NOT EXISTS {self._t_locks} (name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at DOUBLE PRECISION NOT NULL)",
                 f"CREATE TABLE IF NOT EXISTS {self._t_cnt} (bucket_key TEXT NOT NULL, ts DOUBLE PRECISION NOT NULL, amount BIGINT NOT NULL)",
+                f"CREATE TABLE IF NOT EXISTS {self._t_slots} (bucket_key TEXT NOT NULL, owner TEXT NOT NULL, expires_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (bucket_key, owner))",
+                f"CREATE TABLE IF NOT EXISTS {self._t_tb} (bucket_key TEXT PRIMARY KEY, tokens DOUBLE PRECISION NOT NULL, last_refill DOUBLE PRECISION NOT NULL)",
                 f"CREATE TABLE IF NOT EXISTS {self._t_ps} (seq BIGSERIAL PRIMARY KEY, channel TEXT NOT NULL, payload TEXT NOT NULL, ts DOUBLE PRECISION NOT NULL)",
                 (
                     f"CREATE TABLE IF NOT EXISTS {self._t_q} ("
@@ -1635,6 +2124,193 @@ class PostgresStateAdapter:
             ).fetchone()
             self._rollback_conn(conn)
             return int(row[0] if row is not None else 0)
+
+        return self._run_op(_op)
+
+    def window_retry_after(self, bucket_key: str, *, window_s: float = 60.0) -> float:
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        cutoff = now - win
+
+        def _op(conn: Any) -> float:
+            row = conn.execute(
+                f"SELECT MIN(ts) FROM {self._t_cnt} WHERE bucket_key = %s AND ts > %s",
+                (bucket_key, cutoff),
+            ).fetchone()
+            self._rollback_conn(conn)
+            oldest = row[0] if row is not None else None
+            if oldest is None:
+                return 1.0
+            return max(1.0, (float(oldest) + win) - now)
+
+        return self._run_op(_op)
+
+    def acquire_rate_slot(
+        self, bucket_key: str, *, max_concurrent: int, owner: str, ttl_s: float = 60.0
+    ) -> tuple[bool, int]:
+        now = float(self._clock())
+        exp = now + max(1.0, float(ttl_s))
+        cap = max(1, int(max_concurrent))
+
+        def _op(conn: Any) -> tuple[bool, int]:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"slot:{bucket_key}",))
+            conn.execute(
+                f"DELETE FROM {self._t_slots} WHERE bucket_key = %s AND expires_at <= %s",
+                (bucket_key, now),
+            )
+            row = conn.execute(
+                f"SELECT COUNT(*) FROM {self._t_slots} WHERE bucket_key = %s AND owner <> %s",
+                (bucket_key, owner),
+            ).fetchone()
+            others = int(row[0] if row is not None else 0)
+            if others >= cap:
+                self._commit_conn(conn)
+                return False, others
+            conn.execute(
+                f"INSERT INTO {self._t_slots} (bucket_key, owner, expires_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (bucket_key, owner) DO UPDATE SET expires_at = EXCLUDED.expires_at",
+                (bucket_key, owner, exp),
+            )
+            self._commit_conn(conn)
+            return True, others + 1
+
+        return self._run_op(_op)
+
+    def release_rate_slot(self, bucket_key: str, *, owner: str) -> int:
+        now = float(self._clock())
+
+        def _op(conn: Any) -> int:
+            conn.execute(
+                f"DELETE FROM {self._t_slots} WHERE bucket_key = %s AND (owner = %s OR expires_at <= %s)",
+                (bucket_key, owner, now),
+            )
+            row = conn.execute(
+                f"SELECT COUNT(*) FROM {self._t_slots} WHERE bucket_key = %s",
+                (bucket_key,),
+            ).fetchone()
+            self._commit_conn(conn)
+            return int(row[0] if row is not None else 0)
+
+        return self._run_op(_op)
+
+    def check_token_bucket(
+        self, bucket_key: str, *, cost: float = 1.0, capacity: float = 60.0, refill_per_s: float = 1.0
+    ) -> tuple[bool, float, float]:
+        now = float(self._clock())
+        cap = max(1.0, float(capacity))
+        rate = max(0.0, float(refill_per_s))
+        need = max(0.0, float(cost))
+
+        def _op(conn: Any) -> tuple[bool, float, float]:
+            conn.execute(
+                f"INSERT INTO {self._t_tb} (bucket_key, tokens, last_refill) VALUES (%s, %s, %s) "
+                "ON CONFLICT (bucket_key) DO NOTHING",
+                (bucket_key, cap, now),
+            )
+            row = conn.execute(
+                f"SELECT tokens, last_refill FROM {self._t_tb} WHERE bucket_key = %s FOR UPDATE",
+                (bucket_key,),
+            ).fetchone()
+            if row is None:
+                toks = cap
+            else:
+                elapsed = max(0.0, now - float(row[1]))
+                toks = min(cap, float(row[0]) + elapsed * rate)
+            allowed = toks >= need
+            if allowed:
+                toks -= need
+            conn.execute(
+                f"UPDATE {self._t_tb} SET tokens = %s, last_refill = %s WHERE bucket_key = %s",
+                (toks, now, bucket_key),
+            )
+            self._commit_conn(conn)
+            retry_s = 0.0 if allowed else max(0.05, (need - toks) / rate if rate > 0 else 60.0)
+            return allowed, toks, retry_s
+
+        return self._run_op(_op)
+
+    def reserve_budget_slot(
+        self, bucket_key: str, *, amount: int, limit: int, window_s: float = 60.0
+    ) -> tuple[bool, int, float]:
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        cutoff = now - win
+        amt = max(0, int(amount))
+        lim = max(0, int(limit))
+
+        def _op(conn: Any) -> tuple[bool, int, float]:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"budget:{bucket_key}",))
+            conn.execute(
+                f"DELETE FROM {self._t_cnt} WHERE bucket_key = %s AND ts <= %s",
+                (bucket_key, cutoff),
+            )
+            row = conn.execute(
+                f"SELECT COALESCE(SUM(amount), 0), MIN(ts) FROM {self._t_cnt} WHERE bucket_key = %s AND ts > %s",
+                (bucket_key, cutoff),
+            ).fetchone()
+            cur_total = int(row[0] if row is not None else 0)
+            oldest = row[1] if row is not None else None
+            if lim > 0 and (cur_total + amt) > lim:
+                self._commit_conn(conn)
+                retry_s = max(1.0, (float(oldest) + win) - now) if oldest is not None else win
+                return False, max(0, lim - cur_total), retry_s
+            if amt > 0:
+                conn.execute(
+                    f"INSERT INTO {self._t_cnt} (bucket_key, ts, amount) VALUES (%s, %s, %s)",
+                    (bucket_key, now, amt),
+                )
+            self._commit_conn(conn)
+            return True, max(0, lim - (cur_total + amt)) if lim > 0 else 0, 0.0
+
+        return self._run_op(_op)
+
+    def settle_budget_slot(
+        self, bucket_key: str, *, reserved: int, actual: int, window_s: float = 60.0
+    ) -> int:
+        delta = int(actual) - max(0, int(reserved))
+        if delta == 0:
+            return self.get_window(bucket_key, window_s=window_s)
+        if delta > 0:
+            return self.incr_window(bucket_key, delta, window_s=window_s)
+        now = float(self._clock())
+        win = max(1.0, float(window_s))
+        cutoff = now - win
+
+        def _op(conn: Any) -> int:
+            to_refund = -delta
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"budget:{bucket_key}",))
+            conn.execute(
+                f"DELETE FROM {self._t_cnt} WHERE bucket_key = %s AND ts <= %s",
+                (bucket_key, cutoff),
+            )
+            rows = conn.execute(
+                f"SELECT ctid, amount FROM {self._t_cnt} "
+                "WHERE bucket_key = %s AND ts > %s AND amount > 0 ORDER BY ts DESC",
+                (bucket_key, cutoff),
+            ).fetchall()
+            for row in rows:
+                if to_refund <= 0:
+                    break
+                row_ctid = row[0]
+                amt = int(row[1])
+                if amt <= to_refund:
+                    conn.execute(
+                        f"DELETE FROM {self._t_cnt} WHERE ctid = %s",
+                        (row_ctid,),
+                    )
+                    to_refund -= amt
+                else:
+                    conn.execute(
+                        f"UPDATE {self._t_cnt} SET amount = %s WHERE ctid = %s",
+                        (amt - to_refund, row_ctid),
+                    )
+                    to_refund = 0
+            tot_row = conn.execute(
+                f"SELECT COALESCE(SUM(GREATEST(0, amount)), 0) FROM {self._t_cnt} WHERE bucket_key = %s AND ts > %s",
+                (bucket_key, cutoff),
+            ).fetchone()
+            self._commit_conn(conn)
+            return max(0, int(tot_row[0] if tot_row is not None else 0))
 
         return self._run_op(_op)
 

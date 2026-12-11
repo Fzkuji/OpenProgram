@@ -74,6 +74,17 @@ AUTH_BEARER = "bearer"
 AUTH_OAUTH = "oauth"
 _KNOWN_AUTH_KINDS = (AUTH_NONE, AUTH_BEARER, AUTH_OAUTH)
 
+SANDBOX_AUTO = "auto"
+SANDBOX_REQUIRED = "required"
+SANDBOX_OFF = "off"
+_KNOWN_SANDBOX_MODES = (SANDBOX_AUTO, SANDBOX_REQUIRED, SANDBOX_OFF)
+_KNOWN_QUOTA_KEYS = (
+    "max_memory_mb",
+    "max_cpu_seconds",
+    "max_processes",
+    "max_file_size_mb",
+)
+
 
 @dataclass
 class OAuthSettings:
@@ -132,6 +143,10 @@ class MCPServerConfig:
     # local-only ------------------------------------------------------
     command: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
+    sandbox: str = SANDBOX_AUTO
+    network_domains: list[str] = field(default_factory=list)
+    writable_roots: list[str] = field(default_factory=list)
+    resource_quotas: dict[str, int] | None = None
     # remote-only -----------------------------------------------------
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
@@ -179,6 +194,13 @@ class MCPServerConfig:
             out["source_entry_hash"] = self.source_entry_hash
         if self.type == LOCAL:
             out["command"] = list(self.command)
+            out["sandbox"] = self.sandbox
+            if self.network_domains:
+                out["network_domains"] = list(self.network_domains)
+            if self.writable_roots:
+                out["writable_roots"] = list(self.writable_roots)
+            if self.resource_quotas is not None:
+                out["resource_quotas"] = dict(self.resource_quotas)
         else:
             out["url"] = self.url
         return out
@@ -495,11 +517,43 @@ def parse_entry(name: str, entry: dict) -> Optional[MCPServerConfig]:
         env_obj = entry.get("env", {})
         if not isinstance(env_obj, dict):
             env_obj = {}
+        raw_sb = entry.get("sandbox", SANDBOX_AUTO)
+        sb_mode = str(raw_sb if raw_sb is not None else SANDBOX_AUTO).strip().lower() or SANDBOX_AUTO
+        if sb_mode not in _KNOWN_SANDBOX_MODES:
+            _log.warning("server '%s': unknown sandbox mode '%s', defaulting to '%s'", name, sb_mode, SANDBOX_AUTO)
+            sb_mode = SANDBOX_AUTO
+        raw_domains = entry.get("network_domains")
+        net_domains: list[str] = []
+        if isinstance(raw_domains, list):
+            net_domains = [str(d).strip() for d in raw_domains[:64] if isinstance(d, str) and str(d).strip()]
+        raw_roots = entry.get("writable_roots")
+        w_roots: list[str] = []
+        if isinstance(raw_roots, list):
+            w_roots = [str(r).strip() for r in raw_roots[:64] if isinstance(r, str) and str(r).strip()]
+        raw_quotas = entry.get("resource_quotas")
+        quotas_clean: dict[str, int] | None = None
+        if isinstance(raw_quotas, dict):
+            parsed_q: dict[str, int] = {}
+            for qk in _KNOWN_QUOTA_KEYS:
+                qv = raw_quotas.get(qk)
+                if qv is not None and not isinstance(qv, bool):
+                    try:
+                        qi = int(qv)
+                    except (TypeError, ValueError):
+                        continue
+                    if qi > 0:
+                        parsed_q[qk] = qi
+            if parsed_q:
+                quotas_clean = parsed_q
         return MCPServerConfig(
             name=name,
             type=transport,
             command=[str(x) for x in command],
             env={str(k): str(v) for k, v in env_obj.items()},
+            sandbox=sb_mode,
+            network_domains=net_domains,
+            writable_roots=w_roots,
+            resource_quotas=quotas_clean,
             enabled=enabled,
             timeout_seconds=timeout,
             always_load=always_load,
@@ -574,6 +628,10 @@ _CATALOG_HASHED_KEYS: tuple[str, ...] = (
     "type",
     "command",
     "env",
+    "sandbox",
+    "network_domains",
+    "writable_roots",
+    "resource_quotas",
     "url",
     "headers",
     "auth",

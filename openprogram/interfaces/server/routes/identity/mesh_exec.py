@@ -98,6 +98,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
         raw_path = str(request.headers.get(MESH_PATH_HEADER) or "").strip()
         visited = tuple(p.strip() for p in raw_path.split(",") if p.strip())
+        f_opts = dict(body.get("options")) if isinstance(body.get("options"), dict) else {}
+        if "fencing_token" in body and "fencing_token" not in f_opts:
+            f_opts["fencing_token"] = body.get("fencing_token")
         try:
             res = await dispatch_node_file_op(
                 coord,
@@ -108,13 +111,15 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 content=str(body["content"]) if body.get("content") is not None else None,
                 pattern=str(body["pattern"]) if body.get("pattern") is not None else None,
                 max_bytes=max_bytes,
-                options=body.get("options") if isinstance(body.get("options"), dict) else None,
+                options=f_opts or None,
                 visited_path=visited,
                 origin_node_id=peer.node_id if peer is not None else None,
             )
             return JSONResponse(res)
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            err_txt = str(exc)
+            status = 409 if "lease conflict" in err_txt.lower() else 403
+            return JSONResponse({"error": err_txt}, status_code=status)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except (ValueError, MeshCoordinatorError) as exc:
@@ -177,7 +182,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             )
             return JSONResponse(res)
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            err_txt = str(exc)
+            status = 409 if "lease conflict" in err_txt.lower() else 403
+            return JSONResponse({"error": err_txt}, status_code=status)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except (ValueError, MeshCoordinatorError) as exc:
@@ -258,7 +265,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             )
             return JSONResponse(res)
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            err_txt = str(exc)
+            status = 409 if "lease conflict" in err_txt.lower() else 403
+            return JSONResponse({"error": err_txt}, status_code=status)
         except MeshCoordinatorError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -300,7 +309,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             )
             return JSONResponse(res)
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            err_txt = str(exc)
+            status = 409 if "lease conflict" in err_txt.lower() else 403
+            return JSONResponse({"error": err_txt}, status_code=status)
         except (ValueError, MeshCoordinatorError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -366,7 +377,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             )
             return JSONResponse(res)
         except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=403)
+            err_txt = str(exc)
+            status = 409 if "lease conflict" in err_txt.lower() else 403
+            return JSONResponse({"error": err_txt}, status_code=status)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except (ValueError, MeshCoordinatorError) as exc:

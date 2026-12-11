@@ -15,6 +15,7 @@ import asyncio
 import json
 import uuid
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from openprogram.runtime.events import emit_ws_frame
@@ -108,9 +109,31 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
 
 
 
+def _authorize_session_agent_route(
+    request: Request,
+    session_id: str,
+    scope: str,
+) -> JSONResponse | None:
+    from openprogram.interfaces.server.rbac import (
+        authorize_route_actor,
+        authorize_session_tenant,
+    )
+
+    actor, bound_session, err_code = authorize_route_actor(request, scope)
+    if err_code:
+        return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+    ok_sess, _ = authorize_session_tenant(actor, session_id, scope, bound_session=bound_session)
+    if not ok_sess:
+        return JSONResponse(content={"error": "forbidden"}, status_code=403)
+    return None
+
+
 def register(app) -> None:
     @app.post("/api/sessions/{session_id}/agent")
-    async def set_session_agent(session_id: str, body: dict | None = None):
+    async def set_session_agent(session_id: str, request: Request, body: dict | None = None):
+        auth_err = await asyncio.to_thread(_authorize_session_agent_route, request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         agent_id = str((body or {}).get("agent_id") or "").strip()
         if not agent_id:
             return JSONResponse(content={"error": "Missing agent_id"}, status_code=400)
@@ -118,7 +141,7 @@ def register(app) -> None:
         return JSONResponse(content=payload, status_code=status)
 
     @app.post("/api/sessions/{session_id}/branch_settings")
-    async def set_branch_settings(session_id: str, body: dict | None = None):
+    async def set_branch_settings(session_id: str, request: Request, body: dict | None = None):
         """Write settings onto one branch. ``branch_id`` names it (the branch
         the pane shows), whatever is selected; an old client's
         ``expected_branch_id`` still guards the selected one.
@@ -126,6 +149,9 @@ def register(app) -> None:
         A value sets that setting on the branch. ``reset_fields`` lists the
         settings put back to inherit, as the Agent API's does; a JSON
         ``null`` value is refused, so clearing has one spelling."""
+        auth_err = await asyncio.to_thread(_authorize_session_agent_route, request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.conversation.session_settings.session_config import VALID_SERVICE_TIER, VALID_THINKING
         from openprogram.interfaces.server.branch_settings import write_branch_settings
@@ -173,11 +199,14 @@ def register(app) -> None:
         return JSONResponse(content=payload, status_code=status)
 
     @app.get("/api/sessions/{session_id}/branch_settings")
-    async def get_branch_settings(session_id: str, branch_id: str | None = None):
+    async def get_branch_settings(session_id: str, request: Request, branch_id: str | None = None):
         """One branch's settings as they resolve now: ``values`` (what a
         turn would use), ``sources`` (``branch``, ``agent``, ``project`` or
         ``global``) and ``inherited`` (what each setting is when the branch
         does not set it: the "Agent default" a menu shows)."""
+        auth_err = await asyncio.to_thread(_authorize_session_agent_route, request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.branch_config import BranchConfigConflict
 

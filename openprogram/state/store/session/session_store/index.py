@@ -24,6 +24,8 @@ class IndexOperations:
         is not read or resolved again, and a rewrite (always a rename onto
         the path) is a new inode.
         """
+        if hasattr(self, "_drain_remote_invalidations"):
+            self._drain_remote_invalidations()
         p = self._locations_path()
         from openprogram.host._platform.filesystem import filesystem_path
         try:
@@ -62,6 +64,25 @@ class IndexOperations:
             self._save_locations(snapshot)
             with self._lock:
                 self._locations.update(snapshot)
+        reg = getattr(self, "_pg_registry_store", None)
+        if reg is not None:
+            try:
+                now_ts = shared.time.time()
+                with reg.transaction():
+                    reg.execute(
+                        """
+                        INSERT INTO session_registry (session_id, entry_json, location_path, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT (session_id) DO UPDATE SET
+                            location_path = excluded.location_path,
+                            updated_at = excluded.updated_at
+                        """,
+                        (session_id, "{}", str(repo_dir), now_ts),
+                    )
+            except Exception as exc:
+                shared._log.debug("session_registry location mirror skipped: %s", exc)
+        if hasattr(self, "_publish_remote_invalidation"):
+            self._publish_remote_invalidation(session_id, kind="locations")
 
 
     def relocate_project_sessions(
@@ -418,6 +439,31 @@ class IndexOperations:
             with self._index_lock:
                 if self._index_generation == generation:
                     self._index_dirty = False
+            reg = getattr(self, "_pg_registry_store", None)
+            if reg is not None and snapshot:
+                try:
+                    now_ts = shared.time.time()
+                    with reg.transaction():
+                        for sid, entry in snapshot.items():
+                            reg.execute(
+                                """
+                                INSERT INTO session_registry (session_id, entry_json, location_path, updated_at)
+                                VALUES (?, ?, ?, ?)
+                                ON CONFLICT (session_id) DO UPDATE SET
+                                    entry_json = excluded.entry_json,
+                                    updated_at = excluded.updated_at
+                                """,
+                                (
+                                    str(sid),
+                                    shared.json.dumps(entry, ensure_ascii=False, default=str),
+                                    self._locations.get(str(sid)),
+                                    now_ts,
+                                ),
+                            )
+                except Exception as exc:
+                    shared._log.debug("session_registry index mirror skipped: %s", exc)
+            if hasattr(self, "_publish_remote_invalidation"):
+                self._publish_remote_invalidation(kind="index")
 
 
     def _schedule_index_flush(self) -> None:

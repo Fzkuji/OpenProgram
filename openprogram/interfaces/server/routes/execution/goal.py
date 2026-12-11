@@ -1,7 +1,10 @@
 """Owner-authenticated Goal projection and mutation endpoints."""
 from __future__ import annotations
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from openprogram.interfaces.server.rbac import authorize_session_request
 
 
 def register(app):
@@ -14,7 +17,10 @@ def register(app):
     # Plain functions: FastAPI runs them in its thread pool, so a Goal read
     # or change under the conversation's lock never holds the event loop.
     @app.get("/api/sessions/{session_id}/goal")
-    def get_goal(session_id: str):
+    def get_goal(session_id: str, request: Request):
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         import openprogram.programs.tools.planning.goal as goal_module
         goal = goal_module.load_goal(session_id)
         if not goal:
@@ -27,14 +33,20 @@ def register(app):
         return JSONResponse(content=goal_module.goal_projection(goal, session_id))
 
     @app.post("/api/sessions/{session_id}/goal/queue")
-    async def goal_queue(session_id: str, body: dict = None):
+    async def goal_queue(session_id: str, request: Request, body: dict = None):
         """The client's send queue holds a message for this conversation's next turn."""
+        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.programs.tools.planning.goal import chat
         chat.note_user_waiting(session_id, bool((body or {}).get("waiting")))
         return JSONResponse(content={"ok": True})
 
     @app.post("/api/sessions/{session_id}/goal")
-    def mutate_goal(session_id: str, body: dict = None):
+    def mutate_goal(session_id: str, request: Request, body: dict = None):
+        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         import openprogram.programs.tools.planning.goal as goal_module
         payload = body or {}
         action = str(payload.get("action") or "").strip()

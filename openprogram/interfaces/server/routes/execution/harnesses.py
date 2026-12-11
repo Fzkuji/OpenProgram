@@ -131,13 +131,23 @@ def choose_agent(session_id: str, body: dict) -> tuple[int, dict]:
 
 def register(app):
     @app.get("/api/harnesses")
-    async def list_harnesses(refresh: bool = False):
+    async def list_harnesses(request: Request, refresh: bool = False):
+        from openprogram.interfaces.server.rbac import require_route_scope
         from openprogram.runtime.harnesses.models import list_harnesses as read
+
+        _, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         return JSONResponse(content={"harnesses": await asyncio.to_thread(read, refresh=refresh)})
 
     @app.post("/api/harnesses/{harness}/update")
-    async def update_harness(harness: str):
+    async def update_harness(harness: str, request: Request):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.runtime.harnesses.models import update_harness as run
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         return JSONResponse(content=await asyncio.to_thread(run, harness))
 
     @app.post("/api/harnesses/claude-code/sign-in")
@@ -160,11 +170,21 @@ def register(app):
         return JSONResponse({"ok": True})
 
     @app.post("/api/sessions/{session_id}/harness")
-    async def set_session_harness(session_id: str, body: dict | None = None):
+    async def set_session_harness(session_id: str, request: Request, body: dict | None = None):
+        from openprogram.interfaces.server.rbac import authorize_session_request
+
+        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         status, payload = await asyncio.to_thread(switch_harness, session_id, body or {})
         return JSONResponse(content=payload, status_code=status)
 
     @app.post("/api/sessions/{session_id}/harness_agent")
-    async def set_harness_agent(session_id: str, body: dict | None = None):
+    async def set_harness_agent(session_id: str, request: Request, body: dict | None = None):
+        from openprogram.interfaces.server.rbac import authorize_session_request
+
+        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         status, payload = await asyncio.to_thread(choose_agent, session_id, body or {})
         return JSONResponse(content=payload, status_code=status)

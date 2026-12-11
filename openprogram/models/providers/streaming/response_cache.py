@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from array import array
 from collections import OrderedDict
+import contextlib
 import copy
 from dataclasses import dataclass
 import hashlib
@@ -11,6 +12,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import time
@@ -23,6 +25,30 @@ _CACHE_KV_NS = "gateway_response_cache"
 _LIVE_CACHES_LOCK = threading.RLock()
 _LIVE_CACHES: weakref.WeakSet[Any] = weakref.WeakSet()
 _KG_HOOK_REGISTERED = False
+_TOKEN_RE = re.compile(r"[a-z0-9_]{2,32}")
+
+
+def _prompt_signature(prompt_text: str, max_terms: int = 16) -> str:
+    """Compute a compact lexical token signature for semantic pre-filtering."""
+    tokens = _TOKEN_RE.findall((prompt_text or "").lower()[:4096])
+    if not tokens:
+        return ""
+    counts: dict[str, int] = {}
+    for tok in tokens:
+        counts[tok] = counts.get(tok, 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_terms]
+    return " ".join(sorted(k for k, _ in top))[:256]
+
+
+def _lexical_overlap_score(sig_a: str, sig_b: str) -> float:
+    if not sig_a or not sig_b:
+        return 0.0
+    a = set(sig_a.split())
+    b = set(sig_b.split())
+    if not a or not b:
+        return 0.0
+    union = len(a | b)
+    return len(a & b) / union if union else 0.0
 
 
 def _invalidate_live_caches_for_workspace(workspace_id: str, _reason: str = "") -> None:
@@ -448,8 +474,9 @@ class GatewayResponseCache:
         self._epochs: dict[str, int] = {}
         self._metrics: dict[str, dict[str, float | int]] = {}
         self._persist_path_override = Path(persist_path) if persist_path is not None else None
-        self._db: sqlite3.Connection | None = None
+        self._db: Any | None = None
         self._db_pid: int | None = None
+        self._pgvector_available: bool | None = None
         with _LIVE_CACHES_LOCK:
             _LIVE_CACHES.add(self)
         _ensure_kg_invalidation_hook()
@@ -468,10 +495,17 @@ class GatewayResponseCache:
             return get_state_dir() / "cache" / "gateway_response_cache.sqlite"
         return None
 
-    def _get_db_locked(self) -> sqlite3.Connection | None:
+    def _get_db_locked(self) -> Any | None:
+        from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
+        is_pg = configured_relational_dialect() == "postgres"
         path = self._effective_persist_path()
         if path is None:
-            return None
+            if not is_pg:
+                return None
+            from openprogram.state.paths import get_state_dir
+
+            path = get_state_dir() / "cache" / "gateway_response_cache.sqlite"
         pid = os.getpid()
         if self._db is not None and self._db_pid == pid:
             return self._db
@@ -479,15 +513,9 @@ class GatewayResponseCache:
             try:
                 self._db.close()
             except Exception:
-                _log.debug("closing stale sqlite response cache handle failed", exc_info=True)
+                _log.debug("closing stale response cache handle failed", exc_info=True)
             self._db = None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute(
-            """
+        schema_sql = """
             CREATE TABLE IF NOT EXISTS response_cache_entries (
                 cache_key TEXT PRIMARY KEY,
                 partition_hash TEXT NOT NULL,
@@ -496,18 +524,40 @@ class GatewayResponseCache:
                 payload_json TEXT NOT NULL,
                 q_vec BLOB,
                 q_scale REAL,
+                prompt_sig TEXT,
                 created_at REAL NOT NULL,
                 ttl_s REAL NOT NULL,
                 unit_cost_usd REAL NOT NULL DEFAULT 0.0
-            )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_rc_partition_created ON response_cache_entries(partition_hash, created_at)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_rc_workspace ON response_cache_entries(workspace_id)"
-        )
+            );
+            CREATE INDEX IF NOT EXISTS idx_rc_partition_created ON response_cache_entries(partition_hash, created_at);
+            CREATE INDEX IF NOT EXISTS idx_rc_partition_created_desc ON response_cache_entries(partition_hash, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_rc_workspace ON response_cache_entries(workspace_id);
+        """
+        if is_pg:
+            rel = open_relational_store("gateway_response_cache", path)
+            rel.executescript(schema_sql)
+            try:
+                rel.execute("ALTER TABLE response_cache_entries ADD COLUMN IF NOT EXISTS prompt_sig TEXT")
+            except Exception:
+                _log.debug("response_cache postgres prompt_sig migration skipped", exc_info=True)
+            if self._pgvector_available is None:
+                try:
+                    ext = rel.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'").fetchone()
+                    self._pgvector_available = ext is not None
+                except Exception:
+                    self._pgvector_available = False
+            self._db = rel
+            self._db_pid = pid
+            return rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.executescript(schema_sql)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(response_cache_entries)").fetchall()}
+        if "prompt_sig" not in cols:
+            conn.execute("ALTER TABLE response_cache_entries ADD COLUMN prompt_sig TEXT")
         conn.commit()
         self._db = conn
         self._db_pid = pid
@@ -556,16 +606,37 @@ class GatewayResponseCache:
             return None
         return None
 
-    def _bump(self, workspace_id: str, field: str, saved_cost_usd: float = 0.0) -> None:
+    def _bump(
+        self,
+        workspace_id: str,
+        field: str,
+        saved_cost_usd: float = 0.0,
+        *,
+        semantic_elapsed_ms: float | None = None,
+    ) -> None:
         with self._lock:
             bucket = self._metrics.setdefault(
                 workspace_id,
-                {"exact_hits": 0, "semantic_hits": 0, "misses": 0, "bypasses": 0, "total_cost_saved_usd": 0.0},
+                {
+                    "exact_hits": 0,
+                    "semantic_hits": 0,
+                    "misses": 0,
+                    "bypasses": 0,
+                    "total_cost_saved_usd": 0.0,
+                    "semantic_lookups": 0,
+                    "semantic_lookup_total_ms": 0.0,
+                },
             )
-            bucket[field] = int(bucket[field]) + 1
+            if field:
+                bucket[field] = int(bucket.get(field, 0)) + 1
             if saved_cost_usd > 0.0:
                 bucket["total_cost_saved_usd"] = round(
-                    float(bucket["total_cost_saved_usd"]) + float(saved_cost_usd), 6
+                    float(bucket.get("total_cost_saved_usd", 0.0)) + float(saved_cost_usd), 6
+                )
+            if semantic_elapsed_ms is not None:
+                bucket["semantic_lookups"] = int(bucket.get("semantic_lookups", 0)) + 1
+                bucket["semantic_lookup_total_ms"] = round(
+                    float(bucket.get("semantic_lookup_total_ms", 0.0)) + max(0.0, float(semantic_elapsed_ms)), 3
                 )
 
     @staticmethod
@@ -605,6 +676,8 @@ class GatewayResponseCache:
             self._bump(ws, "bypasses")
             return CacheLookupResult(hit=False, kind="bypass", payload=None)
 
+        embed_fn = self._embed_fn
+        embed_model_id = str(getattr(embed_fn, "embedding_model_id", "") or "") if embed_fn is not None else ""
         ws_epoch = self._workspace_epoch(ws)
         key = _canonical_cache_key(
             org_id=org_id,
@@ -626,6 +699,7 @@ class GatewayResponseCache:
             str(policy_epoch or ""),
             _extra_digest(extra_key),
             str(ws_epoch),
+            embed_model_id,
         )
         now = float(self._clock())
         max_age_limit = cc["max_age"]
@@ -733,11 +807,14 @@ class GatewayResponseCache:
                                 cache_key=key,
                             )
                     else:
-                        db.execute("DELETE FROM response_cache_entries WHERE cache_key = ?", (key,))
-                        db.commit()
+                        with (db.transaction() if hasattr(db, "transaction") else contextlib.nullcontext()):
+                            db.execute("DELETE FROM response_cache_entries WHERE cache_key = ?", (key,))
+                            db.commit()
 
         embed_fn = self._embed_fn
         if embed_fn is not None and prompt_text.strip():
+            sem_started = time.monotonic()
+            query_sig = _prompt_signature(prompt_text)
             query_vec: list[float] | None = None
             try:
                 query_vec = [float(x) for x in embed_fn(prompt_text)]
@@ -760,7 +837,7 @@ class GatewayResponseCache:
                         if age >= eff_ttl:
                             continue
                         vec = ev.get("embedding")
-                        if not isinstance(vec, list) or not vec:
+                        if not isinstance(vec, list) or not vec or len(vec) != len(query_vec):
                             continue
                         sim = _cosine_similarity(query_vec, vec)
                         if sim >= self._semantic_threshold and sim > best_sim:
@@ -770,13 +847,21 @@ class GatewayResponseCache:
                     db = self._get_db_locked()
                     if db is not None:
                         db_rows = db.execute(
-                            "SELECT cache_key, partition_json, payload_json, q_vec, q_scale, created_at, ttl_s, unit_cost_usd "
+                            "SELECT cache_key, partition_json, payload_json, q_vec, q_scale, prompt_sig, created_at, ttl_s, unit_cost_usd "
                             "FROM response_cache_entries "
                             "WHERE partition_hash = ? AND q_vec IS NOT NULL AND (created_at + ttl_s) > ? "
                             "ORDER BY created_at DESC LIMIT 200",
                             (p_hash, now),
                         ).fetchall()
+                        # Pre-rank candidates by lexical signature overlap + recency before int8 cosine scoring.
+                        ranked_rows: list[tuple[float, float, Any]] = []
                         for r in db_rows:
+                            row_sig = str(r["prompt_sig"] or "")
+                            lex = _lexical_overlap_score(query_sig, row_sig)
+                            ranked_rows.append((lex, float(r["created_at"]), r))
+                        if query_sig and any(item[0] > 0.0 for item in ranked_rows):
+                            ranked_rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                        for _lex, _created, r in ranked_rows[:100]:
                             age = now - float(r["created_at"])
                             eff_ttl = float(r["ttl_s"] or self._default_ttl_s)
                             if max_age_limit is not None:
@@ -806,9 +891,10 @@ class GatewayResponseCache:
                                         "unit_cost_usd": float(r["unit_cost_usd"] or 0.0),
                                         "embedding": None,
                                     }
+                sem_elapsed_ms = (time.monotonic() - sem_started) * 1000.0
                 if best_entry is not None:
                     saved = float(best_entry.get("unit_cost_usd") or 0.0)
-                    self._bump(ws, "semantic_hits", saved_cost_usd=saved)
+                    self._bump(ws, "semantic_hits", saved_cost_usd=saved, semantic_elapsed_ms=sem_elapsed_ms)
                     return CacheLookupResult(
                         hit=True,
                         kind="semantic",
@@ -817,6 +903,7 @@ class GatewayResponseCache:
                         saved_cost_usd=saved,
                         cache_key=best_key,
                     )
+                self._bump(ws, "", semantic_elapsed_ms=sem_elapsed_ms)
 
         self._bump(ws, "misses")
         return CacheLookupResult(hit=False, kind="miss", payload=None, cache_key=key)
@@ -850,6 +937,8 @@ class GatewayResponseCache:
         if eff_ttl <= 0.0:
             return None
 
+        embed_fn = self._embed_fn
+        embed_model_id = str(getattr(embed_fn, "embedding_model_id", "") or "") if embed_fn is not None else ""
         ws_epoch = self._workspace_epoch(ws)
         key = _canonical_cache_key(
             org_id=org_id,
@@ -871,6 +960,7 @@ class GatewayResponseCache:
             str(policy_epoch or ""),
             _extra_digest(extra_key),
             str(ws_epoch),
+            embed_model_id,
         )
         emb: list[float] | None = None
         if self._embed_fn is not None and prompt_text.strip():
@@ -897,53 +987,57 @@ class GatewayResponseCache:
             if db is not None:
                 q_bytes, q_scale = _quantize_int8(emb) if emb else (None, None)
                 p_hash = _partition_digest(partition)
+                p_sig = _prompt_signature(prompt_text)
                 part_json = json.dumps(list(partition), ensure_ascii=False, separators=(",", ":"))
                 pay_json = json.dumps(entry["payload"], ensure_ascii=False, separators=(",", ":"), default=str)
-                db.execute(
-                    """
-                    INSERT INTO response_cache_entries (
-                        cache_key, partition_hash, partition_json, workspace_id,
-                        payload_json, q_vec, q_scale, created_at, ttl_s, unit_cost_usd
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(cache_key) DO UPDATE SET
-                        partition_hash = excluded.partition_hash,
-                        partition_json = excluded.partition_json,
-                        workspace_id = excluded.workspace_id,
-                        payload_json = excluded.payload_json,
-                        q_vec = excluded.q_vec,
-                        q_scale = excluded.q_scale,
-                        created_at = excluded.created_at,
-                        ttl_s = excluded.ttl_s,
-                        unit_cost_usd = excluded.unit_cost_usd
-                    """,
-                    (
-                        key,
-                        p_hash,
-                        part_json,
-                        ws,
-                        pay_json,
-                        sqlite3.Binary(q_bytes) if q_bytes is not None else None,
-                        q_scale,
-                        entry["created_at"],
-                        entry["ttl_s"],
-                        entry["unit_cost_usd"],
-                    ),
-                )
-                db.execute(
-                    "DELETE FROM response_cache_entries WHERE (created_at + ttl_s) <= ?",
-                    (entry["created_at"],),
-                )
-                cnt_row = db.execute("SELECT COUNT(*) FROM response_cache_entries").fetchone()
-                total_rows = int(cnt_row[0]) if cnt_row is not None else 0
-                if total_rows > self._max_persistent_entries:
-                    excess = total_rows - self._max_persistent_entries
+                with (db.transaction() if hasattr(db, "transaction") else contextlib.nullcontext()):
                     db.execute(
-                        "DELETE FROM response_cache_entries WHERE cache_key IN "
-                        "(SELECT cache_key FROM response_cache_entries ORDER BY created_at ASC LIMIT ?)",
-                        (excess,),
+                        """
+                        INSERT INTO response_cache_entries (
+                            cache_key, partition_hash, partition_json, workspace_id,
+                            payload_json, q_vec, q_scale, prompt_sig, created_at, ttl_s, unit_cost_usd
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(cache_key) DO UPDATE SET
+                            partition_hash = excluded.partition_hash,
+                            partition_json = excluded.partition_json,
+                            workspace_id = excluded.workspace_id,
+                            payload_json = excluded.payload_json,
+                            q_vec = excluded.q_vec,
+                            q_scale = excluded.q_scale,
+                            prompt_sig = excluded.prompt_sig,
+                            created_at = excluded.created_at,
+                            ttl_s = excluded.ttl_s,
+                            unit_cost_usd = excluded.unit_cost_usd
+                        """,
+                        (
+                            key,
+                            p_hash,
+                            part_json,
+                            ws,
+                            pay_json,
+                            bytes(q_bytes) if q_bytes is not None else None,
+                            q_scale,
+                            p_sig,
+                            entry["created_at"],
+                            entry["ttl_s"],
+                            entry["unit_cost_usd"],
+                        ),
                     )
-                db.commit()
+                    db.execute(
+                        "DELETE FROM response_cache_entries WHERE (created_at + ttl_s) <= ?",
+                        (entry["created_at"],),
+                    )
+                    cnt_row = db.execute("SELECT COUNT(*) FROM response_cache_entries").fetchone()
+                    total_rows = int(cnt_row[0]) if cnt_row is not None else 0
+                    if total_rows > self._max_persistent_entries:
+                        excess = total_rows - self._max_persistent_entries
+                        db.execute(
+                            "DELETE FROM response_cache_entries WHERE cache_key IN "
+                            "(SELECT cache_key FROM response_cache_entries ORDER BY created_at ASC LIMIT ?)",
+                            (excess,),
+                        )
+                    db.commit()
 
         adapter = self._resolve_adapter()
         if adapter is not None:
@@ -985,8 +1079,10 @@ class GatewayResponseCache:
         """Purge cached in-memory, SQLite, and shared KV entries belonging to ``workspace_id``."""
         ws = str(workspace_id or "default").strip() or "default"
         removed = 0
+        remote_epoch = self._workspace_epoch(ws)
         with self._lock:
-            new_epoch = self._epochs.get(ws, 0) + 1
+            base_epoch = max(self._epochs.get(ws, 0), remote_epoch)
+            new_epoch = base_epoch + 1
             self._epochs[ws] = new_epoch
             for k in list(self._entries.keys()):
                 part = self._entries[k].get("partition")
@@ -1019,19 +1115,28 @@ class GatewayResponseCache:
                             "misses": 0,
                             "bypasses": 0,
                             "total_cost_saved_usd": 0.0,
+                            "semantic_lookups": 0,
+                            "semantic_lookup_total_ms": 0.0,
                         },
                     )
                 )
             else:
                 raw = {
-                    "exact_hits": sum(int(b["exact_hits"]) for b in self._metrics.values()),
-                    "semantic_hits": sum(int(b["semantic_hits"]) for b in self._metrics.values()),
-                    "misses": sum(int(b["misses"]) for b in self._metrics.values()),
-                    "bypasses": sum(int(b["bypasses"]) for b in self._metrics.values()),
+                    "exact_hits": sum(int(b.get("exact_hits", 0)) for b in self._metrics.values()),
+                    "semantic_hits": sum(int(b.get("semantic_hits", 0)) for b in self._metrics.values()),
+                    "misses": sum(int(b.get("misses", 0)) for b in self._metrics.values()),
+                    "bypasses": sum(int(b.get("bypasses", 0)) for b in self._metrics.values()),
                     "total_cost_saved_usd": round(
-                        sum(float(b["total_cost_saved_usd"]) for b in self._metrics.values()), 6
+                        sum(float(b.get("total_cost_saved_usd", 0.0)) for b in self._metrics.values()), 6
+                    ),
+                    "semantic_lookups": sum(int(b.get("semantic_lookups", 0)) for b in self._metrics.values()),
+                    "semantic_lookup_total_ms": round(
+                        sum(float(b.get("semantic_lookup_total_ms", 0.0)) for b in self._metrics.values()), 3
                     ),
                 }
+            sem_cnt = int(raw.get("semantic_lookups", 0))
+            sem_ms = float(raw.pop("semantic_lookup_total_ms", 0.0))
+            raw["semantic_lookup_avg_ms"] = round(sem_ms / sem_cnt, 3) if sem_cnt > 0 else 0.0
             hits = int(raw["exact_hits"]) + int(raw["semantic_hits"])
             lookups = hits + int(raw["misses"])
             raw["hit_rate"] = round(hits / lookups, 4) if lookups > 0 else 0.0
@@ -1056,7 +1161,14 @@ def get_gateway_response_cache() -> GatewayResponseCache:
     global _DEFAULT_CACHE
     with _CACHE_LOCK:
         if _DEFAULT_CACHE is None:
-            _DEFAULT_CACHE = GatewayResponseCache()
+            embed_text_fn: Callable[[str], Sequence[float]] | None = None
+            try:
+                from openprogram.state.code_index import default_semantic_embed_text_fn
+
+                embed_text_fn = default_semantic_embed_text_fn()
+            except Exception:
+                _log.debug("deferring default response cache embedder wiring", exc_info=True)
+            _DEFAULT_CACHE = GatewayResponseCache(embed_fn=embed_text_fn)
         return _DEFAULT_CACHE
 
 

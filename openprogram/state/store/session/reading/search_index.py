@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextlib
 import json
 import logging
 import os
@@ -141,17 +142,63 @@ def _session_fingerprint(store: "SessionStore", session_id: str) -> str:
 
 
 class SessionSearchIndex:
-    """Thread-safe incremental FTS5 search index for one ``SessionStore``."""
+    """Thread-safe incremental FTS5 / Postgres tsvector search index for one ``SessionStore``."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self._lock = threading.RLock()
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: Optional[Any] = None
+        self._rel: Optional[Any] = None
         self._atexit_registered = False
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> Any:
         if self._conn is not None:
             return self._conn
+        from openprogram.state.relational import (
+            SchemaMigration,
+            configured_relational_dialect,
+            open_relational_store,
+        )
+
+        if configured_relational_dialect() == "postgres":
+            rel = open_relational_store("session_search", self.db_path)
+            pg_ddl = """
+                CREATE TABLE IF NOT EXISTS index_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS indexed_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    indexed_at DOUBLE PRECISION NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS messages_meta (
+                    rowid BIGSERIAL PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    timestamp DOUBLE PRECISION NOT NULL,
+                    content TEXT NOT NULL,
+                    tokens TEXT NOT NULL,
+                    UNIQUE(session_id, message_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_session ON messages_meta(session_id);
+                CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages_meta(timestamp DESC);
+                CREATE INDEX IF NOT EXISTS idx_messages_tokens_gin ON messages_meta USING GIN (to_tsvector('simple', tokens));
+            """
+            rel.apply_migrations(
+                "session_search",
+                [SchemaMigration(version=1, description="postgres session search index", sql_sqlite=pg_ddl, sql_postgres=pg_ddl)],
+            )
+            rel.execute(
+                "INSERT INTO index_meta(key, value) VALUES ('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (_SCHEMA_VERSION,),
+            )
+            self._rel = rel
+            self._conn = rel
+            return rel
+
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = self._open_and_init()
         self._conn = conn
@@ -300,14 +347,24 @@ class SessionSearchIndex:
             if self._conn is not None:
                 try:
                     self._conn.close()
-                except sqlite3.Error:
-                    pass
+                except Exception:
+                    _log.debug("search index close failed", exc_info=True)
                 self._conn = None
+                self._rel = None
 
-    def _delete_sessions_locked(self, conn: sqlite3.Connection, session_ids: list[str]) -> None:
-        if not session_ids:
+    @contextlib.contextmanager
+    def _tx(self, conn: Any):
+        if self._rel is not None:
+            with self._rel.transaction():
+                yield
             return
         with conn:
+            yield
+
+    def _delete_sessions_locked(self, conn: Any, session_ids: list[str]) -> None:
+        if not session_ids:
+            return
+        with self._tx(conn):
             for sid in session_ids:
                 conn.execute("DELETE FROM messages_meta WHERE session_id = ?", (sid,))
                 conn.execute("DELETE FROM indexed_sessions WHERE session_id = ?", (sid,))
@@ -354,7 +411,7 @@ class SessionSearchIndex:
         now = time.time()
         with self._lock:
             conn = self._connect()
-            with conn:
+            with self._tx(conn):
                 conn.execute("DELETE FROM messages_meta WHERE session_id = ?", (session_id,))
                 if records:
                     conn.executemany(
@@ -367,8 +424,11 @@ class SessionSearchIndex:
                     )
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO indexed_sessions(session_id, fingerprint, indexed_at)
+                    INSERT INTO indexed_sessions(session_id, fingerprint, indexed_at)
                     VALUES (?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        fingerprint = excluded.fingerprint,
+                        indexed_at = excluded.indexed_at
                     """,
                     (session_id, fp, now),
                 )
@@ -392,7 +452,10 @@ class SessionSearchIndex:
             conn = self._connect()
             if deleted:
                 self._delete_sessions_locked(conn, deleted)
-            stored_fps = dict(conn.execute("SELECT session_id, fingerprint FROM indexed_sessions").fetchall())
+            stored_fps = {
+                r[0]: r[1]
+                for r in conn.execute("SELECT session_id, fingerprint FROM indexed_sessions").fetchall()
+            }
 
         if target_session_id:
             read_meta = getattr(store, "get_session_meta", store.get_session)
@@ -487,20 +550,32 @@ class SessionSearchIndex:
         with self._lock:
             conn = self._connect()
             if fts_expr:
-                sql = (
-                    "SELECT m.session_id, m.message_id, m.role, m.timestamp, m.content "
-                    "FROM messages_fts f "
-                    "JOIN messages_meta m ON m.rowid = f.rowid "
-                    "WHERE messages_fts MATCH ? "
-                    + ("AND m.session_id = ? " if session_id else "")
-                    + "ORDER BY m.timestamp DESC LIMIT ?"
-                )
-                params: tuple[Any, ...] = (fts_expr, session_id, sql_cap) if session_id else (fts_expr, sql_cap)
+                if self._rel is not None:
+                    pg_terms = tokenize_for_fts(q) or q
+                    sql = (
+                        "SELECT session_id, message_id, role, timestamp, content "
+                        "FROM messages_meta "
+                        "WHERE to_tsvector('simple', tokens) @@ plainto_tsquery('simple', ?) "
+                        + ("AND session_id = ? " if session_id else "")
+                        + "ORDER BY timestamp DESC LIMIT ?"
+                    )
+                    params: tuple[Any, ...] = (pg_terms, session_id, sql_cap) if session_id else (pg_terms, sql_cap)
+                else:
+                    sql = (
+                        "SELECT m.session_id, m.message_id, m.role, m.timestamp, m.content "
+                        "FROM messages_fts f "
+                        "JOIN messages_meta m ON m.rowid = f.rowid "
+                        "WHERE messages_fts MATCH ? "
+                        + ("AND m.session_id = ? " if session_id else "")
+                        + "ORDER BY m.timestamp DESC LIMIT ?"
+                    )
+                    params = (fts_expr, session_id, sql_cap) if session_id else (fts_expr, sql_cap)
                 try:
                     rows = conn.execute(sql, params).fetchall()
-                except sqlite3.Error:
+                except Exception:
                     rows = []
-                for sid, mid, role, ts, content in rows:
+                for row in rows:
+                    sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
                     sess = _row_matches(sid, content)
                     if sess is None:
                         continue
@@ -518,9 +593,9 @@ class SessionSearchIndex:
                     if len(hits) >= limit:
                         return hits
 
-            # Fallback inside SQLite for regex queries, punctuation-only queries,
+            # Fallback inside DB for regex queries, punctuation-only queries,
             # or mid-word Latin substrings (e.g. "banji" in "doubanjiang") when
-            # FTS5 returned no hits. Avoid scanning the full table on selective FTS5 matches.
+            # FTS returned no hits.
             if not hits:
                 if is_regex:
                     sql_scan = (
@@ -532,10 +607,11 @@ class SessionSearchIndex:
                     scan_params: tuple[Any, ...] = (session_id,) if session_id else ()
                 else:
                     q_low = q.lower()
+                    substr_pred = "POSITION(? IN lower(content)) > 0 " if self._rel is not None else "instr(lower(content), ?) > 0 "
                     sql_scan = (
                         "SELECT session_id, message_id, role, timestamp, content "
                         "FROM messages_meta "
-                        "WHERE instr(lower(content), ?) > 0 "
+                        f"WHERE {substr_pred}"
                         + ("AND session_id = ? " if session_id else "")
                         + "ORDER BY timestamp DESC LIMIT ?"
                     )
@@ -545,8 +621,9 @@ class SessionSearchIndex:
                         else (q_low, sql_cap)
                     )
                 try:
-                    cur = conn.execute(sql_scan, scan_params)
-                    for sid, mid, role, ts, content in cur:
+                    cur = conn.execute(sql_scan, scan_params).fetchall()
+                    for row in cur:
+                        sid, mid, role, ts, content = row[0], row[1], row[2], row[3], row[4]
                         if (sid, mid) in seen_pairs:
                             continue
                         sess = _row_matches(sid, content)
@@ -565,8 +642,8 @@ class SessionSearchIndex:
                         })
                         if len(hits) >= limit:
                             break
-                except sqlite3.Error:
-                    pass
+                except Exception:
+                    _log.debug("search index close failed", exc_info=True)
 
         hits.sort(key=lambda node: _time_of(node.get("timestamp")), reverse=True)
         return hits[:limit]

@@ -117,7 +117,112 @@ def _auth_server_metadata_doc(origin: str) -> dict[str, Any]:
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
         "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
         "scopes_supported": sorted(_OAUTH_ALLOWED_SCOPES),
+        "client_id_metadata_document_supported": True,
     }
+
+
+_CIMD_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _is_valid_cimd_redirect_uri(uri: Any) -> bool:
+    if not isinstance(uri, str) or not uri.strip() or len(uri) > 2048:
+        return False
+    try:
+        parsed = urlsplit(uri.strip())
+    except ValueError:
+        return False
+    if parsed.username or parsed.password or parsed.fragment or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    return False
+
+
+async def resolve_client_id_metadata_document(client_id_url: str) -> dict[str, Any] | None:
+    """Fetch and validate an MCP 2025-11-25 Client ID Metadata Document (CIMD) over HTTPS."""
+    import time
+    import httpcore
+    import httpx
+    from openprogram.host.security.safe_http_network import AsyncDecisionNetworkBackend
+    from openprogram.host.security.url_policy import URLPolicyError, URLTrustClass, evaluate_url
+
+    class _PinnedCIMDTransport(httpx.AsyncHTTPTransport):
+        def __init__(self, decision: Any) -> None:
+            self._pool = httpcore.AsyncConnectionPool(
+                ssl_context=httpx.create_ssl_context(verify=True, trust_env=False),
+                network_backend=AsyncDecisionNetworkBackend(decision),
+                http1=True,
+                max_connections=4,
+                max_keepalive_connections=2,
+            )
+
+    clean = str(client_id_url or "").strip()
+    if not clean.startswith("https://") or len(clean) > 2048:
+        return None
+    now = time.monotonic()
+    cached = _CIMD_CACHE.get(clean)
+    if cached is not None and (now - cached[0]) < 300.0:
+        return dict(cached[1])
+    try:
+        decision = await asyncio.to_thread(
+            evaluate_url,
+            "mcp.oauth21.cimd",
+            "GET",
+            clean,
+            trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+            allowed_schemes=frozenset({"https"}),
+            allowed_methods=frozenset({"GET"}),
+        )
+    except URLPolicyError as exc:
+        raise OAuth21Error("invalid_client", f"CIMD client_id blocked by URL policy: {exc}") from exc
+    try:
+        async with httpx.AsyncClient(
+            transport=_PinnedCIMDTransport(decision),
+            timeout=5.0,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(decision.normalized_url, headers={"Accept": "application/json"})
+            if resp.status_code != 200 or len(resp.content) > _MAX_OAUTH_BODY_BYTES:
+                raise OAuth21Error("invalid_client", "failed fetching valid CIMD metadata document")
+            doc = resp.json()
+    except OAuth21Error:
+        raise
+    except Exception as exc:
+        raise OAuth21Error("invalid_client", f"CIMD fetch error: {exc}") from exc
+    if not isinstance(doc, dict) or str(doc.get("client_id") or "").strip() != clean:
+        raise OAuth21Error("invalid_client", "CIMD client_id does not match document URL")
+    uris = doc.get("redirect_uris")
+    if not isinstance(uris, list) or not uris or not all(_is_valid_cimd_redirect_uri(u) for u in uris):
+        raise OAuth21Error("invalid_client_metadata", "CIMD redirect_uris must be valid http loopback or https URLs")
+    if len(_CIMD_CACHE) >= 256:
+        _CIMD_CACHE.clear()
+    _CIMD_CACHE[clean] = (now, doc)
+    return dict(doc)
+
+
+async def _resolve_client_with_cimd(
+    store: Any,
+    client_id: str,
+    *,
+    workspace_id: str | None = None,
+    org_id: str | None = None,
+) -> Any:
+    if client_id.startswith("https://"):
+        cimd_doc = await resolve_client_id_metadata_document(client_id)
+        if cimd_doc is not None:
+            return await asyncio.to_thread(
+                store.upsert_cimd_client,
+                client_id=client_id,
+                client_name=str(cimd_doc.get("client_name") or client_id)[:120],
+                redirect_uris=list(cimd_doc.get("redirect_uris") or []),
+                scope=str(cimd_doc.get("scope") or "mcp:invoke mcp:read"),
+                workspace_id=workspace_id,
+                org_id=org_id,
+            )
+    return await asyncio.to_thread(store.get_client, client_id)
 
 
 def _parse_basic_client_creds(request: Request) -> tuple[str | None, str | None]:
@@ -325,7 +430,12 @@ def register_oauth21_routes(app: FastAPI) -> None:
                     status_code=400,
                     headers={"Cache-Control": "no-store"},
                 )
-            client_rec = await asyncio.to_thread(store.get_client, client_id)
+            try:
+                client_rec = await _resolve_client_with_cimd(
+                    store, client_id, workspace_id=ws_id, org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
+                )
+            except OAuth21Error as exc:
+                return JSONResponse(exc.to_dict(), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
             if client_rec is None:
                 return JSONResponse(
                     {"error": "invalid_client", "error_description": "unknown client_id"},
@@ -369,6 +479,14 @@ def register_oauth21_routes(app: FastAPI) -> None:
                 status_code=200,
                 headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
             )
+
+        if client_id.startswith("https://") and await asyncio.to_thread(store.get_client, client_id) is None:
+            try:
+                await _resolve_client_with_cimd(
+                    store, client_id, workspace_id=ws_id, org_id=str(org_id) if isinstance(org_id, str) and org_id else None,
+                )
+            except OAuth21Error as exc:
+                return JSONResponse(exc.to_dict(), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
 
         has_bearer = str(request.headers.get("authorization") or "").strip().lower().startswith("bearer ")
         if not has_bearer:
@@ -449,6 +567,8 @@ def register_oauth21_routes(app: FastAPI) -> None:
             )
             grant_type = str(params.get("grant_type") or "").strip()
             store = get_oauth21_store()
+            if client_id.startswith("https://") and await asyncio.to_thread(store.get_client, client_id) is None:
+                await _resolve_client_with_cimd(store, client_id)
             if grant_type == "authorization_code":
                 token_doc = await asyncio.to_thread(
                     store.exchange_authorization_code,
@@ -509,4 +629,5 @@ __all__ = [
     "build_www_authenticate_header",
     "canonical_origin",
     "register_oauth21_routes",
+    "resolve_client_id_metadata_document",
 ]

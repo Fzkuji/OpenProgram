@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import json
 import math
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 MAX_TEMPLATE_BODY_BYTES = 64 * 1024
+_PROMPT_ROLLOUT_PUBSUB_CH = "telemetry:prompt_rollouts"
 
 _MIGRATIONS: tuple[SchemaMigration, ...] = (
     SchemaMigration(
@@ -155,10 +158,103 @@ class PromptRolloutManager:
         self._store: RelationalStore = open_relational_store("prompt_rollouts", resolved)
         self._store.apply_migrations("prompt_rollouts", _MIGRATIONS)
         self._lock = threading.RLock()
+        self._pubsub_drain_lock = threading.Lock()
+        self._pubsub_cursor = 0
+        self._listeners: list[Callable[[dict[str, Any]], Any]] = []
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                head_fn = getattr(get_state_backend_adapter(), "head_seq", None)
+                if callable(head_fn):
+                    self._pubsub_cursor = max(0, int(head_fn(_PROMPT_ROLLOUT_PUBSUB_CH)))
 
     def close(self) -> None:
         with self._lock:
             self._store.close()
+
+    def register_rollout_listener(self, listener: Callable[[dict[str, Any]], Any]) -> None:
+        """Subscribe to cluster-wide prompt rollout change events."""
+        with self._lock:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
+
+    def unregister_rollout_listener(self, listener: Callable[[dict[str, Any]], Any]) -> None:
+        """Remove a previously registered rollout listener."""
+        with self._lock:
+            self._listeners = [fn for fn in self._listeners if fn is not listener]
+
+    def _emit_listeners(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for fn in listeners:
+            with contextlib.suppress(Exception):
+                fn(dict(event))
+
+    def _publish_rollout_event(
+        self,
+        event_type: str,
+        workspace_id: str,
+        prompt_name: str,
+        rollout: dict[str, Any],
+    ) -> None:
+        event = {
+            "event": event_type,
+            "workspace_id": workspace_id,
+            "prompt_name": prompt_name,
+            "rollout": dict(rollout),
+            "ts": time.time(),
+        }
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                get_state_backend_adapter().publish(
+                    _PROMPT_ROLLOUT_PUBSUB_CH,
+                    json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str),
+                )
+        self._emit_listeners(event)
+
+    def sync_cluster_events(self, *, limit: int = 100) -> int:
+        """Drain remote prompt-rollout/canary rollback PubSub events into local listeners."""
+        events: list[dict[str, Any]] = []
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if not distributed_coordination_enabled():
+                return 0
+            adapter = get_state_backend_adapter()
+            with self._pubsub_drain_lock:
+                page_limit = max(1, int(limit))
+                for _ in range(64):
+                    rows = adapter.replay_since(_PROMPT_ROLLOUT_PUBSUB_CH, self._pubsub_cursor, limit=page_limit)
+                    if not rows:
+                        break
+                    last_seq = int(rows[-1][0])
+                    if last_seq <= self._pubsub_cursor:
+                        break
+                    self._pubsub_cursor = last_seq
+                    for _seq, raw in rows:
+                        try:
+                            doc = json.loads(raw) if isinstance(raw, str) else raw
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(doc, dict):
+                            events.append(doc)
+                    if len(rows) < page_limit:
+                        break
+        for ev in events:
+            self._emit_listeners(ev)
+        return len(events)
 
     def _row_to_config(self, row: Any) -> PromptRolloutConfig:
         return PromptRolloutConfig(
@@ -281,9 +377,12 @@ class PromptRolloutManager:
             )
             cfg = self._get_config_locked(ws, name)
             assert cfg is not None
-            return {"rollout": cfg.to_dict(), "stats": self._stats_for_config_locked(cfg)}
+            payload = {"rollout": cfg.to_dict(), "stats": self._stats_for_config_locked(cfg)}
+        self._publish_rollout_event("set", ws, name, payload["rollout"])
+        return payload
 
     def get_rollout(self, prompt_name: str, *, workspace_id: str | None = None) -> dict[str, Any] | None:
+        self.sync_cluster_events()
         name = _norm_name(prompt_name)
         ws = _norm_ws(workspace_id)
         with self._lock:
@@ -395,6 +494,7 @@ class PromptRolloutManager:
         sticky_key: str | None = None,
         default_version: int = 1,
     ) -> dict[str, Any]:
+        self.sync_cluster_events()
         name = _norm_name(prompt_name)
         ws = _norm_ws(workspace_id)
         with self._lock:
@@ -472,6 +572,13 @@ class PromptRolloutManager:
                 cfg = self._get_config_locked(ws, name)
                 if cfg is not None and cfg.status == "active" and cfg.canary_version == ver:
                     evaluation = self._evaluate_canary_locked(cfg)
+        if isinstance(evaluation, dict) and evaluation.get("action") in {"rolled_back", "degraded"}:
+            self._publish_rollout_event(
+                "rollback" if evaluation.get("rolled_back") else "degraded",
+                ws,
+                name,
+                evaluation.get("rollout") or {},
+            )
         return {"recorded": True, "version": ver, "evaluation": evaluation}
 
     def _evaluate_canary_locked(self, cfg: PromptRolloutConfig) -> dict[str, Any]:
@@ -546,7 +653,15 @@ class PromptRolloutManager:
             cfg = self._get_config_locked(ws, name)
             if cfg is None:
                 raise KeyError(f"unknown prompt rollout: {name}")
-            return self._evaluate_canary_locked(cfg)
+            evaluation = self._evaluate_canary_locked(cfg)
+        if evaluation.get("action") in {"rolled_back", "degraded"}:
+            self._publish_rollout_event(
+                "rollback" if evaluation.get("rolled_back") else "degraded",
+                ws,
+                name,
+                evaluation.get("rollout") or {},
+            )
+        return evaluation
 
     def promote_canary(self, prompt_name: str, *, workspace_id: str | None = None) -> dict[str, Any]:
         name = _norm_name(prompt_name)
@@ -570,7 +685,9 @@ class PromptRolloutManager:
                 )
             updated = self._get_config_locked(ws, name)
             assert updated is not None
-            return {"rollout": updated.to_dict(), "stats": self._stats_for_config_locked(updated)}
+            payload = {"rollout": updated.to_dict(), "stats": self._stats_for_config_locked(updated)}
+        self._publish_rollout_event("promote", ws, name, payload["rollout"])
+        return payload
 
 
 _MANAGER_LOCK = threading.Lock()

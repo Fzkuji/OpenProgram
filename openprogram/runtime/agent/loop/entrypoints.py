@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 from openprogram.models.providers.types import ToolCall
@@ -29,6 +30,18 @@ from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
 from openprogram.runtime.agent.loop.runner import _run_loop
 
 
+def _clear_turn_skill_scope(current_context: Any = None) -> None:
+    """Clear any per-turn active skill tool allowlist when an agent loop turn exits."""
+    with contextlib.suppress(Exception):
+        from openprogram.runtime.agent.loop.tool_dispatch import resolve_current_session_id
+        from openprogram.runtime.context.prompt_assembly.taint import clear_active_skill_allowed_tools
+
+        sid = getattr(current_context, "session_id", None) if current_context is not None else None
+        if not sid:
+            sid = resolve_current_session_id()
+        clear_active_skill_allowed_tools(sid)
+
+
 def agent_loop(
     prompts: list[AgentMessage],
     context: AgentContext,
@@ -43,8 +56,9 @@ def agent_loop(
     ev_stream = _create_agent_stream()
 
     async def _run():
+        current_context: AgentContext | None = None
+        new_messages: list[AgentMessage] = list(prompts)
         try:
-            new_messages: list[AgentMessage] = list(prompts)
             current_context = AgentContext(
                 system_prompt=context.system_prompt,
                 messages=list(context.messages) + list(prompts),
@@ -69,6 +83,8 @@ def agent_loop(
                 ev_stream.fail(e)
         except BaseException as e:
             _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event)
+        finally:
+            _clear_turn_skill_scope(current_context)
 
     _attach_cancellable_producer(ev_stream, _run(), cancel_event)
     return ev_stream
@@ -94,8 +110,9 @@ def agent_loop_continue(
     ev_stream = _create_agent_stream()
 
     async def _run():
+        current_context: AgentContext | None = None
+        new_messages: list[AgentMessage] = []
         try:
-            new_messages: list[AgentMessage] = []
             current_context = AgentContext(
                 system_prompt=context.system_prompt,
                 messages=list(context.messages),
@@ -116,6 +133,8 @@ def agent_loop_continue(
                 ev_stream.fail(e)
         except BaseException as e:
             _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event)
+        finally:
+            _clear_turn_skill_scope(current_context)
 
     _attach_cancellable_producer(ev_stream, _run(), cancel_event)
     return ev_stream
@@ -139,6 +158,7 @@ def agent_loop_resume(
     ev_stream = _create_agent_stream()
 
     async def _run() -> None:
+        current_context: AgentContext | None = None
         new_messages: list[AgentMessage] = []
         entered = hooks.begin_run()
         try:
@@ -240,6 +260,7 @@ def agent_loop_resume(
         except BaseException as exc:
             _finish_interrupted_stream(ev_stream, exc, new_messages, cancel_event)
         finally:
+            _clear_turn_skill_scope(current_context)
             hooks.end_run(entered)
 
     _attach_cancellable_producer(ev_stream, _run(), cancel_event)

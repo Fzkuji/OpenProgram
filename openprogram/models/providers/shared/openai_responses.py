@@ -898,6 +898,32 @@ async def process_responses_stream(
                 server_tool = {k: v for k, v in block.items() if k != "index"}
                 stream.push({"type": "servertool_end", "content_index": i, "server_tool": server_tool, "partial": output})
 
+            elif item_type == "computer_call":
+                action = item_dict.get("action")
+                safety = item_dict.get("pending_safety_checks") or []
+                args = {
+                    "call_id": item_dict.get("call_id", ""),
+                    "action": action if isinstance(action, dict) else {},
+                    "pending_safety_checks": safety,
+                }
+                i = _find(out_idx, "toolCall")
+                if i < 0 or blocks[i].get("type") != "toolCall":
+                    blocks.append({"type": "toolCall", "name": "computer_use", "arguments": args})
+                    i = len(blocks) - 1
+                    stream.push({"type": "toolcall_start", "content_index": i, "partial": output})
+                block = blocks[i]
+                block["id"] = f"{item_dict.get('call_id', '')}|{item_dict.get('id', '')}"
+                block["name"] = "computer_use"
+                block["arguments"] = args
+                block.pop("index", None)
+                tool_call = {
+                    "type": "toolCall",
+                    "id": block["id"],
+                    "name": "computer_use",
+                    "arguments": args,
+                }
+                stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
+
         elif event_type in ("response.completed", "response.incomplete"):
             # Items that never saw output_item.done keep no bookkeeping key.
             for b in blocks:

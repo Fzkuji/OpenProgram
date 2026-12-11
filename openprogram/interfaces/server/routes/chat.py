@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
 from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
 from openprogram.state.paths import get_default_workdir
@@ -189,15 +190,49 @@ def _quick_entry_targets(recent_limit: int = 5) -> dict:
 
 def register(app):
     @app.get("/api/chat/quick-entry/targets")
-    async def get_quick_entry_targets(limit: int = 5):
+    async def get_quick_entry_targets(request: Request, limit: int = 5):
         """Return registered projects and top recent conversations for Quick Entry."""
+        from openprogram.interfaces.server.rbac import (
+            authorize_session_tenant,
+            require_route_scope,
+            resolve_project_workspace_id,
+        )
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
+
+        actor, bound_session, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         clamped = max(1, min(10, int(limit or 5)))
         payload = await asyncio.to_thread(_quick_entry_targets, clamped)
+        if isinstance(actor, dict) and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+            filtered_projects = []
+            for p in payload.get("projects") or ():
+                pid = str(p.get("id") or "")
+                eff_ws = "default" if p.get("is_default") else resolve_project_workspace_id(pid)
+                if authority_has_scope(actor, "chat:read", workspace_id=eff_ws):
+                    filtered_projects.append(p)
+            filtered_sessions = [
+                s
+                for s in (payload.get("recent_sessions") or ())
+                if authorize_session_tenant(
+                    actor,
+                    str(s.get("id") or ""),
+                    "chat:read",
+                    bound_session=bound_session,
+                    require_session_id=True,
+                )[0]
+            ]
+            payload = {"projects": filtered_projects, "recent_sessions": filtered_sessions}
         return JSONResponse(content=payload)
 
     @app.post("/api/chat/translate-thinking")
-    async def post_chat_translate_thinking(body: dict = None):
+    async def post_chat_translate_thinking(request: Request, body: dict = None):
         """Translate a reasoning/thinking block between English and Simplified Chinese."""
+        from openprogram.interfaces.server.rbac import require_route_scope
+
+        _actor, _bound, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         body = body or {}
         source = body.get("text")
         if not isinstance(source, str) or not source.strip():
@@ -232,7 +267,7 @@ def register(app):
         )
 
     @app.post("/api/chat/branch")
-    async def post_chat_branch(body: dict = None):
+    async def post_chat_branch(request: Request, body: dict = None):
         """Fork a conversation at a specific message — in place.
 
         New model: fork = move HEAD to the pivot in the same session.
@@ -242,6 +277,14 @@ def register(app):
         separate endpoint for back-compat with older clients.
         """
         from openprogram.interfaces.server import server as _s
+        from openprogram.interfaces.server.rbac import (
+            authorize_session_tenant,
+            require_route_scope,
+        )
+
+        actor, bound_session, auth_err = require_route_scope(request, "chat:write")
+        if auth_err is not None:
+            return auth_err
         if body is None:
             return JSONResponse(content={"error": "no body"}, status_code=400)
         session_id = body.get("session_id")
@@ -250,6 +293,15 @@ def register(app):
             return JSONResponse(
                 content={"error": "session_id and msg_id required"}, status_code=400,
             )
+        ok_sess, _ = authorize_session_tenant(
+            actor,
+            str(session_id),
+            "chat:write",
+            bound_session=bound_session,
+            require_session_id=True,
+        )
+        if not ok_sess:
+            return JSONResponse(content={"error": "forbidden"}, status_code=403)
 
         from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -330,25 +382,59 @@ def register(app):
         return JSONResponse(content={"session_id": session_id, "archived": archived})
 
     @app.post("/api/sessions/archive")
-    async def post_session_archive(body: dict = None):
+    async def post_session_archive(request: Request, body: dict = None):
         """Hide a session from the default list. Reversible, deletes nothing."""
+        from openprogram.interfaces.server.rbac import (
+            authorize_route_actor,
+            authorize_session_tenant,
+        )
+
+        actor, bound_session, err_code = authorize_route_actor(request, "chat:write")
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        sid = str((body or {}).get("session_id") or "")
+        if sid:
+            ok_sess, _ = await asyncio.to_thread(authorize_session_tenant, actor, sid, "chat:write", bound_session=bound_session)
+            if not ok_sess:
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
         return await _set_archived(body, True)
 
     @app.post("/api/sessions/unarchive")
-    async def post_session_unarchive(body: dict = None):
+    async def post_session_unarchive(request: Request, body: dict = None):
         """Return an archived session to the default list."""
+        from openprogram.interfaces.server.rbac import (
+            authorize_route_actor,
+            authorize_session_tenant,
+        )
+
+        actor, bound_session, err_code = authorize_route_actor(request, "chat:write")
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        sid = str((body or {}).get("session_id") or "")
+        if sid:
+            ok_sess, _ = await asyncio.to_thread(authorize_session_tenant, actor, sid, "chat:write", bound_session=bound_session)
+            if not ok_sess:
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
         return await _set_archived(body, False)
 
     @app.get("/api/sessions/import/candidates")
-    async def get_import_candidates(agent: str | None = None, since: float | None = None):
+    async def get_import_candidates(request: Request, agent: str | None = None, since: float | None = None):
         """Claude Code / Codex transcripts on this machine, with import state."""
+        from openprogram.interfaces.server.rbac import authorize_route_actor
+        from openprogram.state.authority import is_scoped_principal
         from openprogram.state.store.session import external_import as _ext
+
+        actor, _bound, err_code = authorize_route_actor(request, "chat:read")
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        if is_scoped_principal(actor) and "*" not in ((actor or {}).get("scopes") or ()):
+            return JSONResponse(content={"error": "forbidden"}, status_code=403)
         agents = [agent] if agent in _ext.AGENTS else list(_ext.AGENTS)
         rows = await asyncio.to_thread(_ext.list_candidates, agents, since=since)
         return JSONResponse(content={"candidates": rows})
 
     @app.post("/api/sessions/import")
-    async def post_session_import(body: dict = None):
+    async def post_session_import(request: Request, body: dict = None):
         """Import transcripts as sessions; ``paths`` picks which, else all.
 
         Body: ``agents`` (list, default both), ``paths`` (list of
@@ -357,8 +443,16 @@ def register(app):
         conversation goes to the project of the folder it ran in, which
         is registered when it has none yet.
         """
+        from openprogram.interfaces.server.rbac import authorize_route_actor
+        from openprogram.state.authority import is_scoped_principal
         from openprogram.state.store.session import external_import as _ext
         from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
+
+        actor, _bound, err_code = authorize_route_actor(request, "chat:write")
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        if is_scoped_principal(actor) and "*" not in ((actor or {}).get("scopes") or ()):
+            return JSONResponse(content={"error": "forbidden"}, status_code=403)
         body = body or {}
         agents = [a for a in (body.get("agents") or _ext.AGENTS) if a in _ext.AGENTS]
         paths = body.get("paths")
@@ -376,7 +470,7 @@ def register(app):
         return JSONResponse(content={"results": results})
 
     @app.post("/api/function/{name}")
-    async def post_function(name: str, body: dict = None):
+    async def post_function(name: str, request: Request, body: dict = None):
         """Directly invoke an Agent method through the forced
         tool-call dispatch path. Replaces the former ``/api/run`` —
         all Agent method runs (UI-triggered or LLM-issued) now
@@ -388,7 +482,33 @@ def register(app):
           ``project_id`` (str, optional) — pending Project selection for a
             new fn-form session; bound before the function starts.
         """
+        from openprogram.interfaces.server.rbac import (
+            authorize_session_tenant,
+            require_route_scope,
+            resolve_project_workspace_id,
+        )
+        from openprogram.state.authority import authority_has_scope
+
+        actor, bound_session, auth_err = require_route_scope(request, "executions:write")
+        if auth_err is not None:
+            return auth_err
         body = body or {}
+        req_sid = body.get("session_id") or body.get("_session_id")
+        if req_sid:
+            ok_sess, _ = authorize_session_tenant(
+                actor,
+                str(req_sid),
+                "executions:write",
+                bound_session=bound_session,
+                require_session_id=True,
+            )
+            if not ok_sess:
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
+        req_pid = body.get("project_id")
+        if isinstance(req_pid, str) and req_pid.strip():
+            eff_ws = resolve_project_workspace_id(req_pid.strip())
+            if not authority_has_scope(actor, "executions:write", workspace_id=eff_ws):
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
         response_format = None
         if body.get("response_format") is not None:
             from openprogram.models.providers.structured_output import (

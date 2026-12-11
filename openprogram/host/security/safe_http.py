@@ -1064,6 +1064,7 @@ class _ManagedTransportBase:
                 configured_origin=proxy.url,
                 exceptions=exceptions,
                 resolver=self._security.resolver,
+                enforce_egress_policy=False,
             )
         except URLPolicyError as exc:
             self._record(exc.reason, exc.safe_url)
@@ -1132,6 +1133,7 @@ class _ManagedTransportBase:
                 configured_origin=proxy_origin,
                 exceptions=(OwnerURLException(consumer="runtime.local_probe", origin=proxy_origin),),
                 resolver=self._security.resolver,
+                enforce_egress_policy=False,
             )
         except URLPolicyError as exc:
             self._record(exc.reason, exc.safe_url)

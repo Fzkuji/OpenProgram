@@ -80,6 +80,60 @@ WS_READ_ACTIONS = frozenset({
     "get_config",
     "subscribe_sessions",
     "replay_frames",
+    "attach_session",
+    "changes_since",
+    "computer_use_apps",
+    "detach_session",
+    "embedded_windows",
+    "execution.replay",
+    "get_context_commit_detail",
+    "get_full_tool_output",
+    "get_project_config",
+    "get_run_state",
+    "get_running_sessions",
+    "get_security_posture",
+    "get_settings",
+    "get_worktree",
+    "git_folder_status",
+    "list_agents",
+    "list_branches",
+    "list_channel_accounts",
+    "list_channel_bindings",
+    "list_context_commits",
+    "list_harnesses",
+    "list_machine_folder",
+    "list_machines",
+    "list_models",
+    "list_permission_presets",
+    "list_permission_rules",
+    "list_project_sessions",
+    "list_projects",
+    "list_security_audit_events",
+    "list_session_aliases",
+    "list_session_workdirs",
+    "list_ssh_hosts",
+    "list_user_errors",
+    "list_worktrees",
+    "load_session",
+    "load_sub_agent_transcript",
+    "predict_next_prompt",
+    "project_file_info",
+    "project_file_operation_status",
+    "project_file_read",
+    "project_file_search",
+    "project_file_tree",
+    "project_folder_size",
+    "review_file_diff",
+    "review_scope",
+    "rewind_list",
+    "rewind_marks",
+    "search_messages",
+    "search_session",
+    "session_worktrees",
+    "stats",
+    "subscribe_execution_stream",
+    "turn_history_state",
+    "turn_operation_status",
 })
 WS_EXEC_CONTROL_ACTIONS = frozenset({
     "pause",
@@ -90,6 +144,18 @@ WS_EXEC_CONTROL_ACTIONS = frozenset({
     "fork",
     "retry",
     "execution_control",
+    "execution.cancel",
+    "execution.continue",
+    "execution.fork",
+    "execution.pause",
+    "execution.retry",
+    "execution.steer",
+    "execution.step",
+    "execution.wait.answer",
+    "execution.wait.decline",
+    "operation.cancel",
+    "retry_function",
+    "spawn_job",
 })
 WS_CHAT_WRITE_ACTIONS = frozenset({
     "chat",
@@ -105,14 +171,88 @@ WS_CHAT_WRITE_ACTIONS = frozenset({
     "set_agent",
     "set_thinking_effort",
     "steer_message",
+    "acknowledge_user_error",
+    "archive_project_chats",
+    "archive_stale_sessions",
+    "attach_branch",
+    "auto_name_branch",
+    "batch_update_sessions",
+    "branch_session",
+    "checkout_branch",
+    "close_view",
+    "delete_branch",
+    "delete_branch_name",
+    "delete_nodes",
+    "follow_up_answer",
+    "mark_session_read",
+    "mark_sessions_read",
+    "merge_branches",
+    "move_session_to_project",
+    "reapply_turn",
+    "reminder_shown",
+    "rename_branch",
+    "rename_session",
+    "resolve_workspace_alignment",
+    "restore_deleted_nodes",
+    "revert_turn",
+    "review_agent",
+    "review_agent_cancel",
+    "review_agent_wait",
+    "review_revert_hunk",
+    "review_stage",
+    "revision.approve",
+    "revision.draft.create",
+    "revision.draft.discard",
+    "revision.draft.get",
+    "revision.draft.replace",
+    "revision.publish",
+    "revision.validate",
+    "rewind",
+    "rewind_redo",
+    "rewind_undo",
+    "set_attended",
+    "set_message_chapter",
+    "set_session_project",
+    "set_window_hidden",
+    "spawn_agent",
+    "switch_model",
+    "update_session_flags",
 })
 WS_FILE_WRITE_ACTIONS = frozenset({
     "project_file_write",
     "project_file_delete",
+    "cancel_project_worktree",
+    "create_branch_worktree",
+    "create_project_worktree",
+    "discard_worktree",
+    "git_create_pr",
+    "git_create_worktree",
+    "git_switch_branch",
+    "keep_worktree",
+    "merge_worktree",
+    "project_file_copy",
+    "project_file_create",
+    "project_file_rename",
+    "project_file_reveal",
 })
 WS_CHANNEL_MANAGE_ACTIONS = frozenset({
     "add_channel_account",
     "remove_channel_account",
+    "add_binding",
+    "embedded_window_attach",
+    "embedded_window_detach",
+    "embedded_window_input",
+    "embedded_window_layout",
+    "embedded_window_state",
+    "framework_interface_register",
+    "framework_interface_result",
+    "remove_binding",
+    "set_conversation_channel",
+    "start_channel_login",
+    "webtab_closed",
+    "webtab_popup",
+    "webtab_register",
+    "webtab_result",
 })
 WS_ADMIN_ACTIONS = frozenset({
     "set_setting",
@@ -127,7 +267,32 @@ WS_ADMIN_ACTIONS = frozenset({
     "update_harness",
     "delete_session",
     "clear_sessions",
+    "add_agent",
+    "add_session_workdir",
+    "batch_delete_sessions",
+    "create_project",
+    "delete_agent",
+    "relocate_project",
+    "remove_permission_rule",
+    "remove_project",
+    "remove_session_workdir",
+    "restore_project",
+    "sandbox",
+    "set_default_agent",
+    "set_machine_enabled",
+    "set_project_config",
+    "test_machine",
+    "test_permission_rule",
+    "update_project",
 })
+ALL_MAPPED_WS_ACTIONS = (
+    WS_READ_ACTIONS
+    | WS_EXEC_CONTROL_ACTIONS
+    | WS_CHAT_WRITE_ACTIONS
+    | WS_FILE_WRITE_ACTIONS
+    | WS_CHANNEL_MANAGE_ACTIONS
+    | WS_ADMIN_ACTIONS
+)
 
 
 def _hash_secret(raw_token: str) -> str:
@@ -800,8 +965,143 @@ def request_usage_scope(scope: Any) -> Iterator[None]:
         yield
 
 
-def authorize_ws_action(ws_scope: Any, action: str) -> tuple[bool, str | None]:
-    """Authorize a single WebSocket command frame against ``opk_``/OIDC/SAML RBAC scopes."""
+def _has_org_hierarchy_store() -> bool:
+    from openprogram.state import org_hierarchy
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    return bool(
+        org_hierarchy._DEFAULT_HIERARCHY is not None
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+    )
+
+
+def resolve_project_workspace_id(project_id: str) -> str:
+    """Resolve the tenant workspace_id owning *project_id* via OrgHierarchyStore, defaulting to *project_id*."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return "default"
+    try:
+        from openprogram.state.org_hierarchy import get_org_hierarchy_store
+
+        if _has_org_hierarchy_store():
+            proj = get_org_hierarchy_store().get_project(pid)
+            if proj is not None and proj.workspace_id:
+                return proj.workspace_id
+    except Exception:
+        _log.debug("org_hierarchy lookup skipped for project %s", pid, exc_info=True)
+    return pid
+
+
+_WS_UNSCOPED_TENANT_MUTATIONS = frozenset({
+    "archive_stale_sessions",
+    "archive_project_chats",
+    "batch_update_sessions",
+    "batch_delete_sessions",
+    "clear_sessions",
+    "remove_project",
+    "restore_project",
+    "relocate_project",
+    "update_project",
+})
+
+
+def authorize_session_tenant(
+    authority: Any,
+    session_id: str,
+    required_scope: str,
+    *,
+    bound_session: str | None = None,
+    require_session_id: bool = False,
+) -> tuple[bool, str | None]:
+    """Verify scoped actor is authorized to access *session_id* across bound_session, collab, and workspace."""
+    if not isinstance(authority, dict):
+        return False, "missing authority"
+    if authority.get("speaker_kind") not in SCOPED_SPEAKER_KINDS and "*" in (authority.get("scopes") or ()):
+        return True, None
+    sid = str(session_id or "").strip()
+    if not sid:
+        if require_session_id:
+            return False, "forbidden: session_id required"
+        return True, None
+    if bound_session and sid != bound_session:
+        return False, "forbidden: session mismatch"
+    auth_sessions = authority.get("session_ids")
+    if isinstance(auth_sessions, (list, tuple, set, frozenset)) and sid not in auth_sessions:
+        return False, "forbidden: session not in scope"
+
+    principal_id = str(authority.get("principal_id") or "").strip()
+    try:
+        from openprogram.state.session_collab import (
+            get_session_collab_store,
+            has_initialized_collab_store,
+        )
+
+        if has_initialized_collab_store():
+            cstore = get_session_collab_store()
+            if cstore.session_has_collaborators(sid):
+                if principal_id and cstore.can_principal_access(sid, principal_id):
+                    return True, None
+                return False, "forbidden: cross-tenant session"
+    except Exception:
+        _log.debug("collab lookup failed during session tenant check for %s", sid, exc_info=True)
+        return False, "forbidden: session tenant unresolved"
+
+    ctx = extract_tenant_context(authority)
+    actor_ws = ctx.get("workspace_id")
+    actor_org = ctx.get("org_id")
+    actor_ws_ids = authority.get("workspace_ids")
+    has_ws_ids = isinstance(actor_ws_ids, (list, tuple, set, frozenset)) and bool(actor_ws_ids)
+    has_sess_ids = isinstance(auth_sessions, (list, tuple, set, frozenset)) and bool(auth_sessions)
+    if (
+        authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+        and actor_ws is None
+        and actor_org is None
+        and not has_ws_ids
+        and not has_sess_ids
+    ):
+        return False, "forbidden: unscoped tenant actor"
+    if actor_ws is not None or actor_org is not None or has_ws_ids:
+        try:
+            from openprogram.state.org_hierarchy import (
+                get_org_hierarchy_store,
+                workspace_belongs_to_org,
+            )
+            from openprogram.state.store.project import project_for_session
+
+            proj = project_for_session(sid)
+            if proj is None or getattr(proj, "is_default", False):
+                if actor_org is not None and actor_ws is None and not has_ws_ids:
+                    return False, "forbidden: cross-org default session"
+                if not authority_has_scope(authority, required_scope, workspace_id="default"):
+                    return False, "forbidden: cross-tenant session"
+            else:
+                sess_ws = resolve_project_workspace_id(proj.id)
+                if not authority_has_scope(authority, required_scope, workspace_id=sess_ws):
+                    return False, "forbidden: cross-tenant session"
+                if actor_org is not None:
+                    if actor_ws is None and not has_ws_ids:
+                        if not _has_org_hierarchy_store() or not workspace_belongs_to_org(sess_ws, actor_org):
+                            return False, "forbidden: cross-org session"
+                    elif _has_org_hierarchy_store():
+                        ws = get_org_hierarchy_store().get_workspace(sess_ws)
+                        if ws is not None and ws.org_id != actor_org:
+                            return False, "forbidden: cross-org session"
+        except Exception:
+            _log.debug("project lookup failed during session tenant check for %s", sid, exc_info=True)
+            return False, "forbidden: session tenant unresolved"
+    return True, None
+
+
+def authorize_ws_action(
+    ws_scope: Any,
+    action: str,
+    *,
+    cmd: Any = None,
+) -> tuple[bool, str | None]:
+    """Authorize a single WebSocket command frame against ``opk_``/OIDC/SAML RBAC scopes and tenant ownership."""
+    from collections.abc import Mapping
     from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 
     state = ws_scope.get("state") if isinstance(ws_scope, dict) else None
@@ -826,11 +1126,89 @@ def authorize_ws_action(ws_scope: Any, action: str) -> tuple[bool, str | None]:
         req = "system:reload"
     else:
         if "*" in (authority.get("scopes") or ()):
-            return True, None
-        return False, f"unmapped ws action {act or '?'}"
-    if authority_has_scope(authority, req):
-        return True, None
-    return False, f"missing scope {req}"
+            req = "*"
+        else:
+            return False, f"unmapped ws action {act or '?'}"
+    if req != "*" and not authority_has_scope(authority, req):
+        return False, f"missing scope {req}"
+
+    if isinstance(cmd, Mapping) and authority.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+        raw_bound = state.get("session_id") if isinstance(state, dict) else None
+        bound_session = raw_bound if isinstance(raw_bound, str) and raw_bound else None
+
+        raw_actor_org = authority.get("org_id")
+        actor_org = raw_actor_org.strip() if isinstance(raw_actor_org, str) and raw_actor_org.strip() else None
+        raw_actor_ws = authority.get("workspace_id")
+        actor_ws = raw_actor_ws.strip() if isinstance(raw_actor_ws, str) and raw_actor_ws.strip() else None
+
+        target_ws = cmd.get("workspace_id")
+        has_ws = isinstance(target_ws, str) and bool(target_ws.strip())
+        if has_ws:
+            t_ws = target_ws.strip()
+            if not authority_has_scope(authority, req if req != "*" else "chat:read", workspace_id=t_ws):
+                return False, "forbidden: cross-tenant workspace"
+            if actor_org is not None and actor_ws is None:
+                from openprogram.state.org_hierarchy import workspace_belongs_to_org
+
+                if not _has_org_hierarchy_store() or not workspace_belongs_to_org(t_ws, actor_org):
+                    return False, "forbidden: cross-org workspace"
+
+        target_pid = cmd.get("project_id")
+        has_pid = isinstance(target_pid, str) and bool(target_pid.strip())
+        if has_pid:
+            eff_ws = resolve_project_workspace_id(target_pid.strip())
+            if not authority_has_scope(authority, req if req != "*" else "chat:read", workspace_id=eff_ws):
+                return False, "forbidden: cross-tenant project"
+            if actor_org is not None and actor_ws is None:
+                from openprogram.state.org_hierarchy import workspace_belongs_to_org
+
+                if not _has_org_hierarchy_store() or not workspace_belongs_to_org(eff_ws, actor_org):
+                    return False, "forbidden: cross-org project"
+
+        target_sids: list[str] = []
+        for key in (
+            "session_id",
+            "source_session_id",
+            "target_session_id",
+            "anchor_session_id",
+            "current_session_id",
+        ):
+            val = cmd.get(key)
+            if isinstance(val, str) and val.strip():
+                target_sids.append(val.strip())
+        raw_sids = cmd.get("session_ids")
+        if isinstance(raw_sids, (list, tuple)):
+            for item in raw_sids:
+                if isinstance(item, str) and item.strip():
+                    target_sids.append(item.strip())
+
+        raw_wt = cmd.get("worktree_id")
+        if isinstance(raw_wt, str) and raw_wt.strip():
+            try:
+                from openprogram.state.worktree.manager import get_manager
+
+                wt = get_manager().get_worktree(raw_wt.strip())
+                wt_sid = getattr(wt, "parent_session", None) if wt is not None else None
+                if wt is None or not wt_sid:
+                    return False, "forbidden: worktree tenant unresolved"
+                target_sids.append(str(wt_sid).strip())
+            except Exception:
+                _log.debug("worktree lookup failed during ws auth for %s", raw_wt, exc_info=True)
+                return False, "forbidden: worktree tenant unresolved"
+
+        if act in _WS_UNSCOPED_TENANT_MUTATIONS and not has_ws and not has_pid and not target_sids:
+            return False, f"forbidden: {act} requires tenant scope"
+
+        for sid in target_sids:
+            ok_sess, err_sess = authorize_session_tenant(
+                authority,
+                sid,
+                req if req != "*" else "chat:read",
+                bound_session=bound_session,
+            )
+            if not ok_sess:
+                return False, err_sess
+    return True, None
 
 
 def require_route_scope(
@@ -849,16 +1227,59 @@ def require_route_scope(
     return actor, bound_session, None
 
 
+def authorize_session_request(
+    request: Request,
+    session_id: str,
+    required_scope: str,
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Authenticate route caller and enforce multi-tenant ownership of *session_id*."""
+    actor, bound_session, auth_err = require_route_scope(request, required_scope)
+    if auth_err is not None:
+        return None, auth_err
+    ok_sess, _ = authorize_session_tenant(
+        actor,
+        session_id,
+        required_scope,
+        bound_session=bound_session,
+        require_session_id=True,
+    )
+    if not ok_sess:
+        return None, JSONResponse({"error": "forbidden"}, status_code=403)
+    return actor, None
+
+
+def require_owner_route(
+    request: Request,
+    required_scope: str = "*",
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Require an unscoped host-owner route caller (rejecting scoped multi-tenant actors)."""
+    actor, _bound, auth_err = require_route_scope(request, required_scope)
+    if auth_err is not None or actor is None:
+        return None, auth_err
+    if actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+        return None, JSONResponse({"error": "forbidden"}, status_code=403)
+    return actor, None
+
+
 __all__ = [
+    "ALL_MAPPED_WS_ACTIONS",
     "APIKeyRecord",
     "APIKeyStore",
     "KEY_PREFIX",
+    "WS_ADMIN_ACTIONS",
+    "WS_CHANNEL_MANAGE_ACTIONS",
+    "WS_CHAT_WRITE_ACTIONS",
     "WS_EXEC_CONTROL_ACTIONS",
+    "WS_FILE_WRITE_ACTIONS",
     "WS_READ_ACTIONS",
     "authorize_route_actor",
+    "authorize_session_request",
+    "authorize_session_tenant",
     "authorize_ws_action",
     "get_api_key_store",
     "request_usage_scope",
+    "require_owner_route",
     "require_route_scope",
     "reset_api_key_store",
+    "resolve_project_workspace_id",
 ]

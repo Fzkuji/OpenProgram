@@ -4,10 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
 from typing import Any, Callable
+
+_log = logging.getLogger(__name__)
 
 import httpcore
 import jwt
@@ -242,15 +245,36 @@ class OIDCVerifier:
         sub = str(claims.get("sub") or "").strip()
         if not sub:
             raise OIDCVerificationError("JWT missing sub claim")
+        raw_ws = claims.get(self.config.workspace_claim)
+        workspace_id = str(raw_ws).strip() if isinstance(raw_ws, str) and raw_ws.strip() else "default"
+        raw_org = claims.get(self.config.org_claim)
+        org_id = str(raw_org).strip() if isinstance(raw_org, str) and raw_org.strip() else None
+        try:
+            from openprogram.state import org_hierarchy
+            from openprogram.state.paths import get_state_dir
+            from openprogram.state.relational import configured_relational_dialect
+
+            if (
+                org_hierarchy._DEFAULT_HIERARCHY is not None
+                or configured_relational_dialect() == "postgres"
+                or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+            ):
+                verified_email = claims.get("email") if claims.get("email_verified") is True else None
+                if org_hierarchy.get_org_hierarchy_store().is_scim_user_deactivated(
+                    external_id=sub,
+                    email=verified_email,
+                    org_id=org_id or "default",
+                ):
+                    raise OIDCVerificationError("SCIM user deactivated")
+        except OIDCVerificationError:
+            raise
+        except Exception:
+            _log.debug("SCIM deactivation check skipped for OIDC", exc_info=True)
         role = self._resolve_role(claims)
         groups = self._extract_groups(claims)
         iss_hash = hashlib.sha256(self.config.issuer.encode("utf-8")).hexdigest()[:8]
         principal = f"oidc/{iss_hash}/{sub}"
         display = str(claims.get("email") or claims.get("name") or sub)
-        raw_ws = claims.get(self.config.workspace_claim)
-        workspace_id = str(raw_ws).strip() if isinstance(raw_ws, str) and raw_ws.strip() else "default"
-        raw_org = claims.get(self.config.org_claim)
-        org_id = str(raw_org).strip() if isinstance(raw_org, str) and raw_org.strip() else None
         return {
             "speaker_kind": "oidc",
             "speaker_id": principal,

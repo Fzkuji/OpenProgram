@@ -1,6 +1,7 @@
 """Declarative ABAC Policy-as-Code rule engine with Postgres/SQLite persistence."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import asdict, dataclass
 import fnmatch
 import json
@@ -320,6 +321,8 @@ class ABACPolicyEngine:
         self._cache_loaded_at: float = 0.0
         self._cache_version: str | None = None
         self._cache_ttl_s: float = 1.0
+        self._pubsub_seq: int = 0
+        self._pubsub_drain_lock = threading.Lock()
         if self._store is not None:
             self._store.apply_migrations("abac_policies", _ABAC_MIGRATIONS)
 
@@ -396,7 +399,9 @@ class ABACPolicyEngine:
             if not distributed_coordination_enabled():
                 return
             ver = secrets.token_hex(8)
-            get_state_backend_adapter().set("abac_policies", "version", ver.encode("utf-8"))
+            adapter = get_state_backend_adapter()
+            adapter.set("abac_policies", "version", ver.encode("utf-8"))
+            adapter.publish("abac:invalidate", ver)
         except Exception:
             _log.debug("failed bumping abac policy version", exc_info=True)
 
@@ -447,8 +452,29 @@ class ABACPolicyEngine:
     def _load_rules_cached(self) -> list[ABACRule]:
         now = time.monotonic()
         remote_ver = self._remote_policy_version()
+        pubsub_invalidated = False
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                adapter = get_state_backend_adapter()
+                with self._pubsub_drain_lock:
+                    for _ in range(64):
+                        events = adapter.replay_since("abac:invalidate", self._pubsub_seq, limit=32)
+                        if not events:
+                            break
+                        last_seq = int(events[-1][0])
+                        if last_seq <= self._pubsub_seq:
+                            break
+                        self._pubsub_seq = last_seq
+                        pubsub_invalidated = True
+                        if len(events) < 32:
+                            break
         with self._lock:
-            version_match = (remote_ver is None) or (self._cache_version == remote_ver)
+            version_match = (not pubsub_invalidated) and ((remote_ver is None) or (self._cache_version == remote_ver))
             if (
                 version_match
                 and self._rules_cache is not None

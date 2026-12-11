@@ -359,12 +359,28 @@ class CancellationOperations:
                 execution_id, expected_version, current.status_version,
             )
 
+        cancelled_wait_ids: list[str] = []
+
         def close_waits(connection, _execution) -> None:
             from ..waits import DurableWaitStore
 
+            cancelled_wait_ids.clear()
+            cancelled_wait_ids.extend(
+                str(r["wait_id"])
+                for r in connection.rows("execution_waits", execution_id=execution_id, status=["open", "claimed"])
+                if r.get("wait_id")
+            )
             DurableWaitStore(self.executions).cancel_execution_in_transaction(
                 connection, execution_id
             )
+
+        def _clear_cancelled_waits() -> None:
+            if not cancelled_wait_ids:
+                return
+            from ..waits import _clear_distributed_wait
+
+            for wid in cancelled_wait_ids:
+                _clear_distributed_wait(wid)
 
         terminal_candidate = (
             current.status is ExecutionStatus.QUEUED
@@ -384,22 +400,26 @@ class CancellationOperations:
                 self._record_terminal_recovery(current, command_id)
                 raise ProjectionRecoveryRequired(execution_id) from exc
             try:
-                return self.executions.accept_cancel(
+                res = self.executions.accept_cancel(
                     command_id=command_id, execution_id=execution_id,
                     actor=actor, reason_code=reason_code,
                     supersede_kinds=_CANCEL_SUPERSEDES,
                     after_transition=close_waits,
                     at_version=current.status_version,
                 )
+                _clear_cancelled_waits()
+                return res
             except Exception as exc:
                 self._record_terminal_recovery(current, command_id)
                 raise ProjectionRecoveryRequired(execution_id) from exc
-        return self.executions.accept_cancel(
+        res = self.executions.accept_cancel(
             command_id=command_id, execution_id=execution_id,
             actor=actor, reason_code=reason_code,
             supersede_kinds=_CANCEL_SUPERSEDES,
             after_transition=close_waits,
         )
+        _clear_cancelled_waits()
+        return res
 
 
     def _cancel_without_owner(

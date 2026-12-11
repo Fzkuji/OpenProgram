@@ -349,6 +349,9 @@ class WaitsOperations:
         self.registry.unbind(execution_id, attempt_id=attempt_id, generation=generation)
         wait = DurableWaitStore(self.executions).get_wait(opened_id)
         assert wait is not None
+        from ..waits import publish_wait_opened
+
+        publish_wait_opened(wait, executions=self.executions, exec_rec=paused)
         suspension = WaitSuspension(wait=wait, checkpoint=checkpoint, execution=paused, attempt=ended)
         if kind == "system_access":
             # The task waits; System Settings opens at the missing switch with

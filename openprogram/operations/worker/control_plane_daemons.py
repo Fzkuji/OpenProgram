@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import os
 import threading
@@ -102,6 +102,10 @@ class ControlPlaneDaemons:
         self._inflight_batches: set[str] = set()
         self._last_wake_flush: dict[str, float] = {}
         self._p2p_bound: Any = None
+        self._p2p_tcp_bound: Any = None
+        self._approval_push_dirty = False
+        self._relay_pool: Any = None
+        self._relay_channel: Any = None
 
     def active_jobs_count(self) -> int:
         with self._jobs_lock:
@@ -532,6 +536,14 @@ class ControlPlaneDaemons:
         forge_wh_processed = 0
 
         if not draining:
+            with contextlib.suppress(Exception):
+                from openprogram.operations.audit_outbox import get_audit_outbox_store
+
+                await asyncio.to_thread(
+                    get_audit_outbox_store().drain_to_webhooks,
+                    limit=20,
+                    worker_id=self.worker_id,
+                )
             wf_engine = self._resolve_workflow_engine()
             timers_fired, workflows_processed, wf_errs = await self._drain_workflows_and_timers(wf_engine)
             errors.extend(wf_errs)
@@ -642,7 +654,8 @@ class ControlPlaneDaemons:
             await asyncio.wait_for(sync_all_workspace_pairs(coord), timeout=10.0)
 
     def _on_peer_reachable_cb(self, peer_node_id: str, reason: str) -> None:
-        if self._stop_event.is_set() or self._loop is None or self._loop.is_closed():
+        loop = self._loop
+        if self._stop_event.is_set() or loop is None or loop.is_closed():
             return
         now = time.monotonic()
         with self._lifecycle_lock:
@@ -660,8 +673,31 @@ class ControlPlaneDaemons:
             self._active_tasks.add(task)
             task.add_done_callback(self._active_tasks.discard)
 
-        with contextlib.suppress(RuntimeError):
-            self._loop.call_soon_threadsafe(_schedule)
+        with contextlib.suppress(RuntimeError, AttributeError):
+            loop.call_soon_threadsafe(_schedule)
+
+    def trigger_mesh_sync(self) -> bool:
+        """Reset mesh sync throttle and serialize an immediate daemon tick without racing run_once()."""
+        self._last_mesh_sync = 0.0
+        self._last_p2p_probe = 0.0
+        loop = self._loop
+        if self._stop_event.is_set() or loop is None or loop.is_closed():
+            return False
+
+        def _kick() -> None:
+            if self._stop_event.is_set() or len(self._active_tasks) >= 32:
+                return
+            for existing in self._active_tasks:
+                if existing.get_name() == "cp-mesh-reload-sync" and not existing.done():
+                    return
+            t = asyncio.create_task(self._sync_mesh_if_due(), name="cp-mesh-reload-sync")
+            self._active_tasks.add(t)
+            t.add_done_callback(self._active_tasks.discard)
+
+        with contextlib.suppress(RuntimeError, AttributeError):
+            loop.call_soon_threadsafe(_kick)
+            return True
+        return False
 
     async def _sync_mesh_if_due(self) -> tuple[int, int, int, int, int, list[str]]:
         now = self._clock()
@@ -692,15 +728,34 @@ class ControlPlaneDaemons:
         pairs_synced = 0
         try:
             def _maintain_mesh_compute() -> tuple[int, int]:
-                from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+                from openprogram.operations.mesh.continuity import (
+                    collect_local_runtime_snapshot,
+                    get_mesh_continuity_hub,
+                )
                 from openprogram.operations.mesh.llm_mesh_bridge import get_mesh_inference_bridge
                 from openprogram.operations.mesh.telemetry import sync_telemetry_from_crdt
 
                 st = coord.store()
                 reaped = st.expire_stale_compute_leases()
                 sync_telemetry_from_crdt(st)
+                hub = get_mesh_continuity_hub()
                 with contextlib.suppress(Exception):
-                    get_mesh_continuity_hub().sync_from_crdt(st)
+                    hub.sync_from_crdt(st)
+                try:
+                    snap_now = self._clock()
+                    last_snap_at = float(getattr(self, "_last_runtime_snap_at", 0.0))
+                    if (snap_now - last_snap_at) >= 15.0:
+                        ident = st.get_identity()
+                        snap_payload = collect_local_runtime_snapshot(st)
+                        hub.publish_runtime_snapshot(
+                            ident.node_id,
+                            active_processes=snap_payload["active_processes"],
+                            listening_ports=snap_payload["listening_ports"],
+                            detected_runtimes=snap_payload["detected_runtimes"],
+                        )
+                        self._last_runtime_snap_at = snap_now
+                except Exception:
+                    _log.debug("mesh runtime snapshot publish skipped", exc_info=True)
                 synced_cnt = 0
                 try:
                     pool_res = get_mesh_inference_bridge(st).sync_to_provider_pool()
@@ -763,7 +818,13 @@ class ControlPlaneDaemons:
             _log.debug("mesh LAN beacon announce skipped", exc_info=True)
         if os.environ.get("OPENPROGRAM_DISABLE_P2P_AUTOSTART") != "1":
             try:
+                from openprogram.operations.mesh.approval_bridge import (
+                    get_mesh_approval_bridge,
+                    notify_approval_wait_changed,
+                    register_p2p_approval_pusher,
+                )
                 from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
+                from openprogram.runtime.execution.waits import register_wait_change_listener
 
                 cur_loop = asyncio.get_running_loop()
 
@@ -781,13 +842,69 @@ class ControlPlaneDaemons:
                         cur_loop.call_soon_threadsafe(_schedule)
 
                 register_p2p_continuity_pusher(_push_continuity_p2p)
+
+                def _push_approval_p2p(_ev_payload: dict[str, Any]) -> None:
+                    if cur_loop.is_closed() or self._stop_event.is_set():
+                        return
+
+                    async def _run_coalesced_approval_push() -> None:
+                        while not self._stop_event.is_set() and not cur_loop.is_closed():
+                            self._approval_push_dirty = False
+                            await get_mesh_approval_bridge().push_local_waits_delta(coord)
+                            if not self._approval_push_dirty:
+                                break
+
+                    def _schedule_approval() -> None:
+                        if cur_loop.is_closed() or self._stop_event.is_set() or len(self._active_tasks) >= 32:
+                            return
+                        for existing in self._active_tasks:
+                            if existing.get_name() == "cp-mesh-approval-push" and not existing.done():
+                                self._approval_push_dirty = True
+                                return
+                        task = cur_loop.create_task(
+                            _run_coalesced_approval_push(),
+                            name="cp-mesh-approval-push",
+                        )
+                        self._track_task(task)
+
+                    with contextlib.suppress(RuntimeError):
+                        cur_loop.call_soon_threadsafe(_schedule_approval)
+
+                register_p2p_approval_pusher(_push_approval_p2p)
+                register_wait_change_listener(notify_approval_wait_changed)
             except Exception:
-                _log.debug("mesh P2P continuity pusher bind skipped", exc_info=True)
+                _log.debug("mesh P2P continuity/approval pusher bind skipped", exc_info=True)
             try:
+                from openprogram.operations.mesh.p2p_nat import configured_turn_ice_server
+                from openprogram.operations.mesh.p2p_quic import build_p2p_quic_transport
+                from openprogram.operations.mesh.p2p_rendezvous import BlindMailboxRendezvous
+                from openprogram.operations.mesh.p2p_tcp import build_p2p_tcp_transport
                 from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
 
                 rpc = coord.get_relay_rpc() if hasattr(coord, "get_relay_rpc") else None
                 if rpc is not None and hasattr(rpc, "get_p2p_transport"):
+                    p2p_tcp = rpc.get_p2p_tcp_transport() if hasattr(rpc, "get_p2p_tcp_transport") else None
+                    if p2p_tcp is None and hasattr(rpc, "attach_p2p_tcp_transport"):
+                        p2p_tcp = build_p2p_tcp_transport(rpc)
+                        rpc.attach_p2p_tcp_transport(p2p_tcp)
+                    if p2p_tcp is not None and p2p_tcp.local_port <= 0:
+                        await p2p_tcp.start()
+                        self._p2p_tcp_bound = p2p_tcp
+                    if p2p_tcp is not None:
+                        await asyncio.to_thread(p2p_tcp.sync_peer_endpoints_from_crdt)
+
+                    p2p_quic = rpc.get_p2p_quic_transport() if hasattr(rpc, "get_p2p_quic_transport") else None
+                    if p2p_quic is None and hasattr(rpc, "attach_p2p_quic_transport"):
+                        p2p_quic = build_p2p_quic_transport(
+                            node_id=str(getattr(rpc, "node_id", "") or ""),
+                            mesh_id=str(getattr(rpc, "mesh_id", "default") or "default"),
+                            on_envelope=getattr(rpc, "handle_inbound_envelope", None),
+                        )
+                        if p2p_quic is not None:
+                            rpc.attach_p2p_quic_transport(p2p_quic)
+                    if p2p_quic is not None and p2p_quic.local_port <= 0:
+                        await p2p_quic.start()
+
                     p2p = rpc.get_p2p_transport()
                     if p2p is None:
                         p2p = P2PUDPTransport(rpc)
@@ -801,12 +918,122 @@ class ControlPlaneDaemons:
                         p2p.set_on_peer_reachable(self._on_peer_reachable_cb)
                         self._p2p_bound = p2p
                     await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
+                    try:
+                        from openprogram.operations.mesh.relay_client import (
+                            MeshRelayClientPool,
+                            parse_env_relay_endpoints,
+                        )
+
+                        def _load_relays() -> list[dict[str, Any]]:
+                            rows = list(coord.store().list_relay_endpoints(active_only=True))
+                            return rows + parse_env_relay_endpoints()
+
+                        relay_rows = await asyncio.to_thread(_load_relays)
+                        if self._relay_pool is None:
+                            self._relay_pool = MeshRelayClientPool()
+                        self._relay_channel = rpc
+                        await self._relay_pool.sync_endpoints(
+                            relay_rows,
+                            channel=rpc,
+                            loop=asyncio.get_running_loop(),
+                        )
+                    except Exception:
+                        _log.debug("mesh relay client pool sync skipped", exc_info=True)
                     if (now - self._last_p2p_probe) >= self.p2p_probe_interval_s:
                         self._last_p2p_probe = now
                         nat = await p2p.probe_nat_on_socket(timeout_s=1.0)
+                        if p2p_tcp is not None:
+                            try:
+                                tcp_nat = await p2p_tcp.probe_nat_on_socket(timeout_s=1.0)
+                                nat = replace(
+                                    nat,
+                                    tcp_local_port=tcp_nat.tcp_local_port,
+                                    tcp_mapped_ip=tcp_nat.tcp_mapped_ip,
+                                    tcp_mapped_port=tcp_nat.tcp_mapped_port,
+                                    tcp_router_mapped_port=tcp_nat.tcp_router_mapped_port,
+                                    tcp_ipv6_port=tcp_nat.tcp_ipv6_port,
+                                )
+                            except Exception:
+                                _log.warning("mesh P2P TCP NAT merge skipped", exc_info=True)
+                        with contextlib.suppress(Exception):
+                            turn_cfg = configured_turn_ice_server()
+                            if turn_cfg and turn_cfg.get("url"):
+                                nat = replace(nat, turn_url=str(turn_cfg["url"]))
                         notify_res = await p2p.notify_endpoint_change(nat, include_known_peers=True)
                         if int((notify_res or {}).get("gossip_sent") or 0) == 0:
                             await p2p.gossip_endpoints_to_peers(timeout_s=1.0)
+                        rb = BlindMailboxRendezvous()
+                        if rb.enabled and hasattr(rpc, "crypto"):
+                            with contextlib.suppress(Exception):
+                                def _collect_peer_pubs() -> dict[str, str]:
+                                    peers = coord.store().list_peers(active_only=True)
+                                    out: dict[str, str] = {}
+                                    for peer in peers:
+                                        pid = str(getattr(peer, "node_id", "") or "")
+                                        pub = rpc.crypto.get_peer_pubkey(pid) or str(getattr(peer, "pubkey_b64", "") or "")
+                                        if pid and pub:
+                                            out[pid] = pub
+                                    return out
+
+                                peer_pubs = await asyncio.to_thread(_collect_peer_pubs)
+                                if peer_pubs:
+                                    await rb.publish_profile(
+                                        local_priv_x25519_b64=rpc.crypto.private_key_b64,
+                                        mesh_id=rpc.mesh_id,
+                                        local_node_id=rpc.node_id,
+                                        peer_keys=peer_pubs,
+                                        profile_payload={
+                                            "udp_candidates": nat.endpoint_candidates(),
+                                            "tcp_candidates": nat.tcp_endpoint_candidates(),
+                                            "quic_port": p2p_quic.local_port if p2p_quic is not None else 0,
+                                            "tls_cert_sha256": (
+                                                p2p_tcp.local_tls_cert_sha256()
+                                                if p2p_tcp is not None and hasattr(p2p_tcp, "local_tls_cert_sha256")
+                                                else ""
+                                            ),
+                                            "quic_cert_sha256": (
+                                                p2p_quic.local_tls_cert_sha256()
+                                                if p2p_quic is not None
+                                                else ""
+                                            ),
+                                            "turn_url": nat.turn_url,
+                                        },
+                                    )
+                                    peer_profs = await rb.poll_peer_profiles(
+                                        local_priv_x25519_b64=rpc.crypto.private_key_b64,
+                                        mesh_id=rpc.mesh_id,
+                                        local_node_id=rpc.node_id,
+                                        peer_keys=peer_pubs,
+                                    )
+                                    for peer_id, doc in peer_profs.items():
+                                        udp_c = [
+                                            (str(c["ip"]), int(c["port"]))
+                                            for c in (doc.get("udp_candidates") or ())
+                                            if isinstance(c, dict) and c.get("ip") and c.get("port")
+                                        ]
+                                        if udp_c:
+                                            p2p.register_peer_candidates(peer_id, udp_c)
+                                        if p2p_tcp is not None:
+                                            tcp_c = [
+                                                (str(c["ip"]), int(c["port"]))
+                                                for c in (doc.get("tcp_candidates") or ())
+                                                if isinstance(c, dict) and c.get("ip") and c.get("port")
+                                            ]
+                                            if tcp_c:
+                                                p2p_tcp.register_peer_candidates(peer_id, tcp_c)
+                                            pin = str(doc.get("tls_cert_sha256") or "").strip().lower()
+                                            if len(pin) == 64:
+                                                p2p_tcp.register_peer_cert_pin(peer_id, pin)
+                                        if p2p_quic is not None and udp_c:
+                                            q_port = int(doc.get("quic_port") or 0)
+                                            if q_port > 0:
+                                                p2p_quic.register_peer_candidates(
+                                                    peer_id,
+                                                    [(ip_s, q_port) for ip_s, _p in udp_c],
+                                                )
+                                            qpin = str(doc.get("quic_cert_sha256") or "").strip().lower()
+                                            if len(qpin) == 64:
+                                                p2p_quic.register_peer_cert_pin(peer_id, qpin)
                         await p2p.probe_all_better_routes(timeout_s=0.8)
             except Exception:
                 _log.debug("mesh P2P transport daemon sync skipped", exc_info=True)
@@ -876,15 +1103,29 @@ class ControlPlaneDaemons:
                     continue
         finally:
             with contextlib.suppress(Exception):
+                if self._relay_pool is not None:
+                    await self._relay_pool.stop_all(channel=self._relay_channel)
+                    self._relay_pool = None
+                    self._relay_channel = None
                 if self._p2p_bound is not None and hasattr(self._p2p_bound, "set_on_peer_reachable"):
                     self._p2p_bound.set_on_peer_reachable(None)
                 self._p2p_bound = None
+                if self._p2p_tcp_bound is not None and hasattr(self._p2p_tcp_bound, "stop"):
+                    await self._p2p_tcp_bound.stop()
+                self._p2p_tcp_bound = None
                 from openprogram.host.backend.mesh import register_mesh_sync_trigger
+                from openprogram.operations.mesh.approval_bridge import (
+                    notify_approval_wait_changed,
+                    register_p2p_approval_pusher,
+                )
                 from openprogram.operations.mesh.continuity import register_p2p_continuity_pusher
                 from openprogram.operations.mesh.workspace_watcher import stop_mesh_workspace_watcher
+                from openprogram.runtime.execution.waits import unregister_wait_change_listener
 
                 register_mesh_sync_trigger(None)
                 register_p2p_continuity_pusher(None)
+                register_p2p_approval_pusher(None)
+                unregister_wait_change_listener(notify_approval_wait_changed)
                 await stop_mesh_workspace_watcher()
             await self.drain_active_tasks(timeout_s=2.0)
             self._async_stop = None

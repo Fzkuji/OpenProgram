@@ -316,17 +316,32 @@ async def _run_loop_with_recovery(
             # Stream assistant response
             steered_response = False
             from openprogram.models.providers.structured_output import StructuredOutputGenerationError
+            from openprogram.state.trace_context import traced_span
             try:
-                message = await _stream_assistant_response(
-                    current_context,
-                    config,
-                    cancel_event,
-                    ev_stream,
-                    stream_fn,
-                    structured_plan,
-                    provider_snapshot,
-                    structured_attempt if structured_plan is not None else None,
-                )
+                with traced_span(
+                    "gen_ai.chat",
+                    {
+                        "gen_ai.operation.name": "chat",
+                        "gen_ai.system": getattr(config.model, "provider", None) or "unknown",
+                        "gen_ai.request.model": getattr(config.model, "id", None) or "unknown",
+                    },
+                ) as chat_span:
+                    message = await _stream_assistant_response(
+                        current_context,
+                        config,
+                        cancel_event,
+                        ev_stream,
+                        stream_fn,
+                        structured_plan,
+                        provider_snapshot,
+                        structured_attempt if structured_plan is not None else None,
+                    )
+                    msg_obj = message.message if isinstance(message, _SteeredResponse) else message
+                    usage_obj = getattr(msg_obj, "usage", None)
+                    if usage_obj is not None:
+                        chat_span.set_attribute("gen_ai.usage.input_tokens", getattr(usage_obj, "input", None))
+                        chat_span.set_attribute("gen_ai.usage.output_tokens", getattr(usage_obj, "output", None))
+                    chat_span.set_attribute("gen_ai.response.finish_reasons", getattr(msg_obj, "stop_reason", None))
                 if isinstance(message, _SteeredResponse):
                     steered_response = True
                     message = message.message
@@ -695,6 +710,10 @@ async def _run_loop_with_recovery(
                 ))
 
             if stop_at_safe_point:
+                stale_pool = getattr(current_context, "_speculative_read_pool", None)
+                if stale_pool is not None:
+                    current_context._speculative_read_pool = None
+                    await stale_pool.cancel_all()
                 with contextlib.suppress(Exception):
                     from openprogram.runtime.agent.loop.bandit_hook import finalize_turn_bandit_feedback
 

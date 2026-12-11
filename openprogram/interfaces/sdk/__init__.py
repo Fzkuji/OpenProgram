@@ -56,13 +56,14 @@ from openprogram.interfaces.sdk.events import (
     Usage,
     UsageUpdate,
 )
+from openprogram.interfaces.sdk.run_client import AsyncRunClient, RunClient
 from openprogram.interfaces.sdk.sync import OpenProgram, ProgramRun, Session, Turn
 
 __all__ = [
-    "AgentInfo", "App", "ApprovalRequest", "AsyncOpenProgram", "AsyncProgramRun", "AsyncSession", "AsyncTurn",
+    "AgentInfo", "App", "ApprovalRequest", "AsyncOpenProgram", "AsyncProgramRun", "AsyncRunClient", "AsyncSession", "AsyncTurn",
     "AuthenticationError", "CommandRejected", "ConnectionLost", "Event", "Message", "ModelInfo",
     "OpenProgram", "OpenProgramError", "OtherEvent", "ProgramFailed", "ProgramNotFound", "ProgramResult",
-    "ProgramRun", "Question", "RequestError", "SDKMiddleware", "Session", "SessionInfo", "StatusChanged", "TextDelta",
+    "ProgramRun", "Question", "RequestError", "RunClient", "SDKMiddleware", "Session", "SessionInfo", "StatusChanged", "TextDelta",
     "ThinkingDelta", "ToolCall", "ToolResult", "Turn", "TurnFailed", "TurnRefused", "TurnResult",
     "TurnStarted", "Usage", "UsageUpdate", "WorkerNotFound",
 ]

@@ -16,19 +16,24 @@ to wrap the whole nested block inside one long-lived coroutine.
 """
 from __future__ import annotations
 
-import logging
 import asyncio
+import contextlib
 import datetime
+import logging
 import os
+import secrets
 import shlex
+import sys
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Callable, Optional
 
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult, Tool
+from pydantic import AnyUrl
 
 from openprogram.host.security.url_policy import URLPolicyError, normalize_origin
 from openprogram.host._platform.changes import signal
@@ -42,7 +47,41 @@ try:
 except ImportError:  # pragma: no cover - older supported MCP v1
     _modern_streamable_http_client = None
 
-from .config import AUTH_BEARER, AUTH_OAUTH, HTTP, LOCAL, SSE, MCPServerConfig
+from .config import (
+    AUTH_BEARER,
+    AUTH_OAUTH,
+    HTTP,
+    LOCAL,
+    SANDBOX_AUTO,
+    SANDBOX_OFF,
+    SANDBOX_REQUIRED,
+    SSE,
+    MCPServerConfig,
+)
+
+_DANGEROUS_MCP_ENV_KEYS = frozenset({
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "OPENPROGRAM_MASTER_KEY",
+    "OPENPROGRAM_DATA_DIR",
+})
+_PROXY_ENV_KEYS = frozenset({
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "ws_proxy",
+    "WS_PROXY",
+    "wss_proxy",
+    "WSS_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+})
 
 
 # Recognise errors that indicate "the session/transport died but is
@@ -236,6 +275,8 @@ class MCPClient:
         self._first_boot_transient_retries = max(0, int(first_boot_transient_retries))
         self._reconnect_backoff_s = max(0.0, float(reconnect_backoff_s))
         self._tools_changed_callbacks: list[Callable[[list[Tool]], Any]] = []
+        self._resource_updated_callbacks: list[Callable[[str], Any]] = []
+        self._task_status_callbacks: list[Callable[[dict[str, Any]], Any]] = []
         self._refresh_lock = asyncio.Lock()
         self._inflight_calls: int = 0
         # Coarse classifier for the UI / management API:
@@ -257,6 +298,8 @@ class MCPClient:
         self._session_generation: int = 0
         self._ready = asyncio.Event()
         self._shutdown = asyncio.Event()
+        self._warned_sandbox_fallback = False
+        self._last_local_used_proxy = False
         # Fires when call_tool / etc. notice the session is stale —
         # supervisor sees it, drops the current session block, and the
         # outer retry loop reconnects on the next iteration.
@@ -283,6 +326,28 @@ class MCPClient:
     def on_tools_changed(self, callback: Callable[[list[Tool]], Any]) -> None:
         """Register a sync or async callback invoked after ``tools/list`` refresh."""
         self._tools_changed_callbacks.append(callback)
+
+    def on_resource_updated(self, callback: Callable[[str], Any]) -> None:
+        """Register a sync or async callback invoked on ``notifications/resources/updated``."""
+        self._resource_updated_callbacks.append(callback)
+
+    def on_task_status(self, callback: Callable[[dict[str, Any]], Any]) -> None:
+        """Register a sync or async callback invoked on ``notifications/tasks/status``."""
+        self._task_status_callbacks.append(callback)
+
+    async def _dispatch_callbacks(
+        self,
+        callbacks: list[Callable[[Any], Any]],
+        arg: Any,
+        label: str,
+    ) -> None:
+        for cb in list(callbacks):
+            try:
+                res = cb(arg)
+                if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                    await res
+            except Exception:
+                _log.debug("MCP %s callback failed for '%s'", label, self.config.name, exc_info=True)
 
     async def refresh_tools(self) -> list[Tool]:
         """Re-fetch ``tools/list`` on the live session and notify listeners."""
@@ -500,6 +565,128 @@ class MCPClient:
             ),
         )
 
+    async def subscribe_resource(self, uri: str) -> None:
+        """Subscribe to change notifications for resource ``uri``."""
+        target = AnyUrl(str(uri))
+        await self._run_with_reconnect(lambda session: session.subscribe_resource(target))
+
+    async def unsubscribe_resource(self, uri: str) -> None:
+        """Unsubscribe from change notifications for resource ``uri``."""
+        target = AnyUrl(str(uri))
+        await self._run_with_reconnect(lambda session: session.unsubscribe_resource(target))
+
+    async def get_task(self, task_id: str) -> Any:
+        """Fetch current MCP 2025-11-25 task status (``tasks/get``)."""
+        from mcp.types import ClientRequest, GetTaskRequest, GetTaskRequestParams, GetTaskResult
+
+        req = ClientRequest(GetTaskRequest(params=GetTaskRequestParams(taskId=str(task_id))))
+        return await self._run_with_reconnect(
+            lambda session: session.send_request(req, GetTaskResult),
+        )
+
+    async def list_tasks(self, cursor: Optional[str] = None) -> Any:
+        """List MCP 2025-11-25 server tasks visible to this session (``tasks/list``)."""
+        from mcp.types import ClientRequest, ListTasksRequest, ListTasksResult, PaginatedRequestParams
+
+        params = PaginatedRequestParams(cursor=cursor) if cursor is not None else None
+        req = ClientRequest(ListTasksRequest(params=params))
+        return await self._run_with_reconnect(
+            lambda session: session.send_request(req, ListTasksResult),
+        )
+
+    async def cancel_task(self, task_id: str) -> Any:
+        """Cancel an active MCP 2025-11-25 task (``tasks/cancel``)."""
+        from mcp.types import CancelTaskRequest, CancelTaskRequestParams, CancelTaskResult, ClientRequest
+
+        req = ClientRequest(CancelTaskRequest(params=CancelTaskRequestParams(taskId=str(task_id))))
+        return await self._run_with_reconnect(
+            lambda session: session.send_request(req, CancelTaskResult),
+        )
+
+    async def get_task_result(self, task_id: str) -> CallToolResult:
+        """Retrieve completed tool call payload for an MCP task (``tasks/result``)."""
+        from mcp.types import (
+            ClientRequest,
+            GetTaskPayloadRequest,
+            GetTaskPayloadRequestParams,
+            GetTaskPayloadResult,
+        )
+
+        req = ClientRequest(GetTaskPayloadRequest(params=GetTaskPayloadRequestParams(taskId=str(task_id))))
+        raw = await self._run_with_reconnect(
+            lambda session: session.send_request(req, GetTaskPayloadResult),
+        )
+        dumped = raw.model_dump(by_alias=True, mode="json", exclude_none=True)
+        return CallToolResult.model_validate(dumped)
+
+    async def call_tool_task(
+        self,
+        tool_name: str,
+        arguments: Optional[dict] = None,
+        *,
+        ttl_ms: Optional[int] = None,
+        poll_interval_s: float = 0.5,
+        timeout_s: Optional[float] = None,
+    ) -> CallToolResult:
+        """Invoke a tool as an MCP 2025-11-25 durable task and poll until terminal."""
+        from mcp.types import (
+            CallToolRequest,
+            CallToolRequestParams,
+            ClientRequest,
+            CreateTaskResult,
+            TaskMetadata,
+            TextContent,
+        )
+
+        req = ClientRequest(
+            CallToolRequest(
+                params=CallToolRequestParams(
+                    name=tool_name,
+                    arguments=arguments or {},
+                    task=TaskMetadata(ttl=ttl_ms),
+                )
+            )
+        )
+        timeout_delta = datetime.timedelta(seconds=self.config.timeout_seconds)
+        created = await self._run_with_reconnect(
+            lambda session: session.send_request(
+                req,
+                CreateTaskResult,
+                request_read_timeout_seconds=timeout_delta,
+            ),
+        )
+        task_info = created.task
+        task_id = task_info.taskId
+        eff_timeout = float(timeout_s if timeout_s is not None else max(30.0, float(self.config.timeout_seconds)))
+        deadline = time.monotonic() + eff_timeout
+        status = task_info.status
+        poll_ms = task_info.pollInterval
+        status_msg = task_info.statusMessage
+
+        while status in ("working", "input_required"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"MCP task {task_id} timed out in state {status}")
+            interval = (float(poll_ms) / 1000.0) if poll_ms else float(poll_interval_s)
+            sleep_s = min(remaining, min(5.0, max(0.1, interval)))
+            await asyncio.sleep(sleep_s)
+            latest = await self.get_task(task_id)
+            status = latest.status
+            poll_ms = latest.pollInterval
+            status_msg = latest.statusMessage
+
+        if status == "cancelled":
+            raise RuntimeError(f"MCP task {task_id} was cancelled: {status_msg or ''}".strip())
+        if status == "failed":
+            try:
+                return await self.get_task_result(task_id)
+            except Exception:
+                return CallToolResult(
+                    content=[TextContent(type="text", text=str(status_msg or f"MCP task {task_id} failed"))],
+                    isError=True,
+                )
+        return await self.get_task_result(task_id)
+
     async def _await_session_ready(
         self, *, timeout: float = 0.0, after_generation: int | None = None,
     ) -> None:
@@ -668,7 +855,15 @@ class MCPClient:
                         pass
                     backoff = min(backoff * 2, 30.0) if backoff > 0 else 0.0
                     continue
-                # Local missing binary cannot self-heal without config change.
+                # Local missing binary or required unavailable sandbox cannot self-heal without config change.
+                from openprogram.host.sandbox import SandboxUnavailable
+
+                if self.config.type == LOCAL and isinstance(exc, SandboxUnavailable):
+                    self._last_error = _supervisor_error(self.config, exc)
+                    self.error = "mcp_sandbox_unavailable"
+                    self.error_kind = "fatal"
+                    self._ready.set()
+                    return
                 if not ever_healthy and self.config.type == LOCAL and isinstance(exc, FileNotFoundError):
                     self._last_error = _supervisor_error(self.config, exc)
                     self.error = "mcp_server_unavailable"
@@ -716,53 +911,216 @@ class MCPClient:
                 self._announce()
 
     async def _run_local(self) -> None:
-        params = self._local_parameters()
-        async with stdio_client(params) as (read, write):
-            await self._run_session(read, write)
-
-    def _local_parameters(self) -> StdioServerParameters:
         from openprogram.host import sandbox
+        from openprogram.host.sandbox.network_policy import parse_domains
+        from openprogram.host.sandbox.network_runner import DomainProxy
+
+        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else (self.config.sandbox or SANDBOX_AUTO)
+        proxy: DomainProxy | None = None
+        proxy_port: int | None = None
+        proxy_url: str | None = None
+        if eff_mode != SANDBOX_OFF and self.config.network_domains and sys.platform == "darwin":
+            if sandbox.unavailable_reason() is None:
+                parsed = parse_domains({d: "allow" for d in self.config.network_domains})
+                if parsed:
+                    token = secrets.token_urlsafe(32)
+                    proxy = DomainProxy(parsed, token)
+                    proxy_port = await proxy.start()
+                    proxy_url = f"http://openprogram:{token}@127.0.0.1:{proxy_port}"
+        try:
+            params = self._local_parameters(proxy_port=proxy_port, proxy_url=proxy_url)
+        except BaseException:
+            if proxy is not None:
+                with contextlib.suppress(Exception):
+                    await proxy.close()
+            raise
+        if proxy is not None and not self._last_local_used_proxy:
+            # Fallback to unsandboxed occurred — close unused proxy before launching session.
+            with contextlib.suppress(Exception):
+                await proxy.close()
+            proxy = None
+        try:
+            async with stdio_client(params) as (read, write):
+                await self._run_session(read, write)
+        finally:
+            if proxy is not None:
+                with contextlib.suppress(Exception):
+                    await proxy.close()
+
+    @staticmethod
+    def _build_resource_quotas(raw_quotas: dict[str, int] | None):
+        from openprogram.host.sandbox.native_isolation import SandboxResourceQuotas, parse_resource_quotas
+
+        if not raw_quotas:
+            return parse_resource_quotas(None)
+        mem_mb = raw_quotas.get("max_memory_mb")
+        cpu_s = raw_quotas.get("max_cpu_seconds")
+        nproc = raw_quotas.get("max_processes")
+        fsize_mb = raw_quotas.get("max_file_size_mb")
+        return SandboxResourceQuotas(
+            max_memory_bytes=(int(mem_mb) * 1024 * 1024) if mem_mb and int(mem_mb) > 0 else None,
+            max_cpu_seconds=int(cpu_s) if cpu_s and int(cpu_s) > 0 else None,
+            max_processes=max(1, int(nproc)) if nproc and int(nproc) > 0 else None,
+            max_file_size_bytes=(int(fsize_mb) * 1024 * 1024) if fsize_mb and int(fsize_mb) > 0 else None,
+        )
+
+    @staticmethod
+    def _wrap_command_with_quotas(command: str, quotas: Any) -> str:
+        if sys.platform == "win32" or quotas is None:
+            return command
+        cmds: list[str] = []
+        if getattr(quotas, "max_cpu_seconds", None):
+            cmds.append(f"{{ ulimit -t {int(quotas.max_cpu_seconds)} 2>/dev/null || true; }}")
+        if getattr(quotas, "max_memory_bytes", None):
+            kb = max(1024, int(quotas.max_memory_bytes) // 1024)
+            cmds.append(f"{{ ulimit -v {kb} 2>/dev/null || true; }}")
+        if getattr(quotas, "max_processes", None):
+            cmds.append(f"{{ ulimit -u {int(quotas.max_processes)} 2>/dev/null || true; }}")
+        if getattr(quotas, "max_file_size_bytes", None):
+            blocks = max(1, int(quotas.max_file_size_bytes) // 512)
+            cmds.append(f"{{ ulimit -f {blocks} 2>/dev/null || true; }}")
+        if not cmds:
+            return command
+        return "; ".join([*cmds, f"exec {command}"])
+
+    @staticmethod
+    def _filter_config_env(raw_env: dict[str, str], *, block_proxy_keys: bool = False) -> dict[str, str]:
+        return {
+            str(k): str(v)
+            for k, v in raw_env.items()
+            if str(k) not in _DANGEROUS_MCP_ENV_KEYS
+            and not (block_proxy_keys and str(k) in _PROXY_ENV_KEYS)
+        }
+
+    def _unsandboxed_local_parameters(self, sandbox_mod: Any) -> StdioServerParameters:
+        cmd = self.config.command
+        self._last_local_used_proxy = False
+        safe_base_env = sandbox_mod.child_env(sandbox_mod.SandboxPolicy(), dict(os.environ))
+        safe_cfg_env = self._filter_config_env(self.config.env)
+        return StdioServerParameters(
+            command=cmd[0],
+            args=cmd[1:],
+            env={**safe_base_env, **safe_cfg_env},
+            cwd=self.sandbox_cwd,
+        )
+
+    def _local_parameters(
+        self,
+        *,
+        proxy_port: int | None = None,
+        proxy_url: str | None = None,
+    ) -> StdioServerParameters:
+        from openprogram.host import sandbox
+        from openprogram.host.backend.local import _invocation
+        from openprogram.host.sandbox.network_policy import parse_domains
 
         cmd = self.config.command
-        if not self.force_sandbox:
-            safe_env = {
-                k: v for k, v in os.environ.items()
-                if not sandbox._SECRET_NAME.search(k)
-            }
-            params = StdioServerParameters(
-                command=cmd[0],
-                args=cmd[1:],
-                env={**safe_env, **self.config.env},
+        eff_mode = SANDBOX_REQUIRED if self.force_sandbox else (self.config.sandbox or SANDBOX_AUTO)
+        if eff_mode == SANDBOX_OFF and not self.config.network_domains:
+            params = self._unsandboxed_local_parameters(sandbox)
+            _log.info(
+                "'%s' local launch argv=%r env_keys=%s sandbox=off",
+                self.config.name, cmd, sorted(self.config.env),
             )
-        else:
-            from openprogram.host.backend.local import _invocation
+            return params
 
-            policy = sandbox.resolve_policy(session_enabled=True) or sandbox.SandboxPolicy()
+        parsed_domains = (
+            parse_domains({d: "allow" for d in self.config.network_domains})
+            if self.config.network_domains
+            else None
+        )
+        eff_cwd = self.sandbox_cwd or os.getcwd()
+        extra_roots = list(self.config.writable_roots)
+        if self.sandbox_cwd and self.sandbox_cwd not in extra_roots:
+            extra_roots.append(self.sandbox_cwd)
+
+        try:
             reason = sandbox.unavailable_reason()
             if reason is not None:
-                raise sandbox.SandboxUnavailable(f"a one-shot MCP test runs only in the sandbox: {reason}")
-            command = shlex.join(cmd)
-            args, use_shell, env, _sandboxed = _invocation(
-                command,
-                cwd=self.sandbox_cwd,
-                policy=policy,
+                if self.force_sandbox:
+                    raise sandbox.SandboxUnavailable(f"a one-shot MCP test runs only in the sandbox: {reason}")
+                raise sandbox.SandboxUnavailable(f"MCP sandbox unavailable: {reason}")
+
+            if self.force_sandbox:
+                base_policy = sandbox.resolve_policy(session_enabled=True) or sandbox.SandboxPolicy()
+                merged_roots = tuple(dict.fromkeys([*base_policy.writable_roots, *extra_roots]))
+                policy = replace(
+                    base_policy,
+                    writable_roots=merged_roots,
+                    network=bool(parsed_domains is not None or base_policy.network),
+                    network_domains=parsed_domains if parsed_domains is not None else base_policy.network_domains,
+                )
+            else:
+                policy = sandbox.SandboxPolicy(
+                    writable_roots=tuple(dict.fromkeys(extra_roots)),
+                    network=True,
+                    network_domains=parsed_domains,
+                )
+
+            quotas = self._build_resource_quotas(self.config.resource_quotas)
+            command = self._wrap_command_with_quotas(shlex.join(cmd), quotas)
+            proxy_env: dict[str, str] = {}
+
+            if proxy_port is not None and proxy_url and parsed_domains is not None:
+                if sys.platform != "darwin":
+                    raise sandbox.SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
+                profile = sandbox._seatbelt_profile(os.path.realpath(eff_cwd), policy, proxy_port=proxy_port)
+                args: list[str] | str = ["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", command]
+                use_shell = False
+                env = sandbox.child_env(policy, dict(os.environ))
+                proxy_env = {
+                    "http_proxy": proxy_url,
+                    "HTTP_PROXY": proxy_url,
+                    "https_proxy": proxy_url,
+                    "HTTPS_PROXY": proxy_url,
+                    "all_proxy": proxy_url,
+                    "ALL_PROXY": proxy_url,
+                    "ws_proxy": proxy_url,
+                    "WS_PROXY": proxy_url,
+                    "wss_proxy": proxy_url,
+                    "WSS_PROXY": proxy_url,
+                    "no_proxy": "",
+                    "NO_PROXY": "",
+                }
+                self._last_local_used_proxy = True
+            else:
+                self._last_local_used_proxy = False
+                args, use_shell, env, _sandboxed = _invocation(
+                    command,
+                    cwd=eff_cwd,
+                    policy=policy,
+                )
+                if use_shell or not isinstance(args, list) or not args:
+                    raise RuntimeError("MCP sandbox did not return fixed argv")
+
+            safe_config_env = self._filter_config_env(
+                self.config.env,
+                block_proxy_keys=bool(proxy_env),
             )
-            if use_shell or not isinstance(args, list) or not args:
-                raise RuntimeError("forced MCP sandbox did not return fixed argv")
-            safe_config_env = sandbox.child_env(policy, self.config.env)
-            merged_env = {**(env or {}), **safe_config_env}
+            merged_env = {**(env or {}), **safe_config_env, **proxy_env}
             params = StdioServerParameters(
                 command=args[0],
                 args=args[1:],
                 env=merged_env,
                 cwd=self.sandbox_cwd,
             )
-        _log.info(
-            "'%s' local launch argv=%r env_keys=%s sandbox=%s",
-            self.config.name, cmd, sorted(self.config.env),
-            "forced" if self.force_sandbox else "owner-configured",
-        )
-        return params
+            _log.info(
+                "'%s' local launch argv=%r env_keys=%s sandbox=%s",
+                self.config.name, cmd, sorted(self.config.env),
+                "forced" if self.force_sandbox else eff_mode,
+            )
+            return params
+        except sandbox.SandboxUnavailable as exc:
+            self._last_local_used_proxy = False
+            if self.force_sandbox or eff_mode == SANDBOX_REQUIRED or parsed_domains is not None:
+                raise
+            if not self._warned_sandbox_fallback:
+                self._warned_sandbox_fallback = True
+                _log.warning(
+                    "MCP server '%s' sandbox=%s unavailable (%s); falling back to unsandboxed launch",
+                    self.config.name, eff_mode, exc,
+                )
+            return self._unsandboxed_local_parameters(sandbox)
 
     async def _run_http(self) -> None:
         headers, auth = await self._build_remote_auth()
@@ -864,6 +1222,42 @@ class MCPClient:
                 task = asyncio.create_task(
                     self.refresh_tools(),
                     name=f"mcp-refresh-tools:{server_name}",
+                )
+                refresh_tasks.add(task)
+                task.add_done_callback(refresh_tasks.discard)
+                return
+
+            is_res_updated = method == "notifications/resources/updated"
+            is_task_status = method == "notifications/tasks/status"
+            params_obj = getattr(root, "params", None)
+            if not is_res_updated:
+                try:
+                    from mcp.types import ResourceUpdatedNotification
+                    is_res_updated = isinstance(root, ResourceUpdatedNotification)
+                except ImportError:
+                    is_res_updated = False
+            if is_res_updated and self._resource_updated_callbacks:
+                uri = str(getattr(params_obj, "uri", "") or "")
+                task = asyncio.create_task(
+                    self._dispatch_callbacks(self._resource_updated_callbacks, uri, "resource_updated"),
+                    name=f"mcp-resource-updated:{server_name}",
+                )
+                refresh_tasks.add(task)
+                task.add_done_callback(refresh_tasks.discard)
+                return
+
+            if not is_task_status:
+                try:
+                    from mcp.types import TaskStatusNotification
+                    is_task_status = isinstance(root, TaskStatusNotification)
+                except ImportError:
+                    is_task_status = False
+            if is_task_status and self._task_status_callbacks:
+                dump = getattr(params_obj, "model_dump", None)
+                payload = dump(mode="json", exclude_none=True) if callable(dump) else dict(params_obj or {})
+                task = asyncio.create_task(
+                    self._dispatch_callbacks(self._task_status_callbacks, payload, "task_status"),
+                    name=f"mcp-task-status:{server_name}",
                 )
                 refresh_tasks.add(task)
                 task.add_done_callback(refresh_tasks.discard)
@@ -985,7 +1379,9 @@ class MCPClient:
             requested_port = (oauth_cfg.redirect_port if oauth_cfg
                               else 0)
             scope = oauth_cfg.scope if oauth_cfg else None
-            client_id = oauth_cfg.client_id if oauth_cfg else None
+            cimd_url = str(getattr(oauth_cfg, "client_metadata_url", None) or "").strip() if oauth_cfg else ""
+            raw_cid = str(oauth_cfg.client_id or "").strip() if (oauth_cfg and oauth_cfg.client_id) else ""
+            client_id = cimd_url if (cimd_url.startswith("https://") and not raw_cid) else (raw_cid or None)
 
             storage = FileTokenStorage(self.config.name)
 
@@ -1030,12 +1426,12 @@ class MCPClient:
             # task and dynamically register a client we already have.
             if client_id and await storage.get_client_info() is None:
                 from mcp.shared.auth import OAuthClientInformationFull
+                is_cimd = str(client_id).startswith("https://")
                 await storage.set_client_info(
                     OAuthClientInformationFull(
                         client_id=client_id,
                         client_secret=(
-                            oauth_cfg.client_secret if oauth_cfg
-                            else None
+                            None if is_cimd else (oauth_cfg.client_secret if oauth_cfg else None)
                         ),
                         redirect_uris=[redirect_uri],
                     )
@@ -1080,3 +1476,46 @@ class MCPClient:
             out["authenticated"] = FileTokenStorage(
                 self.config.name).has_tokens()
         return out
+
+
+class MeshRemoteMCPTransport:
+    """Zero-secret remote MCP client forwarding tool calls through an injected mesh RPC caller."""
+
+    def __init__(
+        self,
+        *,
+        peer_node_id: str,
+        server_id: str,
+        rpc_caller: Callable[..., Any],
+        tools_snapshot: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.peer_node_id = str(peer_node_id or "").strip()
+        self.server_id = str(server_id or "").strip()
+        if not self.peer_node_id or not self.server_id:
+            raise ValueError("peer_node_id and server_id are required")
+        self._rpc_caller = rpc_caller
+        self._tools = list(tools_snapshot or ())
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [dict(t) for t in self._tools]
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout_s: float = 20.0,
+    ) -> Any:
+        res = self._rpc_caller(
+            peer_node_id=self.peer_node_id,
+            server_id=self.server_id,
+            tool_name=str(tool_name or "").strip(),
+            arguments=dict(arguments or {}),
+            timeout_s=timeout_s,
+        )
+        if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+            return await res
+        return res
+
+    async def close(self) -> None:
+        return None

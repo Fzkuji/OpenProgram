@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
+import contextlib
 import json
 import os
 import threading
@@ -83,6 +84,84 @@ def _register_budget_webhook_alert_hook() -> None:
         register_budget_alert_hook(_budget_webhook_alert_hook)
     except Exception:
         logger.debug("failed to register budget webhook alert hook", exc_info=True)
+
+
+_AUDIT_SIEM_EXECUTOR = None
+
+
+def _audit_siem_hook(entry: Any) -> None:
+    """Publish audit entries to the EventBus and enqueue SIEM/webhook delivery when active."""
+    import concurrent.futures
+    from types import SimpleNamespace
+    from openprogram.runtime.events import webhooks as _webhooks
+    from openprogram.runtime.events.bus import emit_safe
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    payload = entry.to_dict() if hasattr(entry, "to_dict") else {}
+    action = str(getattr(entry, "action", "") or "")
+    if action.startswith("webhook."):
+        return
+    try:
+        emit_safe("audit.entry", "system", payload)
+    except Exception:
+        logger.debug("audit EventBus SIEM emit failed", exc_info=True)
+    # When install_webhook_bus_bridge() is active, emit_safe already enqueues webhook deliveries.
+    if getattr(_webhooks, "_BUS_BRIDGE_UNSUB", None) is not None:
+        return
+    db_exists = (
+        _webhooks._DEFAULT_WEBHOOK_STORE is not None
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "webhooks" / "webhooks.db").exists()
+    )
+    if not db_exists:
+        return
+    from openprogram.operations.audit_outbox import get_audit_outbox_store
+
+    ev_id = str(getattr(entry, "event_id", "") or "")
+    ev_ts = float(getattr(entry, "ts", None) or time.time())
+
+    def _enqueue_and_drain() -> None:
+        try:
+            outbox = get_audit_outbox_store()
+            outbox.enqueue(
+                event_id=ev_id,
+                event_type="audit.entry",
+                event_ts=ev_ts,
+                payload=payload,
+            )
+            outbox.drain_to_webhooks(limit=10)
+        except Exception:
+            logger.debug("audit SIEM outbox enqueue/drain failed", exc_info=True)
+
+    global _AUDIT_SIEM_EXECUTOR
+    if _AUDIT_SIEM_EXECUTOR is None:
+        _AUDIT_SIEM_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="op-audit-siem"
+        )
+    _AUDIT_SIEM_EXECUTOR.submit(_enqueue_and_drain)
+
+
+def _install_observability_and_siem() -> None:
+    """Idempotently wire OpenTelemetry/runtime metrics/trace analytics and audit SIEM hooks."""
+    try:
+        from openprogram.operations.telemetry import (
+            install_runtime_metrics,
+            install_telemetry,
+            install_trace_analytics,
+        )
+
+        install_runtime_metrics()
+        install_trace_analytics()
+        install_telemetry()
+    except Exception:
+        logger.debug("telemetry/observability bootstrap failed", exc_info=True)
+    try:
+        from openprogram.state.audit_chain import register_audit_entry_hook
+
+        register_audit_entry_hook(_audit_siem_hook)
+    except Exception:
+        logger.debug("failed to register audit SIEM hook", exc_info=True)
 
 # Max session rows sent to the CLI Welcome panel. Catalog data such as
 # tools, providers, functions, skills, agents, and channels is sent in full;
@@ -212,9 +291,10 @@ _FOLLOW_UP_DISCONNECTED = object()
 # (session_id, branch_id) for the other branches; guarded by
 # ``_running_tasks_lock``.
 from .server_runtime.run_slots import BranchSlots as _BranchSlots  # noqa: E402
+from .server_runtime.run_slots import ClusterRunSlots as _ClusterRunSlots  # noqa: E402
 from .server_runtime.run_slots import SelectedSlots as _SelectedSlots  # noqa: E402
 
-_run_slots: dict = {}
+_run_slots: dict = _ClusterRunSlots()
 _running_tasks = _SelectedSlots(_run_slots)  # session_id → {msg_id, op_kind, op_id, ...}
 _branch_running_tasks = _BranchSlots(_run_slots)
 _running_tasks_lock = threading.Lock()
@@ -458,15 +538,17 @@ def _web_config() -> dict:
 
 async def _recover_execution_control() -> None:
     """Recover executions and start applying their events."""
-    from openprogram.runtime.execution import default_store, recover_execution_startup
-    from openprogram.runtime.execution.event_effects import start_event_effects
+    def _recover_and_start():
+        from openprogram.runtime.execution import default_store, recover_execution_startup
+        from openprogram.runtime.execution.event_effects import start_event_effects
 
-    result = await asyncio.to_thread(
-        recover_execution_startup,
-    )
+        result = recover_execution_startup()
+        start_event_effects(default_store())
+        return result
+
+    result = await asyncio.to_thread(_recover_and_start)
     if result.canonical:
         _log(f"[startup] recovered {len(result.canonical)} canonical execution(s)")
-    start_event_effects(default_store())
 
 
 def _start_release_check_sync() -> bool:
@@ -654,19 +736,22 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _capture_loop():
         global _loop
         _loop = asyncio.get_running_loop()
+
+    async def _start_mesh_transport():
         try:
             from openprogram.operations.mesh.coordinator import get_mesh_coordinator
 
             coord = get_mesh_coordinator()
             relay_chan = coord.get_relay_rpc()
             if relay_chan is not None and hasattr(relay_chan, "start"):
-                relay_chan.sync_peer_keys_from_broker()
+                await asyncio.to_thread(relay_chan.sync_peer_keys_from_broker)
                 relay_chan.start(_loop)
             if os.environ.get("OPENPROGRAM_DISABLE_P2P_AUTOSTART") != "1":
                 from openprogram.interfaces.server.remote_machines.mesh_bridge import active_mesh_store
 
                 if active_mesh_store() is not None:
                     from openprogram.operations.mesh.lan_discovery import get_mesh_lan_discovery
+                    from openprogram.operations.mesh.p2p_tcp import P2PTCPTransport
                     from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
 
                     if relay_chan is not None and hasattr(relay_chan, "get_p2p_transport"):
@@ -676,6 +761,15 @@ def create_app(*, owner_auth=None, port: int = 18100):
                             relay_chan.attach_p2p_transport(p2p)
                         await p2p.start()
                         await asyncio.to_thread(p2p.sync_peer_endpoints_from_crdt)
+                    if relay_chan is not None and hasattr(relay_chan, "get_p2p_tcp_transport"):
+                        p2p_tcp = relay_chan.get_p2p_tcp_transport()
+                        if p2p_tcp is None:
+                            from openprogram.operations.mesh.p2p_tcp import build_p2p_tcp_transport
+
+                            p2p_tcp = build_p2p_tcp_transport(relay_chan)
+                            relay_chan.attach_p2p_tcp_transport(p2p_tcp)
+                        await p2p_tcp.start()
+                        await asyncio.to_thread(p2p_tcp.sync_peer_endpoints_from_crdt)
                     await get_mesh_lan_discovery().start(coord)
         except Exception:
             logger.debug("mesh relay RPC startup pump skipped", exc_info=True)
@@ -961,6 +1055,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _STARTUP = (
         _capture_loop,
         _subscribe_event_bus,
+        _start_mesh_transport,
         _install_builtin_agents,
         _rewire_gateway_agents,
         _recover_execution_control,
@@ -992,7 +1087,26 @@ def create_app(*, owner_auth=None, port: int = 18100):
         except Exception:
             logger.debug("mesh relay RPC shutdown skipped", exc_info=True)
 
-    _SHUTDOWN = (_stop_mcp_servers, _stop_execution_event_effects, _release_embedded_windows, _stop_mesh_relay_rpc)
+    _app_loop_ref: list[asyncio.AbstractEventLoop | None] = [None]
+
+    async def _stop_distributed_wait_bridge():
+        try:
+            from openprogram.runtime.execution.store.distributed_wait_bridge import (
+                get_distributed_wait_bridge,
+            )
+
+            await asyncio.to_thread(get_distributed_wait_bridge().set_command_handler, None)
+        except Exception:
+            logger.debug("distributed wait bridge shutdown skipped", exc_info=True)
+        _app_loop_ref[0] = None
+
+    _SHUTDOWN = (
+        _stop_mcp_servers,
+        _stop_execution_event_effects,
+        _release_embedded_windows,
+        _stop_mesh_relay_rpc,
+        _stop_distributed_wait_bridge,
+    )
 
     async def _timed_hook(hook):
         hook_began = time.monotonic()
@@ -1003,6 +1117,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     @asynccontextmanager
     async def _lifespan(_app):
+        _app_loop_ref[0] = asyncio.get_running_loop()
         from openprogram.interfaces.server.server_runtime.loop_stall import watch_running_loop
         stall_watch = watch_running_loop()
         from openprogram.interfaces.server.server_runtime import loop_lag
@@ -1101,35 +1216,49 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 "run_search_index_backfill_loop": run_search_index_backfill_loop,
             }
 
+        mesh_task = asyncio.create_task(_timed_hook(_start_mesh_transport))
         warm_task = asyncio.create_task(_deferred_warm())
-        loops = await asyncio.to_thread(_load_background_loops)
-        checkpoint_task = asyncio.create_task(loops["run_checkpoints"](checkpoint_stop))
-        discovery_task = asyncio.create_task(loops["run_discovery"](
-            checkpoint_stop, lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}}))))
-        notices_task = asyncio.create_task(loops["run_exit_notices"](checkpoint_stop))
-        job_notices_task = asyncio.create_task(loops["run_job_notices"](checkpoint_stop))
-        frontend_task = asyncio.create_task(loops["watch_frontend"](
-            checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))))
-        remote_machines_task = asyncio.create_task(loops["run_remote_machines"](checkpoint_stop))
-        loops["archive_sync"].install(
-            on_result=lambda sid, state: _broadcast(json.dumps({
-                "type": "session_updated",
-                "data": {"id": sid, "external_archive_sync": state},
-            }, default=str))
-        )
-        app_sync_task = asyncio.create_task(loops["follow_app_conversations"](
-            checkpoint_stop, loops["broadcast_sessions_list"], loops["publish_app_activity"],
-            on_projects_changed=lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}}))))
-        auto_archive_task = asyncio.create_task(loops["run_auto_archive_loop"](checkpoint_stop))
-        search_index_task = asyncio.create_task(loops["run_search_index_backfill_loop"](checkpoint_stop))
-        lan_listener = loops["lan_listener"]
-        if _app.state.owner_auth is not None and lan_listener.configured():
-            from openprogram.host._platform.asyncio import run_in_background
-            run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
-        wsl_listener = loops["wsl_listener"]
-        if _app.state.owner_auth is not None:
-            # WSL distros under NAT reach the gateway at Windows' address on the WSL network
-            wsl_listener.start(_app.state.owner_auth, _app)
+        bg_tasks: list[asyncio.Task[Any]] = [mesh_task, warm_task, retire_task]
+        started_listeners: dict[str, Any] = {}
+
+        async def _start_background_loops() -> None:
+            loops = await asyncio.to_thread(_load_background_loops)
+            if checkpoint_stop.is_set():
+                return
+            bg_tasks.extend((
+                asyncio.create_task(loops["run_checkpoints"](checkpoint_stop)),
+                asyncio.create_task(loops["run_discovery"](
+                    checkpoint_stop, lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}})))),
+                asyncio.create_task(loops["run_exit_notices"](checkpoint_stop)),
+                asyncio.create_task(loops["run_job_notices"](checkpoint_stop)),
+                asyncio.create_task(loops["watch_frontend"](
+                    checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
+                asyncio.create_task(loops["run_remote_machines"](checkpoint_stop)),
+                asyncio.create_task(loops["follow_app_conversations"](
+                    checkpoint_stop, loops["broadcast_sessions_list"], loops["publish_app_activity"],
+                    on_projects_changed=lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}})))),
+                asyncio.create_task(loops["run_auto_archive_loop"](checkpoint_stop)),
+                asyncio.create_task(loops["run_search_index_backfill_loop"](checkpoint_stop)),
+            ))
+            loops["archive_sync"].install(
+                on_result=lambda sid, state: _broadcast(json.dumps({
+                    "type": "session_updated",
+                    "data": {"id": sid, "external_archive_sync": state},
+                }, default=str))
+            )
+            lan_listener = loops["lan_listener"]
+            started_listeners["lan"] = lan_listener
+            if _app.state.owner_auth is not None and lan_listener.configured():
+                from openprogram.host._platform.asyncio import run_in_background
+                run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
+            wsl_listener = loops["wsl_listener"]
+            started_listeners["wsl"] = wsl_listener
+            if _app.state.owner_auth is not None:
+                # WSL distros under NAT reach the gateway at Windows' address on the WSL network
+                wsl_listener.start(_app.state.owner_auth, _app)
+
+        bg_bootstrap_task = asyncio.create_task(_start_background_loops())
+        bg_tasks.append(bg_bootstrap_task)
         try:
             from openprogram.interfaces.server.routes.settings.system import reset_drain_state
 
@@ -1141,13 +1270,17 @@ def create_app(*, owner_auth=None, port: int = 18100):
             drain_state = get_drain_state()
             drain_state.begin_drain()
             await drain_state.wait_drained(timeout_s=5.0)
+            checkpoint_stop.set()
             if _app.state.owner_auth is not None:
-                await lan_listener.stop(_app.state.owner_auth)
-                await wsl_listener.stop(_app.state.owner_auth)
+                lan_listener = started_listeners.get("lan")
+                wsl_listener = started_listeners.get("wsl")
+                if lan_listener is not None:
+                    await lan_listener.stop(_app.state.owner_auth)
+                if wsl_listener is not None:
+                    await wsl_listener.stop(_app.state.owner_auth)
             stall_watch.stop()
             lag_watch.stop()
             sample_requests.stop()
-            checkpoint_stop.set()
             with _ws_lock:
                 active_ws = list(_ws_connections)
             if active_ws:
@@ -1155,20 +1288,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     *(ws.stop() for ws in active_ws if hasattr(ws, "stop")),
                     return_exceptions=True,
                 )
-            bg_tasks = (
-                warm_task,
-                retire_task,
-                checkpoint_task,
-                discovery_task,
-                notices_task,
-                job_notices_task,
-                frontend_task,
-                remote_machines_task,
-                app_sync_task,
-                auto_archive_task,
-                search_index_task,
-            )
-            _done, pending = await asyncio.wait(bg_tasks, timeout=0.6)
+            snapshot = tuple(bg_tasks)
+            _done, pending = await asyncio.wait(snapshot, timeout=0.6)
             for task in pending:
                 task.cancel()
             if pending:
@@ -1217,6 +1338,23 @@ def create_app(*, owner_auth=None, port: int = 18100):
     register_server_reload_hooks()
     app.state.rate_limiter = limiter
     register_usage_observer(forward_usage_to_default_limiter)
+    with contextlib.suppress(Exception):
+        from openprogram.interfaces.server.remote_machines.mesh_bridge import install_mesh_ws_action_dispatcher
+
+        install_mesh_ws_action_dispatcher()
+    with contextlib.suppress(Exception):
+        from openprogram.interfaces.server.owner_auth import multi_worker_enabled
+        from openprogram.interfaces.server.server_runtime.broadcasts import (
+            get_cross_worker_broadcast_bridge,
+            install_cross_worker_broadcast_bridge,
+        )
+        from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+        if (
+            (multi_worker_enabled() or distributed_coordination_enabled())
+            and get_cross_worker_broadcast_bridge() is None
+        ):
+            install_cross_worker_broadcast_bridge()
 
     app.add_middleware(RemoteMachineHttpProxyMiddleware)
     app.add_middleware(
@@ -1455,6 +1593,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
     _routes_mesh_compute.register(app)
     _wire_mesh_runtime_handlers(owner_auth)
     _register_budget_webhook_alert_hook()
+    _install_observability_and_siem()
 
     from openprogram.interfaces.server.routes.settings import usage as _routes_usage
     _routes_usage.register(app)
@@ -1484,10 +1623,17 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.
     from openprogram.interfaces.mcp_server.http_transport import register_mcp_http_routes
     from openprogram.interfaces.mcp_server.oauth21 import register_oauth21_routes
+    from openprogram.interfaces.a2a.executor import get_a2a_service, set_a2a_task_handler
     from openprogram.interfaces.a2a.routes import register as register_a2a_routes
+    from openprogram.interfaces.a2a.runtime_adapter import build_runtime_a2a_handler
+
     register_mcp_http_routes(app)
     register_oauth21_routes(app)
     register_a2a_routes(app)
+    with contextlib.suppress(Exception):
+        a2a_svc = get_a2a_service()
+        if getattr(a2a_svc, "_handler", None) is None:
+            set_a2a_task_handler(build_runtime_a2a_handler())
 
     # Global running-work snapshot for the right-sidebar Running panel.
     from openprogram.interfaces.server.routes.execution import running as _routes_running
@@ -1583,6 +1729,67 @@ def create_app(*, owner_auth=None, port: int = 18100):
     # /docs — static design-documentation site (built into docs/_site/)
     from openprogram.interfaces.server.routes import docs as _routes_docs
     _routes_docs.register(app)
+
+    from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+    if distributed_coordination_enabled():
+        from openprogram.runtime.execution.store.distributed_wait_bridge import (
+            get_distributed_wait_bridge,
+        )
+
+        def _handle_cluster_wait_cmd(cmd: dict[str, Any]) -> dict[str, Any]:
+            action = str(cmd.get("action") or "").strip()
+            wait_id = str(cmd.get("wait_id") or "").strip()
+            payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+            actor = cmd.get("actor") if isinstance(cmd.get("actor"), dict) else None
+            bound_session = cmd.get("bound_session")
+            eff_bound = bound_session if isinstance(bound_session, str) else None
+            if action == "decide":
+                from openprogram.interfaces.server.routes.execution.approvals import (
+                    _wait_allowed_for_actor,
+                )
+                from openprogram.runtime.execution import default_store
+                from openprogram.runtime.execution.waits import DurableWaitStore
+                from openprogram.runtime.permissions.approvals.escalation import (
+                    get_approval_escalation_router,
+                )
+
+                store = default_store()
+                wait = DurableWaitStore(store).get_wait(wait_id)
+                if wait is None:
+                    raise LookupError(f"wait not found: {wait_id}")
+                if not _wait_allowed_for_actor(wait, actor, eff_bound, store):
+                    raise PermissionError("forbidden")
+                return get_approval_escalation_router().resolve_durable_wait(
+                    wait_id,
+                    decision=str(payload.get("decision") or "").strip().lower(),
+                    scope=str(payload.get("scope") or "once").strip().lower(),
+                    reason=str(payload.get("reason") or ""),
+                    actor=actor,
+                    store=store,
+                )
+            if action in {"wait_answer", "wait_decline"}:
+                from openprogram.runtime.execution.control.submission import submit_execution_control
+
+                coro = submit_execution_control(
+                    dict(payload),
+                    action,
+                    actor=actor,
+                    bound_session=eff_bound,
+                    surface="ws",
+                )
+                loop = _app_loop_ref[0]
+                if loop is not None and not loop.is_closed() and loop.is_running():
+                    cmd_res, exec_res = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=4.5)
+                else:
+                    cmd_res, exec_res = asyncio.run(coro)
+                return {
+                    "command": cmd_res.to_dict() if hasattr(cmd_res, "to_dict") else dict(cmd_res),
+                    "execution": exec_res.to_dict() if hasattr(exec_res, "to_dict") else dict(exec_res or {}),
+                }
+            raise ValueError(f"unsupported distributed wait action: {action}")
+
+        get_distributed_wait_bridge().set_command_handler(_handle_cluster_wait_cmd)
 
     # Frontend static export + SPA fallback — must stay the LAST
     # registration so its catch-all GET never shadows an API route.

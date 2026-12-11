@@ -21,10 +21,11 @@ import os
 import re
 import asyncio
 import secrets
+import sys
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from pathlib import Path
-from typing import Iterable, IO
+from typing import Any, Iterable, IO
 from urllib.parse import parse_qsl, urlsplit
 
 from openprogram.host._platform import locking
@@ -130,6 +131,74 @@ def _write_private_text(
         raise
 
 
+_ENV_TRUE = frozenset({"1", "true", "yes", "on"})
+
+
+def multi_worker_enabled() -> bool:
+    """Return True when multi-worker HTTP serving mode is explicitly enabled."""
+    return os.environ.get("OPENPROGRAM_MULTI_WORKER", "").strip().lower() in _ENV_TRUE
+
+
+def _resolve_cluster_token_bytes() -> bytes | None:
+    raw = os.environ.get("OPENPROGRAM_CLUSTER_TOKEN", "").strip()
+    if not raw:
+        return None
+    decoded = _decode_token(raw)
+    if decoded is not None and len(decoded) == 32:
+        return decoded
+    if len(raw) < 16:
+        raise OwnerAuthError("OPENPROGRAM_CLUSTER_TOKEN must be at least 16 characters")
+    return hmac.digest(b"openprogram-cluster-token-v1", raw.encode("utf-8"), "sha256")
+
+
+def _win32_lock(fd: int, *, exclusive: bool, nonblocking: bool) -> None:
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)
+    flags = (0x2 if exclusive else 0x0) | (0x1 if nonblocking else 0x0)
+
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    ov = _OVERLAPPED()
+    ov.Offset = 0x7FFFFFFE
+    ok = ctypes.windll.kernel32.LockFileEx(wintypes.HANDLE(handle), flags, 0, 1, 0, ctypes.byref(ov))
+    if not ok:
+        err = ctypes.GetLastError()
+        if nonblocking and err == 33:  # ERROR_LOCK_VIOLATION
+            raise BlockingIOError(err, "lock held by another process")
+        raise OSError(err, "LockFileEx failed")
+
+
+def _win32_unlock(fd: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)
+
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    ov = _OVERLAPPED()
+    ov.Offset = 0x7FFFFFFE
+    ctypes.windll.kernel32.UnlockFileEx(wintypes.HANDLE(handle), 0, 1, 0, ctypes.byref(ov))
+
+
 @dataclass
 class OwnerAuthState:
     _token_bytes: bytes = field(repr=False)
@@ -140,6 +209,8 @@ class OwnerAuthState:
     token_path: Path | None = None
     access_snapshot_path: Path | None = None
     _lock_handle: IO[str] | None = field(default=None, repr=False)
+    _multi_worker: bool = False
+    _win32_shared_lock: bool = False
     # Paired devices. In memory for a state built from a raw token (tests);
     # ``start`` gives it the profile's ``web/devices.json``.
     devices: DeviceRegistry = field(default_factory=DeviceRegistry, repr=False)
@@ -195,6 +266,7 @@ class OwnerAuthState:
     ) -> "OwnerAuthState":
         root = Path(state_dir)
         root.mkdir(parents=True, exist_ok=True)
+        is_multi = multi_worker_enabled()
         lock_path = root / "web.lock"
         flags = os.O_RDWR | os.O_CREAT
         flags |= getattr(os, "O_NOFOLLOW", 0)
@@ -207,8 +279,21 @@ class OwnerAuthState:
             os.close(fd)
             raise
         handle = os.fdopen(fd, "a+", encoding="utf-8")
+        win32_shared = False
         try:
-            locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+            if is_multi:
+                try:
+                    import fcntl as _posix_fcntl
+
+                    _posix_fcntl.flock(handle.fileno(), _posix_fcntl.LOCK_SH | _posix_fcntl.LOCK_NB)
+                except ImportError:
+                    if os.name == "nt":
+                        _win32_lock(handle.fileno(), exclusive=False, nonblocking=True)
+                        win32_shared = True
+                    else:
+                        locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+            else:
+                locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
         except (BlockingIOError, OSError) as exc:
             handle.close()
             raise OwnerAuthError("another Web process is already active") from exc
@@ -220,6 +305,69 @@ class OwnerAuthState:
                 )
 
                 owner_principal_id = get_owner_principal_id()
+            token_path = root / "web" / "token"
+            access_snapshot_path = root / "web" / "access.json"
+
+            if is_multi:
+                boot_path = root / "web.bootstrap.lock"
+                boot_fd = os.open(boot_path, flags, 0o600)
+                try:
+                    restrict_to_user(boot_path)
+                except Exception:
+                    os.close(boot_fd)
+                    raise
+                boot_handle = os.fdopen(boot_fd, "a+", encoding="utf-8")
+                try:
+                    locking.flock(boot_handle.fileno(), locking.LOCK_EX)
+                    chosen_raw: bytes | None = bytes(raw_token) if raw_token is not None else _resolve_cluster_token_bytes()
+                    reuse_existing = False
+                    if chosen_raw is None and token_path.exists():
+                        try:
+                            decoded_existing = _decode_token(token_path.read_text(encoding="ascii").strip())
+                            if decoded_existing is not None and len(decoded_existing) == 32:
+                                chosen_raw = decoded_existing
+                                reuse_existing = True
+                        except OSError:
+                            chosen_raw = None
+                    if chosen_raw is None:
+                        chosen_raw = secrets.token_bytes(32)
+                    state = cls.from_raw_token(
+                        chosen_raw,
+                        owner_principal_id=owner_principal_id,
+                        bind_host=bind_host,
+                        port=port,
+                        allowed_origins=allowed_origins,
+                    )
+                    state.token_path = token_path
+                    state.access_snapshot_path = access_snapshot_path
+                    state._lock_handle = handle
+                    state._multi_worker = True
+                    state._win32_shared_lock = win32_shared
+                    state.devices = DeviceRegistry(root / "web" / "devices.json")
+                    if not reuse_existing or not token_path.exists():
+                        _write_private_text(state.token_path, state.token)
+                    if not reuse_existing or not access_snapshot_path.exists():
+                        _write_private_text(
+                            state.access_snapshot_path,
+                            json.dumps(
+                                {
+                                    "version": 1,
+                                    "bind_host": state.bind_host,
+                                    "port": state.port,
+                                    "effective_origins": sorted(state.effective_origins),
+                                    "token_fingerprint": state.fingerprint,
+                                },
+                                separators=(",", ":"),
+                                sort_keys=True,
+                            ),
+                        )
+                    return state
+                finally:
+                    try:
+                        locking.flock(boot_handle.fileno(), locking.LOCK_UN)
+                    finally:
+                        boot_handle.close()
+
             state = cls.from_raw_token(
                 raw_token if raw_token is not None else secrets.token_bytes(32),
                 owner_principal_id=owner_principal_id,
@@ -227,9 +375,10 @@ class OwnerAuthState:
                 port=port,
                 allowed_origins=allowed_origins,
             )
-            state.token_path = root / "web" / "token"
-            state.access_snapshot_path = root / "web" / "access.json"
+            state.token_path = token_path
+            state.access_snapshot_path = access_snapshot_path
             state._lock_handle = handle
+            state._multi_worker = False
             state.devices = DeviceRegistry(root / "web" / "devices.json")
             _write_private_text(state.token_path, state.token)
             _write_private_text(
@@ -269,37 +418,67 @@ class OwnerAuthState:
 
     @property
     def token(self) -> str:
-        return _base64url_no_pad(self._token_bytes)
+        cached = getattr(self, "_cached_token", None)
+        if cached is not None and cached[0] == self._token_bytes:
+            return cached[1]
+        val = _base64url_no_pad(self._token_bytes)
+        self._cached_token = (self._token_bytes, val)
+        return val
 
     @property
     def fingerprint(self) -> str:
-        return f"sha256:{hashlib.sha256(self._token_bytes).hexdigest()[:12]}"
+        cached = getattr(self, "_cached_fingerprint", None)
+        if cached is not None and cached[0] == self._token_bytes:
+            return cached[1]
+        val = f"sha256:{hashlib.sha256(self._token_bytes).hexdigest()[:12]}"
+        self._cached_fingerprint = (self._token_bytes, val)
+        return val
 
     @property
     def cookie_name(self) -> str:
+        cached = getattr(self, "_cached_cookie_name", None)
+        if cached is not None and cached[0] == self.owner_principal_id:
+            return cached[1]
         installation_id = self.owner_principal_id.rsplit("/", 1)[-1]
-        return f"openprogram_owner_{installation_id}"
+        val = f"openprogram_owner_{installation_id}"
+        self._cached_cookie_name = (self.owner_principal_id, val)
+        return val
 
     @property
     def device_cookie_name(self) -> str:
+        cached = getattr(self, "_cached_device_cookie_name", None)
+        if cached is not None and cached[0] == self.owner_principal_id:
+            return cached[1]
         installation_id = self.owner_principal_id.rsplit("/", 1)[-1]
-        return f"openprogram_device_{installation_id}"
+        val = f"openprogram_device_{installation_id}"
+        self._cached_device_cookie_name = (self.owner_principal_id, val)
+        return val
 
     @property
     def cookie_value(self) -> str:
-        return _base64url_no_pad(
+        cached = getattr(self, "_cached_cookie_value", None)
+        if cached is not None and cached[0] == self._token_bytes:
+            return cached[1]
+        val = _base64url_no_pad(
             hmac.digest(
                 self._token_bytes,
                 b"openprogram-web-cookie-v1",
                 "sha256",
             )
         )
+        self._cached_cookie_value = (self._token_bytes, val)
+        return val
 
     @property
     def authority(self) -> dict[str, str]:
+        cached = getattr(self, "_cached_authority", None)
+        if cached is not None and cached[0] == self.owner_principal_id:
+            return dict(cached[1])
         from openprogram.runtime.permissions.authority import owner_authority
 
-        return owner_authority(self.owner_principal_id)
+        base = owner_authority(self.owner_principal_id)
+        self._cached_authority = (self.owner_principal_id, base)
+        return dict(base)
 
     def verify_token(self, value: str) -> bool:
         raw = _decode_token(value)
@@ -312,13 +491,27 @@ class OwnerAuthState:
     def close(self) -> None:
         if self._lock_handle is None:
             return
-        if self.token_path is not None:
+        should_unlink = True
+        if getattr(self, "_multi_worker", False):
+            try:
+                if getattr(self, "_win32_shared_lock", False):
+                    # On Windows, release shared range first then test non-blocking exclusive LockFileEx.
+                    _win32_unlock(self._lock_handle.fileno())
+                    self._win32_shared_lock = False
+                    _win32_lock(self._lock_handle.fileno(), exclusive=True, nonblocking=True)
+                    _win32_unlock(self._lock_handle.fileno())
+                else:
+                    locking.flock(self._lock_handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+            except (BlockingIOError, OSError):
+                # Other workers still hold shared locks on web.lock; keep shared token intact.
+                should_unlink = False
+        if should_unlink and self.token_path is not None:
             try:
                 if self.token_path.read_text(encoding="ascii") == self.token:
                     self.token_path.unlink()
             except OSError:
                 pass
-        if self.access_snapshot_path is not None:
+        if should_unlink and self.access_snapshot_path is not None:
             try:
                 payload = json.loads(
                     self.access_snapshot_path.read_text(encoding="ascii")
@@ -329,7 +522,11 @@ class OwnerAuthState:
                 pass
         handle, self._lock_handle = self._lock_handle, None
         try:
-            locking.flock(handle.fileno(), locking.LOCK_UN)
+            if getattr(self, "_win32_shared_lock", False):
+                _win32_unlock(handle.fileno())
+                self._win32_shared_lock = False
+            else:
+                locking.flock(handle.fileno(), locking.LOCK_UN)
         finally:
             handle.close()
 
@@ -1260,12 +1457,25 @@ class OwnerAuthMiddleware:
 
                 key_authority = await asyncio.to_thread(get_api_key_store().authenticate, bearer_token)
                 bearer_authenticated = key_authority is not None
-            if not bearer_authenticated and bearer_token.count(".") == 2:
-                from openprogram.interfaces.server.oidc import get_oidc_verifier
+            if (
+                not bearer_authenticated
+                and bearer_token.count(".") == 2
+                and not bearer_token.startswith("opm1.")
+            ):
+                _oidc_mod = sys.modules.get("openprogram.interfaces.server.oidc")
+                _oidc_env = bool(
+                    os.environ.get("OPENPROGRAM_OIDC_ISSUER", "").strip()
+                    and os.environ.get("OPENPROGRAM_OIDC_AUDIENCE", "").strip()
+                    and os.environ.get("OPENPROGRAM_OIDC_JWKS_URL", "").strip()
+                )
+                if _oidc_mod is not None or _oidc_env:
+                    def _verify_oidc(tok: str):
+                        from openprogram.interfaces.server.oidc import get_oidc_verifier
 
-                verifier = get_oidc_verifier()
-                if verifier is not None:
-                    key_authority = await asyncio.to_thread(verifier.try_verify_jwt, bearer_token)
+                        verifier = get_oidc_verifier()
+                        return verifier.try_verify_jwt(tok) if verifier is not None else None
+
+                    key_authority = await asyncio.to_thread(_verify_oidc, bearer_token)
                     bearer_authenticated = key_authority is not None
             if not bearer_authenticated and bearer_token.startswith("opsaml_"):
                 from openprogram.interfaces.server.saml import get_saml_config_store

@@ -297,8 +297,13 @@ class MeshComputeScheduler:
         now: float | None = None,
     ) -> list[PlacementCandidateScore]:
         """Evaluate every known node against *spec* hard constraints and soft scoring."""
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
         parsed = PlacementSpec.from_dict(spec)
         nodes = self.inventory(include_stale=False, now=now)
+        runtime_snaps = {
+            s.node_id: s for s in get_mesh_continuity_hub().list_runtime_snapshots(max_age_s=300.0)
+        }
         results: list[PlacementCandidateScore] = []
 
         for node in nodes:
@@ -342,6 +347,11 @@ class MeshComputeScheduler:
                     rejects.append(f"residency_mismatch ({node_reg} != {parsed.data_residency_region})")
 
             node_tools = set(str(r).lower() for r in (tele.get("installed_runtimes") or ()))
+            snap = runtime_snaps.get(nid)
+            if snap is not None and isinstance(snap.detected_runtimes, dict):
+                node_tools.update(
+                    str(r).lower() for r in (snap.detected_runtimes.get("installed_runtimes") or ())
+                )
             if tele.get("has_docker"):
                 node_tools.add("docker")
             if tele.get("has_xcode"):

@@ -13,7 +13,12 @@ from typing import Any, Mapping
 
 from openprogram.operations.telemetry.trace_store import TraceAnalyticsStore
 from openprogram.state.audit_chain import AuditChainStore
-from openprogram.state.envelope import resolve_master_key
+from openprogram.state.envelope import (
+    check_rotation_policy,
+    resolve_keyring,
+    resolve_master_key,
+    rotate_master_key,
+)
 from openprogram.state.org_hierarchy import OrgHierarchyStore
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import configured_relational_dialect, open_relational_store
@@ -221,6 +226,14 @@ class ComplianceEvidenceBuilder:
         else:
             secret_count = _safe_count(secrets_db, secret_q, secret_p)
         master_key_present = _has_master_key(self._state_dir)
+        kms_rotation = check_rotation_policy(self._state_dir, now=ts) if master_key_present else {
+            "status": "uninitialized",
+            "rotation_due": False,
+            "active_kid": None,
+            "active_key_age_days": 0.0,
+            "max_key_age_days": 90.0,
+            "key_count": 0,
+        }
 
         # 5. Telemetry & Trace analytics posture
         trace_db = self._state_dir / "telemetry" / "trace_analytics.db"
@@ -256,8 +269,16 @@ class ComplianceEvidenceBuilder:
                     "framework": "soc2",
                     "control_id": "CC6.6",
                     "title": "Encryption at Rest & Envelope Key Isolation",
-                    "status": "pass" if master_key_present else "partial",
-                    "detail": {"master_key_present": master_key_present, "encrypted_secrets_count": secret_count},
+                    "status": (
+                        "partial"
+                        if not master_key_present or kms_rotation.get("rotation_due")
+                        else "pass"
+                    ),
+                    "detail": {
+                        "master_key_present": master_key_present,
+                        "encrypted_secrets_count": secret_count,
+                        "kms_rotation": kms_rotation,
+                    },
                 },
                 {
                     "framework": "soc2",
@@ -302,8 +323,16 @@ class ComplianceEvidenceBuilder:
                     "framework": "iso27001",
                     "control_id": "A.8.24",
                     "title": "Cryptographic Key & Secret Vault Governance",
-                    "status": "pass" if master_key_present else "partial",
-                    "detail": {"master_key_present": master_key_present, "encrypted_secrets_count": secret_count},
+                    "status": (
+                        "partial"
+                        if not master_key_present or kms_rotation.get("rotation_due")
+                        else "pass"
+                    ),
+                    "detail": {
+                        "master_key_present": master_key_present,
+                        "encrypted_secrets_count": secret_count,
+                        "kms_rotation": kms_rotation,
+                    },
                 },
             ])
 
@@ -315,7 +344,11 @@ class ComplianceEvidenceBuilder:
             "generated_at": ts,
             "audit": audit_summary,
             "access_control": {"active_keys": active_keys, "revoked_keys": revoked_keys, "hierarchy": org_counts},
-            "cryptography": {"master_key_present": master_key_present, "encrypted_secrets_count": secret_count},
+            "cryptography": {
+                "master_key_present": master_key_present,
+                "encrypted_secrets_count": secret_count,
+                "kms_rotation": kms_rotation,
+            },
             "observability": {"recorded_traces": trace_count},
             "controls": controls,
         }
@@ -354,9 +387,12 @@ def verify_evidence_bundle(
     if not hmac.compare_digest(computed_sha, claimed_sha):
         return {"valid": False, "reason": "payload_hash_mismatch", "payload_sha256": computed_sha}
     sd = Path(state_dir) if state_dir is not None else Path(get_state_dir())
-    key_id, key_bytes = resolve_master_key(sd)
     claimed_key_id = str(sig_block.get("key_id") or "")
-    if not hmac.compare_digest(key_id, claimed_key_id):
+    if not claimed_key_id:
+        return {"valid": False, "reason": "key_id_mismatch", "payload_sha256": computed_sha}
+    _active_kid, keyring = resolve_keyring(sd)
+    key_bytes = keyring.get(claimed_key_id)
+    if key_bytes is None:
         return {"valid": False, "reason": "key_id_mismatch", "payload_sha256": computed_sha}
     expected_hmac = hmac.new(key_bytes, canonical, hashlib.sha256).hexdigest()
     claimed_hmac = str(sig_block.get("hmac_sha256") or "")
@@ -365,4 +401,71 @@ def verify_evidence_bundle(
     return {"valid": True, "reason": None, "payload_sha256": computed_sha}
 
 
-__all__ = ["ComplianceEvidenceBuilder", "VALID_FRAMEWORKS", "verify_evidence_bundle"]
+def rotate_and_reencrypt(
+    state_dir: Path | str | None = None,
+    *,
+    new_master_key: bytes | None = None,
+    reencrypt_vault: bool = True,
+    record_audit: bool = True,
+    actor_principal: str | None = None,
+) -> dict[str, Any]:
+    """Rotate master key, re-encrypt SecretVault entries under the new active kid, and log an audit entry."""
+    base = Path(state_dir) if state_dir is not None else Path(get_state_dir())
+    old_kid, next_kid = rotate_master_key(base, new_master_key=new_master_key)
+    vault_stats: dict[str, Any] | None = None
+    audit_recorded = False
+    is_postgres = configured_relational_dialect() == "postgres"
+    reencrypt_err: Exception | None = None
+
+    if reencrypt_vault:
+        secrets_db = base / "secrets" / "secrets.db"
+        if secrets_db.is_file() or is_postgres:
+            vault = SecretVaultStore(secrets_db, state_dir=base)
+            try:
+                vault_stats = vault.reencrypt_all(target_kid=next_kid)
+            except Exception as exc:
+                reencrypt_err = exc
+            finally:
+                vault.close()
+
+    if record_audit:
+        audit_db = base / "audit" / "audit.db"
+        if audit_db.is_file() or is_postgres:
+            audit = AuditChainStore(audit_db, state_dir=base)
+            try:
+                meta: dict[str, Any] = {
+                    "previous_kid": old_kid,
+                    "active_kid": next_kid,
+                    "vault_reencrypted": int((vault_stats or {}).get("reencrypted") or 0),
+                }
+                if reencrypt_err is not None:
+                    meta["error"] = f"{type(reencrypt_err).__name__}: {reencrypt_err}"
+                audit.append(
+                    category="security",
+                    action="kms_rotated",
+                    outcome="partial_failure" if reencrypt_err is not None else "success",
+                    actor_principal=actor_principal,
+                    resource=next_kid,
+                    metadata=meta,
+                )
+                audit_recorded = True
+            finally:
+                audit.close()
+
+    if reencrypt_err is not None:
+        raise reencrypt_err
+
+    return {
+        "previous_kid": old_kid,
+        "active_kid": next_kid,
+        "vault": vault_stats,
+        "audit_recorded": audit_recorded,
+    }
+
+
+__all__ = [
+    "ComplianceEvidenceBuilder",
+    "VALID_FRAMEWORKS",
+    "rotate_and_reencrypt",
+    "verify_evidence_bundle",
+]

@@ -346,6 +346,7 @@ class A2AStore:
         status_message: dict[str, Any] | None = None,
         append_history: dict[str, Any] | None = None,
         append_artifact: dict[str, Any] | None = None,
+        metadata_patch: dict[str, Any] | None = None,
     ) -> A2ATaskRecord | None:
         if state not in A2A_TASK_STATES:
             raise ValueError(f"invalid A2A task state: {state!r}")
@@ -372,13 +373,26 @@ class A2AStore:
                 if len(arts) > _MAX_ARTIFACTS:
                     arts = arts[-_MAX_ARTIFACTS:]
             sm_json = json.dumps(status_message, ensure_ascii=False) if status_message is not None else row["status_message_json"]
+            meta_json = row["metadata_json"]
+            if metadata_patch is not None:
+                try:
+                    raw_meta = json.loads(str(row["metadata_json"] or "{}"))
+                    meta = raw_meta if isinstance(raw_meta, dict) else {}
+                except (TypeError, ValueError):
+                    meta = {}
+                for k, v in metadata_patch.items():
+                    if v is None:
+                        meta.pop(k, None)
+                    else:
+                        meta[k] = v
+                meta_json = json.dumps(meta, ensure_ascii=False)
             cur = self._store.execute(
                 """
                 UPDATE a2a_tasks
-                SET state = ?, status_message_json = ?, history_json = ?, artifacts_json = ?, updated_at = ?
+                SET state = ?, status_message_json = ?, history_json = ?, artifacts_json = ?, metadata_json = ?, updated_at = ?
                 WHERE task_id = ? AND state NOT IN ('completed', 'failed', 'canceled', 'rejected')
                 """,
-                (state, sm_json, json.dumps(hist, ensure_ascii=False), json.dumps(arts, ensure_ascii=False), now, task_id),
+                (state, sm_json, json.dumps(hist, ensure_ascii=False), json.dumps(arts, ensure_ascii=False), meta_json, now, task_id),
             )
             if cur.rowcount != 1:
                 return None
@@ -403,6 +417,7 @@ class A2AStore:
             task_id,
             state="canceled",
             status_message={"role": "agent", "parts": [{"kind": "text", "text": "Task canceled"}]},
+            metadata_patch={"pending_wait": None},
         )
         if updated is None:
             return None, 409

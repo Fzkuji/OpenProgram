@@ -511,6 +511,35 @@ def register(app):
             return JSONResponse({"error": f"unknown worker: {worker_id}"}, status_code=404)
         return JSONResponse({"ok": True, "worker": updated.to_dict()})
 
+    @app.post("/api/system/drain")
+    async def drain_local_worker(request: Request):
+        """Enter graceful drain mode and await active turns/tunnels/PTYs up to timeout_s."""
+        import math
+        from openprogram.interfaces.server.rbac import authorize_route_actor
+        from openprogram.operations.worker.runner import drain_active_work, register_worker_drain_callback
+
+        _, _, err_code = authorize_route_actor(request, "system:reload")
+        if err_code:
+            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        timeout_s: float | None = None
+        raw_body = await request.body()
+        if raw_body.strip():
+            try:
+                body = await request.json()
+            except ValueError:
+                return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+            if "timeout_s" in body and body["timeout_s"] is not None:
+                raw_t = body["timeout_s"]
+                if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or not math.isfinite(float(raw_t)):
+                    return JSONResponse({"error": "timeout_s must be a finite number"}, status_code=400)
+                timeout_s = max(0.0, min(300.0, float(raw_t)))
+        register_worker_drain_callback(get_drain_state().begin_drain)
+        get_drain_state().begin_drain()
+        summary = await asyncio.to_thread(drain_active_work, timeout_s=timeout_s)
+        return JSONResponse({"ok": True, **summary})
+
     def _deny_without_read_scope(request: Request) -> JSONResponse | None:
         from openprogram.state.authority import authority_has_scope
 

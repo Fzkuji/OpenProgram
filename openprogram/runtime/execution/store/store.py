@@ -45,6 +45,9 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
 
     def fresh_view(self) -> "ExecutionStore":
         """A new reading of the logs, for a process another process's changes do not reach."""
+        if getattr(self.tables.log, "supports_incremental_sync", False):
+            self.tables.sync_from_log()
+            return self
         view = type(self).__new__(type(self))
         view.path = self.path
         view.tables = RunTables(self.tables.log)

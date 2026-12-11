@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import json
+from typing import Any
 
 from openprogram.runtime.execution.control.submission import (  # noqa: F401
     PUBLIC_COMMAND_ACTIONS as _PUBLIC_COMMAND_ACTIONS,
@@ -328,6 +329,41 @@ async def _send_command_update(ws, command, execution) -> None:
     _broadcast_execution(execution_data, cursor)
 
 
+def _cluster_wait_allowed_for_ws_actor(
+    meta: dict[str, Any],
+    actor: dict[str, Any] | None,
+    bound_session: str | None,
+    *,
+    raw_authority: dict[str, Any] | None = None,
+) -> bool:
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+    c_sess = str(meta.get("session_id") or "")
+    if bound_session is not None and c_sess != bound_session:
+        return False
+    if not isinstance(actor, dict) or not actor:
+        return False
+    session_ids = actor.get("session_ids")
+    if isinstance(session_ids, (list, tuple, set, frozenset)) and session_ids:
+        if not c_sess or c_sess not in {str(s) for s in session_ids}:
+            return False
+    req = meta.get("request") if isinstance(meta.get("request"), dict) else {}
+    c_ws = str(meta.get("workspace_id") or req.get("workspace_id") or "")
+    project_ids = actor.get("project_ids")
+    if isinstance(project_ids, (list, tuple, set, frozenset)) and project_ids:
+        if not c_ws or c_ws not in {str(p) for p in project_ids}:
+            return False
+    auth_src = raw_authority if isinstance(raw_authority, dict) and raw_authority else actor
+    if auth_src.get("speaker_kind") in SCOPED_SPEAKER_KINDS and "*" not in (auth_src.get("scopes") or ()):
+        actor_ws = auth_src.get("workspace_id")
+        if isinstance(actor_ws, str) and actor_ws:
+            if not c_ws or c_ws != actor_ws:
+                return False
+        elif not isinstance(project_ids, (list, tuple, set, frozenset)) or not project_ids:
+            return False
+    return True
+
+
 async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
     """Submit an exact durable runtime command; drivers never see WS input."""
     from openprogram.interfaces.server.websocket_actions.chat.attachments import prepare_steer_payload
@@ -335,14 +371,71 @@ async def _handle_execution_control(ws, cmd: dict, operation: str) -> None:
     scope = getattr(ws, "scope", None)
     state = scope.get("state") if isinstance(scope, dict) else None
     bound_session = state.get("session_id") if isinstance(state, dict) else None
+    raw_authority = state.get("authority") if isinstance(state, dict) else None
+    eff_bound_session = bound_session if isinstance(bound_session, str) else None
+    actor = _trusted_runtime_actor(ws)
     command, execution = await submit_execution_control(
         cmd,
         operation,
-        actor=_trusted_runtime_actor(ws),
-        bound_session=bound_session if isinstance(bound_session, str) else None,
+        actor=actor,
+        bound_session=eff_bound_session,
         surface="ws",
         prepare_steer=prepare_steer_payload,
     )
+    if operation in {"wait_answer", "wait_decline"}:
+        cmd_dict = command.to_dict() if hasattr(command, "to_dict") else dict(command)
+        if cmd_dict.get("status") == "rejected" and cmd_dict.get("rejection_code") == "not_found":
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            if distributed_coordination_enabled():
+                from openprogram.runtime.execution.control.submission import rejected_command
+                from openprogram.runtime.execution.store.distributed_wait_bridge import (
+                    get_distributed_wait_bridge,
+                )
+
+                payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+                wait_id = str(payload.get("wait_id") or "").strip()
+                if wait_id:
+                    bridge = get_distributed_wait_bridge()
+                    cwait = await asyncio.to_thread(bridge.get_cluster_wait, wait_id)
+                    c_exec = str((cwait or {}).get("execution_id") or "")
+                    req_exec = str(cmd.get("execution_id") or "")
+                    owner_worker = str((cwait or {}).get("owner_worker_id") or "")
+                    if cwait is not None and (not req_exec or req_exec == c_exec):
+                        if not _cluster_wait_allowed_for_ws_actor(
+                            cwait,
+                            actor,
+                            eff_bound_session,
+                            raw_authority=raw_authority if isinstance(raw_authority, dict) else None,
+                        ):
+                            command = rejected_command(cmd, "forbidden")
+                        elif owner_worker and owner_worker != bridge.worker_id:
+                            try:
+                                forwarded = await asyncio.to_thread(
+                                    bridge.forward_wait_resolution,
+                                    wait_id,
+                                    action=operation,
+                                    payload=dict(cmd),
+                                    actor=actor,
+                                    bound_session=eff_bound_session,
+                                )
+                                if isinstance(forwarded, dict) and isinstance(forwarded.get("command"), dict):
+                                    command = forwarded["command"]
+                                    execution = forwarded.get("execution") or {
+                                        "execution_id": c_exec or req_exec,
+                                        "status_version": None,
+                                    }
+                            except PermissionError:
+                                command = rejected_command(cmd, "forbidden")
+                            except ValueError as exc:
+                                command = rejected_command(cmd, str(exc) or "conflict")
+                            except ConnectionError:
+                                command = rejected_command(cmd, "unavailable")
+                            except LookupError:
+                                command = rejected_command(cmd, "not_found")
+                            except Exception:
+                                _log.debug("cluster wait forward %s failed for %s", operation, wait_id, exc_info=True)
+                                command = rejected_command(cmd, "conflict")
     await _send_command_update(ws, command, execution)
     execution_data = execution.to_dict() if hasattr(execution, "to_dict") else dict(execution)
     if operation == "cancel" and execution_data.get("status") in {"cancelling", "cancelled"}:
@@ -947,6 +1040,18 @@ async def handle_replay_frames(ws, cmd: dict) -> None:
         workspace_id=ws_filter,
         limit=limit,
     )
+    from openprogram.interfaces.server.server_runtime.broadcasts import get_cross_worker_broadcast_bridge
+
+    bridge = get_cross_worker_broadcast_bridge()
+    if bridge is not None and (replayed.truncated or after_seq > 0 or not replayed.entries):
+        replayed = await asyncio.to_thread(
+            bridge.replay_cluster_since,
+            after_seq,
+            session_ids=session_ids,
+            principal_id=principal_id,
+            workspace_id=ws_filter,
+            limit=limit,
+        )
     await ws.send_text(json.dumps({
         "type": "frames_replayed",
         "data": {

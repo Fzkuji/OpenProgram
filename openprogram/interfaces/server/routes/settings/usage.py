@@ -84,11 +84,111 @@ def _split_by(rows, keys: tuple[str, ...]) -> dict[tuple, dict]:
     return {key: _split_cost(group) for key, group in groups.items()}
 
 
+def _verify_scoped_workspace_sync(
+    actor: dict[str, Any],
+    required_scope: str,
+    req_ws: str | None,
+    *,
+    default_if_unscoped: str | None = None,
+) -> tuple[str | None, JSONResponse | None]:
+    from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
+
+    actor_scopes = actor.get("scopes") if isinstance(actor, dict) else None
+    is_scoped = (
+        actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS
+        or (isinstance(actor_scopes, (list, tuple, set, frozenset)) and "*" not in actor_scopes)
+    )
+    if not is_scoped:
+        return (req_ws if req_ws is not None else default_if_unscoped), None
+
+    actor_ws = actor.get("workspace_id") if isinstance(actor.get("workspace_id"), str) and actor.get("workspace_id") else None
+    raw_ws_ids = actor.get("workspace_ids")
+    ws_ids = [str(w).strip() for w in raw_ws_ids if isinstance(w, str) and str(w).strip()] if isinstance(raw_ws_ids, (list, tuple, set, frozenset)) else None
+    actor_org = actor.get("org_id") if isinstance(actor.get("org_id"), str) and actor.get("org_id") else None
+
+    if actor_ws is not None:
+        if req_ws is not None and req_ws != actor_ws:
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        if not authority_has_scope(actor, required_scope, workspace_id=actor_ws):
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        return actor_ws, None
+    if ws_ids is not None:
+        if not ws_ids:
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        if req_ws is not None:
+            if req_ws not in ws_ids or not authority_has_scope(actor, required_scope, workspace_id=req_ws):
+                return None, JSONResponse({"error": "forbidden"}, status_code=403)
+            return req_ws, None
+        if len(ws_ids) == 1:
+            return ws_ids[0], None
+        return None, JSONResponse({"error": "workspace_id required"}, status_code=400)
+    if actor_org is not None:
+        if req_ws is None:
+            return None, JSONResponse({"error": "workspace_id required for org-scoped query"}, status_code=400)
+        from openprogram.state.org_hierarchy import workspace_belongs_to_org
+
+        if not workspace_belongs_to_org(req_ws, actor_org):
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        if not authority_has_scope(actor, required_scope, workspace_id=req_ws):
+            return None, JSONResponse({"error": "forbidden"}, status_code=403)
+        return req_ws, None
+    return None, JSONResponse({"error": "forbidden"}, status_code=403)
+
+
+def _resolve_usage_workspace(
+    request: Request,
+    required_scope: str,
+    workspace_id: str | None = None,
+    *,
+    default_if_unscoped: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
+    """Authenticate caller and resolve the effective workspace_id filter for sync usage queries."""
+    from openprogram.interfaces.server.rbac import require_route_scope
+
+    req_ws = workspace_id.strip() if isinstance(workspace_id, str) and workspace_id.strip() else None
+    if workspace_id is not None and req_ws is None:
+        return None, None, JSONResponse({"error": "workspace_id must be non-empty"}, status_code=400)
+    actor, _, auth_err = require_route_scope(request, required_scope, workspace_id=req_ws)
+    if auth_err is not None or actor is None:
+        return None, None, auth_err
+    eff_ws, ws_err = _verify_scoped_workspace_sync(
+        actor,
+        required_scope,
+        req_ws,
+        default_if_unscoped=default_if_unscoped,
+    )
+    if ws_err is not None:
+        return None, None, ws_err
+    return actor, eff_ws, None
+
+
+async def _resolve_usage_workspace_async(
+    request: Request,
+    required_scope: str,
+    workspace_id: str | None = None,
+    *,
+    default_if_unscoped: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
+    """Async wrapper enforcing strict tenant/org workspace resolution off the event loop."""
+    return await asyncio.to_thread(
+        _resolve_usage_workspace,
+        request,
+        required_scope,
+        workspace_id,
+        default_if_unscoped=default_if_unscoped,
+    )
+
+
 def register(app):
     # Sync (``def``): the replay reads a month of calls; FastAPI runs it in
     # its threadpool instead of on the event loop.
     @app.get("/api/usage/tuning")
-    def api_usage_tuning(days: float = QParam(30.0)):
+    def api_usage_tuning(request: Request, days: float = QParam(30.0)):
+        from openprogram.interfaces.server.rbac import require_owner_route
+
+        _, auth_err = require_owner_route(request, "usage:read")
+        if auth_err is not None:
+            return auth_err
         if not 1 <= days <= 90:
             return JSONResponse(content={"error": "days must be in [1, 90]"}, status_code=400)
         from openprogram.runtime.context.token_accounting.tuning import tune
@@ -98,23 +198,43 @@ def register(app):
     # FastAPI's threadpool (docs/reference/design/integrations/third-party-harnesses.html).
     @app.get("/api/usage/harnesses")
     def api_usage_harnesses(
+        request: Request,
         days: int = QParam(30),
         since: float | None = QParam(None),
         until: float | None = QParam(None),
     ):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.models.usage.harnesses import report
+
+        _, auth_err = require_owner_route(request, "usage:read")
+        if auth_err is not None:
+            return auth_err
         days = max(1, min(int(days or 30), 92))
         return JSONResponse(content=report(since=since, until=until, days=days))
 
     @app.get("/api/usage/harnesses/session")
-    def api_usage_harness_session(agent: str = QParam(""), id: str = QParam("")):  # noqa: A002 - the query's name
+    def api_usage_harness_session(
+        request: Request,
+        agent: str = QParam(""),
+        id: str = QParam(""),  # noqa: A002 - the query's name
+    ):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.models.usage.harnesses.manage import details
+
+        _, auth_err = require_owner_route(request, "usage:read")
+        if auth_err is not None:
+            return auth_err
         return JSONResponse(content=details(agent, id))
 
     # Moves, never deletes: a session's files go to OpenProgram's trash, refused while running.
     @app.post("/api/usage/harnesses/delete")
-    def api_usage_harnesses_delete(body: Any = Body(default=None)):
+    def api_usage_harnesses_delete(request: Request, body: Any = Body(default=None)):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.models.usage.harnesses.manage import DELETABLE, delete
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         agent = body.get("agent") if isinstance(body, dict) else None
         ids = body.get("ids") if isinstance(body, dict) else None
         if agent not in DELETABLE or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
@@ -123,8 +243,13 @@ def register(app):
         return JSONResponse(content=delete(agent, ids))
 
     @app.post("/api/usage/harnesses/restore")
-    def api_usage_harnesses_restore(body: Any = Body(default=None)):
+    def api_usage_harnesses_restore(request: Request, body: Any = Body(default=None)):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.models.usage.harnesses.manage import ManageError, restore
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         key = body.get("key") if isinstance(body, dict) else None
         try:
             return JSONResponse(content=restore(str(key or "")))
@@ -132,8 +257,13 @@ def register(app):
             return JSONResponse(content={"error": str(exc)}, status_code=409)
 
     @app.post("/api/usage/harnesses/purge")
-    def api_usage_harnesses_purge(body: Any = Body(default=None)):
+    def api_usage_harnesses_purge(request: Request, body: Any = Body(default=None)):
+        from openprogram.interfaces.server.rbac import require_owner_route
         from openprogram.models.usage.harnesses.manage import ManageError, purge
+
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         if not isinstance(body, dict) or not (isinstance(body.get("key"), str) or body.get("all") is True):
             return JSONResponse(content={"error": "body must name a key, or all: true"}, status_code=400)
         try:
@@ -145,11 +275,18 @@ def register(app):
     # FastAPI runs them in its threadpool, never on the event loop.
     @app.get("/api/usage/summary")
     def api_usage_summary(
+        request: Request,
         since: float | None = QParam(None),
         until: float | None = QParam(None),
+        workspace_id: str | None = QParam(None),
     ):
+        _, eff_ws, auth_err = _resolve_usage_workspace(request, "usage:read", workspace_id=workspace_id)
+        if auth_err is not None:
+            return auth_err
         lg = _ledger()
-        kw = dict(since=since, until=until)
+        kw: dict[str, Any] = dict(since=since, until=until)
+        if eff_ws is not None:
+            kw["filters"] = {"workspace_id": eff_ws}
 
         by_model = lg.query(group_by=["model_id", "provider"], **kw)
         totals = lg.query(**kw)
@@ -229,23 +366,20 @@ def register(app):
     # Sync, as the summary: a scan of the ledger off the event loop.
     @app.get("/api/usage/trend")
     def api_usage_trend(
+        request: Request,
         bucket: str = QParam("day"),
         days: int = QParam(30),
         group: str = QParam(""),
         since: float | None = QParam(None),
         until: float | None = QParam(None),
+        workspace_id: str | None = QParam(None),
     ):
-        """Time-series usage with optional grouping dimension.
-
-        ``group`` can be ``model_id``, ``call_kind``, or ``call_label`` —
-        the response then contains per-category series so the chart can
-        colour-code stacked bars.  Without ``group`` a single total series
-        is returned (backward-compatible).
-
-        Every bucket in the contiguous window is filled (zeros where no
-        data), so the chart always shows a full date axis.
-        """
+        """Time-series usage with optional grouping dimension."""
         import time as _time
+
+        _, eff_ws, auth_err = _resolve_usage_workspace(request, "usage:read", workspace_id=workspace_id)
+        if auth_err is not None:
+            return auth_err
 
         if bucket not in ("day", "hour"):
             bucket = "day"
@@ -263,11 +397,12 @@ def register(app):
 
         lg = _ledger()
         group_by = [bucket] + ([group] if group else [])
-        rows = lg.query(group_by=group_by, since=win_since, until=win_until)
+        q_filters = {"workspace_id": eff_ws} if eff_ws is not None else None
+        rows = lg.query(group_by=group_by, since=win_since, until=win_until, filters=q_filters)
         # What pay-per-token providers charged per bucket (and category):
         # subscription calls and unpriced ones count nothing here.
         billed: dict[tuple, float] = {}
-        for r in lg.query(group_by=group_by + ["provider"], since=win_since, until=win_until):
+        for r in lg.query(group_by=group_by + ["provider"], since=win_since, until=win_until, filters=q_filters):
             if _included(r.keys.get("provider") or ""):
                 continue
             key = (int(r.keys.get(bucket) or 0), r.keys.get(group) or "" if group else "")
@@ -329,13 +464,9 @@ def register(app):
         workspace_id: str | None = QParam(None),
     ):
         """Workspace & principal cost/token rollups for tenant billing."""
-        from openprogram.interfaces.server.rbac import authorize_route_actor
-
-        actor, _, err_code = authorize_route_actor(request, "usage:read", workspace_id=workspace_id)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = workspace_id or (str(actor_ws) if isinstance(actor_ws, str) and actor_ws else None)
+        _, effective_ws, auth_err = _resolve_usage_workspace(request, "usage:read", workspace_id=workspace_id)
+        if auth_err is not None:
+            return auth_err
         filters = {"workspace_id": effective_ws} if effective_ws else None
         rows = _ledger().query(
             group_by=["workspace_id", "principal_id"],
@@ -375,16 +506,13 @@ def register(app):
         import csv
         import io
         import json
-        from openprogram.interfaces.server.rbac import authorize_route_actor
 
-        actor, _, err_code = authorize_route_actor(request, "usage:export", workspace_id=workspace_id)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        _, effective_ws, auth_err = _resolve_usage_workspace(request, "usage:export", workspace_id=workspace_id)
+        if auth_err is not None:
+            return auth_err
         fmt = str(format or "csv").strip().lower()
         if fmt not in {"csv", "jsonl"}:
             return JSONResponse({"error": "format must be csv or jsonl"}, status_code=400)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = workspace_id or (str(actor_ws) if isinstance(actor_ws, str) and actor_ws else None)
         events = _ledger().query_events(
             since=since,
             until=until,
@@ -423,13 +551,9 @@ def register(app):
         workspace_id: str | None = QParam(None),
     ):
         """Return prompt prefix-cache hit ratio and break diagnostics."""
-        from openprogram.interfaces.server.rbac import authorize_route_actor
-
-        actor, _, err_code = authorize_route_actor(request, "usage:read", workspace_id=workspace_id)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = workspace_id or (str(actor_ws) if isinstance(actor_ws, str) and actor_ws else None)
+        _, effective_ws, auth_err = _resolve_usage_workspace(request, "usage:read", workspace_id=workspace_id)
+        if auth_err is not None:
+            return auth_err
         summary = _ledger().cache_health_summary(since=since, workspace_id=effective_ws)
         return JSONResponse({"ok": True, **summary})
 
@@ -442,23 +566,18 @@ def register(app):
     ):
         """Return workspace itemized usage invoice breakdown."""
         import math
-        from openprogram.interfaces.server.rbac import authorize_route_actor
 
-        req_ws: str | None = None
-        if workspace_id is not None:
-            req_ws = workspace_id.strip()
-            if not req_ws:
-                return JSONResponse({"error": "workspace_id must be non-empty"}, status_code=400)
         for val in (period_start, period_end):
             if val is not None and not math.isfinite(val):
                 return JSONResponse({"error": "period bounds must be finite numbers"}, status_code=400)
-        actor, _, err_code = authorize_route_actor(request, "usage:read", workspace_id=req_ws)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = str(req_ws or actor_ws or "default")
-        if isinstance(actor_ws, str) and actor_ws and effective_ws != actor_ws:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        _, effective_ws, auth_err = _resolve_usage_workspace(
+            request,
+            "usage:read",
+            workspace_id=workspace_id,
+            default_if_unscoped="default",
+        )
+        if auth_err is not None or effective_ws is None:
+            return auth_err or JSONResponse({"error": "forbidden"}, status_code=403)
         invoice = _ledger().reconcile_workspace_invoice(
             effective_ws,
             period_start=period_start,
@@ -479,7 +598,6 @@ def register(app):
         """Reconcile billing invoice line items for a workspace and period."""
         import json as _json
         import math
-        from openprogram.interfaces.server.rbac import authorize_route_actor
 
         raw = await request.body()
         try:
@@ -496,13 +614,14 @@ def register(app):
             if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v))):
                 return JSONResponse({"error": f"{k} must be a finite number"}, status_code=400)
         req_ws = raw_ws.strip() if isinstance(raw_ws, str) else None
-        actor, _, err_code = authorize_route_actor(request, "usage:export", workspace_id=req_ws)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = str(req_ws or actor_ws or "default")
-        if isinstance(actor_ws, str) and actor_ws and effective_ws != actor_ws:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        _, effective_ws, auth_err = await _resolve_usage_workspace_async(
+            request,
+            "usage:export",
+            workspace_id=req_ws,
+            default_if_unscoped="default",
+        )
+        if auth_err is not None or effective_ws is None:
+            return auth_err or JSONResponse({"error": "forbidden"}, status_code=403)
         invoice = await asyncio.to_thread(
             _ledger().reconcile_workspace_invoice,
             effective_ws,
@@ -524,7 +643,6 @@ def register(app):
         """Finalize an immutable billing period snapshot from reconciled workspace usage."""
         import json as _json
         import math
-        from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.operations.billing import get_billing_period_store
 
         raw = await request.body()
@@ -543,13 +661,14 @@ def register(app):
         if req_model.period_end <= req_model.period_start:
             return JSONResponse({"error": "period_end must be greater than period_start"}, status_code=400)
         req_ws = req_model.workspace_id.strip() if isinstance(req_model.workspace_id, str) and req_model.workspace_id.strip() else None
-        actor, _, err_code = authorize_route_actor(request, "usage:export", workspace_id=req_ws)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = str(req_ws or actor_ws or "default")
-        if isinstance(actor_ws, str) and actor_ws and effective_ws != actor_ws:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        _, effective_ws, auth_err = await _resolve_usage_workspace_async(
+            request,
+            "usage:export",
+            workspace_id=req_ws,
+            default_if_unscoped="default",
+        )
+        if auth_err is not None or effective_ws is None:
+            return auth_err or JSONResponse({"error": "forbidden"}, status_code=403)
         period = await asyncio.to_thread(
             get_billing_period_store().finalize_period,
             effective_ws,
@@ -566,17 +685,15 @@ def register(app):
         workspace_id: str | None = QParam(None),
     ):
         """List finalized billing periods for the actor's workspace."""
-        from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.operations.billing import get_billing_period_store
 
-        req_ws = workspace_id.strip() if isinstance(workspace_id, str) and workspace_id.strip() else None
-        actor, _, err_code = authorize_route_actor(request, "usage:read", workspace_id=req_ws)
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        effective_ws = str(req_ws or actor_ws) if (req_ws or actor_ws) else None
-        if isinstance(actor_ws, str) and actor_ws and effective_ws and effective_ws != actor_ws:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        _, effective_ws, auth_err = await _resolve_usage_workspace_async(
+            request,
+            "usage:read",
+            workspace_id=workspace_id,
+        )
+        if auth_err is not None:
+            return auth_err
         periods = await asyncio.to_thread(get_billing_period_store().list_periods, effective_ws)
         return JSONResponse({"ok": True, "periods": [p.to_dict() for p in periods]})
 
@@ -599,8 +716,8 @@ def register(app):
         from openprogram.operations.billing import StripeMeterExporter, get_billing_period_store
 
         actor, _, err_code = authorize_route_actor(request, "usage:export")
-        if err_code:
-            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        if err_code or actor is None:
+            return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code or 401)
 
         raw = await request.body()
         try:
@@ -620,9 +737,14 @@ def register(app):
         period = await asyncio.to_thread(store.get_period, period_id)
         if period is None:
             return JSONResponse({"error": "not_found", "period_id": period_id}, status_code=404)
-        actor_ws = actor.get("workspace_id") if isinstance(actor, dict) else None
-        if isinstance(actor_ws, str) and actor_ws and period.workspace_id != actor_ws:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
+        _, ws_err = await asyncio.to_thread(
+            _verify_scoped_workspace_sync,
+            actor,
+            "usage:export",
+            period.workspace_id,
+        )
+        if ws_err is not None:
+            return ws_err
         try:
             res = await asyncio.to_thread(
                 StripeMeterExporter().export_period,

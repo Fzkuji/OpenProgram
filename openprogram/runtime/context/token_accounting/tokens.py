@@ -171,6 +171,8 @@ def _block_tokens(blk: Any) -> int:
     if kind == "thinking":
         total += _text_tokens(_block_attr(blk, "thinking", "") or "")
         total += _reasoning_payload_tokens(_block_attr(blk, "thinking_signature", "") or "")
+    elif kind == "compaction":
+        total += _text_tokens(str(_block_attr(blk, "content", "") or ""))
     elif kind in ("image", "video", "audio"):
         total += _PER_IMAGE_TOKENS
     elif kind in ("tool_use", "toolCall", "serverToolUse"):

@@ -276,6 +276,255 @@ class SessionRunLog(RunLogFiles):
         return is_deleted(self._sessions().root_path, session_id)
 
 
+class RelationalRunLog(RunLogFiles):
+    """Durable Postgres/SQLite-backed run log & indexed wait metadata for HA clusters."""
+
+    supports_incremental_sync = True
+
+    def __init__(self, root: Path):
+        from openprogram.state.relational import SchemaMigration, open_relational_store
+
+        super().__init__(root)
+        self._rel = open_relational_store("execution_run_log", Path(root) / "run_log.db")
+        self._rel.apply_migrations(
+            "execution_run_log",
+            [
+                SchemaMigration(
+                    version=1,
+                    description="create execution run log, index, active sessions, and open wait index",
+                    sql_sqlite="""
+                        CREATE TABLE IF NOT EXISTS exec_run_log (
+                            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                            session_key TEXT NOT NULL,
+                            rows_json TEXT NOT NULL,
+                            created_at REAL NOT NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_exec_run_log_sess
+                            ON exec_run_log(session_key, seq);
+                        CREATE TABLE IF NOT EXISTS exec_run_index (
+                            execution_id TEXT PRIMARY KEY,
+                            session_id TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_active_sessions (
+                            session_id TEXT PRIMARY KEY,
+                            updated_at REAL NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_deleted_sessions (
+                            session_id TEXT PRIMARY KEY,
+                            deleted_at REAL NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_waits_index (
+                            wait_id TEXT PRIMARY KEY,
+                            execution_id TEXT NOT NULL,
+                            session_id TEXT NOT NULL,
+                            status TEXT NOT NULL,
+                            updated_at REAL NOT NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_exec_waits_open
+                            ON exec_waits_index(status, session_id, execution_id);
+                    """,
+                    sql_postgres="""
+                        CREATE TABLE IF NOT EXISTS exec_run_log (
+                            seq BIGSERIAL PRIMARY KEY,
+                            session_key TEXT NOT NULL,
+                            rows_json TEXT NOT NULL,
+                            created_at DOUBLE PRECISION NOT NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_exec_run_log_sess
+                            ON exec_run_log(session_key, seq);
+                        CREATE TABLE IF NOT EXISTS exec_run_index (
+                            execution_id TEXT PRIMARY KEY,
+                            session_id TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_active_sessions (
+                            session_id TEXT PRIMARY KEY,
+                            updated_at DOUBLE PRECISION NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_deleted_sessions (
+                            session_id TEXT PRIMARY KEY,
+                            deleted_at DOUBLE PRECISION NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS exec_waits_index (
+                            wait_id TEXT PRIMARY KEY,
+                            execution_id TEXT NOT NULL,
+                            session_id TEXT NOT NULL,
+                            status TEXT NOT NULL,
+                            updated_at DOUBLE PRECISION NOT NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_exec_waits_open
+                            ON exec_waits_index(status, session_id, execution_id);
+                    """,
+                )
+            ],
+        )
+
+    def _append_rows(self, session_key: str, rows: list[dict]) -> None:
+        now = time.time()
+        payload = json.dumps({"rows": rows}, ensure_ascii=False, separators=(",", ":"))
+        with self._rel.transaction() as db:
+            db.execute(
+                "INSERT INTO exec_run_log (session_key, rows_json, created_at) VALUES (?, ?, ?)",
+                (session_key, payload, now),
+            )
+            for item in rows:
+                if item.get("t") != "execution_waits":
+                    continue
+                if "gone" in item:
+                    gone = item.get("gone") or ()
+                    if gone:
+                        db.execute("DELETE FROM exec_waits_index WHERE wait_id = ?", (str(gone[0]),))
+                    continue
+                rec = item.get("r")
+                if not isinstance(rec, dict) or not rec.get("wait_id"):
+                    continue
+                db.execute(
+                    "INSERT INTO exec_waits_index (wait_id, execution_id, session_id, status, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (wait_id) DO UPDATE SET "
+                    "execution_id = excluded.execution_id, session_id = excluded.session_id, "
+                    "status = excluded.status, updated_at = excluded.updated_at",
+                    (
+                        str(rec["wait_id"]),
+                        str(rec.get("execution_id") or ""),
+                        str(session_key),
+                        str(rec.get("status") or "open"),
+                        now,
+                    ),
+                )
+
+    def append(self, session_id: str, rows: list[dict]) -> None:
+        self._append_rows(str(session_id), rows)
+
+    def read(self, session_id: str) -> Iterable[list[dict]]:
+        with self._rel.connection() as db:
+            db_rows = db.execute(
+                "SELECT rows_json FROM exec_run_log WHERE session_key = ? ORDER BY seq ASC",
+                (str(session_id),),
+            ).fetchall()
+        for row in db_rows:
+            try:
+                yield json.loads(row["rows_json"]).get("rows") or []
+            except (TypeError, ValueError):
+                continue
+
+    def append_global(self, rows: list[dict]) -> None:
+        self._append_rows(_GLOBAL, rows)
+
+    def read_global(self) -> Iterable[list[dict]]:
+        return self.read(_GLOBAL)
+
+    def head_seq(self) -> int:
+        with self._rel.connection() as db:
+            row = db.execute("SELECT COALESCE(MAX(seq), 0) AS head FROM exec_run_log").fetchone()
+        return int(row["head"] if row is not None else 0)
+
+    def read_since(self, after_seq: int = 0) -> tuple[int, list[tuple[str, list[dict]]]]:
+        with self._rel.connection() as db:
+            db_rows = db.execute(
+                "SELECT seq, session_key, rows_json FROM exec_run_log WHERE seq > ? ORDER BY seq ASC",
+                (max(0, int(after_seq)),),
+            ).fetchall()
+        max_seq = int(after_seq)
+        out: list[tuple[str, list[dict]]] = []
+        for row in db_rows:
+            seq = int(row["seq"])
+            if seq > max_seq:
+                max_seq = seq
+            try:
+                parsed = json.loads(row["rows_json"]).get("rows") or []
+            except (TypeError, ValueError):
+                parsed = []
+            if parsed:
+                out.append((str(row["session_key"]), parsed))
+        return max_seq, out
+
+    def list_indexed_open_waits(
+        self,
+        *,
+        session_id: str | None = None,
+        execution_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where = ["status IN ('open', 'claimed')"]
+        params: list[Any] = []
+        if session_id is not None:
+            where.append("session_id = ?")
+            params.append(str(session_id))
+        if execution_id is not None:
+            where.append("execution_id = ?")
+            params.append(str(execution_id))
+        sql = (
+            "SELECT wait_id, execution_id, session_id, status, updated_at "
+            f"FROM exec_waits_index WHERE {' AND '.join(where)} ORDER BY updated_at DESC"
+        )
+        with self._rel.connection() as db:
+            rows = db.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+
+    def read_index(self) -> dict[str, str]:
+        with self._rel.connection() as db:
+            rows = db.execute("SELECT execution_id, session_id FROM exec_run_index").fetchall()
+        return {str(r["execution_id"]): str(r["session_id"]) for r in rows}
+
+    def read_index_from(self, offset: int = 0) -> tuple[dict[str, str], int]:
+        del offset
+        mapping = self.read_index()
+        return mapping, len(mapping)
+
+    def add_to_index(self, execution_id: str, session_id: str) -> None:
+        with self._rel.transaction() as db:
+            db.execute(
+                "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
+                "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
+                (str(execution_id), str(session_id)),
+            )
+
+    def add_many_to_index(self, entries: Iterable[tuple[str, str]]) -> None:
+        items = [(str(eid), str(sid)) for eid, sid in entries]
+        if not items:
+            return
+        with self._rel.transaction() as db:
+            db.executemany(
+                "INSERT INTO exec_run_index (execution_id, session_id) VALUES (?, ?) "
+                "ON CONFLICT (execution_id) DO UPDATE SET session_id = excluded.session_id",
+                items,
+            )
+
+    def set_active(self, session_id: str, active: bool) -> None:
+        now = time.time()
+        with self._rel.transaction() as db:
+            if active:
+                db.execute(
+                    "INSERT INTO exec_active_sessions (session_id, updated_at) VALUES (?, ?) "
+                    "ON CONFLICT (session_id) DO UPDATE SET updated_at = excluded.updated_at",
+                    (str(session_id), now),
+                )
+            else:
+                db.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
+
+    def active_sessions(self) -> list[str]:
+        with self._rel.connection() as db:
+            rows = db.execute("SELECT session_id FROM exec_active_sessions").fetchall()
+        return [str(r["session_id"]) for r in rows]
+
+    def mark_session_gone(self, session_id: str) -> None:
+        with self._rel.transaction() as db:
+            db.execute(
+                "INSERT INTO exec_deleted_sessions (session_id, deleted_at) VALUES (?, ?) "
+                "ON CONFLICT (session_id) DO UPDATE SET deleted_at = excluded.deleted_at",
+                (str(session_id), time.time()),
+            )
+            db.execute("DELETE FROM exec_active_sessions WHERE session_id = ?", (str(session_id),))
+
+    def session_gone(self, session_id: str) -> bool:
+        with self._rel.connection() as db:
+            row = db.execute(
+                "SELECT 1 FROM exec_deleted_sessions WHERE session_id = ?",
+                (str(session_id),),
+            ).fetchone()
+        if row is not None:
+            return True
+        return super().session_gone(session_id)
+
+
 class RowConflict(Exception):
     """A row broke a table's uniqueness rule."""
 
@@ -397,6 +646,7 @@ class RunTables:
         #: Which call first read each loaded session in, for the Worker's memory sample.
         self._loaded_by: dict[str, str] = {}
         # Read existing index and record exact consumed byte offset for tailing.
+        self._rel_seq: int = log.head_seq() if hasattr(log, "head_seq") else 0
         self._index, self._index_read_at = log.read_index_from(0)
         with self.lock:
             self._fold_batches(log.read_global())
@@ -405,8 +655,28 @@ class RunTables:
                 # A marker whose session was deleted names nothing to resume.
                 if log.session_gone(session_id):
                     self.forget_session(session_id)
-            if not _process_only_reads and self._index_read_at > 512 * 1024:
+            if not _process_only_reads and self._index_read_at > 512 * 1024 and not hasattr(log, "read_since"):
                 self.compact_storage()
+
+    def sync_from_log(self) -> int:
+        """Fold any execution rows committed by peer cluster workers since ``_rel_seq``."""
+        read_since = getattr(self.log, "read_since", None)
+        if not callable(read_since):
+            return 0
+        with self.lock:
+            if self._in_transaction:
+                return 0
+            new_seq, batches = read_since(self._rel_seq)
+            if not batches:
+                self._rel_seq = max(self._rel_seq, int(new_seq))
+                return 0
+            applied_rows = 0
+            for _sess_key, rows in batches:
+                self._fold_batches((rows,))
+                applied_rows += len(rows)
+            self._rel_seq = max(self._rel_seq, int(new_seq))
+            self._index = self.log.read_index()
+            return applied_rows
 
     def compact_storage(self) -> dict[str, int]:
         """Deduplicate ``run_index.jsonl`` and prune deleted sessions from index & budget_scopes."""
@@ -672,6 +942,9 @@ class RunTables:
 
     def _read_newer_index(self) -> dict[str, str]:
         """Tail-read lines added to the index by other processes since the last read."""
+        if hasattr(self.log, "read_since"):
+            self._index = self.log.read_index()
+            return self._index
         size = self._index_size()
         if size < self._index_read_at:
             self._index, self._index_read_at = self.log.read_index_from(0)
@@ -939,7 +1212,15 @@ class RunTables:
 def log_for_path(path: Path) -> RunLogFiles:
     """The profile's path logs into its sessions; a scratch path keeps its own files."""
     from openprogram.state.paths import get_run_state_path
+    from openprogram.state.relational import configured_relational_dialect
 
+    use_rel = (
+        configured_relational_dialect() == "postgres"
+        or os.environ.get("OPENPROGRAM_EXECUTION_RELATIONAL", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    if use_rel:
+        root = Path(path).parent if Path(path).resolve() == get_run_state_path().resolve() else Path(path).with_suffix(".runs")
+        return RelationalRunLog(root)
     if Path(path).resolve() == get_run_state_path().resolve():
         return SessionRunLog(Path(path).parent)
     return RunLogFiles(Path(path).with_suffix(".runs"))

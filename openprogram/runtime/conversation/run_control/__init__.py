@@ -39,6 +39,7 @@ from openprogram.runtime.conversation.run_control.active_runtimes import (
     kill_active_runtime,
 )
 from openprogram.runtime.conversation.run_control.turns import (
+    active_turn_count,
     begin_turn,
     end_turn,
     register_cancel_event,
@@ -53,15 +54,35 @@ from openprogram.runtime.conversation.run_control.turns import (
 
 
 _worker_stopping = threading.Event()
+_worker_draining = threading.Event()
+
+
+def set_worker_draining(draining: bool) -> None:
+    """Reject new turn admissions while allowing in-flight turns to finish gracefully."""
+    if draining:
+        _worker_draining.set()
+    else:
+        _worker_draining.clear()
+
+
+def is_worker_draining() -> bool:
+    return _worker_draining.is_set()
 
 
 def begin_worker_shutdown() -> None:
     """Stop subsequent invocations without recording a user cancellation."""
+    _worker_draining.set()
     _worker_stopping.set()
     # What waits for a conversation to go quiet looks now and finds the
     # Worker stopping (a Goal turn waiting for its slot gives up).
     from openprogram.runtime.execution.run_control.tokens import turn_ended
     turn_ended(None)
+
+
+def reset_worker_shutdown() -> None:
+    """Reset the process-wide shutdown/drain latch (primarily for tests/recovery)."""
+    _worker_draining.clear()
+    _worker_stopping.clear()
 
 
 def is_worker_stopping() -> bool:
@@ -164,6 +185,7 @@ _call_state.set_session_id_provider(_execution_run_control.get_current_session_i
 
 __all__ = [
     "acquire_cancel_cleanup",
+    "active_turn_count",
     "begin_turn",
     "begin_worker_shutdown",
     "check_cancelled",
@@ -175,6 +197,7 @@ __all__ = [
     "has_active_runtime",
     "is_cancelled",
     "is_turn_running",
+    "is_worker_draining",
     "is_worker_stopping",
     "kill_active_runtime",
     "raise_if_worker_stopping",
@@ -182,7 +205,9 @@ __all__ = [
     "register_cancel_event",
     "release_cancel_cleanup",
     "reset_preapproved_wait_id",
+    "reset_worker_shutdown",
     "set_preapproved_wait_id",
+    "set_worker_draining",
     "unregister_active_runtime",
     "unregister_cancel_event",
 ]

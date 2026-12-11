@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import math
 import re
 from typing import Any
@@ -21,6 +23,7 @@ from openprogram.state.mesh_state import MeshPeer
 
 _MAX_MESH_BODY_BYTES = 1_048_576  # 1 MiB
 _SSE_EVENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_log = logging.getLogger(__name__)
 
 
 class _BadMeshInput(ValueError):
@@ -383,16 +386,105 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             await asyncio.to_thread(get_mesh_continuity_hub().sync_from_crdt, st)
         for rev_nid in applied.get("revoked_node_ids") or ():
             await coord.apply_local_peer_teardown(str(rev_nid))
+        raw_vec = body.get("peer_version_vector")
+        req_vec: dict[str, int] | None = None
+        if isinstance(raw_vec, dict):
+            req_vec = {
+                str(k): int(v)
+                for k, v in raw_vec.items()
+                if str(k or "").strip() and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            }
+        raw_cur = body.get("delta_cursor")
+        msg_cursor: tuple[int, str] | None = None
+        if (
+            isinstance(raw_cur, (list, tuple))
+            and len(raw_cur) == 2
+            and isinstance(raw_cur[0], int)
+            and not isinstance(raw_cur[0], bool)
+            and isinstance(raw_cur[1], str)
+        ):
+            msg_cursor = (int(raw_cur[0]), str(raw_cur[1]))
         snap = await asyncio.to_thread(
             st.export_delta_snapshot,
             since_lamport=since_clk,
+            since_vector=req_vec,
+            message_cursor=msg_cursor,
             include_projects=allow_projs,
             include_crdt=allow_crdt,
             include_messages=allow_msgs,
+            include_crdt_on_page=(msg_cursor is None),
         )
         if peer is not None:
+            applied_vec: dict[str, int] = dict(applied.get("applied_vector") or {})
+            if applied_vec:
+                await asyncio.to_thread(st.update_peer_version_vector, peer.node_id, applied_vec)
             await asyncio.to_thread(st.set_peer_status, peer.node_id, "online", sync_clock=remote_clk)
         return JSONResponse({"applied": applied, "snapshot": snap})
+
+    @router.post("/api/mesh/sync/anti-entropy")
+    async def post_mesh_sync_anti_entropy(request: Request):
+        coord = _coord()
+        actor, peer, err = await _require_peer_or_operator(request, coord, operator_scope="mesh:admin")
+        if err is not None:
+            return err
+        assert actor is not None
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
+
+        if peer is None and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS and "*" not in (actor.get("scopes") or ()):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        raw_nb = body.get("num_buckets")
+        raw_lim = body.get("limit")
+        if isinstance(raw_nb, bool) or isinstance(raw_lim, bool):
+            return JSONResponse({"error": "num_buckets and limit must be integers"}, status_code=400)
+        try:
+            num_buckets = _parse_int(raw_nb, 32, minimum=4, maximum=128)
+            limit = _parse_int(raw_lim, 500, minimum=1, maximum=1000)
+        except _BadMeshInput as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        st = coord.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        allow_crdt = True if peer is None else ("sync_memory" in peer.permissions)
+        allow_msgs = True if peer is None else ("send_messages" in peer.permissions)
+        local_ae = await asyncio.to_thread(
+            st.compute_anti_entropy_buckets,
+            num_buckets=num_buckets,
+            include_crdt=allow_crdt,
+            include_messages=allow_msgs,
+        )
+        mismatched: list[int] = []
+        caller_buckets = body.get("buckets")
+        if isinstance(caller_buckets, list):
+            for idx, local_h in enumerate(local_ae["buckets"]):
+                rem_h = str(caller_buckets[idx]) if idx < len(caller_buckets) else ""
+                if rem_h != local_h:
+                    mismatched.append(idx)
+        explicit_ids = body.get("bucket_ids")
+        if isinstance(explicit_ids, list):
+            for raw_id in explicit_ids:
+                if isinstance(raw_id, int) and not isinstance(raw_id, bool) and 0 <= raw_id < num_buckets:
+                    if raw_id not in mismatched:
+                        mismatched.append(raw_id)
+        repair = await asyncio.to_thread(
+            st.export_anti_entropy_buckets,
+            mismatched,
+            num_buckets=num_buckets,
+            limit=limit,
+            include_crdt=allow_crdt,
+            include_messages=allow_msgs,
+        )
+        return JSONResponse({
+            "lamport_clock": ident.lamport_clock,
+            "root_hash": local_ae["root_hash"],
+            "num_buckets": local_ae["num_buckets"],
+            "buckets": local_ae["buckets"],
+            "mismatched_buckets": mismatched,
+            "version_vector": await asyncio.to_thread(st.local_version_vector),
+            **repair,
+        })
 
     @router.post("/api/mesh/sync/trigger")
     async def post_mesh_sync_trigger(request: Request):
@@ -649,7 +741,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
     @router.post("/api/mesh/search")
     async def post_mesh_search(request: Request):
         coord = _coord()
-        _actor, _peer, err = await _require_peer_or_operator(
+        _actor, peer, err = await _require_peer_or_operator(
             request,
             coord,
             peer_permission="read_projects",
@@ -665,7 +757,21 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             limit = _parse_int(body.get("limit"), 20, minimum=1, maximum=100)
         except _BadMeshInput as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        res = await asyncio.to_thread(coord.unified_search, str(body.get("query") or ""), limit=limit)
+        raw_kinds = body.get("kinds")
+        kinds = [str(k).strip().lower() for k in raw_kinds] if isinstance(raw_kinds, list) else None
+        try:
+            res = await asyncio.to_thread(
+                coord.unified_search,
+                str(body.get("query") or ""),
+                limit=limit,
+                kinds=kinds,
+                for_peer=peer is not None,
+                allowed_permissions=peer.permissions if peer is not None else None,
+            )
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(res)
 
     @router.post("/api/mesh/search/federated")
@@ -692,13 +798,20 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         kinds = [str(k).strip().lower() for k in raw_kinds] if isinstance(raw_kinds, list) else None
         # Remote peer callers never trigger secondary fan-out (strict 1-hop anti-amplification).
         include_peers = False if peer is not None else bool(body.get("include_peers", True))
-        res = await coord.federated_search(
-            str(body.get("query") or ""),
-            kinds=kinds,
-            limit=limit,
-            include_peers=include_peers,
-            timeout_s=raw_timeout,
-        )
+        try:
+            res = await coord.federated_search(
+                str(body.get("query") or ""),
+                kinds=kinds,
+                limit=limit,
+                include_peers=include_peers,
+                timeout_s=raw_timeout,
+                for_peer=peer is not None,
+                allowed_permissions=peer.permissions if peer is not None else None,
+            )
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse(res)
 
     @router.post("/api/mesh/events/ingest")
@@ -966,31 +1079,107 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         broker = get_mesh_turn_stream_broker()
 
         async def _sse():
-            for frame in broker.replay_session(session_id, after_seq=max(0, int(after_seq))):
-                yield f"event: {_safe_sse_event(frame.get('frame_type'))}\ndata: {json.dumps(frame, default=str)}\n\n"
-            if once:
-                return
-            stid = broker.latest_stream_id(session_id)
-            if not stid:
-                return
-            sub_id, q = broker.subscribe(stid)
+            sub_id: str | None = None
+            q: asyncio.Queue[dict[str, Any] | None] | None = None
+            if not once:
+                sub_id, q = broker.subscribe_session(session_id)
+            seen_keys: set[tuple[str, int]] = set()
+            latest_replayed_stid = broker.latest_stream_id(session_id)
             try:
+                for frame in broker.replay_session(session_id, after_seq=max(0, int(after_seq))):
+                    fk = (str(frame.get("stream_id") or ""), int(frame.get("seq") or 0))
+                    seen_keys.add(fk)
+                    yield f"event: {_safe_sse_event(frame.get('frame_type'))}\ndata: {json.dumps(frame, default=str)}\n\n"
+                if once or q is None:
+                    return
                 while True:
                     if await request.is_disconnected():
                         break
                     try:
                         frame = await asyncio.wait_for(q.get(), timeout=15.0)
                         if frame is None:
-                            break
-                        if int(frame.get("seq") or 0) <= after_seq:
                             continue
+                        stid_cur = str(frame.get("stream_id") or "")
+                        seq_cur = int(frame.get("seq") or 0)
+                        if (stid_cur, seq_cur) in seen_keys:
+                            continue
+                        if latest_replayed_stid and stid_cur == latest_replayed_stid and seq_cur <= after_seq:
+                            continue
+                        seen_keys.add((stid_cur, seq_cur))
+                        if len(seen_keys) > 4096:
+                            seen_keys.clear()
                         yield f"event: {_safe_sse_event(frame.get('frame_type'))}\ndata: {json.dumps(frame, default=str)}\n\n"
                     except TimeoutError:
                         yield ": keepalive\n\n"
             finally:
-                broker.unsubscribe(stid, sub_id)
+                if sub_id is not None:
+                    broker.unsubscribe_session(session_id, sub_id)
 
         return StreamingResponse(_sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+    @router.get("/api/mesh/sessions/{session_id}/stream/catchup")
+    async def get_mesh_session_stream_catchup(
+        session_id: str,
+        request: Request,
+        after_seq: int = 0,
+        limit: int = 200,
+    ):
+        from openprogram.operations.mesh.turn_stream import get_mesh_turn_stream_broker
+
+        coord = _coord()
+        _actor, _peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="read_projects",
+            operator_scope="mesh:read",
+        )
+        if err is not None:
+            return err
+        broker = get_mesh_turn_stream_broker()
+        frames = broker.replay_since(session_id, after_seq=after_seq, limit=limit)
+        return JSONResponse({
+            "session_id": session_id,
+            "after_seq": max(0, int(after_seq)),
+            "latest_seq": broker.latest_session_seq(session_id),
+            "frames": frames,
+        })
+
+    @router.post("/api/mesh/mcp/tools/call")
+    async def post_mesh_mcp_tool_call(request: Request):
+        from openprogram.operations.mesh.capability_proxy import get_local_mcp_tool_executor
+
+        coord = _coord()
+        _actor, _peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="send_messages",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request, max_bytes=256 * 1024)
+        if perr is not None:
+            return perr
+        assert body is not None
+        sid = str(body.get("server_id") or "").strip()
+        tname = str(body.get("tool_name") or "").strip()
+        args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+        if not sid or not tname:
+            return JSONResponse({"error": "server_id and tool_name are required"}, status_code=400)
+        executor = get_local_mcp_tool_executor()
+        if executor is None:
+            return JSONResponse({"error": "local MCP tool executor not registered"}, status_code=503)
+        try:
+            res = executor(sid, tname, args)
+            if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                res = await res
+            return JSONResponse({"ok": True, "server_id": sid, "tool_name": tname, "result": res})
+        except KeyError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=403)
+        except Exception as exc:
+            return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
     @router.post("/api/mesh/waits/{wait_id}/resolve")
     async def post_mesh_wait_resolve(wait_id: str, request: Request):
@@ -1089,7 +1278,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         if peer is None:
             return JSONResponse({"error": "peer authentication required"}, status_code=403)
         c_kind = str(body.get("kind") or "").strip().lower()
-        if c_kind not in {"presence", "lease", "clipboard"}:
+        if c_kind not in {"presence", "lease", "clipboard", "resource_lease", "runtime_snapshot"}:
             return JSONResponse({"error": "unsupported continuity push kind"}, status_code=400)
         c_data = body.get("data")
         if not isinstance(c_data, dict):
@@ -1181,6 +1370,28 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": str(exc)}, status_code=400)
         except RuntimeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
+
+    @router.post("/api/mesh/ws/action")
+    async def post_mesh_ws_action(request: Request):
+        from openprogram.operations.mesh.relay_rpc import dispatch_mesh_ws_action
+
+        coord = _coord()
+        _actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="read_projects",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        if peer is None:
+            return JSONResponse({"error": "peer authentication required"}, status_code=403)
+        body, perr = await _read_json_obj(request, max_bytes=128 * 1024)
+        if perr is not None:
+            return perr
+        assert body is not None
+        status_code, payload = await dispatch_mesh_ws_action(peer, body)
+        return JSONResponse(payload, status_code=status_code)
 
     coord_obj = _coord()
     if hasattr(coord_obj, "set_local_asgi_app"):

@@ -145,16 +145,22 @@ class A2AClient:
         decision: URLDecision | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.AsyncClient:
+        from openprogram.state.trace_context import current_traceparent
+
         transport = (
             self._transport
             if self._transport is not None
             else (PinnedDecisionTransport(decision) if decision is not None else None)
         )
+        hdrs = dict(headers or {})
+        if not any(k.lower() == "traceparent" for k in hdrs):
+            if tp := current_traceparent():
+                hdrs["traceparent"] = tp
         return httpx.AsyncClient(
             transport=transport,
             timeout=self._timeout_s,
             follow_redirects=False,
-            headers=dict(headers or {}),
+            headers=hdrs,
         )
 
     async def discover_agent_card(
@@ -222,23 +228,15 @@ class A2AClient:
         }
         return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
 
-    async def stream_message(
+    async def _stream_rpc(
         self,
         agent_url: str,
-        text_or_message: str | dict[str, Any],
+        req: dict[str, Any],
         *,
-        context_id: str | None = None,
-        task_id: str | None = None,
         headers: dict[str, str] | None = None,
         allow_private: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         decision = await evaluate_a2a_url(agent_url, method="POST", allow_private=allow_private)
-        req = {
-            "jsonrpc": "2.0",
-            "id": secrets.token_hex(6),
-            "method": "message/stream",
-            "params": {"message": _coerce_message(text_or_message, context_id=context_id, task_id=task_id)},
-        }
         deadline = time.monotonic() + max(5.0, self._timeout_s * 4.0)
         events_seen = 0
         async with self._client(
@@ -265,8 +263,157 @@ class A2AClient:
                         parsed = json.loads(data_str)
                     except ValueError as exc:
                         raise A2AClientError(f"invalid A2A SSE JSON frame: {exc}") from exc
-                    if isinstance(parsed, dict) and "result" in parsed:
-                        yield parsed["result"]
+                    if isinstance(parsed, dict):
+                        if parsed.get("error") is not None:
+                            err = parsed["error"]
+                            msg = err.get("message") if isinstance(err, dict) else str(err)
+                            raise A2AClientError(f"A2A SSE JSON-RPC error: {msg}")
+                        if "result" in parsed:
+                            yield parsed["result"]
+
+    async def stream_message(
+        self,
+        agent_url: str,
+        text_or_message: str | dict[str, Any],
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "message/stream",
+            "params": {"message": _coerce_message(text_or_message, context_id=context_id, task_id=task_id)},
+        }
+        async for ev in self._stream_rpc(agent_url, req, headers=headers, allow_private=allow_private):
+            yield ev
+
+    async def resubscribe_task(
+        self,
+        agent_url: str,
+        task_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "tasks/resubscribe",
+            "params": {"id": task_id},
+        }
+        async for ev in self._stream_rpc(agent_url, req, headers=headers, allow_private=allow_private):
+            yield ev
+
+    async def list_tasks(
+        self,
+        agent_url: str,
+        *,
+        context_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": int(limit)}
+        if context_id is not None:
+            params["contextId"] = context_id
+        if status is not None:
+            params["status"] = status
+        req = {"jsonrpc": "2.0", "id": secrets.token_hex(6), "method": "tasks/list", "params": params}
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def set_push_notification_config(
+        self,
+        agent_url: str,
+        task_id: str,
+        push_notification_config: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "tasks/pushNotificationConfig/set",
+            "params": {"id": task_id, "pushNotificationConfig": dict(push_notification_config)},
+        }
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def get_push_notification_config(
+        self,
+        agent_url: str,
+        task_id: str,
+        *,
+        config_id: str | None = None,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"id": task_id}
+        if config_id is not None:
+            params["pushNotificationConfigId"] = config_id
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "tasks/pushNotificationConfig/get",
+            "params": params,
+        }
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def list_push_notification_configs(
+        self,
+        agent_url: str,
+        task_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> list[dict[str, Any]]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "tasks/pushNotificationConfig/list",
+            "params": {"id": task_id},
+        }
+        res = await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+        if isinstance(res, list):
+            return list(res)
+        if isinstance(res, dict) and isinstance(res.get("configs"), list):
+            return list(res["configs"])
+        return []
+
+    async def delete_push_notification_config(
+        self,
+        agent_url: str,
+        task_id: str,
+        config_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "tasks/pushNotificationConfig/delete",
+            "params": {"id": task_id, "pushNotificationConfigId": config_id},
+        }
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
+
+    async def get_authenticated_extended_card(
+        self,
+        agent_url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        allow_private: bool = False,
+    ) -> dict[str, Any]:
+        req = {
+            "jsonrpc": "2.0",
+            "id": secrets.token_hex(6),
+            "method": "agent/getAuthenticatedExtendedCard",
+            "params": {},
+        }
+        return await self._post_rpc(agent_url, req, headers=headers, allow_private=allow_private)
 
     async def get_task(
         self,

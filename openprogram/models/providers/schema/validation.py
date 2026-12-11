@@ -489,3 +489,61 @@ def _validate_basic(tool: Tool, tool_call: ToolCall, args: dict[str, Any], schem
 def _format_json(obj: Any) -> str:
     """Format JSON with indentation for error messages."""
     return json.dumps(obj, indent=2, ensure_ascii=False)
+
+
+def _validate_output_basic(schema: dict[str, Any], value: Any, *, path: str = "root", _depth: int = 0) -> list[str]:
+    errors: list[str] = []
+    if _depth >= 16 or not isinstance(schema, dict):
+        return errors
+    declared_type = schema.get("type")
+    if isinstance(declared_type, (str, list)):
+        if not _matches_declared_type(value, declared_type):
+            errors.append(f"{path}: expected type {declared_type!r}, got {type(value).__name__}")
+            return errors
+    enum_vals = schema.get("enum")
+    if isinstance(enum_vals, list) and not any(type(value) is type(ev) and value == ev for ev in enum_vals):
+        errors.append(f"{path}: value is not one of allowed enum {enum_vals!r}")
+    if isinstance(value, dict):
+        req = schema.get("required")
+        if isinstance(req, list):
+            for field in req:
+                if field not in value:
+                    errors.append(f"{path}.{field}: missing required property")
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for k, sub_schema in props.items():
+                if k in value and isinstance(sub_schema, dict):
+                    errors.extend(_validate_output_basic(sub_schema, value[k], path=f"{path}.{k}", _depth=_depth + 1))
+                    if len(errors) >= 10:
+                        return errors[:10]
+    elif isinstance(value, list):
+        items_schema = schema.get("items")
+        if isinstance(items_schema, dict):
+            for idx, item in enumerate(value[:512]):
+                errors.extend(_validate_output_basic(items_schema, item, path=f"{path}[{idx}]", _depth=_depth + 1))
+                if len(errors) >= 10:
+                    return errors[:10]
+    return errors[:10]
+
+
+def validate_tool_output(schema: dict[str, Any] | None, payload: Any) -> dict[str, Any]:
+    """Validate structured tool output against a JSON Schema (Draft7 when available)."""
+    if not isinstance(schema, dict) or not schema:
+        return {"valid": True, "errors": []}
+    bad_path = _find_non_finite_path(payload)
+    if bad_path is not None:
+        return {"valid": False, "errors": [f"{bad_path}: non-finite number is not allowed"]}
+    errors: list[str] = []
+    if JSONSCHEMA_AVAILABLE:
+        try:
+            validator = Draft7Validator(schema)
+            for err in validator.iter_errors(payload):
+                loc = ".".join(str(p) for p in err.path) if err.path else "root"
+                errors.append(f"{loc}: {err.message}")
+                if len(errors) >= 10:
+                    break
+        except Exception as exc:
+            return {"valid": False, "errors": [f"invalid output schema: {exc}"]}
+    else:
+        errors = _validate_output_basic(schema, payload)
+    return {"valid": len(errors) == 0, "errors": errors}

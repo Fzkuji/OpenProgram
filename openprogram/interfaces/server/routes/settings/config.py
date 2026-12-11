@@ -12,6 +12,12 @@ from typing import Any
 from fastapi import Body, Request, Response
 from fastapi.responses import JSONResponse
 
+from openprogram.interfaces.server.rbac import (
+    authorize_session_request,
+    require_owner_route,
+    require_route_scope,
+)
+
 from ..identity.credential_secrets import is_declared_credential_name, is_nonempty_printable_ascii, mask_credential
 
 
@@ -98,7 +104,10 @@ def register(app):
     # Plain functions: FastAPI runs them in its thread pool, so reading a
     # conversation under its lock never holds the event loop.
     @app.get("/api/sessions/{session_id}/resource-limits")
-    def get_session_resource_limits_api(session_id: str):
+    def get_session_resource_limits_api(session_id: str, request: Request):
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         try:
             return JSONResponse(content=resource_limits_view(session_id))
         except KeyError:
@@ -106,18 +115,25 @@ def register(app):
 
     @app.put("/api/sessions/{session_id}/resource-limits")
     def put_session_resource_limits_api(session_id: str, request: Request, body: Any = Body(default=None)):
+        from openprogram.interfaces.server.rbac import authorize_session_request, require_owner_route
+
+        actor, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None or actor is None:
+            return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403 if auth_err and auth_err.status_code == 403 else (auth_err.status_code if auth_err else 403))
+        _, sess_err = authorize_session_request(request, session_id, "system:reload")
+        if sess_err is not None:
+            return sess_err
         if not isinstance(body, dict) or "limits" not in body:
             return JSONResponse(content={"error": "body must contain limits and base_revision"}, status_code=400)
+        # Authority comes from the authenticated connection only. A body-supplied
+        # "authority" is a forgery attempt and is refused, never merged in.
+        if set(body) != {"limits", "base_revision"}:
+            return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403)
         try:
             resource_limits_view(session_id)
         except KeyError:
             return JSONResponse(content={"error": "session not found"}, status_code=404)
-        # Authority comes from the authenticated connection only. A body-supplied
-        # "authority" is a forgery attempt and is refused, never merged in.
-        req_state = request.scope.get("state") if isinstance(request.scope, dict) else None
-        authority = req_state.get("authority") if isinstance(req_state, dict) else None
-        if authority is None or authority.get("speaker_kind") == "api_key" or set(body) != {"limits", "base_revision"}:
-            return JSONResponse(content={"error": "trusted owner authority required"}, status_code=403)
+        authority = actor
         try:
             from openprogram.runtime.jobs.resource_governance import save_session_resource_limits
             with resource_limits_lock:
@@ -137,7 +153,10 @@ def register(app):
             return JSONResponse(content={"error": str(exc)}, status_code=400)
 
     @app.get("/api/config")
-    def get_config():
+    def get_config(request: Request):
+        _, auth_err = require_owner_route(request, "system:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.auth.services import SERVICES, stored_key
         masked = {}
         for svc in SERVICES:
@@ -149,7 +168,13 @@ def register(app):
     # /api/settings — the schema-driven settings the TUI panel + `openprogram
     # config` use, mirrored over REST so the web pages render the SAME source.
     @app.get("/api/settings")
-    def get_settings_api(scope: str = ""):
+    def get_settings_api(request: Request, scope: str = ""):
+        if scope in {"memory", "editor"}:
+            _, _, auth_err = require_route_scope(request, "chat:read")
+        else:
+            _, auth_err = require_owner_route(request, "system:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.state.settings import get_settings
         # A page reads only its own rows: Memory, or the editor rows the
         # prompt inputs follow (``editor.vim_mode``).
@@ -159,10 +184,13 @@ def register(app):
         })
 
     @app.post("/api/settings")
-    async def set_setting_api(body: Any = Body(default=None)):
+    async def set_setting_api(request: Request, body: Any = Body(default=None)):
         """Set one schema-declared setting. Credentials are not settings — they
         go through /api/config and the account endpoints, which mask and
         rotate; ``set_setting`` writes plain config with neither."""
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         from openprogram.interfaces.server.request_validation import (
             validate_set_setting_payload,
         )
@@ -179,7 +207,10 @@ def register(app):
         return JSONResponse(content=res, status_code=400 if res.get("error") else 200)
 
     @app.post("/api/config")
-    async def save_config(body: Any = Body(default=None)):
+    async def save_config(request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         if not isinstance(body, dict) or set(body) != {"api_keys"}:
             return JSONResponse(
                 content={"error": "body must contain only api_keys"},
@@ -227,6 +258,9 @@ def register(app):
 
     @app.delete("/api/config/key/{env_var}")
     async def delete_config_key(env_var: str, request: Request):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         if not is_declared_credential_name(env_var):
             return JSONResponse(
                 content={"error": "unknown credential name"},
@@ -243,14 +277,11 @@ def register(app):
         return Response(status_code=204)
 
     @app.post("/api/config/verify")
-    async def verify_key(body: Any = Body(default=None)):
-        """Probe one credential without saving it.
-
-        ``value`` omitted ⇒ probe the STORED credential, which is how the UI
-        re-checks a key it can no longer read. A supplied ``value`` must be a
-        real key: a displayed mask is rejected rather than silently falling
-        back to the stored value, so "verify" can never report a mask as valid.
-        """
+    async def verify_key(request: Request, body: Any = Body(default=None)):
+        """Probe one credential without saving it."""
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         if not isinstance(body, dict) or not set(body).issubset({"env", "value"}):
             return JSONResponse(
                 content={"error": "body must contain only env and value"},

@@ -13,6 +13,7 @@ from typing import Any
 from openprogram.runtime.events.webhooks import WebhookStore
 from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.paths import get_state_dir
+from openprogram.state.relational import configured_relational_dialect, open_relational_store
 
 _log = logging.getLogger(__name__)
 _SAFE_WORKSPACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -41,6 +42,25 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
+def _pg_has_table(rel: Any, table: str) -> bool:
+    try:
+        row = rel.fetchone("SELECT to_regclass(?)", (table,))
+        return row is not None and row[0] is not None
+    except Exception:
+        return False
+
+
+def _pg_table_columns(rel: Any, table: str) -> set[str]:
+    try:
+        rows = rel.fetchall(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ?",
+            (table,),
+        )
+        return {str(r[0]) for r in rows}
+    except Exception:
+        return set()
+
+
 def _connect_sqlite(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     conn.execute("PRAGMA busy_timeout=10000")
@@ -53,6 +73,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 def _collect_workspace_session_ids(sd: Path, workspace_id: str) -> list[str]:
     session_ids: list[str] = []
+    is_pg = configured_relational_dialect() == "postgres"
     chats_dir = sd / "projects" / workspace_id / "chats"
     if chats_dir.is_dir():
         for child in chats_dir.iterdir():
@@ -70,7 +91,21 @@ def _collect_workspace_session_ids(sd: Path, workspace_id: str) -> list[str]:
                 if meta.get("workspace_id") == workspace_id or meta.get("project_id") == workspace_id:
                     session_ids.append(child.name)
     sessions_db = sd / "sessions.db"
-    if sessions_db.is_file():
+    if is_pg:
+        rel = open_relational_store("sessions", sessions_db)
+        try:
+            if _pg_has_table(rel, "sessions"):
+                cols = _pg_table_columns(rel, "sessions")
+                for col in ("workspace_id", "project_id"):
+                    if col in cols:
+                        rows = rel.fetchall(
+                            f"SELECT session_id FROM sessions WHERE {col} = ?",
+                            (workspace_id,),
+                        )
+                        session_ids.extend(str(r[0]) for r in rows if r[0])
+        finally:
+            rel.close()
+    elif sessions_db.is_file():
         conn = _connect_sqlite(sessions_db)
         try:
             if _has_table(conn, "sessions"):
@@ -100,10 +135,11 @@ def purge_tenant_workspace_data(
     """Purge or pseudonymize tenant/workspace data while preserving audit-chain integrity."""
     ws = _validate_workspace_id(workspace_id)
     sd = Path(state_dir) if state_dir is not None else Path(get_state_dir())
+    is_pg = configured_relational_dialect() == "postgres"
     audit_db = sd / "audit" / "audit.db"
     blocked = False
     block_reason: str | None = None
-    if not override_retention and audit_db.is_file():
+    if not override_retention and (audit_db.is_file() or is_pg):
         chain = AuditChainStore(audit_db, state_dir=sd)
         try:
             blocked, block_reason = chain.is_purge_blocked(ws, now=now)
@@ -135,7 +171,45 @@ def purge_tenant_workspace_data(
     ws_sessions = _collect_workspace_session_ids(sd, ws)
 
     usage_db = sd / "usage.db"
-    if usage_db.is_file():
+    if is_pg:
+        rel = open_relational_store("usage_ledger", usage_db)
+        try:
+            if _pg_has_table(rel, "usage_events"):
+                row = rel.fetchone(
+                    "SELECT COUNT(*) FROM usage_events WHERE workspace_id = ? OR tenant_id = ?",
+                    (ws, ws),
+                )
+                usage_events_anonymized = int(row[0] or 0) if row is not None else 0
+                if not dry_run and usage_events_anonymized > 0:
+                    rel.execute(
+                        """
+                        UPDATE usage_events
+                           SET principal_id = ?,
+                               tenant_id = ?,
+                               workspace_id = ?,
+                               session_id = ?,
+                               credential_id = NULL
+                         WHERE workspace_id = ? OR tenant_id = ?
+                        """,
+                        (anon_ws, anon_ws, anon_ws, anon_ws, ws, ws),
+                    )
+            if _pg_has_table(rel, "prefix_baselines"):
+                cols = _pg_table_columns(rel, "prefix_baselines")
+                if ws_sessions and "session_id" in cols:
+                    marks = ", ".join("?" for _ in ws_sessions)
+                    row = rel.fetchone(
+                        f"SELECT COUNT(*) FROM prefix_baselines WHERE session_id IN ({marks})",
+                        tuple(ws_sessions),
+                    )
+                    prefix_baselines_deleted = int(row[0] or 0) if row is not None else 0
+                    if not dry_run and prefix_baselines_deleted > 0:
+                        rel.execute(
+                            f"DELETE FROM prefix_baselines WHERE session_id IN ({marks})",
+                            tuple(ws_sessions),
+                        )
+        finally:
+            rel.close()
+    elif usage_db.is_file():
         conn = _connect_sqlite(usage_db)
         try:
             if _has_table(conn, "usage_events"):
@@ -177,7 +251,53 @@ def purge_tenant_workspace_data(
             conn.close()
 
     webhooks_db = sd / "webhooks" / "webhooks.db"
-    if webhooks_db.is_file():
+    if is_pg:
+        if dry_run:
+            rel = open_relational_store("webhooks", webhooks_db)
+            try:
+                if _pg_has_table(rel, "webhook_subscriptions"):
+                    wids = [
+                        str(r[0])
+                        for r in rel.fetchall(
+                            "SELECT webhook_id FROM webhook_subscriptions WHERE workspace_id = ?",
+                            (ws,),
+                        )
+                    ]
+                    subscriptions_deleted = len(wids)
+                    if wids and _pg_has_table(rel, "webhook_deliveries"):
+                        marks = ", ".join("?" for _ in wids)
+                        row = rel.fetchone(
+                            f"SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id IN ({marks})",
+                            tuple(wids),
+                        )
+                        deliveries_deleted = int(row[0] or 0) if row is not None else 0
+                if _pg_has_table(rel, "trigger_rules"):
+                    row = rel.fetchone(
+                        "SELECT COUNT(*) FROM trigger_rules WHERE workspace_id = ?",
+                        (ws,),
+                    )
+                    trigger_rules_deleted = int(row[0] or 0) if row is not None else 0
+            finally:
+                rel.close()
+        else:
+            wh = WebhookStore(webhooks_db, state_dir=sd)
+            try:
+                counts = wh.purge_workspace(ws)
+                subscriptions_deleted = int(counts.get("subscriptions_deleted", 0))
+                deliveries_deleted = int(counts.get("deliveries_deleted", 0))
+            finally:
+                wh.close()
+            rel = open_relational_store("trigger_rules", webhooks_db)
+            try:
+                if _pg_has_table(rel, "trigger_rules"):
+                    cur = rel.execute(
+                        "DELETE FROM trigger_rules WHERE workspace_id = ?",
+                        (ws,),
+                    )
+                    trigger_rules_deleted = int(cur.rowcount or 0)
+            finally:
+                rel.close()
+    elif webhooks_db.is_file():
         if dry_run:
             conn = _connect_sqlite(webhooks_db)
             try:
@@ -257,7 +377,28 @@ def purge_tenant_workspace_data(
                 keys_file.write_text(json.dumps(raw_keys, indent=2), encoding="utf-8")
 
     keys_db = sd / "api_keys.db"
-    if keys_db.is_file():
+    if is_pg:
+        krel = open_relational_store("rbac_api_keys", keys_db)
+        try:
+            if _pg_has_table(krel, "api_keys"):
+                if dry_run:
+                    row = krel.fetchone(
+                        "SELECT COUNT(*) FROM api_keys WHERE workspace_id = ? AND revoked_at IS NULL",
+                        (ws,),
+                    )
+                    api_keys_revoked += int(row[0] or 0) if row is not None else 0
+                else:
+                    import time
+
+                    now_ts = time.time()
+                    cur = krel.execute(
+                        "UPDATE api_keys SET revoked_at = ? WHERE workspace_id = ? AND revoked_at IS NULL",
+                        (now_ts, ws),
+                    )
+                    api_keys_revoked += int(cur.rowcount or 0)
+        finally:
+            krel.close()
+    elif keys_db.is_file():
         kconn = _connect_sqlite(keys_db)
         try:
             if _has_table(kconn, "api_keys"):
@@ -282,7 +423,27 @@ def purge_tenant_workspace_data(
 
     secrets_deleted = 0
     secrets_db = sd / "secrets" / "secrets.db"
-    if secrets_db.is_file():
+    if is_pg:
+        if dry_run:
+            srel = open_relational_store("secret_vault", secrets_db)
+            try:
+                if _pg_has_table(srel, "vault_secrets"):
+                    row = srel.fetchone(
+                        "SELECT COUNT(*) FROM vault_secrets WHERE scope_type = 'workspace' AND scope_id = ?",
+                        (ws,),
+                    )
+                    secrets_deleted = int(row[0] or 0) if row is not None else 0
+            finally:
+                srel.close()
+        else:
+            from openprogram.state.secret_vault import SecretVaultStore
+
+            vault = SecretVaultStore(secrets_db, state_dir=sd)
+            try:
+                secrets_deleted = vault.purge_workspace(ws)
+            finally:
+                vault.close()
+    elif secrets_db.is_file():
         if dry_run:
             sconn = _connect_sqlite(secrets_db)
             try:
@@ -305,7 +466,20 @@ def purge_tenant_workspace_data(
 
     if delete_sessions:
         sessions_db = sd / "sessions.db"
-        if sessions_db.is_file() and ws_sessions:
+        if is_pg and ws_sessions:
+            srel = open_relational_store("sessions", sessions_db)
+            try:
+                if _pg_has_table(srel, "sessions"):
+                    marks = ", ".join("?" for _ in ws_sessions)
+                    sessions_deleted = len(ws_sessions)
+                    if not dry_run:
+                        srel.execute(
+                            f"DELETE FROM sessions WHERE session_id IN ({marks})",
+                            tuple(ws_sessions),
+                        )
+            finally:
+                srel.close()
+        elif sessions_db.is_file() and ws_sessions:
             conn = _connect_sqlite(sessions_db)
             try:
                 if _has_table(conn, "sessions"):
@@ -411,7 +585,7 @@ def purge_tenant_workspace_data(
 
     audit_event_id: str | None = None
     audit_db = sd / "audit" / "audit.db"
-    if not dry_run and (audit_db.parent.exists() or audit_db.is_file()):
+    if not dry_run and (is_pg or audit_db.parent.exists() or audit_db.is_file()):
         chain = AuditChainStore(audit_db, state_dir=sd)
         try:
             entry = chain.append(

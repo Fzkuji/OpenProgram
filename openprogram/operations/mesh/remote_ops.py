@@ -571,6 +571,7 @@ def execute_local_file_op(
     max_bytes: int = 262_144,
     options: dict[str, Any] | None = None,
     origin_node_id: str | None = None,
+    fencing_token: int | None = None,
 ) -> dict[str, Any]:
     """Execute one project-confined filesystem, code-graph, or LSP operation locally with DLP & audit logging."""
     act = str(action or "").strip().lower()
@@ -620,6 +621,30 @@ def execute_local_file_op(
         return {"ok": True, "node_id": ident.node_id, "action": "diff", "diff": diff_txt}
 
     target = _resolve_confined_path(root_real, path, allow_missing_leaf=(act in {"write", "delete"}))
+    if act in {"write", "delete"}:
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
+        raw_tok = fencing_token
+        if raw_tok is None and isinstance(options, dict) and "fencing_token" in options:
+            raw_tok = options.get("fencing_token")
+        eff_token: int | None = None
+        if raw_tok is not None:
+            if isinstance(raw_tok, bool) or not isinstance(raw_tok, int) or raw_tok < 1:
+                raise ValueError("fencing_token must be a positive integer")
+            eff_token = int(raw_tok)
+        try:
+            rel_scope = str(target.relative_to(root_real)).replace("\\", "/") or "*"
+        except ValueError:
+            rel_scope = str(path or "*").strip() or "*"
+        allowed_write, conflict = get_mesh_continuity_hub().check_resource_write_allowed(
+            proj["mesh_project_id"],
+            rel_scope,
+            actor,
+            fencing_token=eff_token,
+        )
+        if not allowed_write:
+            holder = conflict.holder_node_id if conflict is not None else "stale_fencing_token"
+            raise PermissionError(f"resource write lease conflict ({holder})")
 
     if act == "stat":
         exists = target.exists()
@@ -868,9 +893,7 @@ async def execute_local_command(
         clean_env.update(cap_proxy.placeholder_env)
         clean_env["OPENPROGRAM_CAPABILITY_PROXY_URL"] = cap_proxy.proxy_url
         clean_env["HTTP_PROXY"] = cap_proxy.proxy_url
-        clean_env["HTTPS_PROXY"] = cap_proxy.proxy_url
         clean_env["http_proxy"] = cap_proxy.proxy_url
-        clean_env["https_proxy"] = cap_proxy.proxy_url
 
     out_b = b""
     err_b = b""

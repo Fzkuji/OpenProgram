@@ -4,12 +4,17 @@ from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import hashlib
 import json
+import logging
 import math
 import os
 import threading
 import time
 from typing import Any, Callable, Iterator
+import uuid
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,51 @@ class TenantRateLimiter:
         self._clock = clock or time.monotonic
         self._max_tenants = max(1, int(max_tenants))
         self._counter_adapter = counter_adapter
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._states: dict[str, _TenantBucketState] = {}
         self._managed_tenants: set[str] = set()
         self._quota_version: str = ""
         self._quota_checked_at: float = 0.0
+        self._worker_tag: str = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        self._slot_owners: dict[str, deque[str]] = {}
+
+    @staticmethod
+    def _inflight_bucket_hash(bucket_id: str) -> str:
+        return hashlib.sha256(bucket_id.encode("utf-8")).hexdigest()[:24]
+
+    def _cluster_inflight_count(self, bucket_id: str, local_inflight: int) -> int:
+        if self._counter_adapter is None or not hasattr(self._counter_adapter, "list_prefix"):
+            return local_inflight
+        total = local_inflight
+        now_wall = time.time()
+        bhash = self._inflight_bucket_hash(bucket_id)
+        local_suffix = f":{self._worker_tag}"
+        try:
+            for key in self._counter_adapter.list_prefix("rl_inflight", f"{bhash}:"):
+                if key.endswith(local_suffix):
+                    continue
+                raw = self._counter_adapter.get("rl_inflight", key)
+                if not raw:
+                    continue
+                rec = json.loads(raw.decode("utf-8"))
+                if isinstance(rec, dict) and (now_wall - float(rec.get("ts") or 0.0)) <= 120.0:
+                    total += max(0, int(rec.get("inflight") or 0))
+        except Exception:
+            _log.debug("cluster inflight lookup failed for %s", bucket_id, exc_info=True)
+        return total
+
+    def _sync_worker_inflight(self, bucket_id: str, inflight: int) -> None:
+        if self._counter_adapter is None or not hasattr(self._counter_adapter, "set"):
+            return
+        k = f"{self._inflight_bucket_hash(bucket_id)}:{self._worker_tag}"
+        try:
+            if inflight <= 0:
+                self._counter_adapter.delete("rl_inflight", k)
+            else:
+                raw = json.dumps({"inflight": inflight, "ts": time.time()}).encode("utf-8")
+                self._counter_adapter.set("rl_inflight", k, raw, ttl_s=120.0)
+        except Exception:
+            _log.debug("cluster inflight sync failed for %s", bucket_id, exc_info=True)
 
     def set_default_policy(self, policy: TenantQuotaPolicy) -> None:
         with self._lock:
@@ -207,6 +252,62 @@ class TenantRateLimiter:
             policy = self._policy_for(tenant_id)
             bucket_id = self._resolve_bucket_key(tenant_id)
             state = self._state_for(bucket_id, policy, now)
+            local_inflight_snap = state.inflight
+            adapter = self._counter_adapter
+
+        acquired_slot_owner: str | None = None
+        if adapter is not None and policy.max_concurrent > 0:
+            acquire_slot_fn = getattr(adapter, "acquire_rate_slot", None)
+            if callable(acquire_slot_fn):
+                cand_owner = f"{self._worker_tag}:{uuid.uuid4().hex[:10]}"
+                slot_ok, _cur = acquire_slot_fn(
+                    f"rl:slot:{bucket_id}",
+                    max_concurrent=policy.max_concurrent,
+                    owner=cand_owner,
+                    ttl_s=120.0,
+                )
+                if not slot_ok:
+                    with self._lock:
+                        cur_state = self._states.get(bucket_id)
+                        toks = int(cur_state.tokens) if cur_state is not None else policy.burst
+                    return RateLimitResult(
+                        allowed=False,
+                        remaining=toks,
+                        limit=policy.rpm,
+                        reset_after_s=1.0,
+                        retry_after_s=1.0,
+                        reason="concurrency_limit",
+                    )
+                acquired_slot_owner = cand_owner
+            else:
+                eff_inflight = self._cluster_inflight_count(bucket_id, local_inflight_snap)
+                if eff_inflight >= policy.max_concurrent:
+                    with self._lock:
+                        cur_state = self._states.get(bucket_id)
+                        toks = int(cur_state.tokens) if cur_state is not None else policy.burst
+                    return RateLimitResult(
+                        allowed=False,
+                        remaining=toks,
+                        limit=policy.rpm,
+                        reset_after_s=1.0,
+                        retry_after_s=1.0,
+                        reason="concurrency_limit",
+                    )
+
+        def _release_preacquired_slot() -> None:
+            if acquired_slot_owner is not None and adapter is not None:
+                rel_fn = getattr(adapter, "release_rate_slot", None)
+                if callable(rel_fn):
+                    try:
+                        rel_fn(f"rl:slot:{bucket_id}", owner=acquired_slot_owner)
+                    except Exception:
+                        _log.debug("cluster rate slot rollback failed for %s", bucket_id, exc_info=True)
+
+        sync_inflight: int | None = None
+        with self._lock:
+            policy = self._policy_for(tenant_id)
+            bucket_id = self._resolve_bucket_key(tenant_id)
+            state = self._state_for(bucket_id, policy, now)
             if policy.tpm > 0:
                 cutoff = now - 60.0
                 while state.token_events and state.token_events[0][0] <= cutoff:
@@ -217,8 +318,17 @@ class TenantRateLimiter:
                     else sum(cnt for _ts, cnt in state.token_events)
                 )
                 if used_tokens >= policy.tpm:
-                    oldest_ts = state.token_events[0][0] if state.token_events else now
-                    wait_s = max(1.0, (oldest_ts + 60.0) - now)
+                    _release_preacquired_slot()
+                    retry_fn = (
+                        getattr(self._counter_adapter, "window_retry_after", None)
+                        if self._counter_adapter is not None
+                        else None
+                    )
+                    if callable(retry_fn):
+                        wait_s = max(1.0, float(retry_fn(f"tpm:{bucket_id}", window_s=60.0)))
+                    else:
+                        oldest_ts = state.token_events[0][0] if state.token_events else now
+                        wait_s = max(1.0, (oldest_ts + 60.0) - now)
                     return RateLimitResult(
                         allowed=False,
                         remaining=0,
@@ -227,28 +337,50 @@ class TenantRateLimiter:
                         retry_after_s=wait_s,
                         reason="tpm_exceeded",
                     )
-            if policy.max_concurrent > 0 and state.inflight >= policy.max_concurrent:
-                return RateLimitResult(
-                    allowed=False,
-                    remaining=int(state.tokens),
-                    limit=policy.rpm,
-                    reset_after_s=1.0,
-                    retry_after_s=1.0,
-                    reason="concurrency_limit",
-                )
+            if policy.max_concurrent > 0 and self._counter_adapter is None:
+                if state.inflight >= policy.max_concurrent:
+                    return RateLimitResult(
+                        allowed=False,
+                        remaining=int(state.tokens),
+                        limit=policy.rpm,
+                        reset_after_s=1.0,
+                        retry_after_s=1.0,
+                        reason="concurrency_limit",
+                    )
             if policy.rpm > 0:
                 if self._counter_adapter is not None:
-                    new_rpm = int(self._counter_adapter.incr_window(f"rl:rpm:{bucket_id}", 1, window_s=60.0))
-                    if new_rpm > policy.rpm:
-                        return RateLimitResult(
-                            allowed=False,
-                            remaining=0,
-                            limit=policy.rpm,
-                            reset_after_s=60.0,
-                            retry_after_s=1.0,
-                            reason="rpm_exceeded",
+                    tb_fn = getattr(self._counter_adapter, "check_token_bucket", None)
+                    if callable(tb_fn):
+                        allowed_tb, rem_tb, retry_tb = tb_fn(
+                            f"rl:rpm:{bucket_id}",
+                            cost=1.0,
+                            capacity=float(policy.burst),
+                            refill_per_s=policy.rpm / 60.0,
                         )
-                    rem = max(0, policy.rpm - new_rpm)
+                        if not allowed_tb:
+                            _release_preacquired_slot()
+                            return RateLimitResult(
+                                allowed=False,
+                                remaining=0,
+                                limit=policy.rpm,
+                                reset_after_s=retry_tb,
+                                retry_after_s=retry_tb,
+                                reason="rpm_exceeded",
+                            )
+                        rem = max(0, int(rem_tb))
+                    else:
+                        new_rpm = int(self._counter_adapter.incr_window(f"rl:rpm:{bucket_id}", 1, window_s=60.0))
+                        if new_rpm > policy.rpm:
+                            _release_preacquired_slot()
+                            return RateLimitResult(
+                                allowed=False,
+                                remaining=0,
+                                limit=policy.rpm,
+                                reset_after_s=60.0,
+                                retry_after_s=1.0,
+                                reason="rpm_exceeded",
+                            )
+                        rem = max(0, policy.rpm - new_rpm)
                 else:
                     if state.tokens < 1.0:
                         rate = policy.rpm / 60.0
@@ -266,22 +398,51 @@ class TenantRateLimiter:
             else:
                 rem = int(state.tokens)
             state.inflight += 1
+            if acquired_slot_owner is not None:
+                self._slot_owners.setdefault(bucket_id, deque()).append(acquired_slot_owner)
+            elif self._counter_adapter is not None and policy.max_concurrent > 0:
+                sync_inflight = state.inflight
             rate = policy.rpm / 60.0 if policy.rpm > 0 else 1.0
             missing = max(0.0, policy.burst - state.tokens)
-            return RateLimitResult(
+            result = RateLimitResult(
                 allowed=True,
                 remaining=rem,
                 limit=policy.rpm,
                 reset_after_s=missing / rate if rate > 0 else 0.0,
                 retry_after_s=0.0,
             )
+        if sync_inflight is not None:
+            self._sync_worker_inflight(bucket_id, sync_inflight)
+        return result
 
     def release(self, tenant_id: str = "default") -> None:
+        sync_bucket: str | None = None
+        sync_val = 0
+        slot_owner: str | None = None
+        slot_bucket: str | None = None
+        adapter: Any = None
         with self._lock:
             bucket_id = self._resolve_bucket_key(tenant_id)
+            owners_q = self._slot_owners.get(bucket_id)
+            if owners_q:
+                slot_owner = owners_q.popleft()
+                slot_bucket = bucket_id
+                adapter = self._counter_adapter
             state = self._states.get(bucket_id)
             if state is not None and state.inflight > 0:
                 state.inflight -= 1
+                if slot_owner is None and self._counter_adapter is not None:
+                    sync_bucket = bucket_id
+                    sync_val = state.inflight
+        if slot_owner is not None and slot_bucket is not None and adapter is not None:
+            rel_fn = getattr(adapter, "release_rate_slot", None)
+            if callable(rel_fn):
+                try:
+                    rel_fn(f"rl:slot:{slot_bucket}", owner=slot_owner)
+                except Exception:
+                    _log.debug("cluster rate slot release failed for %s", slot_bucket, exc_info=True)
+        if sync_bucket is not None:
+            self._sync_worker_inflight(sync_bucket, sync_val)
 
     @contextmanager
     def guard(self, tenant_id: str = "default") -> Iterator[RateLimitResult]:
@@ -330,8 +491,16 @@ class TenantRateLimiter:
                     state.token_events.append((now, charge))
                     if self._counter_adapter is not None:
                         self._counter_adapter.incr_window(f"tpm:{bucket_id}", charge, window_s=60.0)
-                oldest_ts = state.token_events[0][0] if state.token_events else now
-                wait_s = max(1.0, (oldest_ts + 60.0) - now)
+                retry_fn = (
+                    getattr(self._counter_adapter, "window_retry_after", None)
+                    if self._counter_adapter is not None
+                    else None
+                )
+                if callable(retry_fn):
+                    wait_s = max(1.0, float(retry_fn(f"tpm:{bucket_id}", window_s=60.0)))
+                else:
+                    oldest_ts = state.token_events[0][0] if state.token_events else now
+                    wait_s = max(1.0, (oldest_ts + 60.0) - now)
                 return RateLimitResult(
                     allowed=False,
                     remaining=max(0, policy.tpm - (used + (charge if force_record else 0))),
@@ -351,6 +520,79 @@ class TenantRateLimiter:
                 reset_after_s=60.0,
                 retry_after_s=0.0,
             )
+
+    def reserve_tpm_budget(self, tenant_id: str, estimated_tokens: int) -> RateLimitResult:
+        """Atomically pre-reserve ``estimated_tokens`` from rolling TPM quota across workers."""
+        est = max(0, int(estimated_tokens))
+        now = self._clock()
+        with self._lock:
+            policy = self._policy_for(tenant_id)
+            if policy.tpm <= 0:
+                return RateLimitResult(
+                    allowed=True, remaining=0, limit=0, reset_after_s=0.0, retry_after_s=0.0,
+                )
+            if est > policy.tpm:
+                return RateLimitResult(
+                    allowed=False,
+                    remaining=0,
+                    limit=policy.tpm,
+                    reset_after_s=0.0,
+                    retry_after_s=0.0,
+                    reason="charge_exceeds_tpm_limit",
+                )
+            bucket_id = self._resolve_bucket_key(tenant_id)
+            if self._counter_adapter is not None and hasattr(self._counter_adapter, "reserve_budget_slot"):
+                allowed, rem, retry_s = self._counter_adapter.reserve_budget_slot(
+                    f"tpm:{bucket_id}",
+                    amount=est,
+                    limit=policy.tpm,
+                    window_s=60.0,
+                )
+                return RateLimitResult(
+                    allowed=bool(allowed),
+                    remaining=int(rem),
+                    limit=policy.tpm,
+                    reset_after_s=retry_s if not allowed else 60.0,
+                    retry_after_s=retry_s if not allowed else 0.0,
+                    reason="" if allowed else "tpm_exceeded",
+                )
+            return self.consume_tokens(tenant_id, est, force_record=False)
+
+    def settle_tpm_budget(self, tenant_id: str, reserved_tokens: int, actual_tokens: int) -> int:
+        """Reconcile a prior ``reserve_tpm_budget`` reservation with actual billed tokens."""
+        res_toks = max(0, int(reserved_tokens))
+        act_toks = max(0, int(actual_tokens))
+        delta = act_toks - res_toks
+        now = self._clock()
+        with self._lock:
+            policy = self._policy_for(tenant_id)
+            bucket_id = self._resolve_bucket_key(tenant_id)
+            if self._counter_adapter is not None and hasattr(self._counter_adapter, "settle_budget_slot"):
+                return int(
+                    self._counter_adapter.settle_budget_slot(
+                        f"tpm:{bucket_id}",
+                        reserved=res_toks,
+                        actual=act_toks,
+                        window_s=60.0,
+                    )
+                )
+            state = self._state_for(bucket_id, policy, now)
+            cutoff = now - 60.0
+            while state.token_events and state.token_events[0][0] <= cutoff:
+                state.token_events.popleft()
+            if delta > 0:
+                state.token_events.append((now, delta))
+            elif delta < 0:
+                to_refund = -delta
+                while state.token_events and to_refund > 0:
+                    ts, cnt = state.token_events[-1]
+                    if cnt <= to_refund:
+                        state.token_events.pop()
+                        to_refund -= cnt
+                    else:
+                        state.token_events[-1] = (ts, max(0, cnt - to_refund))
+                        to_refund = 0
+            return max(0, sum(cnt for _ts, cnt in state.token_events))
 
     def snapshot(self, tenant_id: str = "default") -> dict[str, Any]:
         now = self._clock()
@@ -472,7 +714,12 @@ class RateLimitMiddleware:
             try:
                 await self.app(scope, receive, send)
             finally:
-                self.limiter.release(tenant)
+                if getattr(self.limiter, "_counter_adapter", None) is not None:
+                    import asyncio
+
+                    await asyncio.to_thread(self.limiter.release, tenant)
+                else:
+                    self.limiter.release(tenant)
             return
 
         extra_headers = [
@@ -490,7 +737,12 @@ class RateLimitMiddleware:
         try:
             await self.app(scope, receive, _send_with_headers)
         finally:
-            self.limiter.release(tenant)
+            if getattr(self.limiter, "_counter_adapter", None) is not None:
+                import asyncio
+
+                await asyncio.to_thread(self.limiter.release, tenant)
+            else:
+                self.limiter.release(tenant)
 
 
 def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
@@ -514,8 +766,9 @@ def trust_tenant_header_from_env() -> bool:
 
 
 def _shared_limiters_enabled() -> bool:
-    if os.environ.get("OPENPROGRAM_SHARED_LIMITERS", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return True
+    for env_var in ("OPENPROGRAM_SHARED_LIMITERS", "OPENPROGRAM_MULTI_WORKER"):
+        if os.environ.get(env_var, "").strip().lower() in {"1", "true", "yes", "on"}:
+            return True
     return os.environ.get("OPENPROGRAM_STATE_BACKEND", "").strip().lower() in {"redis", "postgres"}
 
 

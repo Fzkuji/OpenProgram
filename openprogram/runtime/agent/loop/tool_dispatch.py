@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -15,7 +16,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
 )
 from openprogram.models.providers.streams.event_stream import EventStream
-from openprogram.models.providers.schema.validation import validate_tool_arguments
+from openprogram.models.providers.schema.validation import validate_tool_arguments, validate_tool_output
 
 from openprogram.runtime.events import emit_safe, get_event_bus, make_event
 from openprogram.runtime.events import decide_tool_gate, decide_tool_gate_detail
@@ -24,6 +25,46 @@ from openprogram.runtime.permissions import refusal
 
 _DEFAULT_DECIDE_TOOL_GATE = decide_tool_gate
 _DEFAULT_DECIDE_TOOL_GATE_DETAIL = decide_tool_gate_detail
+
+
+def _consume_verify_task_exc(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled():
+        with contextlib.suppress(Exception):
+            task.exception()
+
+
+async def _run_speculative_verify_job(
+    tool_name: str,
+    arguments: Any,
+    result: Any,
+    session_id: str | None,
+    budget_s: float,
+) -> list[Any]:
+    from openprogram.runtime.verification import run_post_edit_verifiers
+
+    return await run_post_edit_verifiers(
+        tool_name,
+        arguments,
+        result,
+        session_id=session_id,
+        timeout_s=budget_s,
+    )
+
+
+def resolve_current_session_id() -> str | None:
+    """Resolve active session id consistently across skill loading, dispatch, and cleanup."""
+    with contextlib.suppress(Exception):
+        from openprogram.models.usage.context import current_usage_context
+
+        sid = str(current_usage_context().session_id or "").strip()
+        if sid:
+            return sid
+    with contextlib.suppress(Exception):
+        from openprogram.runtime.permissions import session_facts
+
+        sid = str(session_facts.facts().current_session_id() or "").strip()
+        return sid or None
+    return None
 _MAX_PARALLEL_READ_TOOLS = 8
 _DEFAULT_PARALLEL_READ_ONLY_TOOLS = frozenset({
     "read",
@@ -62,13 +103,98 @@ from openprogram.runtime.agent.loop.lifecycle import (
 # In-flight tool executions, keyed by tool_call_id. Read by the worker's
 # GET /api/running so the Running panel can show what the agent is
 # executing right now (bash commands, code runs, sub-agents, …).
+import concurrent.futures as _concurrent_futures
+import socket as _socket
 import threading as _threading
+import uuid as _uuid
 import logging
 
 _log = logging.getLogger(__name__)
 
 RUNNING_TOOL_CALLS: dict[str, dict] = {}
 RUNNING_TOOL_CALLS_LOCK = _threading.Lock()
+_CLUSTER_TOOLS_NS = "cluster_running_tools"
+_CLUSTER_TOOLS_TTL_S = 300.0
+_CLUSTER_TOOL_SYNC_POOL = _concurrent_futures.ThreadPoolExecutor(
+    max_workers=1,
+    thread_name_prefix="op-cluster-tools",
+)
+_TOOL_BOOT_NONCE = _uuid.uuid4().hex[:8]
+_TOOL_WORKER_ID: str | None = None
+
+
+def _tool_worker_id() -> str:
+    global _TOOL_WORKER_ID
+    explicit = os.environ.get("OPENPROGRAM_WORKER_ID", "").strip()
+    if explicit:
+        return f"{explicit}:{_TOOL_BOOT_NONCE}"
+    if _TOOL_WORKER_ID is None:
+        _TOOL_WORKER_ID = f"{_socket.gethostname()}:{os.getpid()}:{_TOOL_BOOT_NONCE}"
+    return _TOOL_WORKER_ID
+
+
+def _cluster_tool_sync_enabled() -> bool:
+    try:
+        from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+        if distributed_coordination_enabled():
+            return True
+    except Exception:
+        _log.debug("distributed coordination probe failed", exc_info=True)
+    return os.environ.get("OPENPROGRAM_MULTI_WORKER", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _mirror_running_tool_start(occurrence_id: str, record: dict[str, Any]) -> None:
+    try:
+        from openprogram.state.backend_adapter import get_state_backend_adapter
+
+        payload = {**record, "id": occurrence_id, "worker_id": _tool_worker_id()}
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        get_state_backend_adapter().set(
+            _CLUSTER_TOOLS_NS,
+            occurrence_id,
+            raw,
+            ttl_s=_CLUSTER_TOOLS_TTL_S,
+        )
+    except Exception:
+        _log.debug("cluster running tool mirror start failed", exc_info=True)
+
+
+def _mirror_running_tool_end(occurrence_id: str) -> None:
+    try:
+        from openprogram.state.backend_adapter import get_state_backend_adapter
+
+        get_state_backend_adapter().delete(_CLUSTER_TOOLS_NS, occurrence_id)
+    except Exception:
+        _log.debug("cluster running tool mirror end failed", exc_info=True)
+
+
+def list_cluster_running_tool_calls(*, include_local: bool = False) -> list[dict[str, Any]]:
+    """Return active tool executions mirrored across cluster workers."""
+    if not _cluster_tool_sync_enabled():
+        return []
+    local_wid = _tool_worker_id()
+    out: list[dict[str, Any]] = []
+    try:
+        from openprogram.state.backend_adapter import get_state_backend_adapter
+
+        adapter = get_state_backend_adapter()
+        for key in adapter.list_prefix(_CLUSTER_TOOLS_NS, ""):
+            raw = adapter.get(_CLUSTER_TOOLS_NS, key)
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if not include_local and rec.get("worker_id") == local_wid:
+                continue
+            out.append(rec)
+    except Exception:
+        _log.debug("list_cluster_running_tool_calls failed", exc_info=True)
+    return out
 
 
 def _attach_nested_agents_md(tool_call: Any, result: AgentToolResult,
@@ -176,6 +302,67 @@ def _record_output_taint(tool_call: Any, result: AgentToolResult) -> AgentToolRe
         return result
 
 
+def _scrub_structured_dlp(
+    value: Any,
+    *,
+    engine: Any,
+    tool_name: str,
+    ws_id: str | None,
+    findings: list[str],
+    state: dict[str, Any],
+) -> Any:
+    """Recursively inspect and redact/block strings inside structured tool details."""
+    if state.get("blocked_reason") is not None:
+        return value
+    if isinstance(value, str):
+        decision = engine.inspect_text(
+            value,
+            direction="tool_output",
+            tool_name=tool_name,
+            workspace_id=ws_id,
+            record_audit=True,
+        )
+        if decision.matched:
+            state["changed"] = True
+            findings.extend(decision.findings)
+            if decision.blocked:
+                state["blocked_reason"] = decision.reason or decision.sanitized_text
+                return decision.sanitized_text
+            return decision.sanitized_text
+        return value
+    if isinstance(value, list):
+        out_list: list[Any] = []
+        for item in value:
+            out_list.append(
+                _scrub_structured_dlp(
+                    item,
+                    engine=engine,
+                    tool_name=tool_name,
+                    ws_id=ws_id,
+                    findings=findings,
+                    state=state,
+                )
+            )
+            if state.get("blocked_reason") is not None:
+                break
+        return out_list
+    if isinstance(value, dict):
+        out_dict: dict[str, Any] = {}
+        for k, v in value.items():
+            out_dict[k] = _scrub_structured_dlp(
+                v,
+                engine=engine,
+                tool_name=tool_name,
+                ws_id=ws_id,
+                findings=findings,
+                state=state,
+            )
+            if state.get("blocked_reason") is not None:
+                break
+        return out_dict
+    return value
+
+
 def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResult:
     """Apply configured inline DLP redaction/blocking and track DLP anomaly bursts."""
     try:
@@ -187,6 +374,7 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
         engine = get_dlp_engine()
         if not engine.is_active(workspace_id=ws_id):
             return result
+        tool_name = str(getattr(tool_call, "name", "") or "")
         all_findings: list[str] = []
         blocked_reason: str | None = None
         new_content: list[Any] = []
@@ -196,7 +384,7 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
                 decision = engine.inspect_text(
                     part.text,
                     direction="tool_output",
-                    tool_name=str(getattr(tool_call, "name", "") or ""),
+                    tool_name=tool_name,
                     workspace_id=ws_id,
                     record_audit=True,
                 )
@@ -209,6 +397,26 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
                     new_content.append(part.model_copy(update={"text": decision.sanitized_text}))
                     continue
             new_content.append(part)
+        details = dict(result.details) if isinstance(result.details, dict) else {}
+        if blocked_reason is None:
+            dlp_state: dict[str, Any] = {"changed": False, "blocked_reason": None}
+            for detail_key in ("structured_content", "json"):
+                if detail_key in details:
+                    scrubbed = _scrub_structured_dlp(
+                        details[detail_key],
+                        engine=engine,
+                        tool_name=tool_name,
+                        ws_id=ws_id,
+                        findings=all_findings,
+                        state=dlp_state,
+                    )
+                    if dlp_state["blocked_reason"] is not None:
+                        blocked_reason = dlp_state["blocked_reason"]
+                        changed = True
+                        break
+                    if dlp_state["changed"]:
+                        details[detail_key] = scrubbed
+                        changed = True
         if not changed:
             return result
         unique_findings = list(dict.fromkeys(all_findings))
@@ -218,8 +426,9 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
             kind="tool_output",
             dlp_hits=len(unique_findings),
         )
-        details = dict(result.details) if isinstance(result.details, dict) else {}
         if blocked_reason is not None:
+            details.pop("structured_content", None)
+            details.pop("json", None)
             details["dlp"] = {"action": "block", "findings": unique_findings}
             return result.model_copy(
                 update={
@@ -234,6 +443,61 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
     except Exception:
         _log.debug("inline DLP check skipped for %s", tool_call.name, exc_info=True)
         return result
+
+
+def _validate_tool_output_result(tool: Any, result: AgentToolResult) -> AgentToolResult:
+    """Validate structured tool output against ``tool.output_schema`` and record details['output_validation']."""
+    if tool is None or result.is_error:
+        return result
+    output_schema = getattr(tool, "output_schema", None)
+    if not isinstance(output_schema, dict) or not output_schema:
+        return result
+    if getattr(tool, "_output_schema_strict", False):
+        mode = "strict"
+    else:
+        mode = os.environ.get("OPENPROGRAM_TOOL_OUTPUT_VALIDATION", "warn").strip().lower() or "warn"
+        if mode not in {"off", "warn", "strict"}:
+            mode = "warn"
+    if mode == "off":
+        return result
+
+    details = dict(result.details) if isinstance(result.details, dict) else {}
+    has_structured = "structured_content" in details
+    payload: Any = details.get("structured_content") if has_structured else None
+    if not has_structured:
+        text_blocks = [
+            c.text for c in (result.content or [])
+            if hasattr(c, "text") and isinstance(c.text, str)
+        ]
+        if details.get("prompt_injection_flagged") and text_blocks and text_blocks[0].lstrip().startswith("<prompt-injection"):
+            text_blocks = text_blocks[1:]
+        raw_text = "".join(text_blocks).strip()
+        if raw_text:
+            if output_schema.get("type") == "string":
+                payload = raw_text
+            else:
+                try:
+                    payload = json.loads(raw_text)
+                except ValueError:
+                    payload = raw_text
+        else:
+            payload = ""
+
+    report = validate_tool_output(output_schema, payload)
+    details["output_validation"] = {
+        "valid": bool(report["valid"]),
+        "errors": list(report["errors"]),
+        "mode": mode,
+    }
+    updates: dict[str, Any] = {"details": details}
+    if not report["valid"] and mode == "strict":
+        summary = "; ".join(str(e) for e in report["errors"][:3]) or "schema mismatch"
+        updates["is_error"] = True
+        updates["content"] = [
+            *(result.content or []),
+            TextContent(type="text", text=f"[output schema validation failed] {summary}"),
+        ]
+    return result.model_copy(update=updates)
 
 
 def _rewrite_tool_result(tool_call: Any, result: AgentToolResult,
@@ -525,17 +789,29 @@ class SpeculativeReadPool:
         if not call_id or call_id in self._entries:
             return False
 
+        # [32A-3] Never double-fire or reorder when explicit tool.before gates/subscribers exist.
+        bus = get_event_bus()
+        if (
+            decide_tool_gate is not _DEFAULT_DECIDE_TOOL_GATE
+            or decide_tool_gate_detail is not _DEFAULT_DECIDE_TOOL_GATE_DETAIL
+            or bus.has_gates("tool.before")
+            or bus.has_typed_subscribers("tool.before")
+        ):
+            return False
+
         tool, call_args = _resolve_called_tool(self._tools, tool_call)
         if tool is None:
             self._poisoned = True
             return False
 
+        # [32A-5] Strip carried arguments (e.g. task_progress) identically to _resolve_meta.
+        stripped_args = _take_call_arguments(self._tools, tool, call_args)
         from openprogram.models.providers.types import Tool as AiTool
 
         try:
             validated_args = validate_tool_arguments(
                 AiTool(name=tool.name, description=tool.description, parameters=tool.parameters),
-                tool_call.model_copy(update={"arguments": call_args}),
+                tool_call.model_copy(update={"arguments": stripped_args}),
             )
         except Exception:
             self._poisoned = True
@@ -551,19 +827,63 @@ class SpeculativeReadPool:
             self._poisoned = True
             return False
 
-        req_app = getattr(tool, "requires_approval", None)
+        # [32A-1] Check both _requires_approval (runtime tools) and requires_approval with **validated_args.
+        for attr in ("_requires_approval", "requires_approval"):
+            pol = getattr(tool, attr, None)
+            if pol is None:
+                continue
+            try:
+                if callable(pol):
+                    res = pol(**validated_args) if isinstance(validated_args, dict) else pol(validated_args)
+                    req_flag = bool(res[0]) if isinstance(res, tuple) and res else bool(res)
+                    if req_flag:
+                        return False
+                elif pol:
+                    return False
+            except Exception:
+                return False
+
+        # [32A-2] Respect subagent_envelope allowlist, skill allowed_tools & bounded call budgets.
         try:
-            if callable(req_app) and req_app(validated_args):
+            from openprogram.runtime.context.prompt_assembly.taint import check_active_skill_tool_allowed
+            from openprogram.runtime.execution.run_control import get_current_execution_id
+            from openprogram.state.subagent_envelope import (
+                current_subagent_envelope,
+                get_envelope_tracker,
+            )
+
+            skill_err = check_active_skill_tool_allowed(
+                resolve_current_session_id(),
+                tool_call.name,
+                canonical_name=tool.name,
+            )
+            if skill_err is not None:
                 return False
-            if not callable(req_app) and req_app:
-                return False
+
+            env_tracker = current_subagent_envelope()
+            if env_tracker is None:
+                exec_id = get_current_execution_id()
+                if exec_id:
+                    env_tracker = get_envelope_tracker(str(exec_id))
+            if env_tracker is not None:
+                if (
+                    env_tracker.check_tool_allowed(
+                        tool_call.name,
+                        canonical_name=tool.name,
+                        is_known_read_only=True,
+                    )
+                    is not None
+                    or env_tracker.check_budget() is not None
+                    or getattr(env_tracker.envelope, "max_tool_calls", None) is not None
+                ):
+                    return False
         except Exception:
             return False
 
         if getattr(tool, "_permission_managed", False):
             try:
                 from openprogram.runtime.agent.turns.request import get_turn_request
-                from openprogram.runtime.permissions import permission_decision
+                from openprogram.runtime.permissions.policy import permission_decision
 
                 verdict = permission_decision(tool, get_turn_request(), validated_args)
                 if getattr(verdict, "outcome", None) != "allow":
@@ -581,35 +901,54 @@ class SpeculativeReadPool:
         if len(self._entries) >= _MAX_PARALLEL_READ_TOOLS:
             return False
 
-        args_snapshot = dict(call_args) if isinstance(call_args, dict) else call_args
         args_digest = _canonical_args(validated_args)
 
         async def _run_speculative() -> AgentToolResult | None:
-            before_ev = make_event(
-                "tool.before",
-                "agent",
-                {"tool": tool.name, "tool_call_id": call_id, "args": args_snapshot},
-            )
-            gate_denial, _ = await _run_tool_gate(before_ev)
-            if gate_denial is not None:
-                return None
-            from openprogram.runtime.events.hook_protocol import get_hook_directives
+            from openprogram.runtime.permissions.execution import ToolExecution, current_execution
 
-            if get_hook_directives(before_ev):
+            async def _noop_started() -> None:
                 return None
-            async with self._semaphore:
-                if self._cancel_event is not None and self._cancel_event.is_set():
-                    return None
-                timeout = _job_operation_timeout(None)
-                operation = tool.execute(
-                    call_id, validated_args, self._cancel_event, lambda *_a, **_kw: None,
-                )
-                res = (
-                    await operation
-                    if timeout is None
-                    else await asyncio.wait_for(operation, timeout=timeout)
-                )
-                return res if isinstance(res, AgentToolResult) else None
+
+            exec_token = current_execution.set(ToolExecution(_noop_started))
+            occ_token = None
+            id_token = None
+            try:
+                try:
+                    from openprogram.runtime.agent.scopes.state import (
+                        _current_tool_call_occurrence_id,
+                        _tool_call_identity_consumed,
+                    )
+
+                    occ_token = _current_tool_call_occurrence_id.set(f"spec:{call_id}")
+                    id_token = _tool_call_identity_consumed.set(False)
+                except Exception:
+                    occ_token = None
+                    id_token = None
+                async with self._semaphore:
+                    if self._cancel_event is not None and self._cancel_event.is_set():
+                        return None
+                    timeout = _job_operation_timeout(None)
+                    operation = tool.execute(
+                        call_id, validated_args, self._cancel_event, lambda *_a, **_kw: None,
+                    )
+                    res = (
+                        await operation
+                        if timeout is None
+                        else await asyncio.wait_for(operation, timeout=timeout)
+                    )
+                    return res if isinstance(res, AgentToolResult) else None
+            finally:
+                if occ_token is not None:
+                    with contextlib.suppress(ValueError, RuntimeError):
+                        from openprogram.runtime.agent.scopes.state import _current_tool_call_occurrence_id
+
+                        _current_tool_call_occurrence_id.reset(occ_token)
+                if id_token is not None:
+                    with contextlib.suppress(ValueError, RuntimeError):
+                        from openprogram.runtime.agent.scopes.state import _tool_call_identity_consumed
+
+                        _tool_call_identity_consumed.reset(id_token)
+                current_execution.reset(exec_token)
 
         async def _guarded() -> AgentToolResult | None:
             try:
@@ -647,6 +986,8 @@ class SpeculativeReadPool:
         if entry.tool_name != tool_name or entry.args_digest != _canonical_args(validated_args):
             if not entry.task.done():
                 entry.task.cancel()
+            with contextlib.suppress(BaseException):
+                await entry.task
             return None
         try:
             result = await entry.task
@@ -974,6 +1315,8 @@ async def _dispatch_tool_calls(
             meta["preapproved_wait_id"] = safe_payload.get("preapproved_wait_id")
         return False, True
 
+    pending_verify_tasks: set[asyncio.Task[Any]] = set()
+
     async def _run_prepared_call(meta: dict[str, Any]) -> dict[str, Any]:
         """Execute one prepared tool call within isolated per-task ContextVars."""
         index = meta["index"]
@@ -994,16 +1337,6 @@ async def _dispatch_tool_calls(
         )
         call_started = time.monotonic()
         partial_output: list[str] = [""]
-        with RUNNING_TOOL_CALLS_LOCK:
-            RUNNING_TOOL_CALLS[occurrence_id] = {
-                "tool_call_id": tool_call.id,
-                "tool_name": tool_call.name,
-                "label": _tool_call_label(tool_call.name, tool_call.arguments),
-                "started_at": time.time(),
-                "session_id": get_current_session_id(),
-                "execution_id": get_current_execution_id(),
-            }
-
         skipped_repeat = streak >= 2
         from openprogram.runtime.permissions.execution import ToolExecution, current_execution, mark_started
 
@@ -1029,11 +1362,24 @@ async def _dispatch_tool_calls(
                 details={},
                 is_error=True,
             )
-        execution_token = current_execution.set(execution)
+        execution_token = None
         occurrence_token = None
         identity_consumed_token = None
         result: AgentToolResult | None = repeat_result
         try:
+            with RUNNING_TOOL_CALLS_LOCK:
+                _tool_rec = {
+                    "tool_call_id": tool_call.id,
+                    "tool_name": tool_call.name,
+                    "label": _tool_call_label(tool_call.name, tool_call.arguments),
+                    "started_at": time.time(),
+                    "session_id": get_current_session_id(),
+                    "execution_id": get_current_execution_id(),
+                }
+                RUNNING_TOOL_CALLS[occurrence_id] = _tool_rec
+            if _cluster_tool_sync_enabled():
+                await asyncio.to_thread(_mirror_running_tool_start, occurrence_id, dict(_tool_rec))
+            execution_token = current_execution.set(execution)
             if skipped_repeat:
                 raise _SkipExecute()
             if gate_denial is not None:
@@ -1059,10 +1405,20 @@ async def _dispatch_tool_calls(
                     hook_directive.reason or "hook requested explicit approval (fail-closed)",
                     hook_name=hook_directive.hook_name or gate_hook_name,
                 )
+            from openprogram.runtime.context.prompt_assembly.taint import check_active_skill_tool_allowed
             from openprogram.state.subagent_envelope import (
                 current_subagent_envelope,
                 get_envelope_tracker,
             )
+
+            canonical_name = str(getattr(tool, "name", "") or "").strip() if tool is not None else None
+            skill_err = check_active_skill_tool_allowed(
+                resolve_current_session_id(),
+                tool_call.name,
+                canonical_name=canonical_name,
+            )
+            if skill_err is not None:
+                raise refusal.hook(tool_call.name, tool_call.arguments, skill_err, hook_name="skill_allowed_tools")
 
             env_tracker = current_subagent_envelope()
             if env_tracker is None:
@@ -1142,13 +1498,14 @@ async def _dispatch_tool_calls(
                 "off",
             }
             cache = get_session_tool_cache()
+            speculative_verify_task: asyncio.Task[Any] | None = None
             cacheable = bool(
                 cache_enabled
                 and cache_session_id
                 and meta["parallel_safe"]
                 and not preapproved_wait_id
             )
-            cached_hit = cache.get(cache_session_id, tool.name, validated_args) if cacheable else None
+            cached_hit = await cache.aget(cache_session_id, tool.name, validated_args) if cacheable else None
             if cached_hit is not None:
                 result = cached_hit
             elif preapproved_wait_id:
@@ -1163,31 +1520,68 @@ async def _dispatch_tool_calls(
                         else await asyncio.wait_for(operation, timeout=timeout)
                     )
             else:
-                spec_hit = (
-                    await speculative_pool.consume(tool_call.id, tool.name, validated_args)
-                    if speculative_pool is not None and meta["parallel_safe"]
-                    else None
-                )
-                if spec_hit is not None:
-                    result = spec_hit
-                else:
-                    operation = tool.execute(
-                        tool_call.id, validated_args, cancel_event, on_update,
+                from openprogram.state.trace_context import traced_span
+
+                with traced_span(
+                    "gen_ai.execute_tool",
+                    {
+                        "gen_ai.operation.name": "execute_tool",
+                        "gen_ai.tool.name": str(tool.name),
+                        "gen_ai.tool.call.id": str(tool_call.id),
+                    },
+                ) as tool_span:
+                    spec_hit = (
+                        await speculative_pool.consume(tool_call.id, tool.name, validated_args)
+                        if speculative_pool is not None and meta["parallel_safe"]
+                        else None
                     )
-                    result = (
-                        await operation
-                        if timeout is None
-                        else await asyncio.wait_for(operation, timeout=timeout)
-                    )
+                    if spec_hit is not None:
+                        result = spec_hit
+                    else:
+                        operation = tool.execute(
+                            tool_call.id, validated_args, cancel_event, on_update,
+                        )
+                        result = (
+                            await operation
+                            if timeout is None
+                            else await asyncio.wait_for(operation, timeout=timeout)
+                        )
+                    if result is not None:
+                        tool_span.set_attribute("gen_ai.tool.is_error", bool(result.is_error))
                 if cacheable and result is not None and not result.is_error:
-                    cache.put(cache_session_id, tool.name, validated_args, result)
+                    await cache.aput(cache_session_id, tool.name, validated_args, result)
             if is_mutating_tool(tool_call.name) or not meta["parallel_safe"]:
-                cache.invalidate_for_tool_call(
+                await cache.ainvalidate_for_tool_call(
                     cache_session_id,
                     tool_call.name,
                     validated_args,
                     force=not meta["parallel_safe"],
                 )
+                spec_verify_on = os.environ.get(
+                    "OPENPROGRAM_SPECULATIVE_POST_EDIT_VERIFY", "1"
+                ).strip().lower() not in {"0", "false", "off"}
+                if (
+                    spec_verify_on
+                    and result is not None
+                    and not getattr(result, "is_error", False)
+                    and tool_call.name in {"edit", "write", "apply_patch"}
+                    and not (isinstance(getattr(result, "details", None), dict) and result.details.get("remote"))
+                ):
+                    with contextlib.suppress(Exception):
+                        budget_raw = os.environ.get("OPENPROGRAM_SPECULATIVE_VERIFY_WAIT_S", "2.0")
+                        budget_s = max(0.05, min(10.0, float(budget_raw)))
+                        speculative_verify_task = asyncio.create_task(
+                            _run_speculative_verify_job(
+                                tool_call.name,
+                                tool_call.arguments,
+                                result,
+                                cache_session_id or None,
+                                budget_s,
+                            )
+                        )
+                        speculative_verify_task.add_done_callback(_consume_verify_task_exc)
+                        pending_verify_tasks.add(speculative_verify_task)
+                        speculative_verify_task.add_done_callback(pending_verify_tasks.discard)
         except _SafePointStop:
             return {"status": "safe_point_stop", "meta": meta, "execution": execution}
         except FunctionSuspended:
@@ -1238,9 +1632,12 @@ async def _dispatch_tool_calls(
                     _tool_call_identity_consumed.reset(identity_consumed_token)
                 except (ValueError, RuntimeError):
                     _log.debug("identity-consumed token already spent or foreign", exc_info=True)
-            current_execution.reset(execution_token)
+            if execution_token is not None:
+                current_execution.reset(execution_token)
             with RUNNING_TOOL_CALLS_LOCK:
                 RUNNING_TOOL_CALLS.pop(occurrence_id, None)
+            if _cluster_tool_sync_enabled():
+                _CLUSTER_TOOL_SYNC_POOL.submit(_mirror_running_tool_end, occurrence_id)
 
         assert result is not None
         return {
@@ -1250,6 +1647,7 @@ async def _dispatch_tool_calls(
             "execution": execution,
             "skipped_repeat": skipped_repeat,
             "index": index,
+            "speculative_verify_task": speculative_verify_task,
         }
 
     async def _commit_outcome(outcome_rec: dict[str, Any], *, defer_stop: bool = False) -> bool:
@@ -1276,6 +1674,7 @@ async def _dispatch_tool_calls(
         execution = outcome_rec["execution"]
         skipped_repeat = outcome_rec["skipped_repeat"]
         outcome = "not_started" if not execution.started else ("failed" if result.is_error else "completed")
+        result = _validate_tool_output_result(meta.get("tool"), result)
         if meta["task_note"]:
             result = result.model_copy(update={"content": [*(result.content or []), TextContent(text=meta["task_note"])]})
         if not result.is_error and tool_call.name in {"edit", "write", "apply_patch"} and not (
@@ -1287,7 +1686,18 @@ async def _dispatch_tool_calls(
                     run_post_edit_verifiers,
                 )
 
-                reports = await run_post_edit_verifiers(tool_call.name, tool_call.arguments, result)
+                reports: list[Any] = []
+                speculative_verify_task = outcome_rec.get("speculative_verify_task")
+                if speculative_verify_task is not None:
+                    try:
+                        wait_raw = os.environ.get("OPENPROGRAM_SPECULATIVE_VERIFY_WAIT_S", "2.0")
+                        wait_s = max(0.05, min(10.0, float(wait_raw)))
+                        reports = await asyncio.wait_for(asyncio.shield(speculative_verify_task), timeout=wait_s)
+                    except asyncio.TimeoutError:
+                        _log.debug("post-edit verifier continuing asynchronously for %s", tool_call.name)
+                        reports = []
+                else:
+                    reports = await run_post_edit_verifiers(tool_call.name, tool_call.arguments, result)
                 diag = format_verification_attachment(reports)
                 if diag:
                     from openprogram.models.providers.shared.tool_attachments import with_attachment
@@ -1495,6 +1905,11 @@ async def _dispatch_tool_calls(
 
     if speculative_pool is not None:
         await speculative_pool.cancel_all()
+    for _vt in list(pending_verify_tasks):
+        if not _vt.done():
+            _vt.cancel()
+    if pending_verify_tasks:
+        await asyncio.gather(*list(pending_verify_tasks), return_exceptions=True)
 
     return {
         "tool_results": results, "steering_messages": steering_messages,

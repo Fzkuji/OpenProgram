@@ -22,6 +22,7 @@ An entry of ``"type": "http"`` or ``"type": "prompt"`` follows
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -154,9 +155,24 @@ def _matches(hook: CommandHook, event) -> bool:
         return hook.matcher == target
 
 
+def _community_hook_cwd() -> str:
+    """Return an isolated empty directory so sandboxed community hooks cannot write to plugin_root or cwd."""
+    from openprogram.state.paths import get_state_dir
+
+    sandbox_cwd = get_state_dir() / "sandbox_hook_cwd"
+    sandbox_cwd.mkdir(parents=True, exist_ok=True)
+    return str(sandbox_cwd)
+
+
 def mount(ctx, hook: CommandHook) -> None:
     """Subscribe one command hook through the plugin's context."""
     from openprogram.runtime.events.shell_hooks import make_shell_gate, make_shell_notifier
+    from . import trust
+
+    level = trust.get_trust(ctx.name)
+    if level == "untrusted":
+        raise PermissionError(f"plugin {ctx.name!r} has trust=untrusted; cannot mount hook")
+
     kind = EVENTS[hook.event].kind
     if hook.entry:
         from openprogram.runtime.events.hook_handlers import subscriber
@@ -178,11 +194,37 @@ def mount(ctx, hook: CommandHook) -> None:
         _log.warning("plugin %s: %s rewrites a value; a shell hook cannot, skipped",
                      ctx.name, hook.event)
         return
+    if level == "community":
+        eff_sandbox = os.environ.get("OPENPROGRAM_PLUGIN_HOOK_SANDBOX", "required").strip().lower() or "required"
+    else:
+        eff_sandbox = "auto"
+    plugin_root = str(getattr(ctx, "root", "") or "").strip()
+    w_roots = () if level == "community" else ((plugin_root,) if plugin_root else ())
+    hook_cwd = _community_hook_cwd() if level == "community" else (plugin_root or None)
+    extra_env = {"CLAUDE_PLUGIN_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root} if plugin_root else None
     if kind == "gate":
-        gate = make_shell_gate(hook.command, hook.timeout)
+        gate = make_shell_gate(
+            hook.command,
+            hook.timeout,
+            sandbox=eff_sandbox,
+            trust_level=level,
+            writable_roots=w_roots,
+            network_domains=(),
+            cwd=hook_cwd,
+            extra_env=extra_env,
+        )
         ctx.gate(hook.event, lambda event: gate(event) if _matches(hook, event) else None)
     else:
-        notify = make_shell_notifier(hook.command, hook.timeout)
+        notify = make_shell_notifier(
+            hook.command,
+            hook.timeout,
+            sandbox=eff_sandbox,
+            trust_level=level,
+            writable_roots=w_roots,
+            network_domains=(),
+            cwd=hook_cwd,
+            extra_env=extra_env,
+        )
         ctx.on(hook.event, lambda event: notify(event) if _matches(hook, event) else None)
 
 

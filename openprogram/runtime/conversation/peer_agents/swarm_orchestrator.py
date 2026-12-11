@@ -4,12 +4,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import asdict, dataclass, field
+import fnmatch
+import heapq
 import inspect
 import json
 import logging
 import math
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Awaitable, Callable, Literal, Sequence
@@ -42,6 +45,7 @@ class SwarmTaskSpec:
     worktree_branch: str | None = None
     max_budget_usd: float | None = None
     placement: dict[str, Any] | None = None
+    write_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,6 +121,205 @@ def _topo_order(tasks: Sequence[SwarmTaskSpec]) -> list[SwarmTaskSpec]:
     if len(ordered) != len(tasks):
         raise ValueError("swarm task dependencies contain a cycle")
     return ordered
+
+
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
+_GLOB_META_RE = re.compile(r"[*?\[\]]")
+
+
+def _normalize_write_path(raw: str) -> str:
+    raw_str = str(raw or "")
+    if any(ch in raw_str for ch in ("\x00", "\r", "\n")):
+        raise ValueError("invalid control character in swarm write_paths")
+    clean = raw_str.strip().replace("\\", "/")
+    if clean.startswith("/") or (len(clean) >= 2 and clean[0].isalpha() and clean[1] == ":"):
+        raise ValueError("absolute path not allowed in swarm write_paths")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    clean = clean.strip("/")
+    if not clean or clean in {".", "*"}:
+        return "*"
+    parts = [p for p in clean.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise ValueError("path traversal not allowed in swarm write_paths")
+    return "/".join(parts) or "*"
+
+
+def _has_glob(text: str) -> bool:
+    return bool(_GLOB_META_RE.search(text))
+
+
+def _segment_glob_overlap(sa: str, sb: str) -> bool:
+    if sa == sb or sa == "*" or sb == "*":
+        return True
+    ga, gb = _has_glob(sa), _has_glob(sb)
+    if not ga and not gb:
+        return sa == sb
+    if not ga:
+        return fnmatch.fnmatchcase(sa, sb)
+    if not gb:
+        return fnmatch.fnmatchcase(sb, sa)
+    if fnmatch.fnmatchcase(sa, sb) or fnmatch.fnmatchcase(sb, sa):
+        return True
+    # Two wildcard segments: reject only if fixed non-glob prefixes or suffixes conflict.
+    pa = _GLOB_META_RE.split(sa, maxsplit=1)[0]
+    pb = _GLOB_META_RE.split(sb, maxsplit=1)[0]
+    min_p = min(len(pa), len(pb))
+    if min_p and pa[:min_p] != pb[:min_p]:
+        return False
+    def _literal_suffix(seg: str) -> str:
+        last = -1
+        for ch in ("*", "?", "]", "["):
+            idx = seg.rfind(ch)
+            if idx > last:
+                last = idx
+        return seg[last + 1 :]
+    xa = _literal_suffix(sa)
+    xb = _literal_suffix(sb)
+    min_s = min(len(xa), len(xb))
+    if min_s and xa[-min_s:] != xb[-min_s:]:
+        return False
+    return True
+
+
+def _segments_overlap(segs_a: tuple[str, ...], segs_b: tuple[str, ...]) -> bool:
+    memo: dict[tuple[int, int], bool] = {}
+
+    def _dp(i: int, j: int) -> bool:
+        key = (i, j)
+        if key in memo:
+            return memo[key]
+        na, nb = len(segs_a), len(segs_b)
+        if i == na and j == nb:
+            return True
+        # Exact path prefix (e.g. directory 'src' overlaps 'src/foo.py' or 'src/*.py')
+        if i == na:
+            res = not _has_glob(segs_a[-1]) if na > 0 else True
+            if not res and segs_a[-1] in {"*", "**"}:
+                res = True
+            memo[key] = res
+            return res
+        if j == nb:
+            res = not _has_glob(segs_b[-1]) if nb > 0 else True
+            if not res and segs_b[-1] in {"*", "**"}:
+                res = True
+            memo[key] = res
+            return res
+        sa, sb = segs_a[i], segs_b[j]
+        res = False
+        if sa == "**":
+            res = _dp(i + 1, j) or _dp(i, j + 1) or _dp(i + 1, j + 1)
+        elif sb == "**":
+            res = _dp(i, j + 1) or _dp(i + 1, j) or _dp(i + 1, j + 1)
+        elif _segment_glob_overlap(sa, sb):
+            res = _dp(i + 1, j + 1)
+        memo[key] = res
+        return res
+
+    return _dp(0, 0)
+
+
+def _single_path_overlaps(pa: str, pb: str) -> bool:
+    if pa == "*" or pb == "*" or pa == pb:
+        return True
+    if not _has_glob(pa) and not _has_glob(pb):
+        return pa.startswith(pb + "/") or pb.startswith(pa + "/")
+    if _segments_overlap(tuple(pa.split("/")), tuple(pb.split("/"))):
+        return True
+    if _has_glob(pa) and fnmatch.fnmatchcase(pb, pa):
+        return True
+    if _has_glob(pb) and fnmatch.fnmatchcase(pa, pb):
+        return True
+    return False
+
+
+def _write_paths_overlap(paths_a: Sequence[str], paths_b: Sequence[str]) -> bool:
+    for pa in paths_a:
+        for pb in paths_b:
+            if _single_path_overlaps(pa, pb):
+                return True
+    return False
+
+
+def _apply_write_path_conflict_edges(
+    tasks: Sequence[SwarmTaskSpec],
+) -> tuple[list[SwarmTaskSpec], dict[str, list[str]]]:
+    """Serialize overlapping ``write_paths`` via synthetic ordering edges without mutating logical ``depends_on``."""
+    _topo_order(tasks)
+    by_id = {t.task_id: t for t in tasks}
+    indeg: dict[str, int] = {t.task_id: len(set(t.depends_on)) for t in tasks}
+    children: dict[str, list[str]] = {t.task_id: [] for t in tasks}
+    for t in tasks:
+        for dep in set(t.depends_on):
+            children[dep].append(t.task_id)
+
+    heap: list[tuple[int, str]] = [(-int(by_id[tid].priority), tid) for tid, d in indeg.items() if d == 0]
+    heapq.heapify(heap)
+    prio_order: list[SwarmTaskSpec] = []
+    while heap:
+        _neg_p, tid = heapq.heappop(heap)
+        prio_order.append(by_id[tid])
+        for ch in children[tid]:
+            indeg[ch] -= 1
+            if indeg[ch] == 0:
+                heapq.heappush(heap, (-int(by_id[ch].priority), ch))
+
+    norm_paths: dict[str, tuple[str, ...]] = {}
+    for t in prio_order:
+        cleaned_list: list[str] = []
+        for raw_p in t.write_paths:
+            raw_str = str(raw_p or "")
+            if any(ch in raw_str for ch in ("\x00", "\r", "\n")):
+                raise ValueError("invalid control character in swarm write_paths")
+            if not raw_str.strip():
+                continue
+            cleaned_list.append(_normalize_write_path(raw_str))
+        norm_paths[t.task_id] = tuple(cleaned_list)
+
+    ancestors: dict[str, set[str]] = {}
+    processed: list[str] = []
+    synthetic_map: dict[str, list[str]] = {}
+    augmented: list[SwarmTaskSpec] = []
+
+    for t in prio_order:
+        tid = t.task_id
+        anc: set[str] = set()
+        for d in t.depends_on:
+            anc.add(d)
+            anc.update(ancestors[d])
+        syn_deps: list[str] = []
+        t_paths = norm_paths[tid]
+        if t_paths:
+            for prev_tid in reversed(processed):
+                if prev_tid in anc:
+                    continue
+                if _write_paths_overlap(t_paths, norm_paths[prev_tid]):
+                    syn_deps.append(prev_tid)
+                    anc.add(prev_tid)
+                    anc.update(ancestors[prev_tid])
+        ancestors[tid] = anc
+        processed.append(tid)
+        synthetic_map[tid] = list(reversed(syn_deps))
+        if t_paths != t.write_paths:
+            augmented.append(
+                SwarmTaskSpec(
+                    task_id=t.task_id,
+                    title=t.title,
+                    prompt=t.prompt,
+                    role=t.role,
+                    required_skills=t.required_skills,
+                    depends_on=t.depends_on,
+                    priority=t.priority,
+                    worktree_branch=t.worktree_branch,
+                    max_budget_usd=t.max_budget_usd,
+                    placement=t.placement,
+                    write_paths=t_paths,
+                )
+            )
+        else:
+            augmented.append(t)
+
+    return _topo_order(augmented), synthetic_map
 
 
 def _emit_swarm_event(
@@ -276,7 +479,7 @@ class DistributedSwarmOrchestrator:
     ) -> SwarmRunRecord:
         from openprogram.state.authority import sanitize_authority_snapshot
 
-        ordered = _topo_order(tasks)
+        ordered, synthetic_map = _apply_write_path_conflict_edges(tasks)
         pid = validate_project_id(project_id)
         sid = str(swarm_id or f"swm_{uuid.uuid4().hex[:12]}").strip()
         if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency < 1 or max_concurrency > 64:
@@ -295,7 +498,9 @@ class DistributedSwarmOrchestrator:
         task_states: dict[str, dict[str, Any]] = {}
         for t in ordered:
             wi_id = f"{sid}:{t.task_id}"
-            board_deps = [f"{sid}:{d}" for d in t.depends_on]
+            syn_deps = list(synthetic_map.get(t.task_id, ()))
+            all_deps = list(dict.fromkeys([*t.depends_on, *syn_deps]))
+            board_deps = [f"{sid}:{d}" for d in all_deps]
             board.create_item(
                 t.title,
                 description=t.prompt,
@@ -306,6 +511,7 @@ class DistributedSwarmOrchestrator:
                     "task_id": t.task_id,
                     "role": t.role,
                     "worktree_branch": t.worktree_branch,
+                    "write_paths": list(t.write_paths),
                 },
                 item_id=wi_id,
                 depends_on=board_deps,
@@ -317,23 +523,25 @@ class DistributedSwarmOrchestrator:
                 "role": t.role,
                 "required_skills": list(t.required_skills),
                 "depends_on": list(t.depends_on),
+                "synthetic_depends_on": syn_deps,
+                "write_paths": list(t.write_paths),
                 "priority": int(t.priority),
                 "worktree_branch": t.worktree_branch,
                 "max_budget_usd": t.max_budget_usd,
                 "placement": dict(t.placement) if isinstance(t.placement, dict) else None,
                 "placement_node_id": None,
                 "lease_id": None,
-                "status": "queued" if not t.depends_on else "pending",
+                "status": "queued" if not all_deps else "pending",
                 "output": None,
                 "error": None,
                 "cost_usd": 0.0,
                 "tokens_used": 0,
                 "worker_id": None,
-                "enqueued": not bool(t.depends_on),
+                "enqueued": not bool(all_deps),
             }
 
         for t in ordered:
-            if not t.depends_on:
+            if not t.depends_on and not synthetic_map.get(t.task_id):
                 payload = json.dumps({"swarm_id": sid, "task_id": t.task_id}, separators=(",", ":")).encode("utf-8")
                 backend.enqueue(qname, payload, priority=t.priority, dedupe_key=f"{sid}:{t.task_id}")
 
@@ -411,6 +619,7 @@ class DistributedSwarmOrchestrator:
             worktree_branch=td.get("worktree_branch"),
             max_budget_usd=float(td["max_budget_usd"]) if td.get("max_budget_usd") is not None else None,
             placement=dict(td["placement"]) if isinstance(td.get("placement"), dict) else None,
+            write_paths=tuple(td.get("write_paths") or ()),
         )
 
     def _cancel_dependents_locked(
@@ -531,7 +740,7 @@ class DistributedSwarmOrchestrator:
                             }
                         )
                         self._save(tripped_rec)
-                    elif tid in cur.tasks and cur.tasks[tid]["status"] == "queued":
+                    elif tid in cur.tasks and cur.tasks[tid]["status"] in {"queued", "running"}:
                         tasks = {k: dict(v) for k, v in cur.tasks.items()}
                         td = tasks[tid]
                         td["status"] = "running"
@@ -560,8 +769,21 @@ class DistributedSwarmOrchestrator:
                 lease_id_held: str | None = None
                 placed_node_id: str | None = None
 
+                task_child_sid = f"{swarm_id}:{spec.task_id}"
+                with contextlib.suppress(Exception):
+                    if running.session_id:
+                        from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+
+                        inherit_session_taint(
+                            running.session_id,
+                            task_child_sid,
+                            workspace_id=running.workspace_id,
+                            org_id=running.org_id,
+                        )
                 ctx = {
                     "swarm_id": swarm_id,
+                    "session_id": task_child_sid,
+                    "parent_session_id": running.session_id,
                     "project_id": running.project_id,
                     "workspace_id": running.workspace_id,
                     "org_id": running.org_id,
@@ -673,15 +895,20 @@ class DistributedSwarmOrchestrator:
                                 if v["status"] in {"pending", "queued"}:
                                     v["status"] = "cancelled"
                                     v["error"] = "swarm budget exceeded"
-                    elif outcome.status in {"failed", "cancelled"}:
-                        self._cancel_dependents_locked(
-                            swarm_id, tasks, board, f"upstream task {spec.task_id} {outcome.status}"
-                        )
                     else:
+                        if outcome.status in {"failed", "cancelled"}:
+                            self._cancel_dependents_locked(
+                                swarm_id, tasks, board, f"upstream task {spec.task_id} {outcome.status}"
+                            )
                         for cand_id, cand_td in tasks.items():
                             if cand_td["status"] != "pending" or cand_td["enqueued"]:
                                 continue
-                            if all(tasks[d]["status"] == "completed" for d in cand_td["depends_on"]):
+                            logical_ok = all(tasks[d]["status"] == "completed" for d in cand_td["depends_on"])
+                            syn_ok = all(
+                                tasks[d]["status"] in _TERMINAL_TASK_STATUSES
+                                for d in (cand_td.get("synthetic_depends_on") or ())
+                            )
+                            if logical_ok and syn_ok:
                                 cand_td["status"] = "queued"
                                 cand_td["enqueued"] = True
                                 pl = json.dumps(
@@ -707,6 +934,25 @@ class DistributedSwarmOrchestrator:
                     self._save(updated)
                 await asyncio.to_thread(backend.ack, qname, job.job_id, consumer=worker_id)
                 _notify_wake()
+                with contextlib.suppress(Exception):
+                    if cur.session_id:
+                        from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+
+                        out_raw = outcome.output
+                        if isinstance(out_raw, (dict, list)):
+                            out_txt = json.dumps(out_raw, ensure_ascii=False)[:32768]
+                        else:
+                            out_txt = str(out_raw or "")[:32768]
+                        if outcome.error:
+                            out_txt = f"{out_txt}\n{outcome.error}"[:32768]
+                        propagate_child_taint_to_parent(
+                            task_child_sid,
+                            cur.session_id,
+                            output_text=out_txt,
+                            source_label=f"swarm:{spec.task_id}",
+                            workspace_id=cur.workspace_id,
+                            org_id=cur.org_id,
+                        )
                 if outcome.status == "failed":
                     _emit_swarm_event(
                         "swarm.task.failed",
@@ -756,6 +1002,18 @@ class DistributedSwarmOrchestrator:
                 integration_branch=final_rec.integration_branch or f"swarm/{swarm_id}",
                 gate_runner=gate_runner,
             )
+            with contextlib.suppress(Exception):
+                if final_rec.session_id and isinstance(merge_res, dict):
+                    from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+
+                    propagate_child_taint_to_parent(
+                        f"{swarm_id}:merge",
+                        final_rec.session_id,
+                        output_text=json.dumps(merge_res, ensure_ascii=False)[:32768],
+                        source_label="swarm_merge",
+                        workspace_id=final_rec.workspace_id,
+                        org_id=final_rec.org_id,
+                    )
 
         with self._lock, self._swarm_dist_lock(backend, swarm_id):
             latest_rec = self.get_swarm(swarm_id) or final_rec

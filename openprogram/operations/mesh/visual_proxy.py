@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
+import math
 import secrets
 import threading
 from typing import Any
@@ -18,6 +20,7 @@ from openprogram.host.backend.visual_runtime import (
     VisualRuntimeDriver,
     VisualSnapshot,
     create_visual_driver,
+    scrub_visual_text,
     validate_visual_url,
 )
 from openprogram.operations.mesh.remote_ops import audit_denied_remote_op
@@ -26,6 +29,60 @@ from openprogram.state.mesh_state import MeshStateStore
 _log = logging.getLogger(__name__)
 _MAX_PEER_VISUAL_SESSIONS = 32
 _MAX_SESSIONS_PER_PEER = 8
+_MAX_VISUAL_STATE_BYTES = 512 * 1024
+_MAX_STATE_MAP_ENTRIES = 256
+
+
+def _sanitize_visual_state(state: dict[str, Any], *, partial: bool = False) -> dict[str, Any]:
+    if not isinstance(state, dict):
+        raise ValueError("visual state must be an object")
+    raw_bytes = json.dumps(state, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+    if len(raw_bytes) > _MAX_VISUAL_STATE_BYTES:
+        raise ValueError(f"visual state exceeds max {_MAX_VISUAL_STATE_BYTES} bytes")
+
+    def _clean_kv(mapping: Any) -> dict[str, str]:
+        if not isinstance(mapping, dict):
+            return {}
+        out: dict[str, str] = {}
+        for idx, (k, v) in enumerate(mapping.items()):
+            if idx >= _MAX_STATE_MAP_ENTRIES:
+                break
+            ks = str(k or "").strip()[:128]
+            if not ks:
+                continue
+            out[ks] = scrub_visual_text(str(v if v is not None else "")[:4096])
+        return out
+
+    clean: dict[str, Any] = {}
+    if not partial or ("cookies" in state and isinstance(state.get("cookies"), dict)):
+        clean["cookies"] = _clean_kv(state.get("cookies"))
+    if not partial or ("local_storage" in state and isinstance(state.get("local_storage"), dict)):
+        clean["local_storage"] = _clean_kv(state.get("local_storage"))
+    raw_url = state.get("last_url")
+    if raw_url is not None and str(raw_url).strip():
+        clean["last_url"] = validate_visual_url(str(raw_url).strip())
+    elif not partial:
+        clean["last_url"] = "about:blank"
+
+    vp = state.get("viewport")
+    if isinstance(vp, dict):
+        vw = vp.get("width")
+        vh = vp.get("height")
+        if (
+            isinstance(vw, int)
+            and not isinstance(vw, bool)
+            and isinstance(vh, int)
+            and not isinstance(vh, bool)
+        ):
+            clean["viewport"] = {
+                "width": max(320, min(4096, vw)),
+                "height": max(240, min(4096, vh)),
+            }
+
+    exp_at = state.get("exported_at")
+    if isinstance(exp_at, (int, float)) and not isinstance(exp_at, bool) and math.isfinite(float(exp_at)):
+        clean["exported_at"] = float(exp_at)
+    return clean
 
 
 def _frame_from_dict(raw: dict[str, Any]) -> VisualFrame:
@@ -223,10 +280,20 @@ class RemoteMeshVisualDriver(VisualRuntimeDriver):
         return dict(res.get("cdp_result") if isinstance(res.get("cdp_result"), dict) else res)
 
     def export_profile_state(self) -> dict[str, Any]:
+        with self._lock:
+            rvid = self._remote_visual_id
+            closed = self._closed
+        if rvid and not closed:
+            res = self._call("export_state", {"remote_visual_id": rvid})
+            state = res.get("state")
+            if isinstance(state, dict):
+                return _sanitize_visual_state(state)
         return {"cookies": {}, "local_storage": {}, "last_url": self._initial_url}
 
     def import_profile_state(self, state: dict[str, Any]) -> None:
-        del state
+        clean_state = _sanitize_visual_state(state, partial=True)
+        rvid = self._ensure_started()
+        self._call("import_state", {"remote_visual_id": rvid, "state": clean_state})
 
 
 class MeshPeerVisualHost:
@@ -302,6 +369,66 @@ class MeshPeerVisualHost:
         drv = self._require(rvid, origin_node_id)
         res = drv.execute_cdp(method, params, workspace_id=workspace_id)
         return {"ok": True, "cdp_result": res}
+
+    def export_state(
+        self,
+        rvid: str = "",
+        *,
+        origin_node_id: str = "",
+        session_id: str | None = None,
+        caller_node_id: str | None = None,
+    ) -> dict[str, Any]:
+        eff_rvid = str(rvid or session_id or "").strip()
+        eff_origin = str(origin_node_id or caller_node_id or "").strip()
+        drv = self._require(eff_rvid, eff_origin)
+        raw_state = drv.export_profile_state() if hasattr(drv, "export_profile_state") else {}
+        if not isinstance(raw_state, dict):
+            raw_state = {}
+        state_copy = dict(raw_state)
+        if not state_copy.get("last_url") and getattr(drv, "_url", None):
+            state_copy["last_url"] = getattr(drv, "_url")
+        if "viewport" not in state_copy and getattr(drv, "_width", None) and getattr(drv, "_height", None):
+            state_copy["viewport"] = {
+                "width": int(getattr(drv, "_width")),
+                "height": int(getattr(drv, "_height")),
+            }
+        clean_state = _sanitize_visual_state(state_copy)
+        return {"ok": True, "remote_visual_id": eff_rvid, "state": clean_state}
+
+    def import_state(
+        self,
+        rvid: str = "",
+        *,
+        origin_node_id: str = "",
+        state: dict[str, Any],
+        session_id: str | None = None,
+        caller_node_id: str | None = None,
+    ) -> dict[str, Any]:
+        eff_rvid = str(rvid or session_id or "").strip()
+        eff_origin = str(origin_node_id or caller_node_id or "").strip()
+        drv = self._require(eff_rvid, eff_origin)
+        clean_state = _sanitize_visual_state(state, partial=True)
+        if hasattr(drv, "import_profile_state"):
+            drv.import_profile_state(clean_state)
+        last_url = str(clean_state.get("last_url") or "").strip()
+        navigate_ok = True
+        navigate_error: str | None = None
+        if last_url and last_url != "about:blank":
+            try:
+                drv.execute_action("navigate", {"url": last_url})
+            except Exception as exc:
+                navigate_ok = False
+                navigate_error = f"{type(exc).__name__}: {exc}"
+        out: dict[str, Any] = {
+            "ok": True,
+            "remote_visual_id": eff_rvid,
+            "imported": True,
+            "last_url": last_url or "about:blank",
+            "navigate_ok": navigate_ok,
+        }
+        if navigate_error is not None:
+            out["navigate_error"] = navigate_error
+        return out
 
     def close(self, rvid: str, *, origin_node_id: str) -> dict[str, Any]:
         with self._lock:
@@ -397,6 +524,14 @@ def handle_local_mesh_visual_op(
                 method=str(body.get("method") or ""),
                 params=body.get("params") if isinstance(body.get("params"), dict) else {},
                 workspace_id=ws,
+            )
+        if act == "export_state":
+            return host.export_state(rvid, origin_node_id=origin_node_id)
+        if act == "import_state":
+            return host.import_state(
+                rvid,
+                origin_node_id=origin_node_id,
+                state=body.get("state") if isinstance(body.get("state"), dict) else {},
             )
         if act == "close":
             return host.close(rvid, origin_node_id=origin_node_id)

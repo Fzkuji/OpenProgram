@@ -72,10 +72,26 @@ def _install_npm(spec: str) -> dict[str, Any]:
     ]))
     if ok:
         name = spec.rsplit("@", 1)[0] if spec.count("@") > (1 if spec.startswith("@") else 0) else spec
-        refusal = _refused(paths.npm_modules_dir() / name)
+        pkg_dir = paths.npm_modules_dir() / name
+        refusal = _refused(pkg_dir)
         if refusal:
             _run(node_tool_cmd(["npm", "uninstall", "--prefix", prefix, name]))
             return {"success": False, "log": log + "\n" + refusal}
+        if pkg_dir.is_dir():
+            from .manifest import parse_manifest_dir
+            from openprogram.state.extension_supply_chain import (
+                compute_directory_sha256,
+                get_extension_supply_chain_store,
+            )
+
+            mf = parse_manifest_dir(pkg_dir)
+            pin_name = mf.name if mf is not None else name
+            try:
+                digest = compute_directory_sha256(pkg_dir)
+                get_extension_supply_chain_store().record_pin("plugin", pin_name, digest, source="npm")
+            except Exception as exc:
+                _run(node_tool_cmd(["npm", "uninstall", "--prefix", prefix, name]))
+                return {"success": False, "log": f"{log}\npin failed: {exc}"}
     return {"success": ok, "log": log}
 
 
@@ -111,6 +127,21 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
     if refusal:
         shutil.rmtree(dest, ignore_errors=True)
         return {"success": False, "log": log + "\n" + refusal}
+    if ok and dest.is_dir():
+        from .manifest import parse_manifest_dir
+        from openprogram.state.extension_supply_chain import (
+            compute_directory_sha256,
+            get_extension_supply_chain_store,
+        )
+
+        mf = parse_manifest_dir(dest)
+        pin_name = mf.name if mf is not None else name
+        try:
+            digest = compute_directory_sha256(dest)
+            get_extension_supply_chain_store().record_pin("plugin", pin_name, digest, source="git")
+        except Exception as exc:
+            shutil.rmtree(dest, ignore_errors=True)
+            return {"success": False, "log": f"{log}\npin failed: {exc}"}
     return {"success": ok, "log": log}
 
 
@@ -136,7 +167,24 @@ def _install_path(abs_path: str) -> dict[str, Any]:
         return {"success": False, "log": str(e)}
     link = paths.plugins_dir() / mf.name
     target = p.resolve()
+
+    def _record_link_pin() -> str | None:
+        from openprogram.state.extension_supply_chain import (
+            compute_directory_sha256,
+            get_extension_supply_chain_store,
+        )
+
+        try:
+            digest = compute_directory_sha256(target)
+            get_extension_supply_chain_store().record_pin("plugin", mf.name, digest, source="link")
+            return None
+        except Exception as exc:
+            return str(exc)
+
     if link.is_symlink() and link.resolve() == target:
+        pin_err = _record_link_pin()
+        if pin_err is not None:
+            return {"success": False, "log": f"pin failed: {pin_err}"}
         return {"success": True, "name": mf.name, "log": f"{link} already links {target}"}
     if link.exists() or link.is_symlink():
         return {"success": False, "log": f"{link} already exists; uninstall {mf.name} first"}
@@ -145,13 +193,20 @@ def _install_path(abs_path: str) -> dict[str, Any]:
     from . import trust
     if mf.name not in trust._load():
         trust.set_trust(mf.name, "community")
+    pin_err = _record_link_pin()
+    if pin_err is not None:
+        link.unlink(missing_ok=True)
+        return {"success": False, "log": f"pin failed: {pin_err}"}
     return {"success": True, "name": mf.name, "log": f"linked {link} -> {target}"}
 
 
 def uninstall(name: str) -> dict[str, Any]:
     """按 plugin 当前来源决定卸载方式。"""
     from .loader import get_plugin  # 延迟导入
+    from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+
     paths.sanitize_name(name)
+    get_extension_supply_chain_store().remove_pin("plugin", name)
     p = get_plugin(name)
     if not p:
         return {"success": False, "log": f"unknown plugin: {name}"}

@@ -324,6 +324,8 @@ def _normalize_result(
     details: dict[str, Any] = {}
     if json_payload is not None:
         details["json"] = json_payload
+        if isinstance(json_payload, (dict, list)):
+            details["structured_content"] = json_payload
 
     return with_cap(AgentToolResult(
         content=content,

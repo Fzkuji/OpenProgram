@@ -13,12 +13,12 @@
 </table>
 
 <h2 id="message-surfaces">消息表面</h2>
-<p>没有头像，也没有发言人行。文本列与输入框左右边缘对齐。</p>
+<p>没有头像，也没有发言人行。文本列与输入框左右边缘对齐，宽度上限为 <code translate="no">--chat-column-max</code>（默认 780px，可在设置中切为全宽）。</p>
 <table class="stack">
 <thead><tr><th scope="col">表面</th><th scope="col">外观</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">用户气泡</th><td>靠右，随内容宽度，最多 75%（窄布局和分栏 88%）。16px 圆角，内边距 10px 16px，无边框。填充 <code translate="no">--user-msg-bg</code>（= <code translate="no">--bg-input</code>），<code translate="no">--composer-shadow</code>。</td><td>悬停加深为 <code translate="no">--composer-shadow-focus</code>。内部代码块和折叠粘贴用 <code translate="no">--bg-primary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
-<tr><th scope="row">助手回复</th><td>平铺在页面上。各块之间统一 22px 的 <code translate="no">--reply-gap</code>；标题上方多半个间距，下方少三分之一。</td><td>没有 token 或服务等级页脚。</td></tr>
+<tr><th scope="row">用户气泡</th><td>靠右，随内容宽度，最多 75%（窄布局和分栏 88%）。16px 圆角，内边距 10px 16px，无边框。填充 <code translate="no">--user-msg-bg</code>（= <code translate="no">--bg-input</code>），<code translate="no">--composer-shadow</code>。</td><td>悬停加深为 <code translate="no">--composer-shadow-focus</code>。内部 Markdown 使用紧凑的 8px <code translate="no">--reply-gap</code>；代码块和折叠粘贴用 <code translate="no">--bg-primary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
+<tr><th scope="row">助手回复</th><td>平铺在页面上，15px 字号 / 1.68 行高，正文色彩向 <code translate="no">--text-bright</code> 提亮以保持明暗主题下的清晰可读性。块流语义间距让引导段贴近列表（8px），并与普通段落（12px）、代码/表格/引用（16px）、分隔线（20px）及标题（段前 28 / 24 / 20 / 16px、段后 10 / 8 / 6px）形成清晰节奏。行内代码采用轻盈中性药丸（0.875em）；围栏代码卡（12px 圆角）带简洁吸顶顶栏、换行切换与默认横向滚动；表格（12px 圆角）置于发丝线框内。</td><td>没有 token 或服务等级页脚。</td></tr>
 <tr><th scope="row">排队行</th><td>气泡表面，10px 圆角，位于输入框上方</td><td>尚未发送的用户消息</td></tr>
 <tr><th scope="row">发送中</th><td>气泡 60% 不透明度</td><td>未送达服务器的发送在气泡下一行说明。</td></tr>
 <tr><th scope="row">编辑框</th><td>占满整列，<code translate="no">--bg-input</code>，23px 圆角，输入框阴影，悬停和聚焦时加深</td><td>保留的附件（可逐个移除）、新附件条、带 @ 文件提及的输入行。底行：回形针（ghost 圆形 <code translate="no">icon-sm</code>，“添加图片或文件”），然后取消（elevated sm）和保存并重发（primary sm）。Esc 取消，⌘/Ctrl+Enter 保存，可拖入文件。动作行隐藏。</td></tr>
@@ -57,7 +57,7 @@
 
 <h3 id="collapsed-row">摘要行</h3>
 <ul>
-<li>一行纯文字加 ›，无外框、无按钮底色，与正文列对齐。高 28px；悬停只提亮文字。</li>
+<li>一行 15px（<code translate="no">--fs-chat</code>）纯文字加弱色 ›，无外框、无按钮底色，与正文列对齐。高 28px；悬停时文字与箭头同步提亮。</li>
 <li>依次是句子、实时重试状态、红色“· N 个失败”、已停止或已中断标签、+N −M 徽章。句子截断为一行。</li>
 <li>回复正文始终可见。</li>
 </ul>
@@ -106,7 +106,7 @@
 <tr><th scope="row">失败</th><td>红色警告三角，红色标题</td></tr>
 <tr><th scope="row">带下划线的标题</th><td>在右栏打开详情</td></tr>
 <tr><th scope="row">图标、摘要、行空白</th><td>只展开或收起；可展开行有 V 形箭头。叶子行不响应。</td></tr>
-<tr><th scope="row">行内内容</th><td>思考全文和子代理自己的转录在行内展开，与标题对齐，一层浅底</td></tr>
+<tr><th scope="row">行内内容</th><td>思考全文（13px 紧凑 Markdown、右上轻量化语言切换，最高 320px）与子代理自己的转录在行内以开放式左侧引导线展开（无厚重外框），内嵌 MCP 应用视图保留卡片边框</td></tr>
 <tr><th scope="row">动作</th><td>每行都有复制，子代理另有打开对话和取消运行。只在悬停的行（<code translate="no">:hover</code> 挂在行头，子行不会带出祖先）或 <code translate="no">:focus-visible</code> 时出现；触屏始终显示。</td></tr>
 </tbody>
 </table>

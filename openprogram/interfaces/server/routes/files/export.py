@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import re
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.responses import Response
+
+from openprogram.interfaces.server.rbac import authorize_session_request
 
 _MEDIA_TYPES = {
     "md": "text/markdown; charset=utf-8",
@@ -29,7 +31,10 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 def register(app):
     @app.get("/api/sessions/{session_id}/export")
-    async def export_session_file(session_id: str, format: str = "md"):
+    async def export_session_file(session_id: str, request: Request, format: str = "md"):
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.session.reading.export import FORMATS, export_session
 

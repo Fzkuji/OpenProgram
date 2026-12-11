@@ -133,6 +133,7 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
     """Open a live wait on the running attempt, show it, and block until it is settled:
     its final status and answer. A Stop (``cancel_event``) closes it."""
     from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.store.distributed_wait_bridge import get_distributed_wait_bridge
     from openprogram.runtime.execution.waits import DurableWaitStore, WaitStatus, question_frame_data
 
     store = owner.store if owner.store is not None else default_store()
@@ -146,15 +147,8 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
         },
         expires_at=0 if timeout is None else time.time() + timeout,
     )
-    execution = store.get_execution(owner.execution_id)
-    data = question_frame_data(wait, session_id=owner.session_id,
-                               expected_version=execution.status_version if execution else 0)
-    try:
-        publish({"type": "question.asked", "data": data})
-        from openprogram.runtime.events import emit_safe
-        emit_safe("question.asked", "agent", data, {"session": owner.session_id})
-    except Exception:  # noqa: BLE001 - the wait stays answerable from the recovery list
-        _log.warning("live %s %s was not announced", kind, wait.wait_id, exc_info=True)
+    bridge = get_distributed_wait_bridge()
+    settled_ev = bridge.register_wait_event(wait.wait_id)
 
     def close(reason: str):
         waits.cancel_live_waits(
@@ -167,22 +161,48 @@ def _live_wait(owner: LiveOwner, kind: str, request: dict, policy: dict, *,
             _log.debug("live %s %s retraction not sent", kind, wait.wait_id, exc_info=True)
         return WaitStatus.CANCELLED, None
 
-    while True:
-        if cancel_event is not None and cancel_event.is_set():
-            return close("cancelled")
-        current = waits.get_wait(wait.wait_id)
-        if current is None:
-            return WaitStatus.CANCELLED, None
-        if current.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED):
-            return current.status, current.answer
-        if 0 < current.expires_at <= time.time():
-            return close("timeout")
-        if ended is not None and ended():
-            return close("cancelled")
-        if cancel_event is not None:
-            cancel_event.wait(_POLL_SECONDS)
-        else:
-            time.sleep(_POLL_SECONDS)
+    try:
+        execution = store.get_execution(owner.execution_id)
+        data = question_frame_data(wait, session_id=owner.session_id,
+                                  expected_version=execution.status_version if execution else 0)
+        try:
+            publish({"type": "question.asked", "data": data})
+            from openprogram.runtime.events import emit_safe
+            emit_safe("question.asked", "agent", data, {"session": owner.session_id})
+        except Exception:  # noqa: BLE001 - the wait stays answerable from the recovery list
+            _log.warning("live %s %s was not announced", kind, wait.wait_id, exc_info=True)
+
+        last_kv_refresh = time.monotonic()
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return close("cancelled")
+            settled_ev.clear()
+            read_store = store.fresh_view() if hasattr(store, "fresh_view") else store
+            current = DurableWaitStore(read_store).get_wait(wait.wait_id)
+            if current is None:
+                return WaitStatus.CANCELLED, None
+            if current.status in (WaitStatus.RESOLVED, WaitStatus.DECLINED, WaitStatus.EXPIRED, WaitStatus.CANCELLED):
+                return current.status, current.answer
+            if 0 < current.expires_at <= time.time():
+                return close("timeout")
+            if ended is not None and ended():
+                return close("cancelled")
+            if current.expires_at == 0 and (time.monotonic() - last_kv_refresh) >= 120.0:
+                last_kv_refresh = time.monotonic()
+                bridge.publish_open_wait(
+                    current,
+                    session_id=owner.session_id,
+                    workspace_id=str((current.request or {}).get("workspace_id") or ""),
+                )
+            wait_timeout = _POLL_SECONDS if cancel_event is not None else 1.0
+            if current.expires_at > 0:
+                remaining = current.expires_at - time.time()
+                if remaining <= 0:
+                    return close("timeout")
+                wait_timeout = min(wait_timeout, remaining)
+            settled_ev.wait(max(0.005, wait_timeout))
+    finally:
+        bridge.unregister_wait_event(wait.wait_id, settled_ev)
 
 
 def live_owner_from(execution_context: Optional[Mapping[str, Any]], session_id: str,

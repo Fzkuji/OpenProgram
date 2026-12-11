@@ -17,7 +17,7 @@ import contextvars
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import math
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,7 @@ class UsageContext:
     tenant_id: Optional[str] = None
     org_id: Optional[str] = None
     workspace_id: Optional[str] = None
+    project_id: Optional[str] = None
     billing_mode: Optional[str] = None
     cost_multiplier: float = 1.0
 
@@ -101,6 +102,7 @@ def usage_scope(
     tenant_id: Optional[str] = None,
     org_id: Optional[str] = None,
     workspace_id: Optional[str] = None,
+    project_id: Optional[str] = None,
     billing_mode: Optional[str] = None,
     cost_multiplier: Optional[float] = None,
 ) -> Iterator[UsageContext]:
@@ -130,6 +132,7 @@ def usage_scope(
         tenant_id=tenant_id if tenant_id is not None else base.tenant_id,
         org_id=org_id if org_id is not None else base.org_id,
         workspace_id=workspace_id if workspace_id is not None else base.workspace_id,
+        project_id=project_id if project_id is not None else base.project_id,
         billing_mode=billing_mode if billing_mode is not None else base.billing_mode,
         cost_multiplier=eff_multiplier,
     )
@@ -182,6 +185,7 @@ def apply_snapshot(data: Optional[dict]):
         tenant_id=data.get("tenant_id"),
         org_id=data.get("org_id"),
         workspace_id=data.get("workspace_id"),
+        project_id=data.get("project_id"),
         billing_mode=data.get("billing_mode"),
         cost_multiplier=float(
             data["cost_multiplier"] if data.get("cost_multiplier") is not None else 1.0

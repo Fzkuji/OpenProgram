@@ -34,6 +34,9 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
+import re
+import shlex
 import weakref
 import subprocess
 import sys
@@ -43,6 +46,47 @@ from concurrent.futures import ThreadPoolExecutor
 from openprogram.runtime.events.registry import EVENTS
 
 _log = logging.getLogger(__name__)
+
+_HOOK_ENV_ALLOW = frozenset({
+    "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TERM", "TMPDIR", "TMP",
+    "TEMP", "TZ", "PWD", "OLDPWD", "LANG", "LANGUAGE", "COLUMNS", "LINES",
+    "CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "SystemRoot", "COMSPEC",
+})
+_HOOK_ENV_ALLOW_PREFIXES = ("LC_", "XDG_")
+_DANGEROUS_HOOK_ENV_KEYS = frozenset({
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "NODE_OPTIONS", "RUBYOPT", "PERL5OPT",
+    "BASH_ENV", "ENV", "CDPATH", "IFS", "GLOBIGNORE",
+    "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+    "OPENPROGRAM_MASTER_KEY",
+})
+_SECRET_HOOK_ENV_RE = re.compile(
+    r"(^AWS_|^AZURE_|^GCP_|GOOGLE_APPLICATION_CREDENTIALS|_?(API_?KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_?KEY|SECRET|CREDENTIALS?)$)",
+    re.IGNORECASE,
+)
+
+
+def _scrub_hook_env(
+    raw_env: dict[str, str] | os._Environ[str],
+    *,
+    extra_vars: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a minimal allowlisted environment stripping loader injection and secret keys."""
+    clean: dict[str, str] = {}
+    for k, v in raw_env.items():
+        if k in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(k):
+            continue
+        if k in _HOOK_ENV_ALLOW or any(k.startswith(p) for p in _HOOK_ENV_ALLOW_PREFIXES):
+            clean[k] = str(v)
+    if extra_vars:
+        for ek, ev in extra_vars.items():
+            if ek in _DANGEROUS_HOOK_ENV_KEYS or _SECRET_HOOK_ENV_RE.search(ek):
+                continue
+            clean[ek] = str(ev)
+    return clean
 
 DEFAULT_SHELL_TIMEOUT_S = 60
 _MAX_HOOK_TIMEOUT_S = 300.0
@@ -140,10 +184,29 @@ def _truncate_hook_text(text: str, limit: int = MAX_HOOK_OUTPUT_CHARS) -> str:
     return f"{text[:limit]}\n…[hook output truncated; {len(text)} chars total]"
 
 
-def _run_hook(command: str, payload: str, timeout_s: float, *, shell: str = "bash",
-              args: list[str] | None = None, ev=None) -> subprocess.CompletedProcess:
+def _run_hook(
+    command: str,
+    payload: str,
+    timeout_s: float,
+    *,
+    shell: str = "bash",
+    args: list[str] | None = None,
+    ev=None,
+    sandbox: str = "off",
+    trust_level: str = "verified",
+    writable_roots: tuple[str, ...] = (),
+    network_domains: tuple[str, ...] = (),
+    cwd: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
+    eff_sandbox = str(sandbox or "off").strip().lower()
+    if eff_sandbox not in {"off", "auto", "required"}:
+        eff_sandbox = "off"
+    eff_trust = str(trust_level or "verified").strip().lower() or "verified"
+    should_scrub = eff_sandbox != "off" or eff_trust != "verified"
+
     argv: str | list[str] = command
-    use_shell, env = True, None
+    use_shell, env = True, (_scrub_hook_env(os.environ, extra_vars=extra_env) if should_scrub else None)
     flags = 0
     if sys.platform == "win32":
         from openprogram.host._platform.process_ownership import no_window_creation_flags
@@ -160,33 +223,106 @@ def _run_hook(command: str, payload: str, timeout_s: float, *, shell: str = "bas
             profile = host
             if host.is_powershell:
                 _tell_fallback_once(ev)
-        argv, use_shell, env = host_shell_invocation(command, profile=profile)
+        argv, use_shell, host_env = host_shell_invocation(command, profile=profile)
+        env = _scrub_hook_env(host_env, extra_vars=extra_env) if should_scrub else host_env
     elif shell == "powershell":
         import shutil
         from openprogram.host._platform.terminal import powershell_invocation
         pwsh = shutil.which("pwsh")
         if pwsh is None:
             raise FileNotFoundError("a PowerShell hook needs pwsh on this computer")
-        argv, env = powershell_invocation(pwsh, command)
+        argv, ps_env = powershell_invocation(pwsh, command)
+        env = _scrub_hook_env(ps_env, extra_vars=extra_env) if should_scrub else ps_env
         use_shell = False
+
+    run_cwd = cwd if cwd and os.path.isdir(cwd) else None
+    if eff_sandbox != "off":
+        from openprogram.host.sandbox import SandboxPolicy, SandboxUnavailable, wrap_command
+
+        clean_domains = tuple(str(d).strip() for d in (network_domains or ()) if str(d).strip())
+        if clean_domains:
+            policy = SandboxPolicy(
+                writable_roots=tuple(writable_roots or ()),
+                network=True,
+                network_domains=tuple(("allow", d) for d in clean_domains),
+            )
+        else:
+            policy = SandboxPolicy(
+                writable_roots=tuple(writable_roots or ()),
+                network=False,
+                network_domains=None,
+            )
+        if isinstance(argv, list):
+            if sys.platform == "win32":
+                wrapped_cmd = subprocess.list2cmdline(argv) if args is not None else command
+            else:
+                wrapped_cmd = shlex.join(argv)
+        else:
+            wrapped_cmd = command
+        try:
+            argv, use_shell = wrap_command(wrapped_cmd, run_cwd or os.getcwd(), policy=policy)
+            if env is None:
+                env = _scrub_hook_env(os.environ, extra_vars=extra_env)
+        except SandboxUnavailable as exc:
+            if eff_sandbox == "required":
+                raise
+            _log.warning("plugin hook OS sandbox unavailable (auto fallback w/ scrubbed env): %s", exc)
+
     return subprocess.run(
-        argv, shell=use_shell, env=env, input=payload,
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout_s, creationflags=flags,
+        argv,
+        shell=use_shell,
+        env=env,
+        cwd=run_cwd,
+        input=payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_s,
+        creationflags=flags,
     )
 
 
-def make_shell_gate(command: str, timeout_s: float = DEFAULT_SHELL_TIMEOUT_S, *,
-                    shell: str = "bash", args: list[str] | None = None):
+def make_shell_gate(
+    command: str,
+    timeout_s: float = DEFAULT_SHELL_TIMEOUT_S,
+    *,
+    shell: str = "bash",
+    args: list[str] | None = None,
+    sandbox: str = "off",
+    trust_level: str = "verified",
+    writable_roots: tuple[str, ...] = (),
+    network_domains: tuple[str, ...] = (),
+    cwd: str | None = None,
+    extra_env: dict[str, str] | None = None,
+):
     """A gate function backed by a shell command."""
     def gate(ev):
         try:
-            proc = _run_hook(command, _event_json(ev), timeout_s, shell=shell, args=args, ev=ev)
+            proc = _run_hook(
+                command,
+                _event_json(ev),
+                timeout_s,
+                shell=shell,
+                args=args,
+                ev=ev,
+                sandbox=sandbox,
+                trust_level=trust_level,
+                writable_roots=writable_roots,
+                network_domains=network_domains,
+                cwd=cwd,
+                extra_env=extra_env,
+            )
         except subprocess.TimeoutExpired:
             _log.warning("shell gate timed out after %ss (fail-open): %s",
                          timeout_s, command)
             return None
-        except Exception as exc:  # noqa: BLE001 — a broken hook must not brick the action
+        except Exception as exc:  # noqa: BLE001 — broken hook fails open EXCEPT required sandbox denial
+            from openprogram.host.sandbox import SandboxUnavailable
+
+            if isinstance(exc, SandboxUnavailable):
+                _log.warning("sandboxed shell gate blocked (fail-closed): %s: %s", command, exc)
+                return f"plugin hook blocked: OS sandbox required ({exc})"
             _log.warning("shell gate failed to run (fail-open): %s: %s",
                          command, exc)
             return None
@@ -222,9 +358,19 @@ def make_shell_gate(command: str, timeout_s: float = DEFAULT_SHELL_TIMEOUT_S, *,
     return gate
 
 
-def make_shell_notifier(command: str,
-                        timeout_s: float = DEFAULT_SHELL_TIMEOUT_S, *,
-                        shell: str = "bash", args: list[str] | None = None):
+def make_shell_notifier(
+    command: str,
+    timeout_s: float = DEFAULT_SHELL_TIMEOUT_S,
+    *,
+    shell: str = "bash",
+    args: list[str] | None = None,
+    sandbox: str = "off",
+    trust_level: str = "verified",
+    writable_roots: tuple[str, ...] = (),
+    network_domains: tuple[str, ...] = (),
+    cwd: str | None = None,
+    extra_env: dict[str, str] | None = None,
+):
     """A notify subscriber backed by a shell command — never blocks the
     emitter."""
     bounded_timeout = clamp_hook_timeout(timeout_s)
@@ -234,7 +380,20 @@ def make_shell_notifier(command: str,
 
         def _run() -> None:
             try:
-                proc = _run_hook(command, payload, bounded_timeout, shell=shell, args=args, ev=ev)
+                proc = _run_hook(
+                    command,
+                    payload,
+                    bounded_timeout,
+                    shell=shell,
+                    args=args,
+                    ev=ev,
+                    sandbox=sandbox,
+                    trust_level=trust_level,
+                    writable_roots=writable_roots,
+                    network_domains=network_domains,
+                    cwd=cwd,
+                    extra_env=extra_env,
+                )
                 if proc.returncode != 0:
                     _log.info("shell notifier exited %s: %s",
                               proc.returncode, command)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
+import hashlib
 import inspect
 import json
 import logging
@@ -102,6 +103,14 @@ class MeshTurnStreamBroker:
             str,
             dict[str, tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any] | None]]],
         ] = {}
+        self._session_subs: dict[
+            str,
+            dict[str, tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any] | None]]],
+        ] = {}
+        self._mirror_streams: dict[tuple[str, str], str] = {}
+        self._mirror_lock = threading.Lock()
+        self._session_rings: dict[str, deque[dict[str, Any]]] = {}
+        self._session_next_seq: dict[str, int] = {}
 
     def open_stream(
         self,
@@ -194,10 +203,148 @@ class MeshTurnStreamBroker:
                 origin_node_id=str(origin_node_id or rec.get("origin_node_id") or "").strip(),
             )
             doc = frame.to_dict()
+            sid_key = str(rec["session_id"])
+            sess_seq = int(self._session_next_seq.get(sid_key, 1))
+            self._session_next_seq[sid_key] = sess_seq + 1
+            doc["session_seq"] = sess_seq
+            doc["ts"] = time.time()
             rec["frames"].append(doc)
+            if len(self._session_rings) >= 256 and sid_key not in self._session_rings:
+                oldest_sid = next(iter(self._session_rings))
+                self._session_rings.pop(oldest_sid, None)
+            if len(self._session_next_seq) >= 8192 and sid_key not in self._session_next_seq:
+                self._session_next_seq.pop(next(iter(self._session_next_seq)), None)
+            s_ring = self._session_rings.setdefault(sid_key, deque(maxlen=512))
+            s_ring.append(doc)
             subs = list((self._subs.get(stream_id) or {}).values())
+            sess_subs = list((self._session_subs.get(sid_key) or {}).values())
+        if sess_subs:
+            subs = [*subs, *sess_subs]
         self._deliver(subs, doc)
         return frame
+
+    def subscribe_session(
+        self,
+        session_id: str,
+    ) -> tuple[str, asyncio.Queue[dict[str, Any] | None]]:
+        """Attach a follow-mode subscriber receiving live mirrored frames for *session_id*."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+        sub_id = f"ssub_{secrets.token_hex(6)}"
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
+        try:
+            lp: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            lp = None
+        with self._lock:
+            bucket = self._session_subs.setdefault(sid, {})
+            if len(bucket) >= _MAX_STREAM_SUBS:
+                oldest_key = next(iter(bucket))
+                bucket.pop(oldest_key, None)
+            bucket[sub_id] = (lp, q)
+        return sub_id, q
+
+    def unsubscribe_session(self, session_id: str, sub_id: str) -> None:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            bucket = self._session_subs.get(sid)
+            if bucket is not None:
+                bucket.pop(sub_id, None)
+                if not bucket:
+                    self._session_subs.pop(sid, None)
+
+    def has_session_followers(self, session_id: str) -> bool:
+        """Fast check whether *session_id* has live stream or follow-mode subscribers."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return False
+        with self._lock:
+            if self._session_subs.get(sid):
+                return True
+            stids = self._session_streams.get(sid)
+            if stids:
+                for stid in stids:
+                    if self._subs.get(stid):
+                        return True
+        return False
+
+    def mirror_local_chat_response(
+        self,
+        session_id: str,
+        msg_id: str,
+        response: dict[str, Any],
+        *,
+        origin_node_id: str = "local",
+    ) -> StreamFrame | None:
+        """Non-blocking mirror of a local turn's live event into ``MeshTurnStreamBroker`` when followers exist."""
+        sid = str(session_id or "").strip()
+        mid = str(msg_id or "").strip()
+        if not sid or not mid or not isinstance(response, dict):
+            return None
+        if not self.has_session_followers(sid):
+            return None
+        mkey = (sid, mid)
+        with self._mirror_lock:
+            stid = self._mirror_streams.get(mkey)
+            if stid is None:
+                m_digest = hashlib.sha256(f"{sid}\x00{mid}".encode("utf-8")).hexdigest()[:20]
+                stid = self.open_stream(sid, stream_id=f"mirror_{m_digest}", origin_node_id=origin_node_id)
+                if len(self._mirror_streams) >= _MAX_BUFFERED_STREAMS:
+                    oldest = next(iter(self._mirror_streams))
+                    self._mirror_streams.pop(oldest, None)
+                self._mirror_streams[mkey] = stid
+                self.publish(stid, "start", {"msg_id": mid, "mirrored": True}, origin_node_id=origin_node_id)
+
+        ev_type = str(response.get("type") or "").strip().lower()
+        if ev_type in {"error", "turn_error"} or (ev_type == "status" and bool(response.get("error"))):
+            with self._mirror_lock:
+                self._mirror_streams.pop(mkey, None)
+            return self.close_stream(
+                stid,
+                final_text=str(response.get("reply_text") or response.get("text") or ""),
+                error=str(response.get("error") or response.get("message") or "turn_error"),
+                origin_node_id=origin_node_id,
+            )
+        if ev_type in {"done", "turn_end", "finished", "complete", "result"} or (
+            ev_type == "status" and bool(response.get("stopped"))
+        ):
+            with self._mirror_lock:
+                self._mirror_streams.pop(mkey, None)
+            return self.close_stream(
+                stid,
+                final_text=str(response.get("reply_text") or response.get("content") or response.get("text") or ""),
+                origin_node_id=origin_node_id,
+            )
+        if ev_type in {"thinking", "reasoning", "thinking_delta"}:
+            return self.publish(
+                stid,
+                "thinking",
+                {"text": str(response.get("text") or response.get("thinking") or ""), "msg_id": mid},
+                origin_node_id=origin_node_id,
+            )
+        if ev_type in {"tool_use", "tool_start", "tool_call"}:
+            return self.publish(
+                stid,
+                "tool_start",
+                {"tool": str(response.get("name") or response.get("tool") or ""), "msg_id": mid},
+                origin_node_id=origin_node_id,
+            )
+        if ev_type in {"tool_result", "tool_end"}:
+            return self.publish(
+                stid,
+                "tool_end",
+                {"tool": str(response.get("name") or response.get("tool") or ""), "msg_id": mid},
+                origin_node_id=origin_node_id,
+            )
+        if ev_type in {"text", "text_delta", "delta"} or isinstance(response.get("text"), str):
+            return self.publish(
+                stid,
+                "delta",
+                {"text": str(response.get("text") or ""), "msg_id": mid},
+                origin_node_id=origin_node_id,
+            )
+        return self.publish(stid, "delta", dict(response), origin_node_id=origin_node_id)
 
     def close_stream(
         self,
@@ -252,6 +399,29 @@ class MeshTurnStreamBroker:
         with self._lock:
             stids = self._session_streams.get(sid)
             return stids[-1] if stids else None
+
+    def latest_session_seq(self, session_id: str) -> int:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            return max(0, int(self._session_next_seq.get(sid, 1)) - 1)
+
+    def replay_since(
+        self,
+        session_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """Return bounded catch-up frames across turns for ``session_id`` with ``session_seq > after_seq``."""
+        sid = str(session_id or "").strip()
+        cutoff = max(0, int(after_seq))
+        eff_limit = max(1, min(512, int(limit)))
+        with self._lock:
+            ring = self._session_rings.get(sid)
+            if not ring:
+                return []
+            out = [dict(f) for f in ring if int(f.get("session_seq") or 0) > cutoff]
+            return out[-eff_limit:]
 
     def subscribe(
         self,
@@ -443,6 +613,10 @@ class MeshTurnStreamBroker:
                 },
                 required_permission="send_messages",
             )
+        try:
+            coord.schedule_session_export(sid, delay_s=0.15, push_continuity=True)
+        except Exception:
+            _log.debug("scheduled session export skipped for %s", sid, exc_info=True)
         frames = self.replay(stid)
         return {
             "stream_id": stid,

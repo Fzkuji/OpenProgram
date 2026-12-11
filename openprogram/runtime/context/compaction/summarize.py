@@ -135,7 +135,13 @@ class Summarizer:
 
         try:
             text: Optional[str] = None
-            if fork is not None:
+            if getattr(model, "api", None) == "openai-responses":
+                text = await self._native_responses_summary(
+                    prefix=prefix,
+                    model=model,
+                    cancel_event=cancel_event,
+                )
+            if text is None and fork is not None:
                 from openprogram.runtime.context.compaction.fork import summarize_by_fork
                 try:
                     text = await summarize_by_fork(
@@ -245,6 +251,66 @@ class Summarizer:
         return boundaries[-1] if boundaries else 0
 
     # ---- LLM call ------------------------------------------------------
+
+    async def _native_responses_summary(
+        self,
+        *,
+        prefix: list[dict],
+        model: Any,
+        cancel_event: threading.Event | None,
+    ) -> str | None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError()
+        try:
+            from openprogram.models.providers.types import (
+                AssistantMessage,
+                SimpleStreamOptions,
+                TextContent,
+                UserMessage,
+            )
+            from openprogram.runtime.context.compaction.request import _try_openai_responses_native_compact
+
+            api_key = ""
+            try:
+                from openprogram.models.auth.resolver import resolve_api_key_sync
+
+                resolved = await asyncio.to_thread(
+                    resolve_api_key_sync,
+                    str(getattr(model, "provider", "openai") or "openai"),
+                )
+                api_key = str(resolved or "")
+            except Exception:
+                api_key = ""
+            if not api_key:
+                return None
+
+            converted: list[Any] = []
+            for m in prefix:
+                role = str(m.get("role") or "user")
+                txt = str(m.get("content") or "").strip()
+                if not txt:
+                    continue
+                ts = int(m.get("timestamp") or 0)
+                if role == "assistant":
+                    converted.append(
+                        AssistantMessage(
+                            content=[TextContent(text=txt)],
+                            api=getattr(model, "api", "openai-responses"),
+                            provider=getattr(model, "provider", "openai"),
+                            model=getattr(model, "id", ""),
+                            timestamp=ts,
+                        )
+                    )
+                else:
+                    converted.append(UserMessage(content=[TextContent(text=txt)], timestamp=ts))
+            if not converted:
+                return None
+            opts = SimpleStreamOptions(api_key=api_key, signal=cancel_event)
+            return await _try_openai_responses_native_compact(converted, model, opts)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
 
     async def _llm_summary(self,
                            *,

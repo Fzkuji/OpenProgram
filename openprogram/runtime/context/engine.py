@@ -197,6 +197,7 @@ class DefaultContextEngine(ContextEngine):
         self.summarizer = summarizer or default_summarizer
         self.persister = persister or default_persister
         self._auto_compact_pct = auto_compact_pct
+        self._ingest_spill_meta: dict[str, dict[str, Any]] = {}
 
     # ---- Lifecycle -----------------------------------------------------
 
@@ -206,10 +207,49 @@ class DefaultContextEngine(ContextEngine):
         self.usage.get(session_id)
 
     def on_session_end(self, session_id: str) -> None:
+        self._ingest_spill_meta.pop(session_id, None)
         self.usage.on_session_end(session_id)
 
     def ingest(self, session_id: str, message: dict) -> None:
-        # Default no-op. Future engines could update inverted indexes here.
+        if not isinstance(message, dict):
+            return None
+        edited_paths: list[str] = []
+        content = message.get("content")
+        role = str(message.get("role") or "").strip().lower()
+        # Notify RepoCodeIndex incrementally when file-edit tool results/calls land in context.
+        for call in (message.get("tool_calls") or ()) if isinstance(message.get("tool_calls"), list) else ():
+            if not isinstance(call, dict):
+                continue
+            cname = str(call.get("name") or "").strip().lower()
+            args = call.get("arguments")
+            if cname in {"edit", "write", "apply_patch"} and isinstance(args, dict):
+                p = args.get("path") or args.get("file_path") or args.get("filePath") or args.get("target_file")
+                if isinstance(p, str) and p.strip():
+                    edited_paths.append(p.strip())
+        if role in {"tool", "toolresult"}:
+            p = message.get("path") or message.get("file_path")
+            if isinstance(p, str) and p.strip():
+                edited_paths.append(p.strip())
+        if edited_paths:
+            try:
+                from openprogram.state.code_index import notify_repo_files_changed
+
+                notify_repo_files_changed(edited_paths)
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).debug("context ingest code index notify skipped: %s", exc)
+        # Track oversized tool results internally without mutating outbound message dicts.
+        text_len = len(content) if isinstance(content, str) else len(str(content or ""))
+        if text_len > 8192 and role in {"tool", "toolresult"}:
+            meta = self._ingest_spill_meta.setdefault(
+                session_id,
+                {"spill_candidates": 0, "max_char_len": 0},
+            )
+            meta["spill_candidates"] += 1
+            meta["max_char_len"] = max(meta["max_char_len"], text_len)
+            while len(self._ingest_spill_meta) > 512:
+                self._ingest_spill_meta.pop(next(iter(self._ingest_spill_meta)), None)
         return None
 
     # ---- Prepare -------------------------------------------------------
@@ -259,6 +299,24 @@ class DefaultContextEngine(ContextEngine):
         # Standalone callers that pass nothing get one built here.
         if system_prompt is None:
             system_prompt = self._build_system_prompt(agent, tools=tools)
+
+        # Compact large L1 <repo-map> sections when targeting small context windows
+        ctx_win = real_context_window(model)
+        if ctx_win <= 16_384 and "<repo-map>" in system_prompt and "</repo-map>" in system_prompt:
+            start_idx = system_prompt.find("<repo-map>")
+            end_idx = system_prompt.find("</repo-map>", start_idx)
+            if start_idx >= 0 and end_idx > start_idx:
+                inner_map = system_prompt[start_idx + len("<repo-map>") : end_idx].strip()
+                if len(inner_map) > 1600:
+                    compact_map = inner_map[:1600].rsplit("\n", 1)[0].strip() + "\n..."
+                    system_prompt = (
+                        system_prompt[: start_idx + len("<repo-map>")]
+                        + "\n"
+                        + compact_map
+                        + "\n"
+                        + system_prompt[end_idx:]
+                    )
+                    decision.append("trim:repo_map_small_window")
 
         # 4. Allocate budget.
         from openprogram.models.providers.shared.tool_loads import loaded_tools

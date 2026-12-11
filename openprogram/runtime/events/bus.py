@@ -291,6 +291,10 @@ class EventBus:
         with self._lock:
             return bool(self._gates.get(type))
 
+    def has_typed_subscribers(self, type: str) -> bool:
+        with self._lock:
+            return any(types is not None and type in types for _, types, _ in self._subscribers)
+
     def _finalize_gate_outcome(
         self, event: Event, *, reasons: list[str], sources: list[str],
         gate_count: int, started: float,

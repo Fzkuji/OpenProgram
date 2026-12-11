@@ -187,6 +187,9 @@ def _ledger(ledger: Any = None) -> Any:
 #: Per ledger, the baseline of each lane read or written in this process:
 #: ``{"ts", "fingerprint", "cache_read", "expected", "session_id", "family"}``.
 _memory: "weakref.WeakKeyDictionary[Any, dict[str, dict]]" = weakref.WeakKeyDictionary()
+#: Causes already persisted to every existing baseline in ``lg`` since the
+#: last ``settle_check`` wrote a new baseline.
+_everywhere_announced: "weakref.WeakKeyDictionary[Any, set[str]]" = weakref.WeakKeyDictionary()
 
 
 def _known(lg: Any) -> dict[str, dict]:
@@ -194,6 +197,13 @@ def _known(lg: Any) -> dict[str, dict]:
         return _memory.setdefault(lg, {})
     except TypeError:  # a ledger that cannot be weakly referenced
         return {}
+
+
+def _announced(lg: Any) -> Optional[set[str]]:
+    try:
+        return _everywhere_announced.setdefault(lg, set())
+    except TypeError:
+        return None
 
 
 def _row(row: Any) -> dict:
@@ -328,6 +338,10 @@ def _keep(lg: Any, check: PrefixCheck, cache_read: Optional[int]) -> None:
     known[check.lane] = {"ts": check.sent_at, "fingerprint": check.fingerprint, "cache_read": cache_read,
                          "expected": left, "session_id": check.session_id, "family": check.family}
     try:
+        _everywhere_announced.pop(lg, None)
+    except TypeError:
+        pass
+    try:
         with lg.immediate() as conn:
             if check.previous_cache_read is None and check.gap_s is None:
                 conn.execute("DELETE FROM prefix_baselines WHERE ts < ?", (check.sent_at - BASELINE_KEPT_S,))
@@ -364,21 +378,48 @@ def expect_break(session_id: Optional[str], cause: str, *, ledger: Any = None) -
     compaction rewrite the request that is about to go out). Never raises."""
     try:
         lg = _ledger(ledger)
+        announced = _announced(lg) if session_id is _EVERYWHERE else None
+        if announced is not None and cause in announced:
+            return
         known = _known(lg)
         if session_id is _EVERYWHERE:
             for baseline in known.values():
                 baseline["expected"] = _add(baseline.get("expected"), cause)
+            with lg.read() as conn:
+                needs_write = conn.execute(
+                    "SELECT 1 FROM prefix_baselines WHERE "
+                    "(expected IS NULL OR expected = '' OR instr(',' || expected || ',', ',' || ? || ',') = 0) "
+                    "LIMIT 1",
+                    (cause,),
+                ).fetchone() is not None
+            if not needs_write:
+                if announced is not None:
+                    announced.add(cause)
+                return
             where, args = "1 = 1", ()
         elif session_id is None:
             key = lane()
             if key is None or _baseline(lg, key) is None:
                 return
-            known[key]["expected"] = _add(known[key].get("expected"), cause)
+            prev_expected = known[key].get("expected")
+            next_expected = _add(prev_expected, cause)
+            if next_expected == prev_expected:
+                return
+            known[key]["expected"] = next_expected
             where, args = "lane = ?", (key,)
         else:
             for baseline in known.values():
                 if baseline.get("session_id") == session_id:
                     baseline["expected"] = _add(baseline.get("expected"), cause)
+            with lg.read() as conn:
+                needs_write = conn.execute(
+                    "SELECT 1 FROM prefix_baselines WHERE session_id = ? AND "
+                    "(expected IS NULL OR expected = '' OR instr(',' || expected || ',', ',' || ? || ',') = 0) "
+                    "LIMIT 1",
+                    (session_id, cause),
+                ).fetchone() is not None
+            if not needs_write:
+                return
             where, args = "session_id = ?", (session_id,)
         with lg.immediate() as conn:
             conn.execute(
@@ -386,6 +427,8 @@ def expect_break(session_id: Optional[str], cause: str, *, ledger: Any = None) -
                 "THEN ? WHEN instr(',' || expected || ',', ',' || ? || ',') > 0 THEN expected "
                 f"ELSE expected || ',' || ? END WHERE {where}",
                 (cause, cause, cause, *args))
+        if announced is not None:
+            announced.add(cause)
     except Exception:
         _log.warning("expected prefix break not recorded for %s", session_id, exc_info=True)
 

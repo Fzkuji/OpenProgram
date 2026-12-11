@@ -330,11 +330,19 @@ def execute(patch: str, **_: Any) -> str:
         return "Error: patch contains no file operations"
 
     # An SSH conversation patches the remote disk.
-    from ._remote import remote_target
+    from ._remote import is_mesh_uri, remote_target
     _remote_fs = remote_target()
     if _remote_fs is not None:
         from . import _remote
         return _remote.apply_patch(_remote_fs, sections)
+
+    _non_empty_paths = [_path for _op, _path, _body in sections if _path]
+    _mesh_flags = [is_mesh_uri(_p) for _p in _non_empty_paths]
+    if any(_mesh_flags):
+        if not all(_mesh_flags):
+            return "Error: apply_patch cannot mix local paths and mesh:// URIs in one patch"
+        from . import _remote
+        return _remote.mesh_apply_patch(sections)
 
     # Relative paths resolve against the bound worktree, as for write and
     # edit; with none bound they stay relative and are refused below.

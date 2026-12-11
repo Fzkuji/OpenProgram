@@ -1,6 +1,7 @@
 """Server websocket dispatch."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import queue
 import time
@@ -179,7 +180,12 @@ async def _run_command(ws, cmd: dict) -> None:
     from openprogram.interfaces.server.ws_errors import OperationError
 
     action = str(cmd.get("action") or "")
-    allowed, reason = authorize_ws_action(getattr(ws, "scope", None), action)
+    allowed, reason = await asyncio.to_thread(
+        authorize_ws_action,
+        getattr(ws, "scope", None),
+        action,
+        cmd=cmd,
+    )
     if not allowed:
         await ws.send_text(state.json.dumps({
             "type": "error",
@@ -313,12 +319,28 @@ async def _websocket_handler(ws):
                     )
                     continue
                 action = cmd.get("action")
+                prev_focus = getattr(ws, "_focused_session_id", None)
                 if _is_concurrent_command(action, cmd):
                     # The connection's protocol and focus are recorded before
                     # any side task runs, as they would be in order.
                     _note_history_protocol(ws, cmd)
                     if action == "mark_session_read":
                         ws._focused_session_id = cmd.get("session_id") or None
+                        new_focus = getattr(ws, "_focused_session_id", None)
+                        if new_focus != prev_focus:
+                            from .run_slots import _cluster_slot_sync_enabled, publish_ws_observer
+
+                            if _cluster_slot_sync_enabled():
+                                if new_focus:
+                                    await state.asyncio.to_thread(publish_ws_observer, new_focus, True)
+                                if prev_focus:
+                                    with state._ws_lock:
+                                        still_local = any(
+                                            getattr(c, "_focused_session_id", None) == prev_focus
+                                            for c in state._ws_connections
+                                        )
+                                    if not still_local:
+                                        await state.asyncio.to_thread(publish_ws_observer, prev_focus, False)
                     # Chained behind the previous frame of the same lane
                     # only; the receive loop goes on to the next frame.
                     while len(side_tasks) >= MAX_SIDE_TASKS:
@@ -337,6 +359,21 @@ async def _websocket_handler(ws):
                     task.add_done_callback(_finish)
                     continue
                 await _run_command(ws, cmd)
+                new_focus = getattr(ws, "_focused_session_id", None)
+                if new_focus != prev_focus:
+                    from .run_slots import _cluster_slot_sync_enabled, publish_ws_observer
+
+                    if _cluster_slot_sync_enabled():
+                        if new_focus:
+                            await state.asyncio.to_thread(publish_ws_observer, new_focus, True)
+                        if prev_focus:
+                            with state._ws_lock:
+                                still_local = any(
+                                    getattr(c, "_focused_session_id", None) == prev_focus
+                                    for c in state._ws_connections
+                                )
+                            if not still_local:
+                                await state.asyncio.to_thread(publish_ws_observer, prev_focus, False)
 
     except WebSocketDisconnect as e:
         # Normal client departure (refresh/close, codes 1000/1001/1005) —
@@ -383,6 +420,26 @@ async def _websocket_handler(ws):
                     follow_up_queue.put_nowait(state._FOLLOW_UP_DISCONNECTED)
                 except queue.Full:
                     pass
+            else:
+                from .run_slots import (
+                    _cluster_slot_sync_enabled,
+                    get_remote_run_slot,
+                    has_other_cluster_ws_observer,
+                    publish_cluster_follow_up,
+                    publish_ws_observer,
+                )
+
+                if _cluster_slot_sync_enabled():
+                    await state.asyncio.to_thread(publish_ws_observer, focused_session_id, False)
+                    has_remote_turn = await state.asyncio.to_thread(get_remote_run_slot, focused_session_id, "") is not None
+                    if has_remote_turn:
+                        other_cluster = await state.asyncio.to_thread(has_other_cluster_ws_observer, focused_session_id)
+                        if not other_cluster:
+                            await state.asyncio.to_thread(
+                                publish_cluster_follow_up,
+                                focused_session_id,
+                                {"_disconnected": True, "ts": state.time.time()},
+                            )
         await ws.stop()
 
 

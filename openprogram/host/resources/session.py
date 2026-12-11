@@ -31,11 +31,49 @@ def display_target(value: str) -> str:
 
 
 class ResourceUseStore:
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None, *, relational=None):
+        from openprogram.state.relational import (
+            SchemaMigration,
+            configured_relational_dialect,
+            open_relational_store,
+        )
+
         if path is None:
             from openprogram.state.paths import get_state_dir
             path = get_state_dir() / "session-resources.db"
         self.path = Path(path)
+        if relational is None and configured_relational_dialect() == "postgres":
+            relational = open_relational_store("session_resources", self.path)
+        self._rel = relational
+        if self._rel is not None:
+            self._rel.apply_migrations(
+                "session_resources",
+                [
+                    SchemaMigration(
+                        version=1,
+                        description="create resource_uses table",
+                        sql_sqlite="""
+                            CREATE TABLE IF NOT EXISTS resource_uses (
+                                id TEXT PRIMARY KEY, session_id TEXT NOT NULL, execution_id TEXT,
+                                kind TEXT NOT NULL, title TEXT NOT NULL, target TEXT NOT NULL,
+                                started_at REAL NOT NULL, owner_pid INTEGER NOT NULL,
+                                owner_identity TEXT NOT NULL
+                            );
+                            CREATE INDEX IF NOT EXISTS resource_session ON resource_uses(session_id);
+                        """,
+                        sql_postgres="""
+                            CREATE TABLE IF NOT EXISTS resource_uses (
+                                id TEXT PRIMARY KEY, session_id TEXT NOT NULL, execution_id TEXT,
+                                kind TEXT NOT NULL, title TEXT NOT NULL, target TEXT NOT NULL,
+                                started_at DOUBLE PRECISION NOT NULL, owner_pid BIGINT NOT NULL,
+                                owner_identity TEXT NOT NULL
+                            );
+                            CREATE INDEX IF NOT EXISTS resource_session ON resource_uses(session_id);
+                        """,
+                    )
+                ],
+            )
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS resource_uses (
@@ -50,6 +88,10 @@ class ResourceUseStore:
 
     @contextmanager
     def connect(self):
+        if self._rel is not None:
+            with self._rel.transaction():
+                yield self._rel
+            return
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         try:

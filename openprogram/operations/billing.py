@@ -123,6 +123,12 @@ class BillingPeriodStore:
         self._relational = relational
         self._lock = threading.Lock()
         self._closed = False
+        if relational is None and configured_relational_dialect() == "postgres":
+            from openprogram.state.paths import get_state_dir
+
+            resolved = Path(db_path) if db_path is not None else (get_state_dir() / "billing_periods.sqlite")
+            relational = open_relational_store("billing_periods", resolved)
+            self._relational = relational
         if relational is not None:
             self.db_path = relational.db_path or Path("billing_periods.sqlite")
             self._conn: Any = relational

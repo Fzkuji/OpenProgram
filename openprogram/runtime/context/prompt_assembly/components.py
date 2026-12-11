@@ -941,7 +941,7 @@ _CODING_TOOL_NAMES = frozenset({
 _REPO_MAP_TTL_S = 300.0
 _REPO_MAP_MAX_ENTRIES = 32
 _REPO_MAP_CACHE_LOCK = threading.Lock()
-_REPO_MAP_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_REPO_MAP_CACHE: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, str]] = OrderedDict()
 
 
 def _build_repo_map(agent: Any) -> str:
@@ -1008,8 +1008,12 @@ def _build_repo_map(agent: Any) -> str:
     from openprogram.state.code_index import get_pooled_repo_index
 
     try:
+        try:
+            max_toks = max(200, min(2400, int(os.environ.get("OPENPROGRAM_REPO_MAP_MAX_TOKENS", "900"))))
+        except (TypeError, ValueError):
+            max_toks = 900
         idx = get_pooled_repo_index(root, refresh=True, min_interval_s=120.0, max_files=500)
-        rendered = idx.render_repo_map(max_tokens=1200, focus_paths=focus_tuple)
+        rendered = idx.render_repo_map(max_tokens=max_toks, focus_paths=focus_tuple)
     except Exception:
         _log.debug("repo_map L1 build failed for %s", root, exc_info=True)
         return ""

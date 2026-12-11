@@ -69,7 +69,16 @@ from openprogram.host._platform.processes import kill_process_tree, process_star
 from openprogram.host.backend.local import _invocation
 from openprogram.host import sandbox as _sandbox
 
-from .store import TOPIC, _load, _resolve_path, _save, _store_lock, _verify_execution_spec, report_refusal
+from .store import (
+    TOPIC,
+    _load,
+    _resolve_path,
+    _store_lock,
+    _verify_execution_spec,
+    claim_scheduler_lease,
+    report_refusal,
+    upsert_task_entry,
+)
 from openprogram.host._platform import changes
 from openprogram.host._platform.filesystem import replace_file, text_digest, write_json_atomic
 from openprogram.runtime.scheduler.cron_expression import _latest_match, _next_match, _parsed, match
@@ -1282,7 +1291,7 @@ def _stamp_first_firing(entry_id: str, now: dt.datetime) -> None:
         for current in entries:
             if current.get("id") == entry_id and "updated_at" not in current:
                 current["updated_at"] = int(now.timestamp())
-                _save(path, entries)
+                upsert_task_entry(path, entries, current)
                 return
 
 
@@ -1400,6 +1409,8 @@ def _tick(
         lease_owner = worker_id or _default_worker_id()
         lease_key = f"scheduler:{eid}:{stamp}"
         if lock_adapter is not None and not lock_adapter.acquire(lease_key, owner=lease_owner, ttl_s=60.0):
+            continue
+        if not claim_scheduler_lease(str(eid), minute_stamp=stamp, owner=lease_owner, lease_s=60.0):
             continue
         try:
             claimed = _claim_entry(entry, now, reboot=reboot)

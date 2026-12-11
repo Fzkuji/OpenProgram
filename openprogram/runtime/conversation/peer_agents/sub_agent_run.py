@@ -400,6 +400,22 @@ def _run_agent_turn_locked(
     direct_lock = WorkerLock()
     owns_worker = False
     claim_scope = None
+    ws_id: Optional[str] = None
+    org_id: Optional[str] = None
+    try:
+        from openprogram.models.usage.context import current_usage_context
+        from openprogram.state.authority import extract_tenant_context
+
+        if isinstance(authority, dict):
+            tctx = extract_tenant_context(authority)
+            ws_id = tctx.get("workspace_id")
+            org_id = tctx.get("org_id")
+        if ws_id is None or org_id is None:
+            uctx = current_usage_context()
+            ws_id = ws_id or uctx.workspace_id
+            org_id = org_id or uctx.org_id
+    except Exception:
+        _log.debug("tenant context extraction skipped for %s", session_id, exc_info=True)
     try:
         if not borrow_current_claim:
             claim_scope = runner.claim_only(job_id)
@@ -408,6 +424,18 @@ def _run_agent_turn_locked(
             if not owns_worker:
                 claim_scope.__exit__(None, None, None)
                 claim_scope = None
+        if caller_session_id and caller_session_id != session_id:
+            try:
+                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+
+                inherit_session_taint(
+                    caller_session_id,
+                    session_id,
+                    workspace_id=ws_id,
+                    org_id=org_id,
+                )
+            except Exception:
+                _log.debug("top-down subagent taint inheritance skipped for %s", session_id, exc_info=True)
         job_id = runner.spawn_job(
             job_id=job_id,
             session_id=session_id,
@@ -482,6 +510,20 @@ def _run_agent_turn_locked(
                 claim_scope.__exit__(None, None, None)
     if job is None:
         return AgentTurnResult(failed=True, error=f"job {job_id!r} not found")
+    if caller_session_id and caller_session_id != session_id:
+        try:
+            from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+
+            propagate_child_taint_to_parent(
+                session_id,
+                caller_session_id,
+                output_text=job.result_text or job.error or "",
+                source_label=f"subagent:{agent_id}",
+                workspace_id=ws_id,
+                org_id=org_id,
+            )
+        except Exception:
+            _log.debug("bottom-up subagent taint propagation skipped for %s", session_id, exc_info=True)
     stopped = None if is_terminal(job.status) else runner.stopped_execution(job_id)
     if stopped is not None:
         why = ("an operation's outcome is unknown and needs checking"

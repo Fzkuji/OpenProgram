@@ -14,15 +14,17 @@ applies.
 from __future__ import annotations
 
 from collections import deque
+import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
 import fnmatch
+import inspect
 import os
 import posixpath
 import re
 import shlex
 import tempfile
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from openprogram.host.backend.mesh import (
     MeshExecutionBackend,
@@ -593,12 +595,87 @@ def mesh_read(uri: str, offset: int, limit: int) -> str:
     return local.numbered_page(lines, offset, limit, shown=canon, path=target.rel_path)
 
 
+def _local_mesh_actor_id(backend: MeshExecutionBackend) -> str:
+    with contextlib.suppress(Exception):
+        if hasattr(backend, "_get_store"):
+            st = backend._get_store()
+            if st is not None:
+                return str(st.get_identity().node_id)
+    return str(getattr(backend, "machine_id", "local") or "local")
+
+
+def _supports_fencing_token(fn: Any) -> bool:
+    """Return True if callable *fn* accepts a ``fencing_token`` keyword argument."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "fencing_token" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _acquire_mesh_write_lease(
+    backend: MeshExecutionBackend,
+    target: MeshTarget,
+    canon: str,
+    *,
+    ttl_s: float = 30.0,
+) -> tuple[str | None, int | None, str | None]:
+    """Acquire a short-lived distributed ResourceWriteLease for *target*, returning ``(holder_nid, fencing_token, err)``."""
+    try:
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+    except ImportError:
+        return None, None, None
+    try:
+        holder_nid = _local_mesh_actor_id(backend)
+        hub = get_mesh_continuity_hub()
+        granted, lease = hub.acquire_resource_lease(
+            target.project_id,
+            target.rel_path,
+            holder_nid,
+            ttl_s=ttl_s,
+            reason=f"mesh_tool:{canon}"[:128],
+        )
+        if not granted:
+            return (
+                None,
+                None,
+                f"Error: {canon} is write-locked by {lease.holder_node_id} (scope={lease.scope}, fencing_token={lease.fencing_token})",
+            )
+        return holder_nid, int(lease.fencing_token), None
+    except Exception as exc:
+        return None, None, f"Error acquiring mesh write lease for {canon}: {exc}"
+
+
+def _release_mesh_write_lease(
+    target: MeshTarget,
+    holder_nid: str | None,
+    fencing_token: int | None,
+) -> None:
+    if not holder_nid or fencing_token is None:
+        return
+    with contextlib.suppress(Exception):
+        from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
+
+        get_mesh_continuity_hub().release_resource_lease(
+            target.project_id,
+            target.rel_path,
+            holder_nid,
+            fencing_token=fencing_token,
+        )
+
+
 def mesh_write(uri: str, content: str) -> str:
     """Write a file on a paired mesh computer enforcing read-before-edit on existing files."""
+    lease_holder: str | None = None
+    lease_tok: int | None = None
+    target_for_release: MeshTarget | None = None
     try:
         backend, target, canon = _mesh_backend(uri, write=True)
         if not target.rel_path:
             return f"Error: mesh write URI must include a file path: {uri!r}"
+        target_for_release = target
         mref = _MeshMachineRef(backend.machine_id)
         exists = False
         try:
@@ -626,15 +703,24 @@ def mesh_write(uri: str, content: str) -> str:
             state = check_fresh(mref, canon, before_bytes)
             if state != FRESH:
                 return stale_message(canon, state)
+        lease_holder, lease_tok, lease_err = _acquire_mesh_write_lease(backend, target, canon)
+        if lease_err is not None:
+            return lease_err
         from openprogram.state.store.snapshot.checkpoint.helpers import (
             checkpoint_after_mesh_edit,
             checkpoint_before_mesh_edit,
         )
 
         checkpoint_before_mesh_edit(canon, before_bytes)
-        backend.write_file(target.rel_path, content)
+        if lease_tok is not None and _supports_fencing_token(backend.write_file):
+            backend.write_file(target.rel_path, content, fencing_token=lease_tok)
+        else:
+            backend.write_file(target.rel_path, content)
     except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         return f"Error writing {uri}: {exc}"
+    finally:
+        if target_for_release is not None:
+            _release_mesh_write_lease(target_for_release, lease_holder, lease_tok)
 
     payload = content.encode("utf-8")
     checkpoint_after_mesh_edit(
@@ -657,10 +743,14 @@ def mesh_edit(
     """Edit a file on a paired mesh computer enforcing read-before-edit freshness."""
     if old_string == new_string:
         return "Error: old_string and new_string are identical — nothing to change"
+    lease_holder: str | None = None
+    lease_tok: int | None = None
+    target_for_release: MeshTarget | None = None
     try:
         backend, target, canon = _mesh_backend(uri, write=True)
         if not target.rel_path:
             return f"Error: mesh edit URI must include a file path: {uri!r}"
+        target_for_release = target
         mref = _MeshMachineRef(backend.machine_id)
         if hasattr(backend, "read_file_result"):
             res = backend.read_file_result(target.rel_path)
@@ -689,15 +779,24 @@ def mesh_edit(
                 "Add surrounding context to make it unique, or set replace_all=true."
             )
         assert match.new_text is not None
+        lease_holder, lease_tok, lease_err = _acquire_mesh_write_lease(backend, target, canon)
+        if lease_err is not None:
+            return lease_err
         from openprogram.state.store.snapshot.checkpoint.helpers import (
             checkpoint_after_mesh_edit,
             checkpoint_before_mesh_edit,
         )
 
         checkpoint_before_mesh_edit(canon, cur_bytes)
-        backend.write_file(target.rel_path, match.new_text)
+        if lease_tok is not None and _supports_fencing_token(backend.write_file):
+            backend.write_file(target.rel_path, match.new_text, fencing_token=lease_tok)
+        else:
+            backend.write_file(target.rel_path, match.new_text)
     except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         return f"Error editing {uri}: {exc}"
+    finally:
+        if target_for_release is not None:
+            _release_mesh_write_lease(target_for_release, lease_holder, lease_tok)
 
     new_payload = match.new_text.encode("utf-8")
     checkpoint_after_mesh_edit(
@@ -710,6 +809,212 @@ def mesh_edit(
     _emit(canon, "edit")
     replaced = match.count
     return f"Edited {canon} ({replaced} replacement{'s' if replaced != 1 else ''}{match.note()})"
+
+
+def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
+    """Apply multi-file add/update/delete patch targeting ``mesh://<node>/<project>/<path>`` URIs."""
+    from .apply_patch import _add_content, _apply_hunks_to_text, _MAX_WRITE_BYTES
+
+    if not sections:
+        return "Error: empty patch"
+    for _op, raw_path, _body in sections:
+        if raw_path and not is_mesh_uri(raw_path):
+            return f"Error: mesh_apply_patch requires mesh:// URI, got {raw_path!r}"
+
+    drafts: dict[str, Optional[str]] = {}
+    originals: dict[str, Optional[bytes]] = {}
+    targets: dict[str, tuple[MeshExecutionBackend, MeshTarget]] = {}
+    order: list[str] = []
+    errors: list[str] = []
+
+    try:
+        for op, raw_path, body in sections:
+            if not raw_path:
+                errors.append("Error: empty mesh path in patch")
+                continue
+            backend, target, canon = _mesh_backend(raw_path, write=True)
+            if not target.rel_path:
+                errors.append(f"Error: mesh patch target must include a file path: {canon}")
+                continue
+            targets[canon] = (backend, target)
+            if canon not in order:
+                order.append(canon)
+            mref = _MeshMachineRef(backend.machine_id)
+            if canon not in originals:
+                exists = False
+                try:
+                    info = backend.stat_file(target.rel_path)
+                    exists = bool(info.get("exists", True))
+                    if exists and info.get("is_dir"):
+                        errors.append(f"Error: {canon} is a directory, not a file")
+                        continue
+                except FileNotFoundError:
+                    exists = False
+                if not exists:
+                    originals[canon] = None
+                    drafts[canon] = None
+                else:
+                    if hasattr(backend, "read_file_result"):
+                        res = backend.read_file_result(target.rel_path)
+                        if bool(res.get("truncated")):
+                            errors.append(f"Error: refusing to patch truncated remote file {canon} (> 256 KiB limit)")
+                            continue
+                        cur_text = str(res.get("content") or "")
+                        expected_b = res.get("bytes")
+                        cur_bytes = cur_text.encode("utf-8", "replace")
+                        if isinstance(expected_b, int) and expected_b != len(cur_bytes):
+                            errors.append(f"Error: refusing to patch DLP-redacted or binary remote file {canon}")
+                            continue
+                    else:
+                        cur_text = backend.read_file(target.rel_path)
+                        cur_bytes = cur_text.encode("utf-8", "replace")
+                    originals[canon] = cur_bytes
+                    drafts[canon] = cur_text
+
+            if op == "add":
+                if drafts[canon] is not None:
+                    errors.append(f"Error: Add File target already exists: {canon}")
+                else:
+                    added = _add_content(body)
+                    if len(added.encode("utf-8")) > _MAX_WRITE_BYTES:
+                        errors.append(f"Error: {canon} exceeds max write size {_MAX_WRITE_BYTES} bytes")
+                    else:
+                        drafts[canon] = added
+            elif op == "update":
+                if drafts[canon] is None:
+                    errors.append(f"Error: Update File target not found: {canon}")
+                    continue
+                original = originals[canon]
+                if original is not None:
+                    state = check_fresh(mref, canon, original)
+                    if state != FRESH:
+                        errors.append(stale_message(canon, state))
+                        continue
+                new_text, err, _, _ = _apply_hunks_to_text(drafts[canon] or "", body, canon)
+                if err:
+                    errors.append(err)
+                elif len(new_text.encode("utf-8")) > _MAX_WRITE_BYTES:
+                    errors.append(f"Error: {canon} exceeds max write size {_MAX_WRITE_BYTES} bytes")
+                else:
+                    drafts[canon] = new_text
+            elif op == "delete":
+                if drafts[canon] is None:
+                    errors.append(f"Error: Delete File target not found: {canon}")
+                else:
+                    original = originals[canon]
+                    if original is not None:
+                        state = check_fresh(mref, canon, original)
+                        if state != FRESH:
+                            errors.append(stale_message(canon, state))
+                            continue
+                    drafts[canon] = None
+            else:
+                errors.append(f"Error: unknown op {op!r} for {canon}")
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        return f"Error applying mesh patch: {exc}"
+
+    if errors:
+        return "\n".join(errors)
+
+    from openprogram.state.store.snapshot.checkpoint.helpers import (
+        checkpoint_after_mesh_edit,
+        checkpoint_before_mesh_edit,
+    )
+
+    results: list[str] = []
+    committed: list[str] = []
+    pending_before: str | None = None
+    acquired_leases: list[tuple[MeshTarget, str, int]] = []
+    tokens_by_canon: dict[str, int] = {}
+    try:
+        for canon in sorted(order):
+            backend, target = targets[canon]
+            holder_nid, ftok, lease_err = _acquire_mesh_write_lease(backend, target, canon)
+            if lease_err is not None:
+                return lease_err
+            if holder_nid and ftok is not None:
+                acquired_leases.append((target, holder_nid, ftok))
+                tokens_by_canon[canon] = ftok
+        for canon in order:
+            backend, target = targets[canon]
+            mref = _MeshMachineRef(backend.machine_id)
+            text = drafts[canon]
+            orig = originals[canon]
+            ftok = tokens_by_canon.get(canon)
+            if text is None:
+                if orig is not None:
+                    checkpoint_before_mesh_edit(canon, orig)
+                    pending_before = canon
+                    if ftok is not None and _supports_fencing_token(backend.delete_file):
+                        backend.delete_file(target.rel_path, fencing_token=ftok)
+                    else:
+                        backend.delete_file(target.rel_path)
+                    committed.append(canon)
+                    pending_before = None
+                    checkpoint_after_mesh_edit(
+                        canon,
+                        before_bytes=orig,
+                        after_bytes=None,
+                        operation="delete",
+                    )
+                    _emit(canon, "delete")
+                    results.append(f"Deleted {canon}")
+                continue
+            payload = text.encode("utf-8")
+            checkpoint_before_mesh_edit(canon, orig)
+            pending_before = canon
+            if ftok is not None and _supports_fencing_token(backend.write_file):
+                backend.write_file(target.rel_path, text, fencing_token=ftok)
+            else:
+                backend.write_file(target.rel_path, text)
+            committed.append(canon)
+            pending_before = None
+            op_kind = "create" if orig is None else "modify"
+            checkpoint_after_mesh_edit(
+                canon,
+                before_bytes=orig,
+                after_bytes=payload,
+                operation=op_kind,
+            )
+            mark_seen(mref, canon, payload)
+            _emit(canon, "add" if orig is None else "update")
+            results.append(f"{'Added' if orig is None else 'Updated'} {canon}")
+    except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
+        if pending_before is not None:
+            orig_p = originals[pending_before]
+            checkpoint_after_mesh_edit(
+                pending_before,
+                before_bytes=orig_p,
+                after_bytes=orig_p,
+                operation="modify" if orig_p is not None else "delete",
+            )
+        rollback_errors: list[str] = []
+        for prev_canon in reversed(committed):
+            prev_backend, prev_target = targets[prev_canon]
+            prev_orig = originals[prev_canon]
+            prev_mref = _MeshMachineRef(prev_backend.machine_id)
+            prev_tok = tokens_by_canon.get(prev_canon)
+            try:
+                if prev_orig is None:
+                    if prev_tok is not None and _supports_fencing_token(prev_backend.delete_file):
+                        prev_backend.delete_file(prev_target.rel_path, fencing_token=prev_tok)
+                    else:
+                        prev_backend.delete_file(prev_target.rel_path)
+                else:
+                    if prev_tok is not None and _supports_fencing_token(prev_backend.write_file):
+                        prev_backend.write_file(prev_target.rel_path, prev_orig.decode("utf-8", "replace"), fencing_token=prev_tok)
+                    else:
+                        prev_backend.write_file(prev_target.rel_path, prev_orig.decode("utf-8", "replace"))
+                    mark_seen(prev_mref, prev_canon, prev_orig)
+            except Exception as rb_exc:
+                rollback_errors.append(f"{prev_canon}: {rb_exc}")
+        if rollback_errors:
+            return f"Error: mesh patch failed ({exc}); rollback incomplete ({'; '.join(rollback_errors)})"
+        return f"Error: mesh patch failed and rolled back cleanly: {exc}"
+    finally:
+        for lease_target, holder_nid, ftok in acquired_leases:
+            _release_mesh_write_lease(lease_target, holder_nid, ftok)
+    return "\n".join(results)
 
 
 def mesh_list_dir(uri: str, show_hidden: bool = False) -> str:
@@ -886,6 +1191,7 @@ __all__ = [
     "grep",
     "is_mesh_uri",
     "list_dir",
+    "mesh_apply_patch",
     "mesh_edit",
     "mesh_glob",
     "mesh_grep",

@@ -6,17 +6,24 @@ import atexit
 from collections import OrderedDict
 import contextlib
 from dataclasses import asdict, dataclass
+import fnmatch
 import hashlib
+import ipaddress
+import json
 import logging
 import math
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import struct
 import threading
 import time
 from typing import Any, Callable, Sequence
+import urllib.error
+import urllib.parse
+import urllib.request
 
 _log = logging.getLogger(__name__)
 
@@ -35,6 +42,64 @@ _SKIP_DIRS = frozenset({
     "build",
     ".next",
 })
+
+def load_ignore_matcher(root: Path) -> Callable[[str, bool], bool]:
+    """Load ``.gitignore`` / ``.ignore`` patterns under *root* returning ``is_ignored(rel_posix, is_dir)``."""
+    rules: list[tuple[bool, bool, bool, str]] = []
+    for fname in (".gitignore", ".ignore"):
+        fp = Path(root) / fname
+        try:
+            if not fp.is_file() or fp.is_symlink():
+                continue
+            raw = fp.read_text(encoding="utf-8", errors="replace")[:262_144]
+        except OSError:
+            continue
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            neg = False
+            if s.startswith("!") and len(s) > 1:
+                neg = True
+                s = s[1:].strip()
+            dir_only = s.endswith("/")
+            if dir_only:
+                s = s[:-1]
+            anchored = s.startswith("/")
+            if anchored:
+                s = s.lstrip("/")
+            if not s:
+                continue
+            rules.append((neg, dir_only, anchored, s))
+            if len(rules) >= 512:
+                break
+        if len(rules) >= 512:
+            break
+
+    if not rules:
+        return lambda _rel, _is_dir: False
+
+    def _is_ignored(rel_posix: str, is_dir: bool) -> bool:
+        rel = rel_posix.strip("/")
+        if not rel:
+            return False
+        base = rel.rsplit("/", 1)[-1]
+        ignored = False
+        for neg, dir_only, anchored, pat in rules:
+            if dir_only and not is_dir:
+                # Files inside an ignored directory are still matched by ancestor prefix check below.
+                target_parts = rel.split("/")[:-1]
+                matched = any(fnmatch.fnmatchcase(p, pat) for p in target_parts)
+            elif anchored or "/" in pat:
+                matched = fnmatch.fnmatchcase(rel, pat) or (is_dir and rel == pat)
+            else:
+                matched = fnmatch.fnmatchcase(base, pat) or fnmatch.fnmatchcase(rel, pat)
+            if matched:
+                ignored = not neg
+        return ignored
+
+    return _is_ignored
+
 
 _SUPPORTED_SUFFIXES = {
     ".py": "python",
@@ -453,7 +518,7 @@ def _try_tree_sitter_extract(
 
 
 class LocalSemanticCodeEmbedder:
-    """Zero-dependency local dense semantic code embedder with concept & subword hashing."""
+    """Zero-dependency local dense semantic code embedder with concept, bigram & subword hashing."""
 
     model_name = "local-code-v1"
 
@@ -471,9 +536,15 @@ class LocalSemanticCodeEmbedder:
         vec = [0.0] * self.dim
         tokens = _tokenize_identifier(text)
         seen_concepts: set[str] = set()
-        for tok in tokens:
+        for pos, tok in enumerate(tokens):
             idx, sign = self._hash_feature(f"tok:{tok}")
             vec[idx % self.dim] += sign * 2.0
+            if pos + 1 < len(tokens):
+                idx_b, sign_b = self._hash_feature(f"bg:{tok}_{tokens[pos + 1]}")
+                vec[idx_b % self.dim] += sign_b * 1.15
+            if tok in {"def", "class", "async", "import", "from", "function", "struct", "impl", "trait"} and pos + 1 < len(tokens):
+                idx_r, sign_r = self._hash_feature(f"role:{tok}:{tokens[pos + 1]}")
+                vec[idx_r % self.dim] += sign_r * 1.8
             if len(tok) >= 3:
                 for i in range(len(tok) - 2):
                     idx_g, sign_g = self._hash_feature(f"ng3:{tok[i:i + 3]}")
@@ -496,6 +567,289 @@ class LocalSemanticCodeEmbedder:
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         return [self.embed_text(t) for t in texts]
+
+
+def _l2_normalize(vec: Sequence[float]) -> list[float]:
+    clean = [float(x) if math.isfinite(float(x)) else 0.0 for x in vec]
+    norm_sq = sum(v * v for v in clean)
+    if norm_sq <= 0.0:
+        return clean
+    inv = 1.0 / math.sqrt(norm_sq)
+    return [v * inv for v in clean]
+
+
+_MAX_EMBED_RESPONSE_BYTES = 8 * 1024 * 1024
+_SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        raise urllib.error.HTTPError(newurl, code, f"redirect {code} blocked", headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _is_disallowed_embed_ip(ip_obj: Any, *, allow_private: bool) -> bool:
+    if (
+        ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+        or ip_obj.is_reserved
+    ):
+        return True
+    if not allow_private and (ip_obj.is_private or ip_obj.is_loopback):
+        return True
+    return False
+
+
+class DenseCodeEmbeddingClient:
+    """Thread-safe neural code embedding client with LRU vector cache, SSRF guard & circuit-breaker."""
+
+    def __init__(
+        self,
+        *,
+        endpoint_url: str,
+        api_key: str = "",
+        model: str = "text-embedding-3-small",
+        fmt: str = "openai",
+        timeout_s: float = 4.0,
+        max_cache: int = 4096,
+    ) -> None:
+        self.endpoint_url = str(endpoint_url or "").strip()
+        self.api_key = str(api_key or "").strip()
+        self.model = str(model or "text-embedding-3-small").strip()
+        self.fmt = str(fmt or "openai").strip().lower()
+        self.timeout_s = max(0.5, float(timeout_s))
+        self.model_name = f"dense:{self.fmt}:{self.model}"
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._max_cache = max(64, int(max_cache))
+        self._cooldown_until = 0.0
+
+    def _cache_get(self, key: str) -> list[float] | None:
+        with self._lock:
+            vec = self._cache.get(key)
+            if vec is not None:
+                self._cache.move_to_end(key)
+                return list(vec)
+        return None
+
+    def _cache_put(self, key: str, vec: list[float]) -> None:
+        with self._lock:
+            self._cache[key] = list(vec)
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._max_cache:
+                self._cache.popitem(last=False)
+
+    def _validate_endpoint_ssrf(self, url: str) -> None:
+        parsed = urllib.parse.urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").strip().strip("[]")
+        if scheme not in {"http", "https"} or not host:
+            raise ValueError(f"unsupported embedding endpoint URL: {url!r}")
+        allow_private_env = os.environ.get("OPENPROGRAM_EMBEDDING_ALLOW_PRIVATE", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        allow_private = (self.fmt == "ollama") or allow_private_env
+        if scheme == "http" and not allow_private and host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("plaintext http:// embedding endpoint forbidden for non-local hosts")
+        try:
+            ip_lit = ipaddress.ip_address(host)
+            if _is_disallowed_embed_ip(ip_lit, allow_private=allow_private):
+                raise ValueError(f"blocked embedding endpoint IP: {host}")
+            return
+        except ValueError as exc:
+            if "blocked" in str(exc):
+                raise
+        infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+        if not infos:
+            raise ValueError(f"failed to resolve embedding endpoint host: {host!r}")
+        for info in infos:
+            ip_str = str(info[4][0]).split("%", 1)[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if _is_disallowed_embed_ip(ip_obj, allow_private=allow_private):
+                raise ValueError(f"embedding endpoint host {host!r} resolved to blocked IP {ip_str}")
+
+    def _post_json(self, url: str, body: dict[str, Any]) -> dict[str, Any]:
+        self._validate_endpoint_ssrf(url)
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.api_key:
+            if self.fmt == "gemini":
+                headers["x-goog-api-key"] = self.api_key
+            else:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout_s) as resp:  # noqa: S310
+            raw = resp.read(_MAX_EMBED_RESPONSE_BYTES + 1)
+            if len(raw) > _MAX_EMBED_RESPONSE_BYTES:
+                raise ValueError("embedding response exceeded 8 MiB cap")
+            return json.loads(raw.decode("utf-8"))
+
+    def _embed_uncached_batch(self, batch: list[str]) -> list[list[float]]:
+        if not batch:
+            return []
+        if self.fmt == "ollama":
+            data = self._post_json(self.endpoint_url, {"model": self.model, "input": batch})
+            raw_vecs = data.get("embeddings")
+            if isinstance(raw_vecs, list) and len(raw_vecs) == len(batch):
+                return [_l2_normalize(v) for v in raw_vecs]
+            if isinstance(data.get("embedding"), list) and len(batch) == 1:
+                return [_l2_normalize(data["embedding"])]
+            raise ValueError("unexpected Ollama embedding response schema")
+        if self.fmt == "gemini":
+            out: list[list[float]] = []
+            for text in batch:
+                data = self._post_json(
+                    self.endpoint_url,
+                    {"model": f"models/{self.model}", "content": {"parts": [{"text": text[:8000]}]}},
+                )
+                emb = (data.get("embedding") or {}).get("values")
+                if not isinstance(emb, list) or not emb:
+                    raise ValueError("unexpected Gemini embedding response schema")
+                out.append(_l2_normalize(emb))
+            return out
+        data = self._post_json(
+            self.endpoint_url,
+            {"model": self.model, "input": [t[:8000] for t in batch]},
+        )
+        rows = data.get("data")
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            raise ValueError("unexpected OpenAI embedding response schema")
+        rows_sorted = sorted(rows, key=lambda r: int(r.get("index", 0)))
+        return [_l2_normalize(r["embedding"]) for r in rows_sorted]
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        now = time.monotonic()
+        with self._lock:
+            if now < self._cooldown_until:
+                return []
+        results: list[list[float] | None] = [None] * len(texts)
+        missing_idx: list[int] = []
+        missing_texts: list[str] = []
+        missing_keys: list[str] = []
+        for idx, raw_text in enumerate(texts):
+            clean = str(raw_text or "")
+            ck = hashlib.sha256(f"{self.model_name}\x00{clean}".encode("utf-8")).hexdigest()
+            hit = self._cache_get(ck)
+            if hit is not None:
+                results[idx] = hit
+            else:
+                missing_idx.append(idx)
+                missing_texts.append(clean)
+                missing_keys.append(ck)
+
+        if missing_texts:
+            try:
+                for start in range(0, len(missing_texts), 32):
+                    chunk = missing_texts[start : start + 32]
+                    vecs = self._embed_uncached_batch(chunk)
+                    if len(vecs) != len(chunk):
+                        raise ValueError("embedding count mismatch")
+                    for j, vec in enumerate(vecs):
+                        orig_i = missing_idx[start + j]
+                        results[orig_i] = vec
+                        self._cache_put(missing_keys[start + j], vec)
+            except Exception:
+                with self._lock:
+                    self._cooldown_until = time.monotonic() + 120.0
+                _log.debug("dense embedding provider failed; tripping 120s cooldown", exc_info=True)
+                return []
+
+        return [v for v in results if v is not None] if all(r is not None for r in results) else []
+
+
+def resolve_configured_embed_fn() -> tuple[str, Callable[[Sequence[str]], list[list[float]]]] | None:
+    """Return ``(model_name, embed_fn)`` when an external neural embedding provider is configured."""
+    raw_url = os.environ.get("OPENPROGRAM_EMBEDDING_URL", "").strip()
+    provider = os.environ.get("OPENPROGRAM_EMBEDDING_PROVIDER", "").strip().lower()
+    api_key = os.environ.get("OPENPROGRAM_EMBEDDING_API_KEY", "").strip()
+    raw_model = os.environ.get("OPENPROGRAM_EMBEDDING_MODEL", "").strip()
+    fmt = os.environ.get("OPENPROGRAM_EMBEDDING_FORMAT", "").strip().lower()
+
+    if not raw_url and not provider:
+        return None
+
+    if not raw_url:
+        if provider == "openai":
+            api_key = api_key or os.environ.get("OPENAI_API_KEY", "").strip()
+            if not api_key:
+                return None
+            base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+            raw_url = f"{base}/embeddings"
+            fmt = fmt or "openai"
+            raw_model = raw_model or "text-embedding-3-small"
+        elif provider == "gemini":
+            api_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
+            if not api_key:
+                return None
+            raw_model = raw_model or "text-embedding-004"
+            if not _SAFE_MODEL_NAME_RE.fullmatch(raw_model) or ".." in raw_model:
+                return None
+            safe_model = urllib.parse.quote(raw_model, safe="")
+            raw_url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:embedContent"
+            fmt = fmt or "gemini"
+        elif provider == "ollama":
+            raw_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/") + "/api/embed"
+            fmt = fmt or "ollama"
+            raw_model = raw_model or "nomic-embed-text"
+        else:
+            return None
+
+    if not fmt:
+        low_u = raw_url.lower()
+        if "generativelanguage.googleapis.com" in low_u or ":embedcontent" in low_u:
+            fmt = "gemini"
+        elif "/api/embed" in low_u:
+            fmt = "ollama"
+        else:
+            fmt = "openai"
+
+    eff_model = raw_model or ("nomic-embed-text" if fmt == "ollama" else ("text-embedding-004" if fmt == "gemini" else "text-embedding-3-small"))
+    if not _SAFE_MODEL_NAME_RE.fullmatch(eff_model) or ".." in eff_model:
+        return None
+    client = DenseCodeEmbeddingClient(endpoint_url=raw_url, api_key=api_key, model=eff_model, fmt=fmt)
+    return client.model_name, client.embed_texts
+
+
+_DEFAULT_LOCAL_EMBEDDER = LocalSemanticCodeEmbedder()
+
+
+def default_semantic_embed_text_fn() -> Callable[[str], list[float]]:
+    """Return a lazy single-text semantic embedder preserving vector-space identity."""
+    lock = threading.Lock()
+    state: dict[str, Any] = {"resolved": False, "configured": None}
+
+    def _get_configured() -> tuple[str, Callable[[Sequence[str]], list[list[float]]]] | None:
+        if state["resolved"]:
+            return state["configured"]
+        with lock:
+            if not state["resolved"]:
+                state["configured"] = resolve_configured_embed_fn()
+                state["resolved"] = True
+            return state["configured"]
+
+    class _LazyEmbedder:
+        @property
+        def embedding_model_id(self) -> str:
+            cfg = _get_configured()
+            return cfg[0] if cfg is not None else _DEFAULT_LOCAL_EMBEDDER.model_name
+
+        def __call__(self, text: str) -> list[float]:
+            cfg = _get_configured()
+            if cfg is not None:
+                vecs = cfg[1]([text])
+                return vecs[0] if vecs and vecs[0] else []
+            return _DEFAULT_LOCAL_EMBEDDER.embed_text(text)
+
+    return _LazyEmbedder()
 
 
 def _pack_vector(vec: Sequence[float]) -> bytes:
@@ -934,79 +1288,179 @@ class RepoCodeIndex:
         embed_fn: Callable[[Sequence[str]], Sequence[Sequence[float]]] | None = None,
     ) -> None:
         self.root = Path(root).resolve()
-        self._embed_fn = embed_fn
         self._embedder = LocalSemanticCodeEmbedder()
-        self._embedding_model_name = (
-            f"custom:{getattr(embed_fn, '__qualname__', 'fn')}:{id(embed_fn)}"
-            if embed_fn is not None
-            else self._embedder.model_name
-        )
+        if embed_fn is not None:
+            self._embed_fn = embed_fn
+            self._embedding_model_name = f"custom:{getattr(embed_fn, '__qualname__', 'fn')}:{id(embed_fn)}"
+        else:
+            configured = resolve_configured_embed_fn()
+            if configured is not None:
+                self._embedding_model_name, self._embed_fn = configured
+            else:
+                self._embed_fn = None
+                self._embedding_model_name = self._embedder.model_name
+        repo_hash = hashlib.sha256(str(self.root).encode("utf-8")).hexdigest()[:16]
+        self._repo_hash = repo_hash
         if db_path is None:
             from openprogram.state.paths import get_state_dir
 
-            repo_hash = hashlib.sha256(str(self.root).encode("utf-8")).hexdigest()[:16]
             self.db_path = get_state_dir() / "repo_index" / f"{repo_hash}.sqlite"
         else:
             self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._closed = False
         self._in_use = 0
         self._close_pending = False
         self._last_refresh_at = 0.0
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS indexed_files (
-                    relpath TEXT PRIMARY KEY,
-                    mtime_ns INTEGER NOT NULL,
-                    size INTEGER NOT NULL,
-                    lang TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS symbols (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    relpath TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    qualname TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    line INTEGER NOT NULL,
-                    end_line INTEGER,
-                    signature TEXT NOT NULL DEFAULT ''
-                );
-                CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
-                CREATE INDEX IF NOT EXISTS idx_symbols_relpath ON symbols(relpath);
-                CREATE TABLE IF NOT EXISTS imports (
-                    relpath TEXT NOT NULL,
-                    target TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_imports_target ON imports(target);
-                CREATE TABLE IF NOT EXISTS call_edges (
-                    caller TEXT NOT NULL,
-                    callee TEXT NOT NULL,
-                    relpath TEXT NOT NULL,
-                    line INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calls_caller ON call_edges(caller);
-                CREATE INDEX IF NOT EXISTS idx_calls_callee ON call_edges(callee);
-                CREATE TABLE IF NOT EXISTS symbol_chunks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    relpath TEXT NOT NULL,
-                    qualname TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    line INTEGER NOT NULL,
-                    end_line INTEGER,
-                    docstring TEXT NOT NULL DEFAULT '',
-                    snippet TEXT NOT NULL DEFAULT '',
-                    vector_blob BLOB NOT NULL,
-                    embedding_model TEXT NOT NULL DEFAULT 'local-code-v1'
-                );
-                CREATE INDEX IF NOT EXISTS idx_chunks_relpath ON symbol_chunks(relpath);
-                """
-            )
+
+        from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
+        is_pg = configured_relational_dialect() == "postgres"
+        self._rel: Any = None
+        t_files = self._tbl_for(is_pg, "indexed_files")
+        t_syms = self._tbl_for(is_pg, "symbols")
+        t_imps = self._tbl_for(is_pg, "imports")
+        t_calls = self._tbl_for(is_pg, "call_edges")
+        t_chunks = self._tbl_for(is_pg, "symbol_chunks")
+        id_col = "BIGSERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        int64_type = "BIGINT" if is_pg else "INTEGER"
+        blob_type = "BYTEA" if is_pg else "BLOB"
+        idx_prefix = f"ci_{self._repo_hash}_" if is_pg else "idx_"
+        schema_sql = f"""
+            CREATE TABLE IF NOT EXISTS {t_files} (
+                relpath TEXT PRIMARY KEY,
+                mtime_ns {int64_type} NOT NULL,
+                size {int64_type} NOT NULL,
+                lang TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS {t_syms} (
+                id {id_col},
+                relpath TEXT NOT NULL,
+                name TEXT NOT NULL,
+                qualname TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                line {int64_type} NOT NULL,
+                end_line {int64_type},
+                signature TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_name ON {t_syms}(name);
+            CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_relpath ON {t_syms}(relpath);
+            CREATE TABLE IF NOT EXISTS {t_imps} (
+                relpath TEXT NOT NULL,
+                target TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS {idx_prefix}imports_target ON {t_imps}(target);
+            CREATE TABLE IF NOT EXISTS {t_calls} (
+                caller TEXT NOT NULL,
+                callee TEXT NOT NULL,
+                relpath TEXT NOT NULL,
+                line {int64_type} NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS {idx_prefix}calls_caller ON {t_calls}(caller);
+            CREATE INDEX IF NOT EXISTS {idx_prefix}calls_callee ON {t_calls}(callee);
+            CREATE TABLE IF NOT EXISTS {t_chunks} (
+                id {id_col},
+                relpath TEXT NOT NULL,
+                qualname TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                line {int64_type} NOT NULL,
+                end_line {int64_type},
+                docstring TEXT NOT NULL DEFAULT '',
+                snippet TEXT NOT NULL DEFAULT '',
+                vector_blob {blob_type} NOT NULL,
+                embedding_model TEXT NOT NULL DEFAULT 'local-code-v1'
+            );
+            CREATE INDEX IF NOT EXISTS {idx_prefix}chunks_relpath ON {t_chunks}(relpath);
+        """
+        self._has_fts5 = False
+        self._has_pgvector = False
+        if is_pg:
+            self._rel = open_relational_store("code_index", self.db_path)
+            self._conn = self._rel
+            with self._lock:
+                self._rel.executescript(schema_sql)
+                with contextlib.suppress(Exception):
+                    self._rel.execute(
+                        f"CREATE INDEX IF NOT EXISTS {idx_prefix}symbols_tok_gin "
+                        f"ON {t_syms} USING GIN (to_tsvector('simple', replace(replace(replace("
+                        f"coalesce(name,'') || ' ' || coalesce(qualname,'') || ' ' || coalesce(relpath,'') "
+                        f"|| ' ' || coalesce(signature,''), '_', ' '), '.', ' '), '/', ' ')))"
+                    )
+                with contextlib.suppress(Exception):
+                    has_ext = self._rel.fetchone("SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1")
+                    if has_ext is not None:
+                        self._rel.execute(f"ALTER TABLE {t_chunks} ADD COLUMN IF NOT EXISTS vector_pg vector")
+                        self._has_pgvector = True
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, isolation_level=None)
+            self._conn.row_factory = sqlite3.Row
+            with self._lock:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA busy_timeout=5000")
+                self._conn.executescript(schema_sql)
+                with contextlib.suppress(sqlite3.OperationalError):
+                    fts_cols = {
+                        str(r[1])
+                        for r in self._conn.execute("PRAGMA table_info(symbols_fts)").fetchall()
+                    }
+                    if fts_cols and "tokens" not in fts_cols:
+                        self._conn.execute("DROP TABLE IF EXISTS symbols_fts")
+                    self._conn.execute(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts "
+                        "USING fts5(relpath UNINDEXED, name, qualname, signature, tokens, tokenize='porter unicode61')"
+                    )
+                    self._has_fts5 = True
+                    has_fts_rows = self._conn.execute("SELECT 1 FROM symbols_fts LIMIT 1").fetchone() is not None
+                    if not has_fts_rows:
+                        sym_rows = self._conn.execute(
+                            f"SELECT relpath, name, qualname, signature FROM {t_syms}"
+                        ).fetchall()
+                        if sym_rows:
+                            self._conn.execute("BEGIN IMMEDIATE")
+                            try:
+                                self._conn.executemany(
+                                    "INSERT INTO symbols_fts (relpath, name, qualname, signature, tokens) "
+                                    "VALUES (?, ?, ?, ?, ?)",
+                                    [
+                                        (
+                                            r["relpath"],
+                                            r["name"],
+                                            r["qualname"],
+                                            r["signature"],
+                                            " ".join(
+                                                _tokenize_identifier(
+                                                    f"{r['name']} {r['qualname']} {r['relpath']} {r['signature']}"
+                                                )
+                                            ),
+                                        )
+                                        for r in sym_rows
+                                    ],
+                                )
+                                self._conn.execute("COMMIT")
+                            except Exception:
+                                self._conn.execute("ROLLBACK")
+                                raise
+
+    def _tbl_for(self, is_pg: bool, base: str) -> str:
+        return f"ci_{self._repo_hash}_{base}" if is_pg else base
+
+    def _tbl(self, base: str) -> str:
+        return f"ci_{self._repo_hash}_{base}" if self._rel is not None else base
+
+    @contextlib.contextmanager
+    def _tx(self):
+        if self._rel is not None:
+            with self._rel.transaction():
+                yield
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
 
     @contextlib.contextmanager
     def _borrow(self):
@@ -1047,6 +1501,7 @@ class RepoCodeIndex:
 
     def _iter_source_files(self, *, max_files: int, max_bytes: int) -> list[tuple[str, Path, str, int, int]]:
         found: list[tuple[str, Path, str, int, int]] = []
+        ignore_fn = load_ignore_matcher(self.root)
         for dirpath, dirnames, filenames in os.walk(self.root, followlinks=False):
             kept_dirs: list[str] = []
             for d in sorted(dirnames):
@@ -1054,6 +1509,12 @@ class RepoCodeIndex:
                     continue
                 dp = Path(dirpath) / d
                 if dp.is_symlink():
+                    continue
+                try:
+                    d_rel = dp.relative_to(self.root).as_posix()
+                    if ignore_fn(d_rel, True):
+                        continue
+                except ValueError:
                     continue
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
@@ -1107,24 +1568,32 @@ class RepoCodeIndex:
             return _extract_c_java(relpath, text, lang)
         return [], [], []
 
-    def _embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+    def _embed_texts_with_model(self, texts: Sequence[str]) -> tuple[list[list[float]], str]:
         if not texts:
-            return []
+            return [], self._embedding_model_name
         if self._embed_fn is not None:
             try:
                 raw = self._embed_fn(texts)
             except Exception:
-                _log.warning("custom embed_fn failed; degrading to lexical/graph ranking", exc_info=True)
-                return []
-            out: list[list[float]] = []
-            for row in raw:
-                vec: list[float] = []
-                for x in row:
-                    val = float(x)
-                    vec.append(val if math.isfinite(val) else 0.0)
-                out.append(vec)
-            return out
-        return self._embedder.embed_texts(texts)
+                _log.warning("custom embed_fn failed; degrading ranking", exc_info=True)
+                raw = []
+            if len(raw) == len(texts):
+                out: list[list[float]] = []
+                for row in raw:
+                    vec: list[float] = []
+                    for x in row:
+                        val = float(x)
+                        vec.append(val if math.isfinite(val) else 0.0)
+                    out.append(vec)
+                return out, self._embedding_model_name
+            if self._embedding_model_name.startswith("dense:"):
+                return self._embedder.embed_texts(texts), self._embedder.model_name
+            return [], self._embedding_model_name
+        return self._embedder.embed_texts(texts), self._embedder.model_name
+
+    def _embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        vectors, _model = self._embed_texts_with_model(texts)
+        return vectors
 
     def _build_chunk_rows(
         self,
@@ -1143,8 +1612,7 @@ class RepoCodeIndex:
         except OSError:
             src_text = ""
         chunk_specs = _extract_symbol_chunks_for_text(rel, src_text, lang, syms)
-        vectors = self._embed_texts([c[6] for c in chunk_specs])
-        model_name = self._embedding_model_name
+        vectors, model_name = self._embed_texts_with_model([c[6] for c in chunk_specs])
         return [
             (
                 rel,
@@ -1161,15 +1629,23 @@ class RepoCodeIndex:
         ]
 
     def _delete_relpath_locked(self, rel: str) -> bool:
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
+        t_chunks = self._tbl("symbol_chunks")
         existed = self._conn.execute(
-            "SELECT 1 FROM indexed_files WHERE relpath = ? LIMIT 1",
+            f"SELECT 1 FROM {t_files} WHERE relpath = ? LIMIT 1",
             (rel,),
         ).fetchone() is not None
-        self._conn.execute("DELETE FROM symbols WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM imports WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM call_edges WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM indexed_files WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_files} WHERE relpath = ?", (rel,))
+        if self._has_fts5:
+            with contextlib.suppress(sqlite3.OperationalError):
+                self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
         return existed
 
     def _upsert_parsed_locked(
@@ -1183,33 +1659,76 @@ class RepoCodeIndex:
         calls: list[tuple[str, str, int]],
         chunk_rows: Sequence[tuple[Any, ...]] | None = None,
     ) -> None:
-        self._conn.execute("DELETE FROM symbols WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM imports WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM call_edges WHERE relpath = ?", (rel,))
-        self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
+        t_chunks = self._tbl("symbol_chunks")
+        self._conn.execute(f"DELETE FROM {t_syms} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_imps} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_calls} WHERE relpath = ?", (rel,))
+        self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
+        if self._has_fts5:
+            with contextlib.suppress(sqlite3.OperationalError):
+                self._conn.execute("DELETE FROM symbols_fts WHERE relpath = ?", (rel,))
         if syms:
             self._conn.executemany(
-                "INSERT INTO symbols (relpath, name, qualname, kind, line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO {t_syms} (relpath, name, qualname, kind, line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature) for s in syms],
             )
+            if self._has_fts5:
+                with contextlib.suppress(sqlite3.OperationalError):
+                    self._conn.executemany(
+                        "INSERT INTO symbols_fts (relpath, name, qualname, signature, tokens) VALUES (?, ?, ?, ?, ?)",
+                        [
+                            (
+                                s.relpath,
+                                s.name,
+                                s.qualname,
+                                s.signature,
+                                " ".join(
+                                    _tokenize_identifier(f"{s.name} {s.qualname} {s.relpath} {s.signature}")
+                                ),
+                            )
+                            for s in syms
+                        ],
+                    )
             if chunk_rows is None:
                 chunk_rows = self._build_chunk_rows(rel, self.root / rel, lang, syms)
             if chunk_rows:
-                self._conn.executemany(
-                    "INSERT INTO symbol_chunks (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    chunk_rows,
-                )
+                if self._has_pgvector:
+                    pg_rows = [
+                        (
+                            *cr,
+                            (
+                                "[" + ",".join(f"{float(v):.6f}" for v in _unpack_vector(cr[7])) + "]"
+                                if cr[7]
+                                else None
+                            ),
+                        )
+                        for cr in chunk_rows
+                    ]
+                    self._conn.executemany(
+                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model, vector_pg) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::vector)",
+                        pg_rows,
+                    )
+                else:
+                    self._conn.executemany(
+                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        chunk_rows,
+                    )
         if imps:
-            self._conn.executemany("INSERT INTO imports (relpath, target) VALUES (?, ?)", [(rel, t) for t in imps])
+            self._conn.executemany(f"INSERT INTO {t_imps} (relpath, target) VALUES (?, ?)", [(rel, t) for t in imps])
         if calls:
             self._conn.executemany(
-                "INSERT INTO call_edges (caller, callee, relpath, line) VALUES (?, ?, ?, ?)",
+                f"INSERT INTO {t_calls} (caller, callee, relpath, line) VALUES (?, ?, ?, ?)",
                 [(caller, callee, rel, line) for caller, callee, line in calls],
             )
         self._conn.execute(
-            """
-            INSERT INTO indexed_files (relpath, mtime_ns, size, lang) VALUES (?, ?, ?, ?)
+            f"""
+            INSERT INTO {t_files} (relpath, mtime_ns, size, lang) VALUES (?, ?, ?, ?)
             ON CONFLICT(relpath) DO UPDATE SET mtime_ns = excluded.mtime_ns, size = excluded.size, lang = excluded.lang
             """,
             (rel, mtime_ns, size, lang),
@@ -1219,10 +1738,11 @@ class RepoCodeIndex:
         """Incrementally index modified/added files and prune deleted files."""
         files = self._iter_source_files(max_files=max_files, max_bytes=max_bytes)
         disk_map = {rel: (path, lang, mtime_ns, size) for rel, path, lang, mtime_ns, size in files}
+        t_files = self._tbl("indexed_files")
         with self._lock:
             existing_rows = {
                 str(r["relpath"]): (int(r["mtime_ns"]), int(r["size"]))
-                for r in self._conn.execute("SELECT relpath, mtime_ns, size FROM indexed_files").fetchall()
+                for r in self._conn.execute(f"SELECT relpath, mtime_ns, size FROM {t_files}").fetchall()
             }
         stale_rels = set(existing_rows) - set(disk_map)
         parsed_updates: list[tuple[str, str, int, int, list[RepoSymbol], list[str], list[tuple[str, str, int]], list[tuple[Any, ...]]]] = []
@@ -1238,18 +1758,13 @@ class RepoCodeIndex:
         reindexed = 0
         removed = 0
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
+            with self._tx():
                 for old_rel in stale_rels:
                     self._delete_relpath_locked(old_rel)
                     removed += 1
                 for rel, lang, mtime_ns, size, syms, imps, calls, chunk_rows in parsed_updates:
                     self._upsert_parsed_locked(rel, lang, mtime_ns, size, syms, imps, calls, chunk_rows=chunk_rows)
                     reindexed += 1
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
             self._last_refresh_at = time.monotonic()
         if reindexed or removed:
             invalidate_repo_map_for_root(self.root)
@@ -1268,70 +1783,74 @@ class RepoCodeIndex:
             return {"reindexed": 0, "skipped": 0, "removed": 0, "cached": 1}
         return self.refresh(max_files=max_files, max_bytes=max_bytes)
 
-    def refresh_file(self, file_path: Path | str, *, max_bytes: int = 1_000_000) -> str:
-        """Surgically re-index or remove a single mutated workspace file."""
+    def _prepare_file_update(
+        self,
+        file_path: Path | str,
+        *,
+        max_bytes: int = 1_000_000,
+    ) -> tuple[
+        str,
+        str | None,
+        tuple[str, int, int, list[RepoSymbol], list[str], list[tuple[str, str, int]], list[tuple[Any, ...]]] | None,
+    ]:
+        """Resolve *file_path* within ``self.root`` and parse symbols/imports/calls outside ``self._lock``."""
         raw_path = Path(file_path)
         try:
             abs_path = raw_path if raw_path.is_absolute() else (self.root / raw_path)
             resolved_root = self.root
             resolved_parent = abs_path.parent.resolve()
             if not (resolved_parent == resolved_root or resolved_parent.is_relative_to(resolved_root)):
-                return "ignored"
+                return "ignored", None, None
             rel = (resolved_parent / abs_path.name).relative_to(resolved_root).as_posix()
         except Exception:
-            return "ignored"
+            return "ignored", None, None
         parts = Path(rel).parts
         if any(part in _SKIP_DIRS or part.startswith(".") for part in parts[:-1]):
-            return "ignored"
+            return "ignored", None, None
         lang = _SUPPORTED_SUFFIXES.get(abs_path.suffix.lower())
         if lang is None:
+            return "ignored", None, None
+
+        try:
+            is_sym = abs_path.is_symlink()
+            exists = abs_path.exists()
+            is_f = abs_path.is_file()
+        except OSError:
+            is_sym, exists, is_f = False, False, False
+        if is_sym or not exists or not is_f:
+            return "delete", rel, None
+        try:
+            resolved_file = abs_path.resolve()
+            if not resolved_file.is_relative_to(resolved_root):
+                return "delete", rel, None
+            st = abs_path.stat(follow_symlinks=False)
+            if st.st_size > max_bytes:
+                return "delete", rel, None
+            syms, imps, calls = self._parse_file(rel, abs_path, lang)
+            chunk_rows = self._build_chunk_rows(rel, abs_path, lang, syms)
+            return "upsert", rel, (lang, int(st.st_mtime_ns), int(st.st_size), syms, imps, calls, chunk_rows)
+        except OSError:
+            return "delete", rel, None
+
+    def refresh_file(self, file_path: Path | str, *, max_bytes: int = 1_000_000) -> str:
+        """Surgically re-index or remove a single mutated workspace file."""
+        action, rel, payload = self._prepare_file_update(file_path, max_bytes=max_bytes)
+        if action == "ignored" or rel is None:
             return "ignored"
 
         removed = False
         reindexed = False
         with self._borrow():
-            try:
-                is_sym = abs_path.is_symlink()
-                exists = abs_path.exists()
-                is_f = abs_path.is_file()
-            except OSError:
-                is_sym, exists, is_f = False, False, False
-
-            delete_only = False
-            parsed_data: tuple[int, int, list[RepoSymbol], list[str], list[tuple[str, str, int]], list[tuple[Any, ...]]] | None = None
-            if is_sym or not exists or not is_f:
-                delete_only = True
-            else:
-                try:
-                    resolved_file = abs_path.resolve()
-                    if not resolved_file.is_relative_to(resolved_root):
-                        delete_only = True
-                    else:
-                        st = abs_path.stat(follow_symlinks=False)
-                        if st.st_size > max_bytes:
-                            delete_only = True
-                        else:
-                            syms, imps, calls = self._parse_file(rel, abs_path, lang)
-                            chunk_rows = self._build_chunk_rows(rel, abs_path, lang, syms)
-                            parsed_data = (int(st.st_mtime_ns), int(st.st_size), syms, imps, calls, chunk_rows)
-                except OSError:
-                    delete_only = True
-
             with self._lock:
                 if self._closed:
                     return "ignored"
-                self._conn.execute("BEGIN IMMEDIATE")
-                try:
-                    if delete_only or parsed_data is None:
+                with self._tx():
+                    if action == "delete" or payload is None:
                         removed = self._delete_relpath_locked(rel)
                     else:
-                        mtime_ns, size_bytes, syms, imps, calls, chunk_rows = parsed_data
+                        lang, mtime_ns, size_bytes, syms, imps, calls, chunk_rows = payload
                         self._upsert_parsed_locked(rel, lang, mtime_ns, size_bytes, syms, imps, calls, chunk_rows=chunk_rows)
                         reindexed = True
-                    self._conn.execute("COMMIT")
-                except Exception:
-                    self._conn.execute("ROLLBACK")
-                    raise
                 self._last_refresh_at = time.monotonic()
         if reindexed or removed:
             invalidate_repo_map_for_root(self.root)
@@ -1340,6 +1859,70 @@ class RepoCodeIndex:
         if removed:
             return "removed"
         return "ignored"
+
+    def refresh_files(
+        self,
+        file_paths: Sequence[Path | str],
+        *,
+        max_bytes: int = 1_000_000,
+    ) -> dict[str, int]:
+        """Batch incremental re-index/removal of mutated workspace files in one transaction."""
+        deduped_paths: list[Path | str] = []
+        seen_raw: dict[str, int] = {}
+        for fp in file_paths:
+            raw = Path(fp)
+            try:
+                norm_key = str((raw.parent.resolve() / raw.name) if raw.is_absolute() else (self.root / raw).resolve())
+            except OSError:
+                norm_key = str(fp)
+            if norm_key in seen_raw:
+                deduped_paths[seen_raw[norm_key]] = fp
+            else:
+                seen_raw[norm_key] = len(deduped_paths)
+                deduped_paths.append(fp)
+
+        prepared_map: dict[
+            str,
+            tuple[
+                str,
+                str,
+                tuple[str, int, int, list[RepoSymbol], list[str], list[tuple[str, str, int]], list[tuple[Any, ...]]] | None,
+            ],
+        ] = {}
+        ignored = 0
+        for fp in deduped_paths:
+            action, rel, payload = self._prepare_file_update(fp, max_bytes=max_bytes)
+            if action == "ignored" or rel is None:
+                ignored += 1
+                continue
+            prepared_map[rel] = (action, rel, payload)
+        prepared = list(prepared_map.values())
+
+        if not prepared:
+            return {"reindexed": 0, "removed": 0, "ignored": ignored}
+
+        reindexed = 0
+        removed = 0
+        with self._borrow():
+            with self._lock:
+                if self._closed:
+                    return {"reindexed": 0, "removed": 0, "ignored": ignored + len(prepared)}
+                with self._tx():
+                    for action, rel, payload in prepared:
+                        if action == "delete" or payload is None:
+                            if self._delete_relpath_locked(rel):
+                                removed += 1
+                        else:
+                            lang, mtime_ns, size_bytes, syms, imps, calls, chunk_rows = payload
+                            self._upsert_parsed_locked(
+                                rel, lang, mtime_ns, size_bytes, syms, imps, calls, chunk_rows=chunk_rows
+                            )
+                            reindexed += 1
+                if reindexed or removed:
+                    self._last_refresh_at = time.monotonic()
+        if reindexed or removed:
+            invalidate_repo_map_for_root(self.root)
+        return {"reindexed": reindexed, "removed": removed, "ignored": ignored}
 
     def _git_head_marker(self) -> str:
         git_entry = self.root / ".git"
@@ -1373,9 +1956,10 @@ class RepoCodeIndex:
         """Deterministic SHA-256 of git HEAD + indexed file mtimes/sizes."""
         h = hashlib.sha256()
         h.update(self._git_head_marker().encode("utf-8"))
+        t_files = self._tbl("indexed_files")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT relpath, mtime_ns, size FROM indexed_files ORDER BY relpath ASC"
+                f"SELECT relpath, mtime_ns, size FROM {t_files} ORDER BY relpath ASC"
             ).fetchall()
         for r in rows:
             h.update(f"\n{r['relpath']}:{int(r['mtime_ns'])}:{int(r['size'])}".encode("utf-8"))
@@ -1497,13 +2081,17 @@ class RepoCodeIndex:
 
     def compute_pagerank(self, *, focus_paths: Sequence[str] = ()) -> dict[str, float]:
         """Compute deterministic file-level PageRank weights over indexed imports and call edges."""
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
         with self._lock:
-            file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
+            file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
             sym_rows = self._conn.execute(
-                "SELECT relpath, name, qualname, kind, line FROM symbols ORDER BY relpath ASC, line ASC"
+                f"SELECT relpath, name, qualname, kind, line FROM {t_syms} ORDER BY relpath ASC, line ASC"
             ).fetchall()
-            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
-            call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
+            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
+            call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
         files = [str(r["relpath"]) for r in file_rows]
         ranks, _ = self._compute_pagerank_from_rows(files, sym_rows, imp_rows, call_rows, focus_paths=focus_paths)
         return ranks
@@ -1525,15 +2113,19 @@ class RepoCodeIndex:
                 _REPO_MAP_CACHE.move_to_end(cache_key)
                 return cached
 
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
         with self._lock:
             file_rows = self._conn.execute(
-                "SELECT relpath FROM indexed_files ORDER BY relpath ASC"
+                f"SELECT relpath FROM {t_files} ORDER BY relpath ASC"
             ).fetchall()
             sym_rows = self._conn.execute(
-                "SELECT relpath, name, qualname, kind, line FROM symbols ORDER BY relpath ASC, line ASC"
+                f"SELECT relpath, name, qualname, kind, line FROM {t_syms} ORDER BY relpath ASC, line ASC"
             ).fetchall()
-            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
-            call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
+            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
+            call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
 
         files = [str(r["relpath"]) for r in file_rows]
         if not files:
@@ -1568,7 +2160,8 @@ class RepoCodeIndex:
     def search_symbols(self, query: str, *, kind: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         escaped = self._escape_like(query.strip())
         like = f"%{escaped}%"
-        sql = "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols WHERE (name LIKE ? ESCAPE '\\' OR qualname LIKE ? ESCAPE '\\')"
+        t_syms = self._tbl("symbols")
+        sql = f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} WHERE (name LIKE ? ESCAPE '\\' OR qualname LIKE ? ESCAPE '\\')"
         params: list[Any] = [like, like]
         if kind:
             sql += " AND kind = ?"
@@ -1605,14 +2198,18 @@ class RepoCodeIndex:
                 kind=kind,
             )
         max_results = max(1, min(int(limit), 200))
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
         with self._borrow():
             with self._lock:
-                file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
+                file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
                 all_sym_rows = self._conn.execute(
-                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols"
+                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms}"
                 ).fetchall()
-                imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
-                call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
+                imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
+                call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
 
         sym_rows = [r for r in all_sym_rows if str(r["kind"]) == kind] if kind else all_sym_rows
         if not sym_rows:
@@ -1717,13 +2314,16 @@ class RepoCodeIndex:
 
     def _ensure_chunks_current(self) -> None:
         model_name = self._embedding_model_name
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_chunks = self._tbl("symbol_chunks")
         with self._lock:
             missing = self._conn.execute(
-                """
+                f"""
                 SELECT DISTINCT f.relpath, f.lang
-                FROM indexed_files f
-                INNER JOIN symbols s ON s.relpath = f.relpath
-                LEFT JOIN symbol_chunks c ON c.relpath = f.relpath AND c.embedding_model = ?
+                FROM {t_files} f
+                INNER JOIN {t_syms} s ON s.relpath = f.relpath
+                LEFT JOIN {t_chunks} c ON c.relpath = f.relpath AND c.embedding_model = ?
                 WHERE c.id IS NULL
                 """,
                 (model_name,),
@@ -1735,7 +2335,7 @@ class RepoCodeIndex:
                 rel = str(mrow["relpath"])
                 lang = str(mrow["lang"])
                 sym_rows = self._conn.execute(
-                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols WHERE relpath = ?",
+                    f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms} WHERE relpath = ?",
                     (rel,),
                 ).fetchall()
                 syms = [
@@ -1761,19 +2361,14 @@ class RepoCodeIndex:
         if not built:
             return
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
+            with self._tx():
                 for rel, rows_to_insert in built:
-                    self._conn.execute("DELETE FROM symbol_chunks WHERE relpath = ?", (rel,))
+                    self._conn.execute(f"DELETE FROM {t_chunks} WHERE relpath = ?", (rel,))
                     self._conn.executemany(
-                        "INSERT INTO symbol_chunks (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
+                        f"INSERT INTO {t_chunks} (relpath, qualname, kind, line, end_line, docstring, snippet, vector_blob, embedding_model) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         rows_to_insert,
                     )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
 
     def semantic_search(
         self,
@@ -1787,22 +2382,97 @@ class RepoCodeIndex:
         """Search indexed symbols via 3-way Reciprocal Rank Fusion (semantic embedding + BM25 + PageRank)."""
         max_results = max(1, min(int(limit), 200))
         clean_query = str(query or "").strip()
-        q_vecs = self._embed_texts([clean_query]) if clean_query else []
+        if clean_query:
+            q_vecs, q_model = self._embed_texts_with_model([clean_query])
+        else:
+            q_vecs, q_model = [], self._embedding_model_name
         q_vec = q_vecs[0] if q_vecs else []
 
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
+        t_chunks = self._tbl("symbol_chunks")
         with self._borrow():
             self._ensure_chunks_current()
             with self._lock:
-                file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
-                all_sym_rows = self._conn.execute(
-                    "SELECT relpath, name, qualname, kind, line, end_line, signature FROM symbols"
-                ).fetchall()
-                imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
-                call_rows = self._conn.execute("SELECT relpath, callee FROM call_edges").fetchall()
-                chunk_rows = self._conn.execute(
-                    "SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM symbol_chunks WHERE embedding_model = ?",
-                    (self._embedding_model_name,),
-                ).fetchall()
+                total_sym_row = self._conn.execute(f"SELECT COUNT(*) FROM {t_syms}").fetchone()
+                total_syms = int(total_sym_row[0] if total_sym_row is not None else 0)
+                prefiltered_syms: list[Any] | None = None
+                pgv_scores: dict[tuple[str, str, int], float] = {}
+                if clean_query and total_syms > 200:
+                    fts_terms = [t for t in _tokenize_identifier(clean_query) if t.isalnum() or "_" in t][:8]
+                    if self._has_pgvector and self._rel is not None and q_vec:
+                        vec_lit = "[" + ",".join(f"{float(v):.6f}" for v in q_vec) + "]"
+                        with contextlib.suppress(Exception):
+                            pgv_rows = self._conn.execute(
+                                f"SELECT c.relpath, s.name, c.qualname, s.kind, c.line, s.end_line, s.signature, "
+                                f"1.0 - (c.vector_pg <=> ?::vector) AS cos_sim "
+                                f"FROM {t_chunks} c JOIN {t_syms} s "
+                                f"ON s.relpath = c.relpath AND s.qualname = c.qualname AND s.line = c.line "
+                                f"WHERE c.embedding_model = ? AND c.vector_pg IS NOT NULL "
+                                f"ORDER BY c.vector_pg <=> ?::vector ASC LIMIT 200",
+                                (vec_lit, q_model, vec_lit),
+                            ).fetchall()
+                            if pgv_rows:
+                                prefiltered_syms = pgv_rows
+                                for r in pgv_rows:
+                                    pgv_scores[(str(r["relpath"]), str(r["qualname"]), int(r["line"]))] = float(
+                                        r["cos_sim"] or 0.0
+                                    )
+                    if not prefiltered_syms and self._rel is not None and fts_terms:
+                        pg_query = " | ".join(re.sub(r"[^a-z0-9]", "", t) for t in fts_terms if re.sub(r"[^a-z0-9]", "", t))
+                        if pg_query:
+                            with contextlib.suppress(Exception):
+                                prefiltered_syms = self._conn.execute(
+                                    f"SELECT relpath, name, qualname, kind, line, end_line, signature "
+                                    f"FROM {t_syms} WHERE to_tsvector('simple', replace(replace(replace("
+                                    f"coalesce(name,'') || ' ' || coalesce(qualname,'') || ' ' || coalesce(relpath,'') "
+                                    f"|| ' ' || coalesce(signature,''), '_', ' '), '.', ' '), '/', ' ')) "
+                                    f"@@ to_tsquery('simple', ?) LIMIT 200",
+                                    (pg_query,),
+                                ).fetchall()
+                    elif self._has_fts5 and fts_terms:
+                        fts_query = " OR ".join(f'"{t}"' for t in fts_terms)
+                        with contextlib.suppress(sqlite3.OperationalError):
+                            prefiltered_syms = self._conn.execute(
+                                f"SELECT DISTINCT s.relpath, s.name, s.qualname, s.kind, s.line, s.end_line, s.signature "
+                                f"FROM symbols_fts f JOIN {t_syms} s ON s.relpath = f.relpath AND s.qualname = f.qualname "
+                                f"WHERE symbols_fts MATCH ? LIMIT 200",
+                                (fts_query,),
+                            ).fetchall()
+                if prefiltered_syms:
+                    all_sym_rows = prefiltered_syms
+                    cand_rels = sorted({str(r["relpath"]) for r in all_sym_rows})
+                    marks = ", ".join("?" for _ in cand_rels)
+                    file_rows = self._conn.execute(
+                        f"SELECT relpath FROM {t_files} WHERE relpath IN ({marks}) ORDER BY relpath ASC",
+                        tuple(cand_rels),
+                    ).fetchall()
+                    imp_rows = self._conn.execute(
+                        f"SELECT relpath, target FROM {t_imps} WHERE relpath IN ({marks})",
+                        tuple(cand_rels),
+                    ).fetchall()
+                    call_rows = self._conn.execute(
+                        f"SELECT relpath, callee FROM {t_calls} WHERE relpath IN ({marks})",
+                        tuple(cand_rels),
+                    ).fetchall()
+                    chunk_rows = self._conn.execute(
+                        f"SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM {t_chunks} "
+                        f"WHERE embedding_model = ? AND relpath IN ({marks})",
+                        (q_model, *cand_rels),
+                    ).fetchall()
+                else:
+                    file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
+                    all_sym_rows = self._conn.execute(
+                        f"SELECT relpath, name, qualname, kind, line, end_line, signature FROM {t_syms}"
+                    ).fetchall()
+                    imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
+                    call_rows = self._conn.execute(f"SELECT relpath, callee FROM {t_calls}").fetchall()
+                    chunk_rows = self._conn.execute(
+                        f"SELECT relpath, qualname, line, docstring, snippet, vector_blob FROM {t_chunks} WHERE embedding_model = ?",
+                        (q_model,),
+                    ).fetchall()
 
         sym_rows = [r for r in all_sym_rows if str(r["kind"]) == kind] if kind else all_sym_rows
         if not sym_rows:
@@ -1856,7 +2526,9 @@ class RepoCodeIndex:
             name_low = str(row["name"]).lower()
             qual_low = qual.lower()
             cdoc, csnip, d_vec = chunk_map.get((rel, qual, line), ("", "", []))
-            sim = _cosine_similarity(q_vec, d_vec) if q_vec and d_vec else 0.0
+            sim = pgv_scores.get((rel, qual, line))
+            if sim is None:
+                sim = _cosine_similarity(q_vec, d_vec) if q_vec and d_vec else 0.0
 
             bm25 = 0.0
             if q_tokens:
@@ -1936,9 +2608,10 @@ class RepoCodeIndex:
 
     def find_references(self, symbol: str, *, limit: int = 50) -> list[dict[str, Any]]:
         target = symbol.strip()
+        t_calls = self._tbl("call_edges")
         with self._lock:
             rows = self._conn.execute(
-                "SELECT caller, callee, relpath, line FROM call_edges WHERE callee = ? OR caller = ? ORDER BY relpath ASC, line ASC LIMIT ?",
+                f"SELECT caller, callee, relpath, line FROM {t_calls} WHERE callee = ? OR caller = ? ORDER BY relpath ASC, line ASC LIMIT ?",
                 (target, target, max(1, min(int(limit), 500))),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -1947,6 +2620,7 @@ class RepoCodeIndex:
         visited: set[str] = set()
         frontier = [symbol.strip()]
         edges: list[dict[str, Any]] = []
+        t_calls = self._tbl("call_edges")
         with self._lock:
             for _ in range(max(1, min(int(depth), 5))):
                 next_frontier: list[str] = []
@@ -1955,7 +2629,7 @@ class RepoCodeIndex:
                         continue
                     visited.add(caller)
                     rows = self._conn.execute(
-                        "SELECT caller, callee, relpath, line FROM call_edges WHERE caller = ? OR caller LIKE ? ESCAPE '\\'",
+                        f"SELECT caller, callee, relpath, line FROM {t_calls} WHERE caller = ? OR caller LIKE ? ESCAPE '\\'",
                         (caller, f"%.{self._escape_like(caller)}"),
                     ).fetchall()
                     for r in rows:
@@ -1967,6 +2641,66 @@ class RepoCodeIndex:
                 if not frontier:
                     break
         return {"root": symbol, "edges": edges, "visited": sorted(visited)}
+
+    @staticmethod
+    def merge_lsp_call_edges(
+        ast_graph: dict[str, Any],
+        lsp_edges: Sequence[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Deduplicate and merge warm LSP call-hierarchy edges onto an AST call graph."""
+        def _safe_line(val: Any) -> int:
+            try:
+                return int(val or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        merged_edges: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str, int]] = set()
+        visited: set[str] = {str(v) for v in (ast_graph.get("visited") or ()) if v}
+        if ast_graph.get("root"):
+            visited.add(str(ast_graph["root"]))
+        for raw in ast_graph.get("edges") or ():
+            if not isinstance(raw, dict):
+                continue
+            caller = str(raw.get("caller") or "").strip()
+            callee = str(raw.get("callee") or "").strip()
+            relpath = str(raw.get("relpath") or "")
+            line = _safe_line(raw.get("line"))
+            key = (caller, callee, relpath, line)
+            if not caller or not callee or key in seen:
+                continue
+            seen.add(key)
+            merged_edges.append({**raw, "source": str(raw.get("source") or "ast")})
+            visited.add(caller)
+            visited.add(callee)
+        added = 0
+        for raw in lsp_edges:
+            if not isinstance(raw, dict):
+                continue
+            caller = str(raw.get("caller") or "").strip()
+            callee = str(raw.get("callee") or "").strip()
+            relpath = str(raw.get("relpath") or "")
+            line = _safe_line(raw.get("line"))
+            key = (caller, callee, relpath, line)
+            if not caller or not callee or key in seen:
+                continue
+            seen.add(key)
+            merged_edges.append({
+                "caller": caller,
+                "callee": callee,
+                "relpath": relpath,
+                "line": line,
+                "source": "lsp",
+            })
+            visited.add(caller)
+            visited.add(callee)
+            added += 1
+        return {
+            **ast_graph,
+            "edges": merged_edges,
+            "visited": sorted(visited),
+            "lsp_enriched": added > 0,
+        }
 
     @staticmethod
     def _is_test_relpath(relpath: str) -> bool:
@@ -1992,8 +2726,12 @@ class RepoCodeIndex:
         """Compute transitive reverse-import and reverse-call impact across source and test files."""
         max_hops = max(1, min(int(depth), 6))
         limit = max(1, min(int(max_impacted), 1000))
+        t_files = self._tbl("indexed_files")
+        t_syms = self._tbl("symbols")
+        t_imps = self._tbl("imports")
+        t_calls = self._tbl("call_edges")
         with self._lock:
-            file_rows = self._conn.execute("SELECT relpath FROM indexed_files ORDER BY relpath ASC").fetchall()
+            file_rows = self._conn.execute(f"SELECT relpath FROM {t_files} ORDER BY relpath ASC").fetchall()
             files = [str(r["relpath"]) for r in file_rows]
             if not files:
                 return {
@@ -2007,9 +2745,9 @@ class RepoCodeIndex:
                     "reasons": {},
                 }
             file_set = set(files)
-            sym_rows = self._conn.execute("SELECT relpath, name, qualname FROM symbols").fetchall()
-            imp_rows = self._conn.execute("SELECT relpath, target FROM imports").fetchall()
-            call_rows = self._conn.execute("SELECT caller, callee, relpath FROM call_edges").fetchall()
+            sym_rows = self._conn.execute(f"SELECT relpath, name, qualname FROM {t_syms}").fetchall()
+            imp_rows = self._conn.execute(f"SELECT relpath, target FROM {t_imps}").fetchall()
+            call_rows = self._conn.execute(f"SELECT caller, callee, relpath FROM {t_calls}").fetchall()
 
         seeds: list[str] = []
         seen_seeds: set[str] = set()
@@ -2180,24 +2918,32 @@ def close_pooled_repo_indices() -> int:
     return closed
 
 
-def notify_repo_file_changed(file_path: str | Path) -> int:
-    """Incrementally re-index ``file_path`` across already-open pooled indices without cold spawns."""
-    try:
-        raw = Path(file_path)
-        resolved = (raw.parent.resolve() / raw.name) if raw.is_absolute() else (Path.cwd() / raw)
-    except OSError:
+def notify_repo_files_changed(file_paths: Sequence[str | Path]) -> int:
+    """Batch-refresh *file_paths* across already-open pooled indices without cold spawns."""
+    resolved_paths: list[Path] = []
+    for raw_in in file_paths:
+        try:
+            raw = Path(raw_in)
+            resolved_paths.append((raw.parent.resolve() / raw.name) if raw.is_absolute() else (Path.cwd() / raw))
+        except OSError:
+            continue
+    if not resolved_paths:
         return 0
     with _INDEX_POOL_LOCK:
         pooled = [idx for idx in _INDEX_POOL.values() if not idx._closed]
     updated = 0
     for idx in pooled:
         try:
-            res = idx.refresh_file(resolved)
-            if res in {"reindexed", "removed"}:
-                updated += 1
+            res = idx.refresh_files(resolved_paths)
+            updated += int(res.get("reindexed", 0)) + int(res.get("removed", 0))
         except Exception:
-            _log.debug("surgical repo index refresh failed for %s", file_path, exc_info=True)
+            _log.debug("batch repo index refresh failed", exc_info=True)
     return updated
+
+
+def notify_repo_file_changed(file_path: str | Path) -> int:
+    """Incrementally re-index ``file_path`` across already-open pooled indices without cold spawns."""
+    return notify_repo_files_changed([file_path])
 
 
 def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool = False) -> int:
@@ -2394,18 +3140,109 @@ def list_file_symbol_names(
     return []
 
 
+class RepoIndexWatcher:
+    """Continuous debounced ``watchfiles`` daemon refreshing ``RepoCodeIndex`` and LSP listeners."""
+
+    def __init__(
+        self,
+        repo_root: str | Path,
+        *,
+        debounce_s: float = 0.25,
+        on_files_changed: Any = None,
+    ) -> None:
+        self.repo_root = Path(repo_root).resolve()
+        self.debounce_s = max(0.05, min(5.0, float(debounce_s)))
+        self._on_files_changed = on_files_changed
+        self._stop_event: Any = None
+        self._task: Any = None
+
+    def start(self) -> Any:
+        import asyncio
+
+        if self._task is not None and not self._task.done():
+            return self._task
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run(), name=f"repo-idx-watch-{self.repo_root.name}")
+        return self._task
+
+    async def stop(self) -> None:
+        ev = self._stop_event
+        if ev is not None:
+            ev.set()
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+
+    async def _run(self) -> None:
+        import asyncio
+
+        try:
+            import watchfiles  # type: ignore[import-not-found]
+        except ImportError:
+            return
+        ignore_fn = await asyncio.to_thread(load_ignore_matcher, self.repo_root)
+        stop_ev = self._stop_event
+
+        def _watch_filter(_change: Any, path_str: str) -> bool:
+            try:
+                rel = Path(path_str).resolve().relative_to(self.repo_root).as_posix()
+            except Exception:
+                return False
+            if rel.startswith(".git/") or rel == ".git":
+                return False
+            return not ignore_fn(rel)
+
+        def _extract_changed_rels(batch: Any) -> list[str]:
+            rels: list[str] = []
+            for _kind, raw_p in batch:
+                with contextlib.suppress(Exception):
+                    rel = Path(raw_p).resolve().relative_to(self.repo_root).as_posix()
+                    if rel not in rels:
+                        rels.append(rel)
+            return rels
+
+        try:
+            async for changes in watchfiles.awatch(
+                self.repo_root,
+                watch_filter=_watch_filter,
+                debounce=int(self.debounce_s * 1000),
+                stop_event=stop_ev,
+            ):
+                changed_rels = await asyncio.to_thread(_extract_changed_rels, changes)
+                if not changed_rels:
+                    continue
+                await asyncio.to_thread(notify_repo_files_changed, self.repo_root, changed_rels)
+                if callable(self._on_files_changed):
+                    res = self._on_files_changed(list(changed_rels))
+                    if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+                        await res
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logging.getLogger(__name__).debug("RepoIndexWatcher loop stopped", exc_info=True)
+
+
 __all__ = [
+    "DenseCodeEmbeddingClient",
     "LocalSemanticCodeEmbedder",
     "RepoCodeIndex",
+    "RepoIndexWatcher",
     "RepoSymbol",
     "check_tree_sitter_syntax",
     "clear_repo_map_cache",
     "clear_tree_sitter_languages",
     "close_pooled_repo_indices",
+    "default_semantic_embed_text_fn",
     "find_symbol_span",
     "get_pooled_repo_index",
     "invalidate_repo_map_for_root",
     "list_file_symbol_names",
+    "load_ignore_matcher",
     "notify_repo_file_changed",
+    "notify_repo_files_changed",
     "register_tree_sitter_language",
+    "resolve_configured_embed_fn",
 ]

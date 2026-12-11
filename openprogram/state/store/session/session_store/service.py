@@ -86,9 +86,132 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         self._search_dirty: set[str] = set()
         self._search_deleted: set[str] = set()
         self._search_state_lock = shared.threading.Lock()
+        self._instance_id = f"ss_{shared.os.getpid()}_{id(self)}"
+        self._pubsub_sub = None
+        self._pg_registry_store = None
+        self._init_ha_coordination()
         self._load_index()
         shared.atexit.register(self._flush_index)
         shared.atexit.register(self._close_search_index)
+
+    def _init_ha_coordination(self) -> None:
+        try:
+            from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
+            if configured_relational_dialect() == "postgres":
+                reg = open_relational_store("session_registry", self.root_path / "session_registry.db", dialect="postgres")
+                with reg.transaction():
+                    reg.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS session_registry (
+                            session_id TEXT PRIMARY KEY,
+                            entry_json TEXT NOT NULL,
+                            location_path TEXT,
+                            updated_at REAL NOT NULL
+                        )
+                        """
+                    )
+                self._pg_registry_store = reg
+        except Exception as exc:
+            shared._log.debug("session_registry postgres init skipped: %s", exc)
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                self._pubsub_sub = get_state_backend_adapter().subscribe("session_store:invalidate")
+        except Exception as exc:
+            shared._log.debug("session_store pubsub subscribe skipped: %s", exc)
+
+    def _publish_remote_invalidation(self, session_id: str | None = None, *, kind: str = "index") -> None:
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if not distributed_coordination_enabled():
+                return
+            payload = shared.json.dumps(
+                {"origin": self._instance_id, "session_id": session_id, "kind": kind},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            get_state_backend_adapter().publish("session_store:invalidate", payload)
+        except Exception as exc:
+            shared._log.debug("session_store pubsub publish skipped: %s", exc)
+
+    def _drain_remote_invalidations(self) -> int:
+        sub = getattr(self, "_pubsub_sub", None)
+        if sub is None:
+            return 0
+        applied = 0
+        need_index_reload = False
+        try:
+            for _ in range(64):
+                msg = sub.get_message(timeout_s=0.0)
+                if msg is None:
+                    break
+                raw = msg.data if hasattr(msg, "data") else msg
+                if not isinstance(raw, (bytes, bytearray)):
+                    continue
+                doc = shared.json.loads(bytes(raw).decode("utf-8"))
+                if not isinstance(doc, dict) or doc.get("origin") == self._instance_id:
+                    continue
+                sid = doc.get("session_id")
+                kind = str(doc.get("kind") or "index")
+                if sid:
+                    with self._lock:
+                        self._sessions.pop(str(sid), None)
+                if kind == "locations":
+                    self._locations_read = None
+                elif kind == "index":
+                    need_index_reload = True
+                applied += 1
+        except Exception as exc:
+            shared._log.debug("session_store pubsub drain skipped: %s", exc)
+        if need_index_reload:
+            reg = getattr(self, "_pg_registry_store", None)
+            if reg is not None:
+                try:
+                    rows = reg.fetchall("SELECT session_id, entry_json, location_path FROM session_registry")
+                    rebuilt: dict[str, dict[str, shared.Any]] = {}
+                    rebuilt_locs: dict[str, str] = {}
+                    for r in rows:
+                        sid_k = str(r["session_id"] or "")
+                        if not sid_k:
+                            continue
+                        raw_entry = r["entry_json"]
+                        parsed = shared.json.loads(str(raw_entry)) if raw_entry else None
+                        if isinstance(parsed, dict):
+                            rebuilt[sid_k] = parsed
+                        loc = r["location_path"]
+                        if isinstance(loc, str) and loc:
+                            rebuilt_locs[sid_k] = loc
+                    with self._index_lock:
+                        if not self._index_dirty:
+                            self._index.clear()
+                            self._index.update(rebuilt)
+                            self._index_generation += 1
+                    with self._lock:
+                        self._locations.clear()
+                        self._locations.update(rebuilt_locs)
+                    return applied
+                except Exception as exc:
+                    shared._log.debug("session_store pg remote reload skipped: %s", exc)
+            try:
+                disk = shared.json.loads(shared.read_text_with_retry(self._index_path()))
+                if isinstance(disk, dict):
+                    rebuilt_disk = {str(k): dict(v) for k, v in disk.items() if isinstance(v, dict)}
+                    with self._index_lock:
+                        if not self._index_dirty:
+                            self._index.clear()
+                            self._index.update(rebuilt_disk)
+                            self._index_generation += 1
+            except Exception as exc:
+                shared._log.debug("session_store remote index reload skipped: %s", exc)
+        return applied
 
     def _mark_search_dirty(self, session_id: str) -> None:
         if not session_id:
@@ -493,6 +616,20 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         with self._index_lock:
             self._index_background_enabled = False
         self._flush_index()
+        sub = getattr(self, "_pubsub_sub", None)
+        if sub is not None:
+            self._pubsub_sub = None
+            try:
+                sub.close()
+            except Exception as exc:
+                shared._log.debug("session_store pubsub close skipped: %s", exc)
+        reg = getattr(self, "_pg_registry_store", None)
+        if reg is not None:
+            self._pg_registry_store = None
+            try:
+                reg.close()
+            except Exception as exc:
+                shared._log.debug("session_registry close skipped: %s", exc)
         with self._index_lock:
             # A failed atomic write leaves the cache dirty. Retain the exit
             # retry in that case instead of forgetting unsaved registry data.

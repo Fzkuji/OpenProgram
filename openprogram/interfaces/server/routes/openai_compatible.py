@@ -1609,6 +1609,135 @@ async def v1_resolve_routing_plan_async(
     )
 
 
+def _v1_rate_limit_tenant(authority: dict[str, Any] | None) -> str:
+    auth = authority if isinstance(authority, dict) else {}
+    for key in ("org_id", "workspace_id", "principal_id"):
+        val = auth.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return "default"
+
+
+def _v1_extract_total_tokens(usage_obj: Any) -> int:
+    if not isinstance(usage_obj, dict):
+        return 0
+    explicit = usage_obj.get("total_tokens")
+    if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0:
+        return explicit
+    return max(
+        0,
+        sum(
+            int(usage_obj.get(k) or 0)
+            for k in ("prompt_tokens", "completion_tokens", "input_tokens", "output_tokens")
+            if isinstance(usage_obj.get(k), int) and not isinstance(usage_obj.get(k), bool)
+        ),
+    )
+
+
+async def v1_reserve_tpm_budget_async(
+    authority: dict[str, Any] | None,
+    prompt_text: str,
+    *,
+    max_tokens_hint: Any = 512,
+) -> tuple[int, OpenAIError | None]:
+    """Pre-flight cluster TPM budget reservation before starting an upstream LLM turn."""
+    from openprogram.interfaces.server.rate_limit import get_default_rate_limiter
+
+    limiter = get_default_rate_limiter()
+    tenant = _v1_rate_limit_tenant(authority)
+    hint = 512
+    if isinstance(max_tokens_hint, int) and not isinstance(max_tokens_hint, bool) and max_tokens_hint > 0:
+        hint = min(16_384, max_tokens_hint)
+    est = max(1, (len(prompt_text) // 4) + hint)
+    verdict = await asyncio.to_thread(limiter.reserve_tpm_budget, tenant, est)
+    if verdict.limit <= 0:
+        return 0, None
+    if not verdict.allowed:
+        return 0, OpenAIError(
+            429,
+            f"TPM quota exceeded ({verdict.reason or 'tpm_exceeded'})",
+            type_="rate_limit_error",
+            code="rate_limit_exceeded",
+        )
+    return est, None
+
+
+async def v1_settle_tpm_budget_async(
+    authority: dict[str, Any] | None,
+    reserved_tokens: int,
+    actual_tokens: int = 0,
+) -> None:
+    """Reconcile a prior ``v1_reserve_tpm_budget_async`` reservation cleanly."""
+    if reserved_tokens <= 0:
+        return
+    from openprogram.interfaces.server.rate_limit import (
+        forward_usage_to_default_limiter,
+        get_default_rate_limiter,
+    )
+
+    eff_actual = max(0, int(actual_tokens))
+    if eff_actual > 0:
+        try:
+            from openprogram.operations.telemetry.metrics_export import _usage_observers
+
+            if forward_usage_to_default_limiter in _usage_observers:
+                # Usage observer already recorded actual tokens; cancel only temporary hold.
+                eff_actual = 0
+        except Exception:
+            _log.debug("usage observer inspection skipped during TPM settle", exc_info=True)
+    limiter = get_default_rate_limiter()
+    tenant = _v1_rate_limit_tenant(authority)
+    await asyncio.to_thread(limiter.settle_tpm_budget, tenant, reserved_tokens, eff_actual)
+
+
+def _extract_chunk_total_tokens(item: Any) -> int:
+    if isinstance(item, (bytes, str)):
+        raw_s = item.decode("utf-8", errors="ignore") if isinstance(item, bytes) else item
+        for line in raw_s.splitlines():
+            clean = line.strip()
+            if clean.startswith("data:"):
+                clean = clean[5:].strip()
+            if not clean or clean == "[DONE]" or "usage" not in clean:
+                continue
+            try:
+                doc = json.loads(clean)
+            except ValueError:
+                continue
+            if isinstance(doc, dict) and isinstance(doc.get("usage"), dict):
+                u = doc["usage"]
+                tot = u.get("total_tokens")
+                if isinstance(tot, int) and tot > 0:
+                    return tot
+                in_t = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+                out_t = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+                if (in_t + out_t) > 0:
+                    return in_t + out_t
+    return 0
+
+
+async def v1_with_tpm_settlement_stream(
+    chunk_iter: AsyncIterator[Any],
+    *,
+    authority: dict[str, Any] | None,
+    reserved_tokens: int,
+) -> AsyncIterator[Any]:
+    """Ensure streaming SSE routes always settle pre-flight TPM reservations on finish or cancel."""
+    settled = False
+    observed_tokens = 0
+    try:
+        async for item in chunk_iter:
+            tok = _extract_chunk_total_tokens(item)
+            if tok > observed_tokens:
+                observed_tokens = tok
+            yield item
+    finally:
+        if reserved_tokens > 0 and not settled:
+            settled = True
+            await asyncio.shield(
+                v1_settle_tpm_budget_async(authority, reserved_tokens, observed_tokens)
+            )
+
+
 def is_auto_routing_model(model: Any) -> bool:
     from openprogram.models.providers.streaming.bandit_router import is_auto_routing_alias
 
@@ -3029,9 +3158,17 @@ def register(app) -> None:
                             hit_payload,
                             headers={"X-OpenProgram-Cache": cache_lookup.header_value, **merged_headers},
                         )
+            reserved_tpm = 0
             session_id = conversation_id or await asyncio.to_thread(
                 lambda: _new_conversation(agent_id, authority=authority)
             )
+            reserved_tpm, tpm_err = await v1_reserve_tpm_budget_async(
+                authority,
+                text,
+                max_tokens_hint=body.get("max_completion_tokens") or body.get("max_tokens") or 512,
+            )
+            if tpm_err is not None:
+                raise tpm_err
             run = TurnRun(session_id)
             run.execution_id = await run_for_conversation(
                 session_id,
@@ -3042,14 +3179,17 @@ def register(app) -> None:
                 authority,
             )
         except OpenAIError as error:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return error.response(conversation_id if isinstance(conversation_id, str) else None)
         except SessionLockTimeout:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             # Reading the conversation waited out its lock: nothing started.
             return OpenAIError(503, f"conversation {conversation_id!r} is locked; try again",
                                type_="api_error", param=CONVERSATION_FIELD,
                                code="conversation_locked").response(
                 conversation_id if isinstance(conversation_id, str) else None)
         except Exception:  # noqa: BLE001 - any other failure still answers in OpenAI's shape
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             _log.exception("OpenAI-compatible request failed before its turn started")
             return OpenAIError(500, "the request could not be started", type_="api_error",
                                code="internal_error").response(
@@ -3057,19 +3197,27 @@ def register(app) -> None:
         completion_id = f"chatcmpl-{run.execution_id or uuid.uuid4().hex}"
         created = int(time.time())
         if not stream:
-            resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
-                cascade_decision=cascade_decision,
-                initial_agent_id=agent_id,
-                initial_run=run,
-                authority=authority,
-                prompt_text=text,
-                attachments=attachments or None,
-                expect_json=expect_json,
-                make_response=lambda r_obj, ag: _completion(
-                    r_obj, ag, f"chatcmpl-{r_obj.execution_id or uuid.uuid4().hex}", created, authority=authority
-                ),
-                allow_escalation=cascade_allow_escalation,
-            )
+            final_usage: Any = None
+            try:
+                resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
+                    cascade_decision=cascade_decision,
+                    initial_agent_id=agent_id,
+                    initial_run=run,
+                    authority=authority,
+                    prompt_text=text,
+                    attachments=attachments or None,
+                    expect_json=expect_json,
+                    make_response=lambda r_obj, ag: _completion(
+                        r_obj, ag, f"chatcmpl-{r_obj.execution_id or uuid.uuid4().hex}", created, authority=authority
+                    ),
+                    allow_escalation=cascade_allow_escalation,
+                )
+            finally:
+                await v1_settle_tpm_budget_async(
+                    authority,
+                    reserved_tpm,
+                    _v1_extract_total_tokens(final_usage),
+                )
             for hk, hv in budget_headers.items():
                 resp.headers[hk] = hv
             if cache_bypass and resp.status_code == 200:
@@ -3142,6 +3290,9 @@ def register(app) -> None:
             chunk_iter = v1_with_cascade_outcome_stream(
                 chunk_iter, decision=cascade_decision, run=run, t0=time.monotonic()
             )
+        chunk_iter = v1_with_tpm_settlement_stream(
+            chunk_iter, authority=authority, reserved_tokens=reserved_tpm
+        )
         return StreamingResponse(
             chunk_iter,
             media_type="text/event-stream",
@@ -3310,9 +3461,17 @@ def register(app) -> None:
                             hit_payload,
                             headers={"X-OpenProgram-Cache": cache_lookup.header_value, **merged_headers},
                         )
+            reserved_tpm = 0
             session_id = resolved_conv_id or await asyncio.to_thread(
                 lambda: _new_conversation(agent_id, authority=authority)
             )
+            reserved_tpm, tpm_err = await v1_reserve_tpm_budget_async(
+                authority,
+                text,
+                max_tokens_hint=body.get("max_output_tokens") or 512,
+            )
+            if tpm_err is not None:
+                raise tpm_err
             run = TurnRun(session_id)
             run.execution_id = await run_for_conversation(
                 session_id,
@@ -3323,8 +3482,10 @@ def register(app) -> None:
                 authority,
             )
         except OpenAIError as error:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return error.response(conversation_id if isinstance(conversation_id, str) else None)
         except SessionLockTimeout:
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             return OpenAIError(
                 503,
                 f"conversation {conversation_id!r} is locked; try again",
@@ -3333,6 +3494,7 @@ def register(app) -> None:
                 code="conversation_locked",
             ).response(conversation_id if isinstance(conversation_id, str) else None)
         except Exception:  # noqa: BLE001
+            await v1_settle_tpm_budget_async(locals().get("authority"), locals().get("reserved_tpm", 0), 0)
             _log.exception("OpenAI-compatible /v1/responses request failed before its turn started")
             return OpenAIError(
                 500, "the request could not be started", type_="api_error", code="internal_error"
@@ -3348,17 +3510,25 @@ def register(app) -> None:
                     await asyncio.to_thread(remember_response_conversation, rid, r_obj.session_id)
                 return await _response_completion(r_obj, ag, rid, created, authority=authority)
 
-            resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
-                cascade_decision=cascade_decision,
-                initial_agent_id=agent_id,
-                initial_run=run,
-                authority=authority,
-                prompt_text=text,
-                attachments=attachments or None,
-                expect_json=expect_json,
-                make_response=_make_resp,
-                allow_escalation=cascade_allow_escalation,
-            )
+            final_usage: Any = None
+            try:
+                resp, final_agent, final_usage, final_text, _ = await v1_execute_non_streaming_with_cascade(
+                    cascade_decision=cascade_decision,
+                    initial_agent_id=agent_id,
+                    initial_run=run,
+                    authority=authority,
+                    prompt_text=text,
+                    attachments=attachments or None,
+                    expect_json=expect_json,
+                    make_response=_make_resp,
+                    allow_escalation=cascade_allow_escalation,
+                )
+            finally:
+                await v1_settle_tpm_budget_async(
+                    authority,
+                    reserved_tpm,
+                    _v1_extract_total_tokens(final_usage),
+                )
             for hk, hv in budget_headers.items():
                 resp.headers[hk] = hv
             if cache_bypass and resp.status_code == 200:
@@ -3432,6 +3602,9 @@ def register(app) -> None:
             chunk_iter = v1_with_cascade_outcome_stream(
                 chunk_iter, decision=cascade_decision, run=run, t0=time.monotonic()
             )
+        chunk_iter = v1_with_tpm_settlement_stream(
+            chunk_iter, authority=authority, reserved_tokens=reserved_tpm
+        )
         return StreamingResponse(
             chunk_iter,
             media_type="text/event-stream",

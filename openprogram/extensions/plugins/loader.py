@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import importlib.metadata as md
 import json
+import os
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -403,6 +404,26 @@ def _check(p: Plugin) -> None:
     if level == "untrusted":
         p.error = "trust=untrusted; please elevate trust before enabling"
         raise PermissionError(p.error)
+    from openprogram.state.extension_supply_chain import (
+        compute_directory_sha256,
+        get_extension_supply_chain_store,
+    )
+
+    pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "strict").strip().lower() or "strict"
+    store = get_extension_supply_chain_store()
+    if store.get_pin("plugin", name) is not None and p.manifest.root:
+        root_path = Path(p.manifest.root)
+        try:
+            obs_digest = compute_directory_sha256(root_path)
+            pin_ok, pin_reason = store.verify_pin("plugin", name, obs_digest)
+        except Exception as exc:
+            pin_ok, pin_reason = False, f"plugin SHA-256 verification error: {exc}"
+        if not pin_ok:
+            if pin_mode == "warn":
+                _log.warning("plugin %s supply-chain warning: %s", name, pin_reason)
+            else:
+                p.error = pin_reason
+                raise PermissionError(pin_reason)
     ok, reason = check_compatibility(p.manifest.compatibility, _HOST_VERSION)
     if not ok:
         p.error = f"incompatible: {reason}"

@@ -257,8 +257,10 @@
   --hl-keyword: light-dark(#a626a4, #c792ea);
   --hl-string: light-dark(#3f7d3a, #a5d6a7);
   --hl-number: light-dark(#b25d00, #f7a76c);
-  --hl-comment: light-dark(#8a8a80, #7f8a8d);
+  --hl-comment: light-dark(#6b6d66, #8b949e);
   --hl-title: light-dark(#2560c9, #82aaff);
   --hl-type: light-dark(#b45309, #ffcb6b);
   --hl-attr: light-dark(#0e7490, #89ddff);
+  --hl-deletion: light-dark(#b42318, #ff7b72);
+  --hl-punct: light-dark(#57606a, #9ca3af);
 }

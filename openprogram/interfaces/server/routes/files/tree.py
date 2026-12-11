@@ -11,7 +11,15 @@ import logging
 import threading
 import time
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
+from openprogram.interfaces.server.rbac import (
+    authorize_session_request,
+    require_owner_route,
+    require_route_scope,
+    resolve_project_workspace_id,
+)
+from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 _log = logging.getLogger(__name__)
@@ -113,14 +121,20 @@ def _with_code_nodes(db, session_id: str, head_id, node_ids: list) -> list:
 
 def register(app):
     @app.get("/api/programs")
-    async def get_functions():
+    async def get_functions(request: Request):
+        _, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.interfaces.server import server as _s
         # Discovery reads and parses Program sources; off the event loop so
         # every other request keeps answering meanwhile.
         return JSONResponse(content=await asyncio.to_thread(_s._discover_functions))
 
     @app.get("/api/tools")
-    def get_tools():
+    def get_tools(request: Request):
+        _, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         """The regular (non-agentic) built-in tools — bash, file edits,
         web search, … Each carries a ``disabled`` flag so the Functions
         page can render a per-tool on/off switch: a disabled tool is
@@ -221,14 +235,20 @@ def register(app):
         save_functions_meta(data)
 
     @app.get("/api/tool-profiles")
-    def get_tool_profiles():
+    def get_tool_profiles(request: Request):
         """All profiles + which is active."""
+        _, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         data = _load_profiles()
         _ensure_defaults(data)
         return JSONResponse(content=data)
 
     @app.post("/api/tool-profiles")
-    def save_tool_profiles(body: dict = None):
+    def save_tool_profiles(request: Request, body: dict = None):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         _save_profiles(body or {})
         return JSONResponse(content={"ok": True})
 
@@ -263,8 +283,11 @@ def register(app):
         return JSONResponse(content=found["body"])
 
     @app.get("/api/sessions/{session_id}/branches/tokens")
-    async def get_branches_tokens(session_id: str):
+    async def get_branches_tokens(session_id: str, request: Request):
         """Lightweight token summary for every branch tip in this session."""
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         return await _conversation_read(session_id, _branches_tokens, session_id)
 
     def _branches_tokens(session_id: str) -> dict:
@@ -303,9 +326,13 @@ def register(app):
         return {"branches": out}
 
     @app.get("/api/sessions/{session_id}/tokens")
-    async def get_session_tokens(session_id: str, head_id: str | None = None,
+    async def get_session_tokens(session_id: str, request: Request,
+                                 head_id: str | None = None,
                                  model: str | None = None,
                                  provider: str | None = None):
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         return await _conversation_read(
             session_id, _session_tokens, session_id, head_id, model, provider)
 
@@ -347,29 +374,11 @@ def register(app):
         return stats
 
     @app.get("/api/sessions/{session_id}/context-range")
-    async def get_context_range(session_id: str, head_id: str | None = None):
-        """Node ids the next chat message's LLM call will carry as context.
-
-        That is the active branch — from root (or the most recent
-        compaction summary) up to the head — which the dispatcher loads
-        via ``get_branch`` and feeds to the context engine. The WebUI
-        dims DAG nodes outside this set so the user can see, before
-        sending, roughly how much history the next message will include.
-
-        ``nodes`` carries the per-node coverage detail the DAG's
-        coverage mode paints (dag/rendering.md §8): every id in
-        ``node_ids`` with the two degradations the context pipeline
-        applies to it.
-
-            ``in_context``  always true here — the list IS the covered set
-            ``aged``        always false: old results are no longer
-                            shortened by the render
-            ``spilled``     the node's result was written to
-                            ``large_nodes/`` and the render only cites it
-
-        Both flags come from the same functions the real render calls,
-        so the graph never guesses at semantics the backend owns.
-        """
+    async def get_context_range(session_id: str, request: Request, head_id: str | None = None):
+        """Node ids the next chat message's LLM call will carry as context."""
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         return await _conversation_read(session_id, _context_range, session_id, head_id)
 
     def _context_range(session_id: str, head_id: str | None) -> dict:
@@ -400,6 +409,7 @@ def register(app):
 
     @app.get("/api/context/draft")
     async def get_draft_context(
+        request: Request,
         provider: str = "", model: str = "", agent_id: str = "main",
         project_id: str = "",
     ):
@@ -407,6 +417,14 @@ def register(app):
         agent's system prompt and tools against the selected model, with
         the selected project's memory."""
         from openprogram.runtime.context.token_accounting import session_stats as _cs
+
+        actor, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
+        if project_id and isinstance(actor, dict) and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+            eff_ws = resolve_project_workspace_id(project_id)
+            if not authority_has_scope(actor, "chat:read", workspace_id=eff_ws):
+                return JSONResponse({"error": "forbidden"}, status_code=403)
 
         resolved_agent = agent_id or "main"
         cache_key = (resolved_agent, provider, model, project_id)
@@ -440,7 +458,7 @@ def register(app):
         return JSONResponse(content=payload)
 
     @app.get("/api/sessions/{session_id}/context")
-    async def get_session_context(session_id: str, head_id: str | None = None):
+    async def get_session_context(session_id: str, request: Request, head_id: str | None = None):
         """Per-category input-token breakdown for the session (Claude Code /context).
 
         The breakdown itself is recomputed live by
@@ -448,6 +466,9 @@ def register(app):
         ``window`` / ``basis`` triple on top of it is the same record the
         composer ring reads, so panel and ring never disagree.
         """
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         return await _conversation_read(session_id, _session_context, session_id, head_id)
 
     def _session_context(session_id: str, head_id: str | None) -> dict:
@@ -503,20 +524,29 @@ def register(app):
         return _cs.finalize_breakdown(bd, occupancy)
 
     @app.get("/api/sessions/{session_id}/dag")
-    async def get_session_dag(session_id: str):
+    async def get_session_dag(session_id: str, request: Request):
         """Full session session DAG as a TNode tree (step 8)."""
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.execution.projections.dag import build_session_dag
         return await _conversation_read(
             session_id, lambda: {"tree": build_session_dag(session_id)})
 
     @app.get("/api/programs/meta")
-    def get_programs_meta():
+    def get_programs_meta(request: Request):
+        _, _, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.programs._host.meta_storage import load_programs_meta
 
         return JSONResponse(content=load_programs_meta({"favorites": [], "folders": {}}))
 
     @app.post("/api/programs/meta")
-    def save_programs_meta(body: dict = None):
+    def save_programs_meta(request: Request, body: dict = None):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         from openprogram.programs._host.meta_storage import save_programs_meta as save
 
         save(body or {})

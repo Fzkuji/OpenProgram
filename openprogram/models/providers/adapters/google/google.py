@@ -6,9 +6,11 @@ google.generativeai package.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -51,6 +53,8 @@ from ...types import (
     Usage,
     is_reasoning_enabled,
 )
+
+_log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -107,17 +111,46 @@ def _build_config(
     if opts.get("web_search") and google_search_applies(bool(tools)):
         tools = [*(tools or []), gtypes.Tool(google_search=gtypes.GoogleSearch())]
 
-    # Thinking budget / level + thought streaming
-    # Gemini 2.5 Pro and Gemini 3 models are thinking-only and reject
-    # thinking_budget=0 with HTTP 400; omit thinking_config when off/unset on those.
     model_id_low = (getattr(model, "id", None) or "").lower()
     is_gemini_3 = "gemini-3" in model_id_low
     is_gemini_3_pro = is_gemini_3 and "-pro" in model_id_low
+    # generateContent rejects mixing built-in server tools (code_execution / url_context)
+    # with function_declarations; function tools take precedence when present.
+    can_combine_builtin = not context.tools
+
+    raw_ce = opts.get("code_execution")
+    ce_enabled = (
+        bool(raw_ce)
+        if raw_ce is not None
+        else os.environ.get("OPENPROGRAM_GEMINI_CODE_EXECUTION", "").strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    if ce_enabled and hasattr(gtypes, "ToolCodeExecution") and can_combine_builtin:
+        tools = [*(tools or []), gtypes.Tool(code_execution=gtypes.ToolCodeExecution())]
+
+    if opts.get("url_context") and hasattr(gtypes, "UrlContext") and can_combine_builtin:
+        tools = [*(tools or []), gtypes.Tool(url_context=gtypes.UrlContext())]
+
+    cu_opt = opts.get("computer_use")
+    if cu_opt and hasattr(gtypes, "ComputerUse"):
+        cu_cfg = cu_opt if isinstance(cu_opt, dict) else {}
+        cu_env = str(cu_cfg.get("environment") or "ENVIRONMENT_BROWSER")
+        cu_kw: dict[str, Any] = {"environment": cu_env}
+        excl = cu_cfg.get("excluded_predefined_functions")
+        if isinstance(excl, (list, tuple)) and excl:
+            cu_kw["excluded_predefined_functions"] = [str(x) for x in excl]
+        tools = [*(tools or []), gtypes.Tool(computer_use=gtypes.ComputerUse(**cu_kw))]
+
+    # Thinking budget / level + thought streaming
+    # Gemini 2.5 Pro and Gemini 3 models are thinking-only and reject
+    # thinking_budget=0 with HTTP 400; omit thinking_config when off/unset on those.
     supports_thinking = bool(getattr(model, "reasoning", True))
     thinking_only = "2.5-pro" in model_id_low or is_gemini_3
     raw_reasoning = opts.reasoning
     if supports_thinking and is_reasoning_enabled(raw_reasoning):
         if is_gemini_3:
+            from openprogram.models.providers.settings.thinking_spec import translate_reasoning
+
             if isinstance(raw_reasoning, bool):
                 r_key = "medium"
             elif isinstance(raw_reasoning, int):
@@ -126,18 +159,8 @@ def _build_config(
                 r_key = raw_reasoning.strip().lower()
             else:
                 r_key = "medium"
-            if is_gemini_3_pro:
-                lvl_name = "LOW" if r_key in {"minimal", "low"} else "HIGH"
-            else:
-                _level_map = {
-                    "minimal": "MINIMAL",
-                    "low": "LOW",
-                    "medium": "MEDIUM",
-                    "high": "HIGH",
-                    "xhigh": "HIGH",
-                    "max": "HIGH",
-                }
-                lvl_name = _level_map.get(r_key, "MEDIUM")
+            translated_lvl = translate_reasoning(model.provider or "google", model.id, r_key)
+            lvl_name = str(translated_lvl or ("high" if is_gemini_3_pro else "medium")).upper()
             lvl = getattr(gtypes.ThinkingLevel, lvl_name, gtypes.ThinkingLevel.HIGH if is_gemini_3_pro else gtypes.ThinkingLevel.MEDIUM)
             thinking_config: Any = gtypes.ThinkingConfig(
                 thinking_level=lvl,
@@ -200,6 +223,57 @@ _GEMINI_CACHED_CONTENTS: OrderedDict[tuple[str, str, str, str], tuple[str, float
 _GEMINI_CACHE_UNSUPPORTED: set[tuple[str, str, str]] = set()
 _MAX_GEMINI_CACHE_ENTRIES = 64
 _MIN_GEMINI_CACHE_CHARS = 16_000
+_GEMINI_CACHE_KV_NS = "gemini_cached_contents"
+
+
+def _resolve_gemini_cache_adapter() -> Any | None:
+    try:
+        from openprogram.state.backend_adapter import (
+            distributed_coordination_enabled,
+            get_state_backend_adapter,
+        )
+
+        if distributed_coordination_enabled():
+            return get_state_backend_adapter()
+    except Exception:
+        return None
+    return None
+
+
+def _kv_get_gemini_cache(adapter: Any, kv_key: str) -> tuple[str, float] | None:
+    try:
+        raw = adapter.get(_GEMINI_CACHE_KV_NS, kv_key)
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        obj = json.loads(text)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    name = str(obj.get("name") or "").strip()
+    expires_wall = obj.get("expires_at")
+    if not name or not isinstance(expires_wall, (int, float)):
+        return None
+    remaining = float(expires_wall) - time.time()
+    if remaining <= 30.0:
+        return None
+    return name, remaining
+
+
+def _kv_set_gemini_cache(adapter: Any, kv_key: str, cache_name: str, ttl_s: float) -> None:
+    try:
+        payload = json.dumps(
+            {"name": cache_name, "expires_at": time.time() + ttl_s},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        adapter.set(_GEMINI_CACHE_KV_NS, kv_key, payload, ttl_s=float(ttl_s))
+    except Exception:
+        _log.debug("gemini cache KV set skipped", exc_info=True)
 
 
 def _is_permanent_cache_unsupported_error(exc: Exception) -> bool:
@@ -282,6 +356,7 @@ async def _maybe_attach_cached_content(
     ).encode("utf-8")
     digest = hashlib.sha256(digest_src).hexdigest()[:24]
     key = (model_id, configured_origin, api_key_hash, digest)
+    kv_key = f"{hashlib.sha256(repr(key).encode('utf-8')).hexdigest()[:32]}"
     now = time.monotonic()
     with _GEMINI_CACHE_LOCK:
         hit = _GEMINI_CACHED_CONTENTS.get(key)
@@ -290,6 +365,17 @@ async def _maybe_attach_cached_content(
             cache_name = hit[0]
         else:
             cache_name = ""
+
+    adapter = _resolve_gemini_cache_adapter() if not cache_name else None
+    if not cache_name and adapter is not None:
+        kv_hit = await asyncio.to_thread(_kv_get_gemini_cache, adapter, kv_key)
+        if kv_hit is not None:
+            cache_name, remaining_s = kv_hit
+            with _GEMINI_CACHE_LOCK:
+                _GEMINI_CACHED_CONTENTS[key] = (cache_name, time.monotonic() + remaining_s)
+                _GEMINI_CACHED_CONTENTS.move_to_end(key)
+                while len(_GEMINI_CACHED_CONTENTS) > _MAX_GEMINI_CACHE_ENTRIES:
+                    _GEMINI_CACHED_CONTENTS.popitem(last=False)
 
     if not cache_name:
         from google.genai import types as gtypes
@@ -316,6 +402,9 @@ async def _maybe_attach_cached_content(
             _GEMINI_CACHED_CONTENTS.move_to_end(key)
             while len(_GEMINI_CACHED_CONTENTS) > _MAX_GEMINI_CACHE_ENTRIES:
                 _GEMINI_CACHED_CONTENTS.popitem(last=False)
+        kv_adapter = adapter or _resolve_gemini_cache_adapter()
+        if kv_adapter is not None:
+            await asyncio.to_thread(_kv_set_gemini_cache, kv_adapter, kv_key, cache_name, float(ttl_s))
 
     config.cached_content = cache_name
     config.system_instruction = None
@@ -412,6 +501,8 @@ async def stream_simple(
     usage_final = Usage()
     terminal_reason = "stop"
     grounding: Any = None
+    url_ctx: Any = None
+    last_code_exec_idx: int | None = None
 
     _signal = getattr(opts, "signal", None)
 
@@ -482,6 +573,8 @@ async def stream_simple(
                     )
                 if getattr(candidate, "grounding_metadata", None) is not None:
                     grounding = candidate.grounding_metadata
+                if getattr(candidate, "url_context_metadata", None) is not None:
+                    url_ctx = candidate.url_context_metadata
                 if not candidate.content or not candidate.content.parts:
                     continue
                 for part in candidate.content.parts:
@@ -498,14 +591,7 @@ async def stream_simple(
 
                         idx = len(content_blocks)
                         args = dict(fc.args) if fc.args else {}
-                        ts_b64: str | None = None
-                        ts_raw = getattr(part, "thought_signature", None)
-                        if ts_raw:
-                            import base64
-                            if isinstance(ts_raw, bytes):
-                                ts_b64 = base64.b64encode(ts_raw).decode("ascii")
-                            elif isinstance(ts_raw, str):
-                                ts_b64 = ts_raw
+                        ts_b64 = _retain_thought_signature(None, getattr(part, "thought_signature", None))
                         fc_id = getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:8]}_{idx}_{fc.name}"
                         tc = ToolCall(
                             type="toolCall",
@@ -519,6 +605,99 @@ async def stream_simple(
                         yield EventToolCallStart(type="toolcall_start", content_index=idx, partial=partial)
                         yield EventToolCallDelta(type="toolcall_delta", content_index=idx, delta=json.dumps(args), partial=partial)
                         yield EventToolCallEnd(type="toolcall_end", content_index=idx, tool_call=tc, partial=partial)
+                        continue
+
+                    executable_code = getattr(part, "executable_code", None)
+                    if executable_code is not None:
+                        if current_block is not None:
+                            if isinstance(current_block, TextContent):
+                                yield EventTextEnd(type="text_end", content_index=_block_index(), content=current_block.text, partial=partial)
+                            elif isinstance(current_block, ThinkingContent):
+                                yield EventThinkingEnd(type="thinking_end", content_index=_block_index(), content=current_block.thinking, partial=partial)
+                            current_block = None
+                        lang_raw = getattr(executable_code, "language", "PYTHON")
+                        lang = str(getattr(lang_raw, "value", lang_raw) or "PYTHON")
+                        code_txt = str(getattr(executable_code, "code", "") or "")
+                        ec_id = str(getattr(executable_code, "id", None) or f"ce_{uuid.uuid4().hex[:8]}")
+                        ts_b64 = _retain_thought_signature(None, getattr(part, "thought_signature", None))
+                        raw_ec = {"executable_code": {"id": ec_id, "language": lang, "code": code_txt}}
+                        if ts_b64:
+                            raw_ec["thought_signature"] = ts_b64
+                        st = ServerToolUse(
+                            type="serverToolUse",
+                            id=ec_id,
+                            name="code_execution",
+                            input={"language": lang, "code": code_txt},
+                            status="searching",
+                            raw=raw_ec,
+                        )
+                        content_blocks.append(st)
+                        last_code_exec_idx = len(content_blocks) - 1
+                        partial = partial.model_copy(update={"content": list(content_blocks)})
+                        yield EventServerToolStart(type="servertool_start", content_index=last_code_exec_idx, partial=partial)
+                        continue
+
+                    code_exec_res = getattr(part, "code_execution_result", None)
+                    if code_exec_res is not None:
+                        if current_block is not None:
+                            if isinstance(current_block, TextContent):
+                                yield EventTextEnd(type="text_end", content_index=_block_index(), content=current_block.text, partial=partial)
+                            elif isinstance(current_block, ThinkingContent):
+                                yield EventThinkingEnd(type="thinking_end", content_index=_block_index(), content=current_block.thinking, partial=partial)
+                            current_block = None
+                        outcome_raw = getattr(code_exec_res, "outcome", "")
+                        outcome = str(getattr(outcome_raw, "value", outcome_raw) or "")
+                        out_txt = str(getattr(code_exec_res, "output", "") or "")
+                        res_id = str(getattr(code_exec_res, "id", None) or "")
+                        ok = "OK" in outcome.upper()
+                        res_entry: dict[str, Any] = {"outcome": outcome, "output": out_txt}
+                        if res_id:
+                            res_entry["id"] = res_id
+                        ts_b64 = _retain_thought_signature(None, getattr(part, "thought_signature", None))
+                        if (
+                            last_code_exec_idx is not None
+                            and 0 <= last_code_exec_idx < len(content_blocks)
+                            and isinstance(content_blocks[last_code_exec_idx], ServerToolUse)
+                        ):
+                            prev_st = content_blocks[last_code_exec_idx]
+                            prev_raw = dict(prev_st.raw) if isinstance(prev_st.raw, dict) else {}
+                            prev_raw["code_execution_result"] = res_entry
+                            if ts_b64 and "thought_signature" not in prev_raw:
+                                prev_raw["thought_signature"] = ts_b64
+                            updated_st = prev_st.model_copy(
+                                update={
+                                    "status": "completed" if ok else "failed",
+                                    "results": [*list(prev_st.results or ()), res_entry],
+                                    "raw": prev_raw,
+                                }
+                            )
+                            content_blocks[last_code_exec_idx] = updated_st
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yield EventServerToolEnd(
+                                type="servertool_end",
+                                content_index=last_code_exec_idx,
+                                server_tool=updated_st,
+                                partial=partial,
+                            )
+                        else:
+                            raw_res: dict[str, Any] = {"code_execution_result": res_entry}
+                            if ts_b64:
+                                raw_res["thought_signature"] = ts_b64
+                            st = ServerToolUse(
+                                type="serverToolUse",
+                                id=res_id or f"cer_{uuid.uuid4().hex[:8]}",
+                                name="code_execution",
+                                input={},
+                                status="completed" if ok else "failed",
+                                results=[res_entry],
+                                raw=raw_res,
+                            )
+                            content_blocks.append(st)
+                            idx = len(content_blocks) - 1
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yield EventServerToolStart(type="servertool_start", content_index=idx, partial=partial)
+                            yield EventServerToolEnd(type="servertool_end", content_index=idx, server_tool=st, partial=partial)
+                        last_code_exec_idx = None
                         continue
 
                     # Handle text/thinking parts
@@ -592,6 +771,24 @@ async def stream_simple(
             elif isinstance(current_block, ThinkingContent):
                 yield EventThinkingEnd(type="thinking_end", content_index=_block_index(), content=current_block.thinking, partial=partial)
 
+        if (
+            last_code_exec_idx is not None
+            and 0 <= last_code_exec_idx < len(content_blocks)
+            and isinstance(content_blocks[last_code_exec_idx], ServerToolUse)
+        ):
+            st_open = content_blocks[last_code_exec_idx]
+            if st_open.status == "searching":
+                st_done = st_open.model_copy(update={"status": "completed"})
+                content_blocks[last_code_exec_idx] = st_done
+                partial = partial.model_copy(update={"content": list(content_blocks)})
+                yield EventServerToolEnd(
+                    type="servertool_end",
+                    content_index=last_code_exec_idx,
+                    server_tool=st_done,
+                    partial=partial,
+                )
+            last_code_exec_idx = None
+
         # One ServerToolUse per grounding query. Never a ToolCall: the
         # provider already ran the search, so it cannot flip stop_reason.
         for search in grounding_search_blocks(grounding):
@@ -601,6 +798,33 @@ async def stream_simple(
             idx = len(content_blocks) - 1
             yield EventServerToolStart(type="servertool_start", content_index=idx, partial=partial)
             yield EventServerToolEnd(type="servertool_end", content_index=idx, server_tool=server_tool, partial=partial)
+
+        raw_url_meta = getattr(url_ctx, "url_metadata", None) if url_ctx is not None else None
+        if raw_url_meta:
+            url_results = [
+                {
+                    "url": str(getattr(m, "retrieved_url", "") or ""),
+                    "status": str(
+                        getattr(getattr(m, "url_retrieval_status", None), "value", getattr(m, "url_retrieval_status", ""))
+                        or ""
+                    ),
+                }
+                for m in raw_url_meta
+            ]
+            url_tool = ServerToolUse(
+                type="serverToolUse",
+                id=f"uc_{uuid.uuid4().hex[:8]}",
+                name="url_context",
+                input={},
+                status="completed",
+                results=url_results,
+                raw={"url_metadata": url_results},
+            )
+            content_blocks.append(url_tool)
+            partial = partial.model_copy(update={"content": list(content_blocks)})
+            idx = len(content_blocks) - 1
+            yield EventServerToolStart(type="servertool_start", content_index=idx, partial=partial)
+            yield EventServerToolEnd(type="servertool_end", content_index=idx, server_tool=url_tool, partial=partial)
 
         has_tool_calls = any(isinstance(b, ToolCall) for b in content_blocks)
         stop_reason = (
@@ -648,3 +872,56 @@ async def stream_simple(
             timestamp=int(time.time() * 1000),
         )
         yield EventError(type="error", reason=stop, error=error_msg)
+
+
+async def open_gemini_live_session(
+    model_id: str = "gemini-2.5-flash-native-audio-preview-12-2025",
+    *,
+    api_key: str | None = None,
+    config: dict[str, Any] | None = None,
+) -> Any:
+    """Open an async Gemini Live bidirectional multimodal session context manager."""
+    from google import genai
+
+    eff_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    client = genai.Client(api_key=eff_key, http_options={"api_version": "v1alpha"})
+    live_cfg = dict(config or {"response_modalities": ["AUDIO"]})
+    return client.aio.live.connect(model=model_id, config=live_cfg)
+
+
+async def generate_veo_video(
+    prompt: str,
+    *,
+    model_id: str = "veo-3.0-generate-preview",
+    api_key: str | None = None,
+    config: dict[str, Any] | None = None,
+    poll_interval_s: float = 5.0,
+    timeout_s: float = 300.0,
+) -> dict[str, Any]:
+    """Generate video with Google Veo via ``client.aio.models.generate_videos`` and bounded polling."""
+    from google import genai
+
+    eff_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    client = genai.Client(api_key=eff_key)
+    op = await client.aio.models.generate_videos(
+        model=model_id,
+        prompt=str(prompt),
+        config=dict(config) if isinstance(config, dict) else None,
+    )
+    deadline = time.monotonic() + max(5.0, float(timeout_s))
+    step_s = max(0.5, min(30.0, float(poll_interval_s)))
+    while not getattr(op, "done", False):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Veo video generation timed out after {timeout_s}s")
+        await asyncio.sleep(step_s)
+        op = await client.aio.operations.get(op)
+    resp = getattr(op, "response", None) or getattr(op, "result", None)
+    raw_videos = getattr(resp, "generated_videos", None) or ()
+    videos = [
+        {
+            "uri": getattr(getattr(v, "video", None), "uri", None),
+            "mime_type": getattr(getattr(v, "video", None), "mime_type", None),
+        }
+        for v in raw_videos
+    ]
+    return {"ok": True, "model": model_id, "videos": videos}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
@@ -23,6 +24,7 @@ from openprogram.state.a2a_store import A2ATaskRecord, A2A_TERMINAL_STATES, get_
 _log = logging.getLogger(__name__)
 A2ATaskHandler = Callable[[A2ATaskRecord, dict[str, Any]], Awaitable[dict[str, Any] | str] | dict[str, Any] | str]
 _MAX_SUBSCRIBERS_PER_TASK = 32
+_A2A_CANCEL_KV_NS = "a2a_cancel"
 
 
 def _default_task_handler(rec: A2ATaskRecord, message: dict[str, Any]) -> dict[str, Any]:
@@ -92,6 +94,7 @@ class A2AService:
         self._lock = threading.Lock()
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
         self._running: dict[str, asyncio.Task[Any]] = {}
+        self._mirror_tasks: set[asyncio.Task[Any]] = set()
         self._handler: A2ATaskHandler | None = None
 
     def set_handler(self, handler: A2ATaskHandler | None) -> None:
@@ -124,6 +127,47 @@ class A2AService:
                 if not subs:
                     self._subscribers.pop(task_id, None)
 
+    def publish_status(
+        self,
+        task_id: str,
+        context_id: str,
+        text: str,
+        *,
+        state: str = "working",
+        final: bool = False,
+    ) -> None:
+        """Emit an intermediate or status event for ``task_id`` locally and over cluster LiveEventBus."""
+        status_msg = {
+            "kind": "message",
+            "role": "agent",
+            "parts": [{"kind": "text", "text": str(text or "")}],
+        }
+        ev = make_status_update_event(task_id, context_id, state, message=status_msg, final=final)
+        self._publish(task_id, ev)
+
+    def _mirror_event_to_cluster(self, task_id: str, event: dict[str, Any] | None) -> None:
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+            from openprogram.state.live_events import get_live_event_bus
+
+            if not distributed_coordination_enabled():
+                return
+            bus = get_live_event_bus()
+            ev_kind = "a2a.terminal" if event is None else "a2a.event"
+            payload = {"event": event, "terminal": event is None}
+            topic = f"a2a:{task_id}"
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                bus.publish(topic, ev_kind, payload)
+                return
+            task = asyncio.create_task(
+                asyncio.to_thread(bus.publish, topic, ev_kind, payload),
+                name=f"a2a-mirror:{task_id[:12]}",
+            )
+            self._mirror_tasks.add(task)
+            task.add_done_callback(self._mirror_tasks.discard)
+
     def _publish(self, task_id: str, event: dict[str, Any] | None) -> None:
         with self._lock:
             subs = list(self._subscribers.get(task_id, ()))
@@ -132,6 +176,7 @@ class A2AService:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 _log.debug("A2A subscriber queue full for task %s", task_id)
+        self._mirror_event_to_cluster(task_id, event)
 
     async def _deliver_push_notifications(
         self,
@@ -188,11 +233,50 @@ class A2AService:
         rec = await asyncio.to_thread(store.transition_task, rec.task_id, state="working", status_message=working_msg) or rec
         self._publish(rec.task_id, make_status_update_event(rec.task_id, rec.context_id, "working", message=working_msg, final=False))
 
+        exec_task_ref = asyncio.current_task()
+        cancel_watch_task: asyncio.Task[None] | None = None
+        resumed_remotely = False
+
+        async def _watch_remote_cancel() -> None:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if not distributed_coordination_enabled():
+                return
+            adapter = get_state_backend_adapter()
+            while True:
+                await asyncio.sleep(0.25)
+                raw = await asyncio.to_thread(adapter.get, _A2A_CANCEL_KV_NS, rec.task_id)
+                if raw is not None and exec_task_ref is not None and not exec_task_ref.done():
+                    exec_task_ref.cancel()
+                    return
+
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+            if distributed_coordination_enabled():
+                cancel_watch_task = asyncio.create_task(_watch_remote_cancel(), name=f"a2a-cancel-watch:{rec.task_id}")
+
         try:
+            from openprogram.state.trace_context import (
+                bind_trace_context,
+                new_child_span,
+                parse_traceparent,
+            )
+
             handler = self._get_handler()
-            out = handler(rec, message)
-            if inspect.isawaitable(out):
-                out = await out
+            with contextlib.ExitStack() as tp_stack:
+                parsed_tp = parse_traceparent((rec.metadata or {}).get("traceparent"))
+                if parsed_tp is not None:
+                    tp_stack.enter_context(
+                        bind_trace_context(trace_id=parsed_tp[0], span_id=parsed_tp[1])
+                    )
+                    tp_stack.enter_context(new_child_span())
+                out = handler(rec, message)
+                if inspect.isawaitable(out):
+                    out = await out
 
             if isinstance(out, str):
                 raw_parts: list[dict[str, Any]] = [{"kind": "text", "text": out}]
@@ -203,6 +287,61 @@ class A2AService:
                     "role": "agent",
                     "parts": [{"kind": "text", "text": out}],
                 }
+            elif isinstance(out, dict) and out.get("kind") == "resumed-remotely":
+                resumed_remotely = True
+                latest, _ = await asyncio.to_thread(
+                    store.get_task,
+                    rec.task_id,
+                    workspace_id=rec.workspace_id,
+                    org_id=rec.org_id,
+                    is_owner=True,
+                )
+                self._publish(rec.task_id, None)
+                return latest or rec
+            elif isinstance(out, dict) and out.get("kind") == "input-required":
+                prompt_msg = out.get("message") if isinstance(out.get("message"), dict) else {
+                    "kind": "message",
+                    "messageId": f"msg_{secrets.token_urlsafe(8)}",
+                    "role": "agent",
+                    "parts": [{"kind": "text", "text": str(out.get("text") or "Additional input required")}],
+                }
+                if isinstance(prompt_msg.get("parts"), list):
+                    safe_p_parts, p_blocked = await asyncio.to_thread(
+                        _inspect_dlp_artifact,
+                        prompt_msg["parts"],
+                        workspace_id=rec.workspace_id,
+                        org_id=rec.org_id,
+                    )
+                    if p_blocked:
+                        safe_p_parts = [{"kind": "text", "text": "dlp_blocked"}]
+                    prompt_msg = {**prompt_msg, "parts": safe_p_parts}
+                pending_wait = out.get("pending_wait") if isinstance(out.get("pending_wait"), dict) else None
+                if pending_wait is None:
+                    pmeta = prompt_msg.get("metadata") if isinstance(prompt_msg.get("metadata"), dict) else {}
+                    wid = str(out.get("wait_id") or pmeta.get("wait_id") or "").strip()
+                    sid = str(pmeta.get("session_id") or "").strip()
+                    ex_id = str(pmeta.get("execution_id") or "").strip()
+                    if wid or sid or ex_id:
+                        pending_wait = {"wait_id": wid, "session_id": sid, "execution_id": ex_id}
+                rec = await asyncio.to_thread(
+                    store.transition_task,
+                    rec.task_id,
+                    state="input-required",
+                    status_message=prompt_msg,
+                    append_history=prompt_msg,
+                    metadata_patch={"pending_wait": pending_wait} if pending_wait is not None else None,
+                ) or rec
+                ev = make_status_update_event(
+                    rec.task_id,
+                    rec.context_id,
+                    "input-required",
+                    message=prompt_msg,
+                    final=True,
+                )
+                self._publish(rec.task_id, ev)
+                await self._deliver_push_notifications(rec, rec.to_a2a_task_dict())
+                self._publish(rec.task_id, None)
+                return rec
             elif isinstance(out, dict):
                 raw_parts = list(out.get("parts") or [{"kind": "text", "text": str(out.get("text") or "")}])
                 art_name = str(out.get("name") or "agent-response")
@@ -226,6 +365,7 @@ class A2AService:
                     state="failed",
                     status_message=fail_msg,
                     append_history=fail_msg,
+                    metadata_patch={"pending_wait": None},
                 ) or rec
                 ev = make_status_update_event(rec.task_id, rec.context_id, "failed", message=fail_msg, final=True)
                 self._publish(rec.task_id, ev)
@@ -257,6 +397,7 @@ class A2AService:
                 status_message=done_msg,
                 append_history=done_msg,
                 append_artifact=artifact,
+                metadata_patch={"pending_wait": None},
             ) or rec
             self._publish(rec.task_id, make_artifact_update_event(rec.task_id, rec.context_id, artifact, last_chunk=True))
             ev = make_status_update_event(rec.task_id, rec.context_id, "completed", message=done_msg, final=True)
@@ -271,6 +412,7 @@ class A2AService:
                 rec.task_id,
                 state="canceled",
                 status_message=cancel_msg,
+                metadata_patch={"pending_wait": None},
             ) or rec
             self._publish(rec.task_id, make_status_update_event(rec.task_id, rec.context_id, "canceled", message=cancel_msg, final=True))
             self._publish(rec.task_id, None)
@@ -283,11 +425,30 @@ class A2AService:
                 rec.task_id,
                 state="failed",
                 status_message=err_msg,
+                metadata_patch={"pending_wait": None},
             ) or rec
             self._publish(rec.task_id, make_status_update_event(rec.task_id, rec.context_id, "failed", message=err_msg, final=True))
             await self._deliver_push_notifications(rec, rec.to_a2a_task_dict())
             self._publish(rec.task_id, None)
             return rec
+        finally:
+            if cancel_watch_task is not None and not cancel_watch_task.done():
+                cancel_watch_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await cancel_watch_task
+            if not resumed_remotely:
+                with contextlib.suppress(Exception):
+                    from openprogram.state.backend_adapter import (
+                        distributed_coordination_enabled,
+                        get_state_backend_adapter,
+                    )
+
+                    if distributed_coordination_enabled():
+                        await asyncio.to_thread(
+                            get_state_backend_adapter().delete,
+                            _A2A_CANCEL_KV_NS,
+                            rec.task_id,
+                        )
 
     def start_background_task(self, rec: A2ATaskRecord, message: dict[str, Any]) -> asyncio.Task[A2ATaskRecord]:
         task = asyncio.create_task(self.execute_task(rec, message), name=f"a2a-task:{rec.task_id}")
@@ -301,13 +462,29 @@ class A2AService:
         task.add_done_callback(_done)
         return task
 
-    def cancel_running_task(self, task_id: str) -> bool:
+    def _signal_cluster_cancel(self, task_id: str) -> None:
+        with contextlib.suppress(Exception):
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if distributed_coordination_enabled():
+                get_state_backend_adapter().set(_A2A_CANCEL_KV_NS, task_id, b"1", ttl_s=300.0)
+
+    def cancel_running_task(self, task_id: str, *, task_rec: Any = None) -> bool:
+        self._signal_cluster_cancel(task_id)
+        paused_cancelled = False
+        with contextlib.suppress(Exception):
+            from openprogram.interfaces.a2a.runtime_adapter import cancel_a2a_paused_turn
+
+            paused_cancelled = bool(cancel_a2a_paused_turn(task_id, task_rec=task_rec))
         with self._lock:
             task = self._running.pop(task_id, None)
         if task is not None and not task.done():
             task.cancel()
             return True
-        return False
+        return paused_cancelled
 
     def cancel_and_notify(self, task_id: str, *, context_id: str = "") -> bool:
         cancelled = self.cancel_running_task(task_id)
@@ -347,9 +524,14 @@ class A2AService:
                 msg = validate_a2a_message(params.get("message"))
             except ValueError as exc:
                 return _err(-32602, str(exc))
+            from openprogram.state.trace_context import current_traceparent
+
             ctx_id = msg.get("contextId") or (str(params["contextId"]) if params.get("contextId") else None)
             req_tid = msg.get("taskId") or (str(params["id"]) if params.get("id") else None)
-            meta = params.get("metadata") if isinstance(params.get("metadata"), dict) else {}
+            meta = dict(params.get("metadata")) if isinstance(params.get("metadata"), dict) else {}
+            active_tp = current_traceparent()
+            if active_tp and "traceparent" not in meta:
+                meta["traceparent"] = active_tp
 
             if req_tid:
                 existing, g_err = await asyncio.to_thread(
@@ -373,6 +555,7 @@ class A2AService:
                         existing.task_id,
                         state="submitted",
                         append_history=msg,
+                        metadata_patch={"traceparent": active_tp} if active_tp else None,
                     ) or existing
                 else:
                     try:
@@ -485,9 +668,12 @@ class A2AService:
                 return _err(-32001, "Task not found")
             if c_err == 409 or rec is None:
                 return _err(-32002, "Task is already in terminal state")
-            self.cancel_running_task(tid)
-            self._publish(tid, make_status_update_event(rec.task_id, rec.context_id, "canceled", final=True))
-            self._publish(tid, None)
+            with self._lock:
+                was_local = tid in self._running
+            self.cancel_running_task(tid, task_rec=rec)
+            if not was_local:
+                self._publish(tid, make_status_update_event(rec.task_id, rec.context_id, "canceled", final=True))
+                self._publish(tid, None)
             return {"jsonrpc": "2.0", "id": req_id, "result": rec.to_a2a_task_dict()}, None
 
         if method == "tasks/resubscribe":
@@ -520,6 +706,46 @@ class A2AService:
                 try:
                     yield f"data: {json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': snap_rec.to_a2a_task_dict()})}\n\n"
                     if snap_rec.state in A2A_TERMINAL_STATES:
+                        return
+                    from openprogram.state.backend_adapter import distributed_coordination_enabled
+
+                    with self._lock:
+                        is_local = rec.task_id in self._running
+                    if not is_local and distributed_coordination_enabled():
+                        from openprogram.state.live_events import get_live_event_bus
+
+                        bus = get_live_event_bus()
+                        cluster_cursor = 0
+                        idle_cycles = 0
+                        while True:
+                            batch = await asyncio.to_thread(
+                                bus.replay, f"a2a:{rec.task_id}", after_seq=cluster_cursor, limit=100,
+                            )
+                            if batch:
+                                idle_cycles = 0
+                                for seq, env in batch:
+                                    cluster_cursor = max(cluster_cursor, int(seq))
+                                    data_doc = env.get("data") if isinstance(env.get("data"), dict) else {}
+                                    if data_doc.get("terminal"):
+                                        return
+                                    ev = data_doc.get("event")
+                                    if isinstance(ev, dict):
+                                        yield f"data: {json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': ev})}\n\n"
+                            else:
+                                cur_rec, _ = await asyncio.to_thread(
+                                    store.get_task,
+                                    rec.task_id,
+                                    workspace_id=workspace_id,
+                                    org_id=org_id,
+                                    is_owner=is_owner,
+                                )
+                                if cur_rec is not None and cur_rec.state in A2A_TERMINAL_STATES:
+                                    return
+                                await asyncio.sleep(0.25)
+                                idle_cycles += 1
+                                if idle_cycles >= 60:
+                                    idle_cycles = 0
+                                    yield ": keepalive\n\n"
                         return
                     while True:
                         try:

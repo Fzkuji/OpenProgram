@@ -372,9 +372,9 @@ class SAMLServiceProvider:
             except Exception:
                 return None
         try:
-            from openprogram.state.backend_adapter import get_kv_state_adapter
+            from openprogram.state.backend_adapter import get_state_backend_adapter
 
-            return get_kv_state_adapter()
+            return get_state_backend_adapter()
         except Exception:
             return None
 
@@ -597,6 +597,34 @@ class SAMLServiceProvider:
             _log.debug("SCIM group resolution skipped for SAML", exc_info=True)
         return out
 
+    @staticmethod
+    def _is_scim_user_deactivated(
+        *,
+        external_id: str | None = None,
+        user_name: str | None = None,
+        email: str | None = None,
+        org_id: str | None = None,
+    ) -> bool:
+        try:
+            from openprogram.state import org_hierarchy
+            from openprogram.state.paths import get_state_dir
+            from openprogram.state.relational import configured_relational_dialect
+
+            if (
+                org_hierarchy._DEFAULT_HIERARCHY is not None
+                or configured_relational_dialect() == "postgres"
+                or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+            ):
+                return org_hierarchy.get_org_hierarchy_store().is_scim_user_deactivated(
+                    external_id=external_id,
+                    user_name=user_name,
+                    email=email,
+                    org_id=org_id,
+                )
+        except Exception:
+            _log.debug("SCIM deactivation check skipped for SAML", exc_info=True)
+        return False
+
     def verify_response(
         self,
         config: SAMLConfig,
@@ -753,12 +781,19 @@ class SAMLServiceProvider:
         workspace_id = ws_vals[0] if ws_vals else "default"
         email_vals = attributes.get("email") or attributes.get("mail") or []
         display = email_vals[0] if email_vals else name_id
+        resolved_email = email_vals[0] if email_vals else (name_id if "@" in name_id else None)
+        if self._is_scim_user_deactivated(
+            external_id=name_id,
+            user_name=name_id,
+            org_id=config.org_id or "default",
+        ):
+            raise SAMLVerificationError("SCIM user deactivated")
         groups = self._extract_groups(
             config,
             attributes,
             external_id=name_id,
             user_name=name_id,
-            email=email_vals[0] if email_vals else (name_id if "@" in name_id else None),
+            email=resolved_email,
         )
 
         authority = {
@@ -828,65 +863,154 @@ class SAMLServiceProvider:
             return None
         if int(payload.get("exp") or 0) <= int(self._clock()):
             return None
+        name_id = str(payload.get("saml_name_id") or "").strip() or None
+        raw_org = payload.get("org_id")
+        eff_org = str(raw_org).strip() if isinstance(raw_org, str) and raw_org.strip() else "default"
+        if self._is_scim_user_deactivated(
+            external_id=name_id,
+            user_name=name_id,
+            org_id=eff_org,
+        ):
+            return None
         return payload
 
 
+_SAML_MIGRATIONS_CACHE_NS = "saml_configs:invalidate"
+
+
 class SAMLConfigStore:
-    """Thread-safe persistent store of per-organization SAML configurations + SP engine."""
+    """Thread-safe RelationalStore (SQLite / Postgres HA) persistent store of per-org SAML configs + SP engine."""
 
     def __init__(
         self,
         *,
         state_dir: Path | str | None = None,
+        db_path: Path | str | None = None,
+        store: Any = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
+        from openprogram.state.relational import SchemaMigration, open_relational_store
+
         if state_dir is None:
             from openprogram.state.paths import get_state_dir
 
             self._state_dir = Path(get_state_dir())
         else:
             self._state_dir = Path(state_dir)
-        self._path = self._state_dir / "identity" / "saml_configs.json"
-        self._lock = threading.Lock()
+        self._legacy_json_path = self._state_dir / "identity" / "saml_configs.json"
+        self._db_path = Path(db_path) if db_path is not None else (self._state_dir / "identity" / "saml_configs.sqlite")
+        self._db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._lock = threading.RLock()
+        self._pubsub_drain_lock = threading.Lock()
+        self._pubsub_seq = 0
+        self._cache: dict[str, dict[str, Any]] = {}
+        self._migrations = (
+            SchemaMigration(
+                version=1,
+                description="create saml_configs table",
+                sql_sqlite=(
+                    "CREATE TABLE IF NOT EXISTS saml_configs ("
+                    "org_id TEXT PRIMARY KEY, "
+                    "payload_json TEXT NOT NULL, "
+                    "updated_at REAL NOT NULL);"
+                ),
+                sql_postgres=(
+                    "CREATE TABLE IF NOT EXISTS saml_configs ("
+                    "org_id TEXT PRIMARY KEY, "
+                    "payload_json TEXT NOT NULL, "
+                    "updated_at DOUBLE PRECISION NOT NULL);"
+                ),
+            ),
+        )
+        self._store = store or open_relational_store("saml_configs", self._db_path)
+        self._store.apply_migrations("saml_configs", self._migrations)
+        self._import_legacy_json_if_empty()
         self.sp = SAMLServiceProvider(clock=clock, state_dir=self._state_dir)
 
-    def _load_locked(self) -> dict[str, dict[str, Any]]:
-        if not self._path.is_file():
-            return {}
+    def close(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._store.close()
+
+    def _import_legacy_json_if_empty(self) -> None:
+        if not self._legacy_json_path.is_file():
+            return
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            row = self._store.fetchone("SELECT COUNT(*) AS cnt FROM saml_configs")
+            if row is not None and int(row["cnt"] if isinstance(row, dict) or hasattr(row, "keys") else row[0]) > 0:
+                return
+            data = json.loads(self._legacy_json_path.read_text(encoding="utf-8"))
         except Exception:
-            return {}
-        return data if isinstance(data, dict) else {}
+            return
+        if not isinstance(data, dict) or not data:
+            return
+        now = time.time()
+        with self._lock, self._store.transaction():
+            for org_id, raw in data.items():
+                if not isinstance(org_id, str) or not org_id.strip() or not isinstance(raw, dict):
+                    continue
+                encoded = json.dumps(raw, sort_keys=True)
+                self._store.execute(
+                    "INSERT INTO saml_configs (org_id, payload_json, updated_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT(org_id) DO NOTHING",
+                    (org_id.strip(), encoded, now),
+                )
 
-    def _save_locked(self, data: dict[str, dict[str, Any]]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _atomic_private_write_text(
-            self._path,
-            json.dumps(data, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
-    def put_config(self, config: SAMLConfig) -> SAMLConfig:
-        raw = config.to_dict(redact_secrets=False)
-        if config.signing_secret:
-            raw["signing_secret"] = encrypt_bytes(
-                config.signing_secret.encode("utf-8"),
-                state_dir=self._state_dir,
-                aad=f"saml:{config.org_id}".encode("utf-8"),
+    @staticmethod
+    def _publish_invalidation(org_id: str) -> None:
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
             )
-        with self._lock:
-            all_cfgs = self._load_locked()
-            all_cfgs[config.org_id] = raw
-            self._save_locked(all_cfgs)
-        return config
 
-    def get_config(self, org_id: str) -> SAMLConfig | None:
-        clean_org = org_id.strip()
-        with self._lock:
-            raw = self._load_locked().get(clean_org)
-        if not isinstance(raw, dict):
-            return None
+            if distributed_coordination_enabled():
+                get_state_backend_adapter().publish(_SAML_MIGRATIONS_CACHE_NS, org_id)
+        except Exception:
+            logging.getLogger(__name__).debug("SAML pubsub invalidation skipped", exc_info=True)
+
+    def _drain_invalidations(self) -> None:
+        try:
+            from openprogram.state.backend_adapter import (
+                distributed_coordination_enabled,
+                get_state_backend_adapter,
+            )
+
+            if not distributed_coordination_enabled():
+                return
+            all_events: list[tuple[int, Any]] = []
+            saturated = False
+            with self._pubsub_drain_lock:
+                adapter = get_state_backend_adapter()
+                for page in range(64):
+                    events = adapter.replay_since(_SAML_MIGRATIONS_CACHE_NS, self._pubsub_seq, limit=64)
+                    if not events:
+                        break
+                    last_seq = int(events[-1][0])
+                    if last_seq <= self._pubsub_seq:
+                        break
+                    self._pubsub_seq = last_seq
+                    all_events.extend(events)
+                    if len(events) < 64:
+                        break
+                else:
+                    saturated = True
+            if not all_events and not saturated:
+                return
+            with self._lock:
+                if saturated:
+                    self._cache.clear()
+                    return
+                for _seq, target_org in all_events:
+                    clean = str(target_org or "").strip()
+                    if clean == "*":
+                        self._cache.clear()
+                    elif clean:
+                        self._cache.pop(clean, None)
+        except Exception:
+            logging.getLogger(__name__).debug("SAML pubsub drain skipped", exc_info=True)
+
+    def _deserialize_config(self, clean_org: str, raw: dict[str, Any]) -> SAMLConfig:
         hydrated = dict(raw)
         sec = hydrated.get("signing_secret")
         if is_envelope(sec):
@@ -899,6 +1023,76 @@ class SAMLConfigStore:
             except Exception:
                 hydrated["signing_secret"] = ""
         return SAMLConfig.from_dict(clean_org, hydrated)
+
+    def put_config(self, config: SAMLConfig) -> SAMLConfig:
+        raw = config.to_dict(redact_secrets=False)
+        if config.signing_secret:
+            raw["signing_secret"] = encrypt_bytes(
+                config.signing_secret.encode("utf-8"),
+                state_dir=self._state_dir,
+                aad=f"saml:{config.org_id}".encode("utf-8"),
+            )
+        encoded = json.dumps(raw, sort_keys=True)
+        now = time.time()
+        clean_org = config.org_id.strip()
+        with self._lock, self._store.transaction():
+            self._store.execute(
+                "INSERT INTO saml_configs (org_id, payload_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(org_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+                (clean_org, encoded, now),
+            )
+            self._cache[clean_org] = raw
+        self._publish_invalidation(clean_org)
+        return config
+
+    def get_config(self, org_id: str) -> SAMLConfig | None:
+        clean_org = org_id.strip()
+        if not clean_org:
+            return None
+        self._drain_invalidations()
+        with self._lock:
+            raw = self._cache.get(clean_org)
+            if raw is None:
+                row = self._store.fetchone(
+                    "SELECT payload_json FROM saml_configs WHERE org_id = ?",
+                    (clean_org,),
+                )
+                if row is None:
+                    return None
+                try:
+                    raw = json.loads(str(row["payload_json"]))
+                except Exception:
+                    return None
+                if not isinstance(raw, dict):
+                    return None
+                self._cache[clean_org] = raw
+        return self._deserialize_config(clean_org, raw)
+
+    def delete_config(self, org_id: str) -> bool:
+        clean_org = org_id.strip()
+        if not clean_org:
+            return False
+        with self._lock, self._store.transaction():
+            cur = self._store.execute("DELETE FROM saml_configs WHERE org_id = ?", (clean_org,))
+            self._cache.pop(clean_org, None)
+            deleted = int(getattr(cur, "rowcount", 0) or 0) > 0
+        self._publish_invalidation(clean_org)
+        return deleted
+
+    def list_configs(self) -> list[SAMLConfig]:
+        self._drain_invalidations()
+        with self._lock:
+            rows = self._store.fetchall("SELECT org_id, payload_json FROM saml_configs ORDER BY org_id ASC")
+        out: list[SAMLConfig] = []
+        for row in rows:
+            oid = str(row["org_id"]).strip()
+            try:
+                raw = json.loads(str(row["payload_json"]))
+            except Exception:
+                continue
+            if isinstance(raw, dict):
+                out.append(self._deserialize_config(oid, raw))
+        return out
 
     def verify_session_token(self, token: str) -> dict[str, Any] | None:
         return self.sp.verify_session_token(token)

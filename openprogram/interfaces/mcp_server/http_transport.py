@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import threading
@@ -47,7 +49,27 @@ _MAX_MCP_HTTP_BODY_BYTES = 1_048_576  # 1 MiB
 _MCP_HTTP_PATHS = ("/v1/mcp", "/api/mcp/http")
 _MCP_SESSIONS_KV_NS = "mcp_http_sessions"
 _MCP_EVENTS_KV_NS = "mcp_http_events"
+_MCP_ELICIT_REQ_KV_NS = "mcp_elicit_req"
+_MCP_ELICIT_RESP_KV_NS = "mcp_elicit_resp"
+_MCP_TASK_CANCEL_KV_NS = "mcp_task_cancel"
 _MAX_REPLAY_EVENTS = 256
+_MAX_RESOURCE_SUBS_PER_SESSION = 128
+_MAX_RESOURCE_URI_CHARS = 2048
+_MAX_MCP_BATCH_SIZE = 32
+_MCP_CLIENT_REQ_KV_NS = "mcp_client_req"
+_MCP_CLIENT_RESP_KV_NS = "mcp_client_resp"
+_MCP_SESSION_PUBSUB_PREFIX = "mcp:session:"
+_MCP_RPC_PUBSUB_PREFIX = "mcp:rpc:"
+_LOG_LEVEL_SEVERITY = {
+    "debug": 0,
+    "info": 1,
+    "notice": 2,
+    "warning": 3,
+    "error": 4,
+    "critical": 5,
+    "alert": 6,
+    "emergency": 7,
+}
 
 
 @dataclass
@@ -63,6 +85,7 @@ class MCPHttpSession:
     is_wildcard: bool = False
     protocol_version: str = _MCP_PROTOCOL_VERSION
     client_capabilities: dict[str, Any] = field(default_factory=dict)
+    logging_level: str = "info"
     notifications: asyncio.Queue[Any] = field(default_factory=lambda: asyncio.Queue(maxsize=256))
 
 
@@ -121,6 +144,9 @@ class MCPHttpSessionManager:
         self._running_tasks: dict[str, asyncio.Task[Any]] = {}
         self._task_session: dict[str, str] = {}
         self._pending_elicitations: dict[str, tuple[str, asyncio.Future[dict[str, Any]], dict[str, Any] | None]] = {}
+        self._pending_client_requests: dict[str, tuple[str, str, asyncio.Future[dict[str, Any]]]] = {}
+        self._active_tool_cancels: dict[tuple[str, str], asyncio.Event] = {}
+        self._resource_subs: dict[str, set[str]] = {}
 
     def _resolve_adapter(self) -> Any | None:
         if self._adapter is not None:
@@ -144,10 +170,13 @@ class MCPHttpSessionManager:
                 evicted.append(self._sessions.pop(sid))
                 self._event_logs.pop(sid, None)
                 self._next_seq.pop(sid, None)
+                self._resource_subs.pop(sid, None)
         return evicted
 
     def _session_meta(self, sess: MCPHttpSession) -> dict[str, Any]:
         now_wall = time.time()
+        with self._lock:
+            subs = sorted(self._resource_subs.get(sess.session_id, ()))
         return {
             "session_id": sess.session_id,
             "client_id": sess.client_id,
@@ -156,7 +185,9 @@ class MCPHttpSessionManager:
             "bound_session": sess.bound_session,
             "is_wildcard": bool(sess.is_wildcard),
             "protocol_version": sess.protocol_version,
+            "logging_level": sess.logging_level,
             "client_capabilities": sess.client_capabilities,
+            "resource_subs": subs,
             "created_at": now_wall,
             "last_used_at": now_wall,
         }
@@ -182,6 +213,15 @@ class MCPHttpSessionManager:
                     self._pending_elicitations.pop(eid, None)
                     if not fut.done():
                         fut.set_result({"action": "cancel"})
+            for rid, (req_sid, _kind, fut) in list(self._pending_client_requests.items()):
+                if req_sid in sids:
+                    self._pending_client_requests.pop(rid, None)
+                    if not fut.done():
+                        fut.set_result({"error": {"code": -32002, "message": "Session closed"}})
+            for (c_sid, c_req), ev in list(self._active_tool_cancels.items()):
+                if c_sid in sids:
+                    self._active_tool_cancels.pop((c_sid, c_req), None)
+                    ev.set()
         for t in to_cancel:
             t.cancel()
         for old_sess in sessions:
@@ -202,7 +242,13 @@ class MCPHttpSessionManager:
         sid = f"mcp_{secrets.token_urlsafe(32)}"
         now = self._clock()
         ctx = MCPClientContext(client_id, mcp_client_authority(client_id))
-        service = MCPService(ctx)
+        service = MCPService(
+            ctx,
+            workspace_id=workspace_id,
+            org_id=org_id,
+            bound_session=bound_session,
+            is_wildcard=is_wildcard,
+        )
         sess = MCPHttpSession(
             session_id=sid,
             client_id=client_id,
@@ -222,6 +268,7 @@ class MCPHttpSessionManager:
                 old_sid, old_sess = self._sessions.popitem(last=False)
                 self._event_logs.pop(old_sid, None)
                 self._next_seq.pop(old_sid, None)
+                self._resource_subs.pop(old_sid, None)
                 evicted.append(old_sess)
         adapter = self._resolve_adapter()
         if adapter is not None:
@@ -277,6 +324,8 @@ class MCPHttpSessionManager:
                     popped = self._sessions.pop(sid, None)
                     self._event_logs.pop(sid, None)
                     self._next_seq.pop(sid, None)
+                    self._resource_subs.pop(sid, None)
+                    self._resource_subs.pop(sid, None)
                 if popped is not None:
                     try:
                         await popped.service.aclose()
@@ -290,17 +339,33 @@ class MCPHttpSessionManager:
 
         if sess is None:
             ctx = MCPClientContext(owner_cid, mcp_client_authority(owner_cid))
+            ws_val = remote_meta.get("workspace_id")
+            org_val = remote_meta.get("org_id")
+            bound_val = remote_meta.get("bound_session")
+            wildcard_val = bool(remote_meta.get("is_wildcard", False))
+            restored_level = str(remote_meta.get("logging_level") or "info").strip().lower()
+            if restored_level not in _LOG_LEVEL_SEVERITY:
+                restored_level = "info"
+            svc = MCPService(
+                ctx,
+                workspace_id=ws_val,
+                org_id=org_val,
+                bound_session=bound_val,
+                is_wildcard=wildcard_val,
+            )
+            svc.set_logging_level(restored_level)
             hydrated = MCPHttpSession(
                 session_id=sid,
                 client_id=owner_cid,
-                service=MCPService(ctx),
+                service=svc,
                 created_at=now,
                 last_used_at=now,
-                workspace_id=remote_meta.get("workspace_id"),
-                org_id=remote_meta.get("org_id"),
-                bound_session=remote_meta.get("bound_session"),
-                is_wildcard=bool(remote_meta.get("is_wildcard", False)),
+                workspace_id=ws_val,
+                org_id=org_val,
+                bound_session=bound_val,
+                is_wildcard=wildcard_val,
                 protocol_version=str(remote_meta.get("protocol_version") or _MCP_PROTOCOL_VERSION),
+                logging_level=restored_level,
                 client_capabilities=(
                     dict(remote_meta["client_capabilities"])
                     if isinstance(remote_meta.get("client_capabilities"), dict)
@@ -317,10 +382,14 @@ class MCPHttpSessionManager:
                 else:
                     self._sessions[sid] = hydrated
                     sess = hydrated
+                    raw_subs = remote_meta.get("resource_subs")
+                    if isinstance(raw_subs, list) and raw_subs:
+                        self._resource_subs[sid] = {str(u) for u in raw_subs if isinstance(u, str) and u.strip()}
                     while len(self._sessions) > self.max_sessions:
                         old_sid, old_sess = self._sessions.popitem(last=False)
                         self._event_logs.pop(old_sid, None)
                         self._next_seq.pop(old_sid, None)
+                        self._resource_subs.pop(old_sid, None)
                         evicted_hyd.append(old_sess)
             await self._close_evicted_sessions([s for s in evicted_hyd if s is not sess])
 
@@ -344,6 +413,7 @@ class MCPHttpSessionManager:
                     popped = self._sessions.pop(sid, None)
                     self._event_logs.pop(sid, None)
                     self._next_seq.pop(sid, None)
+                    self._resource_subs.pop(sid, None)
                 if popped is not None:
                     try:
                         await popped.service.aclose()
@@ -398,6 +468,16 @@ class MCPHttpSessionManager:
                 raise RuntimeError(f"failed to append MCP notification after CAS retries for {sid!r}")
 
             seq = await asyncio.to_thread(_append_remote)
+            pub_fn = getattr(adapter, "publish", None)
+            if callable(pub_fn):
+                with contextlib.suppress(Exception):
+                    wire_note = json.dumps(
+                        {"id": seq, "payload": note},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                    await asyncio.to_thread(pub_fn, f"{_MCP_SESSION_PUBSUB_PREFIX}{sid}", wire_note)
             with self._lock:
                 log = self._event_logs.setdefault(sid, [])
                 log.append((seq, note))
@@ -485,6 +565,7 @@ class MCPHttpSessionManager:
             sess = self._sessions.pop(sid, None)
             self._event_logs.pop(sid, None)
             self._next_seq.pop(sid, None)
+            self._resource_subs.pop(sid, None)
         if sess is None and adapter is None:
             return 404
         to_cancel: list[asyncio.Task[Any]] = []
@@ -500,6 +581,15 @@ class MCPHttpSessionManager:
                     self._pending_elicitations.pop(eid, None)
                     if not fut.done():
                         fut.set_result({"action": "cancel"})
+            for rid, (req_sid, _kind, fut) in list(self._pending_client_requests.items()):
+                if req_sid == sid:
+                    self._pending_client_requests.pop(rid, None)
+                    if not fut.done():
+                        fut.set_result({"error": {"code": -32002, "message": "Session closed"}})
+            for (c_sid, c_req), ev in list(self._active_tool_cancels.items()):
+                if c_sid == sid:
+                    self._active_tool_cancels.pop((c_sid, c_req), None)
+                    ev.set()
         for t in to_cancel:
             t.cancel()
         if sess is not None:
@@ -511,18 +601,28 @@ class MCPHttpSessionManager:
             items = list(self._sessions.values())
             running = list(self._running_tasks.values())
             elicits = list(self._pending_elicitations.values())
+            reqs = list(self._pending_client_requests.values())
+            tool_cancels = list(self._active_tool_cancels.values())
             self._sessions.clear()
             self._event_logs.clear()
             self._next_seq.clear()
             self._running_tasks.clear()
             self._task_session.clear()
             self._pending_elicitations.clear()
+            self._pending_client_requests.clear()
+            self._active_tool_cancels.clear()
+            self._resource_subs.clear()
+        for ev in tool_cancels:
+            ev.set()
         for t in running:
             if not t.done():
                 t.cancel()
         for _sid, fut, _schema in elicits:
             if not fut.done():
                 fut.set_result({"action": "cancel"})
+        for _sid, _kind, fut in reqs:
+            if not fut.done():
+                fut.set_result({"error": {"code": -32002, "message": "Server shutting down"}})
         for sess in items:
             try:
                 await sess.service.aclose()
@@ -550,6 +650,116 @@ class MCPHttpSessionManager:
             t.cancel()
             return True
         return False
+
+    async def cancel_background_task_async(self, task_id: str) -> bool:
+        if self.cancel_background_task(task_id):
+            return True
+        adapter = self._resolve_adapter()
+        if adapter is not None:
+            await asyncio.to_thread(adapter.set, _MCP_TASK_CANCEL_KV_NS, task_id, b"1", ttl_s=300.0)
+            return True
+        return False
+
+    def subscribe_resource(self, session_id: str, uri: str) -> None:
+        sid = str(session_id or "").strip()
+        target_uri = str(uri or "").strip()
+        if not sid or not target_uri or len(target_uri) > _MAX_RESOURCE_URI_CHARS:
+            raise ValueError("invalid resource uri")
+        with self._lock:
+            subs = self._resource_subs.setdefault(sid, set())
+            if target_uri not in subs and len(subs) >= _MAX_RESOURCE_SUBS_PER_SESSION:
+                raise RuntimeError("too many resource subscriptions for session")
+            subs.add(target_uri)
+
+    def unsubscribe_resource(self, session_id: str, uri: str) -> bool:
+        sid = str(session_id or "").strip()
+        target_uri = str(uri or "").strip()
+        with self._lock:
+            subs = self._resource_subs.get(sid)
+            if not subs or target_uri not in subs:
+                return False
+            subs.discard(target_uri)
+            if not subs:
+                self._resource_subs.pop(sid, None)
+            return True
+
+    def subscribed_resources(self, session_id: str) -> set[str]:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            return set(self._resource_subs.get(sid, ()))
+
+    def has_running_task(self, task_id: str) -> bool:
+        with self._lock:
+            return task_id in self._running_tasks
+
+    async def _sync_resource_subs_to_kv(self, session_id: str) -> None:
+        adapter = self._resolve_adapter()
+        if adapter is None:
+            return
+        with self._lock:
+            subs = sorted(self._resource_subs.get(session_id, ()))
+
+        def _cas_subs() -> None:
+            for _ in range(16):
+                raw_before, meta = _kv_get_raw_and_json(adapter, _MCP_SESSIONS_KV_NS, session_id)
+                if not isinstance(meta, dict):
+                    return
+                updated = {**meta, "resource_subs": subs}
+                encoded = json.dumps(updated, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                if adapter.cas(_MCP_SESSIONS_KV_NS, session_id, raw_before, encoded, ttl_s=float(self.idle_ttl_s)):
+                    return
+
+        await asyncio.to_thread(_cas_subs)
+
+    async def subscribe_resource_async(self, session_id: str, uri: str) -> None:
+        self.subscribe_resource(session_id, uri)
+        await self._sync_resource_subs_to_kv(session_id)
+
+    async def unsubscribe_resource_async(self, session_id: str, uri: str) -> bool:
+        removed = self.unsubscribe_resource(session_id, uri)
+        if removed:
+            await self._sync_resource_subs_to_kv(session_id)
+        return removed
+
+    async def notify_resource_updated(self, uri: str, *, workspace_id: str | None = None) -> int:
+        target_uri = str(uri or "").strip()
+        if not target_uri:
+            return 0
+        with self._lock:
+            targets = [
+                sess.session_id
+                for sid, sess in self._sessions.items()
+                if target_uri in self._resource_subs.get(sid, ())
+                and (
+                    workspace_id is None
+                    or sess.is_wildcard
+                    or sess.workspace_id == workspace_id
+                )
+            ]
+        notified = 0
+        notified_ids: list[str] = []
+        frame = {
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/updated",
+            "params": {"uri": target_uri},
+        }
+        for sid in targets:
+            with contextlib.suppress(Exception):
+                await self.publish_notification(sid, frame)
+                notified += 1
+                notified_ids.append(sid)
+        adapter = self._resolve_adapter()
+        if adapter is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    adapter.publish,
+                    "mcp_res_updated",
+                    json.dumps(
+                        {"uri": target_uri, "workspace_id": workspace_id, "already_notified": notified_ids},
+                        separators=(",", ":"),
+                    ),
+                )
+        return notified
 
     async def request_elicitation(
         self,
@@ -596,51 +806,345 @@ class MCPHttpSessionManager:
             params["mode"] = "form"
             if requested_schema is not None:
                 params["requestedSchema"] = requested_schema
+
+        adapter = self._resolve_adapter()
+        eff_timeout = max(0.05, float(timeout_s))
+        rpc_ch = f"{_MCP_RPC_PUBSUB_PREFIX}{elicit_req_id}"
+        rpc_cursor = 0
+        if adapter is not None:
+            head_fn = getattr(adapter, "head_seq", None)
+            if callable(head_fn):
+                with contextlib.suppress(Exception):
+                    rpc_cursor = max(0, int(await asyncio.to_thread(head_fn, rpc_ch)))
+            await asyncio.to_thread(
+                _kv_set_json,
+                adapter,
+                _MCP_ELICIT_REQ_KV_NS,
+                elicit_req_id,
+                {"session_id": sid, "schema": requested_schema},
+                ttl_s=max(10.0, eff_timeout + 5.0),
+            )
+
+        async def _poll_remote_response() -> None:
+            nonlocal rpc_cursor
+            if adapter is None:
+                return
+            replay_fn = getattr(adapter, "replay_since", None)
+            while not fut.done():
+                if callable(replay_fn):
+                    with contextlib.suppress(Exception):
+                        rows = await asyncio.to_thread(replay_fn, rpc_ch, rpc_cursor, limit=4)
+                        for rseq, rraw in rows:
+                            rpc_cursor = max(rpc_cursor, int(rseq))
+                            rdoc = json.loads(rraw) if isinstance(rraw, str) else rraw
+                            if isinstance(rdoc, dict) and not fut.done():
+                                fut.set_result(rdoc)
+                                return
+                remote_resp = await asyncio.to_thread(
+                    _kv_get_json, adapter, _MCP_ELICIT_RESP_KV_NS, elicit_req_id
+                )
+                if isinstance(remote_resp, dict) and not fut.done():
+                    fut.set_result(remote_resp)
+                    return
+                await asyncio.sleep(0.02)
+
+        poll_task = asyncio.create_task(_poll_remote_response()) if adapter is not None else None
         try:
             await self.publish_notification(
                 sid,
                 {"jsonrpc": "2.0", "id": elicit_req_id, "method": "elicitation/create", "params": params},
             )
-            return await asyncio.wait_for(fut, timeout=max(0.05, float(timeout_s)))
+            return await asyncio.wait_for(fut, timeout=eff_timeout)
         except TimeoutError:
             return {"action": "cancel"}
         finally:
+            if poll_task is not None and not poll_task.done():
+                poll_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await poll_task
             with self._lock:
                 self._pending_elicitations.pop(elicit_req_id, None)
+            if adapter is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(adapter.delete, _MCP_ELICIT_REQ_KV_NS, elicit_req_id)
+                    await asyncio.to_thread(adapter.delete, _MCP_ELICIT_RESP_KV_NS, elicit_req_id)
+
+    @staticmethod
+    def _validate_elicitation_payload(
+        payload: dict[str, Any],
+        schema: dict[str, Any] | None,
+    ) -> tuple[bool, str | None, dict[str, Any] | None]:
+        if "error" in payload and isinstance(payload["error"], dict):
+            return True, None, {"action": "decline", "error": payload["error"]}
+        res = payload.get("result")
+        if not isinstance(res, dict):
+            return False, "elicitation response result must be an object", None
+        action = str(res.get("action") or "").strip().lower()
+        if action not in {"accept", "decline", "cancel"}:
+            return False, f"invalid elicitation action: {action!r}", None
+        content = res.get("content")
+        if action == "accept" and schema is not None:
+            try:
+                Draft202012Validator(schema).validate(content if isinstance(content, dict) else {})
+            except JsonSchemaValidationError as exc:
+                return False, f"elicitation content failed schema validation: {exc.message}", None
+        out: dict[str, Any] = {"action": action}
+        if action == "accept" and content is not None:
+            out["content"] = content
+        return True, None, out
 
     def resolve_client_response(self, session_id: str, req_id: str, payload: dict[str, Any]) -> tuple[bool, str | None]:
         """Match an incoming client JSON-RPC response against pending server-initiated requests."""
         key = str(req_id or "").strip()
         with self._lock:
             entry = self._pending_elicitations.get(key)
-            if entry is None:
-                return False, "unknown request id"
-            owner_sid, fut, schema = entry
-            if owner_sid != session_id:
-                return False, "session mismatch"
-            if "error" in payload and isinstance(payload["error"], dict):
+            if entry is not None:
+                owner_sid, fut, schema = entry
+                if owner_sid != session_id:
+                    return False, "session mismatch"
+                ok, err, out = self._validate_elicitation_payload(payload, schema)
+                if not ok or out is None:
+                    return False, err
                 self._pending_elicitations.pop(key, None)
                 if not fut.done():
-                    fut.set_result({"action": "decline", "error": payload["error"]})
+                    fut.set_result(out)
                 return True, None
-            res = payload.get("result")
-            if not isinstance(res, dict):
-                return False, "elicitation response result must be an object"
-            action = str(res.get("action") or "").strip().lower()
-            if action not in {"accept", "decline", "cancel"}:
-                return False, f"invalid elicitation action: {action!r}"
-            content = res.get("content")
-            if action == "accept" and schema is not None:
-                try:
-                    Draft202012Validator(schema).validate(content if isinstance(content, dict) else {})
-                except JsonSchemaValidationError as exc:
-                    return False, f"elicitation content failed schema validation: {exc.message}"
-            self._pending_elicitations.pop(key, None)
+            req_entry = self._pending_client_requests.get(key)
+            if req_entry is None:
+                return False, "unknown request id"
+            owner_sid, kind, fut = req_entry
+            if owner_sid != session_id:
+                return False, "session mismatch"
+            ok, err, out = self._validate_generic_client_payload(kind, payload)
+            if not ok or out is None:
+                return False, err
+            self._pending_client_requests.pop(key, None)
             if not fut.done():
-                out = {"action": action}
-                if action == "accept" and content is not None:
-                    out["content"] = content
                 fut.set_result(out)
+        return True, None
+
+    @staticmethod
+    def _validate_generic_client_payload(
+        kind: str,
+        payload: dict[str, Any],
+    ) -> tuple[bool, str | None, dict[str, Any] | None]:
+        if "error" in payload and isinstance(payload["error"], dict):
+            return True, None, {"error": payload["error"]}
+        res = payload.get("result")
+        if not isinstance(res, dict):
+            return False, f"{kind} response result must be an object", None
+        if kind == "roots/list" and not isinstance(res.get("roots"), list):
+            return False, "roots/list response result.roots must be a list", None
+        return True, None, res
+
+    async def _request_client_rpc(
+        self,
+        session_id: str,
+        *,
+        method: str,
+        prefix: str,
+        params: dict[str, Any],
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        rpc_id = f"{prefix}_{secrets.token_urlsafe(10)}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        with self._lock:
+            pending_for_sid = sum(
+                1 for owner, _k, _f in self._pending_client_requests.values() if owner == sid
+            )
+            if pending_for_sid >= _MAX_PENDING_ELICITATIONS_PER_SESSION:
+                raise RuntimeError("too many pending server-to-client requests for session")
+            self._pending_client_requests[rpc_id] = (sid, method, fut)
+
+        adapter = self._resolve_adapter()
+        eff_timeout = max(0.05, float(timeout_s))
+        rpc_ch = f"{_MCP_RPC_PUBSUB_PREFIX}{rpc_id}"
+        rpc_cursor = 0
+        if adapter is not None:
+            head_fn = getattr(adapter, "head_seq", None)
+            if callable(head_fn):
+                with contextlib.suppress(Exception):
+                    rpc_cursor = max(0, int(await asyncio.to_thread(head_fn, rpc_ch)))
+            await asyncio.to_thread(
+                _kv_set_json,
+                adapter,
+                _MCP_CLIENT_REQ_KV_NS,
+                rpc_id,
+                {"session_id": sid, "method": method},
+                ttl_s=max(10.0, eff_timeout + 5.0),
+            )
+
+        async def _poll_remote_response() -> None:
+            nonlocal rpc_cursor
+            if adapter is None:
+                return
+            replay_fn = getattr(adapter, "replay_since", None)
+            while not fut.done():
+                if callable(replay_fn):
+                    with contextlib.suppress(Exception):
+                        rows = await asyncio.to_thread(replay_fn, rpc_ch, rpc_cursor, limit=4)
+                        for rseq, rraw in rows:
+                            rpc_cursor = max(rpc_cursor, int(rseq))
+                            rdoc = json.loads(rraw) if isinstance(rraw, str) else rraw
+                            if isinstance(rdoc, dict) and not fut.done():
+                                fut.set_result(rdoc)
+                                return
+                remote_resp = await asyncio.to_thread(
+                    _kv_get_json, adapter, _MCP_CLIENT_RESP_KV_NS, rpc_id
+                )
+                if isinstance(remote_resp, dict) and not fut.done():
+                    fut.set_result(remote_resp)
+                    return
+                await asyncio.sleep(0.02)
+
+        poll_task = asyncio.create_task(_poll_remote_response()) if adapter is not None else None
+        try:
+            await self.publish_notification(
+                sid,
+                {"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params},
+            )
+            return await asyncio.wait_for(fut, timeout=eff_timeout)
+        except TimeoutError:
+            return {"error": {"code": -32000, "message": f"{method} timed out"}}
+        finally:
+            if poll_task is not None and not poll_task.done():
+                poll_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await poll_task
+            with self._lock:
+                self._pending_client_requests.pop(rpc_id, None)
+            if adapter is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(adapter.delete, _MCP_CLIENT_REQ_KV_NS, rpc_id)
+                    await asyncio.to_thread(adapter.delete, _MCP_CLIENT_RESP_KV_NS, rpc_id)
+
+    async def request_sampling(
+        self,
+        session_id: str,
+        *,
+        messages: list[dict[str, Any]],
+        system_prompt: str | None = None,
+        model_preferences: dict[str, Any] | None = None,
+        max_tokens: int = 1024,
+        include_context: str = "none",
+        tools: list[dict[str, Any]] | None = None,
+        timeout_s: float = 60.0,
+    ) -> dict[str, Any]:
+        """Push a ``sampling/createMessage`` server->client request over SSE and await response."""
+        params: dict[str, Any] = {
+            "messages": list(messages),
+            "maxTokens": max(1, int(max_tokens)),
+            "includeContext": include_context,
+        }
+        if system_prompt is not None:
+            params["systemPrompt"] = system_prompt
+        if model_preferences is not None:
+            params["modelPreferences"] = dict(model_preferences)
+        if tools is not None:
+            params["tools"] = list(tools)
+        return await self._request_client_rpc(
+            session_id,
+            method="sampling/createMessage",
+            prefix="sample",
+            params=params,
+            timeout_s=timeout_s,
+        )
+
+    async def request_roots(
+        self,
+        session_id: str,
+        *,
+        timeout_s: float = 15.0,
+    ) -> dict[str, Any]:
+        """Push a ``roots/list`` server->client request over SSE and await response."""
+        return await self._request_client_rpc(
+            session_id,
+            method="roots/list",
+            prefix="roots",
+            params={},
+            timeout_s=timeout_s,
+        )
+
+    async def notify_log(
+        self,
+        session_id: str,
+        *,
+        level: str,
+        data: Any,
+        logger_name: str | None = None,
+    ) -> bool:
+        """Emit ``notifications/message`` if ``level`` meets the session's severity threshold."""
+        norm = str(level or "info").strip().lower()
+        sev = _LOG_LEVEL_SEVERITY.get(norm)
+        if sev is None:
+            return False
+        sess, err = await self.get_owned(session_id, client_id=None)
+        if err or sess is None:
+            return False
+        threshold = _LOG_LEVEL_SEVERITY.get(sess.logging_level, 1)
+        if sev < threshold:
+            return False
+        params: dict[str, Any] = {"level": norm, "data": data}
+        if logger_name:
+            params["logger"] = str(logger_name)
+        await self.publish_notification(
+            session_id,
+            {"jsonrpc": "2.0", "method": "notifications/message", "params": params},
+        )
+        return True
+
+    async def resolve_client_response_async(
+        self,
+        session_id: str,
+        req_id: str,
+        payload: dict[str, Any],
+    ) -> tuple[bool, str | None]:
+        """Resolve server-to-client requests locally or forward validated response via distributed KV."""
+        ok, err = self.resolve_client_response(session_id, req_id, payload)
+        if ok or err != "unknown request id":
+            return ok, err
+        adapter = self._resolve_adapter()
+        if adapter is None:
+            return False, err
+        key = str(req_id or "").strip()
+        meta = await asyncio.to_thread(_kv_get_json, adapter, _MCP_ELICIT_REQ_KV_NS, key)
+        if isinstance(meta, dict):
+            if str(meta.get("session_id") or "") != session_id:
+                return False, "session mismatch"
+            schema = meta.get("schema") if isinstance(meta.get("schema"), dict) else None
+            v_ok, v_err, out = self._validate_elicitation_payload(payload, schema)
+            if not v_ok or out is None:
+                return False, v_err
+            await asyncio.to_thread(_kv_set_json, adapter, _MCP_ELICIT_RESP_KV_NS, key, out, ttl_s=60.0)
+            pub_fn = getattr(adapter, "publish", None)
+            if callable(pub_fn):
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        pub_fn,
+                        f"{_MCP_RPC_PUBSUB_PREFIX}{key}",
+                        json.dumps(out, ensure_ascii=False, separators=(",", ":"), default=str),
+                    )
+            return True, None
+        cmeta = await asyncio.to_thread(_kv_get_json, adapter, _MCP_CLIENT_REQ_KV_NS, key)
+        if not isinstance(cmeta, dict):
+            return False, "unknown request id"
+        if str(cmeta.get("session_id") or "") != session_id:
+            return False, "session mismatch"
+        kind = str(cmeta.get("method") or "client")
+        v_ok, v_err, out = self._validate_generic_client_payload(kind, payload)
+        if not v_ok or out is None:
+            return False, v_err
+        await asyncio.to_thread(_kv_set_json, adapter, _MCP_CLIENT_RESP_KV_NS, key, out, ttl_s=60.0)
+        pub_fn = getattr(adapter, "publish", None)
+        if callable(pub_fn):
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    pub_fn,
+                    f"{_MCP_RPC_PUBSUB_PREFIX}{key}",
+                    json.dumps(out, ensure_ascii=False, separators=(",", ":"), default=str),
+                )
         return True, None
 
 
@@ -695,6 +1199,8 @@ async def _execute_mcp_tool_call(
     name: str,
     arguments: dict[str, Any],
     call_req_id: str,
+    *,
+    manager: MCPHttpSessionManager | None = None,
 ) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
     """Execute one validated MCP wrapper tool call and return ``(call_tool_result_dict, rpc_err)``."""
     service = session.service
@@ -728,13 +1234,22 @@ async def _execute_mcp_tool_call(
     else:
         if not session.is_wildcard:
             return None, (-32003, "Forbidden: runtime tool_call requires owner/wildcard scope")
-        result = await service.tool_call(
-            arguments["name"],
-            arguments.get("arguments", {}),
-            call_id=call_req_id,
-            cancel_event=asyncio.Event(),
-            on_progress=None,
-        )
+        cancel_ev = asyncio.Event()
+        if manager is not None:
+            with manager._lock:
+                manager._active_tool_cancels[(session.session_id, call_req_id)] = cancel_ev
+        try:
+            result = await service.tool_call(
+                arguments["name"],
+                arguments.get("arguments", {}),
+                call_id=call_req_id,
+                cancel_event=cancel_ev,
+                on_progress=None,
+            )
+        finally:
+            if manager is not None:
+                with manager._lock:
+                    manager._active_tool_cancels.pop((session.session_id, call_req_id), None)
     content = [
         block.model_dump(mode="json", exclude_none=True)
         for block in to_mcp_content(result)
@@ -761,7 +1276,26 @@ async def handle_jsonrpc_message(
     if payload.get("jsonrpc") != "2.0" or not method:
         return _jsonrpc_error(req_id, -32600, "Invalid JSON-RPC request")
 
-    if method in {"notifications/initialized", "notifications/cancelled"} and not has_id:
+    if method == "notifications/cancelled" and not has_id:
+        req_cancel_id = params.get("requestId")
+        task_cancel_id = params.get("taskId")
+        reason = str(params.get("reason") or "cancelled").strip() or "cancelled"
+        if task_cancel_id:
+            tid = str(task_cancel_id).strip()
+            await asyncio.to_thread(get_mcp_task_store().cancel_task, tid, client_id=session.client_id)
+            if manager is not None:
+                await manager.cancel_background_task_async(tid)
+        if req_cancel_id is not None:
+            req_key = str(req_cancel_id)
+            if manager is not None:
+                with manager._lock:
+                    tool_ev = manager._active_tool_cancels.get((session.session_id, req_key))
+                if tool_ev is not None:
+                    tool_ev.set()
+            await session.service.cancel_request(req_key, reason=reason)
+        return None
+
+    if method == "notifications/initialized" and not has_id:
         return None
 
     if method == "initialize":
@@ -778,6 +1312,10 @@ async def handle_jsonrpc_message(
                 "protocolVersion": negotiated,
                 "capabilities": {
                     "tools": {"listChanged": False},
+                    "resources": {"subscribe": True, "listChanged": False},
+                    "prompts": {"listChanged": False},
+                    "completions": {},
+                    "logging": {},
                     "tasks": {
                         "list": {},
                         "cancel": {},
@@ -812,9 +1350,17 @@ async def handle_jsonrpc_message(
                     return _jsonrpc_error(req_id, -32002, "Too many concurrent background tasks for session")
                 ttl_ms = task_params.get("ttl")
                 poll_ms = task_params.get("pollInterval")
-                if ttl_ms is not None and (isinstance(ttl_ms, bool) or not isinstance(ttl_ms, (int, float))):
+                if ttl_ms is not None and (
+                    isinstance(ttl_ms, bool)
+                    or not isinstance(ttl_ms, (int, float))
+                    or not math.isfinite(ttl_ms)
+                ):
                     return _jsonrpc_error(req_id, -32602, "task.ttl must be a finite integer")
-                if poll_ms is not None and (isinstance(poll_ms, bool) or not isinstance(poll_ms, (int, float))):
+                if poll_ms is not None and (
+                    isinstance(poll_ms, bool)
+                    or not isinstance(poll_ms, (int, float))
+                    or not math.isfinite(poll_ms)
+                ):
                     return _jsonrpc_error(req_id, -32602, "task.pollInterval must be a finite integer")
                 tstore = get_mcp_task_store()
                 trec = await asyncio.to_thread(
@@ -830,9 +1376,25 @@ async def handle_jsonrpc_message(
                 )
 
                 async def _run_task_bg() -> None:
+                    bg_self = asyncio.current_task()
+                    adapter = manager._resolve_adapter() if manager is not None else None
+                    cancel_watcher: asyncio.Task[None] | None = None
+
+                    async def _watch_mcp_cancel() -> None:
+                        if adapter is None:
+                            return
+                        while True:
+                            await asyncio.sleep(0.25)
+                            raw = await asyncio.to_thread(adapter.get, _MCP_TASK_CANCEL_KV_NS, trec.task_id)
+                            if raw is not None and bg_self is not None and not bg_self.done():
+                                bg_self.cancel()
+                                return
+
+                    if adapter is not None:
+                        cancel_watcher = asyncio.create_task(_watch_mcp_cancel())
                     try:
                         call_res, rpc_err = await _execute_mcp_tool_call(
-                            session, name, arguments, call_req_id
+                            session, name, arguments, call_req_id, manager=manager
                         )
                         if rpc_err is not None:
                             updated = await asyncio.to_thread(
@@ -880,6 +1442,14 @@ async def handle_jsonrpc_message(
                             status_message="MCP tool execution failed",
                             error={"code": -32000, "message": "MCP tool execution failed"},
                         )
+                    finally:
+                        if cancel_watcher is not None and not cancel_watcher.done():
+                            cancel_watcher.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await cancel_watcher
+                        if adapter is not None:
+                            with contextlib.suppress(Exception):
+                                await asyncio.to_thread(adapter.delete, _MCP_TASK_CANCEL_KV_NS, trec.task_id)
                     if updated is not None and manager is not None:
                         try:
                             await manager.publish_notification(
@@ -903,7 +1473,7 @@ async def handle_jsonrpc_message(
                 }
 
             call_res, rpc_err = await _execute_mcp_tool_call(
-                session, name, arguments, call_req_id
+                session, name, arguments, call_req_id, manager=manager
             )
             if rpc_err is not None:
                 return _jsonrpc_error(req_id, rpc_err[0], rpc_err[1])
@@ -995,19 +1565,145 @@ async def handle_jsonrpc_message(
         if terr == 409 or trec is None:
             return _jsonrpc_error(req_id, -32002, "Task already in terminal state")
         if manager is not None:
-            manager.cancel_background_task(tid)
-            try:
-                await manager.publish_notification(
-                    session.session_id,
-                    {
-                        "jsonrpc": "2.0",
-                        "method": "notifications/tasks/status",
-                        "params": trec.to_mcp_task_dict(),
-                    },
-                )
-            except Exception:
-                _log.debug("task cancel notification skipped", exc_info=True)
+            was_local = manager.has_running_task(tid)
+            await manager.cancel_background_task_async(tid)
+            if not was_local:
+                try:
+                    await manager.publish_notification(
+                        session.session_id,
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/tasks/status",
+                            "params": trec.to_mcp_task_dict(),
+                        },
+                    )
+                except Exception:
+                    _log.debug("task cancel notification skipped", exc_info=True)
         return {"jsonrpc": "2.0", "id": req_id, "result": trec.to_mcp_task_dict()}
+
+    if method == "resources/subscribe":
+        raw_uri = params.get("uri")
+        if not isinstance(raw_uri, str) or not raw_uri.strip() or len(raw_uri.strip()) > _MAX_RESOURCE_URI_CHARS:
+            return _jsonrpc_error(req_id, -32602, "uri must be a valid non-empty string")
+        uri = raw_uri.strip()
+        low_uri = uri.lower()
+        if not session.is_wildcard:
+            if low_uri.startswith("openprogram://session/"):
+                target_sid = uri[len("openprogram://session/") :].split("/", 1)[0].strip()
+                if not await asyncio.to_thread(_session_allowed_for_caller, session, target_sid):
+                    return _jsonrpc_error(req_id, -32003, "Forbidden: cross-workspace resource access denied")
+            elif low_uri.startswith("openprogram://workspace/"):
+                target_ws = uri[len("openprogram://workspace/") :].split("/", 1)[0].strip()
+                if not session.workspace_id or target_ws != session.workspace_id:
+                    return _jsonrpc_error(req_id, -32003, "Forbidden: cross-workspace resource access denied")
+            else:
+                return _jsonrpc_error(
+                    req_id,
+                    -32003,
+                    "Forbidden: scoped callers may only subscribe to session or workspace URIs",
+                )
+        if manager is not None:
+            try:
+                await manager.subscribe_resource_async(session.session_id, uri)
+            except RuntimeError as exc:
+                return _jsonrpc_error(req_id, -32002, str(exc))
+            except ValueError as exc:
+                return _jsonrpc_error(req_id, -32602, str(exc))
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    if method == "resources/unsubscribe":
+        raw_uri = params.get("uri")
+        if not isinstance(raw_uri, str) or not raw_uri.strip() or len(raw_uri.strip()) > _MAX_RESOURCE_URI_CHARS:
+            return _jsonrpc_error(req_id, -32602, "uri must be a valid non-empty string")
+        if manager is not None:
+            await manager.unsubscribe_resource_async(session.session_id, raw_uri.strip())
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    if method == "resources/list":
+        try:
+            cursor = params.get("cursor")
+            limit = params.get("limit", 50)
+            res = await asyncio.to_thread(
+                session.service.list_resources,
+                cursor=str(cursor) if cursor is not None else None,
+                limit=int(limit) if isinstance(limit, int) and not isinstance(limit, bool) else 50,
+            )
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32602), getattr(exc.error, "message", "Invalid parameters"))
+
+    if method == "resources/templates/list":
+        res = await asyncio.to_thread(session.service.list_resource_templates)
+        return {"jsonrpc": "2.0", "id": req_id, "result": res}
+
+    if method == "resources/read":
+        raw_uri = params.get("uri")
+        if not isinstance(raw_uri, str) or not raw_uri.strip():
+            return _jsonrpc_error(req_id, -32602, "uri must be a non-empty string")
+        try:
+            res = await asyncio.to_thread(session.service.read_resource, raw_uri.strip())
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32001), getattr(exc.error, "message", "Resource read failed"))
+
+    if method == "prompts/list":
+        try:
+            cursor = params.get("cursor")
+            limit = params.get("limit", 50)
+            res = await asyncio.to_thread(
+                session.service.list_prompts,
+                cursor=str(cursor) if cursor is not None else None,
+                limit=int(limit) if isinstance(limit, int) and not isinstance(limit, bool) else 50,
+            )
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32602), getattr(exc.error, "message", "Invalid parameters"))
+
+    if method == "prompts/get":
+        pname = str(params.get("name") or "").strip()
+        pargs = params.get("arguments")
+        if pargs is not None and not isinstance(pargs, dict):
+            return _jsonrpc_error(req_id, -32602, "arguments must be an object")
+        try:
+            res = await asyncio.to_thread(session.service.get_prompt, pname, pargs)
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32001), getattr(exc.error, "message", "Prompt get failed"))
+
+    if method == "completion/complete":
+        ref = params.get("ref")
+        argument = params.get("argument")
+        ctx = params.get("context")
+        if not isinstance(ref, dict) or not isinstance(argument, dict):
+            return _jsonrpc_error(req_id, -32602, "ref and argument must be objects")
+        if ctx is not None and not isinstance(ctx, dict):
+            return _jsonrpc_error(req_id, -32602, "context must be an object")
+        try:
+            res = await asyncio.to_thread(session.service.complete, ref, argument, ctx)
+            return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32602), getattr(exc.error, "message", "Completion failed"))
+
+    if method == "logging/setLevel":
+        raw_level = params.get("level")
+        try:
+            norm_level = session.service.set_logging_level(str(raw_level or ""))
+            session.logging_level = norm_level
+            if manager is not None:
+                adapter = manager._resolve_adapter()
+                if adapter is not None:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(
+                            _kv_set_json,
+                            adapter,
+                            _MCP_SESSIONS_KV_NS,
+                            session.session_id,
+                            manager._session_meta(session),
+                            ttl_s=float(manager.idle_ttl_s),
+                        )
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        except McpError as exc:
+            return _jsonrpc_error(req_id, getattr(exc.error, "code", -32602), getattr(exc.error, "message", "Invalid logging level"))
 
     return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
 
@@ -1131,37 +1827,42 @@ def register_mcp_http_routes(
                 _jsonrpc_error(None, -32600, "Payload too large"),
                 status_code=413,
             )
+        def _reject_json_constant(token: str) -> Any:
+            raise ValueError(f"Non-standard JSON constant {token!r} is not permitted")
+
         try:
-            payload = json.loads(raw) if raw and raw.strip() else None
+            payload = json.loads(raw, parse_constant=_reject_json_constant) if raw and raw.strip() else None
         except ValueError as exc:
             return JSONResponse(
                 _jsonrpc_error(None, -32700, f"Parse error: {exc}"),
                 status_code=400,
             )
-        if not isinstance(payload, dict):
+        if not isinstance(payload, (dict, list)):
             return JSONResponse(
-                _jsonrpc_error(None, -32600, "JSON-RPC payload must be an object"),
+                _jsonrpc_error(None, -32600, "JSON-RPC payload must be an object or array"),
                 status_code=400,
             )
+        if isinstance(payload, list):
+            if not payload or len(payload) > _MAX_MCP_BATCH_SIZE:
+                return JSONResponse(
+                    _jsonrpc_error(None, -32600, f"JSON-RPC batch must contain 1..{_MAX_MCP_BATCH_SIZE} items"),
+                    status_code=400,
+                )
 
-        method = str(payload.get("method") or "").strip()
+        items: list[Any] = payload if isinstance(payload, list) else [payload]
+        first_dict = next((it for it in items if isinstance(it, dict)), {})
+        first_method = str(first_dict.get("method") or "").strip()
         sid = str(request.headers.get("mcp-session-id") or "").strip()
-        is_client_response = (
-            not method
-            and "id" in payload
-            and payload.get("id") is not None
-            and ("result" in payload or "error" in payload)
-        )
         session: MCPHttpSession | None = None
         if sid:
             session, sess_err = await session_mgr.get_owned(sid, client_id=caller["client_id"])
             if session is None:
                 msg = "Forbidden: MCP session owned by another client" if sess_err == 403 else "Unknown or expired MCP session"
                 return JSONResponse(
-                    _jsonrpc_error(payload.get("id"), -32001, msg),
+                    _jsonrpc_error(first_dict.get("id"), -32001, msg),
                     status_code=sess_err or 404,
                 )
-        elif method == "initialize":
+        elif first_method == "initialize" and isinstance(payload, dict):
             session = await session_mgr.create(
                 caller["client_id"],
                 workspace_id=caller["workspace_id"],
@@ -1171,7 +1872,7 @@ def register_mcp_http_routes(
             )
         else:
             return JSONResponse(
-                _jsonrpc_error(payload.get("id"), -32000, "Mcp-Session-Id header is required"),
+                _jsonrpc_error(first_dict.get("id"), -32000, "Mcp-Session-Id header is required"),
                 status_code=400,
             )
 
@@ -1179,8 +1880,46 @@ def register_mcp_http_routes(
             "Mcp-Session-Id": session.session_id,
             "MCP-Protocol-Version": session.protocol_version,
         }
+
+        async def _dispatch_one(msg_item: Any) -> dict[str, Any] | None:
+            if not isinstance(msg_item, dict):
+                return _jsonrpc_error(None, -32600, "Invalid JSON-RPC request item")
+            item_method = str(msg_item.get("method") or "").strip()
+            is_client_resp = (
+                not item_method
+                and "id" in msg_item
+                and msg_item.get("id") is not None
+                and ("result" in msg_item or "error" in msg_item)
+            )
+            if is_client_resp:
+                matched, err_msg = await session_mgr.resolve_client_response_async(
+                    session.session_id, str(msg_item.get("id")), msg_item
+                )
+                if not matched:
+                    return _jsonrpc_error(msg_item.get("id"), -32602, err_msg or "Invalid client response")
+                return None
+            return await handle_jsonrpc_message(session, msg_item, manager=session_mgr)
+
+        if isinstance(payload, list):
+            batch_responses: list[dict[str, Any]] = []
+            for item in items:
+                resp = await _dispatch_one(item)
+                if resp is not None:
+                    batch_responses.append(resp)
+            headers["MCP-Protocol-Version"] = session.protocol_version
+            if not batch_responses:
+                return JSONResponse({"ok": True}, status_code=202, headers=headers)
+            return JSONResponse(batch_responses, headers=headers)
+
+        item_method = str(payload.get("method") or "").strip()
+        is_client_response = (
+            not item_method
+            and "id" in payload
+            and payload.get("id") is not None
+            and ("result" in payload or "error" in payload)
+        )
         if is_client_response:
-            matched, err_msg = session_mgr.resolve_client_response(
+            matched, err_msg = await session_mgr.resolve_client_response_async(
                 session.session_id, str(payload.get("id")), payload
             )
             if not matched:
@@ -1265,7 +2004,18 @@ def register_mcp_http_routes(
             if once:
                 return
             has_shared = session_mgr._resolve_adapter() is not None
-            poll_interval_s = 0.15 if has_shared else 15.0
+            shared_adapter = session_mgr._resolve_adapter() if has_shared else None
+            res_cursor = 0
+            sess_ch = f"{_MCP_SESSION_PUBSUB_PREFIX}{session.session_id}"
+            sess_cursor = 0
+            if shared_adapter is not None:
+                head_fn = getattr(shared_adapter, "head_seq", None)
+                if callable(head_fn):
+                    with contextlib.suppress(Exception):
+                        res_cursor = max(0, int(await asyncio.to_thread(head_fn, "mcp_res_updated")))
+                    with contextlib.suppress(Exception):
+                        sess_cursor = max(0, int(await asyncio.to_thread(head_fn, sess_ch)))
+            poll_interval_s = 0.05 if has_shared else 15.0
             keepalive_elapsed = 0.0
             while True:
                 if await request.is_disconnected():
@@ -1273,11 +2023,57 @@ def register_mcp_http_routes(
                 if has_shared:
                     if not await session_mgr.is_session_alive(session.session_id):
                         break
+                    if shared_adapter is not None:
+                        replay_fn = getattr(shared_adapter, "replay_since", None)
+                        if callable(replay_fn):
+                            with contextlib.suppress(Exception):
+                                pub_rows = await asyncio.to_thread(replay_fn, sess_ch, sess_cursor, limit=100)
+                                for pseq, praw in pub_rows:
+                                    sess_cursor = max(sess_cursor, int(pseq))
+                                    pdoc = json.loads(praw) if isinstance(praw, str) else praw
+                                    if not isinstance(pdoc, dict):
+                                        continue
+                                    ev_seq = int(pdoc.get("id") or 0)
+                                    ev_payload = pdoc.get("payload")
+                                    if ev_seq > last_sent and isinstance(ev_payload, dict):
+                                        last_sent = ev_seq
+                                        yield _format_sse_note(ev_seq, ev_payload)
                     for seq, note in await session_mgr.replay_notifications(
                         session.session_id, after_id=last_sent
                     ):
                         last_sent = max(last_sent, seq)
                         yield _format_sse_note(seq, note)
+                    if shared_adapter is not None:
+                        with contextlib.suppress(Exception):
+                            res_rows = await asyncio.to_thread(
+                                shared_adapter.replay_since,
+                                "mcp_res_updated",
+                                res_cursor,
+                                limit=50,
+                            )
+                            subs_now = session_mgr.subscribed_resources(session.session_id)
+                            for rseq, rraw in res_rows:
+                                res_cursor = max(res_cursor, int(rseq))
+                                rdoc = json.loads(rraw) if isinstance(rraw, str) else {}
+                                if not isinstance(rdoc, dict):
+                                    continue
+                                ruri = str(rdoc.get("uri") or "").strip()
+                                if not ruri or ruri not in subs_now:
+                                    continue
+                                rws = rdoc.get("workspace_id")
+                                if rws is not None and not session.is_wildcard and session.workspace_id != rws:
+                                    continue
+                                already = rdoc.get("already_notified") or ()
+                                if session.session_id in already:
+                                    continue
+                                yield _format_sse_note(
+                                    None,
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "method": "notifications/resources/updated",
+                                        "params": {"uri": ruri},
+                                    },
+                                )
                 try:
                     raw_item = await asyncio.wait_for(session.notifications.get(), timeout=poll_interval_s)
                     seq, note = _unwrap_note(raw_item)

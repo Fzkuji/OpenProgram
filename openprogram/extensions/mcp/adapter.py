@@ -116,12 +116,16 @@ def build_remote_tool(client: MCPClient, tool: Tool) -> Optional[AgentTool]:
     else:
         search_hint = None
 
+    raw_out_schema = getattr(tool, "outputSchema", None)
+    output_schema = dict(raw_out_schema) if isinstance(raw_out_schema, dict) else None
+
     agent_tool = AgentTool(
         name=namespaced,
         description=description,
         parameters=parameters,
         label=namespaced,
         execute=_execute,
+        output_schema=output_schema,
     )
     setattr(agent_tool, "_mcp_server", client.config.name)
     setattr(agent_tool, "_mcp_raw_tool_name", tool.name)
@@ -201,6 +205,8 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     setattr(agent_tool, "_sends_on_behalf", getattr(built, "_sends_on_behalf", False))
     setattr(agent_tool, "_mcp_annotations", getattr(built, "_mcp_annotations", None))
     setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
+    if getattr(built, "output_schema", None) is not None:
+        setattr(agent_tool, "output_schema", dict(built.output_schema))
     return built.name
 
 
@@ -321,10 +327,22 @@ def convert_call_result(result: CallToolResult,
             # returned. Better than silently dropping it.
             out_content.append(TextContent(text=repr(block)))
 
+    structured = getattr(result, "structuredContent", None)
+    has_nonempty_content = any(
+        (isinstance(b, TextContent) and bool(b.text)) or not isinstance(b, TextContent)
+        for b in out_content
+    )
+    if isinstance(structured, (dict, list)) and not has_nonempty_content:
+        import json as _json
+
+        out_content = [TextContent(text=_json.dumps(structured, ensure_ascii=False, default=str))]
+
     if not out_content:
         out_content.append(TextContent(text=""))
 
     details: dict[str, Any] = {"mcp_server": server, "mcp_tool": tool_name}
+    if isinstance(structured, (dict, list)):
+        details["structured_content"] = structured
     text_parts = [block.text for block in out_content if isinstance(block, TextContent) and block.text]
     if text_parts:
         from openprogram.runtime.context.prompt_assembly.injection import format_untrusted_warning

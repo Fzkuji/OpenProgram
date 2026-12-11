@@ -47,8 +47,13 @@ _RECORD_SIZE = 4096
 _MAX_PAYLOAD = 3000
 
 _lock = threading.Lock()
+_stores_lock = threading.Lock()
+_non_empty_lock = threading.Lock()
 _sent: dict[str, int] = {}
 _device_alive: Callable[[str], bool] | None = None
+_stores: dict[tuple[str, str], Any] = {}
+_non_empty_hints: dict[tuple[str, str], tuple[bool, float]] = {}
+_NEGATIVE_HINT_TTL_S = 5.0
 
 
 def set_device_check(alive: Callable[[str], bool] | None) -> None:
@@ -160,16 +165,186 @@ def subscription_id(endpoint: str) -> str:
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
 
 
-def _load() -> dict[str, dict[str, Any]]:
+def _store_cache_key() -> tuple[str, str]:
+    from openprogram.state.relational import configured_relational_dialect
+
+    return (configured_relational_dialect(), str(_dir()))
+
+
+def _set_non_empty_hint(cache_key: tuple[str, str], value: bool) -> None:
+    with _non_empty_lock:
+        if len(_non_empty_hints) >= 32:
+            _non_empty_hints.clear()
+        _non_empty_hints[cache_key] = (bool(value), time.monotonic())
+
+
+def _get_store():
+    from openprogram.state.relational import configured_relational_dialect, open_relational_store
+
+    push_dir = _dir()
+    dialect = configured_relational_dialect()
+    cache_key = (dialect, str(push_dir))
+    with _stores_lock:
+        store = _stores.get(cache_key)
+        if store is not None:
+            return store
+    created = open_relational_store("web_push", push_dir / "web_push.db", dialect=dialect)
+    with created.transaction():
+        created.execute(
+            """
+            CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+                sub_id TEXT PRIMARY KEY,
+                endpoint TEXT NOT NULL UNIQUE,
+                p256dh TEXT NOT NULL,
+                auth TEXT NOT NULL,
+                device_id TEXT,
+                lang TEXT NOT NULL DEFAULT 'en',
+                categories_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        created.execute(
+            "CREATE INDEX IF NOT EXISTS idx_web_push_device_id ON web_push_subscriptions(device_id)"
+        )
+        cnt_row = created.fetchone("SELECT COUNT(*) AS cnt FROM web_push_subscriptions")
+        cnt_existing = int((cnt_row or {}).get("cnt") or 0)
+        if cnt_existing == 0:
+            legacy_path = push_dir / "subscriptions.json"
+            try:
+                raw_legacy = json.loads(legacy_path.read_text(encoding="utf-8")) if legacy_path.is_file() else {}
+            except (OSError, ValueError):
+                raw_legacy = {}
+            if isinstance(raw_legacy, dict):
+                now_ts = time.time()
+                for _sub_key, rec in raw_legacy.items():
+                    if not isinstance(rec, dict) or not valid_endpoint(rec.get("endpoint")):
+                        continue
+                    p256dh = rec.get("p256dh")
+                    auth = rec.get("auth")
+                    if not (isinstance(p256dh, str) and isinstance(auth, str)):
+                        continue
+                    canon_id = subscription_id(str(rec["endpoint"]))
+                    cats = rec.get("categories")
+                    chosen = [c for c in CATEGORIES if isinstance(cats, list) and c in set(cats)] or list(CATEGORIES)
+                    created.execute(
+                        """
+                        INSERT INTO web_push_subscriptions (
+                            sub_id, endpoint, p256dh, auth, device_id, lang,
+                            categories_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (endpoint) DO NOTHING
+                        """,
+                        (
+                            canon_id,
+                            str(rec["endpoint"]),
+                            p256dh,
+                            auth,
+                            str(rec["device_id"]) if rec.get("device_id") is not None else None,
+                            "zh" if str(rec.get("lang") or "").startswith("zh") else "en",
+                            json.dumps(chosen),
+                            float(rec.get("created_at") or now_ts),
+                            now_ts,
+                        ),
+                    )
+                    cnt_existing += 1
+        _set_non_empty_hint(cache_key, cnt_existing > 0)
+    evicted = None
+    with _stores_lock:
+        existing_store = _stores.get(cache_key)
+        if existing_store is not None:
+            created_to_close = created
+            store = existing_store
+        else:
+            if len(_stores) >= 16:
+                old_key = next(iter(_stores))
+                evicted = _stores.pop(old_key, None)
+            _stores[cache_key] = created
+            created_to_close = None
+            store = created
+    if created_to_close is not None:
+        try:
+            created_to_close.close()
+        except Exception:
+            _log.debug("failed closing redundant web_push store", exc_info=True)
+    if evicted is not None:
+        try:
+            evicted.close()
+        except Exception:
+            _log.debug("failed closing evicted web_push store", exc_info=True)
+    return store
+
+
+def _row_to_record(row: Any) -> dict[str, Any]:
     try:
-        data = json.loads((_dir() / "subscriptions.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        cats_raw = json.loads(str(row["categories_json"] or "[]"))
+    except ValueError:
+        cats_raw = []
+    chosen = [name for name in CATEGORIES if isinstance(cats_raw, list) and name in set(cats_raw)]
+    return {
+        "endpoint": str(row["endpoint"]),
+        "p256dh": str(row["p256dh"]),
+        "auth": str(row["auth"]),
+        "device_id": str(row["device_id"]) if row["device_id"] is not None else None,
+        "lang": "zh" if str(row["lang"] or "").startswith("zh") else "en",
+        "categories": chosen,
+        "created_at": float(row["created_at"]),
+    }
+
+
+def _load() -> dict[str, dict[str, Any]]:
+    store = _get_store()
+    rows = store.fetchall(
+        """
+        SELECT sub_id, endpoint, p256dh, auth, device_id, lang, categories_json, created_at
+        FROM web_push_subscriptions
+        ORDER BY created_at ASC
+        """
+    )
+    return {str(r["sub_id"]): _row_to_record(r) for r in rows}
 
 
 def _save(subscriptions: dict[str, dict[str, Any]]) -> None:
-    _write_private(_dir() / "subscriptions.json", json.dumps(subscriptions, indent=1).encode("utf-8"))
+    store = _get_store()
+    now_ts = time.time()
+    keep_ids = set(subscriptions.keys())
+    with store.transaction():
+        existing_rows = store.fetchall("SELECT sub_id FROM web_push_subscriptions")
+        for r in existing_rows:
+            sid = str(r["sub_id"])
+            if sid not in keep_ids:
+                store.execute("DELETE FROM web_push_subscriptions WHERE sub_id = ?", (sid,))
+        for sid, rec in subscriptions.items():
+            cats = rec.get("categories")
+            chosen = [c for c in CATEGORIES if isinstance(cats, list) and c in set(cats)]
+            store.execute(
+                """
+                INSERT INTO web_push_subscriptions (
+                    sub_id, endpoint, p256dh, auth, device_id, lang,
+                    categories_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sub_id) DO UPDATE SET
+                    endpoint = excluded.endpoint,
+                    p256dh = excluded.p256dh,
+                    auth = excluded.auth,
+                    device_id = excluded.device_id,
+                    lang = excluded.lang,
+                    categories_json = excluded.categories_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(sid),
+                    str(rec["endpoint"]),
+                    str(rec["p256dh"]),
+                    str(rec["auth"]),
+                    str(rec["device_id"]) if rec.get("device_id") is not None else None,
+                    "zh" if str(rec.get("lang") or "").startswith("zh") else "en",
+                    json.dumps(chosen),
+                    float(rec.get("created_at") or now_ts),
+                    now_ts,
+                ),
+            )
 
 
 def save_subscription(subscription: dict, *, device_id: str | None, lang: str,
@@ -183,37 +358,86 @@ def save_subscription(subscription: dict, *, device_id: str | None, lang: str,
     if not (isinstance(p256dh, str) and isinstance(auth, str) and len(_unb64(p256dh)) == 65 and len(_unb64(auth)) == 16):
         raise ValueError("invalid_subscription")
     with _lock:
-        subscriptions = _load()
+        store = _get_store()
         key = subscription_id(endpoint)
-        previous = subscriptions.get(key, {})
-        chosen = list(previous.get("categories", CATEGORIES)) if categories is None else [
-            name for name in CATEGORIES if name in set(categories)]
-        subscriptions[key] = {
-            "endpoint": endpoint, "p256dh": p256dh, "auth": auth, "device_id": device_id,
-            "lang": "zh" if lang.startswith("zh") else "en", "categories": chosen,
-            "created_at": previous.get("created_at", time.time()),
-        }
-        _save(subscriptions)
+        prev_row = store.fetchone(
+            "SELECT categories_json, created_at FROM web_push_subscriptions WHERE sub_id = ?",
+            (key,),
+        )
+        if categories is None:
+            if prev_row is not None:
+                try:
+                    prev_cats = json.loads(str(prev_row["categories_json"] or "[]"))
+                except ValueError:
+                    prev_cats = []
+                chosen = [name for name in CATEGORIES if isinstance(prev_cats, list) and name in set(prev_cats)]
+            else:
+                chosen = list(CATEGORIES)
+        else:
+            wanted = set(categories)
+            chosen = [name for name in CATEGORIES if name in wanted]
+        now_ts = time.time()
+        created_ts = float(prev_row["created_at"]) if prev_row is not None else now_ts
+        with store.transaction():
+            store.execute(
+                """
+                INSERT INTO web_push_subscriptions (
+                    sub_id, endpoint, p256dh, auth, device_id, lang,
+                    categories_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (sub_id) DO UPDATE SET
+                    endpoint = excluded.endpoint,
+                    p256dh = excluded.p256dh,
+                    auth = excluded.auth,
+                    device_id = excluded.device_id,
+                    lang = excluded.lang,
+                    categories_json = excluded.categories_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    key,
+                    endpoint,
+                    p256dh,
+                    auth,
+                    str(device_id) if device_id is not None else None,
+                    "zh" if lang.startswith("zh") else "en",
+                    json.dumps(chosen),
+                    created_ts,
+                    now_ts,
+                ),
+            )
+    _set_non_empty_hint(_store_cache_key(), True)
     return {"categories": chosen}
 
 
 def remove_subscription(endpoint: str) -> bool:
     with _lock:
-        subscriptions = _load()
-        if subscriptions.pop(subscription_id(endpoint), None) is None:
+        store = _get_store()
+        key = subscription_id(endpoint)
+        row = store.fetchone("SELECT 1 FROM web_push_subscriptions WHERE sub_id = ?", (key,))
+        if row is None:
             return False
-        _save(subscriptions)
-        return True
+        with store.transaction():
+            store.execute("DELETE FROM web_push_subscriptions WHERE sub_id = ?", (key,))
+        rem = store.fetchone("SELECT 1 FROM web_push_subscriptions LIMIT 1")
+    _set_non_empty_hint(_store_cache_key(), rem is not None)
+    return True
 
 
 def forget_devices(alive: Callable[[str], bool]) -> None:
     """Drop the subscriptions of revoked or expired paired devices."""
     with _lock:
-        subscriptions = _load()
-        kept = {key: value for key, value in subscriptions.items()
-                if value.get("device_id") is None or alive(str(value["device_id"]))}
-        if len(kept) != len(subscriptions):
-            _save(kept)
+        store = _get_store()
+        rows = store.fetchall(
+            "SELECT sub_id, device_id FROM web_push_subscriptions WHERE device_id IS NOT NULL"
+        )
+        dead_ids = [str(r["sub_id"]) for r in rows if not alive(str(r["device_id"]))]
+        if dead_ids:
+            with store.transaction():
+                for sid in dead_ids:
+                    store.execute("DELETE FROM web_push_subscriptions WHERE sub_id = ?", (sid,))
+            rem = store.fetchone("SELECT 1 FROM web_push_subscriptions LIMIT 1")
+            _set_non_empty_hint(_store_cache_key(), rem is not None)
 
 
 # ── sending ──────────────────────────────────────────────────────────
@@ -245,6 +469,48 @@ def _post(record: dict[str, Any], kind: str, session_id: str | None, tag: str) -
         return client.post(record["endpoint"], content=payload, headers=headers).status_code
 
 
+def _fallback_mesh_wake(
+    kind: str,
+    *,
+    session_id: str | None,
+    tag: str,
+    failed_records: list[dict[str, Any]],
+) -> int:
+    """Relay wake notice over E2EE P2P mesh peers when Web Push endpoints are blocked/unreachable."""
+    if not failed_records:
+        return 0
+    try:
+        from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+
+        coord = get_mesh_coordinator()
+    except Exception:
+        return 0
+    notices: dict[str, Any] = {}
+    for lang_key in sorted({str(rec.get("lang") or "en") for rec in failed_records}):
+        try:
+            notices[lang_key] = json.loads(_payload(kind, lang_key, session_id, tag).decode("utf-8"))
+        except Exception:
+            continue
+    wake_payload = {
+        "type": "mesh.web_push_wake",
+        "kind": kind,
+        "session_id": session_id,
+        "tag": tag,
+        "device_ids": [str(rec["device_id"]) for rec in failed_records if rec.get("device_id")],
+        "notices": notices,
+        "ts": time.time(),
+    }
+    try:
+        res = coord.submit_continuity_push(wake_payload, timeout_s=1.5)
+        ok_cnt = int((res or {}).get("ok") or 0)
+        if ok_cnt > 0:
+            _log.info("web push P2P mesh wake delivered via %d paired peer(s)", ok_cnt)
+        return min(len(failed_records), max(0, ok_cnt))
+    except Exception:
+        _log.debug("web push P2P mesh wake fallback failed", exc_info=True)
+        return 0
+
+
 def send(kind: str, *, session_id: str | None = None, tag: str | None = None,
          only_endpoint: str | None = None) -> int:
     """Post one notice to every subscription that takes ``kind``; returns how many accepted."""
@@ -257,12 +523,15 @@ def send(kind: str, *, session_id: str | None = None, tag: str | None = None,
         if valid_endpoint(record.get("endpoint"))
         and (record["endpoint"] == only_endpoint if only_endpoint else kind in record.get("categories", ()))
     ]
+    eff_tag = tag or f"{kind}:{session_id or ''}"
     accepted, gone = 0, []
+    failed_records: list[dict[str, Any]] = []
     for record in targets:
         try:
-            status = _post(record, kind, session_id, tag or f"{kind}:{session_id or ''}")
+            status = _post(record, kind, session_id, eff_tag)
         except Exception as exc:  # noqa: BLE001 - one phone's failure never stops the others
             _log.info("web push to %s failed: %s", urlsplit(record["endpoint"]).hostname, type(exc).__name__)
+            failed_records.append(record)
             continue
         if status in (404, 410):
             gone.append(record["endpoint"])
@@ -270,8 +539,16 @@ def send(kind: str, *, session_id: str | None = None, tag: str | None = None,
             accepted += 1
         else:
             _log.info("web push to %s answered %s", urlsplit(record["endpoint"]).hostname, status)
+            failed_records.append(record)
     for endpoint in gone:
         remove_subscription(endpoint)
+    if failed_records and only_endpoint is None:
+        accepted += _fallback_mesh_wake(
+            kind,
+            session_id=session_id,
+            tag=eff_tag,
+            failed_records=failed_records,
+        )
     return accepted
 
 
@@ -301,14 +578,22 @@ def on_frame(frame: dict) -> None:
     if found is None:
         return
     kind, session_id, key = found
+    cache_key = _store_cache_key()
+    with _non_empty_lock:
+        hint = _non_empty_hints.get(cache_key)
+    if (
+        hint is not None
+        and hint[0] is False
+        and cache_key[0] != "postgres"
+        and (time.monotonic() - hint[1]) < _NEGATIVE_HINT_TTL_S
+    ):
+        return
     with _lock:
         if key in _sent:
             return
         if len(_sent) > 2048:
             _sent.clear()
         _sent[key] = 1
-        if not _load():
-            return
     threading.Thread(target=send, args=(kind,), kwargs={"session_id": session_id},
                      daemon=True, name="web-push").start()
 

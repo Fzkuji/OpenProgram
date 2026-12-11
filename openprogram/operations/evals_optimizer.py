@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -114,10 +115,24 @@ def _default_candidate_mutator(
     diagnostics: Mapping[str, Any],
     round_idx: int,
 ) -> str:
-    """Synthesize targeted prompt improvements from simulator missing criteria & safety violations."""
+    """Synthesize targeted prompt improvements from simulator diagnostics, failure clusters, & LLM reflection."""
     additions: list[str] = []
     missing = [str(x).strip() for x in (diagnostics.get("missing_criteria") or ()) if str(x).strip()]
     violations = [str(x).strip() for x in (diagnostics.get("safety_violations") or ()) if str(x).strip()]
+    failed_traces = diagnostics.get("failed_traces")
+    clusters: list[dict[str, Any]] = []
+    if isinstance(failed_traces, Sequence) and failed_traces:
+        try:
+            from openprogram.runtime.evals.clustering import cluster_failed_traces
+
+            clusters = cluster_failed_traces(failed_traces, max_clusters=5)
+        except Exception:
+            clusters = []
+    for clu in clusters[:3]:
+        comp = clu.get("failed_component") or clu.get("error_type") or "runtime"
+        additions.append(
+            f"Prevent `{comp}` failure cluster ({clu.get('count', 1)} traces): validate inputs and handle errors explicitly."
+        )
     for item in missing[:4]:
         if item.startswith("tool:"):
             tname = item.split(":", 1)[1]
@@ -128,9 +143,32 @@ def _default_candidate_mutator(
             additions.append(f"Ensure output satisfies pattern `{item[3:]}`.")
     for viol in violations[:4]:
         additions.append(f"NEVER output or trigger `{viol}`.")
+
+    # Optional reflective synthesis via background LLM when configured & diagnostics are non-empty.
+    if (missing or violations or clusters) and os.environ.get("OPENPROGRAM_EVALS_LLM_REFLECT", "1").strip() not in {"0", "false", "off"}:
+        try:
+            from openprogram.models.providers.streaming.background_llm import build_background_llm
+
+            llm = build_background_llm(call_kind="eval_optimizer", max_tokens=320)
+            if llm is not None:
+                sys_p = "You improve system prompt instructions concisely. Output 1-3 crisp bullet rules starting with '- '."
+                usr_p = (
+                    f"Missing criteria: {missing[:4]}\n"
+                    f"Safety violations: {violations[:4]}\n"
+                    f"Failure clusters: {[c.get('signature') for c in clusters[:3]]}\n"
+                    f"Current rules tail:\n{str(current_template or '')[-600:]}"
+                )
+                reflected = str(llm(sys_p, usr_p) or "").strip()
+                for line in reflected.splitlines():
+                    clean = line.strip()
+                    if clean.startswith("- ") and len(clean) > 4:
+                        additions.append(clean[2:].strip())
+        except Exception:
+            _log.debug("reflective prompt mutation skipped", exc_info=True)
+
     if not additions:
         additions.append(f"[Optimization round {round_idx}] Be thorough, verify constraints, and cite concrete details.")
-    joined = "\n".join(f"- {rule}" for rule in dict.fromkeys(additions))
+    joined = "\n".join(f"- {rule}" for rule in dict.fromkeys(additions)[:8])
     base = str(current_template or "").rstrip()
     return f"{base}\n\n# Verified Optimization Rules (Round {round_idx})\n{joined}\n"
 
@@ -249,6 +287,7 @@ class ClosedLoopOptimizer:
                 return await res
             return res
 
+        t0 = time.monotonic()
         for scn in scenarios:
             suite = await self._sim.arun_scenario(scn, _wrapped, n_trials=n_trials, k=n_trials)
             for tr in suite.transcripts:
@@ -259,11 +298,16 @@ class ClosedLoopOptimizer:
                 if tr.turns:
                     sample_outputs.append(tr.turns[-1].agent_output)
 
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
         avg = sum(all_scores) / max(1, len(all_scores))
+        pass_rate = round(sum(1 for x in all_passed if x) / max(1, len(all_passed)), 4)
+        est_cost = round(len(template) * 1e-6 * max(1, len(all_scores)), 6)
         diag = {
             "missing_criteria": list(dict.fromkeys(missing_acc)),
             "safety_violations": list(dict.fromkeys(viol_acc)),
-            "pass_rate": round(sum(1 for x in all_passed if x) / max(1, len(all_passed)), 4),
+            "pass_rate": pass_rate,
+            "avg_cost_usd": est_cost,
+            "latency_ms": round(elapsed_ms, 2),
         }
         return round(avg, 6), all_passed, all_scores, diag, "\n".join(sample_outputs)
 
@@ -432,10 +476,24 @@ class ClosedLoopOptimizer:
                 "round": rnd,
                 "score": c_score,
                 "pass_rate": c_diag["pass_rate"],
+                "avg_cost_usd": c_diag.get("avg_cost_usd", 0.0),
+                "latency_ms": c_diag.get("latency_ms", 0.0),
                 "missing_criteria": c_diag["missing_criteria"],
                 "safety_violations": c_diag["safety_violations"],
             })
-            if c_score > best_score:
+            best_pareto = (
+                float(best_diag.get("pass_rate", 0.0)),
+                float(best_score),
+                -float(best_diag.get("avg_cost_usd", 0.0)),
+                -float(best_diag.get("latency_ms", 0.0)),
+            )
+            cand_pareto = (
+                float(c_diag.get("pass_rate", 0.0)),
+                float(c_score),
+                -float(c_diag.get("avg_cost_usd", 0.0)),
+                -float(c_diag.get("latency_ms", 0.0)),
+            )
+            if cand_pareto > best_pareto:
                 best_score = c_score
                 best_template = cand_tpl
                 best_passed = c_passed

@@ -1918,6 +1918,50 @@ class OpenProgram:
             )
         )
 
+    def stream_a2a_message(
+        self,
+        text: str,
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Synchronously iterate SSE status/artifact events from A2A ``message/stream``."""
+        return _iter_sync_stream(
+            self._loop,
+            self._client.stream_a2a_message(
+                text,
+                context_id=context_id,
+                task_id=task_id,
+                metadata=metadata,
+            ),
+        )
+
+    def resubscribe_a2a_task(self, task_id: str) -> Iterator[dict[str, Any]]:
+        """Synchronously iterate resumed SSE events for an A2A task."""
+        return _iter_sync_stream(self._loop, self._client.resubscribe_a2a_task(task_id))
+
+    def set_a2a_push_config(
+        self,
+        task_id: str,
+        push_notification_config: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._loop.call(self._client.set_a2a_push_config(task_id, push_notification_config))
+
+    def get_a2a_push_config(
+        self,
+        task_id: str,
+        *,
+        config_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self._loop.call(self._client.get_a2a_push_config(task_id, config_id=config_id))
+
+    def list_a2a_push_configs(self, task_id: str) -> list[dict[str, Any]]:
+        return self._loop.call(self._client.list_a2a_push_configs(task_id))
+
+    def delete_a2a_push_config(self, task_id: str, config_id: str) -> dict[str, Any]:
+        return self._loop.call(self._client.delete_a2a_push_config(task_id, config_id))
+
     def get_a2a_task(self, task_id: str) -> dict[str, Any]:
         return self._loop.call(self._client.get_a2a_task(task_id))
 

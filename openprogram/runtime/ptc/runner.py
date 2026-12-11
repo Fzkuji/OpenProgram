@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -29,6 +31,7 @@ from openprogram.runtime.ptc.protocol import (
 _CHILD_BOOTSTRAP = r"""
 import ast
 import asyncio
+import contextlib
 import json
 import os
 import struct
@@ -237,20 +240,76 @@ def _bounded_text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+async def _cleanup_docker_container(container_name: str | None) -> None:
+    cname = str(container_name or "").strip()
+    if not cname:
+        return
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return
+    with contextlib.suppress(Exception):
+        rm_proc = await asyncio.create_subprocess_exec(
+            docker_bin,
+            "rm",
+            "-f",
+            cname,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(rm_proc.wait(), timeout=2.0)
+
+
 def _build_ptc_command(
     cwd: str | None,
     *,
     isolation_mode: str,
     require_isolation: bool,
+    bootstrap: str = _CHILD_BOOTSTRAP,
+    memory_limit_mb: int = 512,
+    env_vars: dict[str, str] | None = None,
+    container_name: str | None = None,
 ) -> tuple[list[str], str]:
-    base_cmd = [sys.executable, "-I", "-B", "-X", "utf8", "-c", _CHILD_BOOTSTRAP]
+    base_cmd = [sys.executable, "-I", "-B", "-X", "utf8", "-c", bootstrap]
     mode = str(isolation_mode or "os_sandbox").strip().lower()
-    if mode not in {"os_sandbox", "host"}:
+    if mode not in {"os_sandbox", "host", "container"}:
         raise ValueError(f"unsupported PTC isolation_mode: {isolation_mode!r}")
     if mode == "host":
         return base_cmd, "host"
 
     eff_cwd = os.path.realpath(cwd or tempfile.gettempdir())
+    if mode == "container":
+        docker_bin = shutil.which("docker")
+        if docker_bin:
+            image = os.environ.get("OPENPROGRAM_PTC_CONTAINER_IMAGE", "python:3.12-slim").strip() or "python:3.12-slim"
+            clean_cname = str(container_name or "").strip()
+            cmd = [
+                docker_bin,
+                "run",
+                "--rm",
+                "--init",
+                "-i",
+                *(["--name", clean_cname] if clean_cname else []),
+                "--network=none",
+                "--read-only",
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,size=128m",
+                "--memory",
+                f"{max(64, int(memory_limit_mb))}m",
+                "--pids-limit=64",
+                "-v",
+                f"{eff_cwd}:{eff_cwd}",
+                "-w",
+                eff_cwd,
+            ]
+            for ek, ev in (env_vars or {}).items():
+                cmd.extend(["-e", f"{ek}={ev}"])
+            cmd.extend([image, "python", "-I", "-B", "-X", "utf8", "-c", bootstrap])
+            return cmd, "container"
+        if require_isolation:
+            raise PTCIsolationError("Docker container runtime is unavailable for isolation_mode='container'")
+        _log.warning("Docker container runtime unavailable; falling back to os_sandbox for PTC")
+        mode = "os_sandbox"
     sensitive_ro_denies: list[str] = [
         os.path.expanduser("~/.openprogram"),
         os.path.expanduser("~/.openprogram-dev"),
@@ -326,6 +385,228 @@ def _build_ptc_command(
     return base_cmd, "host"
 
 
+async def _dispatch_broker_frame(
+    broker: PTCToolBroker,
+    frame: dict[str, Any],
+    send_reply: Any,
+) -> None:
+    req_id = frame.get("id")
+    op = frame.get("op")
+    try:
+        if op == "call_tool":
+            res = await broker.call(str(frame.get("name") or ""), frame.get("arguments"))
+            await send_reply({"id": req_id, "result": res})
+        elif op == "call_batch":
+            calls = [
+                (str(item.get("name") or ""), item.get("arguments"))
+                for item in (frame.get("calls") or ())
+                if isinstance(item, dict)
+            ]
+            results = await broker.call_batch(calls)
+            await send_reply({"id": req_id, "results": results})
+        else:
+            await send_reply({"id": req_id, "error": f"unknown op: {op}"})
+    except PTCToolError as exc:
+        err_item = {"ok": False, "error": exc.code, "message": exc.message}
+        if op == "call_batch":
+            await send_reply({"id": req_id, "results": [err_item]})
+        else:
+            await send_reply({"id": req_id, "result": err_item})
+    except Exception as exc:
+        err_item = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+        if op == "call_batch":
+            await send_reply({"id": req_id, "results": [err_item]})
+        else:
+            await send_reply({"id": req_id, "result": err_item})
+
+
+_MESH_RETURN_MARKER = "__OP_PTC_RES__:"
+_CONTAINER_FRAME_PREFIX = "__OP_PTC_FRAME__:"
+
+_CONTAINER_COLD_BOOTSTRAP = r"""
+import ast
+import asyncio
+import contextlib
+import io
+import json
+import os
+import sys
+import threading
+
+_PREFIX = "__OP_PTC_FRAME__:"
+_REAL_OUT = sys.__stdout__
+_MAX_OUT = int(os.environ.pop("OPENPROGRAM_PTC_MAX_OUTPUT", str(65536)))
+_MAX_FRAME = int(os.environ.pop("OPENPROGRAM_PTC_MAX_FRAME", str(65536)))
+
+
+def _clip(text: str) -> str:
+    if len(text) > _MAX_OUT:
+        return text[:_MAX_OUT] + "\n...(truncated)"
+    return text
+
+
+def _write_msg(payload: dict) -> None:
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(body.encode("utf-8")) > _MAX_FRAME:
+        trimmed = dict(payload)
+        trimmed["stdout"] = ""
+        trimmed["stderr"] = ""
+        body = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"), default=str)
+        if len(body.encode("utf-8")) > _MAX_FRAME:
+            body = json.dumps(
+                {
+                    "op": str(payload.get("op") or "done"),
+                    "ok": False,
+                    "tool_calls_count": int(payload.get("tool_calls_count") or 0),
+                    "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
+                    "stdout": "",
+                    "stderr": _clip(str(payload.get("stderr") or ""))[:1024],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+    _REAL_OUT.write(_PREFIX + body + "\n")
+    _REAL_OUT.flush()
+
+
+class _ContainerToolsProxy:
+    def __init__(self, loop):
+        self._loop = loop
+        self._pending = {}
+        self._next_id = 1
+        self._tool_calls = 0
+        self._result = None
+        self._has_result = False
+        self._code_fut = loop.create_future()
+        self._write_lock = threading.Lock()
+
+    def _pump_stdin(self):
+        try:
+            for line in sys.stdin:
+                raw = line.strip()
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+                if msg.get("op") == "exec":
+                    if not self._code_fut.done():
+                        self._loop.call_soon_threadsafe(self._code_fut.set_result, str(msg.get("code") or ""))
+                    continue
+                req_id = msg.get("id")
+                fut = self._pending.pop(req_id, None)
+                if fut is not None and not fut.done():
+                    self._loop.call_soon_threadsafe(fut.set_result, msg)
+        except Exception as exc:
+            if not self._code_fut.done():
+                self._loop.call_soon_threadsafe(self._code_fut.set_exception, exc)
+            for req_id in list(self._pending.keys()):
+                fut = self._pending.pop(req_id, None)
+                if fut is not None and not fut.done():
+                    self._loop.call_soon_threadsafe(fut.set_exception, exc)
+
+    def set_result(self, value):
+        self._result = value
+        self._has_result = True
+        return value
+
+    async def call(self, tool_name: str, **arguments):
+        self._tool_calls += 1
+        rid = self._next_id
+        self._next_id += 1
+        fut = self._loop.create_future()
+        self._pending[rid] = fut
+        with self._write_lock:
+            _write_msg({"id": rid, "op": "call_tool", "name": tool_name, "arguments": dict(arguments or {})})
+        reply = await fut
+        if "error" in reply and "result" not in reply:
+            return {"ok": False, "error": "RPC_ERROR", "message": str(reply["error"])}
+        return reply.get("result") if "result" in reply else reply
+
+    async def batch(self, calls):
+        items = [{"name": n, "arguments": dict(a or {})} for n, a in calls]
+        self._tool_calls += len(items)
+        rid = self._next_id
+        self._next_id += 1
+        fut = self._loop.create_future()
+        self._pending[rid] = fut
+        with self._write_lock:
+            _write_msg({"id": rid, "op": "call_batch", "calls": items})
+        reply = await fut
+        if "error" in reply and "results" not in reply:
+            return [{"ok": False, "error": "RPC_ERROR", "message": str(reply["error"])}]
+        return reply.get("results") if "results" in reply else reply
+
+
+def _compile_entry(src: str):
+    tree = ast.parse(src, filename="<ptc-container>", mode="exec")
+    body = list(tree.body)
+    if body and isinstance(body[-1], ast.Expr):
+        body[-1] = ast.Return(value=body[-1].value)
+    elif not body:
+        body = [ast.Return(value=ast.Constant(value=None))]
+    fn_def = ast.AsyncFunctionDef(
+        name="__ptc_main__",
+        args=ast.arguments(
+            posonlyargs=[],
+            args=[ast.arg(arg="tools")],
+            vararg=None,
+            kwonlyargs=[],
+            kw_defaults=[],
+            kwarg=None,
+            defaults=[],
+        ),
+        body=body,
+        decorator_list=[],
+        returns=None,
+        type_params=[],
+    )
+    mod = ast.Module(body=[fn_def], type_ignores=[])
+    ast.fix_missing_locations(mod)
+    ns = {}
+    exec(compile(mod, "<ptc-container>", "exec"), ns, ns)
+    return ns["__ptc_main__"]
+
+
+async def _run():
+    loop = asyncio.get_running_loop()
+    proxy = _ContainerToolsProxy(loop)
+    threading.Thread(target=proxy._pump_stdin, daemon=True).start()
+    code = await proxy._code_fut
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    try:
+        fn = _compile_entry(code)
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            ret = await fn(proxy)
+        final_val = proxy._result if proxy._has_result else ret
+        try:
+            json.dumps(final_val)
+        except TypeError:
+            final_val = str(final_val)
+        payload = {
+            "op": "done",
+            "ok": True,
+            "return_value": final_val,
+            "tool_calls_count": proxy._tool_calls,
+            "stdout": _clip(out_buf.getvalue()),
+            "stderr": _clip(err_buf.getvalue()),
+        }
+    except BaseException as exc:
+        payload = {
+            "op": "done",
+            "ok": False,
+            "tool_calls_count": proxy._tool_calls,
+            "error": f"{type(exc).__name__}: {exc}",
+            "stdout": _clip(out_buf.getvalue()),
+            "stderr": _clip(err_buf.getvalue()),
+        }
+    with proxy._write_lock:
+        _write_msg(payload)
+
+
+asyncio.run(_run())
+"""
+
+
 async def run_ptc_code(
     code: str,
     *,
@@ -333,17 +614,339 @@ async def run_ptc_code(
     cwd: str | None = None,
     timeout_s: float = 30.0,
     memory_limit_mb: int = 512,
-    isolation_mode: Literal["os_sandbox", "host"] | None = None,
+    isolation_mode: Literal["os_sandbox", "host", "container"] | None = None,
     require_isolation: bool = False,
+    workspace_id: str | None = None,
+    session_id: str | None = None,
+    use_warm_pool: bool | None = None,
+    mesh_node_id: str | None = None,
 ) -> PTCResult:
-    """Execute Python *code* in an OS-sandbox-isolated interpreter with multiplexed tool RPC."""
+    """Execute Python *code* in an OS-sandbox-isolated, container, or mesh interpreter with tool RPC."""
     started = time.monotonic()
     eff_mode = isolation_mode or os.environ.get("OPENPROGRAM_PTC_ISOLATION", "os_sandbox")
+    if mesh_node_id is not None and str(mesh_node_id).strip():
+        target_nid = str(mesh_node_id).strip()
+        from openprogram.host.backend.mesh import MeshExecutionBackend, get_mesh_ptc_rpc_hook
+
+        ptc_hook = get_mesh_ptc_rpc_hook()
+        if ptc_hook is not None:
+            hook_res = ptc_hook(target_nid, code, broker, timeout_s, _dispatch_broker_frame)
+            if asyncio.iscoroutine(hook_res) or hasattr(hook_res, "__await__"):
+                hook_res = await hook_res
+            if isinstance(hook_res, PTCResult):
+                return hook_res
+            if isinstance(hook_res, dict):
+                return PTCResult(
+                    ok=bool(hook_res.get("ok")),
+                    stdout=str(hook_res.get("stdout") or ""),
+                    stderr=str(hook_res.get("stderr") or ""),
+                    return_value=hook_res.get("return_value"),
+                    tool_calls_count=int(hook_res.get("tool_calls_count") or getattr(broker, "ops_used", 0) or 0),
+                    elapsed_ms=(time.monotonic() - started) * 1000,
+                    error=hook_res.get("error"),
+                    isolation_mode=f"mesh:{target_nid}",
+                )
+
+        # Deterministic broker-mediated host-tool RPC loop over MeshExecutionBackend
+        import base64
+        import shlex
+
+        backend = MeshExecutionBackend(target_nid, project_id=workspace_id or "default", timeout_s=timeout_s)
+        code_b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
+        memo_results: dict[int, Any] = {}
+        max_rounds = max(1, min(32, int(getattr(broker, "_max_ops", 16)) + 1))
+        for _round in range(max_rounds):
+            memo_b64 = base64.b64encode(
+                json.dumps(memo_results, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+            ).decode("ascii")
+            wrapper = (
+                "import ast, asyncio, base64, json, sys\n"
+                + f"_code = base64.b64decode({code_b64!r}).decode('utf-8')\n"
+                + f"_memo = json.loads(base64.b64decode({memo_b64!r}).decode('utf-8'))\n"
+                + "class _NeedHostTool(BaseException): pass\n"
+                + "class _MeshToolsProxy:\n"
+                + "    def __init__(self):\n"
+                + "        self._idx = 0\n"
+                + "        self._ret = None\n"
+                + "    def set_result(self, v): self._ret = v\n"
+                + "    async def _call(self, op, payload):\n"
+                + "        k = str(self._idx)\n"
+                + "        self._idx += 1\n"
+                + "        if k in _memo:\n"
+                + "            item = _memo[k]\n"
+                + "            if 'error' in item and 'result' not in item and 'results' not in item:\n"
+                + "                raise RuntimeError(str(item.get('error') or 'PTC tool failed'))\n"
+                + "            if op == 'call_batch': return item.get('results')\n"
+                + "            return item.get('result')\n"
+                + "        pkt = {'id': k, 'op': op, **payload}\n"
+                + f"        sys.stdout.write('\\n{_CONTAINER_FRAME_PREFIX}' + json.dumps(pkt, ensure_ascii=False, separators=(',',':'), default=str) + '\\n')\n"
+                + "        sys.stdout.flush()\n"
+                + "        raise _NeedHostTool()\n"
+                + "    async def call(self, tool_name, **arguments):\n"
+                + "        return await self._call('call_tool', {'name': str(tool_name), 'arguments': dict(arguments or {})})\n"
+                + "    def __getattr__(self, name):\n"
+                + "        async def _fn(**kw): return await self._call('call_tool', {'name': name, 'arguments': kw})\n"
+                + "        return _fn\n"
+                + "    async def batch(self, calls):\n"
+                + "        items = [{'name': str(n), 'arguments': dict(a or {})} for n, a in calls]\n"
+                + "        return await self._call('call_batch', {'calls': items})\n"
+                + "async def _run_mesh():\n"
+                + "    tools = _MeshToolsProxy()\n"
+                + "    _tree = ast.parse(_code, filename='<ptc-mesh>', mode='exec')\n"
+                + "    _body = list(_tree.body)\n"
+                + "    if _body and isinstance(_body[-1], ast.Expr):\n"
+                + "        _body[-1] = ast.Return(value=_body[-1].value)\n"
+                + "    elif not _body:\n"
+                + "        _body = [ast.Return(value=ast.Constant(value=None))]\n"
+                + "    _fn = ast.AsyncFunctionDef(name='__ptc_entry__', args=ast.arguments(posonlyargs=[], args=[ast.arg(arg='tools')], vararg=None, kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[]), body=_body, decorator_list=[], returns=None, type_params=[])\n"
+                + "    _mod = ast.Module(body=[_fn], type_ignores=[])\n"
+                + "    ast.fix_missing_locations(_mod)\n"
+                + "    _env = {'tools': tools, '__builtins__': __builtins__}\n"
+                + "    exec(compile(_mod, '<ptc-mesh>', 'exec'), _env, _env)\n"
+                + "    try:\n"
+                + "        _ret = await _env['__ptc_entry__'](tools)\n"
+                + "        if _ret is None: _ret = tools._ret\n"
+                + "        sys.stdout.write('\\n' + "
+                + repr(_MESH_RETURN_MARKER)
+                + " + json.dumps(_ret, ensure_ascii=False, separators=(',',':'), default=str) + '\\n')\n"
+                + "    except _NeedHostTool:\n"
+                + "        pass\n"
+                + "asyncio.run(_run_mesh())\n"
+            )
+            remote_py = shlex.quote(os.environ.get("OPENPROGRAM_MESH_PYTHON", "python3").strip() or "python3")
+            res = await asyncio.to_thread(
+                backend.run, f"{remote_py} -I -B -X utf8 -c {shlex.quote(wrapper)}", timeout=timeout_s
+            )
+            raw_out = str(res.stdout or "")
+            pending_req: dict[str, Any] | None = None
+            ret_val: Any = None
+            has_done = False
+            out_lines: list[str] = []
+            for ln in raw_out.splitlines():
+                if ln.startswith(_CONTAINER_FRAME_PREFIX):
+                    with contextlib.suppress(ValueError):
+                        pending_req = json.loads(ln[len(_CONTAINER_FRAME_PREFIX):])
+                elif ln.startswith(_MESH_RETURN_MARKER):
+                    has_done = True
+                    with contextlib.suppress(ValueError):
+                        ret_val = json.loads(ln[len(_MESH_RETURN_MARKER):])
+                else:
+                    out_lines.append(ln)
+            if pending_req is not None and not has_done:
+                captured_reply: dict[str, Any] = {}
+
+                async def _cap_reply(payload: dict[str, Any], *, _out: dict[str, Any] = captured_reply) -> None:
+                    _out.update(payload)
+
+                await _dispatch_broker_frame(broker, pending_req, _cap_reply)
+                call_key = int(pending_req.get("id") or len(memo_results))
+                memo_results[call_key] = captured_reply
+                continue
+
+            elapsed = (time.monotonic() - started) * 1000
+            clean_out = "\n".join(out_lines)
+            return PTCResult(
+                ok=res.exit_code == 0,
+                stdout=_bounded_text(clean_out.encode("utf-8")),
+                stderr=_bounded_text(str(res.stderr or "").encode("utf-8")),
+                return_value=ret_val,
+                tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
+                elapsed_ms=elapsed,
+                error=(None if res.exit_code == 0 else (res.stderr or f"mesh exit {res.exit_code}")),
+                isolation_mode=f"mesh:{target_nid}",
+            )
+        return PTCResult(
+            ok=False,
+            stdout="",
+            stderr="",
+            return_value=None,
+            tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
+            elapsed_ms=(time.monotonic() - started) * 1000,
+            error="remote mesh PTC exceeded maximum host-tool roundtrips",
+            isolation_mode=f"mesh:{target_nid}",
+        )
+
+    warm_enabled = (
+        (use_warm_pool is True)
+        or (
+            use_warm_pool is not False
+            and os.environ.get("OPENPROGRAM_PTC_WARM_POOL", "1").strip().lower() not in {"0", "false", "off"}
+        )
+    )
+    req_obj = getattr(broker, "_req", None)
+    eff_ws = (
+        str(workspace_id).strip()
+        if isinstance(workspace_id, str) and workspace_id.strip()
+        else str(getattr(req_obj, "workspace_id", None) or "default")
+    )
+    eff_sid = (
+        str(session_id).strip()
+        if isinstance(session_id, str) and session_id.strip()
+        else str(getattr(req_obj, "session_id", None) or "")
+    )
+    if warm_enabled and eff_sid:
+        from openprogram.runtime.ptc.pool import get_warm_ptc_pool
+
+        warm_res: dict[str, Any] | None = None
+        try:
+            warm_res = await get_warm_ptc_pool().execute(
+                code,
+                broker=broker,
+                dispatcher=lambda frame, reply: _dispatch_broker_frame(broker, frame, reply),
+                workspace_id=eff_ws,
+                session_id=eff_sid,
+                cwd=cwd,
+                timeout_s=timeout_s,
+                memory_limit_mb=memory_limit_mb,
+                eff_mode=eff_mode,
+                require_isolation=require_isolation,
+            )
+        except (PTCIsolationError, ValueError):
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.debug("warm PTC pool unavailable, falling back to cold worker: %s", exc)
+            warm_res = None
+        if warm_res is not None:
+            return PTCResult(**warm_res)
+
     cmd, active_isolation = _build_ptc_command(
         cwd,
         isolation_mode=eff_mode,
         require_isolation=require_isolation,
+        memory_limit_mb=memory_limit_mb,
     )
+    if active_isolation == "container" or sys.platform == "win32":
+        is_container = active_isolation == "container"
+        cname = f"op_ptc_{uuid.uuid4().hex[:12]}" if is_container else None
+        c_cmd, _ = _build_ptc_command(
+            cwd,
+            isolation_mode=active_isolation,
+            require_isolation=require_isolation,
+            bootstrap=_CONTAINER_COLD_BOOTSTRAP,
+            memory_limit_mb=memory_limit_mb,
+            env_vars={
+                "OPENPROGRAM_PTC_MAX_OUTPUT": str(MAX_OUTPUT_BYTES),
+                "OPENPROGRAM_PTC_MAX_FRAME": str(MAX_FRAME_BYTES),
+            }
+            if is_container
+            else None,
+            container_name=cname,
+        )
+        spawn_env = None
+        if not is_container:
+            spawn_env = _child_env(-1, -1, memory_limit_mb=memory_limit_mb, timeout_s=timeout_s)
+            spawn_env["OPENPROGRAM_PTC_MAX_OUTPUT"] = str(MAX_OUTPUT_BYTES)
+            spawn_env["OPENPROGRAM_PTC_MAX_FRAME"] = str(MAX_FRAME_BYTES)
+        proc = await asyncio.create_subprocess_exec(
+            *c_cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd or None,
+            env=spawn_env,
+            limit=MAX_FRAME_BYTES + 4096,
+        )
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        stdin_lock = asyncio.Lock()
+        rpc_tasks: set[asyncio.Task[Any]] = set()
+
+        async def _send_container_reply(reply_payload: dict[str, Any]) -> None:
+            if proc.returncode is not None or proc.stdin.is_closing():
+                return
+            wire = (json.dumps(reply_payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+            async with stdin_lock:
+                with contextlib.suppress(Exception):
+                    proc.stdin.write(wire)
+                    await proc.stdin.drain()
+
+        async def _pump_container() -> tuple[dict[str, Any], list[str]]:
+            done_msg: dict[str, Any] = {}
+            extra_stdout: list[str] = []
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line_s = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line_s.startswith(_CONTAINER_FRAME_PREFIX):
+                    extra_stdout.append(line_s)
+                    continue
+                try:
+                    msg = json.loads(line_s[len(_CONTAINER_FRAME_PREFIX):])
+                except ValueError:
+                    continue
+                if msg.get("op") == "done":
+                    done_msg = msg
+                    break
+                t = asyncio.create_task(_dispatch_broker_frame(broker, msg, _send_container_reply))
+                rpc_tasks.add(t)
+                t.add_done_callback(rpc_tasks.discard)
+            if rpc_tasks:
+                await asyncio.gather(*rpc_tasks, return_exceptions=True)
+            return done_msg, extra_stdout
+
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        try:
+            init_wire = (json.dumps({"op": "exec", "code": code}, ensure_ascii=False) + "\n").encode("utf-8")
+            async with stdin_lock:
+                proc.stdin.write(init_wire)
+                await proc.stdin.drain()
+            done_frame, stray_out = await asyncio.wait_for(_pump_container(), timeout=max(0.1, float(timeout_s)))
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
+            stderr_b = await asyncio.wait_for(stderr_task, timeout=2.0)
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+            if done_frame:
+                c_out = str(done_frame.get("stdout") or "")
+                if stray_out:
+                    c_out = ("\n".join(stray_out) + ("\n" + c_out if c_out else ""))
+                c_err_s = str(done_frame.get("stderr") or "") or _bounded_text(stderr_b)
+                return PTCResult(
+                    ok=bool(done_frame.get("ok")),
+                    stdout=_bounded_text(c_out.encode("utf-8")),
+                    stderr=_bounded_text(c_err_s.encode("utf-8")),
+                    return_value=done_frame.get("return_value"),
+                    tool_calls_count=int(done_frame.get("tool_calls_count") or 0),
+                    elapsed_ms=(time.monotonic() - started) * 1000,
+                    error=done_frame.get("error"),
+                    isolation_mode=active_isolation,
+                )
+            c_err = None if proc.returncode == 0 else (_bounded_text(stderr_b).strip() or f"container exited {proc.returncode}")
+            return PTCResult(
+                ok=(proc.returncode == 0),
+                stdout=_bounded_text("\n".join(stray_out).encode("utf-8")),
+                stderr=_bounded_text(stderr_b),
+                return_value=None,
+                tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
+                elapsed_ms=(time.monotonic() - started) * 1000,
+                error=c_err,
+                isolation_mode=active_isolation,
+            )
+        except asyncio.TimeoutError:
+            for t in list(rpc_tasks):
+                t.cancel()
+            if not stderr_task.done():
+                stderr_task.cancel()
+            with contextlib.suppress(BaseException):
+                await stderr_task
+            if proc.returncode is None:
+                proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.communicate(), timeout=2.0)
+            return PTCResult(
+                ok=False,
+                stdout="",
+                stderr="",
+                return_value=None,
+                tool_calls_count=int(getattr(broker, "ops_used", 0) or 0),
+                elapsed_ms=(time.monotonic() - started) * 1000,
+                error=f"PTC sandbox timed out after {timeout_s}s",
+                isolation_mode=active_isolation,
+            )
+        finally:
+            if cname:
+                await asyncio.shield(_cleanup_docker_container(cname))
     req_r, req_w = os.pipe()
     resp_r, resp_w = os.pipe()
     write_lock = asyncio.Lock()
@@ -359,34 +962,7 @@ async def run_ptc_code(
                 pass
 
     async def _handle_rpc(frame: dict[str, Any]) -> None:
-        req_id = frame.get("id")
-        op = frame.get("op")
-        try:
-            if op == "call_tool":
-                res = await broker.call(str(frame.get("name") or ""), frame.get("arguments"))
-                await _send_reply({"id": req_id, "result": res})
-            elif op == "call_batch":
-                calls = [
-                    (str(item.get("name") or ""), item.get("arguments"))
-                    for item in (frame.get("calls") or ())
-                    if isinstance(item, dict)
-                ]
-                results = await broker.call_batch(calls)
-                await _send_reply({"id": req_id, "results": results})
-            else:
-                await _send_reply({"id": req_id, "error": f"unknown op: {op}"})
-        except PTCToolError as exc:
-            err_item = {"ok": False, "error": exc.code, "message": exc.message}
-            if op == "call_batch":
-                await _send_reply({"id": req_id, "results": [err_item]})
-            else:
-                await _send_reply({"id": req_id, "result": err_item})
-        except Exception as exc:
-            err_item = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
-            if op == "call_batch":
-                await _send_reply({"id": req_id, "results": [err_item]})
-            else:
-                await _send_reply({"id": req_id, "result": err_item})
+        await _dispatch_broker_frame(broker, frame, _send_reply)
 
     async def _pump_requests() -> None:
         while True:

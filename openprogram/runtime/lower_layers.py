@@ -43,6 +43,10 @@ the lower layers see.
 """
 from __future__ import annotations
 
+import os
+import sys
+from typing import Any
+
 from openprogram.host import runtime_facts as host_runtime_facts
 from openprogram.state import event_sink, execution_facts
 from openprogram.state.store.current import register_current_store_resolver
@@ -469,11 +473,195 @@ def _distill_speculative_run(
     )
 
 
+def _make_speculative_repair_executor(paths: list[str], prior_reason: str):
+    import asyncio
+    import contextlib
+    import os
+    import subprocess
+    from pathlib import Path
+    from openprogram.models.providers.streaming.background_llm import background_model
+    from openprogram.runtime.execution.speculative_agent_executor import (
+        SpeculativeAgentExecutor,
+        build_sandbox_winner_promoter,
+    )
+
+    del prior_reason
+    pair = background_model()
+    if pair is None:
+        return None
+    provider, model_id = pair
+    model_uri = f"{provider}:{model_id}"
+    ws_root = Path(os.getcwd()).resolve()
+    is_git = False
+    try:
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=str(ws_root),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if top.returncode == 0 and top.stdout.strip():
+            ws_root = Path(top.stdout.strip()).resolve()
+            is_git = True
+    except Exception:
+        is_git = False
+    if not is_git:
+        return None
+
+    async def _model_caller(mid: str, prompt: str, temp: float, ctx: dict[str, Any]) -> dict[str, Any]:
+        del mid, ctx
+        from openprogram.runtime.agent.runtime import Runtime
+
+        def _invoke() -> str:
+            rt = Runtime(model=model_uri)
+            try:
+                res = rt.exec(
+                    content=[{"type": "text", "text": prompt}],
+                    toolset="none",
+                    max_iterations=1,
+                    temperature=temp,
+                )
+                return "" if res is None else str(res)
+            finally:
+                with contextlib.suppress(Exception):
+                    rt.close()
+
+        txt = await asyncio.to_thread(_invoke)
+        return {"output_text": txt, "edited_files": list(paths)}
+
+    def _safe_worktree_dir(sandbox_id: str) -> Path:
+        import re
+
+        sid = str(sandbox_id or "").strip()
+        if not sid or sid in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", sid):
+            raise ValueError(f"invalid speculative sandbox_id: {sandbox_id!r}")
+        base_dir = (ws_root / ".git" / "op_spec_repair").resolve()
+        wt = (base_dir / sid).resolve()
+        if wt.parent != base_dir:
+            raise ValueError(f"speculative worktree escapes base dir: {sandbox_id!r}")
+        return wt
+
+    def _sandbox_exec(sandbox_id: str, cmd: str, workspace_id: str) -> dict[str, Any]:
+        del workspace_id
+        try:
+            wt_dir = _safe_worktree_dir(sandbox_id)
+            if not wt_dir.exists():
+                wt_dir.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    ["git", "worktree", "add", "--detach", str(wt_dir), "HEAD"],
+                    cwd=str(ws_root),
+                    capture_output=True,
+                    timeout=5.0,
+                    check=True,
+                )
+            proc = subprocess.run(
+                _shell_cmd(cmd),
+                cwd=str(wt_dir),
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+        except Exception as exc:
+            return {"exit_code": 1, "stdout": "", "stderr": f"{type(exc).__name__}: {exc}"}
+
+    def _sandbox_diff(sandbox_id: str, workspace_id: str) -> dict[str, Any]:
+        del workspace_id
+        try:
+            wt_dir = _safe_worktree_dir(sandbox_id)
+        except ValueError:
+            return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
+        if not wt_dir.exists():
+            return {"diff_text": "", "lines_changed": 0, "files_changed": 0}
+        diff = subprocess.run(
+            ["git", "diff"],
+            cwd=str(wt_dir),
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        dtxt = diff.stdout or ""
+        return {
+            "diff_text": dtxt,
+            "lines_changed": len([ln for ln in dtxt.splitlines() if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]),
+            "files_changed": len({ln[6:].strip() for ln in dtxt.splitlines() if ln.startswith("+++ b/")}),
+        }
+
+    test_cmd = os.environ.get("OPENPROGRAM_SPECULATIVE_TEST_CMD", "").strip() or None
+    executor = SpeculativeAgentExecutor(
+        verify_paths=tuple(paths),
+        execution_mode="live",
+        allow_patch_apply=True,
+        model_caller=_model_caller,
+        sandbox_exec_fn=_sandbox_exec,
+        sandbox_diff_fn=_sandbox_diff,
+        test_command=test_cmd,
+        workspace_root=ws_root,
+    )
+    base_promoter = build_sandbox_winner_promoter(
+        sandbox_exec_fn=lambda _sbx, cmd, _ws: _local_exec(ws_root, cmd),
+    )
+
+    def _cleanup_worktree_sync(sbx_id: str) -> None:
+        wt_dir = _safe_worktree_dir(sbx_id)
+        if wt_dir.exists():
+            subprocess.run(
+                ["git", "worktree", "remove", "--force", str(wt_dir)],
+                cwd=str(ws_root),
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+        subprocess.run(
+            ["git", "worktree", "prune"],
+            cwd=str(ws_root),
+            capture_output=True,
+            timeout=5.0,
+            check=False,
+        )
+
+    async def _cleanup_sandbox(sbx_id: str) -> None:
+        if not sbx_id:
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(_cleanup_worktree_sync, sbx_id)
+
+    async def _promote_and_cleanup(run: dict[str, Any], branch: dict[str, Any]) -> dict[str, Any]:
+        sbx_id = str(((run.get("config") or {}).get("base_sandbox_id") or "")).strip()
+        try:
+            return await base_promoter(run, branch)
+        finally:
+            await _cleanup_sandbox(sbx_id)
+
+    executor.cleanup_sandbox = _cleanup_sandbox
+    executor.winner_promoter = _promote_and_cleanup
+    return executor
+
+
+def _shell_cmd(cmd: str) -> list[str]:
+    if sys.platform == "win32":
+        return [os.environ.get("COMSPEC") or "cmd.exe", "/c", cmd]
+    return ["/bin/sh", "-c", cmd]
+
+
+def _local_exec(root: Any, cmd: str) -> dict[str, Any]:
+    import subprocess
+
+    proc = subprocess.run(_shell_cmd(cmd), cwd=str(root), capture_output=True, text=True, timeout=10.0, check=False)
+    return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, harness_link, scheduler_link
     from openprogram.runtime.execution.speculative_search import register_speculative_distiller
+    from openprogram.runtime.verification.gates import register_speculative_repair_factory
 
     register_speculative_distiller(_distill_speculative_run)
+    register_speculative_repair_factory(_make_speculative_repair_executor)
 
     conversation_link.register(
         agent_driver=_agent_driver,

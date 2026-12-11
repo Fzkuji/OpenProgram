@@ -78,6 +78,7 @@ class SwarmTaskInput(BaseModel):
     worktree_branch: str | None = None
     max_budget_usd: float | None = None
     placement: dict[str, Any] | None = None
+    write_paths: list[str] = Field(default_factory=list)
 
 
 class SwarmCreateRequest(BaseModel):
@@ -169,6 +170,7 @@ def register(app) -> None:
                 worktree_branch=t.worktree_branch,
                 max_budget_usd=t.max_budget_usd,
                 placement=t.placement,
+                write_paths=tuple(t.write_paths),
             )
             for t in req.tasks
         ]

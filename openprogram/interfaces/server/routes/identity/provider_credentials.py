@@ -31,8 +31,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from fastapi import Body
+from fastapi import Body, Request
 from fastapi.responses import JSONResponse
+
+from openprogram.interfaces.server.rbac import (
+    authorize_session_request,
+    require_owner_route,
+)
 
 from openprogram.models.listing import manage
 from openprogram.models.auth.credentials import is_redacted_value
@@ -70,11 +75,17 @@ def _valid_key(value: Any) -> bool:
 
 def register(app):
     @app.get("/api/providers/{provider}/credentials")
-    def api_credentials(provider: str):
+    def api_credentials(provider: str, request: Request):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         return JSONResponse(content=manage.provider_credentials(provider))
 
     @app.post("/api/providers/{provider}/credentials")
-    def api_credentials_add(provider: str, body: Any = Body(default=None)):
+    def api_credentials_add(provider: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         # One of the three endpoints that carry a secret, so the field set is
         # checked here rather than by the credential-rejecting helper.
         if not isinstance(body, dict) or "api_key" not in body \
@@ -93,7 +104,10 @@ def register(app):
         return _answer(_add)
 
     @app.post("/api/providers/{provider}/credentials/check-key")
-    def api_credentials_check_key(provider: str, body: Any = Body(default=None)):
+    def api_credentials_check_key(provider: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         # Carries a secret: the exact field set is checked here.
         if not isinstance(body, dict) or "api_key" not in body \
                 or not set(body) <= {"api_key", "replace"} or not _valid_key(body["api_key"]):
@@ -104,7 +118,10 @@ def register(app):
         return _answer(lambda: manage.check_key(provider, body["api_key"].strip(), replace=replace))
 
     @app.patch("/api/providers/{provider}/credentials/{cid}")
-    def api_credentials_update(provider: str, cid: str, body: Any = Body(default=None)):
+    def api_credentials_update(provider: str, cid: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"label", "enabled"})
         if error is not None:
             return _error(error)
@@ -115,42 +132,63 @@ def register(app):
             provider, cid, label=body.get("label"), enabled=enabled)})
 
     @app.delete("/api/providers/{provider}/credentials/{cid}")
-    def api_credentials_remove(provider: str, cid: str):
+    def api_credentials_remove(provider: str, cid: str, request: Request):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         return _answer(lambda: manage.remove(provider, cid))
 
     @app.post("/api/providers/{provider}/credentials/{cid}/check")
-    def api_credentials_check(provider: str, cid: str):
+    def api_credentials_check(provider: str, cid: str, request: Request):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         return _answer(lambda: manage.check(provider, cid))
 
     @app.post("/api/providers/{provider}/credentials/{cid}/replace")
-    def api_credentials_replace(provider: str, cid: str, body: Any = Body(default=None)):
+    def api_credentials_replace(provider: str, cid: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         if not isinstance(body, dict) or set(body) != {"api_key"} or not _valid_key(body["api_key"]):
             return _error("body must be {api_key}")
         return _answer(lambda: manage.replace(provider, cid, body["api_key"].strip()))
 
     @app.post("/api/providers/{provider}/credentials/reorder")
-    def api_credentials_reorder(provider: str, body: Any = Body(default=None)):
+    def api_credentials_reorder(provider: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"order"}, required={"order"})
         if error is not None:
             return _error(error)
         return _answer(lambda: manage.reorder(provider, body["order"]))
 
     @app.post("/api/providers/{provider}/credentials/strategy")
-    def api_credentials_strategy(provider: str, body: Any = Body(default=None)):
+    def api_credentials_strategy(provider: str, request: Request, body: Any = Body(default=None)):
+        _, auth_err = require_owner_route(request, "system:reload")
+        if auth_err is not None:
+            return auth_err
         error = check_request_body(body, allowed={"strategy"}, required={"strategy"})
         if error is not None:
             return _error(error)
         return _answer(lambda: manage.set_strategy(provider, body["strategy"]))
 
     @app.get("/api/sessions/{session_id}/credentials")
-    def api_session_credentials(session_id: str):
+    def api_session_credentials(session_id: str, request: Request):
+        _, auth_err = authorize_session_request(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         from openprogram.models.auth.selection import session_credentials
         return JSONResponse(content=session_credentials(session_id))
 
     @app.post("/api/sessions/{session_id}/credentials")
-    def api_session_pin(session_id: str, body: Any = Body(default=None)):
+    def api_session_pin(session_id: str, request: Request, body: Any = Body(default=None)):
         """Pin the conversation to one credential of a provider, or set it
         back to automatic with ``credential_id: null``."""
+        _, auth_err = authorize_session_request(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         # A credential id names a row, not a secret, so the exact field set
         # is checked here rather than by the credential-rejecting helper.
         if not isinstance(body, dict) or set(body) != {"provider", "credential_id"}:

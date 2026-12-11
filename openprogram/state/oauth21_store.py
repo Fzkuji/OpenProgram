@@ -439,7 +439,7 @@ class OAuth21Store:
                     now,
                 ),
             )
-        rec = OAuthClientRecord(
+            rec = OAuthClientRecord(
             client_id=client_id,
             client_name=name,
             redirect_uris=clean_uris,
@@ -452,6 +452,88 @@ class OAuth21Store:
             created_at=now,
         )
         return rec, plain_secret
+
+    def upsert_cimd_client(
+        self,
+        *,
+        client_id: str,
+        client_name: str,
+        redirect_uris: list[str] | tuple[str, ...],
+        scope: str = "mcp:invoke mcp:read",
+        workspace_id: str | None = None,
+        org_id: str | None = None,
+    ) -> OAuthClientRecord:
+        """Persist or refresh an MCP 2025-11-25 public CIMD client record by HTTPS ``client_id``."""
+        cid = str(client_id or "").strip()
+        if not cid.startswith("https://") or len(cid) > 2048:
+            raise OAuth21Error("invalid_client", "CIMD client_id must be an https:// URL")
+        name = str(client_name or "").strip()[:120] or cid[:120]
+        if not isinstance(redirect_uris, (list, tuple)) or not redirect_uris:
+            raise OAuth21Error("invalid_redirect_uri", "redirect_uris must be a non-empty list")
+        if len(redirect_uris) > 16:
+            raise OAuth21Error("invalid_redirect_uri", "at most 16 redirect_uris are permitted")
+        clean_uris = tuple(dict.fromkeys(validate_redirect_uri(u) for u in redirect_uris))
+        clean_scope = " ".join(s for s in str(scope or "mcp:invoke mcp:read").split() if s) or "mcp:invoke mcp:read"
+        raw_grants = ("authorization_code", "refresh_token")
+        raw_resp = ("code",)
+        now = time.time()
+        with self._lock, self._store.transaction():
+            self._prune_expired_tokens_locked(now)
+            existing = self._store.fetchone(
+                "SELECT created_at, workspace_id, org_id FROM oauth_clients WHERE client_id = ?",
+                (cid,),
+            )
+            created_at = float(existing["created_at"]) if existing is not None else now
+            eff_ws = (
+                str(existing["workspace_id"])
+                if existing is not None and existing["workspace_id"] is not None
+                else workspace_id
+            )
+            eff_org = (
+                str(existing["org_id"])
+                if existing is not None and existing["org_id"] is not None
+                else org_id
+            )
+            self._store.execute(
+                """
+                INSERT INTO oauth_clients (
+                    client_id, client_name, redirect_uris_json, grant_types_json,
+                    response_types_json, token_endpoint_auth_method, client_secret_hash,
+                    scope, workspace_id, org_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'none', NULL, ?, ?, ?, ?)
+                ON CONFLICT (client_id) DO UPDATE SET
+                    client_name = excluded.client_name,
+                    redirect_uris_json = excluded.redirect_uris_json,
+                    grant_types_json = excluded.grant_types_json,
+                    response_types_json = excluded.response_types_json,
+                    token_endpoint_auth_method = 'none',
+                    client_secret_hash = NULL,
+                    scope = excluded.scope
+                """,
+                (
+                    cid,
+                    name,
+                    json.dumps(list(clean_uris)),
+                    json.dumps(list(raw_grants)),
+                    json.dumps(list(raw_resp)),
+                    clean_scope,
+                    eff_ws,
+                    eff_org,
+                    created_at,
+                ),
+            )
+        return OAuthClientRecord(
+            client_id=cid,
+            client_name=name,
+            redirect_uris=clean_uris,
+            grant_types=raw_grants,
+            response_types=raw_resp,
+            token_endpoint_auth_method="none",
+            scope=clean_scope,
+            workspace_id=eff_ws,
+            org_id=eff_org,
+            created_at=created_at,
+        )
 
     def get_client(self, client_id: str) -> OAuthClientRecord | None:
         cid = str(client_id or "").strip()

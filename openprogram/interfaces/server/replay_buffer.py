@@ -125,6 +125,17 @@ class _ReplaySubscriber:
         return True
 
 
+def _stamp_seq_if_missing(payload: str, seq: int) -> str:
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        return payload
+    if isinstance(parsed, dict) and "seq" not in parsed:
+        parsed["seq"] = seq
+        return json.dumps(parsed, default=str)
+    return payload
+
+
 def _enqueue_drop_oldest(queue: asyncio.Queue[ReplayEntry], entry: ReplayEntry) -> None:
     if queue.full():
         try:
@@ -277,15 +288,24 @@ class FrameReplayBuffer:
             self._evicted = True
             subs = self._matching_subscribers_locked(session_id, workspace_id)
         else:
+            if not self._entries or seq > self._entries[-1].seq:
+                self._entries.append(entry)
+                self._total_bytes += size_bytes
+            else:
+                insert_idx = len(self._entries)
+                while insert_idx > 0 and self._entries[insert_idx - 1].seq >= seq:
+                    insert_idx -= 1
+                    if self._entries[insert_idx].seq == seq:
+                        return self._entries[insert_idx], []
+                self._entries.insert(insert_idx, entry)
+                self._total_bytes += size_bytes
             while self._entries and (
-                len(self._entries) >= self._max_frames
-                or self._total_bytes + size_bytes > self._max_bytes
+                len(self._entries) > self._max_frames
+                or self._total_bytes > self._max_bytes
             ):
                 dropped = self._entries.popleft()
                 self._total_bytes -= dropped.size_bytes
                 self._evicted = True
-            self._entries.append(entry)
-            self._total_bytes += size_bytes
             subs = self._matching_subscribers_locked(session_id, workspace_id)
         return entry, subs
 
@@ -296,25 +316,34 @@ class FrameReplayBuffer:
         session_id: Any = _UNSET_SESSION,
         principal_id: str | None = None,
         workspace_id: str | None = None,
+        seq: int | None = None,
     ) -> tuple[int, str, dict[str, Any]]:
         """Stamp ``seq`` onto a dict frame and serialize once under the buffer lock."""
         sid = extract_session_id(envelope) if session_id is _UNSET_SESSION else session_id
         ws_id = workspace_id if workspace_id is not None else extract_workspace_id(envelope)
         with self._lock:
-            seq = self._next_seq
-            self._next_seq += 1
-            stamped = envelope if "seq" in envelope else {**envelope, "seq": seq}
+            if seq is not None and int(seq) >= 1:
+                assigned_seq = int(seq)
+                if assigned_seq >= self._next_seq:
+                    self._next_seq = assigned_seq + 1
+                elif any(e.seq == assigned_seq for e in self._entries):
+                    stamped_existing = envelope if "seq" in envelope else {**envelope, "seq": assigned_seq}
+                    return assigned_seq, json.dumps(stamped_existing, default=str), stamped_existing
+            else:
+                assigned_seq = self._next_seq
+                self._next_seq += 1
+            stamped = envelope if "seq" in envelope else {**envelope, "seq": assigned_seq}
             payload = json.dumps(stamped, default=str)
             entry, subs = self._append_entry_locked(
                 payload=payload,
-                seq=seq,
+                seq=assigned_seq,
                 session_id=sid,
                 principal_id=principal_id,
                 workspace_id=ws_id,
             )
         if subs:
             self._notify_subscribers(entry, subs)
-        return seq, payload, stamped
+        return assigned_seq, payload, stamped
 
     def record(
         self,
@@ -323,23 +352,31 @@ class FrameReplayBuffer:
         session_id: Any = _UNSET_SESSION,
         principal_id: str | None = None,
         workspace_id: str | None = None,
+        seq: int | None = None,
     ) -> int:
         """Append ``payload`` to the ring buffer and return its assigned sequence number."""
         sid = extract_session_id(payload) if session_id is _UNSET_SESSION else session_id
         ws_id = workspace_id if workspace_id is not None else extract_workspace_id(payload)
         with self._lock:
-            seq = self._next_seq
-            self._next_seq += 1
+            if seq is not None and int(seq) >= 1:
+                assigned_seq = int(seq)
+                if assigned_seq >= self._next_seq:
+                    self._next_seq = assigned_seq + 1
+                elif any(e.seq == assigned_seq for e in self._entries):
+                    return assigned_seq
+            else:
+                assigned_seq = self._next_seq
+                self._next_seq += 1
             entry, subs = self._append_entry_locked(
                 payload=payload,
-                seq=seq,
+                seq=assigned_seq,
                 session_id=sid,
                 principal_id=principal_id,
                 workspace_id=ws_id,
             )
         if subs:
             self._notify_subscribers(entry, subs)
-        return seq
+        return assigned_seq
 
     def replay_since(
         self,
@@ -552,19 +589,117 @@ class CrossWorkerBroadcastBridge:
             principal_id = env.get("principal_id") if isinstance(env.get("principal_id"), str) else None
             workspace_id = env.get("workspace_id") if isinstance(env.get("workspace_id"), str) else None
             buf = self._replay_buffer if self._replay_buffer is not None else get_replay_buffer()
+            c_seq = int(seq)
+            stamped_payload = _stamp_seq_if_missing(payload, c_seq)
             buf.record(
-                payload,
+                stamped_payload,
                 session_id=session_id,
                 principal_id=principal_id,
                 workspace_id=workspace_id,
+                seq=c_seq,
             )
             if self._on_remote_frame is not None:
                 try:
-                    self._on_remote_frame(payload, session_id, principal_id, workspace_id)
+                    self._on_remote_frame(stamped_payload, session_id, principal_id, workspace_id)
                 except Exception:
                     _log.debug("remote broadcast frame delivery failed", exc_info=True)
             delivered += 1
         return delivered
+
+    def replay_cluster_since(
+        self,
+        after_seq: int = 0,
+        *,
+        session_ids: Collection[str] | None = None,
+        principal_id: str | None = None,
+        include_all_principals: bool = False,
+        workspace_id: str | None = None,
+        limit: int = 500,
+    ) -> ReplaySlice:
+        """Query the shared pubsub log directly for cross-worker WS reconnect continuity."""
+        cursor = max(0, int(after_seq))
+        max_items = max(1, int(limit))
+        if session_ids is None:
+            allowed_sessions = None
+        elif isinstance(session_ids, str):
+            allowed_sessions = {session_ids}
+        else:
+            allowed_sessions = set(session_ids)
+
+        head_seq = 0
+        head_fn = getattr(self._adapter, "head_seq", None)
+        if callable(head_fn):
+            try:
+                head_seq = max(0, int(head_fn(self._channel)))
+            except Exception:
+                head_seq = 0
+
+        matched: list[ReplayEntry] = []
+        oldest_seq = cursor + 1
+        latest_seq = head_seq
+        truncated = cursor > head_seq and head_seq > 0
+        batch_cursor = cursor
+        batch_limit = max(max_items * 2, 100)
+        saw_any_rows = False
+        for _page in range(8):
+            raw_rows = self._adapter.replay_since(self._channel, batch_cursor, limit=batch_limit)
+            if not raw_rows:
+                break
+            saw_any_rows = True
+            prev_cursor = batch_cursor
+            for seq_raw, raw_env in raw_rows:
+                c_seq = int(seq_raw)
+                if len(matched) == 0 and c_seq < oldest_seq:
+                    oldest_seq = c_seq
+                if c_seq > latest_seq:
+                    latest_seq = c_seq
+                if c_seq > batch_cursor:
+                    batch_cursor = c_seq
+                try:
+                    env = json.loads(raw_env)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(env, dict):
+                    continue
+                payload = env.get("payload")
+                if not isinstance(payload, str):
+                    continue
+                row_sid = env.get("session_id") if isinstance(env.get("session_id"), str) else extract_session_id(payload)
+                row_pid = env.get("principal_id") if isinstance(env.get("principal_id"), str) else None
+                row_ws = env.get("workspace_id") if isinstance(env.get("workspace_id"), str) else extract_workspace_id(payload)
+                if workspace_id is not None and row_ws != workspace_id:
+                    continue
+                if allowed_sessions is not None and (row_sid is None or row_sid not in allowed_sessions):
+                    continue
+                if not include_all_principals and row_pid is not None and row_pid != principal_id:
+                    continue
+                payload = _stamp_seq_if_missing(payload, c_seq)
+                if len(matched) >= max_items:
+                    truncated = True
+                    break
+                matched.append(
+                    ReplayEntry(
+                        seq=c_seq,
+                        payload=payload,
+                        session_id=row_sid,
+                        principal_id=row_pid,
+                        recorded_at=0.0,
+                        size_bytes=len(payload.encode("utf-8")),
+                        workspace_id=row_ws,
+                    )
+                )
+            if len(matched) >= max_items or len(raw_rows) < batch_limit or batch_cursor <= prev_cursor:
+                break
+        if matched:
+            oldest_seq = matched[0].seq
+        elif not saw_any_rows:
+            oldest_seq = latest_seq + 1
+        return ReplaySlice(
+            entries=tuple(matched),
+            oldest_seq=oldest_seq,
+            latest_seq=latest_seq,
+            truncated=truncated,
+        )
 
     def _loop(self, poll_interval_s: float) -> None:
         while not self._stop.wait(timeout=poll_interval_s):

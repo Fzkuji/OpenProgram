@@ -8,11 +8,12 @@ and finalization through the existing execution driver and agent loop.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
 import uuid
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 _log = logging.getLogger(__name__)
 
@@ -199,6 +200,16 @@ def execute_turn(
         return _process_turn_once(
             req, on_event=on_event, cancel_event=cancel_event,
             execution_context=execution_context)
+    if req.source not in {"hook_continue"}:
+        from openprogram.runtime.conversation.run_control import is_worker_draining
+
+        if is_worker_draining():
+            raise RuntimeError("worker_draining")
+        with contextlib.suppress(Exception):
+            from openprogram.runtime.verification.gates import get_dirty_files
+
+            get_dirty_files().clear(req.session_id)
+    install_pre_finish_verification_gate()
     is_canonical = bool((execution_context or {}).get("canonical_execution"))
     if is_canonical:
         from openprogram.runtime.events import get_event_bus
@@ -591,6 +602,16 @@ def _run_turn_once(
         # own is compared for prompt-cache breaks with its own kind only.
         _lane = "goal_verification" if req.goal_verification else (
             req.source if (req.source or "").startswith("self_update_") else None)
+        _turn_ws = (
+            execution_context.get("workspace_id")
+            if isinstance(execution_context, dict) and isinstance(execution_context.get("workspace_id"), str)
+            else (
+                req.authority.get("workspace_id")
+                if isinstance(getattr(req, "authority", None), dict)
+                and isinstance(req.authority.get("workspace_id"), str)
+                else None
+            )
+        )
         _auth = req.authority if isinstance(getattr(req, "authority", None), dict) else {}
         _org = _cur.org_id or (
             _auth.get("org_id") if isinstance(_auth.get("org_id"), str) and _auth.get("org_id") else None
@@ -604,11 +625,24 @@ def _run_turn_once(
         _principal = _cur.principal_id or (
             _auth.get("principal_id") if isinstance(_auth.get("principal_id"), str) and _auth.get("principal_id") else None
         )
+        _proj = _cur.project_id or (
+            getattr(req, "project_id", None)
+            or (_auth.get("project_id") if isinstance(_auth.get("project_id"), str) and _auth.get("project_id") else None)
+        )
+        if _proj is None and getattr(req, "session_id", None):
+            try:
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                _cand_proj = project_id_for_session(req.session_id)
+                if _cand_proj and _cand_proj != "default":
+                    _proj = _cand_proj
+            except Exception:
+                _proj = None
         if _cur.call_kind is None:
             _usage_cur.set(_replace(_cur,
                 call_kind="chat", agent_id=req.agent_id, session_id=req.session_id,
                 prefix_lane=_lane, org_id=_org, workspace_id=_ws,
-                tenant_id=_tenant, principal_id=_principal))
+                tenant_id=_tenant, principal_id=_principal, project_id=_proj))
         else:
             # Keep the outer source (exec/subagent) but fill in this turn's
             # session/agent so nested compaction/summary calls attribute right.
@@ -621,6 +655,7 @@ def _run_turn_once(
                 workspace_id=_ws,
                 tenant_id=_tenant,
                 principal_id=_principal,
+                project_id=_proj,
             ))
     except Exception:
         # Usage metering is observability, never a reason to fail a turn;
@@ -719,16 +754,6 @@ def _run_turn_once(
         set_active_rollout_template,
     )
 
-    _turn_ws = (
-        execution_context.get("workspace_id")
-        if isinstance(execution_context, dict) and isinstance(execution_context.get("workspace_id"), str)
-        else (
-            req.authority.get("workspace_id")
-            if isinstance(getattr(req, "authority", None), dict)
-            and isinstance(req.authority.get("workspace_id"), str)
-            else None
-        )
-    )
     _prompt_name = str(getattr(req, "agent_id", None) or "system")
     _rollout_sel = resolve_active_prompt_variant(
         _prompt_name,
@@ -1055,6 +1080,19 @@ def process_agent_continuation(continuation, *, on_event=None, cancel_event=None
                                    execution_context=execution_context)
 
 
+_PRE_FINISH_GATE_LOCK = threading.Lock()
+_PRE_FINISH_GATE_UNSUB = None
+
+
+def uninstall_pre_finish_verification_gate() -> None:
+    """Remove the registered pre-finish ``turn.stop`` verification gate, if active."""
+    global _PRE_FINISH_GATE_UNSUB
+    with _PRE_FINISH_GATE_LOCK:
+        unsub, _PRE_FINISH_GATE_UNSUB = _PRE_FINISH_GATE_UNSUB, None
+    if callable(unsub):
+        unsub()
+
+
 def install_pre_finish_verification_gate(
     *,
     bus=None,
@@ -1062,35 +1100,52 @@ def install_pre_finish_verification_gate(
     max_repairs: int = 2,
     enabled: bool | None = None,
 ):
-    """Install the pre-finish ``turn.stop`` verification gate when enabled or requested.
+    """Idempotently install the pre-finish ``turn.stop`` verification gate when enabled or requested.
 
     Returns the unregister callable when installed, or ``None`` when disabled.
     """
+    global _PRE_FINISH_GATE_UNSUB
     import os
 
-    is_enabled = (
-        bool(enabled)
-        if enabled is not None
-        else os.environ.get("OPENPROGRAM_PRE_FINISH_VERIFY", "").strip().lower() in {"1", "true", "yes"}
+    off_values = {"0", "false", "no", "off"}
+    env_disabled = any(
+        os.environ.get(var, "").strip().lower() in off_values
+        for var in (
+            "OPENPROGRAM_PRE_FINISH_VERIFY",
+            "OPENPROGRAM_PRE_FINISH_GATE",
+            "OPENPROGRAM_AUTO_VERIFY",
+        )
     )
+    is_enabled = bool(enabled) if enabled is not None else (not env_disabled)
     if not is_enabled:
         return None
+    if bus is None and verifier_fn is None and max_repairs == 2:
+        with _PRE_FINISH_GATE_LOCK:
+            if _PRE_FINISH_GATE_UNSUB is not None:
+                return _PRE_FINISH_GATE_UNSUB
+
     from openprogram.runtime.events import get_event_bus
     from openprogram.runtime.verification.gates import (
-        compose_verifiers,
+        default_pre_finish_verifier,
         make_pre_finish_verification_gate,
-        ruff_check_verifier,
     )
 
     target_bus = bus or get_event_bus()
-    fn = verifier_fn or compose_verifiers(ruff_check_verifier)
+    fn = verifier_fn or default_pre_finish_verifier
     gate = make_pre_finish_verification_gate(fn, max_repairs=max_repairs)
-    return target_bus.subscribe_gate(
+    unsub = target_bus.subscribe_gate(
         "turn.stop",
         gate,
         name="pre_finish_verification",
         priority=50,
     )
+    if bus is None and verifier_fn is None and max_repairs == 2:
+        with _PRE_FINISH_GATE_LOCK:
+            if _PRE_FINISH_GATE_UNSUB is not None:
+                unsub()
+                return _PRE_FINISH_GATE_UNSUB
+            _PRE_FINISH_GATE_UNSUB = unsub
+    return unsub
 
 
 __all__ = [
@@ -1102,4 +1157,5 @@ __all__ = [
     "process_agent_continuation",
     "process_user_turn",
     "trigger_compaction",
+    "uninstall_pre_finish_verification_gate",
 ]

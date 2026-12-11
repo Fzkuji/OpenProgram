@@ -14,6 +14,7 @@ server reads the workspace and writes nothing outside it.
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import json
 import logging
 import os
@@ -173,12 +174,37 @@ class LanguageServer:
         self._opened: set[str] = set()
         self._versions: dict[str, int] = {}
         self._closed = False
+        self._stderr_lines: deque[str] = deque(maxlen=64)
+        self._stderr_lock = threading.Lock()
         self.last_used_at: float = time.monotonic()
         self._reader = threading.Thread(
             target=self._read_forever, name=f"lsp-{spec.language_id}",
             daemon=True,
         )
         self._reader.start()
+        self._stderr_reader = threading.Thread(
+            target=self._drain_stderr, name=f"lsp-err-{spec.language_id}",
+            daemon=True,
+        )
+        self._stderr_reader.start()
+
+    def _drain_stderr(self) -> None:
+        stream = self.process.stderr
+        if stream is None:
+            return
+        try:
+            for raw_line in iter(stream.readline, b""):
+                text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text:
+                    with self._stderr_lock:
+                        self._stderr_lines.append(text[:512])
+        except Exception:
+            log.debug("lsp stderr drain stopped for %s", self.spec.binary, exc_info=True)
+
+    def recent_stderr(self) -> list[str]:
+        """Return bounded recent stderr lines emitted by this language server."""
+        with self._stderr_lock:
+            return list(self._stderr_lines)
 
     # -- wire format ----------------------------------------------------
 
@@ -352,10 +378,13 @@ class LanguageServer:
         pos: dict,
         *,
         direction: str = "incoming",
+        timeout: float | None = None,
     ) -> list[dict]:
+        eff_timeout = float(timeout) if timeout is not None else REQUEST_TIMEOUT
         items = self.request(
             "textDocument/prepareCallHierarchy",
             {"textDocument": {"uri": uri}, "position": pos},
+            timeout=eff_timeout,
         )
         if not isinstance(items, list) or not items:
             return []
@@ -364,7 +393,7 @@ class LanguageServer:
             if direction == "outgoing"
             else "callHierarchy/incomingCalls"
         )
-        res = self.request(method, {"item": items[0]})
+        res = self.request(method, {"item": items[0]}, timeout=eff_timeout)
         return list(res) if isinstance(res, list) else []
 
     def code_actions(
@@ -452,28 +481,57 @@ class LanguageServer:
                 self.process.kill()
             except Exception:
                 log.debug("LSP process kill failed", exc_info=True)
+        for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    log.debug("LSP pipe close failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
-# One server per (language, workspace), started on first use
+# One server per (language, workspace), started on first use or auto-prewarmed
 # ---------------------------------------------------------------------------
 
 _servers: dict[tuple[str, str], LanguageServer] = {}
+_warming: dict[tuple[str, str], threading.Event] = {}
+_failed_starts: dict[tuple[str, str], float] = {}
 _servers_lock = threading.Lock()
 _atexit_registered = False
+_PREWARM_FAIL_BACKOFF_S = 120.0
+
+_LANGUAGE_MARKERS: dict[str, tuple[str, ...]] = {
+    "typescript": ("tsconfig.json", "jsconfig.json", "package.json"),
+    "javascript": ("jsconfig.json", "tsconfig.json", "package.json"),
+    "python": ("pyproject.toml", "setup.py", "setup.cfg"),
+    "rust": ("Cargo.toml",),
+    "go": ("go.mod",),
+    "java": ("pom.xml", "build.gradle", "build.gradle.kts"),
+    "c": ("compile_commands.json", "CMakeLists.txt"),
+    "cpp": ("compile_commands.json", "CMakeLists.txt"),
+}
+_PACKAGE_MARKERS: tuple[str, ...] = (
+    "pyproject.toml", "setup.py", "package.json", "tsconfig.json",
+    "go.mod", "Cargo.toml", "pom.xml", "build.gradle",
+    "CMakeLists.txt", "compile_commands.json",
+)
 
 
-def find_workspace(file_path: str) -> str:
-    """Nearest ancestor holding a project marker, else the file's directory."""
-    markers = (
-        "pyproject.toml", "setup.py", "package.json", "tsconfig.json",
-        "go.mod", "Cargo.toml", "pom.xml", "build.gradle",
-        "CMakeLists.txt", "compile_commands.json", ".git",
-    )
-    directory = os.path.dirname(os.path.abspath(file_path))
+def find_workspace(file_path: str, *, language_id: str | None = None) -> str:
+    """Nearest nested monorepo package marker for *language_id*, else ``.git`` ancestor or file directory."""
+    pkg_markers = _LANGUAGE_MARKERS.get(str(language_id or "").lower(), _PACKAGE_MARKERS)
+    directory = os.path.dirname(os.path.realpath(file_path))
     current = directory
     while True:
-        if any(os.path.exists(os.path.join(current, m)) for m in markers):
+        if any(os.path.exists(os.path.join(current, m)) for m in pkg_markers):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    current = directory
+    while True:
+        if os.path.exists(os.path.join(current, ".git")):
             return current
         parent = os.path.dirname(current)
         if parent == current:
@@ -506,7 +564,7 @@ def get_server(file_path: str) -> LanguageServer:
         raise ServerUnavailable(
             f"unavailable: install {spec.binary} — `{spec.install_hint}`")
 
-    workspace = find_workspace(file_path)
+    workspace = find_workspace(file_path, language_id=spec.language_id)
     key = (spec.language_id, workspace)
     with _servers_lock:
         server = _servers.get(key)
@@ -524,6 +582,7 @@ def get_server(file_path: str) -> LanguageServer:
             result = existing
         else:
             _servers[key] = started
+            _failed_starts.pop(key, None)
             global _atexit_registered
             if not _atexit_registered:
                 atexit.register(shutdown_all)
@@ -552,7 +611,7 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             creationflags=no_window_creation_flags(),
         )
     except Exception as exc:
@@ -561,10 +620,108 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
     try:
         server.initialize()
     except Exception as exc:
+        err_tail = server.recent_stderr()[-3:]
         server.stop()
+        tail_msg = f" (stderr: {' | '.join(err_tail)})" if err_tail else ""
         raise ServerUnavailable(
-            f"{spec.binary} failed to initialize: {exc}") from exc
+            f"{spec.binary} failed to initialize: {exc}{tail_msg}") from exc
     return server
+
+
+def ensure_server_warming(file_path: str | Path, *, sync_file: bool = True) -> bool:
+    """Start a cold LSP server asynchronously in a daemon thread so post-edit & turn.stop get warm diagnostics."""
+    if os.environ.get("OPENPROGRAM_DISABLE_LSP_PREWARM", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return False
+    target_str = str(file_path)
+    spec = spec_for_file(target_str)
+    if spec is None or shutil.which(spec.binary) is None:
+        return False
+    workspace = find_workspace(target_str, language_id=spec.language_id)
+    key = (spec.language_id, workspace)
+    now_m = time.monotonic()
+    with _servers_lock:
+        srv = _servers.get(key)
+        if srv is not None and srv.process.poll() is None:
+            _touch_server(srv)
+            return False
+        fail_until = _failed_starts.get(key, 0.0)
+        if now_m < fail_until:
+            return False
+        if key in _warming:
+            return True
+        ev = threading.Event()
+        _warming[key] = ev
+
+    def _bg_warm() -> None:
+        try:
+            get_server(target_str)
+            if sync_file and os.path.isfile(target_str):
+                sync_warm_file(target_str, deleted=False)
+        except Exception as exc:
+            log.debug("background LSP prewarm skipped for %s: %s", target_str, exc)
+            with _servers_lock:
+                _failed_starts[key] = time.monotonic() + _PREWARM_FAIL_BACKOFF_S
+        finally:
+            with _servers_lock:
+                _warming.pop(key, None)
+            ev.set()
+
+    threading.Thread(
+        target=_bg_warm,
+        name=f"lsp-prewarm-{spec.language_id}",
+        daemon=True,
+    ).start()
+    return True
+
+
+def wait_for_warming_server(file_path: str | Path, *, wait_s: float = 0.0) -> bool:
+    """Wait up to *wait_s* (bounded) for an in-flight LSP prewarm covering *file_path*."""
+    target_str = str(file_path)
+    spec = spec_for_file(target_str)
+    if spec is None:
+        return False
+    workspace = find_workspace(target_str, language_id=spec.language_id)
+    key = (spec.language_id, workspace)
+    with _servers_lock:
+        ev = _warming.get(key)
+        srv = _servers.get(key)
+        if ev is None and srv is not None and srv.process.poll() is None:
+            return True
+    if ev is not None and wait_s > 0.0:
+        ev.wait(timeout=min(2.0, max(0.0, float(wait_s))))
+    with _servers_lock:
+        srv_after = _servers.get(key)
+        return srv_after is not None and srv_after.process.poll() is None
+
+
+def prewarm_workspace(workspace_dir: str | Path, *, max_servers: int = 3) -> list[str]:
+    """Scan shallow workspace source files and non-blockingly prewarm up to *max_servers* LSP languages."""
+    if os.environ.get("OPENPROGRAM_DISABLE_LSP_PREWARM", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return []
+    root = Path(workspace_dir)
+    if not root.is_dir():
+        return []
+    skip_dirs = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist", "build", "target"})
+    cap = max(1, min(8, int(max_servers)))
+    warmed: list[str] = []
+    seen_langs: set[str] = set()
+    try:
+        for cur_root, dirs, files in os.walk(root, topdown=True):
+            rel_parts = Path(cur_root).relative_to(root).parts
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and len(rel_parts) < 2)
+            for fname in sorted(files):
+                cand = os.path.join(cur_root, fname)
+                spec = spec_for_file(cand)
+                if spec is None or spec.language_id in seen_langs:
+                    continue
+                seen_langs.add(spec.language_id)
+                if ensure_server_warming(cand, sync_file=False):
+                    warmed.append(spec.language_id)
+                if len(seen_langs) >= cap:
+                    return warmed
+    except OSError:
+        log.debug("prewarm_workspace scan stopped early for %s", workspace_dir, exc_info=True)
+    return warmed
 
 
 def get_warm_diagnostics(path: str | Path, *, wait_s: float = 0.0) -> list[dict[str, Any]]:
@@ -610,8 +767,7 @@ def get_warm_diagnostics(path: str | Path, *, wait_s: float = 0.0) -> list[dict[
 def sync_warm_file(file_path: str | Path, *, deleted: bool = False) -> int:
     """Push ``didOpen``/``didChange``/``didClose`` + watched-file notifications to warm LSP servers only."""
     try:
-        raw = Path(file_path)
-        resolved = raw.parent.resolve() / raw.name
+        resolved = Path(os.path.realpath(file_path))
         ext = resolved.suffix.lower()
         uri = resolved.as_uri()
     except OSError:

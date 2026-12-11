@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 DEFAULT_LAN_MCAST_GROUP = "224.0.0.251"
+DEFAULT_LAN_MCAST_GROUP_V6 = "ff02::fb"
 DEFAULT_LAN_PORT = 18199
 _MAX_BEACON_BYTES = 2048
 _MAX_DISCOVERED_PEERS = 256
@@ -30,14 +31,46 @@ _MAX_CLOCK_SKEW_S = 120.0
 _DEFAULT_CAPABILITIES = ("turn_stream", "relay_e2ee", "file_mesh", "gpu_inference")
 
 
-def _normalize_ip(raw_ip: str) -> str:
-    txt = str(raw_ip or "").strip().strip("[]").split("%", 1)[0]
-    if not txt:
+def _normalize_ip(raw_ip: str, *, preserve_scope: bool = False) -> str:
+    txt = str(raw_ip or "").strip().strip("[]")
+    base, sep, scope = txt.partition("%")
+    if not base:
         return ""
     try:
-        return str(ipaddress.ip_address(txt))
+        ip_obj = ipaddress.ip_address(base)
+        canon = str(ip_obj)
+        if preserve_scope and sep and scope and isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.is_link_local:
+            return f"{canon}%{scope}"
+        return canon
     except ValueError:
-        return txt.lower()
+        return base.lower()
+
+
+def _ipv6_mcast_ifindexes() -> list[int]:
+    """Return non-loopback OS interface indices for IPv6 link-local multicast, plus fallback 0."""
+    out: list[int] = []
+    if hasattr(socket, "if_nameindex"):
+        try:
+            for idx, name in socket.if_nameindex():
+                lname = str(name or "").lower()
+                if lname in {"lo", "lo0"} or lname.startswith("loopback"):
+                    continue
+                if idx > 0 and idx not in out:
+                    out.append(int(idx))
+        except OSError:
+            pass
+    if 0 not in out:
+        out.append(0)
+    return out
+
+
+def _is_link_local_v6_ip(raw_ip: str) -> bool:
+    base = str(raw_ip or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(base)
+        return isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.is_link_local
+    except ValueError:
+        return False
 
 
 def _route_matches_source_ip(route_origin: str, source_ip: str) -> bool:
@@ -77,13 +110,16 @@ class MeshLanDiscoveryService:
         self,
         *,
         mcast_group: str = DEFAULT_LAN_MCAST_GROUP,
+        mcast_group_v6: str = DEFAULT_LAN_MCAST_GROUP_V6,
         port: int = DEFAULT_LAN_PORT,
     ) -> None:
         self.mcast_group = mcast_group
+        self.mcast_group_v6 = mcast_group_v6
         self.port = int(port)
         self._lock = threading.Lock()
         self._discovered: dict[str, dict[str, Any]] = {}
         self._transport: asyncio.DatagramTransport | None = None
+        self._transport_v6: asyncio.DatagramTransport | None = None
         self._coord: MeshCoordinator | None = None
 
     @staticmethod
@@ -176,47 +212,56 @@ class MeshLanDiscoveryService:
         raw_routes = doc.get("routes")
         if not isinstance(raw_routes, list):
             return None
+        parsed_routes: list[str] = []
         valid_routes: list[str] = []
         for raw_r in raw_routes[:6]:
             try:
                 clean_origin = validate_mesh_route(str(raw_r or ""))
             except MeshCoordinatorError:
                 continue
+            if clean_origin not in parsed_routes:
+                parsed_routes.append(clean_origin)
             if _route_matches_source_ip(clean_origin, source_ip) and clean_origin not in valid_routes:
                 valid_routes.append(clean_origin)
-        if not valid_routes:
-            return None
 
         peer = st.get_peer(nid)
         if peer is not None and peer.status == "revoked":
             return None
 
-        healed = False
-        if peer is not None:
-            can_heal = False
-            if peer.inbound_token_hash:
-                raw_tags = doc.get("peer_tags")
-                got_tag = str(raw_tags.get(ident.node_id) or "") if isinstance(raw_tags, dict) else ""
-                if got_tag:
-                    expected_tag = _compute_peer_tag(peer.inbound_token_hash, _beacon_signing_bytes(doc))
-                    can_heal = hmac.compare_digest(got_tag, expected_tag)
+        can_heal = False
+        if peer is not None and peer.inbound_token_hash:
+            raw_tags = doc.get("peer_tags")
+            got_tag = str(raw_tags.get(ident.node_id) or "") if isinstance(raw_tags, dict) else ""
+            if got_tag:
+                expected_tag = _compute_peer_tag(peer.inbound_token_hash, _beacon_signing_bytes(doc))
+                can_heal = hmac.compare_digest(got_tag, expected_tag)
 
-            if can_heal:
-                merged_routes = list(dict.fromkeys([*valid_routes, *peer.routes]))
-                if peer.active_route != valid_routes[0] or list(peer.routes) != merged_routes or peer.status != "online":
-                    try:
-                        st.upsert_peer(
-                            node_id=peer.node_id,
-                            mesh_id=peer.mesh_id,
-                            display_name=str(doc.get("display_name") or peer.display_name),
-                            routes=merged_routes,
-                            active_route=valid_routes[0],
-                            capabilities=peer.capabilities,
-                            status="online",
-                        )
-                        healed = True
-                    except Exception:
-                        _log.debug("failed LAN route healing for peer %s", nid, exc_info=True)
+        if not valid_routes:
+            # Authenticated IPv6 link-local multicast peers may advertise LAN IPv4/ULA routes over ff02::fb.
+            if can_heal and _is_link_local_v6_ip(source_ip) and parsed_routes:
+                valid_routes = parsed_routes
+            else:
+                return None
+
+        healed = False
+        if peer is not None and can_heal:
+            merged_routes = list(dict.fromkeys([*valid_routes, *peer.routes]))
+            if peer.active_route != valid_routes[0] or list(peer.routes) != merged_routes or peer.status != "online":
+                try:
+                    st.upsert_peer(
+                        node_id=peer.node_id,
+                        mesh_id=peer.mesh_id,
+                        display_name=str(doc.get("display_name") or peer.display_name),
+                        routes=merged_routes,
+                        active_route=valid_routes[0],
+                        capabilities=peer.capabilities,
+                        status="online",
+                    )
+                    healed = True
+                except Exception:
+                    _log.debug("failed LAN route healing for peer %s", nid, exc_info=True)
+            else:
+                healed = True
 
         raw_udp = doc.get("udp_port")
         raw_udp6 = doc.get("udp6_port")
@@ -235,7 +280,7 @@ class MeshLanDiscoveryService:
             )
         )
         pub_b64 = str(doc.get("pubkey_b64") or "").strip()[:128]
-        norm_src = _normalize_ip(source_ip)
+        norm_src = _normalize_ip(source_ip, preserve_scope=True)
 
         if peer is not None and can_heal and (udp_port > 0 or udp6_port > 0):
             rpc = coord.get_relay_rpc() if hasattr(coord, "get_relay_rpc") else None
@@ -289,10 +334,10 @@ class MeshLanDiscoveryService:
         return sorted(fresh.values(), key=lambda item: float(item.get("last_seen_at") or 0.0), reverse=True)
 
     def announce_once(self, coord: MeshCoordinator) -> bool:
-        """Best-effort send of a single UDP LAN multicast + broadcast beacon."""
+        """Best-effort send of a single UDP LAN multicast + broadcast beacon (IPv4 + IPv6 ff02::fb)."""
         data = self.build_announcement(coord)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sent_any = False
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
             sock.settimeout(0.2)
             with contextlib.suppress(OSError):
@@ -303,21 +348,36 @@ class MeshLanDiscoveryService:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                 sock.sendto(data, ("255.255.255.255", self.port))
                 sent_any = True
-            return sent_any
         except OSError:
-            _log.debug("LAN discovery beacon send unavailable in this network environment", exc_info=True)
-            return sent_any
+            _log.debug("IPv4 LAN discovery beacon send unavailable in this network environment", exc_info=True)
         finally:
             with contextlib.suppress(OSError):
                 sock.close()
 
+        with contextlib.suppress(OSError):
+            sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            try:
+                sock6.settimeout(0.2)
+                sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 1)
+                mgroup6 = getattr(self, "mcast_group_v6", DEFAULT_LAN_MCAST_GROUP_V6)
+                for ifidx in _ipv6_mcast_ifindexes():
+                    with contextlib.suppress(OSError):
+                        sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, struct.pack("I", ifidx))
+                        sock6.sendto(data, (mgroup6, self.port, 0, ifidx))
+                        sent_any = True
+            finally:
+                with contextlib.suppress(OSError):
+                    sock6.close()
+        return sent_any
+
     async def start(self, coord: MeshCoordinator) -> bool:
-        """Start UDP multicast listener; degrades gracefully in sandboxed environments."""
+        """Start UDP multicast listeners (IPv4 224.0.0.251 + IPv6 ff02::fb); degrades gracefully in sandboxes."""
         self._coord = coord
         with self._lock:
-            if self._transport is not None:
+            if self._transport is not None or getattr(self, "_transport_v6", None) is not None:
                 return True
         loop = asyncio.get_running_loop()
+        started_any = False
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -334,19 +394,59 @@ class MeshLanDiscoveryService:
             )
             with self._lock:
                 self._transport = transport
-            return True
+            started_any = True
         except OSError:
             with contextlib.suppress(OSError):
                 sock.close()
-            _log.debug("LAN discovery UDP listener unavailable in this network environment", exc_info=True)
-            return False
+            _log.debug("IPv4 LAN discovery UDP listener unavailable in this network environment", exc_info=True)
+
+        # Best-effort IPv6 link-local multicast listener (ff02::fb).
+        try:
+            sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            try:
+                sock6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_REUSEPORT"):
+                    with contextlib.suppress(OSError):
+                        sock6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                if hasattr(socket, "IPV6_V6ONLY"):
+                    with contextlib.suppress(OSError):
+                        sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                sock6.bind(("::", self.port))
+                mgroup6 = getattr(self, "mcast_group_v6", DEFAULT_LAN_MCAST_GROUP_V6)
+                joined = False
+                for ifidx in _ipv6_mcast_ifindexes():
+                    with contextlib.suppress(OSError):
+                        mreq6 = struct.pack("16sI", socket.inet_pton(socket.AF_INET6, mgroup6), ifidx)
+                        sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq6)
+                        joined = True
+                if not joined:
+                    raise OSError("no interface accepted IPv6 multicast group join")
+                sock6.setblocking(False)
+                t6, _p6 = await loop.create_datagram_endpoint(
+                    lambda: _LanBeaconProtocol(self, coord),
+                    sock=sock6,
+                )
+                with self._lock:
+                    self._transport_v6 = t6
+                started_any = True
+            except OSError:
+                with contextlib.suppress(OSError):
+                    sock6.close()
+        except OSError:
+            _log.debug("IPv6 LAN discovery UDP listener unavailable in this network environment", exc_info=True)
+        return started_any
 
     def stop(self) -> None:
         with self._lock:
             tr, self._transport = self._transport, None
+            tr6 = getattr(self, "_transport_v6", None)
+            self._transport_v6 = None
         if tr is not None:
             with contextlib.suppress(Exception):
                 tr.close()
+        if tr6 is not None:
+            with contextlib.suppress(Exception):
+                tr6.close()
 
 
 class _LanBeaconProtocol(asyncio.DatagramProtocol):
@@ -384,6 +484,7 @@ def reset_mesh_lan_discovery() -> None:
 
 __all__ = [
     "DEFAULT_LAN_MCAST_GROUP",
+    "DEFAULT_LAN_MCAST_GROUP_V6",
     "DEFAULT_LAN_PORT",
     "MeshLanDiscoveryService",
     "get_mesh_lan_discovery",

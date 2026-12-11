@@ -52,7 +52,11 @@ def continue_stop_hook_turns(
     No numeric cap — the
     ``stop_hook_active`` flag tells the hook it already forced a
     continuation. Returns the LAST turn's result."""
+    from openprogram.runtime.conversation.turn_runtime import install_pre_finish_verification_gate
     from openprogram.runtime.events import get_event_bus, make_event
+    from openprogram.runtime.verification.gates import get_dirty_files
+
+    install_pre_finish_verification_gate()
 
     prev_req = req
     used = 0
@@ -62,23 +66,29 @@ def continue_stop_hook_turns(
             or getattr(result, "stopped", False)
             or getattr(result, "_execution_safe_point_handoff", False)
         ):
+            get_dirty_files().clear(prev_req.session_id)
             return result
         if max_continuations is not None and used >= max_continuations:
+            get_dirty_files().clear(prev_req.session_id)
             return result
         if _is_cancelled(prev_req.session_id, cancel_event):
+            get_dirty_files().clear(prev_req.session_id)
             return result
-        outcome = get_event_bus().emit_gate(make_event(
-            "turn.stop", "system",
-            payload={
-                "session_id": prev_req.session_id,
-                "user_msg_id": getattr(result, "user_msg_id", None),
-                "assistant_msg_id": getattr(result, "assistant_msg_id", None),
-                "last_text": (getattr(result, "final_text", "") or
-                              "")[:LAST_TEXT_MAX_CHARS],
-                "stop_hook_active": used > 0,
-            },
-            metadata={"session": prev_req.session_id},
-        ))
+        outcome = get_event_bus().emit_gate(
+            make_event(
+                "turn.stop",
+                "system",
+                payload={
+                    "session_id": prev_req.session_id,
+                    "user_msg_id": getattr(result, "user_msg_id", None),
+                    "assistant_msg_id": getattr(result, "assistant_msg_id", None),
+                    "last_text": (getattr(result, "final_text", "") or "")[:LAST_TEXT_MAX_CHARS],
+                    "stop_hook_active": used > 0,
+                },
+                metadata={"session": prev_req.session_id},
+            ),
+            timeout_s=15.0,
+        )
         if outcome.allowed:
             return result
 

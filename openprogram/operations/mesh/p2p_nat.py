@@ -20,7 +20,11 @@ _STUN_MAGIC_COOKIE = 0x2112A442
 _STUN_BINDING_REQUEST = 0x0001
 _STUN_BINDING_RESPONSE = 0x0101
 _STUN_ATTR_MAPPED_ADDRESS = 0x0001
+_STUN_ATTR_CHANGE_REQUEST = 0x0003
+_STUN_ATTR_CHANGED_ADDRESS = 0x0005
 _STUN_ATTR_XOR_MAPPED_ADDRESS = 0x0020
+_STUN_ATTR_RESPONSE_ORIGIN = 0x802B
+_STUN_ATTR_OTHER_ADDRESS = 0x802C
 
 DEFAULT_CN_STUN_SERVERS: tuple[tuple[str, int], ...] = (
     ("stun.miwifi.com", 3478),
@@ -81,6 +85,7 @@ _RFC1918_V4_NETS = (
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
 )
+_CGNAT_V4_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 def is_rfc1918_ip(addr: str) -> bool:
@@ -90,6 +95,20 @@ def is_rfc1918_ip(addr: str) -> bool:
     except ValueError:
         return False
     return ip.version == 4 and any(ip in net for net in _RFC1918_V4_NETS)
+
+
+def is_cgnat_ip(addr: str) -> bool:
+    """Return True strictly for RFC 6598 carrier-grade NAT shared space (100.64.0.0/10)."""
+    try:
+        ip = ipaddress.ip_address(str(addr or "").strip())
+    except ValueError:
+        return False
+    return ip.version == 4 and ip in _CGNAT_V4_NET
+
+
+def is_non_public_mapped_ip(addr: str) -> bool:
+    """Return True when STUN mapped IPv4 falls inside CGNAT or RFC1918 (double-NAT indicator)."""
+    return is_cgnat_ip(addr) or is_rfc1918_ip(addr)
 
 
 def discover_global_ipv6_addresses() -> list[str]:
@@ -142,13 +161,40 @@ def discover_lan_ipv4() -> str:
     return ""
 
 
-def build_stun_binding_request(tx_id: bytes | None = None) -> tuple[bytes, bytes]:
-    """Build a minimal RFC 5389 STUN Binding Request packet and return ``(packet, tx_id)``."""
+def build_stun_binding_request(
+    tx_id: bytes | None = None,
+    *,
+    change_ip: bool = False,
+    change_port: bool = False,
+) -> tuple[bytes, bytes]:
+    """Build an RFC 5389/5780 STUN Binding Request (optionally with CHANGE-REQUEST)."""
     tid = tx_id if tx_id is not None else secrets.token_bytes(12)
     if len(tid) != 12:
         raise ValueError("STUN transaction ID must be 12 bytes")
-    header = struct.pack("!HHI12s", _STUN_BINDING_REQUEST, 0, _STUN_MAGIC_COOKIE, tid)
-    return header, tid
+    attrs = b""
+    if change_ip or change_port:
+        flags = (0x04 if change_ip else 0) | (0x02 if change_port else 0)
+        attrs = struct.pack("!HHI", _STUN_ATTR_CHANGE_REQUEST, 4, flags)
+    header = struct.pack("!HHI12s", _STUN_BINDING_REQUEST, len(attrs), _STUN_MAGIC_COOKIE, tid)
+    return header + attrs, tid
+
+
+def _parse_stun_addr_attr(val: bytes, tx_id: bytes, *, xor: bool) -> tuple[str, int] | None:
+    if len(val) < 8:
+        return None
+    family = val[1]
+    cookie_bytes = struct.pack("!I", _STUN_MAGIC_COOKIE)
+    port = struct.unpack("!H", val[2:4])[0]
+    if xor:
+        port ^= _STUN_MAGIC_COOKIE >> 16
+    if family == 0x01 and len(val) >= 8:
+        ip_raw = bytes(b ^ cookie_bytes[i] for i, b in enumerate(val[4:8])) if xor else val[4:8]
+        return str(ipaddress.IPv4Address(ip_raw)), int(port)
+    if family == 0x02 and len(val) >= 20:
+        mask = cookie_bytes + tx_id
+        ip_raw = bytes(b ^ mask[i] for i, b in enumerate(val[4:20])) if xor else val[4:20]
+        return str(ipaddress.IPv6Address(ip_raw)), int(port)
+    return None
 
 
 def parse_stun_binding_response(packet: bytes, expected_tx_id: bytes) -> tuple[str, int] | None:
@@ -161,7 +207,6 @@ def parse_stun_binding_response(packet: bytes, expected_tx_id: bytes) -> tuple[s
     end = min(len(packet), 20 + msg_len)
     offset = 20
     mapped_fallback: tuple[str, int] | None = None
-    cookie_bytes = struct.pack("!I", _STUN_MAGIC_COOKIE)
 
     while offset + 4 <= end:
         attr_type, attr_len = struct.unpack("!HH", packet[offset : offset + 4])
@@ -169,27 +214,45 @@ def parse_stun_binding_response(packet: bytes, expected_tx_id: bytes) -> tuple[s
         if offset + attr_len > end:
             break
         val = packet[offset : offset + attr_len]
-        padded_len = (attr_len + 3) & ~3
-        offset += padded_len
+        offset += (attr_len + 3) & ~3
 
-        if attr_type == _STUN_ATTR_XOR_MAPPED_ADDRESS and len(val) >= 8:
-            family = val[1]
-            xport = struct.unpack("!H", val[2:4])[0] ^ (_STUN_MAGIC_COOKIE >> 16)
-            if family == 0x01 and len(val) >= 8:
-                xip = bytes(b ^ cookie_bytes[i] for i, b in enumerate(val[4:8]))
-                return str(ipaddress.IPv4Address(xip)), int(xport)
-            if family == 0x02 and len(val) >= 20:
-                mask = cookie_bytes + tx_id
-                xip = bytes(b ^ mask[i] for i, b in enumerate(val[4:20]))
-                return str(ipaddress.IPv6Address(xip)), int(xport)
-        elif attr_type == _STUN_ATTR_MAPPED_ADDRESS and len(val) >= 8:
-            family = val[1]
-            port = struct.unpack("!H", val[2:4])[0]
-            if family == 0x01 and len(val) >= 8:
-                mapped_fallback = (str(ipaddress.IPv4Address(val[4:8])), int(port))
-            elif family == 0x02 and len(val) >= 20:
-                mapped_fallback = (str(ipaddress.IPv6Address(val[4:20])), int(port))
+        if attr_type == _STUN_ATTR_XOR_MAPPED_ADDRESS:
+            parsed = _parse_stun_addr_attr(val, tx_id, xor=True)
+            if parsed is not None:
+                return parsed
+        elif attr_type == _STUN_ATTR_MAPPED_ADDRESS:
+            parsed = _parse_stun_addr_attr(val, tx_id, xor=False)
+            if parsed is not None:
+                mapped_fallback = parsed
     return mapped_fallback
+
+
+def parse_stun_other_address(packet: bytes, expected_tx_id: bytes) -> tuple[str, int] | None:
+    """Extract RFC 5780 OTHER-ADDRESS (or legacy CHANGED-ADDRESS) from a STUN Binding Response."""
+    if len(packet) < 20:
+        return None
+    msg_type, msg_len, cookie, tx_id = struct.unpack("!HHI12s", packet[:20])
+    if msg_type != _STUN_BINDING_RESPONSE or cookie != _STUN_MAGIC_COOKIE or tx_id != expected_tx_id:
+        return None
+    end = min(len(packet), 20 + msg_len)
+    offset = 20
+    legacy_fallback: tuple[str, int] | None = None
+    while offset + 4 <= end:
+        attr_type, attr_len = struct.unpack("!HH", packet[offset : offset + 4])
+        offset += 4
+        if offset + attr_len > end:
+            break
+        val = packet[offset : offset + attr_len]
+        offset += (attr_len + 3) & ~3
+        if attr_type == _STUN_ATTR_OTHER_ADDRESS:
+            parsed = _parse_stun_addr_attr(val, tx_id, xor=False)
+            if parsed is not None:
+                return parsed
+        elif attr_type == _STUN_ATTR_CHANGED_ADDRESS:
+            parsed = _parse_stun_addr_attr(val, tx_id, xor=False)
+            if parsed is not None:
+                legacy_fallback = parsed
+    return legacy_fallback
 
 
 _STUN_HEALTH_LOCK = threading.Lock()
@@ -320,6 +383,130 @@ def estimate_port_stride(observations: Sequence[tuple[str, int]]) -> int | None:
     return int(best_delta)
 
 
+def _stun_change_probe_on_socket(
+    sock: socket.socket,
+    server_ip: str,
+    port: int,
+    *,
+    change_ip: bool = False,
+    change_port: bool = False,
+    timeout_s: float = 0.8,
+) -> tuple[tuple[str, int] | None, tuple[str, int] | None]:
+    """Send an RFC 5780 CHANGE-REQUEST probe on *sock* and validate source IP/port change."""
+    req, tid = build_stun_binding_request(change_ip=change_ip, change_port=change_port)
+    deadline = time.monotonic() + max(0.15, float(timeout_s))
+    try:
+        sock.sendto(req, (server_ip, int(port)))
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None, None
+            sock.settimeout(rem)
+            data, src_addr = sock.recvfrom(2048)
+            mapped = parse_stun_binding_response(data, tid)
+            if mapped is None:
+                continue
+            src_ip = str(src_addr[0]).split("%", 1)[0]
+            src_port = int(src_addr[1])
+            if change_ip and src_ip == server_ip:
+                continue
+            if change_port and src_port == int(port):
+                continue
+            return mapped, parse_stun_other_address(data, tid)
+    except OSError:
+        return None, None
+
+
+def _stun_change_probe_sync(
+    host: str,
+    port: int,
+    *,
+    local_port: int = 0,
+    change_ip: bool = False,
+    change_port: bool = False,
+    timeout_s: float = 0.8,
+) -> tuple[tuple[str, int] | None, tuple[str, int] | None]:
+    """Send a single STUN Binding Request with optional RFC 5780 CHANGE-REQUEST flags."""
+    try:
+        infos = socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return None, None
+    if not infos:
+        return None, None
+    server_ip = str(infos[0][4][0])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        if local_port > 0:
+            try:
+                sock.bind(("0.0.0.0", int(local_port)))
+            except OSError:
+                return None, None
+        return _stun_change_probe_on_socket(
+            sock,
+            server_ip,
+            int(port),
+            change_ip=change_ip,
+            change_port=change_port,
+            timeout_s=timeout_s,
+        )
+
+
+def probe_nat_filtering_behavior(
+    host: str,
+    port: int,
+    *,
+    local_port: int = 0,
+    timeout_s: float = 0.8,
+    probe_change_fn: Callable[[bool, bool], bool] | None = None,
+) -> str:
+    """Classify RFC 5780 NAT filtering behavior against an RFC 5780 STUN server."""
+    if probe_change_fn is not None:
+        if probe_change_fn(True, True):
+            return "endpoint_independent"
+        if probe_change_fn(False, True):
+            return "address_dependent"
+        return "address_and_port_dependent"
+
+    try:
+        infos = socket.getaddrinfo(host, int(port), socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return "unknown"
+    if not infos:
+        return "unknown"
+    server_ip = str(infos[0][4][0])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        if local_port > 0:
+            try:
+                sock.bind(("0.0.0.0", int(local_port)))
+            except OSError:
+                return "unknown"
+        base_mapped, other = _stun_change_probe_on_socket(
+            sock, server_ip, int(port), timeout_s=timeout_s,
+        )
+        if base_mapped is None or other is None:
+            return "unknown"
+        alt_mapped, _ = _stun_change_probe_on_socket(
+            sock,
+            server_ip,
+            int(port),
+            change_ip=True,
+            change_port=True,
+            timeout_s=timeout_s,
+        )
+        if alt_mapped is not None:
+            return "endpoint_independent"
+        port_mapped, _ = _stun_change_probe_on_socket(
+            sock,
+            server_ip,
+            int(port),
+            change_ip=False,
+            change_port=True,
+            timeout_s=timeout_s,
+        )
+        if port_mapped is not None:
+            return "address_dependent"
+        return "address_and_port_dependent"
+
+
 @dataclass(frozen=True)
 class NatProfile:
     """Serverless NAT & IPv6 reachability summary for P2P hole-punching and endpoint gossip."""
@@ -336,7 +523,47 @@ class NatProfile:
     stun_rtt_ms: float | None = None
     stun_observations: tuple[tuple[str, int], ...] = ()
     port_stride: int | None = None
+    cgnat_detected: bool = False
+    double_nat: bool = False
+    mapping_behavior: str = "unknown"
+    filtering_behavior: str = "unknown"
+    tcp_local_port: int = 0
+    tcp_mapped_ip: str = ""
+    tcp_mapped_port: int = 0
+    tcp_router_mapped_port: int = 0
+    tcp_ipv6_port: int = 0
+    turn_url: str = ""
     probed_at: float = field(default_factory=time.time)
+
+    def tcp_endpoint_candidates(self) -> list[dict[str, Any]]:
+        """Return deduplicated direct TCP/TLS endpoint candidates in preference order."""
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[str, int]] = set()
+
+        def _push(ip: str, port: int, kind: str) -> None:
+            clean = str(ip or "").strip().split("%", 1)[0]
+            if not clean or port <= 0 or port > 65535 or (clean, port) in seen:
+                return
+            try:
+                ip_obj = ipaddress.ip_address(clean)
+            except ValueError:
+                return
+            if ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_link_local or ip_obj.is_reserved:
+                return
+            seen.add((str(ip_obj), int(port)))
+            out.append({"ip": str(ip_obj), "port": int(port), "kind": kind, "proto": "tcp"})
+
+        v6_port = int(self.tcp_ipv6_port or self.tcp_local_port or 0)
+        if v6_port > 0:
+            for v6 in self.global_ipv6:
+                _push(v6, v6_port, "tcp_global_ipv6")
+        if self.upnp_external_ip and self.tcp_router_mapped_port > 0:
+            _push(self.upnp_external_ip, self.tcp_router_mapped_port, "tcp_upnp_ipv4")
+        if self.tcp_mapped_ip and self.tcp_mapped_port > 0 and not is_non_public_mapped_ip(self.tcp_mapped_ip):
+            _push(self.tcp_mapped_ip, self.tcp_mapped_port, "tcp_stun_ipv4")
+        if self.lan_ipv4 and self.tcp_local_port > 0:
+            _push(self.lan_ipv4, self.tcp_local_port, "tcp_lan_ipv4")
+        return out
 
     def predicted_symmetric_ports(self, count: int = 8) -> list[tuple[str, int]]:
         """Predict next likely external NAT ports for symmetric-NAT peer coordination."""
@@ -441,12 +668,35 @@ def default_stun_servers() -> tuple[tuple[str, int], ...]:
     return DEFAULT_CN_STUN_SERVERS + DEFAULT_GLOBAL_STUN_SERVERS
 
 
+def _derive_nat_diagnostics(
+    *,
+    nat_type: str,
+    lan_ipv4: str,
+    results: Sequence[tuple[str, int, float]],
+) -> tuple[bool, bool, str]:
+    """Return ``(cgnat_detected, double_nat, mapping_behavior)`` from STUN observations."""
+    obs_ips = [str(r[0]) for r in results if r and r[0]]
+    cgnat = bool(is_cgnat_ip(lan_ipv4)) or any(is_cgnat_ip(ip) for ip in obs_ips)
+    double_nat = cgnat or any(is_rfc1918_ip(ip) for ip in obs_ips)
+    if nat_type in {"open", "ipv6_direct"}:
+        mapping = "open"
+    elif nat_type == "cone":
+        mapping = "endpoint_independent"
+    elif nat_type == "symmetric":
+        mapping = "address_and_port_dependent"
+    else:
+        mapping = "unknown"
+    return cgnat, double_nat, mapping
+
+
 def probe_nat_profile(
     *,
     local_port: int = 0,
     stun_servers: tuple[tuple[str, int], ...] | list[tuple[str, int]] | None = None,
     timeout_s: float = 2.0,
     probe_fn: StunProbeFn | None = None,
+    check_filtering: bool = False,
+    filtering_probe_fn: Callable[[bool, bool], bool] | None = None,
 ) -> NatProfile:
     """Parallel early-quorum NAT + global IPv6 discovery across ranked CN + Global STUN servers."""
     lan_v4 = discover_lan_ipv4()
@@ -488,6 +738,30 @@ def probe_nat_profile(
     )
     best = min(results, key=lambda item: item[2]) if results else None
     obs = tuple((str(r[0]), int(r[1])) for r in results)
+    cgnat, double_nat, mapping_behavior = _derive_nat_diagnostics(
+        nat_type=nat_type,
+        lan_ipv4=lan_v4,
+        results=results,
+    )
+    filtering = "unknown"
+    if filtering_probe_fn is not None:
+        filtering = probe_nat_filtering_behavior(
+            servers[0][0] if servers else "0.0.0.0",
+            int(servers[0][1]) if servers else 3478,
+            local_port=int(local_port),
+            timeout_s=min(0.8, float(timeout_s)),
+            probe_change_fn=filtering_probe_fn,
+        )
+    elif check_filtering and servers:
+        for srv_h, srv_p in servers[:3]:
+            filtering = probe_nat_filtering_behavior(
+                srv_h,
+                int(srv_p),
+                local_port=int(local_port),
+                timeout_s=min(0.8, float(timeout_s)),
+            )
+            if filtering != "unknown":
+                break
     return NatProfile(
         local_port=int(local_port),
         lan_ipv4=lan_v4,
@@ -498,6 +772,10 @@ def probe_nat_profile(
         stun_rtt_ms=best[2] if best else None,
         stun_observations=obs,
         port_stride=estimate_port_stride(obs),
+        cgnat_detected=cgnat,
+        double_nat=double_nat,
+        mapping_behavior=mapping_behavior,
+        filtering_behavior=filtering,
         probed_at=time.time(),
     )
 
@@ -508,6 +786,8 @@ async def probe_nat_profile_async(
     stun_servers: tuple[tuple[str, int], ...] | list[tuple[str, int]] | None = None,
     timeout_s: float = 2.0,
     probe_fn: StunProbeFn | None = None,
+    check_filtering: bool = False,
+    filtering_probe_fn: Callable[[bool, bool], bool] | None = None,
 ) -> NatProfile:
     """Async early-quorum NAT + global IPv6 discovery avoiding stalls on blackholed STUN servers."""
     if probe_fn is not None:
@@ -517,6 +797,8 @@ async def probe_nat_profile_async(
             stun_servers=stun_servers,
             timeout_s=timeout_s,
             probe_fn=probe_fn,
+            check_filtering=check_filtering,
+            filtering_probe_fn=filtering_probe_fn,
         )
     lan_v4, global_v6 = await asyncio.gather(
         asyncio.to_thread(discover_lan_ipv4),
@@ -581,6 +863,32 @@ async def probe_nat_profile_async(
     )
     best = min(results, key=lambda item: item[2]) if results else None
     obs = tuple((str(r[0]), int(r[1])) for r in results)
+    cgnat, double_nat, mapping_behavior = _derive_nat_diagnostics(
+        nat_type=nat_type,
+        lan_ipv4=lan_v4,
+        results=results,
+    )
+    filtering = "unknown"
+    if filtering_probe_fn is not None:
+        filtering = await asyncio.to_thread(
+            probe_nat_filtering_behavior,
+            servers[0][0] if servers else "0.0.0.0",
+            int(servers[0][1]) if servers else 3478,
+            local_port=int(local_port),
+            timeout_s=min(0.8, float(timeout_s)),
+            probe_change_fn=filtering_probe_fn,
+        )
+    elif check_filtering and servers:
+        for srv_h, srv_p in servers[:3]:
+            filtering = await asyncio.to_thread(
+                probe_nat_filtering_behavior,
+                srv_h,
+                int(srv_p),
+                local_port=int(local_port),
+                timeout_s=min(0.8, float(timeout_s)),
+            )
+            if filtering != "unknown":
+                break
     return NatProfile(
         local_port=int(local_port),
         lan_ipv4=lan_v4,
@@ -591,6 +899,10 @@ async def probe_nat_profile_async(
         stun_rtt_ms=best[2] if best else None,
         stun_observations=obs,
         port_stride=estimate_port_stride(obs),
+        cgnat_detected=cgnat,
+        double_nat=double_nat,
+        mapping_behavior=mapping_behavior,
+        filtering_behavior=filtering,
         probed_at=time.time(),
     )
 
@@ -682,8 +994,9 @@ def build_upnp_add_port_mapping_xml(
     protocol: str = "UDP",
     lease_s: int = 3600,
     description: str = "OpenProgram P2P",
+    service_type: str = "urn:schemas-upnp-org:service:WANIPConnection:1",
 ) -> str:
-    """Build XML-escaped UPnP IGD WANIPConnection AddPortMapping SOAP envelope."""
+    """Build XML-escaped UPnP IGD AddPortMapping SOAP envelope matching *service_type*."""
     proto = str(protocol or "UDP").strip().upper()
     if proto not in {"UDP", "TCP"}:
         raise ValueError(f"unsupported UPnP protocol: {protocol!r}")
@@ -693,12 +1006,13 @@ def build_upnp_add_port_mapping_xml(
     ext_p = max(1, min(65535, int(external_port)))
     life = max(0, int(lease_s))
     desc = _xml_escape(str(description or "OpenProgram P2P")[:64])
+    svc_ns = _xml_escape(str(service_type or "urn:schemas-upnp-org:service:WANIPConnection:1").strip())
     return (
         '<?xml version="1.0"?>'
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
         's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
         "<s:Body>"
-        '<u:AddPortMapping xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">'
+        f'<u:AddPortMapping xmlns:u="{svc_ns}">'
         "<NewRemoteHost></NewRemoteHost>"
         f"<NewExternalPort>{ext_p}</NewExternalPort>"
         f"<NewProtocol>{proto}</NewProtocol>"
@@ -809,13 +1123,6 @@ async def map_upnp_igd_async(
     import httpx
 
     ext_p = int(external_port) if int(external_port) > 0 else int(internal_port)
-    soap = build_upnp_add_port_mapping_xml(
-        internal_ip,
-        int(internal_port),
-        ext_p,
-        protocol=protocol,
-        lease_s=lease_s,
-    )
     async def _read_bounded_text(resp: httpx.Response, max_bytes: int = 262_144) -> str | None:
         buf = bytearray()
         async for chunk in resp.aiter_bytes():
@@ -839,6 +1146,14 @@ async def map_upnp_igd_async(
                 if parsed is None:
                     continue
                 ctrl_url, svc_type = parsed
+                soap = build_upnp_add_port_mapping_xml(
+                    internal_ip,
+                    int(internal_port),
+                    ext_p,
+                    protocol=protocol,
+                    lease_s=lease_s,
+                    service_type=svc_type,
+                )
                 async with cli.stream(
                     "POST",
                     ctrl_url,
@@ -862,11 +1177,15 @@ async def auto_map_router_port_async(
     internal_port: int,
     *,
     external_port: int = 0,
+    protocol: str = "UDP",
     timeout_s: float = 0.8,
 ) -> tuple[str, int] | None:
     """Attempt best-effort NAT-PMP then UPnP IGD port opening on local RFC1918 router."""
     if not is_rfc1918_ip(lan_ipv4) or int(internal_port) <= 0:
         return None
+    norm_proto = str(protocol or "UDP").strip().upper()
+    if norm_proto not in {"UDP", "TCP"}:
+        raise ValueError(f"unsupported router port mapping protocol: {protocol!r}")
     gw = await asyncio.to_thread(discover_default_gateway_ipv4, lan_ipv4)
     if gw:
         pmp_res = await asyncio.to_thread(
@@ -874,6 +1193,7 @@ async def auto_map_router_port_async(
             gw,
             int(internal_port),
             int(external_port),
+            protocol=norm_proto.lower(),
             timeout_s=min(0.4, float(timeout_s)),
         )
         if isinstance(pmp_res, dict) and int(pmp_res.get("external_port") or 0) > 0:
@@ -882,8 +1202,137 @@ async def auto_map_router_port_async(
         lan_ipv4,
         int(internal_port),
         external_port=int(external_port),
+        protocol=norm_proto,
         timeout_s=timeout_s,
     )
+
+
+async def map_nat_pmp_tcp_async(
+    gateway_ip: str,
+    internal_port: int,
+    external_port: int = 0,
+    *,
+    lifetime_s: int = 3600,
+    timeout_s: float = 1.0,
+) -> dict[str, int] | None:
+    """Async RFC 6886 NAT-PMP TCP port mapping request on an RFC1918 local router."""
+    return await asyncio.to_thread(
+        map_nat_pmp,
+        gateway_ip,
+        int(internal_port),
+        int(external_port),
+        protocol="tcp",
+        lifetime_s=lifetime_s,
+        timeout_s=timeout_s,
+    )
+
+
+async def auto_map_router_tcp_port_async(
+    lan_ipv4: str,
+    internal_port: int,
+    *,
+    external_port: int = 0,
+    timeout_s: float = 0.8,
+) -> tuple[str, int] | None:
+    """Attempt best-effort NAT-PMP then UPnP IGD TCP port mapping for direct TLS fallback."""
+    return await auto_map_router_port_async(
+        lan_ipv4,
+        int(internal_port),
+        external_port=int(external_port),
+        protocol="TCP",
+        timeout_s=timeout_s,
+    )
+
+
+async def probe_tcp_stun_mapped_addr_async(
+    local_port: int = 0,
+    *,
+    servers: Sequence[tuple[str, int]] | None = None,
+    timeout_s: float = 1.5,
+    ipv6: bool = False,
+) -> tuple[str, int] | None:
+    """Discover external TCP NAT mapping via RFC 5389 STUN Binding over TCP."""
+    candidates = rank_stun_servers(servers if servers is not None else default_stun_servers())
+    if not candidates:
+        return None
+    req_bytes, tx_id = build_stun_binding_request()
+    per_srv_timeout = max(0.3, min(3.0, float(timeout_s)))
+
+    async def _probe_one(host: str, port: int) -> tuple[str, int] | None:
+        t0 = time.monotonic()
+        writer: asyncio.StreamWriter | None = None
+        family = socket.AF_INET6 if ipv6 else socket.AF_INET
+        bind_sock: socket.socket | None = None
+        try:
+            if int(local_port) > 0:
+                bind_sock = socket.socket(family, socket.SOCK_STREAM)
+                with contextlib.suppress(OSError):
+                    bind_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_REUSEPORT"):
+                    with contextlib.suppress(OSError):
+                        bind_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                try:
+                    bind_host = "::" if ipv6 else "0.0.0.0"
+                    bind_sock.bind((bind_host, int(local_port)))
+                    bind_sock.setblocking(False)
+                except OSError:
+                    with contextlib.suppress(OSError):
+                        bind_sock.close()
+                    bind_sock = None
+
+            if bind_sock is not None:
+                infos = await asyncio.get_running_loop().getaddrinfo(
+                    host, int(port), family=family, type=socket.SOCK_STREAM,
+                )
+                if not infos:
+                    with contextlib.suppress(OSError):
+                        bind_sock.close()
+                    record_stun_server_outcome(host, port, ok=False)
+                    return None
+                target_addr = infos[0][4]
+                await asyncio.wait_for(
+                    asyncio.get_running_loop().sock_connect(bind_sock, target_addr),
+                    timeout=per_srv_timeout,
+                )
+                reader, writer = await asyncio.open_connection(sock=bind_sock)
+                bind_sock = None
+            else:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, int(port), family=family),
+                    timeout=per_srv_timeout,
+                )
+
+            writer.write(req_bytes)
+            await asyncio.wait_for(writer.drain(), timeout=per_srv_timeout)
+            hdr = await asyncio.wait_for(reader.readexactly(20), timeout=per_srv_timeout)
+            msg_len = struct.unpack("!H", hdr[2:4])[0]
+            if msg_len > 1024:
+                record_stun_server_outcome(host, port, ok=False)
+                return None
+            body = await asyncio.wait_for(reader.readexactly(msg_len), timeout=per_srv_timeout) if msg_len else b""
+            parsed = parse_stun_binding_response(hdr + body, tx_id)
+            if parsed is not None:
+                record_stun_server_outcome(host, port, rtt_ms=(time.monotonic() - t0) * 1000.0, ok=True)
+                return parsed
+            record_stun_server_outcome(host, port, ok=False)
+            return None
+        except (OSError, asyncio.TimeoutError, TimeoutError, asyncio.IncompleteReadError, ValueError):
+            record_stun_server_outcome(host, port, ok=False)
+            return None
+        finally:
+            if bind_sock is not None:
+                with contextlib.suppress(OSError):
+                    bind_sock.close()
+            if writer is not None:
+                writer.close()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(writer.wait_closed(), timeout=0.25)
+
+    for srv_host, srv_port in candidates[:4]:
+        res = await _probe_one(srv_host, srv_port)
+        if res is not None:
+            return res
+    return None
 
 
 async def renew_port_mapping_async(
@@ -936,20 +1385,41 @@ async def renew_port_mapping_async(
     return {"ok": False, "protocol": "", "external_ip": "", "external_port": 0, "lease_s": 0}
 
 
+def configured_turn_ice_server() -> dict[str, str] | None:
+    """Return user-supplied BYO TURN/TURNS relay config from environment, or None if unset."""
+    url = os.environ.get("OPENPROGRAM_P2P_TURN_URL", "").strip()
+    if not url:
+        return None
+    low = url.lower()
+    if not low.startswith(("turn:", "turns:", "turns+wss:")):
+        raise ValueError(f"unsupported OPENPROGRAM_P2P_TURN_URL scheme: {url!r}")
+    out: dict[str, str] = {"url": url}
+    user = os.environ.get("OPENPROGRAM_P2P_TURN_USER", "").strip()
+    pw = os.environ.get("OPENPROGRAM_P2P_TURN_PASS", "").strip()
+    if user:
+        out["username"] = user
+    if pw:
+        out["credential"] = pw
+    return out
+
+
 __all__ = [
     "DEFAULT_CN_STUN_SERVERS",
     "DEFAULT_GLOBAL_STUN_SERVERS",
     "NatProfile",
     "auto_map_router_port_async",
+    "auto_map_router_tcp_port_async",
     "build_nat_pmp_request",
     "build_stun_binding_request",
     "build_upnp_add_port_mapping_xml",
     "classify_nat_type",
+    "configured_turn_ice_server",
     "default_stun_servers",
     "discover_default_gateway_ipv4",
     "discover_global_ipv6_addresses",
     "discover_lan_ipv4",
     "estimate_port_stride",
+    "map_nat_pmp_tcp_async",
     "map_upnp_igd_async",
     "rank_stun_servers",
     "record_stun_server_outcome",
@@ -961,5 +1431,6 @@ __all__ = [
     "parse_upnp_location",
     "probe_nat_profile",
     "probe_nat_profile_async",
+    "probe_tcp_stun_mapped_addr_async",
     "renew_port_mapping_async",
 ]

@@ -88,6 +88,7 @@ class TurnBindings:
         self._execution_id_token = None
         self._open_applications_token = None
         self._tool_default_token = None
+        self._egress_domains_token = None
 
     @classmethod
     def bind(
@@ -338,6 +339,64 @@ class TurnBindings:
             )
         except Exception:
             self._sandbox_token = None
+        _egress_db_exists = False
+        try:
+            _auth = req.authority if isinstance(getattr(req, "authority", None), dict) else {}
+            _org_id = _auth.get("org_id") if isinstance(_auth.get("org_id"), str) and _auth.get("org_id") else None
+            _ws_id = _auth.get("workspace_id") if isinstance(_auth.get("workspace_id"), str) and _auth.get("workspace_id") else None
+            _proj_id = getattr(req, "project_id", None) or (
+                _auth.get("project_id") if isinstance(_auth.get("project_id"), str) and _auth.get("project_id") else None
+            )
+            if _proj_id is None and getattr(req, "session_id", None):
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                _cand_proj = project_id_for_session(req.session_id)
+                if _cand_proj and _cand_proj != "default":
+                    _proj_id = _cand_proj
+            if _org_id or _ws_id or _proj_id:
+                from openprogram.state import org_hierarchy
+                from openprogram.state.paths import get_state_dir
+                from openprogram.state.relational import configured_relational_dialect
+
+                _egress_db_exists = (
+                    org_hierarchy._DEFAULT_HIERARCHY is not None
+                    or configured_relational_dialect() == "postgres"
+                    or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+                )
+                if _egress_db_exists:
+                    store = org_hierarchy.get_org_hierarchy_store()
+                    eff_proj = None
+                    if _proj_id:
+                        proj_rec = store.get_project(str(_proj_id))
+                        if proj_rec is not None and (_ws_id is None or proj_rec.workspace_id == _ws_id):
+                            eff_proj = str(_proj_id)
+                    eff_policy = store.resolve_policy(
+                        org_id=_org_id,
+                        workspace_id=_ws_id,
+                        project_id=eff_proj,
+                    )
+                    if eff_policy.egress_allowed_domains is not None:
+                        from openprogram.host.security.url_policy import (
+                            current_egress_allowed_domains,
+                            set_egress_allowed_domains,
+                        )
+
+                        cur_domains = current_egress_allowed_domains()
+                        if cur_domains is not None:
+                            cur_set = set(cur_domains)
+                            new_domains = tuple(
+                                d for d in eff_policy.egress_allowed_domains if d.lower() in cur_set or "*" in cur_set
+                            )
+                        else:
+                            new_domains = eff_policy.egress_allowed_domains
+                        self._egress_domains_token = set_egress_allowed_domains(new_domains)
+        except Exception:
+            if _egress_db_exists:
+                from openprogram.host.security.url_policy import set_egress_allowed_domains
+
+                self._egress_domains_token = set_egress_allowed_domains(())
+            else:
+                self._egress_domains_token = None
         return self
 
     def release(self, *, suspended: bool = False) -> None:
@@ -415,3 +474,7 @@ class TurnBindings:
         if self._environment_token is not None:
             from openprogram.host.machines import reset_turn_environment
             _safe_reset(reset_turn_environment, self._environment_token)
+        if self._egress_domains_token is not None:
+            from openprogram.host.security.url_policy import reset_egress_allowed_domains
+            _safe_reset(reset_egress_allowed_domains, self._egress_domains_token)
+            self._egress_domains_token = None

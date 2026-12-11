@@ -274,11 +274,12 @@ def _ask_or_nobody(agent_tool, req, args, code: str, layer: str, rule: str | Non
     ), rule=rule)
 
 
-def _free_code(agent_tool, req, args) -> str | None:
+def _free_code(agent_tool, req, args, *, mode_override: str | None = None) -> str | None:
     """Calls that need no decision in any mode, by the reason they need none."""
     name = agent_tool.name
+    mode = mode_override or req.permission_mode
     screen = _screen_profile(name)
-    if screen is not None and req.permission_mode != "auto" and _app_grant_needed(screen, args):
+    if screen is not None and mode != "auto" and _app_grant_needed(screen, args):
         # Operating a screen asks on first touch in Ask and Plan, whichever target it names.
         return None
     if surface_grant_applies(name, req, args):
@@ -303,9 +304,9 @@ def _free_code(agent_tool, req, args) -> str | None:
 _TAINT_ESCALATED_ALLOW_TOOLS = frozenset({"web_fetch", "send_file", "chat_send", "send_message"})
 
 
-def _mode_decision(agent_tool, req, args) -> Decision:
+def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -> Decision:
     name = agent_tool.name
-    mode = req.permission_mode
+    mode = mode_override or req.permission_mode
     if mode == "bypass":
         _audit_delegated_risky(name, req)
         return _allow("mode", "MODE_UNRESTRICTED")
@@ -315,7 +316,7 @@ def _mode_decision(agent_tool, req, args) -> Decision:
         # In the array in every mode (the array does not follow the mode);
         # outside Plan mode there is no plan to leave.
         return _deny(refusal.not_in_plan(name, args))
-    free = _free_code(agent_tool, req, args)
+    free = _free_code(agent_tool, req, args, mode_override=mode)
     if free == "SAFE_TOOL" and mode == "auto" and name in _TAINT_ESCALATED_ALLOW_TOOLS:
         from openprogram.runtime.context.prompt_assembly.taint import session_taint
 
@@ -342,6 +343,36 @@ def _mode_decision(agent_tool, req, args) -> Decision:
             return _allow("mode", "AUTO_LOW_RISK")
         return Decision("auto", "AUTO_CLASSIFY", "mode")
     return _ask_or_nobody(agent_tool, req, args, "MODE_APPROVAL", "mode")
+
+
+def _resolve_effective_org_policy(
+    org_id: str | None,
+    workspace_id: str | None,
+    project_id: str | None,
+):
+    """Resolve cascading Org -> Workspace -> Project policy without creating an uninitialized store."""
+    if not (org_id or workspace_id or project_id):
+        return None
+    from openprogram.state import org_hierarchy
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    db_exists = (
+        org_hierarchy._DEFAULT_HIERARCHY is not None
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+    )
+    if not db_exists:
+        return None
+    store = org_hierarchy.get_org_hierarchy_store()
+    eff_proj = None
+    if project_id and store.get_project(project_id) is not None:
+        eff_proj = project_id
+    return store.resolve_policy(
+        org_id=org_id,
+        workspace_id=workspace_id,
+        project_id=eff_proj,
+    )
 
 
 def permission_decision(agent_tool, req, args: dict) -> Decision:
@@ -372,13 +403,57 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     _auth_map = _auth_ctx if isinstance(_auth_ctx, dict) else {}
     _ws_id = str(_auth_map.get("workspace_id") or getattr(req, "workspace_id", None) or "default")
     _org_id = _auth_map.get("org_id") or getattr(req, "org_id", None)
+
+    # Organization/Workspace/Project cascading permission_preset floor (computed before 1b/1c/2).
+    _mode_override: str | None = None
+    _req_proj_id = getattr(req, "project_id", None) or _auth_map.get("project_id")
+    if _req_proj_id is None and _req_sid:
+        try:
+            from openprogram.runtime.execution.projections.public import project_id_for_session
+
+            _cand_proj = project_id_for_session(str(_req_sid))
+            if _cand_proj and _cand_proj != "default":
+                _req_proj_id = _cand_proj
+        except Exception:
+            _req_proj_id = None
+    try:
+        _org_eff_policy = _resolve_effective_org_policy(
+            _org_id if isinstance(_org_id, str) else None,
+            _ws_id,
+            str(_req_proj_id) if isinstance(_req_proj_id, str) and _req_proj_id else None,
+        )
+    except Exception:
+        return _deny(
+            refusal.rule_deny(name, args, "org_policy_error", "Organization policy evaluation unavailable"),
+            rule="org_policy_error",
+        )
+    _preset = getattr(_org_eff_policy, "permission_preset", None) if _org_eff_policy is not None else None
+    if _preset == "read_only":
+        from openprogram.runtime import program_host
+        from openprogram.runtime.permissions.auto_mode.classifier import safe_call
+
+        if not safe_call(name, args) or "plan" in program_host.host().unsafe_in_for(name):
+            return _deny(
+                refusal.rule_deny(
+                    name,
+                    args,
+                    "org_policy:read_only",
+                    "Organization/workspace policy enforces read_only preset",
+                ),
+                rule="org_policy:read_only",
+            )
+    elif _preset == "workspace":
+        if getattr(req, "permission_mode", None) in {"bypass", "bypassPermissions", "full-auto", "auto"}:
+            _mode_override = "default"
+    _effective_mode = _mode_override or getattr(req, "permission_mode", None)
+
     _taint_summary = session_taint(_req_sid)
     _fw_decision = evaluate_dataflow_firewall(
         name,
         args,
         session_id=_req_sid,
         agent_tool=agent_tool,
-        permission_mode=getattr(req, "permission_mode", None),
+        permission_mode=_effective_mode,
         workspace_id=_ws_id,
         org_id=_org_id if isinstance(_org_id, str) else None,
         taint=_taint_summary,
@@ -409,7 +484,7 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
                 action="tool:execute",
                 resource=_abac_res,
                 context={
-                    "permission_mode": getattr(req, "permission_mode", None),
+                    "permission_mode": _effective_mode,
                     "session_id": _req_sid,
                     "taint": {
                         "tier": _taint_summary.tier,
@@ -495,8 +570,21 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
     if verdict == "allow":
+        if _preset == "workspace":
+            from openprogram.runtime.permissions.auto_mode.classifier import safe_call
+
+            if not safe_call(name, args) and not identity.path_is_safe(name, args, req):
+                return _deny(
+                    refusal.rule_deny(
+                        name,
+                        args,
+                        "org_policy:workspace",
+                        "Organization/workspace policy forbids out-of-workspace mutation",
+                    ),
+                    rule="org_policy:workspace",
+                )
         _audit_delegated_risky(name, req)
         return _allow("rule", "RULE_ALLOW", rule)
 
     # 3. The bottom mode.
-    return _mode_decision(agent_tool, req, args)
+    return _mode_decision(agent_tool, req, args, mode_override=_mode_override)

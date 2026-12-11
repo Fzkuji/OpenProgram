@@ -10,6 +10,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib.parse import quote as _quote, urlsplit
 import uuid
@@ -30,6 +31,7 @@ from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
 from openprogram.operations.mesh.coordinator import (
     MESH_PATH_HEADER,
     MeshCoordinator,
+    MeshCoordinatorError,
     get_mesh_coordinator,
 )
 from openprogram.operations.mesh.port_tunnel import (
@@ -43,11 +45,15 @@ from openprogram.operations.mesh.remote_ops import _resolve_local_project_root, 
 from openprogram.operations.mesh.workspace_sync import (
     MeshSyncError,
     apply_remote_sync_items,
-    compute_workspace_merkle,
+    build_snapshot_with_cdc,
+    diff_sync_conflict,
     fetch_chunk_via_relay_rpc,
+    find_missing_project_chunks,
+    list_sync_conflicts,
     read_or_materialize_peer_chunk,
     read_verified_chunk,
     reconcile_sync_pair_remote,
+    resolve_sync_conflict,
     store_chunk,
     subscribe_sync_events,
     sync_all_workspace_pairs,
@@ -63,6 +69,21 @@ _MAX_CHUNK_UPLOAD_BYTES = 4 * 1024 * 1024
 
 def _valid_safe_id(val: str) -> bool:
     return bool(val) and ".." not in val and _SAFE_ID_RE.fullmatch(val) is not None
+
+
+def _ensure_p2p(coord: MeshCoordinator, loop: asyncio.AbstractEventLoop):
+    """Ensure the coordinator has an initialized Relay RPC channel and P2P UDP transport."""
+    from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
+    from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
+
+    rpc = coord.get_relay_rpc()
+    if rpc is None:
+        rpc = bootstrap_mesh_relay_rpc(coord, loop=loop, register_global_hook=True)
+    p2p = rpc.get_p2p_transport() if hasattr(rpc, "get_p2p_transport") else None
+    if p2p is None:
+        p2p = P2PUDPTransport(rpc)
+        rpc.attach_p2p_transport(p2p)
+    return rpc, p2p
 
 
 def _is_scoped_key(actor: dict[str, Any] | None) -> bool:
@@ -167,7 +188,11 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 await websocket.close(code=4403)
                 return
         elif _is_ws_owner(auth):
-            node_id = str(websocket.query_params.get("node_id") or ident.node_id).strip()
+            req_nid = str(websocket.query_params.get("node_id") or ident.node_id).strip()
+            if req_nid != ident.node_id:
+                await websocket.close(code=4403)
+                return
+            node_id = ident.node_id
             mesh_id = ident.mesh_id
         else:
             await websocket.close(code=4401)
@@ -191,8 +216,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 if ev.get("type") == "relay.disconnected":
                     break
 
-        w_task = asyncio.create_task(_writer())
-        try:
+        async def _reader() -> None:
             while True:
                 msg = await websocket.receive_json()
                 if not isinstance(msg, dict):
@@ -206,17 +230,143 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 if msg.get("type") == "peers.list":
                     await websocket.send_json({"type": "relay.peers", "peers": broker.list_mesh_peers(mesh_id)})
                     continue
+                if msg.get("type") == "relay.announce":
+                    from openprogram.operations.mesh.relay_tunnel import E2EECryptoSession
+
+                    ann = msg.get("key_announcement")
+                    if (
+                        isinstance(ann, dict)
+                        and str(ann.get("node_id") or "").strip() == node_id
+                        and str(ann.get("mesh_id") or "").strip() == mesh_id
+                    ):
+                        peer_rec = await asyncio.to_thread(coord.store().get_peer, node_id)
+                        pinned_static = (
+                            str(getattr(peer_rec, "static_ed25519_pub_b64", "") or "").strip()
+                            if peer_rec is not None
+                            else ""
+                        )
+                        pinned_epoch = (
+                            max(0, int(getattr(peer_rec, "key_epoch", 0) or 0))
+                            if peer_rec is not None
+                            else 0
+                        )
+                        raw_ep = ann.get("key_epoch")
+                        ann_ep = raw_ep if isinstance(raw_ep, int) and not isinstance(raw_ep, bool) else 0
+                        if (
+                            E2EECryptoSession.verify_key_announcement(
+                                ann,
+                                expected_node_id=node_id,
+                                expected_mesh_id=mesh_id,
+                                expected_static_pubkey_b64=pinned_static or None,
+                            )
+                            and ann_ep >= pinned_epoch
+                            and broker.update_key_announcement(node_id, ann)
+                        ):
+                            broker.broadcast_peer_online(node_id)
+                    continue
                 env = msg.get("envelope") if isinstance(msg.get("envelope"), dict) else msg
                 try:
                     delivered = broker.forward_frame(node_id, env)
                     await websocket.send_json({"type": "relay.ack", "delivered": delivered, "seq": env.get("seq")})
                 except (PermissionError, ValueError) as exc:
                     await websocket.send_json({"type": "relay.error", "error": str(exc)})
+
+        w_task = asyncio.create_task(_writer())
+        r_task = asyncio.create_task(_reader())
+        try:
+            done, pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
+            for p_task in pending:
+                p_task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for d_task in done:
+                exc = d_task.exception()
+                if exc is not None and not isinstance(exc, WebSocketDisconnect):
+                    raise exc
         except WebSocketDisconnect:
             pass
         finally:
-            w_task.cancel()
+            for t in (w_task, r_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(w_task, r_task, return_exceptions=True)
             broker.disconnect_node(node_id, queue=q)
+
+    @router.websocket("/api/mesh/relays/federate")
+    async def ws_mesh_relay_federate(websocket: WebSocket):
+        coord = _coord()
+        auth = _ws_authority(websocket)
+        expected_mesh_id: str | None = None
+        if isinstance(auth, dict) and auth.get("speaker_kind") == "mesh_peer":
+            peer_nid = str(auth.get("peer_node_id") or "").strip()
+            if not peer_nid or await asyncio.to_thread(coord.store().is_revoked, peer_nid):
+                await websocket.close(code=4403)
+                return
+            peer_rec = await asyncio.to_thread(coord.store().get_peer, peer_nid)
+            if peer_rec is None or "relay_federation" not in getattr(peer_rec, "permissions", ()):
+                if peer_rec is None or "tunnel" not in getattr(peer_rec, "permissions", ()):
+                    await websocket.close(code=4403)
+                    return
+            # Derive federated peer relay ID strictly server-side so peers cannot spoof/hijack ?relay_id=
+            raw_rid = f"peer_{peer_nid}"
+            ident = await asyncio.to_thread(coord.store().get_identity)
+            expected_mesh_id = str(auth.get("peer_mesh_id") or ident.mesh_id).strip()
+        elif _is_ws_owner(auth) or (isinstance(auth, dict) and authority_has_scope(auth, "mesh:admin")):
+            default_rid = f"fed_{uuid.uuid4().hex[:10]}"
+            raw_rid = str(websocket.query_params.get("relay_id") or default_rid).strip()
+        else:
+            await websocket.close(code=4401)
+            return
+
+        broker = get_mesh_relay_broker()
+        if not _valid_safe_id(raw_rid) or raw_rid == broker.relay_id:
+            await websocket.close(code=4400)
+            return
+        try:
+            q = broker.register_federated_relay(raw_rid, replace=False)
+        except ValueError:
+            await websocket.close(code=4409)
+            return
+        await websocket.accept()
+        await websocket.send_json({"type": "relay.fed_ready", "relay_id": broker.relay_id})
+
+        async def _fed_writer() -> None:
+            while True:
+                pkt = await q.get()
+                await websocket.send_json(pkt)
+
+        async def _fed_reader() -> None:
+            while True:
+                msg = await websocket.receive_json()
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "ping":
+                    await websocket.send_json({"type": "pong"})
+                    continue
+                if msg.get("type") == "relay.federated":
+                    try:
+                        broker.forward_federated_frame(raw_rid, msg, expected_mesh_id=expected_mesh_id)
+                    except (PermissionError, ValueError) as exc:
+                        await websocket.send_json({"type": "relay.error", "error": str(exc)})
+
+        w_task = asyncio.create_task(_fed_writer())
+        r_task = asyncio.create_task(_fed_reader())
+        try:
+            done, pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
+            for p_task in pending:
+                p_task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for d_task in done:
+                exc = d_task.exception()
+                if exc is not None and not isinstance(exc, WebSocketDisconnect):
+                    raise exc
+        except WebSocketDisconnect:
+            pass
+        finally:
+            for t in (w_task, r_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(w_task, r_task, return_exceptions=True)
+            broker.unregister_federated_relay(raw_rid, queue=q)
 
     # ── 2. Cross-Node Multiplayer Streaming PTY ──────────────────────────
 
@@ -271,7 +421,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                     detail="custom PTY command requires remote_exec permission",
                 )
                 return JSONResponse({"error": "peer_missing_remote_exec_permission"}, status_code=403)
-        cmd = [str(x) for x in raw_cmd] if isinstance(raw_cmd, list) and raw_cmd else ["/bin/sh"]
+        cmd = [str(x) for x in raw_cmd] if isinstance(raw_cmd, list) and raw_cmd else None
 
         if node_id == ident.node_id:
             try:
@@ -292,7 +442,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                     outcome="success",
                     actor_principal=actor.get("principal_id") if isinstance(actor, dict) else None,
                     resource=rec["pty_id"],
-                    metadata={"project_id": pid, "command": cmd[0], "node_id": node_id},
+                    metadata={"project_id": pid, "command": cmd[0] if cmd else "default", "node_id": node_id},
                 )
                 return JSONResponse({"pty": rec}, status_code=201)
             except FileNotFoundError as exc:
@@ -637,10 +787,145 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 if pair is None:
                     return JSONResponse({"error": "sync_pair_required"}, status_code=403)
             root = await asyncio.to_thread(_resolve_project_workdir, coord, pid, ident.node_id)
-            snap = await asyncio.to_thread(compute_workspace_merkle, root, project_id=pid)
-            return JSONResponse({"snapshot": snap.to_dict()})
+            snap_dict = await asyncio.to_thread(build_snapshot_with_cdc, st, root, project_id=pid)
+            return JSONResponse({"snapshot": snap_dict})
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
+
+    _staged_http_uploads: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    @router.post("/api/mesh/nodes/{node_id}/sync/chunks/have")
+    async def post_node_sync_chunks_have(node_id: str, request: Request):
+        if not _valid_safe_id(node_id):
+            return JSONResponse({"error": "invalid node_id"}, status_code=400)
+        coord = _coord()
+        actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="sync_workspace",
+            operator_scope="mesh:read",
+        )
+        if err is not None:
+            return err
+        if peer is None and _is_scoped_key(actor):
+            return JSONResponse({"error": "host_operator_required"}, status_code=403)
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        pid = str(body.get("project_id") or "").strip()
+        if not pid:
+            return JSONResponse({"error": "project_id is required"}, status_code=400)
+        hashes_in = body.get("hashes")
+        if not isinstance(hashes_in, (list, tuple)):
+            return JSONResponse({"error": "hashes must be a list"}, status_code=400)
+        st = coord.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        if node_id != ident.node_id:
+            return JSONResponse({"error": "transitive_sync_forbidden"}, status_code=403)
+        if peer is not None:
+            pair = await asyncio.to_thread(st.get_sync_pair_for_peer_project, pid, peer.node_id)
+            if pair is None:
+                return JSONResponse({"error": "sync_pair_required"}, status_code=403)
+        missing = await asyncio.to_thread(
+            find_missing_project_chunks,
+            st,
+            pid,
+            [str(h) for h in hashes_in[:4096]],
+        )
+        return JSONResponse({"missing": missing})
+
+    @router.post("/api/mesh/nodes/{node_id}/sync/chunks/part")
+    async def post_node_sync_chunk_part(node_id: str, request: Request):
+        if not _valid_safe_id(node_id):
+            return JSONResponse({"error": "invalid node_id"}, status_code=400)
+        coord = _coord()
+        actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="sync_workspace",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        if peer is None and _is_scoped_key(actor):
+            return JSONResponse({"error": "host_operator_required"}, status_code=403)
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        pid = str(body.get("project_id") or "").strip()
+        if not pid:
+            return JSONResponse({"error": "project_id is required"}, status_code=400)
+        st = coord.store()
+        ident = await asyncio.to_thread(st.get_identity)
+        if node_id != ident.node_id:
+            return JSONResponse({"error": "must upload directly to owner node"}, status_code=403)
+        if peer is not None:
+            pair = await asyncio.to_thread(st.get_sync_pair_for_peer_project, pid, peer.node_id)
+            if pair is None:
+                return JSONResponse({"error": "sync_pair_required"}, status_code=403)
+            if str(pair.get("mode") or "") == "push_only":
+                return JSONResponse({"error": "sync_pair_mode_forbids_inbound_writes"}, status_code=403)
+        ch = str(body.get("sha256") or "").strip().lower()
+        if not _SAFE_CHUNK_RE.fullmatch(ch):
+            return JSONResponse({"error": "invalid_chunk_hash"}, status_code=400)
+        offset = body.get("offset")
+        total_size = body.get("total_size")
+        if (
+            not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or not isinstance(total_size, int)
+            or isinstance(total_size, bool)
+            or offset < 0
+            or total_size < 0
+            or offset > total_size
+            or total_size > _MAX_CHUNK_UPLOAD_BYTES
+        ):
+            return JSONResponse({"error": "invalid offset or total_size"}, status_code=400)
+        chunk_b64 = body.get("chunk_b64")
+        if not isinstance(chunk_b64, str):
+            return JSONResponse({"error": "chunk_b64 must be a string"}, status_code=400)
+        try:
+            raw_part = base64.b64decode(chunk_b64.encode("ascii"), validate=True)
+        except (ValueError, binascii.Error):
+            return JSONResponse({"error": "invalid_chunk_b64"}, status_code=400)
+        if len(raw_part) > 256 * 1024:
+            return JSONResponse({"error": "chunk_part_too_large"}, status_code=413)
+
+        now = time.monotonic()
+        for stale_key in [k for k, v in _staged_http_uploads.items() if (now - float(v.get("updated_at") or 0.0)) > 120.0]:
+            _staged_http_uploads.pop(stale_key, None)
+        actor_key = peer.node_id if peer is not None else "operator"
+        key = (actor_key, pid, ch)
+        if offset == 0:
+            if key not in _staged_http_uploads and len(_staged_http_uploads) >= 64:
+                oldest = min(_staged_http_uploads, key=lambda k: float(_staged_http_uploads[k].get("updated_at") or 0.0))
+                _staged_http_uploads.pop(oldest, None)
+            _staged_http_uploads[key] = {"buf": bytearray(), "total_size": total_size, "updated_at": now}
+        entry = _staged_http_uploads.get(key)
+        if entry is None or int(entry["total_size"]) != total_size or len(entry["buf"]) != offset:
+            return JSONResponse({"error": "chunk_part_offset_mismatch"}, status_code=409)
+        if len(entry["buf"]) + len(raw_part) > total_size:
+            return JSONResponse({"error": "chunk_part_overflow"}, status_code=413)
+        total_staged = sum(len(v["buf"]) for v in _staged_http_uploads.values())
+        while total_staged + len(raw_part) > (16 * 1024 * 1024):
+            evict_candidates = [k for k in _staged_http_uploads if k != key]
+            if not evict_candidates:
+                return JSONResponse({"error": "staged_sync_quota_exceeded"}, status_code=413)
+            victim = min(evict_candidates, key=lambda k: float(_staged_http_uploads[k].get("updated_at") or 0.0))
+            evicted = _staged_http_uploads.pop(victim)
+            total_staged -= len(evicted["buf"])
+        entry["buf"].extend(raw_part)
+        entry["updated_at"] = now
+        if bool(body.get("final", False)):
+            _staged_http_uploads.pop(key, None)
+            buf_bytes = bytes(entry["buf"])
+            if len(buf_bytes) != total_size or hashlib.sha256(buf_bytes).hexdigest() != ch:
+                return JSONResponse({"error": "chunk_digest_mismatch"}, status_code=400)
+            await asyncio.to_thread(store_chunk, buf_bytes, store=st, project_id=pid)
+            return JSONResponse({"ok": True, "stored": True, "sha256": ch, "size": total_size})
+        return JSONResponse({"ok": True, "stored": False, "received": len(entry["buf"])})
 
     @router.get("/api/mesh/nodes/{node_id}/sync/chunks/{chunk_hash}")
     async def get_node_sync_chunk(node_id: str, chunk_hash: str, request: Request):
@@ -768,42 +1053,61 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         try:
             root = await asyncio.to_thread(_resolve_project_workdir, coord, pid, ident.node_id)
             total_decoded = 0
-            writes_in: list[dict[str, Any]] = []
-            for item in raw_writes:
-                if not isinstance(item, dict):
-                    continue
-                b64 = item.get("content_b64")
-                raw = base64.b64decode(str(b64).encode("ascii"), validate=True) if isinstance(b64, str) else None
-                if raw is not None:
-                    if len(raw) > _MAX_CHUNK_UPLOAD_BYTES:
-                        return JSONResponse({"error": "write payload exceeds chunk size cap"}, status_code=413)
-                    total_decoded += len(raw)
-                    if total_decoded > 16 * 1024 * 1024:
-                        return JSONResponse({"error": "total sync payload size exceeded"}, status_code=413)
-                    await asyncio.to_thread(store_chunk, raw, store=st, project_id=pid)
-                writes_in.append({
-                    "rel_path": item.get("rel_path"),
-                    "sha256": item.get("sha256"),
-                    "raw_bytes": raw,
-                })
-            conflicts_in: list[dict[str, Any]] = []
-            for item in raw_conflicts:
-                if not isinstance(item, dict):
-                    continue
-                b64 = item.get("content_b64")
-                raw = base64.b64decode(str(b64).encode("ascii"), validate=True) if isinstance(b64, str) else None
-                if raw is not None:
-                    if len(raw) > _MAX_CHUNK_UPLOAD_BYTES:
-                        return JSONResponse({"error": "conflict payload exceeds chunk size cap"}, status_code=413)
-                    total_decoded += len(raw)
-                    if total_decoded > 16 * 1024 * 1024:
-                        return JSONResponse({"error": "total sync payload size exceeded"}, status_code=413)
-                    await asyncio.to_thread(store_chunk, raw, store=st, project_id=pid)
-                conflicts_in.append({
-                    "rel_path": item.get("rel_path"),
-                    "sha256": item.get("sha256"),
-                    "raw_bytes": raw,
-                })
+
+            async def _prepare_http_items(raw_items: list[Any] | tuple[Any, ...], *, label: str) -> tuple[list[dict[str, Any]], JSONResponse | None]:
+                nonlocal total_decoded
+                out: list[dict[str, Any]] = []
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    rel_path = str(item.get("rel_path") or "").strip()
+                    ch = str(item.get("sha256") or "").strip().lower()
+                    if not rel_path or not _SAFE_CHUNK_RE.fullmatch(ch):
+                        return [], JSONResponse({"error": "invalid_sync_item"}, status_code=400)
+                    b64 = item.get("content_b64")
+                    cdc_raw = item.get("cdc_chunks")
+                    if isinstance(b64, str):
+                        raw = base64.b64decode(b64.encode("ascii"), validate=True)
+                        if len(raw) > _MAX_CHUNK_UPLOAD_BYTES:
+                            return [], JSONResponse({"error": f"{label} payload exceeds chunk size cap"}, status_code=413)
+                        total_decoded += len(raw)
+                        if total_decoded > 16 * 1024 * 1024:
+                            return [], JSONResponse({"error": "total sync payload size exceeded"}, status_code=413)
+                        await asyncio.to_thread(store_chunk, raw, store=st, project_id=pid)
+                        out.append({"rel_path": rel_path, "sha256": ch, "raw_bytes": raw})
+                    elif isinstance(cdc_raw, (list, tuple)) and 1 <= len(cdc_raw) <= 4096:
+                        cdc_clean: list[str] = []
+                        for sub_item in cdc_raw:
+                            sub_h = str(sub_item or "").strip().lower()
+                            if not _SAFE_CHUNK_RE.fullmatch(sub_h):
+                                return [], JSONResponse({"error": "invalid_cdc_chunk_hash"}, status_code=400)
+                            if peer is not None and not await asyncio.to_thread(st.chunk_belongs_to_projects, sub_h, [pid]):
+                                return [], JSONResponse({"error": "cdc_chunk_not_found"}, status_code=404)
+                            cdc_clean.append(sub_h)
+                        out.append({"rel_path": rel_path, "sha256": ch, "raw_bytes": None, "cdc_chunks": cdc_clean})
+                    else:
+                        if peer is not None and not await asyncio.to_thread(st.chunk_belongs_to_projects, ch, [pid]):
+                            return [], JSONResponse({"error": "chunk_not_found"}, status_code=404)
+                        out.append({"rel_path": rel_path, "sha256": ch, "raw_bytes": None})
+                return out, None
+
+            writes_in, err_item = await _prepare_http_items(raw_writes, label="write")
+            if err_item is not None:
+                return err_item
+            conflicts_in, err_item = await _prepare_http_items(raw_conflicts, label="conflict")
+            if err_item is not None:
+                return err_item
+            raw_ftoks = body.get("fencing_tokens")
+            fencing_tokens: dict[str, int] | None = None
+            if raw_ftoks is not None:
+                if not isinstance(raw_ftoks, dict) or len(raw_ftoks) > 1000:
+                    return JSONResponse({"error": "fencing_tokens must be an object"}, status_code=400)
+                fencing_tokens = {}
+                for fk, fv in raw_ftoks.items():
+                    fks = str(fk or "").strip()
+                    if not fks or isinstance(fv, bool) or not isinstance(fv, int) or fv < 0:
+                        return JSONResponse({"error": "invalid fencing_tokens entry"}, status_code=400)
+                    fencing_tokens[fks] = int(fv)
             res = await asyncio.to_thread(
                 apply_remote_sync_items,
                 root,
@@ -812,6 +1116,8 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
                 writes=writes_in,
                 deletes=[str(d) for d in raw_deletes],
                 conflicts=conflicts_in,
+                project_id=pid,
+                fencing_tokens=fencing_tokens,
             )
             return JSONResponse({"applied": res})
         except PermissionError as exc:
@@ -844,6 +1150,77 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return err
         res = await sync_all_workspace_pairs(_coord())
         return JSONResponse(res)
+
+    @router.get("/api/mesh/sync/pairs/{pair_id}/conflicts")
+    async def list_sync_pair_conflicts_route(
+        pair_id: str,
+        request: Request,
+        rel_path: str | None = None,
+        conflict_rel: str | None = None,
+    ):
+        if not _valid_safe_id(pair_id):
+            return JSONResponse({"error": "invalid pair_id"}, status_code=400)
+        _actor, err = _require_operator(request, required_scope="mesh:read")
+        if err is not None:
+            return err
+        st = _coord().store()
+        try:
+            def _inspect() -> dict[str, Any]:
+                pair = st.get_sync_pair(pair_id)
+                if pair is None:
+                    raise FileNotFoundError("pair_not_found")
+                _, root = _resolve_local_project_root(st, str(pair["local_project_id"]))
+                if rel_path:
+                    return diff_sync_conflict(
+                        st, pair_id, rel_path, local_root=root, conflict_rel=conflict_rel
+                    )
+                return {"pair_id": pair_id, "conflicts": list_sync_conflicts(st, pair_id, local_root=root)}
+
+            out = await asyncio.to_thread(_inspect)
+            return JSONResponse(out)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (ValueError, KeyError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/mesh/sync/pairs/{pair_id}/conflicts/resolve")
+    async def resolve_sync_pair_conflict_route(pair_id: str, request: Request):
+        if not _valid_safe_id(pair_id):
+            return JSONResponse({"error": "invalid pair_id"}, status_code=400)
+        _actor, err = _require_operator(request, required_scope="mesh:write")
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        rel_path = str(body.get("rel_path") or "").strip()
+        resolution = str(body.get("resolution") or "").strip()
+        if not rel_path or not resolution:
+            return JSONResponse({"error": "rel_path and resolution are required"}, status_code=400)
+        st = _coord().store()
+        try:
+            def _resolve() -> dict[str, Any]:
+                pair = st.get_sync_pair(pair_id)
+                if pair is None:
+                    raise FileNotFoundError("pair_not_found")
+                _, root = _resolve_local_project_root(st, str(pair["local_project_id"]))
+                return resolve_sync_conflict(
+                    st,
+                    pair_id,
+                    rel_path,
+                    local_root=root,
+                    resolution=resolution,
+                    conflict_rel=str(body["conflict_rel"]) if body.get("conflict_rel") else None,
+                    custom_content=str(body["custom_content"]) if body.get("custom_content") is not None else None,
+                )
+
+            out = await asyncio.to_thread(_resolve)
+            return JSONResponse(out)
+        except FileNotFoundError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (ValueError, KeyError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
     @router.get("/api/mesh/sync/events")
     async def sse_mesh_sync_events(request: Request):
@@ -965,6 +1342,24 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         rows = await asyncio.to_thread(_coord().store().list_port_tunnels, active_only=bool(active_only))
         safe_rows = [{k: v for k, v in r.items() if k != "signed_token_hash"} for r in rows]
         return JSONResponse({"tunnels": safe_rows})
+
+    @router.get("/api/mesh/tunnels/discover")
+    async def discover_mesh_tunnels(request: Request, node_id: str | None = None):
+        actor, err = _require_operator(request, required_scope="mesh:read")
+        if err is not None:
+            return err
+        if _is_scoped_key(actor):
+            return JSONResponse({"error": "forbidden: scoped key cannot inspect host-wide mesh fabric"}, status_code=403)
+        from openprogram.operations.mesh.port_tunnel import discover_remote_dev_ports
+
+        if node_id is not None and not _valid_safe_id(node_id):
+            return JSONResponse({"error": "invalid node_id"}, status_code=400)
+        ports = await asyncio.to_thread(
+            discover_remote_dev_ports,
+            _coord().store(),
+            node_id=node_id,
+        )
+        return JSONResponse({"ports": ports})
 
     @router.delete("/api/mesh/tunnels/{tunnel_id}")
     async def delete_mesh_tunnel(tunnel_id: str, request: Request):
@@ -1268,6 +1663,126 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"error": "steering_lease_conflict", "lease": lease.to_dict()}, status_code=409)
         return JSONResponse({"granted": True, "lease": lease.to_dict()})
 
+    @router.get("/api/mesh/continuity/resource-leases")
+    async def list_mesh_resource_leases(request: Request, project_id: str | None = None, resource_path: str | None = None):
+        _actor, err = _require_operator(request, required_scope="mesh:read")
+        if err is not None:
+            return err
+        hub = get_mesh_continuity_hub()
+        leases = await asyncio.to_thread(hub.list_resource_leases, project_id=project_id)
+        if resource_path:
+            clean_p = str(resource_path).strip().lstrip("./").strip("/")
+            leases = [lv for lv in leases if lv.scope == clean_p or lv.scope == "*" or clean_p.startswith(lv.scope + "/")]
+        return JSONResponse({"leases": [lv.to_dict() for lv in leases]})
+
+    @router.post("/api/mesh/continuity/resource-leases/acquire")
+    async def acquire_mesh_resource_lease(request: Request):
+        coord = _coord()
+        actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="write_files",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        ident = await asyncio.to_thread(coord.store().get_identity)
+        pid = str(body.get("project_id") or "").strip()
+        if peer is None and _is_scoped_key(actor):
+            if not pid:
+                return JSONResponse({"error": "forbidden: project_id required for scoped key"}, status_code=403)
+            from openprogram.interfaces.server.rbac import resolve_project_workspace_id
+
+            ws = await asyncio.to_thread(resolve_project_workspace_id, pid)
+            if not authority_has_scope(actor, "files:write", workspace_id=ws):
+                return JSONResponse({"error": "forbidden"}, status_code=403)
+        scope = str(body.get("scope") or body.get("resource_path") or "*").strip() or "*"
+        nid = peer.node_id if peer is not None else str(body.get("node_id") or ident.node_id)
+        req_force = bool(body.get("force", body.get("preempt", False)))
+        if req_force and (peer is not None or _is_scoped_key(actor)):
+            return JSONResponse({"error": "forbidden: force preemption requires host operator"}, status_code=403)
+        eff_force = req_force and peer is None and not _is_scoped_key(actor)
+        try:
+            ttl = _parse_finite_float(body.get("ttl_s"), 60.0, minimum=5.0, maximum=600.0)
+            granted, lease = await asyncio.to_thread(
+                get_mesh_continuity_hub().acquire_resource_lease,
+                pid,
+                scope,
+                nid,
+                ttl_s=ttl,
+                reason=str(body.get("reason") or ""),
+                force=eff_force,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if not granted:
+            return JSONResponse({"error": "resource_lease_conflict", "lease": lease.to_dict()}, status_code=409)
+        return JSONResponse({"granted": True, "lease": lease.to_dict()})
+
+    @router.post("/api/mesh/continuity/resource-leases/release")
+    async def release_mesh_resource_lease(request: Request):
+        coord = _coord()
+        actor, peer, err = await _require_peer_or_operator(
+            request,
+            coord,
+            peer_permission="write_files",
+            operator_scope="mesh:write",
+        )
+        if err is not None:
+            return err
+        body, perr = await _read_json_obj(request)
+        if perr is not None:
+            return perr
+        assert body is not None
+        ident = await asyncio.to_thread(coord.store().get_identity)
+        pid = str(body.get("project_id") or "").strip()
+        if peer is None and _is_scoped_key(actor):
+            if not pid:
+                return JSONResponse({"error": "forbidden: project_id required for scoped key"}, status_code=403)
+            from openprogram.interfaces.server.rbac import resolve_project_workspace_id
+
+            ws = await asyncio.to_thread(resolve_project_workspace_id, pid)
+            if not authority_has_scope(actor, "files:write", workspace_id=ws):
+                return JSONResponse({"error": "forbidden"}, status_code=403)
+        scope = str(body.get("scope") or body.get("resource_path") or "*").strip() or "*"
+        nid = peer.node_id if peer is not None else str(body.get("node_id") or ident.node_id)
+        raw_tok = body.get("fencing_token")
+        tok: int | None = None
+        if raw_tok is not None:
+            if isinstance(raw_tok, bool) or not isinstance(raw_tok, int) or raw_tok < 1:
+                return JSONResponse({"error": "fencing_token must be a positive integer"}, status_code=400)
+            tok = int(raw_tok)
+        try:
+            released = await asyncio.to_thread(
+                get_mesh_continuity_hub().release_resource_lease,
+                pid,
+                scope,
+                nid,
+                fencing_token=tok,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"released": released, "project_id": pid, "scope": scope})
+
+    @router.get("/api/mesh/continuity/runtime-snapshots")
+    async def list_mesh_runtime_snapshots(request: Request, node_id: str | None = None):
+        actor, err = _require_operator(request, required_scope="mesh:read")
+        if err is not None:
+            return err
+        if _is_scoped_key(actor):
+            return JSONResponse({"error": "forbidden: scoped key cannot inspect host-wide mesh fabric"}, status_code=403)
+        if node_id is not None and not _valid_safe_id(node_id):
+            return JSONResponse({"error": "invalid node_id"}, status_code=400)
+        snaps = await asyncio.to_thread(
+            get_mesh_continuity_hub().list_runtime_snapshots,
+            node_id=node_id,
+        )
+        return JSONResponse({"snapshots": [s.to_dict() for s in snaps]})
+
     @router.post("/api/mesh/clipboard")
     async def post_mesh_clipboard(request: Request):
         coord = _coord()
@@ -1352,7 +1867,7 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         if not _valid_safe_id(node_id):
             return JSONResponse({"error": "invalid node_id"}, status_code=400)
         clean_op = str(op or "").strip().lower()
-        if clean_op not in {"open", "action", "snapshot", "cdp", "close"}:
+        if clean_op not in {"open", "action", "snapshot", "cdp", "close", "export_state", "import_state"}:
             return JSONResponse({"error": "unsupported visual operation"}, status_code=404)
         coord = _coord()
         actor, peer, err = await _require_peer_or_operator(
@@ -1460,9 +1975,9 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         if p2p is not None:
             peer_rec = await asyncio.to_thread(coord.store().get_peer, node_id)
             auth_pub = str(getattr(peer_rec, "pubkey_b64", "") or "").strip() if peer_rec is not None else ""
-            if auth_pub and hasattr(rpc, "crypto"):
+            if auth_pub and rpc is not None and hasattr(rpc, "register_peer_key"):
                 with contextlib.suppress(Exception):
-                    rpc.crypto.register_peer_key(node_id, auth_pub)
+                    rpc.register_peer_key(node_id, auth_pub)
             if 1 <= udp_port <= 65535:
                 p2p.register_peer_candidates(node_id, [(src_ip, udp_port)], merge=True)
                 await p2p.punch_peer(node_id, timeout_s=1.0)
@@ -1519,19 +2034,6 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
             return JSONResponse({"relay": client.stats(), "relays": all_stats})
 
     # ── 7. Serverless P2P NAT Traversal, Global IPv6 & Hole-Punch Signaling ─
-
-    def _ensure_p2p(coord: MeshCoordinator, loop: asyncio.AbstractEventLoop):
-        from openprogram.operations.mesh.p2p_udp import P2PUDPTransport
-        from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
-
-        rpc = coord.get_relay_rpc()
-        if rpc is None:
-            rpc = bootstrap_mesh_relay_rpc(coord, loop=loop, register_global_hook=True)
-        p2p = rpc.get_p2p_transport() if hasattr(rpc, "get_p2p_transport") else None
-        if p2p is None:
-            p2p = P2PUDPTransport(rpc)
-            rpc.attach_p2p_transport(p2p)
-        return rpc, p2p
 
     def _parse_p2p_candidates(
         raw_cands: Any,

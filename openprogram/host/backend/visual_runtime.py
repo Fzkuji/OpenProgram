@@ -692,10 +692,10 @@ class VirtualViewportDriver(VisualRuntimeDriver):
             return
         with self._lock:
             cookies = state.get("cookies")
-            if isinstance(cookies, dict):
+            if "cookies" in state and isinstance(cookies, dict):
                 self._cookies = {str(k): str(v) for k, v in cookies.items()}
             ls = state.get("local_storage")
-            if isinstance(ls, dict):
+            if "local_storage" in state and isinstance(ls, dict):
                 self._local_storage = {str(k): str(v) for k, v in ls.items()}
 
 
@@ -1143,15 +1143,26 @@ class CDPBrowserDriver(VirtualViewportDriver):
 
     def export_profile_state(self) -> dict[str, Any]:
         state = super().export_profile_state()
-        if not self._live_active:
+        raw_cookies = {
+            str(k): scrub_visual_text(str(v))
+            for k, v in (state.get("cookies") or {}).items()
+        }
+        raw_ls = {
+            str(k): scrub_visual_text(str(v))
+            for k, v in (state.get("local_storage") or {}).items()
+        }
+        state["cookies"] = raw_cookies
+        state["local_storage"] = raw_ls
+        cur_url = str(getattr(self, "_url", "") or "").strip()
+        if not self._live_active or not cur_url.startswith(("http://", "https://")):
             return state
         with contextlib.suppress(Exception):
-            res = self._send_cdp_raw("Network.getCookies", {})
+            res = self._send_cdp_raw("Network.getCookies", {"urls": [cur_url]})
             if isinstance(res.get("cookies"), list):
                 merged = dict(state.get("cookies") or {})
                 for item in res["cookies"]:
                     if isinstance(item, dict) and item.get("name"):
-                        merged[str(item["name"])] = str(item.get("value") or "")
+                        merged[str(item["name"])] = scrub_visual_text(str(item.get("value") or ""))
                 state["cookies"] = merged
         return state
 

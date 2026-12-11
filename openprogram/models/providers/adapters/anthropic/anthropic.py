@@ -12,9 +12,12 @@ Full parity including:
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 import time
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Optional
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     import anthropic
@@ -23,6 +26,7 @@ if TYPE_CHECKING:
 from ...types import (
     AssistantMessage,
     AssistantMessageEvent,
+    CompactionContent,
     Context,
     Citation,
     EventDone,
@@ -106,6 +110,10 @@ _BETA_FAST = "fast-mode-2026-02-01"
 # first-party API and the second on Vertex and Bedrock.
 _BETA_TOOL_SEARCH = "advanced-tool-use-2025-11-20"
 _BETA_TOOL_SEARCH_3P = "tool-search-tool-2025-10-19"
+_BETA_COMPACT = "compact-2026-01-12"
+_BETA_CODE_EXECUTION = "code-execution-2025-08-25"
+_BETA_MCP_CLIENT = "mcp-client-2025-11-20"
+_BETA_FILES_API = "files-api-2025-04-14"
 #: The text beside a result made only of tool_reference blocks: a user
 #: message may not end in one (Claude Code ``messages.ts``). Sent on every
 #: request, so the bytes never change once sent.
@@ -200,6 +208,12 @@ def _supports_adaptive_thinking(model_id: str) -> bool:
     )
 
 
+def _supports_server_compaction(model_id: str) -> bool:
+    """Return True for Claude 4+ models supporting Anthropic compact-2026-01-12."""
+    mid = (model_id or "").lower()
+    return any(tok in mid for tok in ("claude-4", "claude-opus-4", "claude-sonnet-4", "claude-haiku-4", "claude-fable-5"))
+
+
 
 def _get_cache_control(base_url: str | None, cache_retention: str | None = None) -> dict | None:
     """
@@ -227,6 +241,37 @@ def _get_cache_control(base_url: str | None, cache_retention: str | None = None)
     return result
 
 
+def _attach_anthropic_files(messages: list[dict[str, Any]], files: Any) -> bool:
+    """Append Anthropic Files API blocks to the final user turn; returns True if any added."""
+    if not isinstance(files, (list, tuple)) or not files:
+        return False
+    blocks: list[dict[str, Any]] = []
+    for item in files:
+        if isinstance(item, str) and item.strip():
+            blocks.append({"type": "document", "source": {"type": "file", "file_id": item.strip()}})
+        elif isinstance(item, dict):
+            fid = str(item.get("file_id") or item.get("id") or "").strip()
+            if not fid:
+                continue
+            mtype = str(item.get("media_type") or item.get("mime_type") or "").lower()
+            btype = "image" if mtype.startswith("image/") else "document"
+            blk: dict[str, Any] = {"type": btype, "source": {"type": "file", "file_id": fid}}
+            if item.get("title"):
+                blk["title"] = str(item["title"])
+            if item.get("cache_control") and isinstance(item["cache_control"], dict):
+                blk["cache_control"] = item["cache_control"]
+            blocks.append(blk)
+    if not blocks:
+        return False
+    if messages and messages[-1].get("role") == "user":
+        content = messages[-1].setdefault("content", [])
+        if isinstance(content, list):
+            content.extend(blocks)
+            return True
+    messages.append({"role": "user", "content": blocks})
+    return True
+
+
 def _build_client(
     model: Model,
     api_key: str,
@@ -236,6 +281,10 @@ def _build_client(
     base_url_override: str | None = None,
     fast: bool = False,
     tool_search: bool = False,
+    compact: bool = False,
+    code_execution: bool = False,
+    mcp_client: bool = False,
+    files_api: bool = False,
 ) -> tuple["anthropic.AsyncAnthropic", bool]:
     """
     Build the Anthropic async client with appropriate headers.
@@ -277,6 +326,16 @@ def _build_client(
         beta_features.append(_BETA_FAST)
     if tool_search:
         beta_features.append(_tool_search_beta(base_url))
+    if compact:
+        beta_features.append(_BETA_COMPACT)
+    if code_execution:
+        beta_features.append(_BETA_CODE_EXECUTION)
+        if not tool_search:
+            beta_features.append(_tool_search_beta(base_url))
+    if mcp_client:
+        beta_features.append(_BETA_MCP_CLIENT)
+    if files_api:
+        beta_features.append(_BETA_FILES_API)
 
     # The SDK's own retries are off: the credential layer
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send handle every
@@ -487,6 +546,7 @@ def _build_messages(
     is_oauth: bool = False,
     cache_control: dict | None = None,
     references: bool = False,
+    compact: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Convert Context messages to Anthropic API format.
@@ -561,6 +621,16 @@ def _build_messages(
                             "type": "text",
                             "text": f"<thought>\n{sanitize_surrogates(block.thinking)}\n</thought>",
                         })
+                elif isinstance(block, CompactionContent):
+                    if compact:
+                        content_blocks.append({
+                            "type": "compaction",
+                            "content": sanitize_surrogates(block.content),
+                        })
+                    else:
+                        text = sanitize_surrogates(block.content)
+                        if text.strip():
+                            content_blocks.append({"type": "text", "text": text})
                 elif isinstance(block, ToolCall):
                     tc_name = block.name
                     content_blocks.append({
@@ -746,6 +816,11 @@ def _build_tools(
             entry["strict"] = True
         if getattr(tool, "defer_loading", False):
             entry["defer_loading"] = True
+        allowed_callers = getattr(tool, "allowed_callers", None)
+        if isinstance(allowed_callers, (list, tuple)):
+            clean_callers = [str(c) for c in allowed_callers if isinstance(c, str) and c]
+            if clean_callers:
+                entry["allowed_callers"] = clean_callers
         # Pass through a tool-level cache breakpoint (set by cache_policy or the
         # caller). Anthropic accepts cache_control on a tool definition.
         if getattr(tool, "cache_control", None):
@@ -825,11 +900,58 @@ async def stream_simple(
     # fast 才透传（Claude 线上形态 = speed:"fast" + fast-mode beta 头）。
     _fast = getattr(opts, "service_tier", None) in ("priority", "fast") and bool(getattr(model, "fast", False))
     _references = _uses_references(model, context)
+    _first_party = (not base_url) or ((urlsplit(str(base_url)).hostname or "").lower() == "api.anthropic.com")
+    _ptc_on = (not is_oauth) and _first_party and (
+        bool(opts.get("programmatic_tool_calling"))
+        or any(bool(getattr(t, "allowed_callers", None)) for t in (context.tools or ()))
+    )
+    _mcp_servers_raw = opts.get("mcp_servers")
+    _mcp_servers: list[dict[str, Any]] = []
+    if not is_oauth and _first_party and isinstance(_mcp_servers_raw, (list, tuple)) and _mcp_servers_raw:
+        from openprogram.host.security.url_policy import URLTrustClass, evaluate_url
+
+        for entry in _mcp_servers_raw:
+            if not isinstance(entry, dict) or entry.get("type") != "url" or not str(entry.get("name") or "").strip():
+                raise ValueError("Anthropic mcp_servers entries must be dicts with type='url' and non-empty name")
+            srv_url = str(entry.get("url") or "").strip()
+            await asyncio.to_thread(
+                evaluate_url,
+                "provider.anthropic.mcp",
+                "POST",
+                srv_url,
+                trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+                allowed_schemes=frozenset({"https"}),
+                allowed_methods=frozenset({"POST"}),
+            )
+            _mcp_servers.append(dict(entry))
+    _files_raw = opts.get("file_ids") if opts.get("file_ids") is not None else opts.get("files")
+    _files_api_on = (not is_oauth) and _first_party and bool(isinstance(_files_raw, (list, tuple)) and _files_raw)
+    _has_compaction = any(
+        isinstance(b, CompactionContent)
+        for m in context.messages
+        if isinstance(m, AssistantMessage)
+        for b in (getattr(m, "content", None) or ())
+    )
+    _compact_on = (
+        (not is_oauth)
+        and _first_party
+        and _supports_server_compaction(model.id)
+        and (
+            _has_compaction
+            or bool(opts.get("server_compaction"))
+            or bool(opts.get("compact_trigger"))
+            or os.environ.get("OPENPROGRAM_ANTHROPIC_SERVER_COMPACT", "").strip().lower() in {"1", "true", "yes", "on"}
+        )
+    )
     client, is_oauth = _build_client(
         model, api_key,
         interleaved_thinking=True,
         fast=_fast,
         tool_search=_references,
+        compact=_compact_on,
+        code_execution=_ptc_on,
+        mcp_client=bool(_mcp_servers),
+        files_api=_files_api_on,
         options_headers=_merged_headers or None,
         is_oauth_override=is_oauth,
         base_url_override=base_url,
@@ -859,7 +981,9 @@ async def stream_simple(
         )
 
     messages = _build_messages(transformed_context, is_oauth=is_oauth, cache_control=cache_control,
-                               references=_references)
+                               references=_references, compact=_compact_on)
+    if _files_api_on:
+        _attach_anthropic_files(messages, _files_raw)
     tools = _build_tools(
         transformed_context, is_oauth=is_oauth, model=model,
         strict=_anthropic_strict_on(model, is_oauth),
@@ -880,10 +1004,25 @@ async def stream_simple(
 
     if _fast:
         # SDK 不认识 speed 这个字段，走 extra_body 直入请求体。
-        params["extra_body"] = {"speed": "fast"}
+        params.setdefault("extra_body", {})["speed"] = "fast"
+
+    if _compact_on:
+        compact_edit: dict[str, Any] = {"type": "compact_20260112"}
+        if opts.get("compact_trigger"):
+            compact_edit["trigger"] = opts.get("compact_trigger")
+        if opts.get("pause_after_compaction") is not None:
+            compact_edit["pause_after_compaction"] = bool(opts.get("pause_after_compaction"))
+        params.setdefault("extra_body", {})["context_management"] = {"edits": [compact_edit]}
 
     if system:
         params["system"] = system
+
+    if _ptc_on and not any(t.get("name") == "code_execution" for t in (tools or [])):
+        tools = [*(tools or []), {"type": "code_execution_20250825", "name": "code_execution"}]
+    if _ptc_on and isinstance(opts.get("container_id"), str) and opts.get("container_id", "").strip():
+        params.setdefault("extra_body", {})["container"] = str(opts.get("container_id")).strip()
+    if _mcp_servers:
+        params.setdefault("extra_body", {})["mcp_servers"] = _mcp_servers
 
     if opts.get("web_search"):
         tools = [*(tools or []), dict(_WEB_SEARCH_TOOL)]
@@ -995,24 +1134,34 @@ async def stream_simple(
                 event_type = getattr(event, "type", "") or ""
 
                 if event_type == "message_start":
-                    # Capture initial token counts from message_start
+                    # Capture initial token counts and container metadata from message_start
                     usage_data = getattr(event, "message", {})
+                    updates: dict[str, Any] = {}
+                    msg_container = getattr(usage_data, "container", None)
+                    if msg_container is None and isinstance(usage_data, dict):
+                        msg_container = usage_data.get("container")
+                    if isinstance(msg_container, dict) and isinstance(msg_container.get("id"), str) and msg_container["id"].strip():
+                        updates["container_id"] = msg_container["id"].strip()
+                    elif getattr(msg_container, "id", None):
+                        cid = str(getattr(msg_container, "id", "") or "").strip()
+                        if cid:
+                            updates["container_id"] = cid
                     if hasattr(usage_data, "usage"):
                         u = usage_data.usage
                         inp = getattr(u, "input_tokens", 0) or 0
                         out = getattr(u, "output_tokens", 0) or 0
                         cr = getattr(u, "cache_read_input_tokens", 0) or 0
                         cw = getattr(u, "cache_creation_input_tokens", 0) or 0
-                        partial = partial.model_copy(update={
-                            "usage": Usage(
-                                input=inp,
-                                output=out,
-                                cache_read=cr,
-                                cache_write=cw,
-                                total_tokens=inp + out + cr + cw,
-                                tokens_reported=getattr(u, "input_tokens", None) is not None,
-                            )
-                        })
+                        updates["usage"] = Usage(
+                            input=inp,
+                            output=out,
+                            cache_read=cr,
+                            cache_write=cw,
+                            total_tokens=inp + out + cr + cw,
+                            tokens_reported=getattr(u, "input_tokens", None) is not None,
+                        )
+                    if updates:
+                        partial = partial.model_copy(update=updates)
 
                 elif event_type == "content_block_start":
                     block = event.content_block
@@ -1024,6 +1173,11 @@ async def stream_simple(
                         content_blocks.append(TextContent(type="text", text=""))
                         partial = partial.model_copy(update={"content": list(content_blocks)})
                         yield EventTextStart(type="text_start", content_index=cb_idx, partial=partial)
+
+                    elif block.type == "compaction":
+                        initial_compact = _sanitize_surrogates(str(getattr(block, "content", "") or ""))
+                        content_blocks.append(CompactionContent(type="compaction", content=initial_compact))
+                        partial = partial.model_copy(update={"content": list(content_blocks)})
 
                     elif block.type == "thinking":
                         content_blocks.append(ThinkingContent(type="thinking", thinking=""))
@@ -1047,11 +1201,14 @@ async def stream_simple(
 
                     elif block.type == "tool_use":
                         tc_name = block.name
+                        raw_caller = getattr(block, "caller", None)
+                        caller_dict = _block_dict(raw_caller) if raw_caller is not None else None
                         tc = ToolCall(
                             type="toolCall",
                             id=block.id,
                             name=tc_name,
                             arguments={},
+                            caller=caller_dict if isinstance(caller_dict, dict) and caller_dict else None,
                         )
                         content_blocks.append(tc)
                         tool_arg_buffers[cb_idx] = ""
@@ -1101,6 +1258,33 @@ async def stream_simple(
                             partial=partial,
                         )
 
+                    elif block.type == "code_execution_tool_result":
+                        block_index_map.pop(ant_idx, None)
+                        raw_result = _block_dict(block)
+                        use_id = raw_result.get("tool_use_id")
+                        target = next(
+                            (i for i, b in enumerate(content_blocks)
+                             if isinstance(b, ServerToolUse) and b.id == use_id),
+                            -1,
+                        )
+                        if target < 0:
+                            content_blocks.append(ServerToolUse(
+                                id=use_id or "", name="code_execution", status="searching",
+                            ))
+                            target = len(content_blocks) - 1
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yield EventServerToolStart(type="servertool_start", content_index=target, partial=partial)
+                        content_blocks[target] = content_blocks[target].model_copy(update={
+                            "status": "completed", "raw": raw_result,
+                        })
+                        partial = partial.model_copy(update={"content": list(content_blocks)})
+                        yield EventServerToolEnd(
+                            type="servertool_end",
+                            content_index=target,
+                            server_tool=content_blocks[target],
+                            partial=partial,
+                        )
+
                 elif event_type == "content_block_delta":
                     delta = event.delta
                     ant_idx = event.index
@@ -1115,6 +1299,15 @@ async def stream_simple(
                             content_blocks[cb_idx] = blk.model_copy(update={"text": blk.text + text})
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yield EventTextDelta(type="text_delta", content_index=cb_idx, delta=text, partial=partial)
+
+                    elif delta.type == "compaction_delta":
+                        blk = content_blocks[cb_idx]
+                        if isinstance(blk, CompactionContent):
+                            raw_delta = getattr(delta, "content", None) or getattr(delta, "text", None) or ""
+                            text = _sanitize_surrogates(str(raw_delta))
+                            if text:
+                                content_blocks[cb_idx] = blk.model_copy(update={"content": blk.content + text})
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
 
                     elif delta.type == "thinking_delta":
                         blk = content_blocks[cb_idx]
@@ -1175,12 +1368,7 @@ async def stream_simple(
                     elif isinstance(blk, ToolCall):
                         raw = tool_arg_buffers.get(cb_idx, "{}")
                         parsed = parse_streaming_json(raw) or {}
-                        content_blocks[cb_idx] = ToolCall(
-                            type="toolCall",
-                            id=blk.id,
-                            name=blk.name,
-                            arguments=parsed,
-                        )
+                        content_blocks[cb_idx] = blk.model_copy(update={"arguments": parsed})
                         partial = partial.model_copy(update={"content": list(content_blocks)})
                         yield EventToolCallEnd(
                             type="toolcall_end",
@@ -1196,6 +1384,16 @@ async def stream_simple(
                         if stop_reason_raw:
                             stop_reason = _STOP_REASON_MAP.get(stop_reason_raw, "stop")
                             partial = partial.model_copy(update={"stop_reason": stop_reason})
+                        delta_container = getattr(delta, "container", None)
+                        if delta_container is None and isinstance(delta, dict):
+                            delta_container = delta.get("container")
+                        cid = (
+                            delta_container.get("id")
+                            if isinstance(delta_container, dict)
+                            else getattr(delta_container, "id", None)
+                        )
+                        if isinstance(cid, str) and cid.strip():
+                            partial = partial.model_copy(update={"container_id": cid.strip()})
 
                     # Update usage if present
                     usage_update = getattr(event, "usage", None)

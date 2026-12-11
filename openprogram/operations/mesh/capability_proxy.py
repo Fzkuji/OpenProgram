@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -18,12 +19,14 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+import httpcore
 import httpx
 
 from openprogram.host.sandbox.credential_proxy import (
     CredentialExfiltrationError,
     CredentialInjectionTable,
 )
+from openprogram.host.sandbox.network_policy import canonical_host, parse_domains, permits
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 
 if TYPE_CHECKING:
@@ -44,14 +47,39 @@ _BLOCKED_CALLER_ENV_NAMES = frozenset({
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
+    "FTP_PROXY",
+    "NO_PROXY",
     "http_proxy",
     "https_proxy",
     "all_proxy",
+    "ftp_proxy",
+    "no_proxy",
+    "OPENPROGRAM_CAPABILITY_PROXY_URL",
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
     "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "IFS",
+    "PS4",
+    "PROMPT_COMMAND",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_EXTERNAL_DIFF",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
 })
 _HOP_BY_HOP_REQ_HEADERS = frozenset({
     "connection",
@@ -68,6 +96,7 @@ _HOP_BY_HOP_REQ_HEADERS = frozenset({
 })
 _HOP_BY_HOP_RESP_HEADERS = _HOP_BY_HOP_REQ_HEADERS | frozenset({
     "set-cookie",
+    "content-encoding",
 })
 _MAX_LEASES = 128
 _MAX_CREDS_PER_LEASE = 16
@@ -90,6 +119,35 @@ _STATUS_PHRASES = {
 
 def _hash_lease_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
+    """Pins TCP dials for a validated target host to a pre-resolved global IP."""
+
+    def __init__(self, target_host: str, pinned_ip: str) -> None:
+        self._inner = httpcore.AnyIOBackend()
+        self._target_host = target_host.lower()
+        self._pinned_ip = pinned_ip
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        dial_host = self._pinned_ip if host.lower() == self._target_host else host
+        return await self._inner.connect_tcp(
+            dial_host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
 
 
 @dataclass
@@ -234,13 +292,20 @@ class MeshCapabilityBroker:
         try:
             norm = normalize_url(url)
         except URLPolicyError as exc:
-            return 403, {"content-type": "application/json"}, f'{{"error":"{exc}"}}'.encode("utf-8", errors="replace")
+            return 403, {"content-type": "application/json"}, json.dumps({"error": str(exc)}).encode("utf-8")
 
-        parts = urlsplit(norm)
+        parts = urlsplit(norm.normalized_url)
         host = (parts.hostname or "").strip()
         port = parts.port or (443 if parts.scheme == "https" else 80)
         if not host:
             return 400, {"content-type": "application/json"}, b'{"error":"missing_target_host"}'
+        try:
+            norm_host = canonical_host(host)
+        except ValueError:
+            return 400, {"content-type": "application/json"}, b'{"error":"invalid_target_host"}'
+        domains = parse_domains({h: "allow" for h in lease.allowed_hosts}) or ()
+        if not domains or not permits(domains, norm_host):
+            return 403, {"content-type": "application/json"}, b'{"error":"target_host_not_in_lease_allowed_hosts"}'
         try:
             resolved_ips = await asyncio.to_thread(resolve_all, host, port)
             if not resolved_ips or any(not ipaddress.ip_address(ip).is_global for ip in resolved_ips):
@@ -283,8 +348,14 @@ class MeshCapabilityBroker:
         path_only, _, query_only = inj_path.partition("?")
         target_url = urlunsplit((scheme, netloc, path_only or "/", query_only, ""))
 
+        pinned_transport = httpx.AsyncHTTPTransport(trust_env=False)
+        pinned_transport._pool._network_backend = _PinnedIPBackend(host, resolved_ips[0])
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=15.0) as client:
+            async with httpx.AsyncClient(
+                transport=pinned_transport,
+                follow_redirects=False,
+                timeout=15.0,
+            ) as client:
                 async with client.stream(method_up, target_url, headers=inj_hdrs, content=inj_body) as resp:
                     scrubbed_chunks: list[bytes] = []
                     carry = b""
@@ -329,7 +400,13 @@ class RemoteCapabilityLoopbackProxy:
         self.placeholder_env: dict[str, str] = {
             str(k): str(v)
             for k, v in (raw_ph.items() if isinstance(raw_ph, Mapping) else ())
-            if _SAFE_ENV_NAME_RE.match(str(k)) and str(k) not in _BLOCKED_CALLER_ENV_NAMES
+            if (
+                _SAFE_ENV_NAME_RE.match(str(k))
+                and str(k) not in _BLOCKED_CALLER_ENV_NAMES
+                and isinstance(v, str)
+                and v.startswith("op_cred_")
+                and not any(ord(c) < 32 or ord(c) == 127 for c in v)
+            )
         }
         self._server: asyncio.AbstractServer | None = None
         self.port: int = 0
@@ -407,25 +484,44 @@ class RemoteCapabilityLoopbackProxy:
                         await writer.drain()
                         return
                     hdrs: dict[str, str] = {}
+                    clen_vals: list[str] = []
+                    has_te = False
                     for hline in lines[1:]:
-                        if ":" in hline:
-                            hk, hv = hline.split(":", 1)
-                            hdrs[hk.strip()] = hv.strip()
+                        if ":" not in hline:
+                            continue
+                        hk, hv = hline.split(":", 1)
+                        kl = hk.strip().lower()
+                        val = hv.strip()
+                        if kl == "content-length":
+                            clen_vals.append(val)
+                        elif kl == "transfer-encoding":
+                            has_te = True
+                        hdrs[kl] = val
+                    if has_te or len(set(clen_vals)) > 1:
+                        writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        await writer.drain()
+                        return
                     if raw_target.startswith(("http://", "https://")):
                         target_url = raw_target
                     else:
-                        host_hdr = next((v for k, v in hdrs.items() if k.lower() == "host"), "").strip()
-                        if not host_hdr:
+                        host_hdr = hdrs.get("host", "").strip()
+                        if not host_hdr or any(c.isspace() or c in "@/\\" for c in host_hdr):
                             writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            await writer.drain()
                             return
                         rel_t = raw_target if raw_target.startswith("/") else f"/{raw_target}"
                         target_url = f"http://{host_hdr}{rel_t}"
-                    clen_raw = next((v for k, v in hdrs.items() if k.lower() == "content-length"), "")
                     body = b""
-                    if clen_raw:
-                        clen = int(clen_raw)
+                    if clen_vals:
+                        try:
+                            clen = int(clen_vals[0])
+                        except ValueError:
+                            writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            await writer.drain()
+                            return
                         if clen < 0 or clen > _MAX_REQ_BODY_BYTES:
                             writer.write(b"HTTP/1.1 413 Content Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                            await writer.drain()
                             return
                         if clen > 0:
                             body = await asyncio.wait_for(reader.readexactly(clen), timeout=15.0)
@@ -468,6 +564,133 @@ class RemoteCapabilityLoopbackProxy:
 
 _BROKER_LOCK = threading.Lock()
 _DEFAULT_CAP_BROKER: MeshCapabilityBroker | None = None
+_MCP_CAP_CRDT_NS = "mesh_capabilities"
+_MCP_LOCAL_EXECUTOR_LOCK = threading.Lock()
+_MCP_LOCAL_EXECUTOR: Any = None
+
+
+def register_local_mcp_tool_executor(fn: Any | None) -> None:
+    """Register the runtime handler executing local MCP tool calls requested by paired peers."""
+    global _MCP_LOCAL_EXECUTOR
+    with _MCP_LOCAL_EXECUTOR_LOCK:
+        _MCP_LOCAL_EXECUTOR = fn
+
+
+def get_local_mcp_tool_executor() -> Any | None:
+    with _MCP_LOCAL_EXECUTOR_LOCK:
+        return _MCP_LOCAL_EXECUTOR
+
+
+def _sanitize_mcp_tool_descriptor(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    name = str(raw.get("name") or "").strip()[:120]
+    if not name:
+        return None
+    schema = raw.get("inputSchema") if isinstance(raw.get("inputSchema"), dict) else {}
+    return {
+        "name": name,
+        "description": str(raw.get("description") or "")[:512],
+        "inputSchema": json.loads(json.dumps(schema, ensure_ascii=False, default=str)),
+    }
+
+
+def advertise_local_mcp_capabilities(
+    store: Any,
+    descriptors: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Publish credential-free MCP server/tool descriptors into ``mesh_capabilities`` CRDT."""
+    ident = store.get_identity()
+    servers: list[dict[str, Any]] = []
+    for srv in list(descriptors or ())[:64]:
+        if not isinstance(srv, Mapping):
+            continue
+        sid = str(srv.get("server_id") or srv.get("name") or "").strip()[:120]
+        if not sid:
+            continue
+        tools_clean: list[dict[str, Any]] = []
+        for t in list(srv.get("tools") or ())[:128]:
+            if isinstance(t, Mapping):
+                st = _sanitize_mcp_tool_descriptor(t)
+                if st is not None:
+                    tools_clean.append(st)
+        servers.append({
+            "server_id": sid,
+            "transport": str(srv.get("type") or srv.get("transport") or "mcp")[:32],
+            "tools": tools_clean,
+        })
+    doc = {
+        "node_id": ident.node_id,
+        "servers": servers,
+        "updated_at": time.time(),
+    }
+    store.put_crdt(_MCP_CAP_CRDT_NS, f"node:{ident.node_id}", doc)
+    return doc
+
+
+def discover_remote_mcp_capabilities(
+    store: Any,
+    *,
+    peer_node_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return advertised zero-secret MCP server descriptors from active non-revoked mesh peers."""
+    ident = store.get_identity()
+    revoked = set()
+    for p in store.list_peers():
+        if p.status == "revoked":
+            revoked.add(p.node_id)
+    out: list[dict[str, Any]] = []
+    for row in store.list_crdt(_MCP_CAP_CRDT_NS):
+        if row.get("deleted"):
+            continue
+        val = row.get("value")
+        if not isinstance(val, dict):
+            continue
+        nid = str(val.get("node_id") or "").strip()
+        if not nid or nid == ident.node_id or nid in revoked or store.is_revoked(nid):
+            continue
+        if peer_node_id is not None and nid != str(peer_node_id).strip():
+            continue
+        out.append(dict(val))
+    return out
+
+
+async def invoke_remote_mcp_tool(
+    coord: MeshCoordinator,
+    *,
+    peer_node_id: str,
+    server_id: str,
+    tool_name: str,
+    arguments: Mapping[str, Any] | None = None,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Invoke an MCP tool hosted on ``peer_node_id`` without copying secrets off the owning host."""
+    pid = str(peer_node_id or "").strip()
+    sid = str(server_id or "").strip()
+    tname = str(tool_name or "").strip()
+    if not pid or not sid or not tname:
+        raise ValueError("peer_node_id, server_id, and tool_name are required")
+    st = coord.store()
+    if await asyncio.to_thread(st.is_revoked, pid):
+        raise PermissionError(f"peer {pid!r} is revoked")
+    peer = await asyncio.to_thread(st.get_peer, pid)
+    if peer is None or peer.status == "revoked":
+        raise PermissionError(f"unknown or revoked peer {pid!r}")
+    payload = {
+        "server_id": sid,
+        "tool_name": tname,
+        "arguments": dict(arguments or {}),
+    }
+    relay_rpc = coord.get_relay_rpc()
+    if relay_rpc is not None:
+        status, data = await relay_rpc.call_peer(
+            pid, "POST", "/api/mesh/mcp/tools/call", payload, timeout_s=timeout_s
+        )
+        if status >= 400:
+            raise RuntimeError(str((data or {}).get("error") or f"remote MCP call failed ({status})"))
+        return dict(data or {})
+    res = await coord._post_to_peer_or_relay(peer, "/api/mesh/mcp/tools/call", payload, visited=())
+    if not isinstance(res, dict):
+        raise ConnectionError(f"peer {pid!r} unreachable for MCP tool invocation")
+    return res
 
 
 def get_mesh_capability_broker() -> MeshCapabilityBroker:
@@ -487,6 +710,11 @@ def reset_mesh_capability_broker() -> None:
 __all__ = [
     "MeshCapabilityBroker",
     "RemoteCapabilityLoopbackProxy",
+    "advertise_local_mcp_capabilities",
+    "discover_remote_mcp_capabilities",
+    "get_local_mcp_tool_executor",
     "get_mesh_capability_broker",
+    "invoke_remote_mcp_tool",
+    "register_local_mcp_tool_executor",
     "reset_mesh_capability_broker",
 ]

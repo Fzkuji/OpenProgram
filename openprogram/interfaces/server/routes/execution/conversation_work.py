@@ -16,7 +16,27 @@ from __future__ import annotations
 
 from typing import Any
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
+
+
+def _authorize_work_route(
+    request: Request,
+    session_id: str,
+    scope: str,
+) -> JSONResponse | None:
+    from openprogram.interfaces.server.rbac import (
+        authorize_route_actor,
+        authorize_session_tenant,
+    )
+
+    actor, bound_session, err_code = authorize_route_actor(request, scope)
+    if err_code:
+        return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+    ok_sess, _ = authorize_session_tenant(actor, session_id, scope, bound_session=bound_session)
+    if not ok_sess:
+        return JSONResponse(content={"error": "forbidden"}, status_code=403)
+    return None
 
 from openprogram.host._platform import changes
 
@@ -93,20 +113,48 @@ def register(app) -> None:
         logging.getLogger(__name__).warning("scheduler files are not watched", exc_info=True)
 
     @app.get("/api/always-on/pending")
-    def get_pending():
+    def get_pending(request: Request):
+        from openprogram.interfaces.server.rbac import (
+            authorize_session_tenant,
+            require_route_scope,
+        )
         from openprogram.runtime.conversation.always_on import pending
+        from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 
-        return JSONResponse(content={"items": pending.items()})
+        actor, bound_session, auth_err = require_route_scope(request, "chat:read")
+        if auth_err is not None:
+            return auth_err
+        rows = pending.items()
+        if isinstance(actor, dict) and actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
+            rows = [
+                item
+                for item in rows
+                if isinstance(item, dict)
+                and authorize_session_tenant(
+                    actor,
+                    str(item.get("session_id") or ""),
+                    "chat:read",
+                    bound_session=bound_session,
+                    require_session_id=True,
+                )[0]
+            ]
+        return JSONResponse(content={"items": rows})
 
     @app.get("/api/sessions/{session_id}/work")
-    def get_work(session_id: str):
+    def get_work(session_id: str, request: Request):
+        auth_err = _authorize_work_route(request, session_id, "chat:read")
+        if auth_err is not None:
+            return auth_err
         body = snapshot(session_id)
         if body is None:
             return JSONResponse(content={"error": "session not found"}, status_code=404)
         return JSONResponse(content=body)
 
     @app.post("/api/sessions/{session_id}/always-on/wake")
-    def wake(session_id: str):
+    def wake(session_id: str, request: Request):
+        auth_err = _authorize_work_route(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.conversation import always_on
 
         try:
@@ -116,7 +164,10 @@ def register(app) -> None:
         return JSONResponse(content=result)
 
     @app.post("/api/sessions/{session_id}/always-on/preferences")
-    def add_preference(session_id: str, body: dict = None):
+    def add_preference(session_id: str, request: Request, body: dict = None):
+        auth_err = _authorize_work_route(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.conversation import always_on
 
         text = (body or {}).get("text")
@@ -131,7 +182,10 @@ def register(app) -> None:
         return JSONResponse(content=row)
 
     @app.delete("/api/sessions/{session_id}/always-on/preferences/{preference_id}")
-    def remove_preference(session_id: str, preference_id: str):
+    def remove_preference(session_id: str, preference_id: str, request: Request):
+        auth_err = _authorize_work_route(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.conversation import always_on
 
         try:
@@ -143,7 +197,10 @@ def register(app) -> None:
         return JSONResponse(content={"ok": True})
 
     @app.patch("/api/sessions/{session_id}/open-work/{item_id}")
-    def update_open_work(session_id: str, item_id: str, body: dict = None):
+    def update_open_work(session_id: str, item_id: str, request: Request, body: dict = None):
+        auth_err = _authorize_work_route(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.conversation import open_work
 
         status = (body or {}).get("status")
@@ -158,7 +215,10 @@ def register(app) -> None:
         return JSONResponse(content=item)
 
     @app.delete("/api/sessions/{session_id}/open-work/{item_id}")
-    def remove_open_work(session_id: str, item_id: str):
+    def remove_open_work(session_id: str, item_id: str, request: Request):
+        auth_err = _authorize_work_route(request, session_id, "chat:write")
+        if auth_err is not None:
+            return auth_err
         from openprogram.runtime.conversation import open_work
 
         try:
