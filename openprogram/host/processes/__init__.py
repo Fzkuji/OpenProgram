@@ -19,7 +19,7 @@ LAUNCH_SECONDS = 10
 
 def current_owner():
     from openprogram.host import runtime_facts
-    from openprogram.state import execution_facts
+    from openprogram.state.facts import execution as execution_facts
     session_id = execution_facts.current_session_id()
     execution_id = execution_facts.current_execution_id()
     if not session_id:

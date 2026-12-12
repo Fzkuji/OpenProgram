@@ -33,7 +33,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from openprogram.state.secret_removal import remove_secret_values, remove_secrets
+from openprogram.state.secrets.removal import remove_secret_values, remove_secrets
 from openprogram.state.trace_context import current_trace_context
 
 _log = logging.getLogger(__name__)

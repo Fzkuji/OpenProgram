@@ -10,7 +10,7 @@ import type { ThinkingOption } from "./use-thinking-effort";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { effortLevelColor, formatEffortLabel } from "@/lib/effort/effort-color";
-import { GLASS_SURFACE } from "@/lib/glass";
+import { POPOVER_SURFACE } from "@/components/ui/menu/menu-styles";
 import { captionAlignment, THUMB_WIDTH } from "@/lib/effort/effort-matrix";
 import { type AnimatedNavIconHandle, GaugeIcon } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
@@ -123,10 +123,11 @@ const ThinkingEffortSliderPill = React.forwardRef<
   const card = (
           /* 卡片内容自上而下：标题行（muted 维度 + 紫色当前档 + Fast 仪表
              + ? 帮助）、Faster/Smarter 两端标签、刻度滑轨、"推荐"标注。
-             画框 = GLASS_SURFACE，与所有弹层同一画框。
+             画框 = POPOVER_SURFACE（rounded-lg），和模型、Agent 等所有
+             弹出菜单同一块面板；颜色全部取主题 token，CSS 里不写死色值。
              标题 13px；标题→标签 10、标签→轨 10、轨→标注 6。 */
           <div
-            className={`effort-card ${atHighest ? "effort-ultra" : ""} ${GLASS_SURFACE}`}
+            className={`effort-card ${atHighest ? "effort-ultra" : ""} rounded-lg ${POPOVER_SURFACE}`}
           >
             <div className="effort-heading">
               <span className="text-text-muted">{text("Effort", "思考力度")}</span>

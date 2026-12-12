@@ -87,7 +87,7 @@ def _seconds_until(hour: int) -> float:
 
 def _agent_spaces():
     """``(agent id, scope)`` for each Agent that writes a space of its own."""
-    from openprogram.state.execution_facts import agent_registry
+    from openprogram.state.facts.execution import agent_registry
     from .policy import resolve, scope, space_path
     for spec in agent_registry().list_all():
         policy = resolve(spec.id, spec)

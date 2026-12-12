@@ -214,13 +214,16 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  opacity: 0.78;
+  filter: saturate(0.18);
+  opacity: 0.65;
+  transition: filter var(--motion-fast) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
 }
 .tl-step-icon.is-error {
   --tone: var(--accent-red);
 }
 .tl-step-icon.is-running > div,
 .tl-step-icon.is-error > div {
+  filter: none;
   opacity: 1;
 }
 /* Running: a conic sweep orbits the tile. */
@@ -261,15 +264,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: 18px;
-  padding: 0 6px;
-  border-radius: var(--radius-xs);
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--text-bright) 4.5%, transparent);
+  padding: 0;
+  border-radius: 0;
+  color: var(--text-secondary);
+  background: transparent;
   transition: color var(--motion-fast) var(--ease-standard);
 }
-.tl-step-head:hover .tl-step-target { color: var(--text-secondary); }
+.tl-step-head:hover .tl-step-target { color: var(--text-primary); }
 .tl-step-note {
   color: var(--text-muted);
   font-size: var(--fs-xs);
@@ -333,16 +337,16 @@
   overflow-y: auto;
   background: transparent;
   border: 0;
-  border-left: 2px solid color-mix(in srgb, var(--text-bright) 14%, transparent);
+  border-left: 1.5px solid color-mix(in srgb, var(--text-bright) 10%, transparent);
   border-radius: 0;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--fs-sm);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 /* Compact markdown inside expanded thinking / reasoning steps: visually
    quieter than reply prose so intermediate thought stays secondary. */
-.tl-step-body .chat-text { color: var(--text-secondary); font-size: inherit; line-height: 1.55; }
+.tl-step-body .chat-text { color: var(--text-muted); font-size: inherit; line-height: 1.55; }
 .tl-step-body .chat-text .md-rendered { display: block; }
 .tl-step-body .chat-text .md-rendered > * { margin: 0; }
 .tl-step-body .chat-text .md-rendered > * + * { margin-top: 8px; }

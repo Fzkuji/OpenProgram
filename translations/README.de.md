@@ -57,6 +57,19 @@
 
 ## Installation
 
+Lade die **Desktop-App** (empfohlen) für den vollständigen Arbeitsbereich herunter — Chats, Dateien, Terminals, integrierter Browser und Computersteuerung. Die App aktualisiert sich selbst.
+
+| Plattform | Download |
+| --- | --- |
+| **macOS** (13.5+) | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows** (10/11, x64) | [Installer (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux** (glibc 2.35+) | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+Öffne die App, verbinde einen Modellanbieter und starte den Chat. Alle Pakete und Prüfsummen findest du auf [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest).
+
+<details>
+<summary><b>Kommandozeile (CLI)</b> — für Terminals, Server und SSH</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**Desktop-App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). Die App aktualisiert sich selbst.
-
 Danach:
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # Modell verbinden, danach Chat im Terminal
 openprogram web    # Arbeitsbereich unter http://localhost:18100 öffnen
 ```
 
-Falls die Website nicht antwortet: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. Weitere Optionen: [Installationsanleitung](https://openprogram.io/docs/install/install.html) · [Erste Schritte](https://openprogram.io/docs/start/GETTING_STARTED.html).
+Falls die Website nicht antwortet: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`.
+
+</details>
+
+Weitere Optionen: [alle Downloads](https://openprogram.io/docs/install/download.html) · [Installationsanleitung](https://openprogram.io/docs/install/install.html) · [Erste Schritte](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## Warum OpenProgram
 
@@ -115,13 +130,21 @@ Siehe [Workflows schreiben](https://openprogram.io/docs/capabilities/workflows/a
 
 ## Neuigkeiten
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Diesen Computer vom Telefon oder per eingebautem Tailscale von überall erreichen, Chats auf Codex, Anwendungen, die sich als eigene Software exportieren lassen, und ein Screenshot-Werkzeug.
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Mehrere Schlüssel und Anmeldungen je Anbieter mit automatischem Wechsel bei einem Limit, Aufgabenblöcke in Antworten und ein Ausführungsverlauf für geplante Aufgaben.
-- **2026-11-15 · v1.3.0** — Anbieterseite mit Zustand, Kontingent und Kosten; die Agenten einer Unterhaltung in Activity aufgelistet.
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Serverloses P2P-QUIC/TURN/Mailbox-Mesh, Windows-Härtung für Desktop & CLI, Enterprise Postgres RLS & Redis HA, Gemini Live/Veo sowie GenAI OpenTelemetry + RunClient SDK.
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Serverloses P2P-Mesh über mehrere Rechner, spekulative Tool-Ausführung im Stream, Dev-Server-Tunneling und Remote-MCP-Proxy ohne Geheimnisse.
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Einheitliche CommandPalette-Suche, angeheftete Seitenleisteneinträge, sofortiger Neustart bei App-Updates, auf dem SDK neu aufgebautes Auto Research und überarbeitete TUI/CLI.
 
 <details>
 <summary>Früher</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Zuverlässige In-Place-Updates der App-Shell, DMG-Verlaufsbrücke, sichtbare Vorbereitungsphasen und einheitliche macOS/Windows-Systemproxy-Erkennung.
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Native Telegram-basierte iOS-App, SQLite-FTS5-Sitzungssuche, einheitliche Berechtigungsseite und robusteres integriertes Tailscale.
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — Kleinerer Installer mit On-Demand-Funktionen, inkrementelle App-Updates, einheitlicher Markdown/Mermaid/LaTeX/Diff-Viewer und Sicherheitsrichtlinien-Presets.
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — Eigene Tastenkürzel, Live-Chats externer Agenten (Claude, Codex, Cursor, Hermes, Antigravity), interaktive MCP-Ansichten und schnellere, speicherarme Desktop-App.
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — Inkrementelle In-App-Updates, Modell-Gateway für externe Coding-Agenten, Gemini-CLI-Chats und neu gestaltete Mobile-App.
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Diesen Computer vom Telefon oder per eingebautem Tailscale von überall erreichen, Chats auf Codex, Anwendungen, die sich als eigene Software exportieren lassen, und ein Screenshot-Werkzeug.
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Mehrere Schlüssel und Anmeldungen je Anbieter mit automatischem Wechsel bei einem Limit, Aufgabenblöcke in Antworten und ein Ausführungsverlauf für geplante Aufgaben.
+- **2026-11-15 · v1.3.0** — Anbieterseite mit Zustand, Kontingent und Kosten; die Agenten einer Unterhaltung in Activity aufgelistet.
 - **2026-11-14 · v1.2.0** — Zweige einer Unterhaltung laufen nebeneinander, Stopp wirkt sofort, und die Windows-App ist da.
 - **2026-11-10 · v1.1.0** — Zurückspulen von jeder gesendeten Nachricht aus; die App kommt auf Linux.
 - **2026-11-06 · v1.0.0** — Erste Version der 1.x-Reihe: Desktop-App mit geteilten Ansichten, Computernutzung im Hintergrund, Meetings und ein dauerhaft laufender Planer.

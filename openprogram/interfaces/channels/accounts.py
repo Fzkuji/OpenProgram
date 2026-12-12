@@ -255,7 +255,7 @@ def delete(channel: str, account_id: str) -> None:
 
 
 def _decode_creds_bytes(raw: bytes | str, *, state_dir: Path) -> dict[str, Any]:
-    from openprogram.state.envelope import decrypt_bytes, is_envelope
+    from openprogram.state.secrets.envelope import decrypt_bytes, is_envelope
 
     text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
     parsed = json.loads(text) or {}
@@ -266,7 +266,7 @@ def _decode_creds_bytes(raw: bytes | str, *, state_dir: Path) -> dict[str, Any]:
 
 
 def _encode_creds_bytes(creds: dict[str, Any], *, state_dir: Path) -> bytes:
-    from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+    from openprogram.state.secrets.envelope import encrypt_bytes, encrypt_secrets_enabled
 
     plain = json.dumps(creds, indent=2).encode("utf-8")
     if encrypt_secrets_enabled():
@@ -277,7 +277,7 @@ def _encode_creds_bytes(creds: dict[str, Any], *, state_dir: Path) -> bytes:
 
 def load_credentials(channel: str, account_id: str) -> dict[str, Any]:
     """Read credentials.json for an account. Returns {} if missing."""
-    from openprogram.state.envelope import EnvelopeDecryptionError
+    from openprogram.state.secrets.envelope import EnvelopeDecryptionError
     from openprogram.state.paths import get_state_dir
 
     path = account_credentials_path(channel, account_id)
@@ -324,7 +324,7 @@ def update_credentials(
     with _lock:
         path = account_credentials_path(channel, account_id)
         updated: dict[str, Any] = {}
-        from openprogram.state.envelope import EnvelopeDecryptionError
+        from openprogram.state.secrets.envelope import EnvelopeDecryptionError
         from openprogram.state.private_files import _private_atomic_update
         from openprogram.state.paths import get_state_dir
 

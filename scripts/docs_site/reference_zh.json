@@ -757,7 +757,7 @@
   "Published revision manifest id": "已发布的修订清单 ID",
   "Published source checkpoint id": "已发布的源检查点 ID",
   "Pull the latest commits of an existing clone": "为已有克隆拉取最新提交",
-  "Purge tenant workspace data (GDPR)": "清除租户工作区数据（GDPR）",
+  "Purge all data stored for a workspace": "清除工作区的全部数据",
   "Put a new key in a stored key's place": "用新 key 替换已保存的 key，位置不变",
   "Query persisted execution traces": "查询已持久化的执行追踪",
   "Query string": "查询字符串",

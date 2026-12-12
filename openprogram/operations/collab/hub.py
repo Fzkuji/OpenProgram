@@ -17,8 +17,8 @@ from openprogram.runtime.permissions.approvals.quorum import (
 )
 from openprogram.state.audit_chain import get_audit_chain_store
 from openprogram.state.backend_adapter import get_state_backend_adapter
-from openprogram.state import dlp as _dlp
-from openprogram.state.secret_removal import SECRET_PATTERNS, remove_secrets
+from openprogram.state.safeguards import dlp as _dlp
+from openprogram.state.secrets.removal import SECRET_PATTERNS, remove_secrets
 from openprogram.state.session_collab import (
     STEER_ELIGIBLE_ROLES,
     SessionCollabStore,

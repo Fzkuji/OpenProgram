@@ -114,7 +114,7 @@ def _caller_sandbox(values, session_id):
         # reads it for a turn that set none; read from the project store here
         # because permissions sit below the conversation package.
         try:
-            from openprogram.state.sandbox_settings import MODE_WORKSPACE_WRITE
+            from openprogram.state.sandbox.settings import MODE_WORKSPACE_WRITE
             from openprogram.state.store.project import project_store
             project = project_store.project_for_session(session_id) or project_store.get_default_project()
             mode = project_store.load_project_settings(project.id).get("sandbox_mode")

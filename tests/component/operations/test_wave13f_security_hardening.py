@@ -38,7 +38,7 @@ from openprogram.runtime.verification.gates import _git_changed_worktree_paths
 from openprogram.state.api_batches import BatchJobStore, reset_batch_job_store
 from openprogram.state.api_files import ApiFileStore, reset_api_file_store
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, is_scoped_principal
-from openprogram.state.envelope import (
+from openprogram.state.secrets.envelope import (
     BYOKKeyManager,
     EnvelopeDecryptionError,
     KMSError,

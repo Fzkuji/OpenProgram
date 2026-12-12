@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from openprogram.state.secret_removal import SECRET_FIELD_NAMES, remove_secrets as _remove_secret_text
+from openprogram.state.secrets.removal import SECRET_FIELD_NAMES, remove_secrets as _remove_secret_text
 
 SECRET_PLACEHOLDER = "[secret removed]"
 

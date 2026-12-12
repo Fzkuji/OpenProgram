@@ -151,7 +151,7 @@ class RemoteSandboxBackend(Backend):
     def _resolve_injected_env(self) -> dict[str, str]:
         merged: dict[str, str] = {}
         if self.inject_vault_secrets and (self.org_id or self.workspace_id or self.project_id):
-            from openprogram.state.secret_vault import get_secret_vault
+            from openprogram.state.secrets.vault import get_secret_vault
 
             merged.update(
                 get_secret_vault().resolve_env(
@@ -228,7 +228,10 @@ class RemoteSandboxBackend(Backend):
                 if resp.status_code >= 400:
                     err_txt = f"remote sandbox HTTP {resp.status_code}: {resp.text[:300]}"
                     if injected:
-                        from openprogram.state.secret_removal import active_secret_redaction_scope, remove_secrets
+                        from openprogram.state.secrets.removal import (
+                            active_secret_redaction_scope,
+                            remove_secrets,
+                        )
 
                         with active_secret_redaction_scope(injected):
                             err_txt = remove_secrets(err_txt)
@@ -237,7 +240,10 @@ class RemoteSandboxBackend(Backend):
                 out_s = str(body.get("stdout") or "")
                 err_s = str(body.get("stderr") or "")
                 if injected:
-                    from openprogram.state.secret_removal import active_secret_redaction_scope, remove_secrets
+                    from openprogram.state.secrets.removal import (
+                        active_secret_redaction_scope,
+                        remove_secrets,
+                    )
 
                     with active_secret_redaction_scope(injected):
                         out_s = remove_secrets(out_s)

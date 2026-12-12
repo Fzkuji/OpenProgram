@@ -32,7 +32,7 @@ from openprogram.operations.mesh.remote_ops import (
     _scrubbed_exec_env,
     _validate_safe_git_patch,
 )
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.runtime.context.prompt_assembly import taint as runtime_taint
 from openprogram.runtime.context.prompt_assembly.taint import (
     _SESSIONS as _TAINT_MEM_CACHE,
@@ -44,8 +44,8 @@ from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
 from openprogram.state.audit_chain import reset_audit_chain_store
-from openprogram.state.dlp import reset_dlp_engine
-from openprogram.state.mcp_supply_chain import (
+from openprogram.state.safeguards.dlp import reset_dlp_engine
+from openprogram.state.safeguards.mcp_supply_chain import (
     get_mcp_supply_chain_store,
     reset_mcp_supply_chain_store,
 )
@@ -54,11 +54,7 @@ from openprogram.state.memory.knowledge_graph import (
     reset_knowledge_graph,
 )
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
-from openprogram.state.taint_ledger import (
-    TaintSinkPolicy,
-    get_taint_ledger,
-    reset_taint_ledger,
-)
+from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
 
 
 def _auth_state() -> OwnerAuthState:
@@ -424,7 +420,7 @@ def test_wave20a_taint_eviction_mcp_exfil_padding_git_policy_and_pinning(monkeyp
     assert tools == []
 
 
-def test_wave20b_kg_tenant_isolation_poisoning_mesh_sync_and_gdpr_purge(tmp_path: Path):
+def test_wave20b_kg_tenant_isolation_poisoning_mesh_sync_and_workspace_purge(tmp_path: Path):
     kg = get_knowledge_graph()
     mem = kg.add_memory("Alice uses Postgres", memory_id="shared_mid_1", workspace_id="ws-a")
     assert mem.workspace_id == "ws-a"
@@ -504,7 +500,7 @@ def test_wave20b_kg_tenant_isolation_poisoning_mesh_sync_and_gdpr_purge(tmp_path
         assert kg.get_memory("shared_mid_1")["memory"]["workspace_id"] == "ws-a"
         assert kg.get_memory("poison_remote_1") is None
 
-        # GDPR purge clears KG + Taint + MCP pins + Evals Optimizer & emits mesh tombstone
+        # Workspace purge clears KG + Taint + MCP pins + Evals Optimizer & emits mesh tombstone
         record_taint("sess-purge", runtime_taint.TaintRecord(source_tool="web_fetch", trust="untrusted"), workspace_id="ws-a")
         get_mcp_supply_chain_store().verify_and_record(
             "srv_purge", {"name": "tool", "description": "d", "inputSchema": {"type": "object"}}, workspace_id="ws-a"
@@ -514,7 +510,7 @@ def test_wave20b_kg_tenant_isolation_poisoning_mesh_sync_and_gdpr_purge(tmp_path
         agents_dir = state_dir / "agents"
         agents_dir.mkdir(parents=True, exist_ok=True)
         mesh_db = MeshStateStore(db_path=agents_dir / "mesh_federation.db")
-        purge_report = purge_tenant_workspace_data("ws-a", state_dir=state_dir)
+        purge_report = purge_workspace_data("ws-a", state_dir=state_dir)
         assert purge_report["knowledge_graph_purged"]["memories"] >= 1
         assert purge_report["taint_purged"]["sessions"] >= 1
         assert purge_report["mcp_pins_purged"]["pins"] >= 1

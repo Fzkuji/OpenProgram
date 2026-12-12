@@ -799,6 +799,18 @@ def _run_turn_core(
             _finish_placeholder(progress_handle, err_text, thread_id=thread_id)
             return None
         return err_text
+    if getattr(result, "failed", False):
+        # The runner raised: it hands back only ``failed`` and ``error``
+        # (production_driver/execution.py), no reply or message ids.
+        if streamer is not None:
+            streamer.close()
+        if ambient:
+            return None
+        err_text = f"[error] {getattr(result, 'error', '') or 'the agent run failed'}"
+        if progress_handle is not None:
+            _finish_placeholder(progress_handle, err_text, thread_id=thread_id)
+            return None
+        return err_text
     reply_text = (result.final_text or "").strip() or _empty_reply_text(
         adapter.store, admission.execution_id,
     )

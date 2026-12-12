@@ -53,7 +53,7 @@ from openprogram.operations.telemetry.metrics_export import (
 )
 from openprogram.operations.worker.fleet import get_worker_registry, reset_worker_registry
 from openprogram.runtime.agent.loop.tool_dispatch import _rewrite_tool_result
-from openprogram.state.dlp import (
+from openprogram.state.safeguards.dlp import (
     AnomalyDetector,
     DLPPolicy,
     DLPPolicyEngine,
@@ -62,7 +62,7 @@ from openprogram.state.dlp import (
     reset_anomaly_detector,
     reset_dlp_engine,
 )
-from openprogram.state.envelope import (
+from openprogram.state.secrets.envelope import (
     AWSKMSProvider,
     BYOKKeyManager,
     EnvelopeDecryptionError,

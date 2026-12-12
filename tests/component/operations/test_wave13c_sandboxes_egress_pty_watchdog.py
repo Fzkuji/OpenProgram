@@ -28,7 +28,7 @@ from openprogram.operations.sandbox_manager import (
     SandboxManager,
     reset_sandbox_manager,
 )
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 
 
 def _auth_state() -> OwnerAuthState:

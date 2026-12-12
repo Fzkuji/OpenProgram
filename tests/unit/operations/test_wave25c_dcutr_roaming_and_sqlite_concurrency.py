@@ -14,7 +14,7 @@ from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerA
 from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
 from openprogram.interfaces.server.routes.identity import mesh_fabric as _routes_mesh_fabric
 from openprogram.operations import compliance as _compliance_mod
-from openprogram.operations import privacy as _privacy_mod
+from openprogram.operations import workspace_purge as _workspace_purge_mod
 from openprogram.operations.mesh.approval_bridge import reset_mesh_approval_bridge
 from openprogram.operations.mesh.coordinator import MeshCoordinator, reset_mesh_coordinator
 from openprogram.operations.mesh.lan_discovery import reset_mesh_lan_discovery
@@ -495,7 +495,7 @@ def _test_sqlite_hardening(tmp_path: Path) -> None:
     c0.commit()
     c0.close()
 
-    conn = _privacy_mod._connect_sqlite(db_file)
+    conn = _workspace_purge_mod._connect_sqlite(db_file)
     try:
         bt = conn.execute("PRAGMA busy_timeout").fetchone()
         assert bt is not None and int(bt[0]) >= 10000

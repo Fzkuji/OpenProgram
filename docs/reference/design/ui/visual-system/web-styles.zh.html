@@ -50,7 +50,7 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">字号</th><td><code translate="no">design/type.css</code> 九档，<code translate="no">--fs-2xs</code>（11px）到 <code translate="no">--fs-display</code>（30px）；分配见<a href="design-tokens.zh.html#type">字号</a>。<code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code>（在 <code translate="no">npm run check</code> 中）拒绝其他字号。</td></tr>
-<tr><th scope="row">字体</th><td>Inter 和 JetBrains Mono 的拉丁字符文件走 <code translate="no">next/font</code>（<code translate="no">app/fonts.ts</code>）：预加载，<code translate="no">display: block</code>，不会先用后备字体再重排。其他文字用 <code translate="no">@fontsource</code>。</td></tr>
+<tr><th scope="row">字体</th><td>Geist Mono、Inter、Google Sans Flex 与 JetBrains Mono 的拉丁字符文件走 <code translate="no">next/font</code>（<code translate="no">app/fonts.ts</code>）：预加载，<code translate="no">display: block</code>，让默认系统原生无衬线（macOS 下为 <code translate="no">SF Pro + PingFang SC</code>）之外的等宽与后备/可选字体不会先用后备字形再重排。</td></tr>
 <tr><th scope="row">语言</th><td>导出的 HTML 是英文。其他语言时头部脚本标记 <code translate="no">&lt;html data-locale-pending&gt;</code> 隐藏正文；<code translate="no">useTranslation</code> 在 layout effect 中于绘制前切换并去掉标记。脚本没运行时 1.5s 后显示。</td></tr>
 </tbody>
 </table>

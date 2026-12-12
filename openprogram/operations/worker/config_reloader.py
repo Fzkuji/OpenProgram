@@ -194,7 +194,7 @@ def _section_changed(changed: tuple[str, ...], section: str) -> bool:
 def _apply_dlp_policy(_cfg: dict[str, Any], changed: tuple[str, ...]) -> None:
     if not (_section_changed(changed, "dlp") or _section_changed(changed, "security")):
         return
-    from openprogram.state import dlp as dlp_mod
+    from openprogram.state.safeguards import dlp as dlp_mod
 
     inst = getattr(dlp_mod, "_DEFAULT_DLP_ENGINE", None)
     if inst is not None:

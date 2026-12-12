@@ -192,10 +192,11 @@ export function ThinkingTranslateBar({
         </span>
       )}
 
-      <div className="inline-flex items-center opacity-75 transition-opacity hover:opacity-100 focus-within:opacity-100">
+      <div className="inline-flex items-center opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100">
         <ToggleGroup
           type="single"
-          variant="segmented"
+          variant="default"
+          spacing={1}
           size="xs"
           value={mode}
           disabled={loading}

@@ -342,7 +342,7 @@ class DockerBackend(Backend):
     def _resolve_injected_env(self) -> dict[str, str]:
         merged: dict[str, str] = {}
         if self.inject_vault_secrets and (self.org_id or self.workspace_id or self.project_id):
-            from openprogram.state.secret_vault import get_secret_vault
+            from openprogram.state.secrets.vault import get_secret_vault
 
             merged.update(
                 get_secret_vault().resolve_env(
@@ -688,7 +688,7 @@ class DockerBackend(Backend):
                 redact_secrets["OP_PROXY_URL"] = self.egress_proxy_url
         if not redact_secrets:
             return res
-        from openprogram.state.secret_removal import active_secret_redaction_scope, remove_secrets
+        from openprogram.state.secrets.removal import active_secret_redaction_scope, remove_secrets
 
         with active_secret_redaction_scope(redact_secrets):
             return RunResult(

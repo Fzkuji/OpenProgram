@@ -33,7 +33,7 @@ from openprogram.models.providers.recording.recording import (
     RECORDING_FORMAT_VERSION,
     RecordingProvider,
 )
-from openprogram.state.secret_removal import PLACEHOLDER, remove_secret_values
+from openprogram.state.secrets.removal import PLACEHOLDER, remove_secret_values
 from openprogram.models.providers.recording.replay import (
     ReplayMismatch,
     ReplayProvider,

@@ -69,13 +69,13 @@ from openprogram.runtime.execution.workflows import (
     DurableWorkflowRuntime,
     StepDefinition,
 )
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_hierarchy_store
 from openprogram.state.provider_pools import (
     get_tenant_provider_pool_store,
     reset_tenant_provider_pool_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.step_cache import (
     WorkflowStepCacheStore,
     canonical_input_hash,

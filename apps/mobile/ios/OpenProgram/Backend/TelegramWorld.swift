@@ -580,10 +580,8 @@ final class TelegramWorld {
             self.rebuild()
             if !self.agents.isEmpty {
                 let nowSec = Int32(Date().timeIntervalSince1970)
-                let onlineExpiry = nowSec + 365 * 24 * 3600
                 let statusUpdates: [Api.Update] = self.agents.map { agent in
-                    let status: Api.UserStatus = agent.alwaysOn ? .userStatusOnline(.init(expires: onlineExpiry)) : .userStatusEmpty
-                    return .updateUserStatus(.init(userId: agent.user, status: status))
+                    return .updateUserStatus(.init(userId: agent.user, status: .userStatusEmpty))
                 }
                 self.changed?(.updates(.init(updates: statusUpdates, users: self.users, chats: [], date: nowSec, seq: 0)))
             }

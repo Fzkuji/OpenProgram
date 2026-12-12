@@ -50,7 +50,7 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
 <tr><th scope="row">Sizes</th><td>Nine tiers in <code translate="no">design/type.css</code>, <code translate="no">--fs-2xs</code> (11px) to <code translate="no">--fs-display</code> (30px); assignment under <a href="design-tokens.html#type">Type</a>. <code translate="no">apps/web/scripts/ui/check-design-tokens.mjs</code> (in <code translate="no">npm run check</code>) refuses any other size.</td></tr>
-<tr><th scope="row">Faces</th><td>Inter and JetBrains Mono Latin files through <code translate="no">next/font</code> (<code translate="no">app/fonts.ts</code>): preloaded, <code translate="no">display: block</code>, so no fallback paint and reflow. Other scripts use <code translate="no">@fontsource</code>.</td></tr>
+<tr><th scope="row">Faces</th><td>Geist Mono, Inter, Google Sans Flex, and JetBrains Mono Latin files load through <code translate="no">next/font</code> (<code translate="no">app/fonts.ts</code>): preloaded, <code translate="no">display: block</code>, so bundled monospace and sans fallbacks/picker options render without fallback paint and reflow while the default stack uses OS-native sans (<code translate="no">SF Pro + PingFang SC</code> on macOS).</td></tr>
 <tr><th scope="row">Language</th><td>Exported HTML is English. For another locale the head script marks <code translate="no">&lt;html data-locale-pending&gt;</code>, hiding the body; <code translate="no">useTranslation</code> switches in a layout effect before paint and removes the mark. Without the script, the page shows after 1.5s.</td></tr>
 </tbody>
 </table>

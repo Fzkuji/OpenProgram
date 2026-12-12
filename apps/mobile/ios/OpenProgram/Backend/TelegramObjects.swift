@@ -172,7 +172,7 @@ extension TelegramWorld {
     }
 
     func user(_ agent: Agent) -> Api.User {
-        let status: Api.UserStatus = agent.alwaysOn ? .userStatusOnline(.init(expires: Int32.max)) : .userStatusEmpty
+        let status: Api.UserStatus = .userStatusEmpty
         return .user(.init(flags: bits(0, 1, 6, 11, 12, 14, 15, 16), flags2: bits(16, 17), id: agent.user, accessHash: 1, firstName: agent.name, lastName: nil, username: nil, phone: nil, photo: nil, status: status, botInfoVersion: 1, restrictionReason: nil, botInlinePlaceholder: nil, langCode: nil, emojiStatus: nil, usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, botActiveUsers: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedCommunityId: nil))
     }
 

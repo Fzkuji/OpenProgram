@@ -45,7 +45,7 @@ def invoke(name: str, cwd: str | None = None) -> str:
     text = Path(skill.path).read_text(encoding="utf-8")
     full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if skill.source in {"remote-cache", "project"} or skill.source.startswith("openprogram:"):
-        from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+        from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
 
         pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "strict").strip().lower() or "strict"
         pin_ok, pin_reason = get_extension_supply_chain_store().verify_pin(

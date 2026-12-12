@@ -29,7 +29,7 @@ from openprogram.host.backend.sandbox_snapshots import (
     get_sandbox_snapshot_registry,
 )
 from openprogram.host.sandbox.network_policy import EgressPolicyEvaluator, parse_domains
-from openprogram.state.dlp import get_dlp_engine
+from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 _log = logging.getLogger(__name__)
@@ -544,7 +544,7 @@ class SandboxManager:
             gpu_spec = rec.get("gpu_spec") if isinstance(rec.get("gpu_spec"), dict) else {}
             re_vol_mounts: list[tuple[str, str, bool]] = []
             if driver == "docker" and rec.get("volumes"):
-                from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+                from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
                 vstore = get_sandbox_volume_store()
                 for vatt in rec.get("volumes") or ():
@@ -724,7 +724,7 @@ class SandboxManager:
         extra_mounts: list[str] = []
         docker_vol_mounts: list[tuple[str, str, bool]] = []
         if volumes:
-            from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+            from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
             vol_store = get_sandbox_volume_store()
             o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -808,7 +808,7 @@ class SandboxManager:
             )
         except Exception:
             if attached_vols:
-                from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+                from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
                 get_sandbox_volume_store().detach_all_for_sandbox(sandbox_id)
             if workdir:
@@ -996,7 +996,7 @@ class SandboxManager:
             CredentialBinding,
             CredentialInjectionTable,
         )
-        from openprogram.state.secret_vault import get_secret_vault
+        from openprogram.state.secrets.vault import get_secret_vault
 
         rec = self._require_active_sandbox(sandbox_id, workspace_id=workspace_id)
         ws = str(rec["workspace_id"])
@@ -1017,7 +1017,7 @@ class SandboxManager:
             except Exception:
                 _log.debug("credential exfiltration audit append skipped", exc_info=True)
             try:
-                from openprogram.state.dlp import get_anomaly_detector
+                from openprogram.state.safeguards.dlp import get_anomaly_detector
 
                 get_anomaly_detector().record_event(
                     f"sandbox:{sandbox_id}",
@@ -1724,7 +1724,7 @@ class SandboxManager:
             except Exception:
                 _log.warning("volume sync failed before sandbox delete %s", sandbox_id, exc_info=True)
             try:
-                from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+                from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
                 get_sandbox_volume_store().detach_all_for_sandbox(sandbox_id)
             except Exception:
@@ -1753,7 +1753,7 @@ class SandboxManager:
         vols = list(rec.get("volumes") or ())
         if not vols or rec.get("driver") != "local_cow" or not rec.get("workdir"):
             return 0
-        from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+        from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
         vol_store = get_sandbox_volume_store()
         workdir = str(rec["workdir"])
@@ -2129,7 +2129,7 @@ class SandboxManager:
         rec = self.get_sandbox(sandbox_id, workspace_id=workspace_id)
         if rec is None or rec["status"] == "deleted":
             raise FileNotFoundError(f"sandbox {sandbox_id!r} not found")
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         return get_sandbox_image_store().list_checkpoints(
             sandbox_id=sandbox_id,
@@ -2148,7 +2148,7 @@ class SandboxManager:
     ) -> dict[str, Any]:
         """Hibernate sandbox memory, process/env state & CoW FS into ObjectStore and free live driver."""
         from openprogram.host.backend.memory_checkpoint import hibernate_driver_state
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         lk = self._get_lifecycle_lock(sandbox_id)
         with lk:
@@ -2261,7 +2261,7 @@ class SandboxManager:
     ) -> dict[str, Any]:
         """Single-flight resume of a hibernated sandbox restoring RAM/process/env + FS snapshot."""
         from openprogram.host.backend.memory_checkpoint import resume_driver_state
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         lk = self._get_lifecycle_lock(sandbox_id)
         with lk:
@@ -2368,7 +2368,7 @@ class SandboxManager:
         """Fork a sandbox from a live memory+FS checkpoint preserving env and process state."""
         from openprogram.host.backend.memory_checkpoint import decompress_state_payload
         from openprogram.state.object_store import open_object_store
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         rec = self._require_active_sandbox(sandbox_id, workspace_id=workspace_id)
         ws = str(rec["workspace_id"])

@@ -444,7 +444,7 @@ def _scrubbed(row: Credential, message: str) -> str:
     """``message`` as it may be stored and shown: a provider or proxy that
     echoes the key (in the body, a ``Bearer`` header or a ``?key=`` URL)
     must not put it in a listing, an error card or the transcript."""
-    from openprogram.state.secret_removal import remove_secrets
+    from openprogram.state.secrets.removal import remove_secrets
     text = str(message or "")
     value = row.payload.auth_value
     value = (value or "").strip()

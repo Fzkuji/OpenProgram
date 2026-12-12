@@ -9,12 +9,9 @@ from fastapi.responses import JSONResponse
 
 from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
-from openprogram.state.mcp_supply_chain import get_mcp_supply_chain_store
+from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
 from openprogram.state.org_hierarchy import workspace_belongs_to_org
-from openprogram.state.taint_ledger import (
-    TaintSinkPolicy,
-    get_taint_ledger,
-)
+from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger
 
 router = APIRouter()
 

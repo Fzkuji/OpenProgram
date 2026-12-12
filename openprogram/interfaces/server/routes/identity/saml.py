@@ -121,7 +121,7 @@ def register(app) -> None:
         try:
             authority = await asyncio.to_thread(store.sp.verify_response, cfg, saml_response)
         except SAMLVerificationError as exc:
-            from openprogram.state.dlp import get_anomaly_detector
+            from openprogram.state.safeguards.dlp import get_anomaly_detector
 
             get_anomaly_detector().record_event(f"saml:{org_id}", kind="saml_acs", auth_failed=True)
             return JSONResponse({"error": str(exc)}, status_code=401)

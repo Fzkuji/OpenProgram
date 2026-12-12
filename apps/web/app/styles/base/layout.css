@@ -169,6 +169,15 @@
   /* The card's width when open: the shell's p-2 gutter, two spacing
      units a side. */
   --rail-open-card-w: calc(var(--rail-open-w) - 4 * var(--spacing));
+  /* Left padding that centres a 16px icon slot in the collapsed 30px row
+     (46px card less 16px container inset, 2px row border and 16px icon,
+     halved = 6px). Applied in BOTH open and collapsed states so icons
+     never shift when the rail opens or closes, and every icon below them
+     (Pinned, projects, chats) aligns on the same vertical axis. */
+  --rail-row-pad-l: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - 2 * 8px - 2px - 16px) / 2);
+}
+.rail-shell .ui-list-item {
+  padding-left: var(--rail-row-pad-l);
 }
 .rail-open-only,
 .rail-shell .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) {
@@ -226,26 +235,17 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
 /* A rail's own nav row (New chat, the left links, the right panel's
    views) is as wide as the card less 8px a side in both states, so its
    box rides the moving edge and its icon keeps its place against the
-   row's left edge. What follows the icon keeps the open row's room and is
-   clipped by the row: the card less the rows' 8px inset a side, the
-   row's 1px border and 8px padding a side, the 16px icon and the 12px
-   gap. */
+   row's left edge (centred in the collapsed 30px square via
+   --rail-row-pad-l in both states, so it never moves). What follows the
+   icon keeps the open row's room and is clipped by the row: the card
+   less the rows' 8px inset a side, the row's 1px border, left/right
+   padding (--rail-row-pad-l / 8px), the 16px icon and the 12px gap. */
 .rail-shell .rail-row {
   overflow: hidden;
-  transition:
-    background-color var(--motion-medium) var(--ease-standard),
-    color var(--motion-medium) var(--ease-standard),
-    border-color var(--motion-medium) var(--ease-standard),
-    padding-left var(--rail-move-duration) var(--rail-move-easing),
-    padding-right var(--rail-move-duration) var(--rail-move-easing);
-}
-.rail-shell.collapsed .rail-row {
-  padding-left: calc((var(--ui-list-h) - 2px - 16px) / 2);
-  padding-right: calc((var(--ui-list-h) - 2px - 16px) / 2);
 }
 .rail-shell .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text) {
   flex: none;
-  width: calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - 2 * 8px - 16px - 12px);
+  width: calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - var(--rail-row-pad-l) - 8px - 16px - 12px);
 }
 /* At rest collapsed, running markers in the hidden list stop. */
 .rail-shell[data-rail-closed] .rail-open-only :is(.convRunning, .convFinishing)::before,

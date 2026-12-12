@@ -1020,6 +1020,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
         except Exception:
             logger.warning("built-in Agents were not installed", exc_info=True)
 
+    async def _builtin_agents_recorded() -> bool:
+        # Whether this instance has installed built-in Agents before.
+        from openprogram.runtime.agent_registry import manager
+        try:
+            return bool(await asyncio.to_thread(manager.installed_builtins))
+        except Exception:
+            return False
+
     async def _rewire_gateway_agents():
         # Outside agents connected to the model gateway name its address in
         # their own configs; one the profile's port has moved from is
@@ -1138,8 +1146,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
         await _timed_hook(_subscribe_event_bus)
         # Independent thread-offloaded startup hooks run concurrently so
         # startup waits for the max rather than the sum of their delays.
+        # A fresh install waits for its built-in Agents, so the first page
+        # lists them. An instance that has installed them before only brings
+        # untouched copies up to date, which no first request depends on (a
+        # change reaches open pages as a roster notice), so it runs after the
+        # port is bound.
+        builtins_known = await _builtin_agents_recorded()
         await asyncio.gather(
-            _timed_hook(_install_builtin_agents),
+            *(() if builtins_known else (_timed_hook(_install_builtin_agents),)),
             _timed_hook(_recover_execution_control),
             _timed_hook(_load_plugins),
             _timed_hook(_start_skills_watcher),
@@ -1154,13 +1168,25 @@ def create_app(*, owner_auth=None, port: int = 18100):
         retire_task = asyncio.create_task(_retire_agent_workspace_files())
 
         async def _deferred_warm():
-            # Stagger heavy background probes past the initial /healthz + /ws +
-            # session hydration window so user interaction sees zero contention.
-            try:
-                await asyncio.wait_for(checkpoint_stop.wait(), timeout=1.5)
+            # Heavy background probes wait for the first page to load its
+            # conversations (or for a Worker nobody opens, a fixed delay), so
+            # /healthz, /ws and session hydration see no contention from them.
+            from openprogram.interfaces.server.server_runtime import first_page
+            deadline = time.monotonic() + first_page.FALLBACK_SECONDS
+            while not first_page.served() and time.monotonic() < deadline:
+                try:
+                    await asyncio.wait_for(checkpoint_stop.wait(), timeout=0.25)
+                    return
+                except asyncio.TimeoutError:
+                    pass
+            if first_page.served():
+                try:
+                    await asyncio.wait_for(checkpoint_stop.wait(), timeout=first_page.SETTLE_SECONDS)
+                    return
+                except asyncio.TimeoutError:
+                    pass
+            if checkpoint_stop.is_set():
                 return
-            except asyncio.TimeoutError:
-                pass
             await _start_plugin_autoupdate()
             await _start_release_check()
             try:
@@ -1223,6 +1249,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 "run_search_index_backfill_loop": run_search_index_backfill_loop,
             }
 
+        builtin_agents_task = (
+            asyncio.create_task(_timed_hook(_install_builtin_agents)) if builtins_known else None
+        )
         mesh_task = asyncio.create_task(_timed_hook(_start_mesh_transport))
         rewire_task = asyncio.create_task(_timed_hook(_rewire_gateway_agents))
         reconcile_task = asyncio.create_task(_timed_hook(_reconcile_interrupted_runs))
@@ -1230,6 +1259,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
         bg_tasks: list[asyncio.Task[Any]] = [
             mesh_task, rewire_task, reconcile_task, warm_task, retire_task,
         ]
+        if builtin_agents_task is not None:
+            bg_tasks.append(builtin_agents_task)
         started_listeners: dict[str, Any] = {}
 
         async def _start_background_loops() -> None:

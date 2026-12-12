@@ -36,7 +36,7 @@ def _resolve_sandbox_snapshot_id(
 def _sanitize_pty_spec(raw_spec: Any) -> dict[str, Any] | None:
     if not isinstance(raw_spec, dict):
         return None
-    from openprogram.state.secret_removal import remove_secrets
+    from openprogram.state.secrets.removal import remove_secrets
 
     cleaned: dict[str, Any] = {}
     for k, v in raw_spec.items():

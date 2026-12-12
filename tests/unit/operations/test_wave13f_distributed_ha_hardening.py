@@ -36,7 +36,12 @@ from openprogram.runtime.execution.workflow_engine import (
     WorkflowStateStore,
 )
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
-from openprogram.state.dlp import DLPPolicy, get_anomaly_detector, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import (
+    DLPPolicy,
+    get_anomaly_detector,
+    get_dlp_engine,
+    reset_dlp_engine,
+)
 from openprogram.state.relational import RelationalStore, SchemaMigration, _translate_sql_to_postgres
 from openprogram.state.store.project.work_board import close_work_boards
 

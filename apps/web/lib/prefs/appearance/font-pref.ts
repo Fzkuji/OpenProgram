@@ -28,6 +28,7 @@ export { fontStack } from "./font-stacks";
 /** Display labels — shown using their OWN font in the picker so the
  *  user sees what they'll get. */
 export const FONT_LABELS: Record<FontKey, string> = {
+  "google-sans": "Google Sans",
   system: "System",
   inter: "Inter",
   serif: "Serif",
@@ -95,17 +96,17 @@ export function useFontPref() {
 const tabularSubscribers = new Set<(on: boolean) => void>();
 
 function readTabularNums(): boolean {
-  if (typeof document === "undefined") return true;
+  if (typeof document === "undefined") return false;
   const m = document.cookie.match(
     new RegExp(`(?:^|;\\s*)${TABULAR_NUMS_COOKIE}=([^;]+)`),
   );
-  return m?.[1] !== "off";
+  return m?.[1] === "on";
 }
 
 function applyTabularNums(on: boolean): void {
   if (typeof document === "undefined") return;
-  if (on) delete document.documentElement.dataset.tabularNums;
-  else document.documentElement.dataset.tabularNums = "off";
+  if (on) document.documentElement.dataset.tabularNums = "on";
+  else delete document.documentElement.dataset.tabularNums;
 }
 
 export function setTabularNums(on: boolean): void {
@@ -119,7 +120,7 @@ export function setTabularNums(on: boolean): void {
 
 /** Every digit the same width, so numbers in columns line up. */
 export function useTabularNumsPref() {
-  const [on, setOn] = useState(true);
+  const [on, setOn] = useState(false);
   useEffect(() => {
     const stored = readTabularNums();
     applyTabularNums(stored);

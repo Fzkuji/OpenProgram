@@ -118,7 +118,7 @@ def _release_default_agent_model() -> None:
     Other Agents keep a model set for them on purpose.
     """
     try:
-        from openprogram.state.execution_facts import agent_registry
+        from openprogram.state.facts.execution import agent_registry
 
         manager = agent_registry()
         spec = manager.get_default()
@@ -130,7 +130,7 @@ def _release_default_agent_model() -> None:
 
 def _newest_session_model() -> Optional[tuple[str, str]]:
     from openprogram.state.store.current import current_store
-    from openprogram.state.execution_facts import session_chat_model
+    from openprogram.state.facts.execution import session_chat_model
 
     # Listing rows are summaries without the model pin; read each pin.
     for row in current_store().list_sessions(limit=200, include_archived=True):

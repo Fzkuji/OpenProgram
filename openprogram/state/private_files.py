@@ -218,7 +218,7 @@ def _read_private_bytes(path: Path, *, root: Path) -> bytes | None:
 def read_encrypted_json(path: Path, *, root: Path, master_key: bytes | None = None) -> Any:
     """Read private JSON from ``path``, transparently decrypting an envelope if encrypted."""
     import json
-    from openprogram.state.envelope import decrypt_bytes, is_envelope
+    from openprogram.state.secrets.envelope import decrypt_bytes, is_envelope
 
     raw = _read_private_bytes(path, root=root)
     if raw is None:
@@ -240,7 +240,7 @@ def write_encrypted_json(
 ) -> PrivateAtomicWriteResult:
     """Atomically write JSON to ``path``, encrypting when ``encrypt`` (or env opt-in) is enabled."""
     import json
-    from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+    from openprogram.state.secrets.envelope import encrypt_bytes, encrypt_secrets_enabled
 
     use_enc = encrypt_secrets_enabled() if encrypt is None else bool(encrypt)
     raw = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")

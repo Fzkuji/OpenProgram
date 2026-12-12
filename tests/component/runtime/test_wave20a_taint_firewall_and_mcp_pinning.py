@@ -42,16 +42,12 @@ from openprogram.runtime.permissions.policy import permission_decision
 from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
 from openprogram.state.abac_policy import get_abac_policy_engine, reset_abac_policy_engine
 from openprogram.state.audit_chain import get_audit_chain_store, reset_audit_chain_store
-from openprogram.state.dlp import reset_dlp_engine
-from openprogram.state.mcp_supply_chain import (
+from openprogram.state.safeguards.dlp import reset_dlp_engine
+from openprogram.state.safeguards.mcp_supply_chain import (
     get_mcp_supply_chain_store,
     reset_mcp_supply_chain_store,
 )
-from openprogram.state.taint_ledger import (
-    TaintSinkPolicy,
-    get_taint_ledger,
-    reset_taint_ledger,
-)
+from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
 
 
 def _auth_state() -> OwnerAuthState:
@@ -176,7 +172,7 @@ def test_persistent_taint_lattice_secret_hashing_and_inheritance(
             ],
         )
     )
-    monkeypatch.setattr("openprogram.state.execution_facts.current_session_id", lambda: sid)
+    monkeypatch.setattr("openprogram.state.facts.execution.current_session_id", lambda: sid)
     run_rec = asyncio.run(eng.start("wf_taint_test", {"x": 1}, session_id=wf_sid, workspace_id="ws-wf"))
     assert run_rec.status == "completed"
     wf_taint = session_taint(wf_sid)

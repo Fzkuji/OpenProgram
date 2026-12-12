@@ -16,7 +16,7 @@ from typing import Any
 import uuid
 
 from openprogram.host.security.webhook_signatures import verify_provider_signature
-from openprogram.state.envelope import decrypt_bytes, encrypt_bytes, is_envelope
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_envelope
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 _TRIGGER_MIGRATIONS = (

@@ -210,7 +210,7 @@ def _live_jobs(session_id: str) -> bool:
     Only the runtime can tell; it answers through ``execution_facts``,
     and an unknown state counts as live (migration fails closed).
     """
-    from openprogram.state.execution_facts import session_has_live_work
+    from openprogram.state.facts.execution import session_has_live_work
 
     return session_has_live_work(session_id)
 

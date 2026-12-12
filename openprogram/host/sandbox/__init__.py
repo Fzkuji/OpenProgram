@@ -48,7 +48,7 @@ from dataclasses import dataclass
 
 from openprogram.host._platform import environment as platform_environment
 from openprogram.host.sandbox import protected_writes
-from openprogram.state.sandbox_settings import (
+from openprogram.state.sandbox.settings import (
     DEFAULT_DENY_READ,
     DEFAULT_DENY_WRITE,
     MODE_AUTO,

@@ -57,6 +57,19 @@
 
 ## Install
 
+Download the **Desktop App** (recommended) for the full workspace — chat, files, terminals, a built-in browser and computer use. The App updates itself automatically.
+
+| Platform | Download |
+| --- | --- |
+| **macOS** (13.5+) | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows** (10/11, x64) | [Installer (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux** (glibc 2.35+) | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+Open the App, connect a model provider, and start chatting. All packages and checksums are on [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest).
+
+<details>
+<summary><b>Command line (CLI)</b> — for terminals, servers and SSH</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**Desktop App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). The App updates itself.
-
 Then run:
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # connect a model, then chat in the terminal
 openprogram web    # open the workspace at http://localhost:18100
 ```
 
-If the website does not answer: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. More options: [installation guide](https://openprogram.io/docs/install/install.html) · [getting started](https://openprogram.io/docs/start/GETTING_STARTED.html).
+If the website does not answer: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`.
+
+</details>
+
+More options: [all downloads](https://openprogram.io/docs/install/download.html) · [installation guide](https://openprogram.io/docs/install/install.html) · [getting started](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## Why OpenProgram
 
@@ -115,13 +130,21 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Reach this computer from a phone or from anywhere with Tailscale built in, chats on Codex, applications that export as software of their own, and a screenshot tool.
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Several keys and sign-ins per provider with automatic switching at a limit, task blocks in replies, and a run history for scheduled tasks.
-- **2026-11-15 · v1.3.0** — A Providers page with health, quota and spend; the agents working in a conversation listed in Activity.
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Zero-server P2P QUIC/TURN/mailbox mesh, Windows Desktop & CLI hardening, enterprise Postgres RLS & Redis HA, Gemini Live/Veo, and GenAI OpenTelemetry + RunClient SDK.
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Serverless P2P multi-computer mesh, streaming speculative tool execution, dev-server tunneling, and zero-secret remote MCP capability proxy.
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Unified CommandPalette search, pinned sidebar items, instant in-app update restarts, rebuilt Auto Research app, and overhauled TUI/CLI.
 
 <details>
 <summary>Earlier</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Reliable in-place App shell updates, DMG history bridging, live update preparation phases, and unified macOS/Windows system proxy resolution.
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Native Telegram-based iOS app, SQLite FTS5 session search, unified Permissions settings, and resilient embedded Tailscale.
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — Smaller installer with on-demand features, incremental App updates, unified Markdown/Mermaid/LaTeX/Diff viewer, and security policy presets.
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — Custom keyboard shortcuts, live external agent chats (Claude, Codex, Cursor, Hermes, Antigravity), interactive MCP views, and faster memory-lean Desktop App.
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — In-app incremental updates, model gateway for external coding agents, Gemini CLI chats, and redrawn mobile app.
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Reach this computer from a phone or from anywhere with Tailscale built in, chats on Codex, applications that export as software of their own, and a screenshot tool.
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Several keys and sign-ins per provider with automatic switching at a limit, task blocks in replies, and a run history for scheduled tasks.
+- **2026-11-15 · v1.3.0** — A Providers page with health, quota and spend; the agents working in a conversation listed in Activity.
 - **2026-11-14 · v1.2.0** — Branches of one conversation run side by side, Stop takes effect at once, and the Windows App arrives.
 - **2026-11-10 · v1.1.0** — Rewind from any sent message; the App comes to Linux.
 - **2026-11-06 · v1.0.0** — First release of the 1.x line: desktop App with split views, background computer use, meetings and an always-on scheduler.

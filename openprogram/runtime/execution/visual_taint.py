@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
 from openprogram.runtime.context.prompt_assembly.taint import TaintRecord, record_taint
-from openprogram.state.taint_ledger import contains_secret_material, extract_taint_fingerprints
+from openprogram.state.safeguards.taint_ledger import contains_secret_material, extract_taint_fingerprints
 
 _CAPTCHA_RE = re.compile(
     r"\b(?:captcha|recaptcha|hcaptcha|cloudflare\s+turnstile|verify\s+you\s+are\s+human|"

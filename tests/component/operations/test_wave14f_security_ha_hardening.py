@@ -66,7 +66,7 @@ from openprogram.state.audit_chain import (
 )
 from openprogram.state.authority import ROLE_DEFAULT_SCOPES, build_worker_authority
 from openprogram.state.backend_adapter import RedisStateAdapter
-from openprogram.state.dlp import (
+from openprogram.state.safeguards.dlp import (
     AnomalyDetector,
     DLPPolicy,
     DLPPolicyEngine,
@@ -85,7 +85,7 @@ from openprogram.state.relational import (
     RelationalStore,
     close_shared_postgres_pools,
 )
-from openprogram.state.secret_removal import PIIRedactionPolicy
+from openprogram.state.secrets.removal import PIIRedactionPolicy
 
 
 @pytest.fixture(autouse=True)

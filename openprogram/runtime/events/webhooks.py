@@ -27,9 +27,9 @@ from openprogram.host.security.url_policy import (
     evaluate_url,
     resolve_all,
 )
-from openprogram.state.envelope import decrypt_bytes, encrypt_bytes, is_envelope
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_envelope
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
-from openprogram.state.secret_removal import redact_pii_and_secrets
+from openprogram.state.secrets.removal import redact_pii_and_secrets
 from openprogram.state.trace_context import current_traceparent
 
 _WEBHOOK_MIGRATIONS = (

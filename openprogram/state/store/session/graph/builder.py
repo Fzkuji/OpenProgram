@@ -59,7 +59,7 @@ def build_session_graph(
         # asyncio yield, which could otherwise mix graph and transcript data.
         full_msgs = list(messages)
 
-    from openprogram.state.program_facts import annotate_messages
+    from openprogram.state.facts.program import annotate_messages
     full_msgs = annotate_messages(session_id, full_msgs)
 
     # Named branches: {branch_anchor_id: human name}. The session's

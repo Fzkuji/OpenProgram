@@ -22,9 +22,10 @@ export function createHistoryFragmentDecoder() {
   };
   return {
     clear,
-    receive(wire: string): string[] {
+    /** `parsed` is `wire` already parsed by the caller, so it is not parsed twice. */
+    receive(wire: string, parsed?: unknown): string[] {
       try {
-        const message = JSON.parse(wire);
+        const message = (parsed === undefined ? JSON.parse(wire) : parsed) as ReturnType<typeof JSON.parse>;
         if (message?.type !== 'history_fragment') {
           if (!order.length) return [wire];
           reserve(wire.length);

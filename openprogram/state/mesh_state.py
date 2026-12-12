@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 import weakref
 import zlib
 
-from openprogram.state.envelope import decrypt_bytes, encrypt_bytes
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,

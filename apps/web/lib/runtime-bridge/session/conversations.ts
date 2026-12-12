@@ -264,11 +264,18 @@ const branchMetaByConv: Record<
   { active?: string | null; trunk?: string | null }
 > = {};
 
+/** What each conversation's last branch list said, as one string: a
+ *  listener that reads from the Worker on `branches-updated` skips a list
+ *  that says what the one before it did (a conversation's branches arrive
+ *  with it and again as the answer to `list_branches`). */
+const branchSignatureByConv: Record<string, string> = {};
+
 export function onBranchesListMessage(payload: BranchesListPayload): void {
   if (!payload || !payload.session_id) return;
   const sid = payload.session_id;
   const rows = Array.isArray(payload.branches) ? payload.branches : [];
   branchesByConv[sid] = rows;
+  branchSignatureByConv[sid] = JSON.stringify([payload.active ?? null, payload.trunk_head ?? null, rows]);
   branchMetaByConv[sid] = {
     active: payload.active ?? null,
     trunk: payload.trunk_head ?? null,
@@ -321,7 +328,10 @@ export async function refreshBranchTokens(): Promise<void> {
 // React <BranchesPanel /> listens for this event and re-reads
 // `runtimeState._branchesByConv`.
 function renderBranchesPanel(): void {
-  window.dispatchEvent(new Event("branches-updated"));
+  const sessionId = runtimeState.currentSessionId || null;
+  window.dispatchEvent(new CustomEvent("branches-updated", {
+    detail: { sessionId, signature: sessionId ? branchSignatureByConv[sessionId] ?? null : null },
+  }));
 }
 
 /** Checkouts whose caller handles a refusal itself. */

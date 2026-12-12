@@ -166,7 +166,7 @@ def _record_trajectory(
 
 def usage_label(stage: str) -> Any:
     """The usage scope a memory run's model calls are counted under."""
-    from openprogram.state import model_facts
+    from openprogram.state.facts import model as model_facts
 
     return model_facts.usage_scope(call_kind="memory", call_label=stage)
 

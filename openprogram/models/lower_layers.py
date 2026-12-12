@@ -55,7 +55,7 @@ import importlib
 
 from openprogram.models import part_ports
 from openprogram.models.catalogue_read import local_catalogue
-from openprogram.state import model_facts, setting_rules
+from openprogram.state.facts import model as model_facts, setting_rules
 
 
 def _provider_status() -> dict[str, dict[str, Any]]:

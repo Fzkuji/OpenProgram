@@ -27,7 +27,7 @@ from openprogram.runtime.permissions.approvals.approval import wrap_with_approva
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.policy import match_rule, rules_for_tool
 from openprogram.runtime.permissions.presets import get_preset, list_presets, merge_preset_rules
-from openprogram.state.sandbox_settings import DEFAULT_DENY_READ
+from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
 
 
 def _verdict(rules, tool_name, args):

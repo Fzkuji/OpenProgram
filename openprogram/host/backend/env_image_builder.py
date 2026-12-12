@@ -20,7 +20,7 @@ from openprogram.state.object_store import (
     pack_directory_tar_gz,
     unpack_directory_tar_gz,
 )
-from openprogram.state.sandbox_images import SandboxImageStore, get_sandbox_image_store
+from openprogram.state.sandbox.images import SandboxImageStore, get_sandbox_image_store
 
 _log = logging.getLogger(__name__)
 _SAFE_BASE_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,191}$")

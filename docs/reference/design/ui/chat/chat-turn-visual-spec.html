@@ -13,12 +13,12 @@
 </table>
 
 <h2 id="message-surfaces">Message surfaces</h2>
-<p>No avatars and no speaker line. The text column lines up with the composer's edges at <code translate="no">--chat-column-max</code> (780px by default, or full width in Settings).</p>
+<p>No avatars and no speaker line. The text column lines up with the composer's edges at <code translate="no">--chat-column-max</code> (900px by default, or full width in Settings).</p>
 <table class="stack">
 <thead><tr><th scope="col">Surface</th><th scope="col">Look</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">User bubble</th><td>Right-aligned, content width up to 75% (88% narrow and in split panes). 16px corners, 10px 16px padding, no border. Fill <code translate="no">--user-msg-bg</code> (= <code translate="no">--bg-input</code>), <code translate="no">--composer-shadow</code>.</td><td>Hover deepens to <code translate="no">--composer-shadow-focus</code>. Inline markdown uses a tight 8px <code translate="no">--reply-gap</code>; code blocks and collapsed pastes inside use a <code translate="no">--bg-primary</code> inset. The message that set a Goal (<code translate="no">startsGoal</code>) opens with the target icon (16) and “Goal” in <code translate="no">--accent-blue</code>, weight 500, on the first line of its text.</td></tr>
-<tr><th scope="row">Assistant reply</th><td>Flat on the page at 15px / 1.68 leading with ink mixed toward <code translate="no">--text-bright</code>. Block-flow spacing bonds lead paragraphs to lists (8px) while giving paragraphs (12px), code/tables/quotes (16px), dividers (20px) and headings (28/24/20/16px above, 10/8/6px below) clear hierarchy. Inline code uses a light neutral pill (0.875em); fenced code cards (12px radius) keep a sticky header, wrap toggle and horizontal scroll; framed tables (12px radius) scroll horizontally.</td><td>No token or service-tier footer.</td></tr>
+<tr><th scope="row">User bubble</th><td><code translate="no">--user-msg-bg</code> (<code translate="no">--bg-input</code>), 16px corners, 10px 16px padding, resting <code translate="no">--composer-shadow</code> (deeper on hover), hugs content up to 75% right-aligned. Default font uses OS-native sans (<code translate="no">SF Pro + PingFang SC</code> on macOS) + <code translate="no">Geist Mono</code> with proportional prose digits.</td><td><code translate="no">max-width: 88%</code> on narrow screens. Code blocks and collapsed pastes inside use <code translate="no">--bg-primary</code> / <code translate="no">--bg-tertiary</code> insets. The message that set a Goal (<code translate="no">startsGoal</code>) opens with the target icon (16) and “Goal” in <code translate="no">--accent-blue</code>, weight 500, on the first line of its text.</td></tr>
+<tr><th scope="row">Assistant reply</th><td>Flat on the page at 15px / 1.6 leading (<code translate="no">--reply-gap: 22px</code>), ink mixed 78% toward <code translate="no">--text-bright</code>, Claude heading sizes (22/18/16/16/14/14px). Two-tone blues highlight syntax: cool periwinkle <code translate="no">--md-code-ink</code> inline code pills (<code translate="no">--md-code-bg</code>, 0.875em) vs brighter sky-cyan <code translate="no">--md-link</code> links (underlined on hover). Level 1–2 bullets stay solid; code cards (<code translate="no">--fs-xs</code>) and horizontal-ruled tables (<code translate="no">--fs-xs</code>) scroll cleanly.</td><td>No token or service-tier footer.</td></tr>
 <tr><th scope="row">Queued row</th><td>Bubble surface, 10px corners, above the composer</td><td>A user message not yet sent</td></tr>
 <tr><th scope="row">Pending send</th><td>Bubble at 60% opacity</td><td>A send that never reached the server says so on a line under the bubble.</td></tr>
 <tr><th scope="row">Edit box</th><td>Full column, <code translate="no">--bg-input</code>, 23px corners, composer shadow, deeper on hover and focus</td><td>Kept attachments (each removable), new-attachment strip, composer input row with @ file mentions. Bottom row: paperclip (ghost round <code translate="no">icon-sm</code>, “Add images or files”), then Cancel (elevated sm) and Save &amp; resend (primary sm). Esc cancels, ⌘/Ctrl+Enter saves, files can be dropped. Action row hidden.</td></tr>
@@ -30,7 +30,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Place</th><td>Under every message: right under a user bubble, left under a reply at <code translate="no">--reply-gap</code> − 3px. Height stays 24px.</td></tr>
+<tr><th scope="row">Place</th><td>Under every message: right-aligned under a user bubble, left-aligned under an assistant reply at <code translate="no">--reply-gap</code> − 3px. Height stays 24px.</td></tr>
 <tr><th scope="row">Order</th><td>Timestamp, Copy, Regenerate and Pin as chapter (assistant), Edit (user), Rewind to here (user, when later replies changed files), ‹ N / M › for sibling versions</td></tr>
 <tr><th scope="row">Buttons</th><td>Ghost round <code translate="no">icon-xs</code> (24px), 16px animated line icon, muted ink at rest, primary ink and round muted fill on hover. Hover and keyboard focus drive the icon.</td></tr>
 <tr><th scope="row">Labels</th><td><code translate="no">HoverTip</code> + <code translate="no">TipBody</code> after 1.5s, never a native title; same text as <code translate="no">aria-label</code></td></tr>
@@ -82,8 +82,8 @@
 </tbody>
 </table>
 <ul>
-<li>Text: verb title (Ran, Edited, Searched the web…) at weight 500, identifying argument as a chip, first result line in muted text. No raw JSON; the side panel keeps full parameters and output.</li>
-<li>The icon is the Solar Bold Duotone glyph alone, in the step's tone, on the page colour so the rail stops behind it.</li>
+<li>Text: verb title (Ran, Edited, Searched the web…) at weight 500, inline monospace target without a pill box, first result line in muted text. No raw JSON; the side panel keeps full parameters and output.</li>
+<li>Settled glyphs are softly desaturated on the page colour so the rail stops behind them; running and failed steps stay full saturation.</li>
 <li>Nesting recurses with no depth limit.</li>
 </ul>
 <table class="stack">
@@ -106,7 +106,7 @@
 <tr><th scope="row">Failed</th><td>Red warning triangle, red title</td></tr>
 <tr><th scope="row">Underlined title</th><td>Opens details in the right panel</td></tr>
 <tr><th scope="row">Icon, summary, row whitespace</th><td>Only expands or collapses; a chevron marks expandable rows. Leaf rows do nothing.</td></tr>
-<tr><th scope="row">Inline body</th><td>Thinking text (compact 13px Markdown, quiet language toggle, max-height 320px) and a sub-agent's own transcript open in the row with an open left-guided hairline (no heavy box), while embedded MCP app views retain their card border.</td></tr>
+<tr><th scope="row">Inline body</th><td>Thinking text (compact muted Markdown, quiet toggle, max-height 320px) and sub-agent transcripts open in the row under a faint 1.5px left guide; MCP app views keep their card border.</td></tr>
 <tr><th scope="row">Actions</th><td>Copy on every row, Open and Cancel execution on sub-agents. Only on the hovered row (<code translate="no">:hover</code> on the head, so a child never reveals its ancestors) or <code translate="no">:focus-visible</code>; always on touch.</td></tr>
 </tbody>
 </table>

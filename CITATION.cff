@@ -6,8 +6,8 @@ abstract: "OpenProgram is an open-source self-programming AI agent framework. Ag
 authors:
   - family-names: Fu
     given-names: Zichuan
-version: 0.6.0
-date-released: 2026-07-21
+version: 1.14.0
+date-released: 2026-12-11
 license: AGPL-3.0-or-later
 repository-code: "https://github.com/Fzkuji/OpenProgram"
 url: "https://openprogram.io/"

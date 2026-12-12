@@ -27,7 +27,7 @@ from openprogram.operations.mesh.relay_rpc import MeshRelayRpcChannel, build_loc
 from openprogram.operations.mesh.relay_tunnel import MeshRelayBroker
 from openprogram.state.mesh_state import MeshStateStore, register_mesh_store, reset_mesh_state_store
 from openprogram.state.provider_pools import get_tenant_provider_pool_store, reset_tenant_provider_pool_store
-from openprogram.state.secret_vault import reset_secret_vault
+from openprogram.state.secrets.vault import reset_secret_vault
 
 
 def _auth_state(port: int = 18100) -> OwnerAuthState:

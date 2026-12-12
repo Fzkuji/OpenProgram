@@ -28,7 +28,7 @@
 <table class="stack">
 <thead><tr><th scope="col">保护资产</th><th scope="col">主要威胁向量</th><th scope="col">OpenProgram 核心防线</th></tr></thead>
 <tbody>
-<tr><th scope="row">本地凭据与 Owner 令牌</th><td>提示注入诱导读取 ~/.ssh、.env.* 或 Web 会话令牌</td><td><code translate="no">openprogram/state/sandbox_settings.py</code> 的 <code translate="no">DEFAULT_DENY_READ</code>；<code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
+<tr><th scope="row">本地凭据与 Owner 令牌</th><td>提示注入诱导读取 ~/.ssh、.env.* 或 Web 会话令牌</td><td><code translate="no">openprogram/state/sandbox/settings.py</code> 的 <code translate="no">DEFAULT_DENY_READ</code>；<code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
 <tr><th scope="row">宿主机启动项与 Agent 配置</th><td>篡改 Shell 启动脚本、git hooks 或 OpenProgram 配置以在下一轮逃逸</td><td>不可绕过的 <code translate="no">openprogram/host/sandbox/protected_writes.py</code>；<code translate="no">framework_permission_settings</code> 拒绝策略修改</td></tr>
 <tr><th scope="row">Worker HTTP/WebSocket 控制面</th><td>本机其他进程或恶意网页跨站伪造 Owner 指令</td><td><code translate="no">openprogram/host/security/remote_access.py</code> 的 Owner 令牌与来源白名单校验</td></tr>
 <tr><th scope="row">工作区文件与目录</th><td>复合 Shell 链、包装命令绕过、符号链接竞争、破坏性删除</td><td><code translate="no">openprogram/runtime/permissions/rule.py</code> 复合拆段；<code translate="no">openprogram/host/sandbox/recoverable_delete.py</code></td></tr>

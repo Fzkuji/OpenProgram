@@ -252,7 +252,7 @@ def _record_output_taint(tool_call: Any, result: AgentToolResult) -> AgentToolRe
             sid = None
         if not sid:
             try:
-                from openprogram.state.execution_facts import current_session_id
+                from openprogram.state.facts.execution import current_session_id
 
                 sid = current_session_id()
             except Exception:
@@ -367,7 +367,7 @@ def _apply_output_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResul
     """Apply configured inline DLP redaction/blocking and track DLP anomaly bursts."""
     try:
         from openprogram.models.usage.context import current_usage_context
-        from openprogram.state.dlp import get_anomaly_detector, get_dlp_engine
+        from openprogram.state.safeguards.dlp import get_anomaly_detector, get_dlp_engine
 
         uctx = current_usage_context()
         ws_id = uctx.workspace_id or uctx.tenant_id
@@ -1338,6 +1338,9 @@ async def _dispatch_tool_calls(
         call_started = time.monotonic()
         partial_output: list[str] = [""]
         skipped_repeat = streak >= 2
+        # Set only once the call runs; a skipped, refused or hook-stopped call
+        # still returns it, so it starts unset.
+        speculative_verify_task: asyncio.Task[Any] | None = None
         from openprogram.runtime.permissions.execution import ToolExecution, current_execution, mark_started
 
         async def notify_started(call_id: str = str(tool_call.id)):
@@ -1486,7 +1489,7 @@ async def _dispatch_tool_calls(
 
             cache_session_id = "_default"
             try:
-                from openprogram.state.execution_facts import current_session_id
+                from openprogram.state.facts.execution import current_session_id
 
                 cache_session_id = current_session_id() or "_default"
             except Exception:

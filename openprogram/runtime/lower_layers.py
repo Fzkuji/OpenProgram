@@ -48,7 +48,8 @@ import sys
 from typing import Any
 
 from openprogram.host import runtime_facts as host_runtime_facts
-from openprogram.state import event_sink, execution_facts
+from openprogram.state import event_sink
+from openprogram.state.facts import execution as execution_facts
 from openprogram.state.store.current import register_current_store_resolver
 
 

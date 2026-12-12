@@ -62,8 +62,19 @@ function endWindowsTree(pid) {
   }
 }
 
+function signalPosix(pid, signal) {
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
 /**
- * Stop the worker before `current` moves. POSIX sends SIGTERM. Windows asks
+ * Stop the worker before `current` moves. POSIX sends SIGTERM first, then
+ * escalates to SIGKILL if the worker outlives `orderlyMs`. Windows asks
  * through `worker.stop` first, so checkpoints are written and the web server
  * closes, and ends the process tree only if it is still there after
  * `orderlyMs`. Throws when the worker outlives `waitMs`.
@@ -91,8 +102,13 @@ async function stopWorker(root, platform = process.platform, {
       fs.rmSync(path.join(state, "worker.stop"), { force: true });
     }
   } else {
-    process.kill(pid, "SIGTERM");
-    if (await waitFor(gone, waitMs, pollMs)) return;
+    const started = Date.now();
+    if (!signalPosix(pid, "SIGTERM")) return;
+    if (await waitFor(gone, orderlyMs, pollMs)) return;
+    if (signalPosix(pid, "SIGKILL")) {
+      store.appendRecoveryLog(root, `the worker (PID ${pid}) did not stop within ${orderlyMs} ms of SIGTERM and was ended`);
+    }
+    if (await waitFor(gone, Math.max(0, waitMs - (Date.now() - started)), pollMs)) return;
   }
   throw new Error("The background process did not stop, so nothing was changed.");
 }

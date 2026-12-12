@@ -161,7 +161,7 @@ def _place(store, session_id: str, cwd: Optional[str]) -> bool:
 
     A conversation the user put in a project, or one with a turn running,
     stays where it is. Whether it moved."""
-    from openprogram.state.execution_facts import turn_running
+    from openprogram.state.facts.execution import turn_running
     from openprogram.state.store.project import project_store as _projects
     from openprogram.state.store.project.relocate_node import record_move
     current = _projects.project_for_session(session_id)
@@ -178,7 +178,7 @@ def _place(store, session_id: str, cwd: Optional[str]) -> bool:
 
 def _default_agent_id() -> str:
     try:
-        from openprogram.state.execution_facts import agent_registry
+        from openprogram.state.facts.execution import agent_registry
         spec = agent_registry().get_default()
         if spec is not None:
             return spec.id

@@ -41,11 +41,11 @@ from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
     get_state_backend_adapter,
 )
-from openprogram.state.envelope import decrypt_bytes, encrypt_bytes
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes
 from openprogram.state.paths import get_run_state_path
 from openprogram.state.relational import configured_relational_dialect
-from openprogram.state.sandbox_volumes import get_sandbox_volume_store
-from openprogram.state.visual_sessions import (
+from openprogram.state.sandbox.volumes import get_sandbox_volume_store
+from openprogram.state.sandbox.visual_sessions import (
     VisualSessionStore,
     get_visual_session_store,
     hash_takeover_token,

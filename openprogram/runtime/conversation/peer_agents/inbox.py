@@ -120,6 +120,8 @@ def enqueue(
     dedup: bool = True,
     chain_ancestors: Optional[list[str]] = None,
     steer: Optional[dict[str, Any]] = None,
+    advance_head: Optional[bool] = None,
+    model_override: Optional[str] = None,
 ) -> str:
     """Queue a message for a busy target session.
 
@@ -194,6 +196,10 @@ def enqueue(
             "label": label,
             **({"chain_ancestors": list(chain_ancestors)} if chain_ancestors else {}),
             **({"steer": dict(steer)} if steer else {}),
+            # Decided by the sender at send time; delivery reads both back
+            # instead of re-deriving them from the target's later state.
+            **({"advance_head": bool(advance_head)} if advance_head is not None else {}),
+            **({"model_override": str(model_override)} if model_override else {}),
             **normalize_authority(authority or {}),
         })
         dropped = None

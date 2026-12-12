@@ -2226,8 +2226,8 @@ class MeshCoordinator:
         st = self.store()
         eff_limit = max(1, min(100, int(limit)))
 
-        from openprogram.state.dlp import get_dlp_engine
-        from openprogram.state.secret_removal import PIIRedactor, remove_secrets
+        from openprogram.state.safeguards.dlp import get_dlp_engine
+        from openprogram.state.secrets.removal import PIIRedactor, remove_secrets
 
         pii = PIIRedactor()
 

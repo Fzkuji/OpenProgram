@@ -136,7 +136,7 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
         try:
-            from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+            from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
 
             pin_store = get_extension_supply_chain_store()
             src_label = f"openprogram:{provider_id}"

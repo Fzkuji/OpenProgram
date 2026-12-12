@@ -32,16 +32,12 @@
    obvious. */
 
 .message.user {
-  padding-top: 18px;
-  padding-bottom: 4px;
+  padding-top: 6px;
+  padding-bottom: 6px;
   background: transparent;          /* the bubble carries the colour, not the row */
   display: flex;
   flex-direction: column;
   align-items: flex-end;            /* bubble sits on the right */
-}
-.chat-messages > .msg-slot:first-child .message.user,
-.chat-messages > .message.user:first-child {
-  padding-top: 4px;
 }
 .message.user .message-content {
   /* Bubble: rounded like the composer, clear background, hugs its content
@@ -126,9 +122,7 @@
 }
 
 .message.assistant {
-  --reply-gap: 16px;
-  padding-top: 8px;
-  padding-bottom: 14px;
+  --reply-gap: 22px;
   background: transparent;          /* no bubble — assistant text flows on the left */
 }
 /* Transcript turns run edge to edge in the column, so assistant text and
@@ -247,7 +241,7 @@
   padding-right: 0;
   /* Transcript and embedded cards share the same text size. */
   font-size: var(--fs-chat);
-  line-height: 1.65;
+  line-height: 1.7;
   color: var(--text-primary);
   text-autospace: normal;
   /* `break-word` only breaks at the *end* of an overflowing line, which
@@ -277,32 +271,33 @@
 .message-content code {
   font-family: var(--font-mono);
   font-size: 0.875em;
-  font-weight: 400;
   text-autospace: no-autospace;
-  /* Neutral high-contrast pill across all light and dark themes. */
-  background: color-mix(in srgb, var(--text-bright) 6%, transparent);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 8%, transparent);
-  color: var(--text-bright);
-  padding: 0.08em 0.38em;
-  border-radius: var(--radius-xs);
+  /* Cool periwinkle-blue inline code on a translucent navy-tinted pill,
+     distinct from brighter --md-link links so agent prose carries clear
+     colour hierarchy without enlarging line height. */
+  background: var(--md-code-bg);
+  border: 0;
+  color: var(--md-code-ink);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
   /* Inline code is one unbroken token by nature (paths, identifiers) —
      let it wrap rather than widen the column. `pre code` opts back out
      via the rule below, since the <pre> scrolls instead. */
   overflow-wrap: anywhere;
 }
-.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; font-weight: 400; overflow-wrap: inherit; }
+.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; overflow-wrap: inherit; }
 
 /* Fenced code block chrome (lib/chat/markdown/code-card.ts):
-   recessed surface, sticky header bar with language + Wrap / Copy controls,
-   and default horizontal scrolling (Wrap toggles soft wrapping). */
+   distinct elevated dark / calm light surface, sticky header bar with
+   language + Wrap / Copy controls, and default horizontal scrolling. */
 .md-rendered .md-code {
   position: relative;
-  --md-code-bg: light-dark(
-    color-mix(in srgb, var(--bg-secondary) 52%, var(--bg-primary)),
-    color-mix(in srgb, var(--bg-secondary) 92%, var(--bg-primary))
+  --md-code-card-bg: light-dark(
+    color-mix(in srgb, var(--bg-secondary) 60%, var(--bg-primary)),
+    color-mix(in srgb, var(--bg-tertiary) 62%, var(--bg-primary))
   );
-  background: var(--md-code-bg);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 11%, transparent);
+  background: var(--md-code-card-bg);
+  border: 0.5px solid color-mix(in srgb, var(--text-bright) 7%, transparent);
   border-radius: var(--radius-xl);
   overflow: clip;
 }
@@ -311,11 +306,11 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 10px 16px 14px;
+  padding: 8px 16px 16px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  line-height: 1.6;
+  line-height: 1.625;
   color: var(--text-primary);
   tab-size: 2;
   text-autospace: no-autospace;
@@ -332,7 +327,6 @@
   color: inherit;
   padding: 0;
   font-size: inherit;
-  font-weight: 400;
   overflow-wrap: normal;
 }
 .md-code-head {
@@ -342,10 +336,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 32px;
+  min-height: 30px;
   padding: 4px 8px 4px 14px;
-  background: var(--md-code-bg);
-  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 6%, transparent);
+  background: color-mix(in srgb, var(--text-bright) 2.5%, var(--md-code-card-bg));
+  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 5%, transparent);
   font-family: var(--font-sans);
   font-size: var(--fs-xs);
   color: var(--text-muted);
@@ -424,83 +418,78 @@
   transition: background var(--transition), color var(--transition);
 }
 .md-mermaid-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
-/* Reply block rhythm: prose follows classic editorial block flow so lead-in
-   sentences bond with their lists, headings create clear hierarchy, and
-   code cards / tables / quotes get generous breathing room. */
+/* The Claude app's reply spacing: same gap between any two blocks,
+   listened carefully by eye rather than stacked margins, with headings
+   half a gap higher above and a third of one tighter below. */
 .message.assistant .message-content {
-  color: color-mix(in srgb, var(--text-bright) 88%, var(--text-primary));
-  line-height: 1.68;
+  color: color-mix(in srgb, var(--text-bright) 78%, var(--text-primary));
+  line-height: 1.6;
 }
 .message-content .md-rendered {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--reply-gap);
 }
 .message-content .md-rendered > * { margin: 0; }
-.message-content .md-rendered > * + * { margin-top: var(--reply-gap); }
-.message.assistant .message-content .md-rendered > p + p { margin-top: 12px; }
-.message.assistant .message-content .md-rendered > p + :is(ul, ol) { margin-top: 8px; }
-.message.assistant .message-content .md-rendered > :is(ul, ol) + p { margin-top: 14px; }
-.message.assistant .message-content .md-rendered > :is(ul, ol) + :is(ul, ol) { margin-top: 12px; }
-.message.assistant .message-content .md-rendered > * + :is(.md-code, .md-table, .callout, blockquote) { margin-top: 16px; }
-.message.assistant .message-content .md-rendered > :is(.md-code, .md-table, .callout, blockquote) + * { margin-top: 16px; }
-.message.assistant .message-content .md-rendered > * + hr { margin-top: 20px; }
-.message.assistant .message-content .md-rendered > hr + * { margin-top: 20px; }
-.message.assistant .message-content .md-rendered > * + h1 { margin-top: 28px; }
-.message.assistant .message-content .md-rendered > h1 + * { margin-top: 10px; }
-.message.assistant .message-content .md-rendered > * + h2 { margin-top: 24px; }
-.message.assistant .message-content .md-rendered > h2 + * { margin-top: 8px; }
-.message.assistant .message-content .md-rendered > * + h3 { margin-top: 20px; }
-.message.assistant .message-content .md-rendered > h3 + * { margin-top: 6px; }
-.message.assistant .message-content .md-rendered > * + :is(h4, h5, h6) { margin-top: 16px; }
-.message.assistant .message-content .md-rendered > :is(h4, h5, h6) + * { margin-top: 6px; }
-.message.assistant .message-content .md-rendered > :is(h1, h2, h3) + :is(h2, h3, h4) { margin-top: 10px; }
+.message-content .md-rendered > :is(h1, h2, h3, h4, h5, h6) {
+  margin: calc(var(--reply-gap) / 2) 0 calc(var(--reply-gap) / -3);
+}
 .message-content .md-rendered > :first-child { margin-top: 0; }
 .message-content .md-rendered > :last-child { margin-bottom: 0; }
 .message-content p { margin: 0; }
 .message-content strong { font-weight: 600; color: var(--text-bright); }
 .message-content del { color: var(--text-muted); }
-/* Inside a quote, callout, or loose list item, blocks and nested headings keep clean spacing. */
-.message-content :is(blockquote, li) > * + :is(p, pre, .md-code, .md-table, blockquote, .callout, hr) { margin-top: 10px; }
+/* A gap only reads as the same gap when every block's box ends where its
+   ink does. */
+.chat-stream-body > .chat-text > .md-rendered > :is(p, ul, ol, h1, h2, h3, h4, h5, h6) {
+  text-box: trim-both cap alphabetic;
+  padding-block: 1.6px;
+}
+.chat-stream-body > .chat-text > .md-rendered > p:has(> code) { padding-block: 3.8px 6.1px; }
+/* Inside a quote, callout, or loose list item, blocks keep clean spacing. */
+.message-content :is(blockquote, li) > * + :is(p, pre, .md-code, .md-table, blockquote) { margin-top: var(--reply-gap); }
 .message-content .callout-content > * + * { margin-top: 10px; }
 .message-content .callout-content > :last-child { margin-bottom: 0; }
 .message-content :is(blockquote, li, .callout-content) :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 4px; }
 .message-content :is(blockquote, li, .callout-content) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
-.message-content ul, .message-content ol { padding-left: 22px; }
-.message-content li { padding-left: 4px; }
-.message-content li + li { margin-top: 6px; }
+.message-content ul, .message-content ol { padding-left: 32px; }
+.message-content li { padding-left: 8px; }
+.message-content li + li { margin-top: 4px; }
 /* Tailwind preflight strips list markers; chat markdown needs them back. */
 .message-content ul { list-style: disc; }
 .message-content ol { list-style: decimal; }
-.message-content ul ul { list-style: circle; }
+.message-content ul ul { list-style: disc; }
 .message-content ul ul ul { list-style: square; }
-.message-content li::marker { color: var(--text-muted); }
+.message-content li::marker { color: var(--text-secondary); }
 .message-content ul > li::marker { font-size: 0.7em; }
 .message-content li { margin: 0; }
-.message-content li > :is(ul, ol) { margin: 6px 0 0; }
-/* A task item's checkbox stands where its bullet would, aligned with sibling items. */
+.message-content li > :is(ul, ol) { margin: 4px 0 0; }
+/* A task item's checkbox stands where its bullet would, the text in line
+   with the other items' (as on GitHub and in the Claude app). */
 .message-content li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
 .message-content li > input[type="checkbox"]:first-child,
 .message-content li > p:first-child > input[type="checkbox"]:first-child {
-  width: 14px;
-  height: 14px;
-  margin: 0 6px 0 -20px;
-  vertical-align: -2px;
+  margin: 0 0.5em 0 -1.4em;
+  vertical-align: -0.1em;
   accent-color: var(--accent-blue);
 }
 .message-content li:has(> input[type="checkbox"]:checked:first-child, > p:first-child > input[type="checkbox"]:checked:first-child) {
   color: var(--text-muted);
   text-decoration: line-through;
 }
-/* Restrained transcript heading ladder (20 / 18 / 16 / 16 / 14 / 14px). */
-.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 600; line-height: 1.35; }
-.message-content h1 { font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.015em; }
-.message-content h2 { font-size: var(--fs-title); letter-spacing: -0.01em; }
+/* Headings, the Claude app's: bold (Tailwind's preflight drops it) at
+   22 / 18 / 16 / 16 / 14 / 14px. They were rem, which the 14px root
+   shrank to 19.25 / 15.75 / 14px. */
+.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 700; line-height: 1.4; }
+.message-content h1 { font-size: var(--fs-lg); }
+.message-content h2 { font-size: var(--fs-title); }
 .message-content :is(h3, h4) { font-size: var(--fs-md); }
-.message-content :is(h5, h6) { font-size: var(--fs-base); color: var(--text-secondary); }
+.message-content :is(h5, h6) { font-size: var(--fs-base); }
 .message-content a[href],
 .message-content a.md-file-link {
-  color: var(--accent-blue);
+  color: var(--md-link);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent-blue) 38%, transparent);
+  text-decoration-color: transparent;
   text-underline-offset: 3px;
   transition: text-decoration-color var(--motion-fast) var(--ease-standard);
 }
@@ -529,54 +518,50 @@
 .message-citation:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .message-citation-index { flex: none; color: var(--text-muted); }
 .message-citation-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.message-content blockquote {
-  margin: 0;
-  border-left: 2.5px solid color-mix(in srgb, var(--text-bright) 20%, transparent);
-  padding: 2px 0 2px 14px;
-  color: var(--text-secondary);
-}
-.message-content hr { margin: 0; border: 0; border-top: 0.5px solid color-mix(in srgb, var(--text-bright) 12%, transparent); }
-/* Console-framed tables: subtle outer hairline + tinted header band,
-   horizontal row dividers, and horizontal scrolling inside .md-table. */
-.message-content .md-table {
-  overflow-x: auto;
-  border-radius: var(--radius-xl);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 11%, transparent);
-  background: light-dark(
-    color-mix(in srgb, var(--bg-secondary) 40%, var(--bg-primary)),
-    color-mix(in srgb, var(--bg-secondary) 55%, var(--bg-primary))
-  );
-}
+.message-content blockquote { margin: 0 0 0 8px; border-left: 4px solid color-mix(in srgb, var(--text-bright) 10%, transparent); padding: 0 0 0 16px; color: var(--text-secondary); }
+.message-content hr { margin: 0 6px; border: 0; border-top: 0.5px solid var(--border); }
+/* Tables, the Codex app's: the full column wide, a hairline under each
+   row (a firmer one under the header, none under the last row), no grid
+   and no fills. The renderer wraps each table in .md-table, the scroll
+   container, so the table itself can span the column and still scroll
+   when its cells cannot fit. */
+.message-content .md-table { overflow-x: auto; }
 .message-content table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
   margin: 0;
   font-size: var(--fs-xs);
-  line-height: 1.55;
+  line-height: 1.71429;
 }
+/* With no rule on top, a table's visible top is its header text, inside
+   the cell padding; it gives that back (and, with no rule under the last
+   row, the bottom too) so the reply gap reads the same around a table as
+   around anything else. */
+.message-content .md-rendered > .md-table:not(:first-child) { margin-top: -9px; }
+.message-content .md-rendered > .md-table:not(:last-child) { margin-bottom: -13px; }
 .message-content th, .message-content td {
   border: 0;
-  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 8%, transparent);
-  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text-bright) 9%, transparent);
+  padding: 10px 8px;
   text-align: start;
-  vertical-align: top;
   /* The table scrolls, so cells keep their natural width instead of
      inheriting the bubble's mid-token breaking. */
   overflow-wrap: normal;
 }
 .message-content th {
-  background: color-mix(in srgb, var(--text-bright) 3.5%, transparent);
+  padding-block: 8px;
+  background: transparent;
   color: var(--text-bright);
   font-weight: 600;
-  line-height: 1.45;
-  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 12%, transparent);
+  line-height: 1.125rem;
+  border-bottom-color: color-mix(in srgb, var(--text-bright) 16%, transparent);
   /* A squeezed column never breaks a CJK heading between its characters
      ("宽表" stacked one per line); it still breaks at spaces. */
   word-break: keep-all;
 }
-.message-content td { background: var(--bg-primary); }
-.message-content tbody tr:hover td { background: color-mix(in srgb, var(--text-bright) 2.5%, var(--bg-primary)); }
+.message-content :is(th, td):first-child { padding-inline-start: 0; }
+.message-content :is(th, td):last-child { padding-inline-end: 0; }
 .message-content tbody tr:last-child td { border-bottom: 0; }
 .message-content :is(th, td)[align="center"] { text-align: center; }
 .message-content :is(th, td)[align="right"] { text-align: end; }
@@ -590,7 +575,7 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-bright) 8%, transparent);
   border-radius: var(--radius-xs);
   padding: 1px 0.3rem;
-  font-weight: 400;
+  font-weight: 500;
   overflow-wrap: normal;
 }
 /* Footnotes (marked-footnote): a small number in the text, and the notes
@@ -676,6 +661,7 @@
   width: 100%;
   max-width: 100%;
   padding: 4px;
+  border: 0;
   background: var(--bg-input);
   border-radius: 23px; /* shape: the editing bubble matches the composer */
   box-shadow: var(--composer-shadow);
@@ -842,7 +828,12 @@
 .bot-said .message.user .message-content,
 [data-bot-look] .message.user .message-content { background: var(--bot-said-bg); color: var(--text-primary); }
 /* The normal rows take the chat look while the view switches (use-bot-view-transition.ts). */
-[data-bot-look] .message.assistant .chat-stream-body > .chat-text { --reply-gap: 12px; padding: 10px 16px; line-height: 1.65; background: var(--bg-input); box-shadow: var(--composer-shadow); }
+[data-bot-look] .message.assistant .chat-stream-body > .chat-text { --reply-gap: 12px; padding: 10px 16px; line-height: 1.7; background: var(--bg-input); box-shadow: var(--composer-shadow); }
+/* A chat bubble keeps full line boxes; the normal view trims them. Padding
+   gives each trimmed block its line box back, so the rows land on the
+   bubbles' height. */
+[data-bot-look] .message.assistant .chat-stream-body > .chat-text > .md-rendered > :is(p, ul, ol) { padding-block: 0.486em; }
+[data-bot-look] .message.assistant .chat-stream-body > .chat-text > .md-rendered > :is(h1, h2, h3, h4, h5, h6) { padding-block: 0.336em; }
 [data-bot-look] .message.assistant { padding-block: 3px; }
 [data-bot-look] .message.assistant .chat-stream-body { gap: 0; }
 [data-bot-look] .message.assistant .chat-stream-body > .chat-text,

@@ -17,7 +17,7 @@ from openprogram.state.relational import (
     configured_relational_dialect,
     open_relational_store,
 )
-from openprogram.state.secret_removal import remove_secret_values, remove_secrets
+from openprogram.state.secrets.removal import remove_secret_values, remove_secrets
 
 DEFAULT_API_BASES: dict[str, str] = {
     "github_app": "https://api.github.com",

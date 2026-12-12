@@ -24,7 +24,7 @@ from openprogram.state.backend_adapter import (
     LocalSQLiteStateAdapter,
     reset_state_backend_adapter,
 )
-from openprogram.state.secret_vault import SecretVaultStore, reset_secret_vault
+from openprogram.state.secrets.vault import SecretVaultStore, reset_secret_vault
 
 
 @pytest.fixture(autouse=True)
@@ -220,7 +220,7 @@ def test_sandbox_manager_zero_secret_execution(tmp_path: Path, monkeypatch: pyte
     vault = SecretVaultStore(tmp_path / "vault.db", state_dir=tmp_path)
     real_secret = "sk-live-vault-secret-xyz987654"
     vault.set_secret("workspace", "ws-zero", "MY_SECRET", real_secret)
-    monkeypatch.setattr("openprogram.state.secret_vault.get_secret_vault", lambda: vault)
+    monkeypatch.setattr("openprogram.state.secrets.vault.get_secret_vault", lambda: vault)
 
     mgr = SandboxManager(
         tmp_path / "sbx.db",

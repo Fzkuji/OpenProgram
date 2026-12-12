@@ -38,10 +38,7 @@ _log = logging.getLogger(__name__)
 @contextmanager
 def _job_operation_deadline():
     """Bind one provider request to the claimed job's remaining time."""
-    from openprogram.state.execution_facts import (
-        current_job_operation_timeout,
-        record_current_job_activity,
-    )
+    from openprogram.state.facts.execution import current_job_operation_timeout, record_current_job_activity
     from openprogram.models.providers.http_transport.deadline import (
         get_deadline,
         reset_deadline,

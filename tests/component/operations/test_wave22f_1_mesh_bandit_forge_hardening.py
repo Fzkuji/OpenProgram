@@ -429,10 +429,10 @@ def test_wave22f1_forge_ssrf_dlp_cache_signatures_and_webhook_hardening(
     from openprogram.operations.forge.github_app import GitHubAppClient, _GLOBAL_TOKEN_CACHE, _GLOBAL_TOKEN_LOCK
     from openprogram.operations.forge_plane import ForgeControlPlaneService
     from openprogram.operations.pr_watchdog import reset_pr_watchdog_service
-    from openprogram.state import dlp as _dlp_mod
-    from openprogram.state.dlp import DLPPolicy, DLPPolicyEngine
+    from openprogram.state.safeguards import dlp as _dlp_mod
+    from openprogram.state.safeguards.dlp import DLPPolicy, DLPPolicyEngine
     from openprogram.state.forge_connections import reset_forge_connection_store
-    from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 
     reset_secret_vault()
     reset_forge_connection_store()

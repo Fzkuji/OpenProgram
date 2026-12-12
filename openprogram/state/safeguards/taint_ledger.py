@@ -19,7 +19,7 @@ from openprogram.state.relational import (
     configured_relational_dialect,
     open_relational_store,
 )
-from openprogram.state.secret_removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
+from openprogram.state.secrets.removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
 
 _log = logging.getLogger(__name__)
 
@@ -796,7 +796,7 @@ class TaintLedgerStore:
         return out
 
     def purge_workspace(self, workspace_id: str, *, dry_run: bool = False) -> dict[str, int]:
-        """GDPR purge of workspace session taint labels and workspace-scoped taint policies."""
+        """Purge workspace session taint labels and workspace-scoped taint policies."""
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError("workspace_id is required")

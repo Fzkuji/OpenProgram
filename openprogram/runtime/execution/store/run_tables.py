@@ -628,6 +628,11 @@ class RunTables:
         self.lock = threading.RLock()
         self.handle = TableHandle(self)
         self.stored: dict[str, dict[tuple, dict]] = {table: {} for table in TABLES}
+        #: How many times each table's rows have been written or removed, so
+        #: an answer worked out from a table can be kept until it changes
+        #: (``conversation_scope``). Every row change goes through ``_link``
+        #: or ``_unlink``.
+        self.changes: dict[str, int] = {table: 0 for table in TABLES}
         self._lookup: dict[str, dict[str, dict[Any, set[tuple]]]] = {
             table: {column: {} for column in spec.lookups} for table, spec in TABLES.items()
         }
@@ -793,6 +798,7 @@ class RunTables:
 
     def _link(self, table: str, key: tuple, row: dict) -> None:
         self.stored[table][key] = row
+        self.changes[table] += 1
         for column, index in self._lookup[table].items():
             index.setdefault(row[column], set()).add(key)
         for columns, seen in self._unique[table].items():
@@ -804,6 +810,7 @@ class RunTables:
         row = self.stored[table].pop(key, None)
         if row is None:
             return None
+        self.changes[table] += 1
         for column, index in self._lookup[table].items():
             holders = index.get(row[column])
             if holders is not None:

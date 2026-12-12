@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Sequence
 
-from openprogram.state.dlp import DLPPolicy, DLPPolicyEngine
+from openprogram.state.safeguards.dlp import DLPPolicy, DLPPolicyEngine
 
 
 @dataclass(slots=True)

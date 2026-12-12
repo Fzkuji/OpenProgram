@@ -63,23 +63,49 @@ test("mermaid toggle still sits directly before .md-code-copy when .md-code-wrap
   host.remove();
 });
 
-test("chat CSS contracts: scrollable code cards, neutral inline code, callout spacing, thinking markdown, and light-theme contrast", () => {
+test("chat CSS contracts: scrollable code cards, neutral inline code, callout spacing, thinking markdown, typography, flat user card, and light-theme contrast", () => {
   const bubbles = readWeb("app/styles/chat/messages/bubbles.css");
   const execution = readWeb("app/styles/chat/execution/execution-strip.css");
   const taskBlock = readWeb("app/styles/chat/execution/task-block.css");
   const fileLinks = readWeb("app/styles/chat/messages/file-links.css");
   const syntax = readWeb("app/styles/base/syntax.css");
+  const documentCss = readWeb("app/styles/base/document.css");
+  const typeCss = readWeb("app/styles/design/type.css");
+  const tailwindCss = readWeb("app/styles/design/tailwind.css");
+  const fontStacks = readWeb("lib/prefs/appearance/font-stacks.ts");
   const thinkingTranslate = readWeb("components/chat/messages/execution/thinking-translate.tsx");
+
+  const colorCss = readWeb("app/styles/design/color.css");
+
+  assert.match(colorCss, /--md-code-ink:\s*light-dark\(/);
+  assert.match(colorCss, /--md-code-bg:\s*light-dark\(/);
+  assert.match(colorCss, /--md-link:\s*light-dark\(/);
+
+  assert.match(fontStacks, /export const DEFAULT_FONT:\s*FontKey\s*=\s*"system";/);
+  assert.match(typeCss, /--font-sans:[^;]*-apple-system/);
+  assert.match(typeCss, /--font-sans:[^;]*'PingFang SC'/);
+  assert.match(typeCss, /--font-mono:[^;]*'Geist Mono Variable'/);
+  assert.match(tailwindCss, /--font-sans:[^;]*-apple-system/);
+  assert.match(tailwindCss, /--font-sans:[^;]*"PingFang SC"/);
+  assert.match(tailwindCss, /--font-mono:[^;]*"Geist Mono Variable"/);
+  assert.match(documentCss, /html\[data-tabular-nums="on"\]/);
+  assert.doesNotMatch(documentCss, /html:not\(\[data-tabular-nums="off"\]\)/);
+  assert.match(documentCss, /font-optical-sizing:\s*auto;/);
+
+  const userRowRule = bubbles.match(/\.message\.user\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(userRowRule, /align-items:\s*flex-end;/);
+  const userCardRule = bubbles.match(/\.message\.user \.message-content\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(userCardRule, /box-shadow:\s*var\(--composer-shadow\);/);
+  assert.match(userCardRule, /width:\s*fit-content;/);
+  assert.match(userCardRule, /max-width:\s*75%;/);
 
   assert.match(
     bubbles,
-    /\.message\.assistant \.message-content\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--text-bright\)\s*88%,\s*var\(--text-primary\)\);/s,
+    /\.message\.assistant \.message-content\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--text-bright\)\s*78%,\s*var\(--text-primary\)\);[^}]*line-height:\s*1\.6;/s,
   );
-  assert.match(bubbles, /\.message-content \.md-rendered\s*\{\s*display:\s*block;\s*\}/);
-  assert.match(
-    bubbles,
-    /\.message\.assistant \.message-content \.md-rendered > p \+ :is\(ul, ol\)\s*\{\s*margin-top:\s*8px;\s*\}/,
-  );
+  assert.match(bubbles, /\.message-content ul ul\s*\{\s*list-style:\s*disc;\s*\}/);
+  assert.match(bubbles, /\.message-content a\[href\][^{]*\{\s*[^}]*color:\s*var\(--md-link\);[^}]*text-decoration-color:\s*transparent;/s);
+  assert.match(bubbles, /\.message-content \.md-rendered\s*\{\s*display:\s*grid;/);
 
   const codeCardRule = bubbles.match(/\.md-rendered \.md-code\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(codeCardRule, /border-radius:\s*var\(--radius-xl\);/);
@@ -90,29 +116,40 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   assert.match(bubbles, /\.md-rendered \.md-code\[data-wrap="true"\] pre\s*\{[^}]*white-space:\s*pre-wrap;/s);
 
   const tableRule = bubbles.match(/\.message-content \.md-table\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(tableRule, /border-radius:\s*var\(--radius-xl\);/);
+  assert.match(tableRule, /overflow-x:\s*auto;/);
   const tableElRule = bubbles.match(/\.message-content table\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(tableElRule, /font-size:\s*var\(--fs-xs\);/);
 
   const inlineCodeRule = bubbles.match(/\.message-content code\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.doesNotMatch(inlineCodeRule, /--accent-red/);
+  assert.match(inlineCodeRule, /color:\s*var\(--md-code-ink\);/);
+  assert.match(inlineCodeRule, /background:\s*var\(--md-code-bg\);/);
+  assert.match(inlineCodeRule, /border:\s*0;/);
   assert.match(inlineCodeRule, /font-size:\s*0\.875em;/);
-  assert.match(inlineCodeRule, /font-weight:\s*400;/);
 
   const toggleRule = execution.match(/\.tl-toggle\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(toggleRule, /font-size:\s*var\(--fs-chat\);/);
   const tbHeadRule = taskBlock.match(/\.tb-head\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(tbHeadRule, /font-size:\s*var\(--fs-chat\);/);
 
+  const iconInnerRule = execution.match(/\.tl-step-icon > div\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(iconInnerRule, /filter:\s*saturate\(0\.18\);/);
+  assert.match(execution, /\.tl-step-icon\.is-running > div,\s*\.tl-step-icon\.is-error > div\s*\{[^}]*filter:\s*none;/s);
+
+  const stepTargetRule = execution.match(/\.tl-step-target\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(stepTargetRule, /padding:\s*0;/);
+  assert.match(stepTargetRule, /background:\s*transparent;/);
+
   assert.match(bubbles, /\.message-content \.callout-content > \* \+ \*\s*\{[^}]*margin-top:\s*10px;/s);
   assert.match(execution, /\.tl-step-body \.chat-text\b/);
   const stepBodyRule = execution.match(/\.tl-step-body\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(stepBodyRule, /background:\s*transparent;/);
-  assert.match(stepBodyRule, /border-left:\s*2px solid\b/);
+  assert.match(stepBodyRule, /border-left:\s*1\.5px solid\b/);
   assert.match(execution, /\.tl-step-body:has\(> \.tl-mcp-app\)\s*\{[^}]*border:\s*0\.5px solid\b/s);
   assert.doesNotMatch(thinkingTranslate, /\btitle=/);
 
   assert.doesNotMatch(fileLinks, /var\(--accent\)/);
+  assert.match(fileLinks, /text-decoration-color:\s*transparent;/);
   assert.match(syntax, /\.hljs-name,\s*\.hljs-tag\b/);
 
   for (const theme of ["light", "beige-light", "custom-light", "vivid-light"]) {

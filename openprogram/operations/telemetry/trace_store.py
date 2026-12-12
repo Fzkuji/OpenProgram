@@ -12,7 +12,7 @@ import time
 import uuid
 
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
-from openprogram.state.secret_removal import remove_secret_values, remove_secrets
+from openprogram.state.secrets.removal import remove_secret_values, remove_secrets
 from openprogram.state.paths import get_state_dir
 from openprogram.state.trace_context import current_trace_context
 

@@ -165,7 +165,7 @@ def install_bench(monkeypatch, tmp_path: Path, wire: str, tools: list[AgentTool]
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime as D
     from openprogram.runtime.conversation.turn_runtime import loop_runner
-    from openprogram.state.execution_facts import agent_registry
+    from openprogram.state.facts.execution import agent_registry
 
     db = SessionDB(tmp_path / "sessions-git")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)

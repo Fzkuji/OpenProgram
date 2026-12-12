@@ -997,7 +997,7 @@ def provider_retry_attempts(default_attempts: int) -> int:
         context = request_context()
         if context is not None and context.goal_id:
             return 1
-        from openprogram.state.execution_facts import current_job_resource_context
+        from openprogram.state.facts.execution import current_job_resource_context
         if current_job_resource_context() is not None:
             return 1
     except Exception:
@@ -1075,7 +1075,7 @@ class BudgetedRequest:
             model=model,
         )
         try:
-            from openprogram.state.execution_facts import current_job_resource_context
+            from openprogram.state.facts.execution import current_job_resource_context
             bound = current_job_resource_context()
         except Exception:
             bound = None

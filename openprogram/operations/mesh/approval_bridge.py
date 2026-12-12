@@ -40,7 +40,7 @@ def _scrub_wait_summary(text: str, workspace_id: str | None = None) -> str:
     if not raw:
         return ""
     try:
-        from openprogram.state.dlp import get_dlp_engine
+        from openprogram.state.safeguards.dlp import get_dlp_engine
 
         dec = get_dlp_engine().scrub_text(raw, workspace_id=workspace_id or "default")
         clean = str(getattr(dec, "sanitized_text", "") or raw)

@@ -180,7 +180,7 @@ class FileTokenStorage(TokenStorage):
     # -- internals ----------------------------------------------------
     @staticmethod
     def _decode_bytes(raw: bytes | str, *, state_dir: Path) -> Optional[dict]:
-        from openprogram.state.envelope import decrypt_bytes, is_envelope
+        from openprogram.state.secrets.envelope import decrypt_bytes, is_envelope
 
         text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
         parsed = json.loads(text)
@@ -190,7 +190,7 @@ class FileTokenStorage(TokenStorage):
 
     @staticmethod
     def _encode_bytes(data: dict, *, state_dir: Path) -> bytes:
-        from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+        from openprogram.state.secrets.envelope import encrypt_bytes, encrypt_secrets_enabled
 
         plain = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
         if encrypt_secrets_enabled():
@@ -199,7 +199,7 @@ class FileTokenStorage(TokenStorage):
         return plain
 
     def _read(self) -> Optional[dict]:
-        from openprogram.state.envelope import EnvelopeDecryptionError
+        from openprogram.state.secrets.envelope import EnvelopeDecryptionError
         from openprogram.state.paths import get_state_dir
 
         try:
@@ -213,7 +213,7 @@ class FileTokenStorage(TokenStorage):
             return None
 
     def _update(self, mutator) -> None:
-        from openprogram.state.envelope import EnvelopeDecryptionError
+        from openprogram.state.secrets.envelope import EnvelopeDecryptionError
         from openprogram.state.private_files import _private_atomic_update
         from openprogram.state.paths import get_state_dir
 

@@ -90,7 +90,7 @@ def claude_app_dirs() -> list[Path]:
     and macOS isolated), newest-active set first."""
     if os.environ.get("CLAUDE_APP_DIR"):
         return [Path(os.environ["CLAUDE_APP_DIR"])]
-    from openprogram.state import model_facts
+    from openprogram.state.facts import model as model_facts
 
     found = model_facts.claude_app_dirs()
     if found:

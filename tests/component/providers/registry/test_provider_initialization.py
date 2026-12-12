@@ -284,7 +284,7 @@ def test_failed_initialization_does_not_retain_original_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from openprogram.models.providers.catalog import initialization
-    from openprogram.state import secret_removal
+    from openprogram.state.secrets import removal as secret_removal
 
     monkeypatch.setattr(
         initialization,

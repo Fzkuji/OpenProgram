@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from openprogram.state.secret_removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
+from openprogram.state.secrets.removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
 
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _PLACEHOLDER = re.compile(r"\[\[(?:SECRET|EMAIL)_\d+\]\]")

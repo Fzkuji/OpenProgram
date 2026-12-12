@@ -23,7 +23,7 @@ def _iso_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from openprogram.state.audit_chain import reset_audit_chain_store
     from openprogram.state.backend_adapter import reset_state_backend_adapter
     from openprogram.state.session_collab import reset_session_collab_store
-    from openprogram.state.visual_sessions import reset_visual_session_store
+    from openprogram.state.sandbox.visual_sessions import reset_visual_session_store
 
     monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(paths, "_root_mode_checked", set())
@@ -79,8 +79,8 @@ def test_wave22f2_visual_ws_scope_actor_gate_phishing_dns_ssrf_dlp_and_cdp(
     from openprogram.interfaces.server.routes.execution import visual_sessions as _routes_vis
     from openprogram.operations.visual_session_manager import get_visual_session_manager
     from openprogram.programs.tools.computer_use import sandbox_visual
-    from openprogram.state import dlp as _dlp_mod
-    from openprogram.state.dlp import DLPPolicy, DLPPolicyEngine
+    from openprogram.state.safeguards import dlp as _dlp_mod
+    from openprogram.state.safeguards.dlp import DLPPolicy, DLPPolicyEngine
 
     client = _wrap(_routes_vis.register, auth)
     owner_hdrs = {"Origin": "http://127.0.0.1:18100", "Authorization": f"Bearer {auth.token}"}
@@ -211,8 +211,8 @@ def test_wave22f2_collab_quorum_role_spoof_lease_hijack_and_invite_downgrade(
     from openprogram.runtime.execution.attempts import AttemptStore
     from openprogram.runtime.execution.model import CapabilitySet
     from openprogram.runtime.permissions.approvals.quorum import QuorumApprovalEvaluator
-    from openprogram.state import dlp as _dlp_mod
-    from openprogram.state.dlp import DLPPolicy, DLPPolicyEngine
+    from openprogram.state.safeguards import dlp as _dlp_mod
+    from openprogram.state.safeguards.dlp import DLPPolicy, DLPPolicyEngine
     from openprogram.state.session_collab import get_session_collab_store
 
     client = _wrap(_routes_collab.register, auth)

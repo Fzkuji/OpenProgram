@@ -29,7 +29,7 @@ from openprogram.operations.telemetry.trace_store import (
 from openprogram.runtime.evals.store import EvalStore, get_eval_store, reset_eval_store
 from openprogram.runtime.events import create_event_bus, make_event
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
-from openprogram.state.dlp import (
+from openprogram.state.safeguards.dlp import (
     AnomalyDetector,
     DLPPolicy,
     DLPPolicyEngine,

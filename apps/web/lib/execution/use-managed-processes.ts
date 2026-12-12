@@ -11,6 +11,9 @@ import { useChanged } from "../net/ws/changes";
 type ProcessList = { sessionId: string; items: ManagedProcess[]; calls: ActiveToolCall[]; spawns: AgentCall[] };
 const NONE: ProcessList = { sessionId: "", items: [], calls: [], spawns: [] };
 
+/** The least time between the starts of two reads a run's notices ask for. */
+const READ_SPACING_MS = 500;
+
 /** One read of an open program: its record and the output it kept. */
 type ProgramDetail = { process: ManagedProcess; output: string };
 
@@ -45,11 +48,25 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
     let pending: Promise<boolean> | null = null;
     let dirty = false;
     let failures = 0;
+    let startedReadAt = -Infinity;
+    let spaced: ReturnType<typeof setTimeout> | undefined;
+    // A run tells of every step it takes, many a second, and each read costs
+    // the Worker a pass over the conversation's runs: the reads those notices
+    // ask for start at least READ_SPACING_MS apart, the last one always made.
+    const pollSpaced = () => {
+      if (disposed || spaced !== undefined) return;
+      const wait = startedReadAt + READ_SPACING_MS - performance.now();
+      if (wait <= 0) { void poll(); return; }
+      spaced = setTimeout(() => { spaced = undefined; void poll(); }, wait);
+    };
     const poll = (): Promise<boolean> => {
       if (disposed || document.visibilityState === "hidden") return Promise.resolve(false);
       if (pending) { dirty = true; return pending; }
       dirty = false;
       clearTimeout(timer);
+      clearTimeout(spaced);
+      spaced = undefined;
+      startedReadAt = performance.now();
       pending = (async () => {
         controller = new AbortController();
         const startedAt = activityReadStart();
@@ -93,7 +110,7 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
           pending = null;
           // A change that came during the read is read at once; only a read
           // that failed comes back on its own, a little later each time.
-          if (!disposed && dirty) queueMicrotask(() => { void poll(); });
+          if (!disposed && dirty) queueMicrotask(pollSpaced);
           else if (!disposed && failures) timer = setTimeout(poll, Math.min(30000, 1000 * 2 ** failures));
         }
       })();
@@ -101,11 +118,12 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
     };
     refreshRef.current = poll;
     const onUpdate = () => { void poll(); };
+    const onRunUpdate = () => { pollSpaced(); };
     const unsubscribe = useSessionStore.subscribe((state, previous) => {
       if (state.wsStatus === "open" && previous.wsStatus !== "open") onUpdate();
     });
-    window.addEventListener("op:execution-update", onUpdate);
-    window.addEventListener("op:job-status", onUpdate);
+    window.addEventListener("op:execution-update", onRunUpdate);
+    window.addEventListener("op:job-status", onRunUpdate);
     window.addEventListener("online", onUpdate);
     window.addEventListener("focus", onUpdate);
     document.addEventListener("visibilitychange", onUpdate);
@@ -115,9 +133,10 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
       refreshRef.current = () => Promise.resolve(false);
       controller?.abort();
       clearTimeout(timer);
+      clearTimeout(spaced);
       unsubscribe();
-      window.removeEventListener("op:execution-update", onUpdate);
-      window.removeEventListener("op:job-status", onUpdate);
+      window.removeEventListener("op:execution-update", onRunUpdate);
+      window.removeEventListener("op:job-status", onRunUpdate);
       window.removeEventListener("online", onUpdate);
       window.removeEventListener("focus", onUpdate);
       document.removeEventListener("visibilitychange", onUpdate);

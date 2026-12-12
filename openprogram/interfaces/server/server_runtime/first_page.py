@@ -1,0 +1,49 @@
+"""When this start's first page has what it asked for.
+
+Background warm-up (provider SDK imports, harness scans, update checks)
+used to begin a fixed 1.5 s after the Worker was ready, which is when a
+window is fetching its files, opening its socket and loading its first
+conversation: the warm-up's imports and scans took the interpreter from
+those requests. It now waits until a page has loaded its conversation
+list or a conversation, then a short settle, and starts anyway after
+``FALLBACK_SECONDS`` so a Worker nobody opens still warms.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+#: The socket actions a page sends while it draws its first screen.
+ACTIONS = frozenset({"list_sessions", "load_session"})
+#: Warm-up starts this long after a Worker nobody has opened became ready.
+FALLBACK_SECONDS = 20.0
+#: Left for the page's remaining first reads once its list has arrived.
+SETTLE_SECONDS = 2.0
+
+_served = threading.Event()
+
+
+def mark() -> None:
+    """A page's first-screen action has been answered."""
+    _served.set()
+
+
+def served() -> bool:
+    return _served.is_set()
+
+
+def reset() -> None:
+    """Forget the mark (tests)."""
+    _served.clear()
+
+
+def wait(timeout: float = FALLBACK_SECONDS, settle: float = SETTLE_SECONDS) -> bool:
+    """Block until the first page is served and settled, or ``timeout``.
+
+    Returns whether a page was served. For threads; the event loop uses
+    :func:`served` with its own sleeps.
+    """
+    if not _served.wait(timeout):
+        return False
+    time.sleep(settle)
+    return True

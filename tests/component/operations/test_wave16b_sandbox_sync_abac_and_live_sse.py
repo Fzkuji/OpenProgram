@@ -40,12 +40,12 @@ from openprogram.state.backend_adapter import (
     LocalSQLiteStateAdapter,
     reset_state_backend_adapter,
 )
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.live_events import (
     LiveEventBus,
     reset_live_event_bus,
 )
-from openprogram.state.secret_vault import reset_secret_vault
+from openprogram.state.secrets.vault import reset_secret_vault
 
 
 def _auth_state() -> OwnerAuthState:

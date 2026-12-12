@@ -30,8 +30,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.state import config as user_config, preferences, sandbox_settings, setting_rules
-from openprogram.state import model_facts
+from openprogram.state import config as user_config, preferences
+from openprogram.state.sandbox import settings as sandbox_settings
+from openprogram.state.facts import setting_rules
+from openprogram.state.facts import model as model_facts
 
 _log = logging.getLogger(__name__)
 
@@ -113,7 +115,7 @@ def _search_choices() -> list[str]:
     no Programs loaded, or a failing provider, it degrades to just ``auto``
     rather than breaking the whole settings read."""
     try:
-        from openprogram.state.program_facts import web_search_provider_names
+        from openprogram.state.facts.program import web_search_provider_names
         return ["auto"] + [n for n in web_search_provider_names() if n]
     except Exception:
         return ["auto"]
@@ -1315,7 +1317,7 @@ def get_settings(
     # the user hasn't disabled it. Keyed ``tools.disabled.<name>`` so
     # set_setting can flip membership of ``tools.disabled``.
     try:
-        from openprogram.state.program_facts import agent_tool_names
+        from openprogram.state.facts.program import agent_tool_names
         disabled = set((cfg.get("tools", {}) or {}).get("disabled", []) or [])
         for name in sorted(agent_tool_names()):
             rows.append({

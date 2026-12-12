@@ -18,7 +18,7 @@ from dataclasses import replace
 from openprogram.host.backend.base import Backend, RunResult, decode_maybe
 from openprogram.host.backend.process import run_command
 from openprogram.host import sandbox as _sandbox
-from openprogram.state import sandbox_settings
+from openprogram.state.sandbox import settings as sandbox_settings
 from openprogram.host._platform.process_ownership import ProcessTreeOwner, no_window_creation_flags
 from openprogram.host._platform import command_shell
 from openprogram.host._platform.terminal import git_bash_invocation, powershell_invocation

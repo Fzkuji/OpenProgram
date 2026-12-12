@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from openprogram.state.oauth21_store import (
+from openprogram.state.protocols.oauth21 import (
     AUTH_CODE_TTL_S,
     OAuth21Error,
     get_oauth21_store,

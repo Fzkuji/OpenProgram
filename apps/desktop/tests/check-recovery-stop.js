@@ -112,12 +112,55 @@ async function checkPosixStillSignals() {
   assert.equal(fs.existsSync(stopFile(root)), false, "the file is the Windows route only");
 }
 
+async function checkPosixWorkerThatIgnoresSigtermIsKilled() {
+  const root = temporaryRoot();
+  const signals = [];
+  const realKill = process.kill;
+  let alive = true;
+  const started = Date.now();
+  process.kill = (pid, signal) => {
+    signals.push([pid, signal, Date.now() - started]);
+    if (signal === "SIGKILL") alive = false;
+    return true;
+  };
+  try {
+    await recovery.stopWorker(root, "darwin", {
+      isAlive: () => alive, endTree: () => assert.fail("no taskkill"),
+      orderlyMs: 120, waitMs: 2_000, pollMs: 5,
+    });
+  } finally {
+    process.kill = realKill;
+  }
+  assert.equal(signals.length, 2);
+  assert.deepEqual([signals[0][0], signals[0][1]], [PID, "SIGTERM"]);
+  assert.deepEqual([signals[1][0], signals[1][1]], [PID, "SIGKILL"]);
+  assert.ok(signals[1][2] >= 100, `SIGKILL waits for orderlyMs (sent after ${signals[1][2]} ms)`);
+  assert.match(fs.readFileSync(path.join(root, "recovery.log"), "utf8"), /PID 4242\) did not stop within 120 ms of SIGTERM/);
+}
+
+async function checkPosixEsrchMeansAlreadyGone() {
+  const root = temporaryRoot();
+  const realKill = process.kill;
+  process.kill = () => {
+    const error = new Error("No such process");
+    error.code = "ESRCH";
+    throw error;
+  };
+  try {
+    await recovery.stopWorker(root, "darwin", { isAlive: () => true, pollMs: 5 });
+  } finally {
+    process.kill = realKill;
+  }
+}
+
 (async () => {
   await checkAnOrderlyWindowsStopKillsNothing();
   await checkAWindowsWorkerThatIgnoresTheRequestIsEnded();
   await checkAWindowsWorkerThatSurvivesChangesNothing();
   await checkNoWorkerMeansNothingToDo();
   await checkPosixStillSignals();
+  await checkPosixWorkerThatIgnoresSigtermIsKilled();
+  await checkPosixEsrchMeansAlreadyGone();
   console.log("recovery stop ok");
 })().catch((error) => {
   console.error(error);

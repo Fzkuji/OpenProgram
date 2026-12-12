@@ -5,7 +5,7 @@ credential helper's error (``models.auth``), a failed attempt's stored error
 (``runtime.execution``) and the support bundle (``operations.diagnostics``),
 so it lives with the credentials, the lowest of them.
 
-Builds on :func:`openprogram.state.secret_removal.remove_secret_values`,
+Builds on :func:`openprogram.state.secrets.removal.remove_secret_values`,
 the recursive scrubber the provider recorder already trusts, so the support
 bundle, credential-helper errors and recordings cannot drift into
 disagreeing about what counts as a secret. Two gaps in it matter here and
@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from openprogram.state.secret_removal import PLACEHOLDER, SECRET_FIELD_NAMES, remove_secret_values
+from openprogram.state.secrets.removal import PLACEHOLDER, SECRET_FIELD_NAMES, remove_secret_values
 
 # Substring-matched against a lowercased mapping key, to catch the
 # compound names (``openai_api_key``, ``github_token``) that the

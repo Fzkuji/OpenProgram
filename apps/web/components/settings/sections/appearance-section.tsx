@@ -33,7 +33,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { SettingsPage, SettingsRow, SettingsSection } from "../settings-ui";
 import { SettingsDropdown, type DropdownOption } from "./general-section";
 
-const FONT_OPTIONS: FontKey[] = ["system", "inter", "serif", "mono"];
+const FONT_OPTIONS: FontKey[] = ["system", "google-sans", "inter", "serif", "mono"];
 
 const FONT_SELECT_OPTIONS: DropdownOption<FontKey>[] = FONT_OPTIONS.map((font) => ({
   value: font,

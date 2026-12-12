@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import weakref
 from contextlib import closing
 from typing import Any
 
@@ -41,6 +42,27 @@ def _caller_hint_of(execution_id: str, payload_json: str) -> Any:
     return hint
 
 
+#: The tables a scope is worked out from.
+_SCOPE_TABLES = ("executions", "execution_inputs", "execution_agent_turn_inputs")
+#: Each store's last answer per conversation, with the tables' change counts
+#: it was worked out at. A window reads a conversation's resources and
+#: programs again on every notice, and each read copied and sorted every row
+#: of the three tables; between two changes to them the answer is the same.
+#: An answer that read a session graph is not kept: a graph still grows.
+_scopes: "weakref.WeakKeyDictionary[Any, dict[str, tuple[tuple[int, ...], tuple, dict]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SCOPES_KEPT = 256
+
+
+def _scope_stamp(tables: Any) -> tuple[int, ...] | None:
+    changes = getattr(tables, "changes", None)
+    if changes is None:
+        return None
+    with tables.lock:
+        return tuple(changes[table] for table in _SCOPE_TABLES)
+
+
 def conversation_execution_scope(store: Any, session_id: str, *, consulted: set[str] | None = None):
     """Include direct runs, exact called Jobs and descendants, never whole target sessions.
 
@@ -50,10 +72,37 @@ def conversation_execution_scope(store: Any, session_id: str, *, consulted: set[
     collects the sessions whose graph was read, for callers that reuse the
     answer.
     """
+    tables = store.tables
+    tables.ensure_session(session_id)
+    # Read before the rows are: a change while the answer is worked out
+    # leaves it under an older count, and the next call works it out again.
+    stamp = _scope_stamp(tables)
+    if stamp is not None:
+        try:
+            kept = _scopes[tables].get(session_id)
+        except (KeyError, TypeError):
+            kept = None
+        if kept is not None and kept[0] == stamp:
+            return kept[1], dict(kept[2])
+    read: set[str] = set()
+    executions, parents = _work_out_scope(store, session_id, read)
+    if consulted is not None:
+        consulted.update(read)
+    if stamp is not None and not read:
+        try:
+            held = _scopes.setdefault(tables, {})
+            if len(held) >= _SCOPES_KEPT and session_id not in held:
+                held.clear()
+            held[session_id] = (stamp, executions, dict(parents))
+        except TypeError:  # a store whose tables cannot be weakly referenced
+            pass
+    return executions, parents
+
+
+def _work_out_scope(store: Any, session_id: str, consulted: set[str]):
     from .admission_input.job_input import JobAgentInputV1
     from .store import ExecutionConflict
 
-    store.tables.ensure_session(session_id)
     with closing(store._connect()) as connection, store.tables.lock:
         executions = {row["execution_id"]: store._record(row) for row in connection.rows(
             "executions", order=("-created_at", "execution_id"),
@@ -97,8 +146,7 @@ def conversation_execution_scope(store: Any, session_id: str, *, consulted: set[
                 found.update(owners)
                 continue
             if sid not in graphs:
-                if consulted is not None:
-                    consulted.add(sid)
+                consulted.add(sid)
                 from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
 

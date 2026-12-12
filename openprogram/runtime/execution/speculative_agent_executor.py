@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 from openprogram.runtime.execution.speculative_search import BranchExecutionResult
 from openprogram.runtime.execution.trajectory import redact_secrets
-from openprogram.state.secret_removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
+from openprogram.state.secrets.removal import SECRET_ASSIGNMENT_PATTERNS, SECRET_PATTERNS
 
 _log = logging.getLogger(__name__)
 _MAX_B64_PATCH_ARG_CHARS = 48 * 1024
@@ -91,7 +91,7 @@ def _count_secret_taints(text: str, *, workspace_id: str = "default") -> int:
     for pat in (*_SECRET_PATTERNS, *SECRET_PATTERNS, *SECRET_ASSIGNMENT_PATTERNS):
         hits += len(pat.findall(raw))
     try:
-        from openprogram.state import dlp as _dlp
+        from openprogram.state.safeguards import dlp as _dlp
 
         engine = getattr(_dlp, "_DEFAULT_DLP_ENGINE", None)
         if engine is not None:

@@ -17,7 +17,7 @@ from openprogram.operations.forge.common import resolve_installation_secret, scr
 from openprogram.operations.forge.github_app import GitHubAppClient
 from openprogram.runtime.execution.speculative_agent_executor import _count_secret_taints
 from openprogram.runtime.execution.trajectory import redact_secrets
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 _log = logging.getLogger(__name__)
 _FORBIDDEN_REF_CHARS_RE = re.compile(r"[\x00-\x1f\x7f ~^:?*\[\\]")

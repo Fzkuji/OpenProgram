@@ -58,16 +58,16 @@ from openprogram.programs.tools.files._remote import (
     set_mesh_uri_auth_context,
 )
 from openprogram.runtime.execution.store import default_store as default_execution_store
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store, reset_mesh_state_store
 from openprogram.state.paths import get_run_state_path
 from openprogram.state.provider_pools import (
     get_tenant_provider_pool_store,
     reset_tenant_provider_pool_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.store.session.session_store import SessionStore
-from openprogram.state.visual_sessions import get_visual_session_store, reset_visual_session_store
+from openprogram.state.sandbox.visual_sessions import get_visual_session_store, reset_visual_session_store
 
 
 def _make_owner_client(app: FastAPI) -> tuple[TestClient, str]:

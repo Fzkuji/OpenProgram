@@ -404,7 +404,7 @@ def _check(p: Plugin) -> None:
     if level == "untrusted":
         p.error = "trust=untrusted; please elevate trust before enabling"
         raise PermissionError(p.error)
-    from openprogram.state.extension_supply_chain import (
+    from openprogram.state.safeguards.extension_supply_chain import (
         compute_directory_sha256,
         get_extension_supply_chain_store,
     )

@@ -42,7 +42,7 @@ function (``monkeypatch.setattr(goal, "load_goal", ...)`` on the package,
 from __future__ import annotations
 
 from openprogram.models.usage import goal_port
-from openprogram.state import program_facts
+from openprogram.state.facts import program as program_facts
 
 
 def _web_search_provider_names() -> list[str]:

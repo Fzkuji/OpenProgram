@@ -41,21 +41,17 @@ from openprogram.interfaces.server.rbac import (
 )
 from openprogram.interfaces.server.routes.identity import orgs as orgs_routes
 from openprogram.interfaces.server.routes.identity import secrets as secrets_routes
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.state.org_hierarchy import (
     PolicySpec,
     reset_org_hierarchy_store,
 )
-from openprogram.state.secret_removal import (
+from openprogram.state.secrets.removal import (
     active_secret_redaction_scope,
     remove_secret_values,
     remove_secrets,
 )
-from openprogram.state.secret_vault import (
-    SecretVaultStore,
-    get_secret_vault,
-    reset_secret_vault,
-)
+from openprogram.state.secrets.vault import SecretVaultStore, get_secret_vault, reset_secret_vault
 
 
 def _generate_rsa_jwk(kid: str = "k-test-1"):
@@ -471,8 +467,8 @@ def test_oidc_verifier_org_hierarchy_scim_secrets_routes_and_sqlite_api_keys(tmp
         asyncio.run(_exercise_api())
         assert PolicySpec.from_dict({"spend_cap_usd": 1}).spend_cap_usd == 1.0
 
-        # 4. GDPR purge revokes keys in api_keys.db AND deletes workspace secrets in secrets.db
-        purge_res = purge_tenant_workspace_data("ws-ent", state_dir=sd, dry_run=False)
+        # 4. Workspace purge revokes keys in api_keys.db AND deletes workspace secrets in secrets.db
+        purge_res = purge_workspace_data("ws-ent", state_dir=sd, dry_run=False)
         assert purge_res["api_keys_revoked"] >= 7
         assert purge_res["secrets_deleted"] == 1
         assert get_secret_vault().list_secrets(scope_type="workspace", scope_id="ws-ent") == []

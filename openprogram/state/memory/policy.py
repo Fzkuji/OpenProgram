@@ -52,7 +52,7 @@ def _value(spec, key, default=None):
 
 def resolve(agent_id: str, spec=None, override=None) -> MemoryPolicy:
     if spec is None:
-        from openprogram.state.execution_facts import agent_registry
+        from openprogram.state.facts.execution import agent_registry
         manager = agent_registry()
         spec = manager.get(agent_id)
     raw = _value(spec, 'memory')
@@ -103,7 +103,7 @@ def space_path(policy: MemoryPolicy, space: str) -> Path:
 
 
 def _live(policy: MemoryPolicy) -> MemoryPolicy:
-    from openprogram.state.execution_facts import agent_registry
+    from openprogram.state.facts.execution import agent_registry
     manager = agent_registry()
     spec = manager.get(policy.agent_id)
     # A caller with no saved Agent runs on the default policy: global memory.
@@ -192,7 +192,7 @@ def commit_guard(root: Path):
     if policy is None:
         yield
         return
-    from openprogram.state.execution_facts import agent_registry
+    from openprogram.state.facts.execution import agent_registry
     manager = agent_registry()
     # Shared with Agent config mutations; the expensive model call is outside.
     lock = getattr(manager, 'configuration_lock', None)
@@ -233,7 +233,7 @@ def eligible(message: dict) -> bool:
         agent_id = message.get('agent_id')
         if not agent_id:
             return True
-        from openprogram.state.execution_facts import agent_registry
+        from openprogram.state.facts.execution import agent_registry
         manager = agent_registry()
         spec = manager.get(agent_id)
         if spec is None or _value(spec, 'memory') is None:

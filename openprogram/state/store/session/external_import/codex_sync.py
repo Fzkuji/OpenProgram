@@ -190,7 +190,7 @@ def _place_once(store, session_id: str, row: dict, cwd: Optional[str]) -> bool:
     try:
         if float(imported.get("place_after") or 0) > time.time():
             return False  # it failed lately: tried again after a while, not on every poll
-        from openprogram.state.execution_facts import turn_running
+        from openprogram.state.facts.execution import turn_running
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.relocate_node import record_move
         current = _projects.project_for_session(session_id)

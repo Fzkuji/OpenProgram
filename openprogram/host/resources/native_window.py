@@ -76,7 +76,7 @@ def _owner() -> tuple[str | None, str | None]:
         session_id, execution_id, _ = current_owner()
         return session_id, execution_id
     except Exception:
-        from openprogram.state import execution_facts
+        from openprogram.state.facts import execution as execution_facts
         return execution_facts.current_session_id(), execution_facts.current_execution_id()
 
 

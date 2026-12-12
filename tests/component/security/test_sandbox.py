@@ -12,8 +12,8 @@ import threading
 import pytest
 
 from openprogram.host import sandbox
-from openprogram.state import sandbox_settings
-from openprogram.state.sandbox_settings import DEFAULT_DENY_READ, MODE_AUTO, MODE_WORKSPACE_WRITE
+from openprogram.state.sandbox import settings as sandbox_settings
+from openprogram.state.sandbox.settings import DEFAULT_DENY_READ, MODE_AUTO, MODE_WORKSPACE_WRITE
 from openprogram.host.sandbox import (
     SandboxPolicy,
     SandboxUnavailable,

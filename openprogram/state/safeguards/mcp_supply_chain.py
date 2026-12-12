@@ -842,7 +842,7 @@ class MCPSupplyChainStore:
         return [self._row_to_drift(r) for r in rows]
 
     def purge_workspace(self, workspace_id: str, *, dry_run: bool = False) -> dict[str, int]:
-        """GDPR purge of workspace MCP pins, drift events, and pin policies."""
+        """Purge workspace MCP pins, drift events, and pin policies."""
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError("workspace_id is required")

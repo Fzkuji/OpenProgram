@@ -58,14 +58,14 @@ from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger, default_ledger
 from openprogram.models.usage.recorder import build_message_event
 from openprogram.runtime.evals.live_hook import get_live_guardrail_registry, reset_live_guardrail_registry
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_hierarchy_store
 from openprogram.state.provider_pools import (
     TenantProviderPoolStore,
     get_tenant_provider_pool_store,
     reset_tenant_provider_pool_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.tenant_quotas import get_tenant_quota_store, reset_tenant_quota_store
 
 
@@ -722,7 +722,7 @@ def test_wave18a_sse_streaming_cache_replay_with_dlp_and_guardrails(monkeypatch:
 
         def _toggle_eval(text: str, **kwargs: Any):
             if force_redact_word[0] and kwargs.get("direction") == "response_egress" and "cached" in text:
-                from openprogram.state.dlp import DLPDecision
+                from openprogram.state.safeguards.dlp import DLPDecision
 
                 return DLPDecision(
                     action="redact",

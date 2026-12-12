@@ -24,7 +24,7 @@ def settings(monkeypatch, tmp_path):
 
 @pytest.fixture
 def no_agent_work(monkeypatch):
-    from openprogram.state import execution_facts
+    from openprogram.state.facts import execution as execution_facts
 
     facts = {"session": None, "turn": None, "execution": None, "job": None}
     monkeypatch.setattr(execution_facts, "current_session_id", lambda: facts["session"])

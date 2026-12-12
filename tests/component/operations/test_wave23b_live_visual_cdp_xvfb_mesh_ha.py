@@ -50,9 +50,9 @@ from openprogram.state.mesh_state import (
     MeshStateStore,
     reset_mesh_state_store,
 )
-from openprogram.state.sandbox_volumes import reset_sandbox_volume_store
-from openprogram.state.taint_ledger import reset_taint_ledger
-from openprogram.state.visual_sessions import get_visual_session_store, reset_visual_session_store
+from openprogram.state.sandbox.volumes import reset_sandbox_volume_store
+from openprogram.state.safeguards.taint_ledger import reset_taint_ledger
+from openprogram.state.sandbox.visual_sessions import get_visual_session_store, reset_visual_session_store
 
 _PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"

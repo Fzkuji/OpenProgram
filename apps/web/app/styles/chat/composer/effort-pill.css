@@ -152,30 +152,28 @@
   }
 }
 
-/* The effort control owns its visual rail; Radix provides pointer and keyboard semantics. */
+/* The effort control owns its visual rail; Radix provides pointer and keyboard semantics.
+   The frame (fill, ring, shadow, corner) is POPOVER_SURFACE from the pill —
+   the same panel as every other composer menu — so nothing here paints a
+   surface, and every ink comes from the theme. */
 .effort-card.effort-card {
-  --effort-pro: light-dark(#4a3aa7, #a096eb);
-  --effort-muted: light-dark(#797872, #93938d);
-  --effort-neutral: light-dark(#1f1e1b, #faf9f5);
+  --effort-pro: var(--accent-purple);
+  --effort-muted: var(--text-muted);
+  --effort-neutral: var(--text-bright);
   padding: 12px;
-  border-radius: var(--radius-lg);
-  background: light-dark(#faf9f5, #21211f);
-  border: 1px solid light-dark(#deddd6, #383835);
-  color: light-dark(#292824, #eeeeec);
-  box-shadow: 0 8px 28px #00000024;
 }
 .effort-heading { display:flex; align-items:center; gap:8px; font-size:var(--fs-sm); line-height:18px; }
 .effort-heading > .text-text-muted { color:var(--effort-muted); }
 .effort-end-labels { display:flex; justify-content:space-between; color:var(--effort-muted); font-size:var(--fs-xs); line-height:16px; margin-top:20px; margin-bottom:10px; }
 .effort-track { position:relative; height:20px; }
 .effort-slider { --effort-lean:0px; position:relative; display:flex; width:100%; height:20px; align-items:center; user-select:none; touch-action:none; cursor:pointer; }
-.effort-slider-track { position:relative; width:100%; height:20px; border-radius:var(--radius-sm); overflow:hidden; container-type:inline-size; background:light-dark(#1f1e1b1a,#faf9f513); }
+.effort-slider-track { position:relative; width:100%; height:20px; border-radius:var(--radius-sm); overflow:hidden; container-type:inline-size; background:color-mix(in srgb,var(--effort-neutral) 10%,transparent); }
 .effort-fill-window { position:absolute; top:0; bottom:0; left:0; overflow:hidden; width:calc(min(var(--effort-position) * (100% - 16px), 4 * var(--effort-position) * (100% - 16px) - 8px) + 8px + var(--effort-lean)); transition:width 120ms ease-out; }
-.effort-fill-surface { position:absolute; left:0; top:0; height:100%; width:100cqw; background:light-dark(#1f1e1b33,#faf9f559); }
+.effort-fill-surface { position:absolute; left:0; top:0; height:100%; width:100cqw; background:color-mix(in srgb,var(--effort-neutral) 20%,transparent); }
 .effort-card:has(.effort-field[data-mode="dark"]) .effort-slider-track { background:color-mix(in srgb,var(--effort-neutral) 7.5%,transparent); }
 .effort-card:has(.effort-field[data-mode="dark"]) .effort-fill-surface { background:color-mix(in srgb,var(--effort-neutral) 35%,transparent); }
 .effort-field { position:absolute; inset:0; pointer-events:none; }
-.effort-field-base { position:absolute; inset:0; opacity:0; background:light-dark(#e5e4df,#30302d); transition:opacity 850ms linear; }
+.effort-field-base { position:absolute; inset:0; opacity:0; background:var(--bg-tertiary); transition:opacity 850ms linear; }
 .effort-field[data-active="true"] .effort-field-base { opacity:1; transition:opacity 700ms ease-out; }
 .effort-field-mask { position:absolute; inset:0; mask-image:linear-gradient(to right,transparent 0%,black 45%); }
 .effort-field[data-mode="dark"] .effort-field-mask { mask-image:linear-gradient(to right,transparent 0%,black 60%); mix-blend-mode:plus-lighter; opacity:.65; }
@@ -191,7 +189,7 @@
 .effort-slider[data-dragging="true"] .effort-stop-tip { display:none; }
 .effort-handle-rail { position:absolute; inset:0 8px; pointer-events:none; z-index:1; }
 .effort-handle-carriage { position:absolute; inset:0; transform:translateX(calc(var(--effort-position) * 100% + var(--effort-lean))); transition:transform 120ms ease-out; }
-.effort-handle { position:absolute; left:0; top:0; width:16px; height:20px; margin-left:-8px; border-radius:var(--radius-sm); background:#fff; box-shadow:0 0 0 1px #0000000a,0 0 12px #00000008; transition:scale 120ms cubic-bezier(.34,1.3,.64,1); }
+.effort-handle { position:absolute; left:0; top:0; width:16px; height:20px; margin-left:-8px; border-radius:var(--radius-sm); background:var(--effort-thumb); box-shadow:0 0 0 1px rgb(0 0 0 / 0.04),0 0 12px rgb(0 0 0 / 0.03); transition:scale 120ms cubic-bezier(.34,1.3,.64,1); }
 .effort-slider[data-dragging="true"] .effort-handle { scale:1.12; }
 .effort-input-thumb { display:block; position:relative; z-index:2; width:16px; height:20px; border-radius:var(--radius-sm); outline:none; }
 .effort-slider:has(.effort-input-thumb:focus-visible) .effort-handle { outline:2px solid var(--focus-ring); outline-offset:3px; }

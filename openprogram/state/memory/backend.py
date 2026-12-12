@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import Any
 
-from openprogram.state import model_facts
+from openprogram.state.facts import model as model_facts
 
 
 class MemoryWriteFailureCode(StrEnum):

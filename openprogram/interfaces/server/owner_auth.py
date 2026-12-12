@@ -1485,7 +1485,7 @@ class OwnerAuthMiddleware:
                 )
                 bearer_authenticated = key_authority is not None
             if not bearer_authenticated and bearer_token.startswith("op_mcp_at_"):
-                from openprogram.state.oauth21_store import get_oauth21_store
+                from openprogram.state.protocols.oauth21 import get_oauth21_store
 
                 req_scheme = str(scope.get("scheme") or "http").lower()
                 if _peer_is_loopback(scope):

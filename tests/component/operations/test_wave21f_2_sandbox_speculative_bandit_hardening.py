@@ -87,7 +87,7 @@ from openprogram.state.object_store import open_object_store, reset_default_obje
 from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_hierarchy_store
 from openprogram.state.provider_pools import reset_tenant_provider_pool_store
 from openprogram.state.relational import _translate_sql_to_postgres
-from openprogram.state.sandbox_images import (
+from openprogram.state.sandbox.images import (
     _SQL_V1_POSTGRES as _IMG_SQL_V1_POSTGRES,
     _SQL_V2_POSTGRES as _IMG_SQL_V2_POSTGRES,
     SandboxImageStore,

@@ -32,7 +32,7 @@ from openprogram.operations.compliance import (
     ComplianceEvidenceBuilder,
     verify_evidence_bundle,
 )
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.operations.telemetry.trace_store import (
     get_trace_analytics_store,
     reset_trace_analytics_store,
@@ -48,7 +48,7 @@ from openprogram.state.audit_chain import (
     reset_audit_chain_store,
 )
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +213,7 @@ def test_worm_retention_locks_privacy_block_and_compliance_evidence(tmp_path):
 
     # Purge is blocked by legal_hold and recorded as denied
     with pytest.raises(PermissionError, match="legal_hold"):
-        purge_tenant_workspace_data("ws_corp", state_dir=tmp_path, now=1200.0)
+        purge_workspace_data("ws_corp", state_dir=tmp_path, now=1200.0)
 
     # Create a secret in vault and verify compliance bundle never leaks secret plaintext
     vault = SecretVaultStore(tmp_path / "secrets" / "secrets.db", state_dir=tmp_path)
@@ -257,11 +257,11 @@ def test_worm_retention_locks_privacy_block_and_compliance_evidence(tmp_path):
 
         # Even after releasing hold, active retain_until blocks until expiry
         with pytest.raises(PermissionError, match="worm_retention_active"):
-            purge_tenant_workspace_data("ws_corp", state_dir=tmp_path, now=4000.0)
-        dry = purge_tenant_workspace_data("ws_corp", state_dir=tmp_path, dry_run=True, now=4000.0)
+            purge_workspace_data("ws_corp", state_dir=tmp_path, now=4000.0)
+        dry = purge_workspace_data("ws_corp", state_dir=tmp_path, dry_run=True, now=4000.0)
         assert dry["blocked"] is True and dry["block_reason"] == "worm_retention_active"
         # After retention window passes, purge succeeds
-        ok_purge = purge_tenant_workspace_data("ws_corp", state_dir=tmp_path, now=6000.0)
+        ok_purge = purge_workspace_data("ws_corp", state_dir=tmp_path, now=6000.0)
         assert ok_purge["blocked"] is False
 
         # Contracts endpoints

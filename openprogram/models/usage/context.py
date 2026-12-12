@@ -83,7 +83,7 @@ def call_context() -> UsageContext:
     call on a thread of its own, which starts from an empty context (the
     title the Worker writes beside a finished turn), names none.
     """
-    from openprogram.state.execution_facts import current_execution_id
+    from openprogram.state.facts.execution import current_execution_id
 
     base = _current.get()
     execution_id = current_execution_id() or base.execution_id

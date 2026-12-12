@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from openprogram.operations.telemetry.trace_store import TraceAnalyticsStore
 from openprogram.state.audit_chain import AuditChainStore
-from openprogram.state.envelope import (
+from openprogram.state.secrets.envelope import (
     check_rotation_policy,
     resolve_keyring,
     resolve_master_key,
@@ -22,7 +22,7 @@ from openprogram.state.envelope import (
 from openprogram.state.org_hierarchy import OrgHierarchyStore
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import configured_relational_dialect, open_relational_store
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 _log = logging.getLogger(__name__)
 VALID_FRAMEWORKS = frozenset({"soc2", "iso27001", "all"})

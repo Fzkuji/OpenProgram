@@ -40,7 +40,7 @@ from openprogram.interfaces.mcp_server.oauth21 import (
 from openprogram.interfaces.mcp_server.service import MCPClientContext, MCPService
 from openprogram.interfaces.mcp_server.tools import json_result, to_mcp_content
 from openprogram.runtime.permissions.authority import mcp_client_authority
-from openprogram.state.mcp_tasks import get_mcp_task_store
+from openprogram.state.protocols.mcp_tasks import get_mcp_task_store
 
 _log = logging.getLogger(__name__)
 _MCP_PROTOCOL_VERSION = "2025-11-25"

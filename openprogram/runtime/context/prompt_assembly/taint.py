@@ -9,7 +9,7 @@ from typing import Any, Literal, Sequence
 import threading
 
 from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
-from openprogram.state.taint_ledger import (
+from openprogram.state.safeguards.taint_ledger import (
     TIER_RANK,
     TaintTier,
     contains_secret_material,

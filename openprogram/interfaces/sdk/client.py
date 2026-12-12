@@ -1464,7 +1464,7 @@ class AsyncOpenProgram:
         anonymize_audit: bool = True,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Purge or pseudonymize workspace tenant data (GDPR deletion)."""
+        """Purge or pseudonymize all data stored for a workspace."""
         import urllib.parse
 
         connection = await self._connected()

@@ -19,7 +19,7 @@ from openprogram.interfaces.a2a.protocol import (
     make_status_update_event,
     validate_a2a_message,
 )
-from openprogram.state.a2a_store import A2ATaskRecord, A2A_TERMINAL_STATES, get_a2a_store
+from openprogram.state.protocols.a2a import A2ATaskRecord, A2A_TERMINAL_STATES, get_a2a_store
 
 _log = logging.getLogger(__name__)
 A2ATaskHandler = Callable[[A2ATaskRecord, dict[str, Any]], Awaitable[dict[str, Any] | str] | dict[str, Any] | str]
@@ -69,7 +69,7 @@ def _inspect_dlp_artifact(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Run tenant DLP inspection across outbound A2A artifact text parts."""
     try:
-        from openprogram.state.dlp import get_dlp_engine
+        from openprogram.state.safeguards.dlp import get_dlp_engine
 
         engine = get_dlp_engine()
     except Exception:

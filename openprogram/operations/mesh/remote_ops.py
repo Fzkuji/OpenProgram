@@ -85,7 +85,7 @@ def audit_denied_remote_op(kind: str, *, origin_node_id: str, detail: str) -> No
 
 def _scrub_dlp(text: str, *, allow_block: bool = True) -> str:
     try:
-        from openprogram.state.dlp import get_dlp_engine
+        from openprogram.state.safeguards.dlp import get_dlp_engine
 
         dec = get_dlp_engine().inspect_text(text, workspace_id="default")
         if allow_block and dec.blocked:

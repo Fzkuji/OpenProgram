@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from openprogram.interfaces.server.rbac import authorize_route_actor
-from openprogram.state.secret_vault import get_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault
 
 
 class SecretWriteRequest(BaseModel):

@@ -52,7 +52,7 @@ from openprogram.state.provider_pools import (
     get_tenant_provider_pool_store,
     reset_tenant_provider_pool_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.store.session.session_store import SessionStore
 
 

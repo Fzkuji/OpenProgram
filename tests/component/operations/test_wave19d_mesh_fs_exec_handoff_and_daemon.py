@@ -21,7 +21,7 @@ from openprogram.interfaces.server.routes.identity import mesh_exec as _routes_m
 from openprogram.operations.mesh.coordinator import MeshCoordinator
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
 from openprogram.state.audit_chain import get_audit_chain_store, reset_audit_chain_store
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import DEFAULT_PEER_PERMISSIONS, MeshStateStore
 
 

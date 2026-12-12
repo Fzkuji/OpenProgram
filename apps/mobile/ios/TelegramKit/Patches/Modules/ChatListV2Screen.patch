@@ -178,3 +178,35 @@
                      
                      if case let .channel(channel) = peer, channel.flags.contains(.isMonoforum) {
                          openAsInlineForum = false
+--- a/Sources/ChatListV2PageView.swift
++++ b/Sources/ChatListV2PageView.swift
+@@ -293,7 +293,7 @@
+             self.listView.update(size: size, insets: listInsets, items: self.data.current?.items ?? [], transition: transition)
+             self.listedPass = (size, listInsets, self.updateRevision)
+         }
+-        if self.isFirstLayout {
++        if self.isFirstLayout && size.height > 0.0 {
+             self.isFirstLayout = false
+             // The data usually arrives before the first layout (it starts with the screen).
+             if let current = self.data.current {
+@@ -348,7 +348,7 @@
+         DispatchQueue.main.async { [weak self] in
+             self?.visibleRowsMaybeChanged(force: true)
+         }
+-        if !self.hasContent && !update.items.isEmpty {
++        if !self.hasContent && !update.items.isEmpty && (self.layout?.size.height ?? 0.0) > 0.0 {
+             self.hasContent = true
+             self.onFirstContent?()
+         }
+--- a/Sources/ChatListV2ScreenComponent.swift
++++ b/Sources/ChatListV2ScreenComponent.swift
+@@ -1229,6 +1229,9 @@
+                 self.page?.visibleRowsMaybeChanged()
+                 self.runBakeProbeIfNeeded()
+             }
++            if self.inlinePage == nil {
++                self.headerHost?.apply(offset: listView.offset, transition: .immediate)
++            }
+             listView.shouldStopRelease = { [weak self, weak listView] offset, velocity in
+                 // Not under a forum open inline, which has the header (CLCN:2433-2437).
+                 guard let self, let listView, self.inlinePage == nil else {

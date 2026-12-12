@@ -1,4 +1,4 @@
-"""GDPR / enterprise workspace purge and data-retention lifecycle operations."""
+"""Delete everything stored for one workspace (sessions, memory, secrets, webhooks and audit pseudonymization)."""
 from __future__ import annotations
 
 import hashlib
@@ -122,7 +122,7 @@ def _collect_workspace_session_ids(sd: Path, workspace_id: str) -> list[str]:
     return sorted(set(session_ids))
 
 
-def purge_tenant_workspace_data(
+def purge_workspace_data(
     workspace_id: str,
     *,
     state_dir: Path | str | None = None,
@@ -436,7 +436,7 @@ def purge_tenant_workspace_data(
             finally:
                 srel.close()
         else:
-            from openprogram.state.secret_vault import SecretVaultStore
+            from openprogram.state.secrets.vault import SecretVaultStore
 
             vault = SecretVaultStore(secrets_db, state_dir=sd)
             try:
@@ -456,7 +456,7 @@ def purge_tenant_workspace_data(
             finally:
                 sconn.close()
         else:
-            from openprogram.state.secret_vault import SecretVaultStore
+            from openprogram.state.secrets.vault import SecretVaultStore
 
             vault = SecretVaultStore(secrets_db, state_dir=sd)
             try:
@@ -527,7 +527,6 @@ def purge_tenant_workspace_data(
     kg_db = sd / "memory" / "knowledge_graph.sqlite"
     try:
         from openprogram.state.memory.knowledge_graph import BiTemporalKnowledgeGraph
-        from openprogram.state.relational import configured_relational_dialect
 
         if kg_db.is_file() or configured_relational_dialect() == "postgres":
             kg_store = BiTemporalKnowledgeGraph(kg_db)
@@ -541,8 +540,7 @@ def purge_tenant_workspace_data(
     taint_purged: dict[str, int] = {"sessions": 0, "policies": 0}
     taint_db = sd / "audit" / "taint_ledger.sqlite"
     try:
-        from openprogram.state.relational import configured_relational_dialect
-        from openprogram.state.taint_ledger import TaintLedgerStore
+        from openprogram.state.safeguards.taint_ledger import TaintLedgerStore
 
         if taint_db.is_file() or configured_relational_dialect() == "postgres":
             taint_store = TaintLedgerStore(taint_db)
@@ -556,8 +554,7 @@ def purge_tenant_workspace_data(
     mcp_pins_purged: dict[str, int] = {"pins": 0, "drifts": 0, "policies": 0}
     mcp_pins_db = sd / "audit" / "mcp_supply_chain.sqlite"
     try:
-        from openprogram.state.mcp_supply_chain import MCPSupplyChainStore
-        from openprogram.state.relational import configured_relational_dialect
+        from openprogram.state.safeguards.mcp_supply_chain import MCPSupplyChainStore
 
         if mcp_pins_db.is_file() or configured_relational_dialect() == "postgres":
             mcp_store = MCPSupplyChainStore(mcp_pins_db)
@@ -572,7 +569,6 @@ def purge_tenant_workspace_data(
     opt_db = sd / "evals" / "optimizer.sqlite"
     try:
         from openprogram.operations.evals_optimizer import ClosedLoopOptimizer
-        from openprogram.state.relational import configured_relational_dialect
 
         if opt_db.is_file() or configured_relational_dialect() == "postgres":
             opt_store = ClosedLoopOptimizer(opt_db)
@@ -635,4 +631,4 @@ def purge_tenant_workspace_data(
     }
 
 
-__all__ = ["purge_tenant_workspace_data"]
+__all__ = ["purge_workspace_data"]

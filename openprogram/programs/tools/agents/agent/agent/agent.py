@@ -627,7 +627,7 @@ def _agent_impl(
         from openprogram.runtime.execution.projections.public import project_id_for_session
         from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
         from openprogram.state.paths import get_state_dir
-        from openprogram.state.taint_ledger import _DEFAULT_LEDGER, get_taint_ledger
+        from openprogram.state.safeguards.taint_ledger import _DEFAULT_LEDGER, get_taint_ledger
 
         if not isinstance(caller_authority, dict) or not caller_authority:
             release_fanout_slot(sid, aid)
@@ -873,7 +873,7 @@ def _agent_impl(
                 register_envelope_tracker(job_id, bg_tracker)
             try:
                 from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
-                from openprogram.state.taint_ledger import get_taint_ledger
+                from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 
                 should_inherit = True
                 try:
@@ -1016,7 +1016,7 @@ def _agent_impl(
             )
             try:
                 from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
-                from openprogram.state.taint_ledger import get_taint_ledger
+                from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 
                 should_inherit = True
                 try:

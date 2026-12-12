@@ -13,12 +13,12 @@
 </table>
 
 <h2 id="message-surfaces">消息表面</h2>
-<p>没有头像，也没有发言人行。文本列与输入框左右边缘对齐，宽度上限为 <code translate="no">--chat-column-max</code>（默认 780px，可在设置中切为全宽）。</p>
+<p>没有头像，也没有发言人行。文本列与输入框左右边缘对齐，宽度上限为 <code translate="no">--chat-column-max</code>（默认 900px，可在设置中切为全宽）。</p>
 <table class="stack">
 <thead><tr><th scope="col">表面</th><th scope="col">外观</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">用户气泡</th><td>靠右，随内容宽度，最多 75%（窄布局和分栏 88%）。16px 圆角，内边距 10px 16px，无边框。填充 <code translate="no">--user-msg-bg</code>（= <code translate="no">--bg-input</code>），<code translate="no">--composer-shadow</code>。</td><td>悬停加深为 <code translate="no">--composer-shadow-focus</code>。内部 Markdown 使用紧凑的 8px <code translate="no">--reply-gap</code>；代码块和折叠粘贴用 <code translate="no">--bg-primary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
-<tr><th scope="row">助手回复</th><td>平铺在页面上，15px 字号 / 1.68 行高，正文色彩向 <code translate="no">--text-bright</code> 提亮以保持明暗主题下的清晰可读性。块流语义间距让引导段贴近列表（8px），并与普通段落（12px）、代码/表格/引用（16px）、分隔线（20px）及标题（段前 28 / 24 / 20 / 16px、段后 10 / 8 / 6px）形成清晰节奏。行内代码采用轻盈中性药丸（0.875em）；围栏代码卡（12px 圆角）带简洁吸顶顶栏、换行切换与默认横向滚动；表格（12px 圆角）置于发丝线框内。</td><td>没有 token 或服务等级页脚。</td></tr>
+<tr><th scope="row">用户气泡</th><td><code translate="no">--user-msg-bg</code>（<code translate="no">--bg-input</code>），16px 圆角，内边距 10px 16px，静态 <code translate="no">--composer-shadow</code>（悬停加深），按内容收缩、最高 75% 靠右对齐。默认字体采用系统原生无衬线（macOS 下为 <code translate="no">SF Pro + PingFang SC</code>）+ <code translate="no">Geist Mono</code>，正文保持比例数字。</td><td>窄屏下 <code translate="no">max-width: 88%</code>；内部代码块与折叠粘贴用 <code translate="no">--bg-primary</code> / <code translate="no">--bg-tertiary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
+<tr><th scope="row">助手回复</th><td>平铺在页面上，保持 15px / 1.6 行高（<code translate="no">--reply-gap: 22px</code>）与 Claude 标题阶梯（22 / 18 / 16 / 16 / 14 / 14px），正文向 <code translate="no">--text-bright</code> 调和 78%。通过双色阶蓝色区分代码与链接：冷浅蓝行内代码胶囊（<code translate="no">--md-code-ink</code> / <code translate="no">--md-code-bg</code>，0.875em）与更清亮的天青蓝链接（<code translate="no">--md-link</code>，默认隐藏下划线、悬停显现）；一、二级列表保持实心圆点，围栏代码卡（<code translate="no">--fs-xs</code>）与横线表格（<code translate="no">--fs-xs</code>）支持横向滚动。</td><td>没有 token 或服务等级页脚。</td></tr>
 <tr><th scope="row">排队行</th><td>气泡表面，10px 圆角，位于输入框上方</td><td>尚未发送的用户消息</td></tr>
 <tr><th scope="row">发送中</th><td>气泡 60% 不透明度</td><td>未送达服务器的发送在气泡下一行说明。</td></tr>
 <tr><th scope="row">编辑框</th><td>占满整列，<code translate="no">--bg-input</code>，23px 圆角，输入框阴影，悬停和聚焦时加深</td><td>保留的附件（可逐个移除）、新附件条、带 @ 文件提及的输入行。底行：回形针（ghost 圆形 <code translate="no">icon-sm</code>，“添加图片或文件”），然后取消（elevated sm）和保存并重发（primary sm）。Esc 取消，⌘/Ctrl+Enter 保存，可拖入文件。动作行隐藏。</td></tr>
@@ -30,7 +30,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">位置</th><td>每条消息下方：用户气泡下靠右，回复下靠左，间距 <code translate="no">--reply-gap</code> − 3px。高度固定 24px。</td></tr>
+<tr><th scope="row">位置</th><td>每条消息下方：用户气泡下靠右对齐、助手回复下靠左对齐，间距 <code translate="no">--reply-gap</code> − 3px。高度固定 24px。</td></tr>
 <tr><th scope="row">顺序</th><td>时间戳、复制、重新生成和钉为章节（助手）、编辑（用户）、回退到这里（用户，之后的回复改过文件时）、同级版本的 ‹ N / M ›</td></tr>
 <tr><th scope="row">按钮</th><td>Ghost 圆形 <code translate="no">icon-xs</code>（24px），16px 动画线性图标，静止时弱色，悬停时主色加圆形弱填充。悬停和键盘聚焦驱动图标动画。</td></tr>
 <tr><th scope="row">标签</th><td>1.5 秒后显示 <code translate="no">HoverTip</code> + <code translate="no">TipBody</code>，绝不用原生 title；文字同 <code translate="no">aria-label</code></td></tr>
@@ -82,8 +82,8 @@
 </tbody>
 </table>
 <ul>
-<li>文字：动词标题（运行、修改、网页搜索……）字重 500，识别参数作为小标签，结果首行用弱色。不出现原始 JSON；完整参数和输出在侧栏。</li>
-<li>图标只是步骤色调的 Solar Bold Duotone 字形，底为页面色，竖线到它背后中断。</li>
+<li>文字：动词标题（运行、修改、网页搜索……）字重 500，行内等宽参数不带药丸底色，结果首行用弱色。不出现原始 JSON；完整参数和输出在侧栏。</li>
+<li>已完成的图标呈低饱和柔色，底为页面色以打断竖线；运行中和失败步骤恢复完整色调。</li>
 <li>嵌套递归，无深度限制。</li>
 </ul>
 <table class="stack">
@@ -106,7 +106,7 @@
 <tr><th scope="row">失败</th><td>红色警告三角，红色标题</td></tr>
 <tr><th scope="row">带下划线的标题</th><td>在右栏打开详情</td></tr>
 <tr><th scope="row">图标、摘要、行空白</th><td>只展开或收起；可展开行有 V 形箭头。叶子行不响应。</td></tr>
-<tr><th scope="row">行内内容</th><td>思考全文（13px 紧凑 Markdown、右上轻量化语言切换，最高 320px）与子代理自己的转录在行内以开放式左侧引导线展开（无厚重外框），内嵌 MCP 应用视图保留卡片边框</td></tr>
+<tr><th scope="row">行内内容</th><td>思考全文（13px 弱色紧凑 Markdown、右上轻量化语言切换，最高 320px）与子代理转录以 1.5px 浅色左侧引导线在行内展开，内嵌 MCP 应用视图保留卡片边框</td></tr>
 <tr><th scope="row">动作</th><td>每行都有复制，子代理另有打开对话和取消运行。只在悬停的行（<code translate="no">:hover</code> 挂在行头，子行不会带出祖先）或 <code translate="no">:focus-visible</code> 时出现；触屏始终显示。</td></tr>
 </tbody>
 </table>

@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any, Optional
 
-from openprogram.state.secret_removal import remove_secret_values
+from openprogram.state.secrets.removal import remove_secret_values
 from openprogram.state.store.session.reading.text_clip import clip_with_count
 from openprogram.state.store.session.reading.transcript import tool_use
 

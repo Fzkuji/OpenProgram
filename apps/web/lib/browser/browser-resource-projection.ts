@@ -233,8 +233,19 @@ export function BrowserResourceProjection({ sessionId }: { sessionId: string | n
       const connected = (event as CustomEvent<{ connected?: boolean }>).detail?.connected;
       if (typeof connected === "boolean") applyBrowserConnection(connected);
     };
-    const onBranches = () => {
-      if (sessionId) void recoverSessionResources(sessionId).catch(() => {});
+    // A conversation's branch list arrives with it and again as the answer
+    // to `list_branches`; the resources are read once for the same list.
+    let readFor: string | null = null;
+    const onBranches = (event: Event) => {
+      if (!sessionId) return;
+      const detail = (event as CustomEvent<{ sessionId?: string | null; signature?: string | null }>).detail;
+      if (detail?.sessionId === sessionId && typeof detail.signature === "string") {
+        if (detail.signature === readFor) return;
+        readFor = detail.signature;
+      } else {
+        readFor = null;
+      }
+      void recoverSessionResources(sessionId).catch(() => { readFor = null; });
     };
     window.addEventListener("op:browser-connection", onConnection);
     window.addEventListener("branches-updated", onBranches);

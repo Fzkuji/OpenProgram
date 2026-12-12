@@ -108,7 +108,7 @@ def _test_files(directory: Path) -> list[Path]:
 
 def _run_tests(directory: Path, packages: Path | None = None) -> dict:
     from openprogram.host import sandbox
-    from openprogram.state import sandbox_settings
+    from openprogram.state.sandbox import settings as sandbox_settings
 
     with tempfile.TemporaryDirectory(prefix="openprogram-program-check-") as raw:
         instance = Path(raw)

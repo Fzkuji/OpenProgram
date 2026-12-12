@@ -27,7 +27,7 @@ import httpx
 
 from openprogram.host.sandbox.network_policy import EgressPolicyEvaluator
 from openprogram.host.security.url_policy import URLPolicyError, resolve_all
-from openprogram.state.secret_removal import SECRET_PATTERNS, remove_secrets
+from openprogram.state.secrets.removal import SECRET_PATTERNS, remove_secrets
 
 _log = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ def scrub_visual_text(text: str, *, workspace_id: str = "default") -> str:
         return ""
     scrubbed = remove_secrets(raw)
     try:
-        from openprogram.state import dlp as _dlp
+        from openprogram.state.safeguards import dlp as _dlp
 
         engine = _dlp.get_dlp_engine()
         if engine.is_active(workspace_id=workspace_id):

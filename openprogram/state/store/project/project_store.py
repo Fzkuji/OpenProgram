@@ -56,7 +56,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
 from openprogram.host._platform.filesystem import replace_file, sync_directory
-from openprogram.state import host_facts
+from openprogram.state.facts import host as host_facts
 from openprogram.state.store.project import layout as project_layout
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock

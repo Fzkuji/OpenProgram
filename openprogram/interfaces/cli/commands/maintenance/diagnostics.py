@@ -25,7 +25,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from openprogram.state.secret_removal import PLACEHOLDER
+from openprogram.state.secrets.removal import PLACEHOLDER
 from openprogram.models.auth.redaction import redact_text, redact_value
 
 def _version_info() -> dict[str, Any]:

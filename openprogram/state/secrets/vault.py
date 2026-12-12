@@ -9,7 +9,12 @@ import threading
 import time
 from typing import Any
 
-from openprogram.state.envelope import EnvelopeDecryptionError, decrypt_bytes, encrypt_bytes, resolve_keyring
+from openprogram.state.secrets.envelope import (
+    EnvelopeDecryptionError,
+    decrypt_bytes,
+    encrypt_bytes,
+    resolve_keyring,
+)
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 

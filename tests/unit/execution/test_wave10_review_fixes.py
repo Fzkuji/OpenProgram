@@ -27,7 +27,7 @@ from openprogram.interfaces.server.server_runtime import broadcasts
 from openprogram.models.providers.structured_output import repair_json_candidate
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.runtime.events.webhooks import (
     WebhookDeliveryWorker,
     WebhookDispatcher,
@@ -38,9 +38,9 @@ from openprogram.runtime.execution.store import ExecutionStore
 from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.authority import ROLE_DEFAULT_SCOPES
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
-from openprogram.state.envelope import EnvelopeDecryptionError
+from openprogram.state.secrets.envelope import EnvelopeDecryptionError
 from openprogram.state.private_files import PrivateAtomicWriteError
-from openprogram.state.secret_removal import redact_pii_and_secrets
+from openprogram.state.secrets.removal import redact_pii_and_secrets
 
 
 def test_p0_cross_tenant_fork_invoices_sse_ws_and_rbac(tmp_path, monkeypatch):
@@ -149,7 +149,7 @@ def test_p0_cross_tenant_fork_invoices_sse_ws_and_rbac(tmp_path, monkeypatch):
     assert authorize_ws_action(chat_scope, "unknown_backdoor_action")[0] is False
 
 
-def test_p0_gdpr_safety_envelope_docker_remote_and_p1_fixes(tmp_path, monkeypatch):
+def test_p0_workspace_purge_safety_envelope_docker_remote_and_p1_fixes(tmp_path, monkeypatch):
     sd = tmp_path / "state"
     sd.mkdir()
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(sd))
@@ -162,7 +162,7 @@ def test_p0_gdpr_safety_envelope_docker_remote_and_p1_fixes(tmp_path, monkeypatc
     chain.close()
 
     with pytest.raises(ValueError, match="invalid workspace_id"):
-        purge_tenant_workspace_data("../audit", state_dir=sd)
+        purge_workspace_data("../audit", state_dir=sd)
 
     chat_dir = sd / "projects" / "ws-x" / "chats" / "sess-real"
     chat_dir.mkdir(parents=True)
@@ -172,13 +172,13 @@ def test_p0_gdpr_safety_envelope_docker_remote_and_p1_fixes(tmp_path, monkeypatc
         encoding="utf-8",
     )
 
-    dry = purge_tenant_workspace_data("ws-x", state_dir=sd, dry_run=True)
+    dry = purge_workspace_data("ws-x", state_dir=sd, dry_run=True)
     assert dry["audit_event_id"] is None and dry["api_keys_revoked"] == 1
     chain_chk = AuditChainStore(audit_db, state_dir=sd)
     assert len(chain_chk.query()) == before_count
     chain_chk.close()
 
-    real_purge = purge_tenant_workspace_data("ws-x", state_dir=sd, dry_run=False)
+    real_purge = purge_workspace_data("ws-x", state_dir=sd, dry_run=False)
     assert real_purge["api_keys_revoked"] == 1 and not (sd / "projects" / "ws-x").exists()
     keys_after = json.loads((sd / "api_keys.json").read_text(encoding="utf-8"))
     assert keys_after["keys"]["k1"]["revoked_at"] is not None

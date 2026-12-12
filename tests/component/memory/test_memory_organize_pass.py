@@ -307,7 +307,7 @@ def test_history_rotates_past_its_size(tmp_path, monkeypatch):
 def test_usage_events_carry_the_stage_as_their_label(tmp_path, monkeypatch):
     from openprogram.models import lower_layers
     from openprogram.models.usage.context import current_usage_context
-    from openprogram.state import model_facts
+    from openprogram.state.facts import model as model_facts
     from openprogram.state.memory.management import agent
     from openprogram.state.memory.management.config import MemoryConfig
 

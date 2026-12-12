@@ -42,7 +42,7 @@ from openprogram.state.backend_adapter import (
     reset_state_backend_adapter,
 )
 from openprogram.state.org_hierarchy import OrgHierarchyStore
-from openprogram.state.secret_vault import SecretVaultStore, reset_secret_vault
+from openprogram.state.secrets.vault import SecretVaultStore, reset_secret_vault
 from openprogram.state.worktree.manager import Worktree
 
 
@@ -308,7 +308,7 @@ def test_credential_proxy_hardening_framing_compression_docker_and_rest(
     # DockerBackend wiring + REST API endpoints
     vault = SecretVaultStore(tmp_path / "vault.db", state_dir=tmp_path)
     vault.set_secret("workspace", "ws-dock", "GH_TOK", real_secret)
-    monkeypatch.setattr("openprogram.state.secret_vault.get_secret_vault", lambda: vault)
+    monkeypatch.setattr("openprogram.state.secrets.vault.get_secret_vault", lambda: vault)
     sbx_mgr = SandboxManager(tmp_path / "sbx.db", root_dir=tmp_path / "sbx_root")
     keys = get_api_key_store()
     tok_scoped, _ = keys.issue_key(

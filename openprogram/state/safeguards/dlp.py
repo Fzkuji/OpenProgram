@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal, Mapping
 
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
-from openprogram.state.secret_removal import (
+from openprogram.state.secrets.removal import (
     _CARD_RE,
     _EMAIL_RE,
     _IPV4_RE,

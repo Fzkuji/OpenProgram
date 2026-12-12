@@ -76,7 +76,7 @@ def project_root(session_id: str | None = None) -> Path | None:
     if not load_memory_config().project_layer:
         return None
     if not session_id:
-        from openprogram.state.execution_facts import current_session_id
+        from openprogram.state.facts.execution import current_session_id
 
         session_id = current_session_id() or ""
     try:

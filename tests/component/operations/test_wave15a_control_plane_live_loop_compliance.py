@@ -57,7 +57,7 @@ from openprogram.state.backend_adapter import (
 )
 from openprogram.state.org_hierarchy import OrgHierarchyStore
 from openprogram.state.relational import open_relational_store
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 from openprogram.state.worktree.manager import Worktree
 
 

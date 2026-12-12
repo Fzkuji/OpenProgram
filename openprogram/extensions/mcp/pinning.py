@@ -5,7 +5,7 @@ import logging
 from typing import Any, Mapping
 
 from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
-from openprogram.state.mcp_supply_chain import (
+from openprogram.state.safeguards.mcp_supply_chain import (
     MCPSupplyChainStore,
     MCPPinVerification,
     get_mcp_supply_chain_store,
@@ -106,7 +106,7 @@ def _emit_supply_chain_audit(ver: MCPPinVerification, *, workspace_id: str) -> N
         _log.debug("failed appending MCP supply-chain audit entry", exc_info=True)
     if not ver.allowed and ver.event_kind in {"tool_poisoning", "rug_pull"}:
         try:
-            from openprogram.state.dlp import get_anomaly_detector
+            from openprogram.state.safeguards.dlp import get_anomaly_detector
 
             get_anomaly_detector().record_event(
                 f"mcp:{ver.server_name}",

@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
 from openprogram.runtime.context.prompt_assembly.taint import TaintSummary, session_taint
-from openprogram.state.taint_ledger import (
+from openprogram.state.safeguards.taint_ledger import (
     TIER_RANK,
     TaintSinkPolicy,
     contains_secret_material,
@@ -289,7 +289,7 @@ def _record_firewall_telemetry(
         _log.debug("failed appending taint firewall audit entry", exc_info=True)
     if decision.action == "deny":
         try:
-            from openprogram.state.dlp import get_anomaly_detector
+            from openprogram.state.safeguards.dlp import get_anomaly_detector
 
             get_anomaly_detector().record_event(
                 f"ws:{ws}",

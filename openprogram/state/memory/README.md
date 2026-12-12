@@ -65,7 +65,7 @@ runtime comes through ports the runtime fills in when it loads
 
 - `state/store/current.py` — `current_store()`, the session store of the
   active Context;
-- `state/execution_facts.py` — the bound session, the saved-Agent registry
+- `state/facts/execution.py` — the bound session, the saved-Agent registry
   (`agent_registry()`), used by `policy.py`, `project_layer.py` and
   `scheduler.py`;
 - `state/event_sink.py` — `memory.*` events and the writer-failure frame;

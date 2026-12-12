@@ -14,7 +14,7 @@ from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.interfaces.server.routes.execution.sandboxes import _enforce_sandbox_abac
 from openprogram.operations.visual_session_manager import get_visual_session_manager
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
-from openprogram.state.visual_sessions import get_visual_session_store
+from openprogram.state.sandbox.visual_sessions import get_visual_session_store
 
 _MAX_VISUAL_BODY_BYTES = 256 * 1024
 

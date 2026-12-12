@@ -12,16 +12,16 @@
  * approach had to guess a default and let a client script catch up.
  */
 
-export type FontKey = "system" | "inter" | "serif" | "mono";
+export type FontKey = "google-sans" | "system" | "inter" | "serif" | "mono";
 
 /** Cookie name holding the FontKey. Mirrored by the client setter. */
 export const FONT_COOKIE = "agentic_font";
 
-export const DEFAULT_FONT: FontKey = "inter";
+export const DEFAULT_FONT: FontKey = "system";
 
 /** Cookie for equal-width digits (font-variant-numeric: tabular-nums on
- *  all text). On unless the cookie says "off"; the <head> script mirrors it
- *  as html[data-tabular-nums="off"] before first paint. */
+ *  all text). Off by default so prose keeps proportional digits; enabled
+ *  when the cookie says "on" (mirrored as html[data-tabular-nums="on"]). */
 export const TABULAR_NUMS_COOKIE = "agentic_tabular_nums";
 export const CHAT_WIDTH_COOKIE = "agentic_chat_width";
 
@@ -37,13 +37,32 @@ export const CHAT_WIDTH_COOKIE = "agentic_chat_width";
 const CJK_FIRST = ["'PingFang SC'", "'Hiragino Sans'", "'Apple SD Gothic Neo'"];
 
 export const FONT_STACKS: Record<FontKey, string> = {
-  // OS-native stack (pure system look). No Inter — picks up SF on
-  // macOS, Segoe on Windows, etc.
-  system: [
+  "google-sans": [
+    "var(--font-google-sans-latin, 'Google Sans Flex Variable')",
+    "'Google Sans Flex Variable'",
+    "'Google Sans Flex'",
+    "'Google Sans'",
     ...CJK_FIRST,
-    "system-ui",
     "-apple-system",
     "BlinkMacSystemFont",
+    "'Segoe UI'",
+    "'Microsoft YaHei'",
+    "'Hiragino Sans GB'",
+    "sans-serif",
+  ].join(", "),
+  // OS-native stack: Latin takes -apple-system / SF Pro on macOS before
+  // falling back to CJK faces (keeps PingFang for CJK without overriding SF).
+  // Non-macOS platforms fall through to the locally bundled Inter Variable
+  // face before OS UI fallbacks.
+  system: [
+    "-apple-system",
+    "BlinkMacSystemFont",
+    "'SF Pro Text'",
+    ...CJK_FIRST,
+    "var(--font-inter-latin, 'Inter Variable')",
+    "'Inter Variable'",
+    "'Inter'",
+    "system-ui",
     "'Segoe UI'",
     "'Microsoft YaHei'",
     "'Hiragino Sans GB'",

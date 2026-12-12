@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 from openprogram.state.authority import ROLE_DEFAULT_SCOPES
-from openprogram.state.envelope import (
+from openprogram.state.secrets.envelope import (
     _atomic_private_write_text,
     decrypt_bytes,
     encrypt_bytes,

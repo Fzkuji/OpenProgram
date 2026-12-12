@@ -53,7 +53,7 @@ class VCRNormalizer:
     def _scrub_secrets(self, text: str) -> str:
         if not self.redact_secrets:
             return text
-        from openprogram.state.secret_removal import remove_secrets
+        from openprogram.state.secrets.removal import remove_secrets
 
         return remove_secrets(text)
 

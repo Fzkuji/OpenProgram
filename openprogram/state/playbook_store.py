@@ -19,7 +19,7 @@ from openprogram.state.relational import (
     configured_relational_dialect,
     open_relational_store,
 )
-from openprogram.state.secret_removal import PIIRedactionPolicy, PIIRedactor, is_secret_field_name
+from openprogram.state.secrets.removal import PIIRedactionPolicy, PIIRedactor, is_secret_field_name
 
 _PLAYBOOK_SECRET_REDACTOR = PIIRedactor(
     PIIRedactionPolicy(

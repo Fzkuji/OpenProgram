@@ -93,9 +93,9 @@ def project(tmp_path: Path) -> dict:
                      "openprogram/models/catalogue_read.py",
                      "openprogram/models/part_ports.py",
                      "openprogram/state/__init__.py",
-                     "openprogram/state/host_facts.py",
-                     "openprogram/state/model_facts.py",
-                     "openprogram/state/setting_rules.py"):
+                     "openprogram/state/facts/host.py",
+                     "openprogram/state/facts/model.py",
+                     "openprogram/state/facts/setting_rules.py"):
         (repo / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, repo / relative)
     (repo / "pyproject.toml").write_text(

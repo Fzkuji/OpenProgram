@@ -250,17 +250,24 @@
   --lane-16: #6fae6f;  /* sage */
   --lane-17: #d05fa0;  /* rose */
 
+  /* Inline code & link blues inside chat replies: cool periwinkle-blue
+     inline code on a translucent navy-tinted pill, paired with a distinct
+     brighter sky-cyan blue for clickable links and file links so replies
+     never read as monochrome across dark or light themes. */
+  --md-code-ink: light-dark(#2457b8, #8ab4f8);
+  --md-code-bg: light-dark(rgba(37, 99, 235, 0.08), rgba(100, 158, 255, 0.14));
+  --md-link: light-dark(#0969da, #4db8ff);
+
   /* Code highlighting in messages (chat/messages/bubbles.css, highlight.js
-     classes): one restrained palette per scheme so code reads as code,
-     not a rainbow. light-dark() follows the color-scheme of the code
-     block that uses it. */
-  --hl-keyword: light-dark(#a626a4, #c792ea);
-  --hl-string: light-dark(#3f7d3a, #a5d6a7);
-  --hl-number: light-dark(#b25d00, #f7a76c);
-  --hl-comment: light-dark(#6b6d66, #8b949e);
-  --hl-title: light-dark(#2560c9, #82aaff);
-  --hl-type: light-dark(#b45309, #ffcb6b);
-  --hl-attr: light-dark(#0e7490, #89ddff);
-  --hl-deletion: light-dark(#b42318, #ff7b72);
-  --hl-punct: light-dark(#57606a, #9ca3af);
+     classes): restrained, low-saturation IDE palette per scheme so code
+     reads cleanly inside chat prose without neon contrast. */
+  --hl-keyword: light-dark(#7c3aed, #c4b5fd);
+  --hl-string: light-dark(#1f6f43, #86efac);
+  --hl-number: light-dark(#b45309, #fcd34d);
+  --hl-comment: light-dark(#71717a, #7c8594);
+  --hl-title: light-dark(#1d4ed8, #93c5fd);
+  --hl-type: light-dark(#0f766e, #5eead4);
+  --hl-attr: light-dark(#0369a1, #7dd3fc);
+  --hl-deletion: light-dark(#be123c, #fda4af);
+  --hl-punct: light-dark(#64748b, #94a3b8);
 }

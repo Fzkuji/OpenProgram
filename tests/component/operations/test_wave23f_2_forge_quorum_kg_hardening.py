@@ -74,8 +74,8 @@ from openprogram.runtime.permissions.approvals.quorum import (
 from openprogram.state.abac_policy import get_abac_policy_engine, reset_abac_policy_engine
 from openprogram.state.audit_chain import reset_audit_chain_store
 from openprogram.state.backend_adapter import reset_state_backend_adapter
-from openprogram.state.dlp import DLPPolicy, DLPPolicyEngine, reset_dlp_engine
-from openprogram.state import dlp as _dlp_mod
+from openprogram.state.safeguards.dlp import DLPPolicy, DLPPolicyEngine, reset_dlp_engine
+from openprogram.state.safeguards import dlp as _dlp_mod
 from openprogram.state.forge_connections import (
     get_forge_connection_store,
     reset_forge_connection_store,
@@ -84,7 +84,7 @@ from openprogram.state.memory.knowledge_graph import (
     get_knowledge_graph,
     reset_knowledge_graph,
 )
-from openprogram.state.secret_vault import reset_secret_vault
+from openprogram.state.secrets.vault import reset_secret_vault
 from openprogram.state.session_collab import get_session_collab_store, reset_session_collab_store
 
 
@@ -431,7 +431,7 @@ def test_wave23f2_forge_diff_git_runner_url_policy_and_scoped_repo_path(
     subprocess.run(["git", "checkout", "-b", "feat/ok"], cwd=sb_ws, check=True, capture_output=True)
     monkeypatch.setenv("OPENPROGRAM_FORGE_REPO_ROOT", str(sb_root))
 
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     get_secret_vault().set_secret("workspace", "ws-sb", "gh", "ghp_tok")
     inst = get_forge_connection_store().create_installation(
@@ -482,7 +482,7 @@ def test_wave23f2_webhook_ambiguity_gitlab_untrusted_queue_fencing_and_daemon_dr
     tmp_path: Path,
 ) -> None:
     """Blocks shared webhook secret ambiguity & untrusted GitLab Note Hook; scrubs queue payloads, fences stale workers, respects drain."""
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     vault = get_secret_vault()
     fstore = get_forge_connection_store()

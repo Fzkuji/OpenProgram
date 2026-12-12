@@ -335,7 +335,7 @@ def test_removed_machine_never_falls_back(cfg_path, project_of, monkeypatch):
     project_of(_project("gone"))
     with pytest.raises(MachineError, match="Settings > Devices"):
         machines.resolve_for_session("s1")
-    monkeypatch.setattr("openprogram.state.execution_facts.current_session_id", lambda: "s1")
+    monkeypatch.setattr("openprogram.state.facts.execution.current_session_id", lambda: "s1")
     backend = get_active_backend()
     assert isinstance(backend, UnavailableBackend)
     assert "gone" in backend.run("ls", 5).stderr

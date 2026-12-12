@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
-from openprogram.state.secret_removal import redact_pii_and_secrets
+from openprogram.state.secrets.removal import redact_pii_and_secrets
 from openprogram.state.trace_context import (
     bind_trace_context,
     current_trace_context,

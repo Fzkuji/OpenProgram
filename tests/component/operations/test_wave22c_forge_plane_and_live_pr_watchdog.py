@@ -45,7 +45,7 @@ from openprogram.state.forge_connections import (
     has_initialized_forge_store,
     reset_forge_connection_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 from openprogram.state.test_quarantine import (
     get_flaky_test_quarantine_store,
     reset_flaky_test_quarantine_store,

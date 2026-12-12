@@ -806,7 +806,7 @@ class AuthStore:
     def _persist(self, pool: CredentialPool) -> None:
         path = self.pool_file(pool.provider_id)
         data_bytes = json.dumps(pool.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
-        from openprogram.state.envelope import encrypt_bytes, encrypt_secrets_enabled
+        from openprogram.state.secrets.envelope import encrypt_bytes, encrypt_secrets_enabled
         from openprogram.state.private_files import _private_atomic_write
 
         if encrypt_secrets_enabled():
@@ -830,7 +830,7 @@ class AuthStore:
 
     def _load(self, provider_id: str) -> Optional[CredentialPool]:
         path = self.pool_file(provider_id)
-        from openprogram.state.envelope import decrypt_bytes, is_envelope
+        from openprogram.state.secrets.envelope import decrypt_bytes, is_envelope
         from openprogram.state.private_files import (
             _private_file_lock,
             _read_private_bytes,

@@ -44,7 +44,7 @@ from openprogram.state.forge_connections import (
     get_forge_connection_store,
     reset_forge_connection_store,
 )
-from openprogram.state.secret_vault import get_secret_vault, reset_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
 
 
 def _auth_state(port: int = 18100) -> OwnerAuthState:

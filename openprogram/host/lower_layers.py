@@ -23,8 +23,8 @@ from __future__ import annotations
 from typing import Any
 
 from openprogram.host._platform import host_facts as platform_facts
-from openprogram.state import host_facts as state_facts
-from openprogram.state import setting_rules
+from openprogram.state.facts import host as state_facts
+from openprogram.state.facts import setting_rules
 
 
 def _setting_value(key: str) -> Any:

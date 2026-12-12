@@ -80,7 +80,7 @@ from openprogram.state.backend_adapter import (
     PostgresStateAdapter,
     RedisStateAdapter,
 )
-from openprogram.state.envelope import decrypt_bytes, encrypt_bytes
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes
 
 
 async def _call_asgi(app, method: str, path: str, *, bearer: str | None = None, body: Any = None):

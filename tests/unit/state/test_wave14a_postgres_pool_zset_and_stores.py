@@ -32,7 +32,7 @@ from openprogram.state.backend_adapter import (
     reset_state_backend_adapter,
 )
 from openprogram.state.relational import RelationalStore, SchemaMigration, jsonb_value
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 from openprogram.state.store.project.work_board import ProjectWorkBoard
 
 

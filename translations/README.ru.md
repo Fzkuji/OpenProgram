@@ -57,6 +57,19 @@
 
 ## Установка
 
+Скачайте **Настольное приложение** (рекомендуется), чтобы получить полное рабочее пространство — чаты, файлы, терминалы, встроенный браузер и управление компьютером. Приложение обновляется само.
+
+| Платформа | Скачать |
+| --- | --- |
+| **macOS** (13.5+) | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows** (10/11, x64) | [Установщик (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux** (glibc 2.35+) | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+Откройте приложение, подключите провайдера моделей и начинайте диалог. Все пакеты и контрольные суммы находятся в [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest).
+
+<details>
+<summary><b>Командная строка (CLI)</b> — для терминалов, серверов и SSH</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**Настольное приложение** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). Приложение обновляется само.
-
 Затем запустите:
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # подключите модель, затем чат в т�
 openprogram web    # открыть рабочее пространство на http://localhost:18100
 ```
 
-Если сайт не отвечает: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. Другие варианты: [руководство по установке](https://openprogram.io/docs/install/install.html) · [начало работы](https://openprogram.io/docs/start/GETTING_STARTED.html).
+Если сайт не отвечает: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`.
+
+</details>
+
+Другие варианты: [все загрузки](https://openprogram.io/docs/install/download.html) · [руководство по установке](https://openprogram.io/docs/install/install.html) · [начало работы](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## Почему OpenProgram
 
@@ -115,13 +130,21 @@ def triage(ticket: str) -> str:
 
 ## Новости
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Доступ к этому компьютеру с телефона или откуда угодно через встроенный Tailscale, чаты на Codex, приложения, которые экспортируются как отдельные программы, и инструмент снимков экрана.
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Несколько ключей и входов на одного провайдера с автоматическим переключением при достижении лимита, блоки задач в ответах и история запусков у задач по расписанию.
-- **2026-11-15 · v1.3.0** — Страница провайдеров с состоянием, квотой и расходами; агенты, работающие в разговоре, перечислены в Activity.
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Бессерверная P2P-сеть QUIC/TURN/слепых почтовых ящиков, укрепление Windows для Desktop и CLI, корпоративные Postgres RLS и Redis HA, Gemini Live/Veo, а также GenAI OpenTelemetry + RunClient SDK.
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Бессерверная P2P-сеть между компьютерами, потоковое спекулятивное выполнение инструментов, туннелирование dev-серверов и удалённый MCP-прокси без передачи секретов.
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Единый поиск CommandPalette, закрепление элементов боковой панели, мгновенный перезапуск обновлений внутри приложения, перестроенный на SDK Auto Research и обновлённые TUI/CLI.
 
 <details>
 <summary>Ранее</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Надёжное обновление оболочки приложения на месте, мост истории DMG, отображение фаз подготовки и единое определение системного прокси в macOS/Windows.
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Нативное iOS-приложение на базе Telegram, поиск сессий SQLite FTS5, единый раздел «Разрешения» и более устойчивый встроенный Tailscale.
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — Облегчённый установщик с загрузкой компонентов по требованию, инкрементальные обновления приложения, единый просмотрщик Markdown/Mermaid/LaTeX/Diff и пресеты политик безопасности.
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — Настраиваемые горячие клавиши, живые чаты внешних агентов (Claude, Codex, Cursor, Hermes, Antigravity), интерактивные представления MCP и более быстрое и экономичное по памяти настольное приложение.
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — Инкрементальные обновления внутри приложения, шлюз моделей для внешних агентов, чаты Gemini CLI и обновлённое мобильное приложение.
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — Доступ к этому компьютеру с телефона или откуда угодно через встроенный Tailscale, чаты на Codex, приложения, которые экспортируются как отдельные программы, и инструмент снимков экрана.
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — Несколько ключей и входов на одного провайдера с автоматическим переключением при достижении лимита, блоки задач в ответах и история запусков у задач по расписанию.
+- **2026-11-15 · v1.3.0** — Страница провайдеров с состоянием, квотой и расходами; агенты, работающие в разговоре, перечислены в Activity.
 - **2026-11-14 · v1.2.0** — Ветки одного разговора выполняются параллельно, «Стоп» срабатывает сразу, вышло приложение для Windows.
 - **2026-11-10 · v1.1.0** — Откат от любого отправленного сообщения; приложение появилось для Linux.
 - **2026-11-06 · v1.0.0** — Первый релиз линейки 1.x: настольное приложение с разделёнными окнами, работа с компьютером в фоне, встречи и постоянно работающий планировщик.

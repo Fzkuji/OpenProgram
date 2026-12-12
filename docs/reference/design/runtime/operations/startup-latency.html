@@ -35,6 +35,15 @@
 <tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>The macOS accessibility and capture frameworks, only where computer use reports itself available</td></tr>
 </tbody>
 </table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Choice</th></tr></thead>
+<tbody>
+<tr><th scope="row">When it starts</th><td>Once a page has loaded its conversation list or a conversation and two more seconds have passed; twenty seconds after the Worker is ready when nobody opens it (<code translate="no">interfaces/server/server_runtime/first_page.py</code>). On a fixed delay it took the interpreter from the first page's requests. The update checks and harness scans wait the same way</td></tr>
+<tr><th scope="row">Built-in Agents</th><td>An instance that has installed them before brings them up to date after the port is bound, not before</td></tr>
+<tr><th scope="row">Thread switch interval</th><td>0.5 ms in the Worker. Its one event-loop thread waited about an interval behind each busy thread on every wake-up: 68 ms at the median with eight busy threads at Python's 5 ms, 8 ms at 0.5 ms</td></tr>
+<tr><th scope="row">Library bytecode</th><td>A product runtime ships Python source only and runs with <code translate="no">-B</code>, so each start compiled the standard library and every SDK again, about a second before the port was bound. After the warm-up the Worker compiles the base's libraries once per base in a separate low-priority process (<code translate="no">operations/worker/bytecode_cache.py</code>), on macOS, Windows and Linux. Downloads carry no bytecode; the sealed <code translate="no">openprogram</code> package is left as built</td></tr>
+</tbody>
+</table>
 <p>The PDF tool's availability check uses <code translate="no">importlib.util.find_spec</code> instead of importing pypdf, so tool listing no longer loads it at all.</p>
 
 <h2 id="peers">Why this shape</h2>

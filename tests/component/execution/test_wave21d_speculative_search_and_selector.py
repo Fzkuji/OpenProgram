@@ -27,7 +27,7 @@ from openprogram.runtime.execution.speculative_search import (
     get_speculative_search_orchestrator,
     reset_speculative_search_orchestrator,
 )
-from openprogram.state.sandbox_images import reset_sandbox_image_store
+from openprogram.state.sandbox.images import reset_sandbox_image_store
 from openprogram.state.speculative_runs import (
     _SQL_V1_POSTGRES,
     SpeculativeRunStore,

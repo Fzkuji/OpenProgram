@@ -274,7 +274,7 @@ def test_recorder_names_the_execution_the_call_is_made_in(ledger, monkeypatch):
     writes beside a finished turn) is not."""
     import contextvars
 
-    from openprogram.state import execution_facts
+    from openprogram.state.facts import execution as execution_facts
 
     bound: contextvars.ContextVar = contextvars.ContextVar("bound_execution", default=None)
     monkeypatch.setitem(execution_facts._providers, "current_execution_id", bound.get)

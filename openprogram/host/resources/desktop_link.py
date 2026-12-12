@@ -180,7 +180,7 @@ def request_open_tab(url: str, *args: Any, **kwargs: Any) -> dict:
     Takes ``timeout`` (15 s) and the owning ``session_id``.
     """
     if _in_subprocess():
-        from openprogram.state.execution_facts import current_session_id
+        from openprogram.state.facts.execution import current_session_id
 
         owner = kwargs.get("session_id") or current_session_id()
         command = {"op": "open", "url": url}

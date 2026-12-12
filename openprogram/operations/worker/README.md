@@ -26,6 +26,7 @@ Public surface (re-exported here for convenience):
 
 ## Files in this directory
 
+- **`bytecode_cache.py`** — Compile the installed Python libraries once, on this computer
 - **`config_reloader.py`** — Reactive hot config reloader notifying live subsystems on config mutations
 - **`control_plane_daemons.py`** — Supervised background control-plane daemons for workflows, timers, swarms, batches, and routing
 - **`dev_instance.py`** — The development instance of a source checkout, beside the official App

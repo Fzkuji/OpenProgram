@@ -71,6 +71,11 @@ def _proc_lstart(pid: int, proc_root: str = "/proc") -> str | None:
     return (f"{_DAYS[when.tm_wday]} {_MONTHS[when.tm_mon - 1]} {when.tm_mday:2d} "
             f"{when.tm_hour:02d}:{when.tm_min:02d}:{when.tm_sec:02d} {when.tm_year}")
 
+#: The database files whose tables this process has made, by file identity:
+#: a file deleted and made again is a new file and gets its tables again.
+_SCHEMA_READY: dict[str, tuple[int, int]] = {}
+
+
 class ProcessStore:
     def __init__(self, path: str | Path | None = None, *, relational=None):
         from openprogram.state.relational import (
@@ -125,6 +130,16 @@ class ProcessStore:
                 ],
             )
             return
+        # A window reads its programs on every notice and each read makes a
+        # store: the tables are made once per file, not once per read.
+        try:
+            made = self.path.stat()
+        except OSError:
+            made = None
+        if made is not None and _SCHEMA_READY.get(str(self.path)) == (made.st_ino, made.st_dev):
+            if os.name == "posix" and made.st_mode & 0o777 != 0o600:
+                os.chmod(self.path, 0o600)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
@@ -143,8 +158,10 @@ class ProcessStore:
         # A chmod is a file event even when the mode stays the same, and
         # the Worker announces events on this file to every window
         # (record_changes.py): only a wrong mode is corrected.
-        if os.name == "posix" and self.path.stat().st_mode & 0o777 != 0o600:
+        made = self.path.stat()
+        if os.name == "posix" and made.st_mode & 0o777 != 0o600:
             os.chmod(self.path, 0o600)
+        _SCHEMA_READY[str(self.path)] = (made.st_ino, made.st_dev)
 
     def _begin_immediate(self, db) -> None:
         if self._rel is None:

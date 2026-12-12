@@ -229,6 +229,7 @@ function createFullUpdate({
   appImage = process.platform === "linux" ? process.env.APPIMAGE || "" : "",
   fetchImpl = defaultFetch, spawnImpl = childProcess.spawn, run = defaultRun,
   now = Date.now, pid = process.pid, keys = layers.RELEASE_PUBLIC_KEYS, baseUrl = layers.UPDATES_URL,
+  stopWorker = async () => {},
   updateChannel = () => readJson(path.join(app.getPath("userData"), "update-state.json"))?.updateChannel,
 } = {}) {
   const directory = path.join(root, "full-update");
@@ -558,14 +559,19 @@ function createFullUpdate({
   }
 
   /** Restart into the staged App now (Restart to update). */
-  function apply() {
+  async function apply() {
     const record = staged();
     if (!record) throw new Error("no new OpenProgram App is ready");
+    try {
+      await stopWorker();
+    } catch (error) {
+      log(`could not stop the background process before restart: ${error.message}`);
+    }
     save({ ...load(), starts: [now()] });
     spawnApply(record, true);
     log(`putting OpenProgram ${record.version} in place of ${shellVersion} on restart`);
     setTimeout(() => app.exit(0), 300);
-    return Promise.resolve("");
+    return "";
   }
 
   return {

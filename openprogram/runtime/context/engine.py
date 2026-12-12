@@ -150,7 +150,7 @@ def _turn_branch(session_id: str) -> Optional[str]:
     """The branch of the turn running this compaction, when it is one of
     this conversation's turns."""
     try:
-        from openprogram.state import execution_facts
+        from openprogram.state.facts import execution as execution_facts
         return execution_facts.turn_branch(session_id)
     except Exception:
         return None

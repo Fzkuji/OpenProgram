@@ -46,7 +46,7 @@ from openprogram.operations.mesh.relay_tunnel import (
 from openprogram.operations.mesh.scheduler import MeshComputeScheduler
 from openprogram.operations.mesh.telemetry import sync_telemetry_from_crdt
 from openprogram.state.audit_chain import reset_audit_chain_store
-from openprogram.state.dlp import DLPPolicy, PIIRedactionPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, PIIRedactionPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
 from openprogram.state.provider_pools import reset_tenant_provider_pool_store
 

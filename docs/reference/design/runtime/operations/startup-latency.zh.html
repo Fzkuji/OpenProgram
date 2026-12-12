@@ -35,6 +35,15 @@
 <tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>macOS 辅助功能和截屏框架，只在 computer use 报告可用时</td></tr>
 </tbody>
 </table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">选择</th></tr></thead>
+<tbody>
+<tr><th scope="row">何时开始</th><td>页面读到对话列表或一个对话、再过两秒后；没有人打开时，在 Worker 就绪二十秒后（<code translate="no">interfaces/server/server_runtime/first_page.py</code>）。按固定延时启动时，它会和首屏的请求抢解释器。更新检查和 harness 扫描同样等待</td></tr>
+<tr><th scope="row">内置 Agent</th><td>安装过它们的实例在端口绑定之后才同步，不放在绑定之前</td></tr>
+<tr><th scope="row">线程切换间隔</th><td>Worker 里为 0.5 ms。唯一的事件循环线程每次醒来都要在每个忙线程后面等大约一个间隔：八个忙线程时 Python 默认的 5 ms 下中位数 68 ms，0.5 ms 下 8 ms</td></tr>
+<tr><th scope="row">库的字节码</th><td>产品运行时只带 Python 源码，并且用 <code translate="no">-B</code> 运行，所以每次启动都把标准库和各个 SDK 重新编译一遍，端口绑定之前约一秒。预热之后，Worker 在单独的低优先级进程里把基础层的库编译一次，每个基础层一次（<code translate="no">operations/worker/bytecode_cache.py</code>），macOS、Windows、Linux 相同。下载包里不带字节码；已封存的 <code translate="no">openprogram</code> 包保持构建时的样子</td></tr>
+</tbody>
+</table>
 <p>PDF 工具的可用性检查改用 <code translate="no">importlib.util.find_spec</code>，不再导入 pypdf，列出工具时完全不加载它。</p>
 
 <h2 id="peers">为什么这样做</h2>

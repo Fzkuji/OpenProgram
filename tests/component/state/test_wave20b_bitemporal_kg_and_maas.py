@@ -15,16 +15,16 @@ from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.rbac import get_api_key_store, reset_api_key_store
 from openprogram.interfaces.server.routes.identity import memories as _routes_memories
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.state.audit_chain import get_audit_chain_store, reset_audit_chain_store
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.memory.knowledge_graph import (
     BiTemporalKnowledgeGraph,
     get_knowledge_graph,
     reset_knowledge_graph,
 )
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
-from openprogram.state.taint_ledger import get_taint_ledger, reset_taint_ledger
+from openprogram.state.safeguards.taint_ledger import get_taint_ledger, reset_taint_ledger
 
 
 def _auth_state() -> OwnerAuthState:
@@ -124,7 +124,7 @@ def test_bitemporal_supersession_time_travel_and_4way_hybrid_search():
     assert set(hits[0]["score_breakdown"]) == {"lexical", "vector", "graph", "temporal_importance"}
 
 
-def test_memory_dlp_taint_poisoning_consolidation_mesh_sync_and_gdpr(tmp_path: Path):
+def test_memory_dlp_taint_poisoning_consolidation_mesh_sync_and_workspace_purge(tmp_path: Path):
     kg = get_knowledge_graph()
 
     # 1. Poisoned prompt injection rejected + audited
@@ -200,8 +200,8 @@ def test_memory_dlp_taint_poisoning_consolidation_mesh_sync_and_gdpr(tmp_path: P
         node_a_mesh.close()
         node_b_mesh.close()
 
-    # 6. GDPR purge removes ws-cons KG completely while keeping ws-sec intact
-    purge_res = purge_tenant_workspace_data("ws-cons")
+    # 6. Workspace purge removes ws-cons KG completely while keeping ws-sec intact
+    purge_res = purge_workspace_data("ws-cons")
     assert purge_res["knowledge_graph_purged"]["memories"] >= 1
     assert kg.list_memories(workspace_id="ws-cons", include_invalid=True) == []
     assert len(kg.list_memories(workspace_id="ws-sec")) == 1

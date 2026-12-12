@@ -441,6 +441,22 @@ def _safe_run_channel(label: str, channel, stop: threading.Event,
         changes.signal("channels", label)
 
 
+# How long a thread may keep the interpreter before another is let in. The
+# Worker answers every request and socket on one event-loop thread while
+# worker threads parse, index and encode; at Python's default 5 ms the loop
+# waited about that long behind each busy thread on every wake-up (8 busy
+# threads: 68 ms median, 179 ms at p95, against 8 ms and 20 ms at 0.5 ms),
+# for a few percent of the threads' throughput.
+_THREAD_SWITCH_INTERVAL_S = 0.0005
+
+
+def _shorten_thread_switch_interval() -> None:
+    try:
+        sys.setswitchinterval(_THREAD_SWITCH_INTERVAL_S)
+    except (ValueError, OSError):  # never a reason not to start
+        pass
+
+
 def _raise_open_file_limit() -> None:
     """Lift the soft open-file limit toward the hard one.
 
@@ -679,6 +695,7 @@ def run_foreground() -> int:
     if rotated:
         worker_print("worker log rotated (previous contents in worker.log.1)")
     _raise_open_file_limit()
+    _shorten_thread_switch_interval()
     lock = WorkerLock()
     if not lock.try_acquire():
         holder = lock.holder_pid
@@ -771,7 +788,10 @@ def run_foreground() -> int:
     _clear_boot_attempts_while_serving()
 
     from openprogram.interfaces.server.server import wait_for_server_ready
-    wait_for_server_ready(timeout=8.0)
+    # The channels, scheduler and daemons below start once the server
+    # answers. Starting them while it is still coming up (an 8 s wait ran
+    # out on every loaded start) only slowed the server's own start further.
+    wait_for_server_ready(timeout=60.0)
 
     subscription_refresh_stop = None
     subscription_refresh_thread = None
@@ -1074,17 +1094,25 @@ def run_foreground() -> int:
             worker_print(f"control-plane daemons failed to start: {exc}")
 
     # Start provider warm-up after all worker boot imports finish so it does not
-    # contend on the global import lock while subsystems come up.
+    # contend on the global import lock while subsystems come up, and after
+    # the first page has loaded so its imports do not take the interpreter
+    # from that page's requests (server_runtime/first_page.py).
     def _warm_providers() -> None:
-        time.sleep(1.5)
+        from openprogram.interfaces.server.server_runtime import first_page
+        first_page.wait()
         try:
             from openprogram.interfaces.server import runtime_management as rm
             rm._init_providers()
         except Exception as exc:  # noqa: BLE001
             worker_print(f"provider warm-up failed: {exc}")
-            return
-        from openprogram.interfaces.server import prewarm
-        prewarm.run()
+        else:
+            from openprogram.interfaces.server import prewarm
+            prewarm.run()
+        # Last, and in its own process: the libraries' bytecode, written once
+        # per installed base so later starts do not compile them again.
+        if not trial:
+            from openprogram.operations.worker import bytecode_cache
+            bytecode_cache.run_in_background()
 
     threading.Thread(target=_warm_providers, daemon=True, name="provider-warmup").start()
 

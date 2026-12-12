@@ -248,7 +248,7 @@ def list_folders(machine: Machine, path: str = "") -> tuple[Optional[str], list[
 
 
 def _seen_key(machine: Machine, path: str) -> tuple[str, str, str]:
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     return current_session_id() or "", machine.id, path
 
 
@@ -264,7 +264,7 @@ def mark_seen(machine: Machine, path: str, data: bytes) -> None:
     digest = hashlib.sha256(data).hexdigest()
     with _seen_lock:
         _bounded_set(_seen, _seen_key(machine, path), digest)
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     from openprogram.state.store.snapshot.read_tracking import record_baseline
     session_id = current_session_id()
     if session_id:
@@ -272,7 +272,7 @@ def mark_seen(machine: Machine, path: str, data: bytes) -> None:
 
 
 def check_fresh(machine: Machine, path: str, data: bytes) -> str:
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     from openprogram.state.store.snapshot.read_tracking import branch_baseline
     session_id = current_session_id()
     tracked, entry = branch_baseline(session_id, _machine_key(machine), path) if session_id else (False, None)

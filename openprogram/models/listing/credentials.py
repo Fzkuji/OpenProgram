@@ -185,7 +185,7 @@ def _provider_message(body: str, limit: int = 160, secret: str | None = None) ->
         found = found or data.get("message") or data.get("detail") or ""
     if not isinstance(found, str):
         return ""
-    from openprogram.state.secret_removal import remove_secrets
+    from openprogram.state.secrets.removal import remove_secrets
     key = (secret if secret is not None else _KEY_IN_CHECK.get()) or ""
     for value in {key, key.strip()}:
         if len(value) >= 4:

@@ -31,7 +31,7 @@ from openprogram.state.forge_connections import (
     get_forge_connection_store,
     has_initialized_forge_store,
 )
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 _log = logging.getLogger(__name__)
 _PLANE_LOCK = threading.Lock()

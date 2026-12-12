@@ -11,7 +11,7 @@ from openprogram.operations.forge.common import (
     resolve_installation_secret,
     scrub_forge_text,
 )
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 _GET_ISSUE_QUERY = """
 query IssueDetails($id: String!) {

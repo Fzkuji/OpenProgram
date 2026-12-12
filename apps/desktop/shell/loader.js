@@ -260,7 +260,9 @@ function runShell(
   globalThis.__OPENPROGRAM_SHELL_LOADER__ = true;
 
   // The newest complete App, downloaded only when the person asks for it.
-  const fullUpdate = fullUpdates({ app, root, shellVersion });
+  const fullUpdate = fullUpdates({
+    app, root, shellVersion, stopWorker: () => stopWorker(root, platform),
+  });
   const shellWindows = createShellWindows({
     app, BrowserWindow, ipcMain, clipboard, root, compat, shellVersion, seedDirectory, fullUpdate: fullUpdate.api,
   });
@@ -273,7 +275,7 @@ function runShell(
     openRecovery: (reason) => shellWindows.openRecovery(reason),
     switchingInProgress: () => store.switchingInProgress(root),
     recoveryDue: (unreachableMs) => store.recoveryDue(root, unreachableMs),
-    stopWorker: () => stopWorker(root),
+    stopWorker: () => stopWorker(root, platform),
     relaunchOptions: () => store.relaunchOptions(),
   };
 

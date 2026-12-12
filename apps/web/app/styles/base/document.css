@@ -6,14 +6,20 @@
    which zeroed out all Tailwind padding across the app. Removed; preflight
    covers it. */
 
-/* Equal-width digits everywhere (Settings > Font); off via the switch. */
-html:not([data-tabular-nums="off"]) {
+/* Proportional digits in prose by default (cleaner mixed CJK/Latin rhythm);
+   tables, timestamps, sibling counters and the explicit Settings switch
+   keep equal-width tabular figures. */
+html[data-tabular-nums="on"],
+.message-content table,
+.message-timestamp,
+.message-nav {
   font-variant-numeric: tabular-nums;
 }
 
 html, body {
   height: 100%;
   font-family: var(--font-sans);
+  font-optical-sizing: auto;
   background: var(--bg-primary);
   color: var(--text-primary);
   overflow: hidden;

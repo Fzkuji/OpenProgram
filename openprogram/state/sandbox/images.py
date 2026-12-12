@@ -408,7 +408,7 @@ class SandboxImageStore:
         runtime_env_enc: str | None = None
         raw_env = spec.get("env_vars") if isinstance(spec, dict) else None
         if isinstance(raw_env, dict) and raw_env:
-            from openprogram.state.envelope import encrypt_bytes
+            from openprogram.state.secrets.envelope import encrypt_bytes
 
             clean_env = {str(k): str(v) for k, v in sorted(raw_env.items()) if k is not None and v is not None}
             if clean_env:
@@ -488,7 +488,7 @@ class SandboxImageStore:
         enc_raw = row["runtime_env_enc"]
         if not enc_raw:
             return {}
-        from openprogram.state.envelope import decrypt_bytes
+        from openprogram.state.secrets.envelope import decrypt_bytes
 
         st_dir = self.db_path.parent if self._custom_state_dir else None
         plain = decrypt_bytes(

@@ -57,6 +57,19 @@
 
 ## 安裝
 
+下載**桌面 App**（推薦），即可獲得完整工作區——聊天、檔案、終端機、內建瀏覽器和電腦操作。App 會自動更新。
+
+| 平台 | 下載 |
+| --- | --- |
+| **macOS**（13.5+） | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows**（10/11，x64） | [安裝程式 (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux**（glibc 2.35+） | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+打開 App，連接模型服務商，即可開始對話。所有安裝包與校驗碼皆位於 [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest)。
+
+<details>
+<summary><b>命令列（CLI）</b>——適合終端機、伺服器與 SSH</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**桌面 App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux（deb、AppImage）](https://openprogram.io/docs/install/download.html)。App 會自動更新。
-
 接著執行：
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # 連接模型，然後在終端機裡聊天
 openprogram web    # 開啟工作區，網址 http://localhost:18100
 ```
 
-網站無法連線時：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。更多方式：[安裝說明](https://openprogram.io/docs/install/install.html) · [快速上手](https://openprogram.io/docs/start/GETTING_STARTED.html)。
+網站無法連線時：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。
+
+</details>
+
+更多方式：[全部下載](https://openprogram.io/docs/install/download.html) · [安裝說明](https://openprogram.io/docs/install/install.html) · [快速上手](https://openprogram.io/docs/start/GETTING_STARTED.html)。
 
 ## 為什麼選 OpenProgram
 
@@ -115,13 +130,21 @@ def triage(ticket: str) -> str:
 
 ## 動態
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — 用手機或在任何地方透過內建 Tailscale 存取這台電腦；對話可以交給 Codex 執行；應用程式可以匯出成獨立軟體；新增截圖工具。
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — 每個服務商可放多組金鑰與登入，到達限額時自動切換；回覆依任務分塊；排程任務有執行紀錄。
-- **2026-11-15 · v1.3.0** — 服務商頁面顯示健康狀態、額度與花費；Activity 列出對話中工作的 Agent。
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — 零伺服器 P2P QUIC/TURN/信箱穿網、Windows 桌面端與 CLI 加固、企業級 Postgres RLS 與 Redis HA、Gemini Live/Veo，以及 GenAI OpenTelemetry 與 RunClient SDK。
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — 無伺服器 P2P 多機協同網格、串流推測工具執行、開發伺服器通道與零密鑰遠端 MCP 能力代理。
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統一 CommandPalette 搜尋、側邊欄釘選項目、即時應用內更新重啟、基於 SDK 重構的 Auto Research 與全面升級的 TUI/CLI。
 
 <details>
 <summary>更早</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 可靠的應用內殼層原地更新、DMG 歷史橋接、更新準備階段進度，以及統一的 macOS/Windows 系統代理識別。
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — 基於 Telegram 的原生 iOS App、SQLite FTS5 會話搜尋、統一權限設定頁與更穩健的內建 Tailscale。
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — 更小的按需下載安裝包、增量應用更新、統一 Markdown/Mermaid/LaTeX/Diff 檢視器與全域安全策略預設。
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — 自訂快速鍵、即時檢視外部 Agent 對話（Claude、Codex、Cursor、Hermes、Antigravity）、互動式 MCP 檢視與更低記憶體佔用的桌面 App。
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — 應用內增量更新、面向外部程式設計 Agent 的模型閘道、Gemini CLI 對話與重繪的手機 App。
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — 用手機或在任何地方透過內建 Tailscale 存取這台電腦；對話可以交給 Codex 執行；應用程式可以匯出成獨立軟體；新增截圖工具。
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — 每個服務商可放多組金鑰與登入，到達限額時自動切換；回覆依任務分塊；排程任務有執行紀錄。
+- **2026-11-15 · v1.3.0** — 服務商頁面顯示健康狀態、額度與花費；Activity 列出對話中工作的 Agent。
 - **2026-11-14 · v1.2.0** — 同一對話的分支可以並行執行，停止立即生效，Windows App 上線。
 - **2026-11-10 · v1.1.0** — 可以從任一則已傳送的訊息回退；App 支援 Linux。
 - **2026-11-06 · v1.0.0** — 1.x 的第一個版本：具分割畫面的桌面 App、背景執行的電腦操作、會議與常駐排程器。

@@ -20,12 +20,7 @@ from openprogram.state.audit_chain import (
     get_audit_chain_store,
     reset_audit_chain_store,
 )
-from openprogram.state.envelope import (
-    decrypt_bytes,
-    encrypt_bytes,
-    is_envelope,
-    rotate_envelope,
-)
+from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_envelope, rotate_envelope
 
 
 async def _call_asgi(

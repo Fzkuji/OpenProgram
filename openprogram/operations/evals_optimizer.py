@@ -168,7 +168,7 @@ def _default_candidate_mutator(
 
     if not additions:
         additions.append(f"[Optimization round {round_idx}] Be thorough, verify constraints, and cite concrete details.")
-    joined = "\n".join(f"- {rule}" for rule in dict.fromkeys(additions)[:8])
+    joined = "\n".join(f"- {rule}" for rule in list(dict.fromkeys(additions))[:8])
     base = str(current_template or "").rstrip()
     return f"{base}\n\n# Verified Optimization Rules (Round {round_idx})\n{joined}\n"
 
@@ -594,7 +594,7 @@ class ClosedLoopOptimizer:
         return out
 
     def purge_workspace(self, workspace_id: str, *, dry_run: bool = False) -> dict[str, int]:
-        """GDPR purge of workspace simulation and optimization runs."""
+        """Purge workspace simulation and optimization runs."""
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError("workspace_id is required")

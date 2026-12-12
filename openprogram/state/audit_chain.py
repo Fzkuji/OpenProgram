@@ -32,7 +32,7 @@ def unregister_audit_entry_hook(hook: Callable[["AuditChainEntry"], None]) -> No
     with _AUDIT_HOOK_LOCK:
         _AUDIT_ENTRY_HOOKS[:] = [existing for existing in _AUDIT_ENTRY_HOOKS if existing is not hook]
 
-from openprogram.state.envelope import resolve_keyring, resolve_master_key
+from openprogram.state.secrets.envelope import resolve_keyring, resolve_master_key
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 
 _AUDIT_MIGRATIONS = (
@@ -245,7 +245,7 @@ class AuditChainStore:
         ts: float | None = None,
         redact_pii: bool = True,
     ) -> AuditChainEntry:
-        from openprogram.state.secret_removal import PIIRedactionPolicy, redact_pii_and_secrets
+        from openprogram.state.secrets.removal import PIIRedactionPolicy, redact_pii_and_secrets
 
         event_id = f"aud_{uuid.uuid4().hex[:16]}"
         stamp = round(time.time() if ts is None else float(ts), 6)

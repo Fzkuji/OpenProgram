@@ -72,7 +72,7 @@ def _prefetch_code_context(
     from openprogram.state.code_index import get_pooled_repo_index
     from openprogram.state.paths import get_state_dir
     from openprogram.state.relational import configured_relational_dialect
-    from openprogram.state.taint_ledger import contains_secret_material
+    from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
     flag = os.environ.get("OPENPROGRAM_PROACTIVE_CODE_PREFETCH", "1").strip().lower()
     if flag in {"0", "false", "off"}:

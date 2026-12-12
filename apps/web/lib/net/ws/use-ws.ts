@@ -1209,7 +1209,7 @@ export function useWS(): void {
             data?: { session_id?: string };
           };
           if (replayingHistory) { dispatch(msg); return; }
-          const ready = historyFragments.receive(e.data);
+          const ready = historyFragments.receive(e.data, msg);
           if (ready.length === 1 && ready[0] === e.data && msg.type !== "history_fragment") {
             dispatch(msg);
             return;

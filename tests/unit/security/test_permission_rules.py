@@ -877,7 +877,7 @@ def test_escalation_without_a_sandbox_runs_normally(monkeypatch):
 def test_bypass_keeps_configured_sandbox(monkeypatch):
     from openprogram.models.providers.types import TextContent
     from openprogram.host.sandbox import resolve_policy
-    from openprogram.state.sandbox_settings import MODE_WORKSPACE_WRITE
+    from openprogram.state.sandbox.settings import MODE_WORKSPACE_WRITE
 
     monkeypatch.setattr(
         "openprogram.state.config.read_config",

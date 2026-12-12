@@ -49,12 +49,9 @@ from openprogram.state.mesh_state import (
     MeshStateStore,
     reset_mesh_state_store,
 )
-from openprogram.state.sandbox_volumes import (
-    get_sandbox_volume_store,
-    reset_sandbox_volume_store,
-)
-from openprogram.state.taint_ledger import reset_taint_ledger
-from openprogram.state.visual_sessions import (
+from openprogram.state.sandbox.volumes import get_sandbox_volume_store, reset_sandbox_volume_store
+from openprogram.state.safeguards.taint_ledger import reset_taint_ledger
+from openprogram.state.sandbox.visual_sessions import (
     _SQL_V1_POSTGRES as _VISUAL_SQL_V1_POSTGRES,
     get_visual_session_store,
     has_initialized_visual_store,

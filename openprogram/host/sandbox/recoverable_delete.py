@@ -129,7 +129,7 @@ def current_trash_scope() -> TrashScope | None:
     if bound is not None:
         return bound
     from openprogram.host import runtime_facts
-    from openprogram.state import execution_facts
+    from openprogram.state.facts import execution as execution_facts
 
     session_id = execution_facts.current_session_id()
     if session_id:
@@ -574,7 +574,7 @@ def _validate_restore_paths(root: Path, source: str, destination: str) -> None:
         raise ValueError(f"trash restore source must not be a symlink: {source!r}")
 
     from openprogram.host.sandbox import _glob_to_regex, _regex_path, protected_writes
-    from openprogram.state.sandbox_settings import DEFAULT_DENY_READ
+    from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
 
     real_dest = os.path.realpath(destination)
     dest_dir = os.path.dirname(real_dest) or real_dest

@@ -57,6 +57,19 @@
 
 ## 설치
 
+채팅, 파일, 터미널, 내장 브라우저와 컴퓨터 조작까지 모두 담긴 **데스크톱 App**(권장)을 다운로드하세요. App은 스스로 업데이트됩니다.
+
+| 플랫폼 | 다운로드 |
+| --- | --- |
+| **macOS** (13.5+) | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows** (10/11, x64) | [설치 프로그램 (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux** (glibc 2.35+) | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+App을 열고 모델 공급자를 연결하면 바로 대화를 시작할 수 있습니다. 모든 패키지와 체크섬은 [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest)에 있습니다.
+
+<details>
+<summary><b>명령줄 (CLI)</b> — 터미널, 서버 및 SSH용</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**데스크톱 App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux (deb, AppImage)](https://openprogram.io/docs/install/download.html). App은 스스로 업데이트됩니다.
-
 그다음 실행:
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # 모델을 연결한 뒤 터미널에서 채팅
 openprogram web    # 작업 공간 열기 http://localhost:18100
 ```
 
-웹사이트에 연결되지 않으면: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`. 다른 방법: [설치 안내](https://openprogram.io/docs/install/install.html) · [시작하기](https://openprogram.io/docs/start/GETTING_STARTED.html).
+웹사이트에 연결되지 않으면: `curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`.
+
+</details>
+
+다른 방법: [전체 다운로드](https://openprogram.io/docs/install/download.html) · [설치 안내](https://openprogram.io/docs/install/install.html) · [시작하기](https://openprogram.io/docs/start/GETTING_STARTED.html).
 
 ## 왜 OpenProgram인가
 
@@ -115,13 +130,21 @@ def triage(ticket: str) -> str:
 
 ## 소식
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — 휴대폰이나 내장 Tailscale로 어디서든 이 컴퓨터에 접속하고, Codex에서 돌아가는 채팅, 독립 소프트웨어로 내보낼 수 있는 애플리케이션, 스크린샷 도구가 추가되었습니다.
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — 프로바이더마다 여러 키와 로그인을 두고 한도에 닿으면 자동으로 전환합니다. 답변에 작업 블록이 생기고, 예약 작업에 실행 기록이 생겼습니다.
-- **2026-11-15 · v1.3.0** — 상태, 할당량, 지출을 보여 주는 프로바이더 페이지. 대화에서 일하는 에이전트가 Activity에 표시됩니다.
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — 무서버 P2P QUIC/TURN/메일박스 메시, Windows 데스크톱 및 CLI 안정화, 엔터프라이즈 Postgres RLS 및 Redis HA, Gemini Live/Veo, GenAI OpenTelemetry + RunClient SDK.
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — 서버리스 P2P 멀티 컴퓨터 메시, 스트리밍 추측 도구 실행, 개발 서버 터널링 및 무비밀 원격 MCP 기능 프록시.
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 통합 CommandPalette 검색, 사이드바 고정 항목, 즉시 적용되는 앱 내 업데이트 재시작, SDK 기반 Auto Research 재구성 및 전면 개편된 TUI/CLI.
 
 <details>
 <summary>이전 소식</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 안정적인 인플레이스 앱 셸 업데이트, DMG 기록 브리지, 업데이트 준비 단계 표시 및 통합 macOS/Windows 시스템 프록시 처리.
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Telegram 기반 네이티브 iOS 앱, SQLite FTS5 세션 검색, 통합 권한 설정 페이지 및 안정화된 내장 Tailscale.
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — 온디맨드 기능으로 경량화된 설치 프로그램, 증분 앱 업데이트, 통합 Markdown/Mermaid/LaTeX/Diff 뷰어 및 보안 정책 프리셋.
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — 사용자 지정 단축키, 외부 에이전트(Claude·Codex·Cursor·Hermes·Antigravity) 실시간 채팅, 대화형 MCP 뷰 및 메모리 효율을 높인 데스크톱 App.
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — 앱 내 증분 업데이트, 외부 코딩 에이전트용 모델 게이트웨이, Gemini CLI 채팅 및 새롭게 다듬은 모바일 앱.
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — 휴대폰이나 내장 Tailscale로 어디서든 이 컴퓨터에 접속하고, Codex에서 돌아가는 채팅, 독립 소프트웨어로 내보낼 수 있는 애플리케이션, 스크린샷 도구가 추가되었습니다.
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — 프로바이더마다 여러 키와 로그인을 두고 한도에 닿으면 자동으로 전환합니다. 답변에 작업 블록이 생기고, 예약 작업에 실행 기록이 생겼습니다.
+- **2026-11-15 · v1.3.0** — 상태, 할당량, 지출을 보여 주는 프로바이더 페이지. 대화에서 일하는 에이전트가 Activity에 표시됩니다.
 - **2026-11-14 · v1.2.0** — 한 대화의 브랜치를 나란히 실행하고, 중지가 즉시 적용되며, Windows App이 나왔습니다.
 - **2026-11-10 · v1.1.0** — 보낸 메시지 어디서든 되감기. App이 Linux를 지원합니다.
 - **2026-11-06 · v1.0.0** — 1.x의 첫 릴리스: 분할 보기 데스크톱 App, 백그라운드 컴퓨터 사용, 회의, 상시 스케줄러.

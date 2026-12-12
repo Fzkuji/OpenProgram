@@ -1121,7 +1121,7 @@ def _record_dlp_anomaly(
         if isinstance(auth.get("principal_id"), str) and auth.get("principal_id")
         else f"workspace:{ws}"
     )
-    from openprogram.state.dlp import get_anomaly_detector
+    from openprogram.state.safeguards.dlp import get_anomaly_detector
 
     get_anomaly_detector().record_event(
         actor_key,
@@ -1152,7 +1152,7 @@ def apply_v1_dlp(
     auth = authority if isinstance(authority, dict) else {}
     ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
     org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-    from openprogram.state.dlp import get_dlp_engine
+    from openprogram.state.safeguards.dlp import get_dlp_engine
 
     engine = get_dlp_engine()
     if not engine.is_active(org_id=org, workspace_id=ws):
@@ -1287,7 +1287,7 @@ def _principal_scope_digest(authority: dict[str, Any] | None) -> str:
 def _v1_policy_epoch(workspace_id: str, org_id: str | None) -> str:
     parts: list[str] = []
     try:
-        from openprogram.state.dlp import get_dlp_engine
+        from openprogram.state.safeguards.dlp import get_dlp_engine
 
         dp = get_dlp_engine().get_policy(org_id=org_id, workspace_id=workspace_id)
         raw_pats = json.dumps(list(dp.custom_patterns or ()), ensure_ascii=False, sort_keys=True, default=str)
@@ -2273,7 +2273,7 @@ def new_v1_dlp_stream_filter(
     auth = authority if isinstance(authority, dict) else {}
     ws = auth.get("workspace_id") if isinstance(auth.get("workspace_id"), str) and auth.get("workspace_id") else "default"
     org = auth.get("org_id") if isinstance(auth.get("org_id"), str) and auth.get("org_id") else None
-    from openprogram.state.dlp import StreamingDLPFilter, get_dlp_engine
+    from openprogram.state.safeguards.dlp import StreamingDLPFilter, get_dlp_engine
 
     engine = get_dlp_engine()
     return StreamingDLPFilter(

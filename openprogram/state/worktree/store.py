@@ -176,7 +176,7 @@ def current_branch_for(session_id: str) -> Optional[str]:
     when the turn is in this conversation, else the selected branch.
     ``None`` when neither is known (no store, no branch recorded)."""
     try:
-        from openprogram.state import execution_facts
+        from openprogram.state.facts import execution as execution_facts
         branch = execution_facts.turn_branch(session_id)
     except Exception:
         branch = None

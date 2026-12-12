@@ -113,7 +113,7 @@ The store sits below the runtime and never imports it, not even inside a
 function (`tests/contracts/repository/test_models_state_below_runtime.py`).
 What only the runtime knows arrives through ports the runtime fills in when
 it loads (`openprogram/runtime/lower_layers.py`): `current.py` for the
-Context's store, `state/execution_facts.py` for the bound session and
+Context's store, `state/facts/execution.py` for the bound session and
 execution, running turns and live work on a session (migration fails
 closed without it), and `state/event_sink.py` for publishing events.
 

@@ -32,7 +32,7 @@ from openprogram.models.providers.streaming.budget import (
 )
 from openprogram.runtime.scheduler import worker as sched_worker
 from openprogram.state.backend_adapter import reset_state_backend_adapter
-from openprogram.state.envelope import is_envelope
+from openprogram.state.secrets.envelope import is_envelope
 
 
 async def _call_asgi(app, method: str, path: str, *, bearer: str | None = None, body: dict | None = None):

@@ -538,7 +538,7 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
     # 1e. Per-workspace MCP supply-chain quarantine enforcement (isolates tenants on shared process registry).
     _mcp_srv = getattr(agent_tool, "_mcp_server", None)
     if _mcp_srv:
-        from openprogram.state.mcp_supply_chain import get_mcp_supply_chain_store
+        from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
 
         _raw_mcp_tool = getattr(agent_tool, "_mcp_raw_tool_name", None) or (
             name.split("__", 2)[2] if name.startswith("mcp__") and name.count("__") >= 2 else name

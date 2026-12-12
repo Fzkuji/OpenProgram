@@ -62,7 +62,12 @@ jobs:
           for src in docs/_static_root/* docs/_static_root/.*; do
             base="$(basename "$src")"
             case "$base" in .|..|install.sh|install.ps1|install.cmd) continue ;; esac
-            [ -e "$src" ] && [ -e "_publish/docs/$base" ] && mv "_publish/docs/$base" "_publish/$base"
+            if [ -e "$src" ] && [ -e "_publish/docs/$base" ]; then
+              case "$base" in
+                latest.html|latest.js) cp "_publish/docs/$base" "_publish/$base" ;;
+                *) mv "_publish/docs/$base" "_publish/$base" ;;
+              esac
+            fi
           done
           mv _publish/docs/install.sh _publish/install
           mv _publish/docs/install.ps1 _publish/install.ps1

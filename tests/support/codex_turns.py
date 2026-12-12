@@ -55,7 +55,7 @@ def _model_and_profile(monkeypatch: pytest.MonkeyPatch):
                         lambda agent_id: {"id": agent_id, "system_prompt": "you are helpful"})
     # No saved Agent named "main": the turn reads memory as an unsaved Agent
     # does, whatever an earlier test left in the registry.
-    from openprogram.state.execution_facts import agent_registry
+    from openprogram.state.facts.execution import agent_registry
     monkeypatch.setattr(agent_registry(), "get", lambda agent_id: None)
     # The reply's identity is resolved through the registry by provider + id.
     monkeypatch.setattr("openprogram.models.providers.catalog.models.get_model",

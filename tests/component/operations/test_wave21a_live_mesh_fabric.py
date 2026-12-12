@@ -42,7 +42,7 @@ from openprogram.operations.mesh.workspace_sync import (
     reconcile_local_pair,
 )
 from openprogram.state.audit_chain import reset_audit_chain_store
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, reset_mesh_state_store
 
 

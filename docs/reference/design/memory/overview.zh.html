@@ -642,7 +642,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">写入器</th><td><code translate="no">OpenProgramAgent</code>，<code translate="no">openprogram/runtime/conversation/memory_agent.py</code> 的独立 AgentSession。记忆在 Runtime 之下：通过 <code translate="no">writer_agent.writer_agent()</code> 索取，Runtime 加载时注册工厂。</td></tr>
-<tr><th scope="row">端口</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> 填充 <code translate="no">openprogram/state</code> 的端口：当前会话存储（<code translate="no">store/current.py</code>）、绑定会话和已保存 Agent（<code translate="no">execution_facts.py</code>）、事件总线（<code translate="no">event_sink.py</code>）</td></tr>
+<tr><th scope="row">端口</th><td><code translate="no">openprogram/runtime/lower_layers.py</code> 填充 <code translate="no">openprogram/state</code> 的端口：当前会话存储（<code translate="no">store/current.py</code>）、绑定会话和已保存 Agent（<code translate="no">facts/execution.py</code>）、事件总线（<code translate="no">event_sink.py</code>）</td></tr>
 <tr><th scope="row">回合策略</th><td>由 <code translate="no">openprogram/runtime/conversation/memory_execution.py</code> 决定；<code translate="no">policy.py</code> 保存策略及其范围</td></tr>
 <tr><th scope="row">模型</th><td>用户自己的登录，无需单独凭据。写入用所属对话的模型；整理用最近使用的，再默认 Agent 的。覆盖：<code translate="no">memory.writer.model</code>（实时）、<code translate="no">openprogram memory sleep --model</code>、<code translate="no">scheduler.start_nightly_reorganizer(model=...)</code>。没有可用模型时抛出 <code translate="no">WriterModelUnavailable</code>。</td></tr>
 <tr><th scope="row">Provider 失败</th><td>认证、授权失败和没有可用模型会暂停所有对话的写入（凭据范围），空闲 watcher 不逐个对话重复</td></tr>

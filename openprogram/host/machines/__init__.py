@@ -723,7 +723,7 @@ def current_environment() -> Machine:
         if not machine.is_local:
             _pinned(machine.id, "this conversation's project")
         return machine
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     return resolve_for_session(current_session_id())
 
 
@@ -734,7 +734,7 @@ def get_active_backend():
         machine = current_environment()
     except MachineError as exc:
         return UnavailableBackend("unavailable", str(exc))
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     session_id = current_session_id()
     try:
         return backend_for(machine, session_id)

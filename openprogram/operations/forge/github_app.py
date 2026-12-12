@@ -21,7 +21,7 @@ from openprogram.operations.forge.common import (
     resolve_installation_secret,
     scrub_forge_text,
 )
-from openprogram.state.secret_vault import SecretVaultStore
+from openprogram.state.secrets.vault import SecretVaultStore
 
 _GLOBAL_TOKEN_LOCK = threading.Lock()
 _GLOBAL_TOKEN_CACHE: OrderedDict[tuple[str, str, str, str, str], tuple[str, float]] = OrderedDict()

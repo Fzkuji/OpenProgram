@@ -283,7 +283,7 @@ def test_an_unreadable_permissions_block_in_a_trial_profile_refuses_the_start(ow
 def test_a_sandbox_the_callers_project_turns_on_travels_with_the_snapshot(monkeypatch):
     from types import SimpleNamespace
 
-    from openprogram.state.sandbox_settings import MODE_WORKSPACE_WRITE
+    from openprogram.state.sandbox.settings import MODE_WORKSPACE_WRITE
     from openprogram.runtime.permissions.approvals import lifecycle
     from openprogram.state.store.project import project_store
 

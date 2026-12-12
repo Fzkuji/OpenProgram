@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from openprogram.host import sandbox
-from openprogram.state.sandbox_settings import MODE_WORKSPACE_WRITE
+from openprogram.state.sandbox.settings import MODE_WORKSPACE_WRITE
 from openprogram.host.sandbox import (
     resolve_policy,
     turn_policy,

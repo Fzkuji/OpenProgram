@@ -1295,7 +1295,7 @@ async function checkFullUpdate() {
   const spawned = [];
   let clock = 1_000_000;
   const app = { isPackaged: true, whenReady: () => Promise.resolve(), getPath: () => home, exit: (code) => exits.push(code) };
-  const make = (shellVersion, standIn) => fullUpdateModule.createFullUpdate({
+  const make = (shellVersion, standIn, extra = {}) => fullUpdateModule.createFullUpdate({
     app, root, shellVersion, platform: "linux", arch: "x64", execPath: appImage, appImage,
     fetchImpl: standIn.fetchImpl, keys: standIn.keys, baseUrl: standIn.baseUrl, now: () => clock, pid: 999999,
     updateChannel: () => "stable",
@@ -1303,6 +1303,7 @@ async function checkFullUpdate() {
       spawned.push({ command, args, options });
       return { unref() {} };
     },
+    ...extra,
   });
   const files = () => [{ path: "OpenProgram.AppImage", data: next, mode: 0o755 }];
 
@@ -1364,13 +1365,22 @@ async function checkFullUpdate() {
   await assert.rejects(make("1.7.0", layerStandIn("1.8.0", files(), { sequence: 8 })).api.prepare(), /older than 9/);
   fs.rmSync(path.join(root, "channel-seen.json"));
 
-  // Restart to update from a version: open the new App now.
+  // Restart to update from a version: stop the running worker first, then open the new App now.
   exits.length = 0;
   clock += 1;
-  const restart = make("1.7.0", layerStandIn("1.8.0", files()));
+  const order = [];
+  const restart = make("1.7.0", layerStandIn("1.8.0", files()), {
+    stopWorker: async () => { order.push("stopWorker"); },
+    spawnImpl: (command, args, options) => {
+      order.push("spawnApply");
+      spawned.push({ command, args, options });
+      return { unref() {} };
+    },
+  });
   await restart.api.prepare();
   assert.equal(await restart.api.apply(), "");
   await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.deepEqual(order, ["stopWorker", "spawnApply"], "the running worker stops before the swap script starts");
   assert.deepEqual(exits, [0]);
   assert.equal(spawned.at(-1).args.at(-1), "1");
 }

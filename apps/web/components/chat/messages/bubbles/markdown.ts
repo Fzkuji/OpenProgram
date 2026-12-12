@@ -27,12 +27,97 @@ export function renderMarkdown(
 ): string {
   if (typeof window === "undefined") return escapeHtml(src);
   try {
-    let out = withTableScroll(withCodeChrome(withVisuals(withA2ui(renderMd(markOpenVisualFence(markOpenA2uiFence(src)), { cache }))), cache));
+    let out = withTableScroll(withCodeChrome(withVisuals(withA2ui(renderMd(normalizeFileLinks(markOpenVisualFence(markOpenA2uiFence(src))), { cache }))), cache));
     if (deferLocalImages) out = withDeferredLocalImages(out);
     return out;
   } catch {
     return escapeHtml(src);
   }
+}
+
+const FILE_SCHEME_LINK = /^\]\(\s*(<)?file:\/\/(?:localhost)?\//i;
+const FENCE_OPEN = /^[ ]{0,3}(`{3,}|~{3,})/;
+
+/** Rewrite Markdown `[text](file:///abs/path)` links to root-relative
+ *  `/abs/path` links before `renderMd` sanitizes URLs, skipping fenced code
+ *  blocks and inline backtick code spans so `ProseFileLinks` can confirm and
+ *  style them without allowing raw HTML `<a href="file://...">`. */
+function normalizeFileLinks(src: string): string {
+  if (!/file:\/\//i.test(src)) return src;
+  const lines = src.split("\n");
+  const out: string[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    if (fenceChar) {
+      out.push(line);
+      const trimmed = line.trim();
+      if (
+        trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
+        new RegExp(`^\\${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)
+      ) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    if (open) {
+      fenceChar = open[1][0];
+      fenceLen = open[1].length;
+      out.push(line);
+      continue;
+    }
+    out.push(normalizeLineFileLinks(line));
+  }
+  return out.join("\n");
+}
+
+function normalizeLineFileLinks(line: string): string {
+  if (!/file:\/\//i.test(line)) return line;
+  let result = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let ticks = 1;
+      while (line[i + ticks] === "`") ticks++;
+      const close = findClosingTicks(line, i + ticks, ticks);
+      if (close !== -1) {
+        result += line.slice(i, close + ticks);
+        i = close + ticks;
+        continue;
+      }
+      result += line.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (line[i] === "]" && line[i + 1] === "(") {
+      const m = FILE_SCHEME_LINK.exec(line.slice(i));
+      if (m) {
+        result += `](${m[1] ?? ""}/`;
+        i += m[0].length;
+        continue;
+      }
+    }
+    result += line[i++];
+  }
+  return result;
+}
+
+function findClosingTicks(line: string, start: number, count: number): number {
+  let i = start;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let run = 1;
+      while (line[i + run] === "`") run++;
+      if (run === count) return i;
+      i += run;
+      continue;
+    }
+    i++;
+  }
+  return -1;
 }
 
 /** Defer local-looking image `src` attributes to `data-local-src` so the

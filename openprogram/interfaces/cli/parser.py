@@ -956,7 +956,7 @@ def _add_execution_and_jobs_commands(sub):
     p_exec_inv.add_argument("--period-start", type=float, default=None, help="Invoice period start epoch seconds")
     p_exec_inv.add_argument("--period-end", type=float, default=None, help="Invoice period end epoch seconds")
 
-    p_exec_purge = execution_sub.add_parser("workspace-purge", help="Purge tenant workspace data (GDPR)")
+    p_exec_purge = execution_sub.add_parser("workspace-purge", help="Purge all data stored for a workspace")
     p_exec_purge.add_argument("workspace_id", help="Workspace id")
     p_exec_purge.add_argument("--no-delete-sessions", action="store_true", help="Keep session directories")
     p_exec_purge.add_argument("--no-anonymize-audit", action="store_true", help="Keep literal workspace id in purge audit")

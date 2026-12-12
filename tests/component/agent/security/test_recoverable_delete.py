@@ -508,7 +508,7 @@ def test_session_context_without_active_turn_does_not_inject():
 
 def test_execute_code_honors_sandbox_unavailable_refuse(agent_run, monkeypatch):
     from openprogram.host import sandbox
-    from openprogram.state import sandbox_settings
+    from openprogram.state.sandbox import settings as sandbox_settings
     from openprogram.programs import get_agent_tool
 
     marker = agent_run / "must-not-exist"
@@ -723,10 +723,10 @@ def test_wheel_contains_both_runtime_shims(tmp_path):
         "openprogram/models/catalogue_read.py",
         "openprogram/models/part_ports.py",
         "openprogram/state/__init__.py",
-        "openprogram/state/host_facts.py",
-        "openprogram/state/model_facts.py",
-        "openprogram/state/setting_rules.py",
-        "openprogram/state/sandbox_settings.py",
+        "openprogram/state/facts/host.py",
+        "openprogram/state/facts/model.py",
+        "openprogram/state/facts/setting_rules.py",
+        "openprogram/state/sandbox/settings.py",
         "openprogram/programs/__init__.py",
         "openprogram/programs/applications/__init__.py",
         "openprogram/programs/applications/browser/__init__.py",

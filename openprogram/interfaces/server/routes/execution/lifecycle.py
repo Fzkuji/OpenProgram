@@ -717,7 +717,7 @@ def register(app):
         if req_model.sandbox_checkpoint_id:
             from openprogram.operations.sandbox_manager import get_sandbox_manager
             from openprogram.state.authority import SCOPED_SPEAKER_KINDS
-            from openprogram.state.sandbox_images import get_sandbox_image_store
+            from openprogram.state.sandbox.images import get_sandbox_image_store
 
             caller_ws: str | None = None
             if (

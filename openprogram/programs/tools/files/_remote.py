@@ -521,7 +521,7 @@ def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
 
     try:
         from openprogram.runtime.permissions import session_facts
-        from openprogram.state import taint_ledger as _taint
+        from openprogram.state.safeguards import taint_ledger as _taint
         from openprogram.state.authority import LOCAL_OWNER_SPEAKER, SCOPED_SPEAKER_KINDS
         from openprogram.state.paths import get_run_state_path, get_state_dir
 

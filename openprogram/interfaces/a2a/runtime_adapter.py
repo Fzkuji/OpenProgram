@@ -13,7 +13,7 @@ from typing import Any
 
 from openprogram.interfaces.a2a.executor import A2ATaskHandler, get_a2a_service
 from openprogram.interfaces.a2a.protocol import extract_text_from_message
-from openprogram.state.a2a_store import A2ATaskRecord
+from openprogram.state.protocols.a2a import A2ATaskRecord
 from openprogram.state.authority import build_worker_authority
 
 _log = logging.getLogger(__name__)

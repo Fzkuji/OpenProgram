@@ -38,11 +38,11 @@ from openprogram.interfaces.server.rbac import (
 from openprogram.interfaces.server.routes.identity import mesh as _routes_mesh
 from openprogram.models.usage.context import usage_scope
 from openprogram.operations.mesh.coordinator import MeshCoordinator, validate_mesh_route
-from openprogram.state import oauth21_store as _oauth_mod
-from openprogram.state.a2a_store import reset_a2a_store
-from openprogram.state.mcp_tasks import reset_mcp_task_store
+from openprogram.state.protocols import oauth21 as _oauth_mod
+from openprogram.state.protocols.a2a import reset_a2a_store
+from openprogram.state.protocols.mcp_tasks import reset_mcp_task_store
 from openprogram.state.mesh_state import MeshStateStore
-from openprogram.state.oauth21_store import get_oauth21_store, reset_oauth21_store
+from openprogram.state.protocols.oauth21 import get_oauth21_store, reset_oauth21_store
 
 
 def _reset_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

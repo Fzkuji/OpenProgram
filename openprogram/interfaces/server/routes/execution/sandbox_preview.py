@@ -148,7 +148,7 @@ def _create_volume_sync(
     max_size_mb: int,
     metadata: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+    from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
     eff_region = _check_region_residency(region=region, workspace_id=workspace_id, org_id=org_id)
     vol = get_sandbox_volume_store().create_volume(
@@ -168,7 +168,7 @@ def _get_volume_sync(
     workspace_id: str,
     unrestricted: bool,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
-    from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+    from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
     store = get_sandbox_volume_store()
     vol = store.get_volume(volume_id)
@@ -187,7 +187,7 @@ def _delete_volume_sync(
     unrestricted: bool,
     force: bool,
 ) -> tuple[bool, bool, bool]:
-    from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+    from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
     store = get_sandbox_volume_store()
     vol = store.get_volume(volume_id)
@@ -206,7 +206,7 @@ def _snapshot_volume_sync(
     unrestricted: bool,
     label: str,
 ) -> tuple[dict[str, Any] | None, bool]:
-    from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+    from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
     store = get_sandbox_volume_store()
     vol = store.get_volume(volume_id)
@@ -225,7 +225,7 @@ def _restore_snapshot_sync(
     workspace_id: str,
     unrestricted: bool,
 ) -> tuple[dict[str, Any] | None, bool]:
-    from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+    from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
     store = get_sandbox_volume_store()
     vol = store.get_volume(volume_id)
@@ -307,7 +307,7 @@ def register(app: Any) -> None:
         eff_org = org_id if unrestricted else org
 
         def _list() -> list[dict[str, Any]]:
-            from openprogram.state.sandbox_volumes import get_sandbox_volume_store
+            from openprogram.state.sandbox.volumes import get_sandbox_volume_store
 
             return [
                 v.to_dict()
@@ -665,7 +665,7 @@ def register(app: Any) -> None:
             decoded = resp_bytes.decode("utf-8", errors="replace")
 
             def _dlp_inspect() -> Any:
-                from openprogram.state.dlp import get_dlp_engine
+                from openprogram.state.safeguards.dlp import get_dlp_engine
 
                 return get_dlp_engine().inspect_text(
                     decoded,

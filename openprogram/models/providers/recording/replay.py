@@ -24,7 +24,7 @@ from .recording import (
     _dump_options,
     restrict_recording_file,
 )
-from openprogram.state.secret_removal import remove_secret_values
+from openprogram.state.secrets.removal import remove_secret_values
 from ..types import (
     AssistantMessageEvent,
     Context,

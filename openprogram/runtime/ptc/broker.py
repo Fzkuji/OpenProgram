@@ -46,7 +46,7 @@ def _current_session_id(req: Any) -> str | None:
     if sid:
         return str(sid)
     try:
-        from openprogram.state.execution_facts import current_session_id
+        from openprogram.state.facts.execution import current_session_id
 
         return current_session_id()
     except Exception:

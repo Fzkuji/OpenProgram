@@ -32,10 +32,10 @@ from openprogram.interfaces.sdk.client import AsyncOpenProgram
 from openprogram.interfaces.sdk.sync import OpenProgram
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.rbac import get_api_key_store, request_usage_scope, reset_api_key_store
-from openprogram.state.a2a_store import reset_a2a_store
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
-from openprogram.state.mcp_tasks import reset_mcp_task_store
-from openprogram.state.oauth21_store import reset_oauth21_store
+from openprogram.state.protocols.a2a import reset_a2a_store
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.protocols.mcp_tasks import reset_mcp_task_store
+from openprogram.state.protocols.oauth21 import reset_oauth21_store
 
 _OWNER_RAW = bytes.fromhex("cd" * 32)
 

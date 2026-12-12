@@ -531,6 +531,31 @@ def _reset_spawn_fanout():
 
 
 @pytest.fixture(autouse=True)
+def _worker_drain_latch_stays_in_its_test():
+    """A test that drains or stops the Worker leaves the next one admitting turns.
+
+    The drain and shutdown latches are process-wide; a drain test that ends
+    without clearing them would make every later test in the same process
+    refuse new turns (``worker_draining``) or HTTP requests (``server_draining``).
+    """
+    import sys
+
+    def reset() -> None:
+        # Only a module a test already loaded can hold a set latch; importing
+        # one here would pull the Server into every unit test.
+        run_control = sys.modules.get("openprogram.runtime.conversation.run_control")
+        if run_control is not None:
+            run_control.reset_worker_shutdown()
+        system_routes = sys.modules.get("openprogram.interfaces.server.routes.settings.system")
+        if system_routes is not None:
+            system_routes.reset_drain_state()
+
+    reset()
+    yield
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _subprocess_entry_stays_in_its_test():
     """Tests call a function subprocess's entry point in this process."""
     yield

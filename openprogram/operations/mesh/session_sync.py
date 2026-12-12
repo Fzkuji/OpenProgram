@@ -7,10 +7,10 @@ import re
 import time
 from typing import Any
 
-from openprogram.state.dlp import get_dlp_engine
+from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
-from openprogram.state.secret_removal import remove_secrets
-from openprogram.state.taint_ledger import contains_secret_material
+from openprogram.state.secrets.removal import remove_secrets
+from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
 _log = logging.getLogger(__name__)
 _REPL_ROLES = frozenset({"user", "assistant", "tool"})

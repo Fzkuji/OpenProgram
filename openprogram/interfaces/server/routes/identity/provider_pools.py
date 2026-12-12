@@ -176,7 +176,7 @@ async def api_create_provider_pool_deployment(request: Request):
         return JSONResponse({"error": f"base_url rejected by URL policy: {exc}"}, status_code=403)
 
     from openprogram.state.provider_pools import get_tenant_provider_pool_store
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     def _create() -> dict[str, Any]:
         store = get_tenant_provider_pool_store()
@@ -320,7 +320,7 @@ async def api_update_provider_pool_deployment(deployment_id: str, request: Reque
     assert isinstance(req_model, ProviderDeploymentUpdateRequest)
 
     from openprogram.state.provider_pools import get_tenant_provider_pool_store
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     existing = await asyncio.to_thread(get_tenant_provider_pool_store().get_deployment, deployment_id)
     if existing is None:
@@ -389,7 +389,7 @@ async def api_delete_provider_pool_deployment(deployment_id: str, request: Reque
         return JSONResponse({"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
 
     from openprogram.state.provider_pools import get_tenant_provider_pool_store
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     existing = await asyncio.to_thread(get_tenant_provider_pool_store().get_deployment, deployment_id)
     if existing is None:
@@ -456,7 +456,7 @@ async def api_test_provider_pool_deployment(deployment_id: str, request: Request
 
     from openprogram.models.auth.tenant_resolver import get_deployment_rate_tracker
     from openprogram.state.provider_pools import get_tenant_provider_pool_store
-    from openprogram.state.secret_vault import get_secret_vault
+    from openprogram.state.secrets.vault import get_secret_vault
 
     dep = await asyncio.to_thread(get_tenant_provider_pool_store().get_deployment, deployment_id)
     if dep is None:

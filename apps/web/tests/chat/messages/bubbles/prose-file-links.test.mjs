@@ -99,12 +99,11 @@ test("a bare href not confirmed as a file keeps its own click and says nothing",
   await view.unmount();
 });
 
-// A file link in a code span was told apart from plain code only by its hue,
-// and in the warm themes the link colour (#c15f3c) is next to the code red
-// (#c24e42): at rest the two looked the same. A file link carries the app's
-// rendered-markdown link underline (the preview's `.document a`), in prose
-// and in a code span, and changes nothing that moves the text.
-test("a file link is underlined at rest like the app's markdown links, without moving the text", async () => {
+// File links inside chat messages share the chat transcript link contract in
+// bubbles.css (underline hidden at rest via transparent text-decoration-color,
+// solid underline on hover, accent-blue hue including inside code spans) and
+// change nothing that moves the text.
+test("a file link keeps underline hidden at rest like chat links, reveals on hover, and moves no layout", async () => {
   const { readFileSync } = await import("node:fs");
   const read = (path) => readFileSync(new URL(`../../../../${path}`, import.meta.url), "utf8");
   const declarations = (css, selector) => {
@@ -113,13 +112,17 @@ test("a file link is underlined at rest like the app's markdown links, without m
     return Object.fromEntries(rule[1].split(";").map((d) => d.split(":").map((s) => s.trim())).filter(([k, v]) => k && v));
   };
   const fileLinks = read("app/styles/chat/messages/file-links.css");
-  const preview = declarations(read("components/files/preview/markdown-preview.module.css"), ".document a");
+  const chatLinks = declarations(
+    read("app/styles/chat/messages/bubbles.css"),
+    ".message-content a[href],\n.message-content a.md-file-link",
+  );
   const link = declarations(fileLinks, ".message-content a.md-file-link");
   for (const key of ["text-decoration", "text-decoration-color", "text-underline-offset"]) {
-    assert.equal(link[key], preview[key], `${key} matches the markdown link`);
+    assert.equal(link[key], chatLinks[key], `${key} matches chat transcript links`);
   }
+  assert.equal(link["text-decoration-color"], "transparent");
   assert.equal(declarations(fileLinks, ".message-content a.md-file-link:hover")["text-decoration-color"], "currentColor");
-  assert.equal(declarations(fileLinks, ".message-content a.md-file-link code").color, "var(--accent-blue)");
+  assert.equal(declarations(fileLinks, ".message-content a.md-file-link code").color, "var(--md-link)");
   const layout = /(^|-)(padding|margin|border|font|line-height|width|height|display|position|letter-spacing)/;
   for (const selector of [".message-content a.md-file-link", ".message-content a.md-file-link:hover", ".message-content a.md-file-link code"]) {
     const moved = Object.keys(declarations(fileLinks, selector)).filter((key) => layout.test(key));
@@ -155,5 +158,42 @@ test("deferred local images resolve via /api/file-paths and missing ones show al
   assert.equal(resolvedLink?.dataset.filePath, "/work/repo/.figure-preview/fig.png");
   resolvedImg.click();
   assert.deepEqual(globalThis.__opened.at(-1).slice(0, 2), ["/work/repo/.figure-preview/fig.png", "s4"]);
+  await view.unmount();
+});
+
+test("markdown file:// links normalize to root-relative paths for ProseFileLinks while code spans and fences stay literal", async () => {
+  const { renderMarkdown } = await import("../../../../components/chat/messages/bubbles/markdown.ts");
+  asked.length = 0;
+  resetFilePathLookup(async (url) => {
+    const paths = new URL(url, "http://worker").searchParams.getAll("path");
+    asked.push(...paths);
+    const known = {
+      "/work/repo/messages.py": "/work/repo/messages.py",
+      "/work/repo/my dir/writer.py": "/work/repo/my dir/writer.py",
+    };
+    return new Response(JSON.stringify({ files: Object.fromEntries(paths.map(p => [p, known[p] ?? null])) }));
+  });
+
+  const md = [
+    "See [messages.py](file:///work/repo/messages.py#L10-L20), [`writer`](<file://localhost/work/repo/my dir/writer.py>), and `[literal](file:///work/repo/messages.py)`.",
+    "",
+    "```markdown",
+    "[ignored](file:///work/repo/messages.py)",
+    "```",
+  ].join("\n");
+  const html = renderMarkdown(md, { cache: false });
+  const pre = document.createElement("div");
+  pre.innerHTML = html;
+  const hrefs = [...pre.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+  assert.deepEqual(hrefs, ["/work/repo/messages.py#L10-L20", "/work/repo/my%20dir/writer.py"]);
+  assert.match(pre.querySelectorAll("code")[1]?.textContent ?? "", /\[literal\]\(file:\/\/\/work\/repo\/messages\.py\)/);
+  assert.match(pre.querySelector("pre code")?.textContent ?? "", /\[ignored\]\(file:\/\/\/work\/repo\/messages\.py\)/);
+
+  const view = await render(createElement(ProseFileLinks, { sessionId: "s5", settled: true },
+    createElement("div", { className: "chat-stream-body", dangerouslySetInnerHTML: { __html: html } })));
+  await view.act(settle);
+  const links = [...view.container.querySelectorAll("a.md-file-link")];
+  assert.deepEqual(links.map((a) => a.dataset.filePath), ["/work/repo/messages.py", "/work/repo/my dir/writer.py"]);
+  assert.ok(links.every((a) => !a.hasAttribute("href")));
   await view.unmount();
 });

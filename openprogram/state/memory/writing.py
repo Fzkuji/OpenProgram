@@ -228,7 +228,7 @@ def write_session(
     Returns False without calling a model when the session holds nothing
     new, or when the batch is below the threshold. Both are ordinary.
     """
-    from openprogram.state import model_facts
+    from openprogram.state.facts import model as model_facts
 
     # Counted as the models layer's ``CALL_KIND_MEMORY``.
     with model_facts.usage_scope(call_kind="memory", session_id=session_id):

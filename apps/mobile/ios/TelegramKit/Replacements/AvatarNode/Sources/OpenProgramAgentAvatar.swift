@@ -3,6 +3,8 @@ import UIKit
 import QuartzCore
 import TelegramCore
 
+// Standard agent icons bundle Microsoft Fluent UI System Icons (`fluent-color`, MIT License).
+
 public struct OpenProgramAgentAvatarSnapshot: Equatable {
     public let id: String
     public let about: String
@@ -33,6 +35,7 @@ public struct OpenProgramAgentAvatarSnapshot: Equatable {
 
 public enum OpenProgramBotAvatarContent: Equatable {
     case character(shape: String, colorHex: String)
+    case fluentColor(assetName: String)
     case upload(file: String)
 }
 
@@ -69,7 +72,7 @@ public enum OpenProgramAgentAvatar {
         "blue", "orange", "green", "violet", "pink", "teal", "yellow", "red"
     ]
 
-    private static let colors: [String: String] = [
+    fileprivate static let colors: [String: String] = [
         "blue": "#1a7cff",
         "orange": "#ff6a1a",
         "green": "#1fbf68",
@@ -224,6 +227,60 @@ public enum OpenProgramAgentAvatar {
         return h
     }
 
+    private static let fluentColorPool: [String] = [
+        "fluent-color-bot-sparkle",
+        "fluent-color-apps",
+        "fluent-color-document",
+        "fluent-color-search-sparkle",
+        "fluent-color-clipboard-task",
+        "fluent-color-lightbulb",
+        "fluent-color-book",
+        "fluent-color-code-block",
+        "fluent-color-laptop",
+        "fluent-color-alert",
+        "fluent-color-chat",
+        "fluent-color-wrench-screwdriver",
+        "fluent-color-shield",
+        "fluent-color-mail",
+        "fluent-color-globe",
+        "fluent-color-calendar",
+    ]
+
+    private static let fluentColorBuiltIn: [String: String] = [
+        "main": "fluent-color-bot-sparkle",
+        "assistant": "fluent-color-bot-sparkle",
+        "session-manager": "fluent-color-apps",
+        "docs-researcher": "fluent-color-document",
+        "explorer": "fluent-color-search-sparkle",
+        "planner": "fluent-color-clipboard-task",
+        "decision": "fluent-color-lightbulb",
+        "utility": "fluent-color-lightbulb",
+        "deep-research": "fluent-color-book",
+        "researcher": "fluent-color-book",
+        "dependency-docs": "fluent-color-code-block",
+        "gui-operator": "fluent-color-laptop",
+        "watcher": "fluent-color-alert",
+        "chief-of-staff": "fluent-color-chat",
+        "bug-reproducer": "fluent-color-wrench-screwdriver",
+        "pr-producer": "fluent-color-code-block",
+        "pr-verifier": "fluent-color-shield",
+        "inbox-triage": "fluent-color-mail",
+        "career-scout": "fluent-color-globe",
+        "butler": "fluent-color-calendar",
+        "knowledge-keeper": "fluent-color-book",
+        "spec-writer": "fluent-color-document",
+        "research-desk": "fluent-color-search-sparkle",
+        "writer": "fluent-color-document",
+    ]
+
+    public static func fluentColorAsset(for id: String) -> String {
+        if let known = self.fluentColorBuiltIn[id] {
+            return known
+        }
+        let h = self.fnv1a(id)
+        return self.fluentColorPool[Int(h) % self.fluentColorPool.count]
+    }
+
     public static func defaultLook(for id: String) -> (shape: String, color: String) {
         if let known = self.builtIn[id] {
             return known
@@ -248,6 +305,14 @@ public enum OpenProgramAgentAvatar {
                     content: .upload(file: file)
                 )
             }
+            if !snapshot.alwaysOn {
+                return OpenProgramBotAvatarSpec(
+                    agentId: snapshot.id,
+                    about: snapshot.about,
+                    alwaysOn: false,
+                    content: .fluentColor(assetName: self.fluentColorAsset(for: snapshot.id))
+                )
+            }
             let fallback = self.defaultLook(for: snapshot.id)
             let shape = (snapshot.avatarShape.flatMap { self.shapes[$0] != nil ? $0 : nil }) ?? fallback.shape
             let colorKey = (snapshot.avatarColor.flatMap { self.colors[$0] != nil ? $0 : nil }) ?? fallback.color
@@ -255,17 +320,16 @@ public enum OpenProgramAgentAvatar {
             return OpenProgramBotAvatarSpec(
                 agentId: snapshot.id,
                 about: snapshot.about,
-                alwaysOn: snapshot.alwaysOn,
+                alwaysOn: true,
                 content: .character(shape: shape, colorHex: colorHex)
             )
         }
         let fallbackId = user.firstName?.lowercased() ?? String(userId)
-        let look = self.defaultLook(for: fallbackId)
         return OpenProgramBotAvatarSpec(
             agentId: fallbackId,
             about: "",
             alwaysOn: false,
-            content: .character(shape: look.shape, colorHex: self.colors[look.color] ?? self.colors["blue"]!)
+            content: .fluentColor(assetName: self.fluentColorAsset(for: fallbackId))
         )
     }
 
@@ -587,6 +651,7 @@ public final class OpenProgramBotAvatarLayer: CALayer {
     private let bodyLayer = CAShapeLayer()
     private let leftEyeLayer = CALayer()
     private let rightEyeLayer = CALayer()
+    private let fluentIconLayer = CALayer()
     private let uploadLayer = CALayer()
 
     private var spec: OpenProgramBotAvatarSpec?
@@ -597,6 +662,11 @@ public final class OpenProgramBotAvatarLayer: CALayer {
         super.init()
         self.masksToBounds = false
         self.backgroundColor = nil
+
+        self.fluentIconLayer.masksToBounds = false
+        self.fluentIconLayer.contentsGravity = .resizeAspect
+        self.fluentIconLayer.isHidden = true
+        self.addSublayer(self.fluentIconLayer)
 
         self.uploadLayer.masksToBounds = true
         self.uploadLayer.contentsGravity = .resizeAspectFill
@@ -646,6 +716,8 @@ public final class OpenProgramBotAvatarLayer: CALayer {
         self.spec = nil
         self.animatingAgentId = nil
         self.stopAnimations()
+        self.fluentIconLayer.contents = nil
+        self.fluentIconLayer.isHidden = true
         self.uploadLayer.contents = nil
         self.uploadLayer.isHidden = true
         self.characterLayer.isHidden = true
@@ -662,6 +734,8 @@ public final class OpenProgramBotAvatarLayer: CALayer {
 
         switch spec.content {
         case let .upload(file):
+            self.fluentIconLayer.isHidden = true
+            self.fluentIconLayer.contents = nil
             if let image = OpenProgramAgentAvatar.cachedUploadImage(for: file) {
                 let minSide = min(bounds.width, bounds.height)
                 let radius: CGFloat = minSide * 0.5
@@ -677,7 +751,33 @@ public final class OpenProgramBotAvatarLayer: CALayer {
             let look = OpenProgramAgentAvatar.defaultLook(for: spec.agentId)
             self.renderCharacter(shape: look.shape, colorHex: "#1a7cff", bounds: bounds, scale: scale)
 
+        case let .fluentColor(assetName):
+            self.uploadLayer.isHidden = true
+            self.uploadLayer.contents = nil
+            if let image = UIImage(named: assetName, in: Bundle.main, compatibleWith: nil) {
+                let slot = min(bounds.width, bounds.height)
+                let iconSide = floor(slot * 0.78)
+                self.fluentIconLayer.frame = CGRect(
+                    x: bounds.midX - iconSide * 0.5,
+                    y: bounds.midY - iconSide * 0.5,
+                    width: iconSide,
+                    height: iconSide
+                )
+                self.fluentIconLayer.contents = image.cgImage
+                self.fluentIconLayer.contentsScale = image.scale
+                self.fluentIconLayer.isHidden = false
+                self.characterLayer.isHidden = true
+            } else {
+                self.fluentIconLayer.isHidden = true
+                self.fluentIconLayer.contents = nil
+                let look = OpenProgramAgentAvatar.defaultLook(for: spec.agentId)
+                let colorHex = OpenProgramAgentAvatar.colors[look.color] ?? "#1a7cff"
+                self.renderCharacter(shape: look.shape, colorHex: colorHex, bounds: bounds, scale: scale)
+            }
+
         case let .character(shape, colorHex):
+            self.fluentIconLayer.isHidden = true
+            self.fluentIconLayer.contents = nil
             self.renderCharacter(shape: shape, colorHex: colorHex, bounds: bounds, scale: scale)
         }
 
@@ -718,14 +818,7 @@ public final class OpenProgramBotAvatarLayer: CALayer {
     }
 
     private func syncAnimations(spec: OpenProgramBotAvatarSpec) {
-        if !spec.alwaysOn {
-            if self.animatingAgentId != nil {
-                self.animatingAgentId = nil
-                self.stopAnimations()
-            }
-            return
-        }
-        if case .upload = spec.content {
+        guard spec.alwaysOn, case .character = spec.content else {
             if self.animatingAgentId != nil {
                 self.animatingAgentId = nil
                 self.stopAnimations()

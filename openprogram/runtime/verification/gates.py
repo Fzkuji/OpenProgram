@@ -542,7 +542,7 @@ def _current_session_id() -> str | None:
     except Exception:
         _log.debug("store session lookup unavailable", exc_info=True)
     try:
-        from openprogram.state.execution_facts import current_session_id
+        from openprogram.state.facts.execution import current_session_id
 
         sid = current_session_id()
         return str(sid) if sid else None

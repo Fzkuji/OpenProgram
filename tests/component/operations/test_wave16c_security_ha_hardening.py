@@ -65,7 +65,7 @@ from openprogram.state.backend_adapter import (
     LocalSQLiteStateAdapter,
     reset_state_backend_adapter,
 )
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.live_events import (
     LiveEventBus,
     SSEConnectionLimitError,

@@ -975,7 +975,7 @@ def register(app) -> None:
         if err is not None:
             return err
         ws, _org, unrestricted = _caller_tenant(actor)
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         images = await asyncio.to_thread(
             get_sandbox_image_store().list_images,
@@ -990,7 +990,7 @@ def register(app) -> None:
         if err is not None:
             return err
         ws, _org, unrestricted = _caller_tenant(actor)
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         img = await asyncio.to_thread(
             get_sandbox_image_store().get_image,
@@ -1008,7 +1008,7 @@ def register(app) -> None:
             return err
         ws, _org, unrestricted = _caller_tenant(actor)
         from openprogram.host.backend.env_image_builder import get_env_image_builder
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         img = await asyncio.to_thread(
             get_sandbox_image_store().get_image,
@@ -1041,7 +1041,7 @@ def register(app) -> None:
         if err is not None:
             return err
         ws, _org, unrestricted = _caller_tenant(actor)
-        from openprogram.state.sandbox_images import get_sandbox_image_store
+        from openprogram.state.sandbox.images import get_sandbox_image_store
 
         deleted = await asyncio.to_thread(
             get_sandbox_image_store().delete_image,

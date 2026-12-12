@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.state.secret_removal import (
+from openprogram.state.secrets.removal import (
     PLACEHOLDER,
     SECRET_ASSIGNMENT_PATTERNS,
     SECRET_PATTERNS,

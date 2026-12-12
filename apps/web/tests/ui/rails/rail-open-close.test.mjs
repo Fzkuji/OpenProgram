@@ -38,7 +38,7 @@ export function Rail({ open, direction = 1 }) {
 
 const sidebarStubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a";',
-  '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr;',
+  '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr; export const translateText=(en)=>en; export const getLocale=()=>"en";',
   '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon,PlusIcon=Icon,SearchIcon=Icon;',
   '@/lib/command-palette': 'export const openCommandPalette=()=>{};',
   '@/lib/keybindings/use-keybindings': 'export const useShortcutCaps=()=>""; export const useModKeyHeld=()=>false;',
@@ -56,7 +56,7 @@ const sidebarStubs = {
 };
 const rightStubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a";',
-  '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr;',
+  '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr; export const translateText=(en)=>en; export const getLocale=()=>"en";',
   '@/lib/net/ws/ws-request': 'export const wsRequest=()=>new Promise(()=>{});',
   '../session-resources/session-resources-panel': 'import React from "react"; export const SessionResourcesPanel=({active})=>React.createElement("output",{"data-resources":"","data-active":String(active)});',
   '../../net/fetch-client.ts': 'export const jsonFetch=async()=>({items:[]});',
@@ -89,7 +89,7 @@ test.before(async () => {
   window.clearTimeout = (id) => { timers.delete(id); };
   window.location = { pathname: '/s/a' };
   window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, customElements: window.customElements, IS_REACT_ACT_ENVIRONMENT: true });
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
   ({ act, createElement } = await import('react'));
   ({ createRoot } = await import('react-dom/client'));
@@ -429,18 +429,18 @@ test('open-only parts fade by opacity alone, with no display switch', () => {
   assert.deepEqual(Object.fromEntries(declarations('.sidebar.collapsed .user-menu-footer-chevron')), { opacity: '0' });
   // Laid out at the open width in both states, against the edge that stays put.
   assert.equal(declarations('.rail-shell').get('--rail-open-card-w'), 'calc(var(--rail-open-w) - 4 * var(--spacing))');
+  assert.equal(declarations('.rail-shell').get('--rail-row-pad-l'), 'calc((var(--rail-collapsed-w) - 4 * var(--spacing) - 2 * 8px - 2px - 16px) / 2)');
+  assert.equal(declarations('.rail-shell .ui-list-item').get('padding-left'), 'var(--rail-row-pad-l)');
   assert.equal(declarations('.rail-open-width').get('width'), 'var(--rail-open-card-w)');
   assert.equal(declarations('.rail-open-width').get('align-self'), 'flex-start');
   assert.equal(declarations('.right-sidebar .rail-open-width').get('align-self'), 'flex-end');
-  // A row's label keeps the open row's room: 288px rail → 288 - 16 - 62 = 210px.
+  // A row's label keeps the open row's room; icons keep one padding-left in
+  // both open and collapsed states so they never shift on expand/collapse.
   const label = declarations('.rail-shell .rail-row > :is(.sidebar-nav-label, .sidebar-nav-text)');
   assert.equal(label.get('flex'), 'none');
-  assert.equal(label.get('width'), 'calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - 2 * 8px - 16px - 12px)');
+  assert.equal(label.get('width'), 'calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - var(--rail-row-pad-l) - 8px - 16px - 12px)');
   assert.equal(declarations('.rail-shell .rail-row').get('overflow'), 'hidden');
-  const centredRow = 'calc((var(--ui-list-h) - 2px - 16px) / 2)';
-  const collapsedRow = declarations('.rail-shell.collapsed .rail-row');
-  assert.equal(collapsedRow.get('padding-left'), centredRow);
-  assert.equal(collapsedRow.get('padding-right'), centredRow);
+  assert.equal(declarations('.rail-shell.collapsed .rail-row').size, 0);
   // Nothing in a rail switches display, or moves the whole content, on the
   // rail's state; nothing transitions `all`.
   for (const sheet of sheets) {
@@ -481,10 +481,7 @@ test('a stored closed sidebar paints collapsed in the first frame, with nothing 
   const header = declarations('html[data-sidebar-closed] #sidebar .rail-header');
   assert.equal(header.get('padding-right'), declarations('.sidebar.collapsed:not(.right-sidebar) .rail-header').get('padding-right'));
   assert.equal(header.get('transition'), 'none');
-  const closedRow = declarations('html[data-sidebar-closed] #sidebar .rail-row');
-  assert.equal(closedRow.get('padding-left'), declarations('.rail-shell.collapsed .rail-row').get('padding-left'));
-  assert.equal(closedRow.get('padding-right'), declarations('.rail-shell.collapsed .rail-row').get('padding-right'));
-  assert.equal(closedRow.get('transition'), 'none');
+  assert.equal(declarations('html[data-sidebar-closed] #sidebar .rail-row').size, 0);
   assert.equal(declarations('html[data-sidebar-closed] #sidebar .rail-toggle-close').get('opacity'), '0');
   assert.equal(declarations('html[data-sidebar-closed] #sidebar :is(.rail-toggle-close, .rail-toggle-open)').get('transition'), 'none');
 });

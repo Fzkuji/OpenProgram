@@ -1,4 +1,4 @@
-"""Wave 10D tests: W3C OTel propagation, PII redaction, GDPR purge, and WebhookDeliveryWorker."""
+"""Wave 10D tests: W3C OTel propagation, PII redaction, Workspace purge, and WebhookDeliveryWorker."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +17,7 @@ from openprogram.models.providers.http_transport.http_client import (
 )
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
-from openprogram.operations.privacy import purge_tenant_workspace_data
+from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.operations.telemetry.metrics_export import TraceJsonFormatter
 from openprogram.operations.telemetry.recorder import TelemetryRecorder
 from openprogram.operations.worker.idle_reaper import IdleResourceReaper
@@ -30,7 +30,7 @@ from openprogram.runtime.events.webhooks import (
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
-from openprogram.state.secret_removal import redact_pii_and_secrets
+from openprogram.state.secrets.removal import redact_pii_and_secrets
 from openprogram.state.trace_context import (
     bind_trace_context,
     current_traceparent,
@@ -144,10 +144,10 @@ def test_trace_propagation_pii_redaction_and_telemetry(tmp_path):
     assert scrubbed["ip"] == "[ip redacted]"
 
 
-def test_gdpr_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
+def test_workspace_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
 
-    # 1) Populate usage.db, webhooks.db, projects/ws-gdpr, sessions/s1, audit.db
+    # 1) Populate usage.db, webhooks.db, projects/ws-purge, sessions/s1, audit.db
     ledger = UsageLedger(tmp_path / "usage.db")
     ledger.append(UsageEvent(
         ts=100.0,
@@ -155,30 +155,30 @@ def test_gdpr_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
         input_tokens=50,
         output_tokens=10,
         principal_id="user:alice@example.com",
-        tenant_id="ws-gdpr",
-        workspace_id="ws-gdpr",
+        tenant_id="ws-purge",
+        workspace_id="ws-purge",
         cost_source="table",
     ))
     ledger.close()
 
-    proj_dir = tmp_path / "projects" / "ws-gdpr"
+    proj_dir = tmp_path / "projects" / "ws-purge"
     proj_dir.mkdir(parents=True)
     (proj_dir / "notes.txt").write_text("sensitive", encoding="utf-8")
 
-    sess_dir = tmp_path / "sessions" / "sess-gdpr"
+    sess_dir = tmp_path / "sessions" / "sess-purge"
     sess_dir.mkdir(parents=True)
-    (sess_dir / "session.json").write_text(json.dumps({"workspace_id": "ws-gdpr"}), encoding="utf-8")
+    (sess_dir / "session.json").write_text(json.dumps({"workspace_id": "ws-purge"}), encoding="utf-8")
 
     wh_store = WebhookStore(tmp_path / "webhooks" / "webhooks.db", state_dir=tmp_path)
-    wh_store.create_subscription("https://93.184.216.34/hook", workspace_id="ws-gdpr")
+    wh_store.create_subscription("https://93.184.216.34/hook", workspace_id="ws-purge")
     wh_store.close()
 
     chain = AuditChainStore(tmp_path / "audit" / "audit.db", state_dir=tmp_path)
-    chain.append(category="execution", action="turn.run", workspace_id="ws-gdpr")
+    chain.append(category="execution", action="turn.run", workspace_id="ws-purge")
     chain.close()
 
     # Dry run leaves data intact
-    dry = purge_tenant_workspace_data("ws-gdpr", state_dir=tmp_path, dry_run=True)
+    dry = purge_workspace_data("ws-purge", state_dir=tmp_path, dry_run=True)
     assert dry["usage_events_anonymized"] == 1
     assert dry["subscriptions_deleted"] == 1
     assert proj_dir.exists()
@@ -194,7 +194,7 @@ def test_gdpr_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
         "interaction": "non-interactive",
         "role": "member",
         "scopes": ["projects:write"],
-        "workspace_id": "ws-gdpr",
+        "workspace_id": "ws-purge",
     }}
 
     @app.middleware("http")
@@ -206,10 +206,10 @@ def test_gdpr_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
 
     async def _call_purge():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            r_forbidden = await client.post("/api/workspaces/ws-gdpr/purge", json={})
+            r_forbidden = await client.post("/api/workspaces/ws-purge/purge", json={})
             assert r_forbidden.status_code == 403
             current_auth["val"] = owner_authority("owner/install/0123456789abcdef")
-            r_ok = await client.post("/api/workspaces/ws-gdpr/purge", json={"anonymize_audit": True})
+            r_ok = await client.post("/api/workspaces/ws-purge/purge", json={"anonymize_audit": True})
             assert r_ok.status_code == 200
             body = r_ok.json()
             assert body["ok"] is True

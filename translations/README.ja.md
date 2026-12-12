@@ -57,6 +57,19 @@
 
 ## インストール
 
+チャット、ファイル、ターミナル、内蔵ブラウザー、PC 操作をまとめたワークスペースが使える **デスクトップ App**（推奨）をダウンロードしてください。App は自動で更新されます。
+
+| プラットフォーム | ダウンロード |
+| --- | --- |
+| **macOS**（13.5+） | [Apple Silicon (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-arm64.dmg) · [Intel (`.dmg`)](https://openprogram.io/latest.html?OpenProgram-mac-x64.dmg) |
+| **Windows**（10/11、x64） | [インストーラー (`.exe`)](https://openprogram.io/latest.html?OpenProgram-win-x64.exe) |
+| **Linux**（glibc 2.35+） | [x86_64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-amd64.deb) · [x86_64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-x86_64.AppImage) · [arm64 `.deb`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.deb) · [arm64 `AppImage`](https://openprogram.io/latest.html?OpenProgram-linux-arm64.AppImage) |
+
+App を開き、モデルプロバイダーを接続すればチャットを始められます。すべてのパッケージとチェックサムは [GitHub Releases](https://github.com/Fzkuji/OpenProgram/releases/latest) にあります。
+
+<details>
+<summary><b>コマンドライン（CLI）</b> — ターミナル、サーバー、SSH 向け</summary>
+
 **macOS · Linux**
 
 ```bash
@@ -69,8 +82,6 @@ curl -fsSL https://openprogram.io/install | sh
 irm https://openprogram.io/install.ps1 | iex
 ```
 
-**デスクトップ App** — [macOS Apple Silicon](https://openprogram.io/docs/latest.html?OpenProgram-mac-arm64.dmg) · [macOS Intel](https://openprogram.io/docs/latest.html?OpenProgram-mac-x64.dmg) · [Windows](https://openprogram.io/docs/latest.html?OpenProgram-win-x64.exe) · [Linux（deb、AppImage）](https://openprogram.io/docs/install/download.html)。App は自動で更新されます。
-
 続いて実行：
 
 ```bash
@@ -78,7 +89,11 @@ openprogram        # モデルを接続し、ターミナルでチャット
 openprogram web    # ワークスペースを開く（http://localhost:18100）
 ```
 
-Web サイトに接続できない場合：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。その他の方法：[インストールガイド](https://openprogram.io/docs/install/install.html) · [はじめに](https://openprogram.io/docs/start/GETTING_STARTED.html)。
+Web サイトに接続できない場合：`curl -fsSL https://raw.githubusercontent.com/Fzkuji/OpenProgram/main/docs/_static_root/install.sh | sh`。
+
+</details>
+
+その他の方法：[すべてのダウンロード](https://openprogram.io/docs/install/download.html) · [インストールガイド](https://openprogram.io/docs/install/install.html) · [はじめに](https://openprogram.io/docs/start/GETTING_STARTED.html)。
 
 ## OpenProgram を選ぶ理由
 
@@ -115,13 +130,21 @@ def triage(ticket: str) -> str:
 
 ## ニュース
 
-- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — スマートフォンや内蔵 Tailscale でどこからでもこのコンピューターに接続、Codex で動くチャット、単体のソフトウェアとして書き出せるアプリケーション、スクリーンショットツール。
-- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — プロバイダーごとに複数のキーとサインインを持ち、上限に達すると自動で切り替え。返信はタスクブロックにまとまり、スケジュールタスクに実行履歴が付きました。
-- **2026-11-15 · v1.3.0** — 状態・クォータ・利用額を示すプロバイダーページ、会話で動くエージェントを Activity に一覧表示。
+- **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — サーバーレス P2P QUIC/TURN/メールボックスメッシュ、Windows デスクトップ・CLI の強化、エンタープライズ Postgres RLS & Redis HA、Gemini Live/Veo、GenAI OpenTelemetry + RunClient SDK。
+- **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — サーバーレス P2P マルチコンピューターメッシュ、ストリーミング投機的ツール実行、開発サーバー トンネリング、ゼロシークレット遠隔 MCP 機能プロキシ。
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統合 CommandPalette 検索、サイドバーのピン留め、即時アプリ内アップデート再起動、SDK ベースで再構築した Auto Research、刷新された TUI/CLI。
 
 <details>
 <summary>以前のリリース</summary>
 
+- **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 確実なアプリ内シェル上書きアップデート、DMG 履歴ブリッジ、準備フェーズの進捗表示、macOS/Windows システムプロキシ統合解決。
+- **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Telegram ベースのネイティブ iOS アプリ、SQLite FTS5 セッション検索、統合権限設定ページ、安定化した内蔵 Tailscale。
+- **2026-12-03 · [v1.8.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.8.0)** — オンデマンド機能による軽量インストーラー、差分アプリ更新、統合 Markdown/Mermaid/LaTeX/Diff ビューアー、セキュリティポリシー プリセット。
+- **2026-11-30 · [v1.7.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.7.0)** — カスタムショートカット、外部エージェント（Claude・Codex・Cursor・Hermes・Antigravity）のリアルタイムチャット表示、対話型 MCP ビュー、省メモリ・高速化したデスクトップ App。
+- **2026-11-27 · [v1.6.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.6.0)** — アプリ内差分アップデート、外部コーディングエージェント向けモデルゲートウェイ、Gemini CLI チャット、刷新されたモバイルアプリ。
+- **2026-11-25 · [v1.5.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.5.1)** — スマートフォンや内蔵 Tailscale でどこからでもこのコンピューターに接続、Codex で動くチャット、単体のソフトウェアとして書き出せるアプリケーション、スクリーンショットツール。
+- **2026-11-16 · [v1.4.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.4.0)** — プロバイダーごとに複数のキーとサインインを持ち、上限に達すると自動で切り替え。返信はタスクブロックにまとまり、スケジュールタスクに実行履歴が付きました。
+- **2026-11-15 · v1.3.0** — 状態・クォータ・利用額を示すプロバイダーページ、会話で動くエージェントを Activity に一覧表示。
 - **2026-11-14 · v1.2.0** — 1 つの会話のブランチを並行実行、停止は即時に反映、Windows App を提供。
 - **2026-11-10 · v1.1.0** — 送信済みの任意のメッセージから巻き戻し。App が Linux に対応。
 - **2026-11-06 · v1.0.0** — 1.x 系の最初のリリース：分割ビューのデスクトップ App、バックグラウンドのコンピューター操作、会議、常駐スケジューラー。

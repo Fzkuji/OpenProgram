@@ -1484,8 +1484,8 @@ class WorkflowEngine:
             ws_clean = str(workspace_id or "default").strip() or "default"
             try:
                 from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
-                from openprogram.state.execution_facts import current_session_id
-                from openprogram.state.taint_ledger import get_taint_ledger
+                from openprogram.state.facts.execution import current_session_id
+                from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 
                 caller_sid = current_session_id()
                 if caller_sid and caller_sid != session_id:

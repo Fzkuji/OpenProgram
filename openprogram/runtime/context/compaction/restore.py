@@ -175,7 +175,7 @@ def register_section(heading: str, read: Callable[[str], list[str]]) -> None:
 
 
 def _job_lines(session_id: str) -> list[str]:
-    from openprogram.state import execution_facts
+    from openprogram.state.facts import execution as execution_facts
     return [f"- {job_id} {name}: {status}".replace("  ", " ")
             for job_id, name, status in execution_facts.unfinished_jobs(session_id)]
 

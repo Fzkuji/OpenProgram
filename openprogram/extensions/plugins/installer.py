@@ -79,7 +79,7 @@ def _install_npm(spec: str) -> dict[str, Any]:
             return {"success": False, "log": log + "\n" + refusal}
         if pkg_dir.is_dir():
             from .manifest import parse_manifest_dir
-            from openprogram.state.extension_supply_chain import (
+            from openprogram.state.safeguards.extension_supply_chain import (
                 compute_directory_sha256,
                 get_extension_supply_chain_store,
             )
@@ -129,7 +129,7 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
         return {"success": False, "log": log + "\n" + refusal}
     if ok and dest.is_dir():
         from .manifest import parse_manifest_dir
-        from openprogram.state.extension_supply_chain import (
+        from openprogram.state.safeguards.extension_supply_chain import (
             compute_directory_sha256,
             get_extension_supply_chain_store,
         )
@@ -169,7 +169,7 @@ def _install_path(abs_path: str) -> dict[str, Any]:
     target = p.resolve()
 
     def _record_link_pin() -> str | None:
-        from openprogram.state.extension_supply_chain import (
+        from openprogram.state.safeguards.extension_supply_chain import (
             compute_directory_sha256,
             get_extension_supply_chain_store,
         )
@@ -203,7 +203,7 @@ def _install_path(abs_path: str) -> dict[str, Any]:
 def uninstall(name: str) -> dict[str, Any]:
     """按 plugin 当前来源决定卸载方式。"""
     from .loader import get_plugin  # 延迟导入
-    from openprogram.state.extension_supply_chain import get_extension_supply_chain_store
+    from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
 
     paths.sanitize_name(name)
     get_extension_supply_chain_store().remove_pin("plugin", name)

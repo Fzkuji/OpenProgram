@@ -42,7 +42,7 @@ from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaem
 from openprogram.runtime.execution.store import ExecutionStore
 from openprogram.state.abac_policy import reset_abac_policy_engine
 from openprogram.state.object_store import open_object_store, reset_default_object_store
-from openprogram.state.sandbox_images import (
+from openprogram.state.sandbox.images import (
     _SQL_V1_POSTGRES as _IMAGES_SQL_POSTGRES,
     get_sandbox_image_store,
     reset_sandbox_image_store,

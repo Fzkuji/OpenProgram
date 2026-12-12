@@ -4,7 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import { Providers } from "./providers";
 import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/prefs/appearance/theme-bootstrap";
-import { interLatin, monoLatin } from "./fonts";
+import { geistMonoLatin, googleSansLatin, interLatin, monoLatin } from "./fonts";
 
 // Fonts are bundled, never fetched from Google: Inter's Latin face comes
 // through next/font/local (app/fonts.ts, preloaded) and the remaining
@@ -44,7 +44,7 @@ export default function RootLayout({
   // script below reads the font cookie and sets --font-sans before
   // first paint, so the chosen font still shows without a flash.
   return (
-    <html lang="en" className={`${interLatin.variable} ${monoLatin.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${googleSansLatin.variable} ${interLatin.variable} ${geistMonoLatin.variable} ${monoLatin.variable}`} suppressHydrationWarning>
       <head>
         {/*
           Apply persisted theme + language before React hydrates so the
@@ -74,14 +74,22 @@ export default function RootLayout({
                 // this document was served. Cookie first, localStorage
                 // as a legacy fallback.
                 var FONTS = {
-                  system: "'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif",
+                  "google-sans": "var(--font-google-sans-latin, 'Google Sans Flex Variable'), 'Google Sans Flex Variable', 'Google Sans Flex', 'Google Sans', 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif",
+                  system: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', var(--font-inter-latin, 'Inter Variable'), 'Inter Variable', 'Inter', system-ui, 'Segoe UI', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif",
                   inter:  "var(--font-inter-latin, 'Inter Variable'), 'Inter Variable', 'Inter', 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif",
                   serif:  "'Source Serif Pro', 'Iowan Old Style', Georgia, 'Times New Roman', 'Songti SC', SimSun, 'Noto Serif CJK SC', serif",
                   mono:   "var(--font-mono-latin, 'JetBrains Mono Variable'), 'JetBrains Mono Variable', 'JetBrains Mono', 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', ui-monospace, Menlo, Monaco, Consolas, 'Microsoft YaHei', monospace"
                 };
                 var cm = document.cookie.match(/(?:^|;\\s*)agentic_font=([^;]+)/);
                 var cookieFont = cm && cm[1];
-                var f = cookieFont || localStorage.getItem('agentic_font') || 'inter';
+                var f = cookieFont || localStorage.getItem('agentic_font') || 'system';
+                if (localStorage.getItem('agentic_font_schema') !== '3') {
+                  if (!cookieFont || cookieFont === 'inter' || cookieFont === 'google-sans') {
+                    f = 'system';
+                    document.cookie = 'agentic_font=system; path=/; max-age=31536000; samesite=lax';
+                  }
+                  localStorage.setItem('agentic_font_schema', '3');
+                }
                 if (FONTS[f]) document.documentElement.style.setProperty('--font-sans', FONTS[f]);
                 // Migrate/heal: if the cookie is missing (legacy user with
                 // only localStorage, or first load after this change), write
@@ -91,8 +99,8 @@ export default function RootLayout({
                 if (!cookieFont && FONTS[f]) {
                   document.cookie = 'agentic_font=' + f + '; path=/; max-age=31536000; samesite=lax';
                 }
-                if (/(?:^|;\\s*)agentic_tabular_nums=off(?:;|$)/.test(document.cookie)) {
-                  document.documentElement.setAttribute('data-tabular-nums', 'off');
+                if (/(?:^|;\\s*)agentic_tabular_nums=on(?:;|$)/.test(document.cookie)) {
+                  document.documentElement.setAttribute('data-tabular-nums', 'on');
                 }
                 if (/(?:^|;\\s*)agentic_chat_width=full(?:;|$)/.test(document.cookie)) {
                   document.documentElement.setAttribute('data-chat-width', 'full');

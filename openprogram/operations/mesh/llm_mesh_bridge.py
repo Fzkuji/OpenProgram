@@ -14,12 +14,12 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from openprogram.operations.mesh.coordinator import MeshCoordinatorError, validate_mesh_route
-from openprogram.state import secret_vault as _secret_vault
+from openprogram.state.secrets import vault as _secret_vault
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store, register_mesh_store
 from openprogram.state.paths import get_state_dir
 from openprogram.state.provider_pools import TenantProviderPoolStore, get_tenant_provider_pool_store
 from openprogram.state.relational import configured_relational_dialect
-from openprogram.state.secret_vault import SecretVaultStore, get_secret_vault
+from openprogram.state.secrets.vault import SecretVaultStore, get_secret_vault
 
 _log = logging.getLogger(__name__)
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")

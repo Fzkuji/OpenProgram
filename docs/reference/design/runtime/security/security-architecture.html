@@ -28,7 +28,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Asset</th><th scope="col">Primary threat vector</th><th scope="col">Primary OpenProgram control</th></tr></thead>
 <tbody>
-<tr><th scope="row">Local credentials and owner tokens</th><td>Prompt injection reading ~/.ssh, .env.*, or web session tokens</td><td><code translate="no">DEFAULT_DENY_READ</code> in <code translate="no">openprogram/state/sandbox_settings.py</code>; <code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
+<tr><th scope="row">Local credentials and owner tokens</th><td>Prompt injection reading ~/.ssh, .env.*, or web session tokens</td><td><code translate="no">DEFAULT_DENY_READ</code> in <code translate="no">openprogram/state/sandbox/settings.py</code>; <code translate="no">openprogram/runtime/permissions/file_safety.py</code></td></tr>
 <tr><th scope="row">Host startup and agent configuration</th><td>Tampering with shell rc files, git hooks, or OpenProgram config to escape next turn</td><td>Immutable <code translate="no">openprogram/host/sandbox/protected_writes.py</code>; <code translate="no">framework_permission_settings</code> refusal</td></tr>
 <tr><th scope="row">Worker HTTP/WebSocket control plane</th><td>Local untrusted processes or browser origins spoofing owner commands</td><td><code translate="no">openprogram/host/security/remote_access.py</code> owner bearer token and origin validation</td></tr>
 <tr><th scope="row">Workspace files and directories</th><td>Compound shell chains, wrapper bypasses, symlink races, destructive deletions</td><td>Rule segmentation in <code translate="no">openprogram/runtime/permissions/rule.py</code>; <code translate="no">openprogram/host/sandbox/recoverable_delete.py</code></td></tr>

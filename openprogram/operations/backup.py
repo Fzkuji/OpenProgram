@@ -152,6 +152,7 @@ REGENERATED: tuple[str, ...] = (
     # the installation itself
     "backups", "pitr", "runtime", "self-updates", "source-repo", "upgrade-state.json",
     "worktrees", "system-access-grant.json", "ssh", "source",
+    "runtime-bytecode.json",  # which base's libraries this computer has compiled
     "desktop-shell",  # the development App's shell, built again when it is missing
     # live process files and secrets that are issued again
     "web", "web.lock", "web.bootstrap.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",

@@ -30,7 +30,7 @@ import secrets
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import restrict_to_user
-from openprogram.state.secret_removal import remove_secret_values
+from openprogram.state.secrets.removal import remove_secret_values
 
 from ..types import (
     AssistantMessageEvent,

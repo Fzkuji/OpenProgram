@@ -173,7 +173,7 @@ def resource_use(kind: str, title: str, target: str = "", *, store=None):
     Leaving the context releases the use record, never the external resource.
     Integrations retain their existing control and teardown responsibilities.
     """
-    from openprogram.state.execution_facts import current_session_id
+    from openprogram.state.facts.execution import current_session_id
     if not current_session_id():
         yield
         return

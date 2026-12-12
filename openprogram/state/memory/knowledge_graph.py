@@ -17,7 +17,7 @@ import unicodedata
 import uuid
 
 from openprogram.state.audit_chain import get_audit_chain_store
-from openprogram.state.dlp import get_dlp_engine
+from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import (
     RelationalStore,
@@ -25,7 +25,7 @@ from openprogram.state.relational import (
     configured_relational_dialect,
     open_relational_store,
 )
-from openprogram.state.taint_ledger import TIER_RANK, contains_secret_material, get_taint_ledger
+from openprogram.state.safeguards.taint_ledger import TIER_RANK, contains_secret_material, get_taint_ledger
 
 _log = logging.getLogger(__name__)
 _KG_MUTATION_HOOKS_LOCK = threading.RLock()
@@ -716,7 +716,7 @@ class BiTemporalKnowledgeGraph:
                 if decision.matched:
                     return decision.sanitized_text
             elif contains_secret_material(text):
-                from openprogram.state.secret_removal import remove_secrets
+                from openprogram.state.secrets.removal import remove_secrets
 
                 return remove_secrets(text, "[DLP REDACTED]")
         except PermissionError:
@@ -2173,7 +2173,7 @@ class BiTemporalKnowledgeGraph:
         return {"pushed": pushed, "imported": imported}
 
     def purge_workspace(self, workspace_id: str, *, dry_run: bool = False) -> dict[str, int]:
-        """GDPR purge of all memories, entities, edges, links, and history for *workspace_id*."""
+        """Purge all memories, entities, edges, links, and history for *workspace_id*."""
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError("workspace_id is required")

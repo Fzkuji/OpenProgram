@@ -62,7 +62,7 @@ from openprogram.state.audit_chain import reset_audit_chain_store
 from openprogram.state.authority import sanitize_authority_snapshot
 from openprogram.state.backend_adapter import get_state_backend_adapter, reset_state_backend_adapter
 from openprogram.state.code_index import close_pooled_repo_indices
-from openprogram.state.dlp import reset_dlp_engine
+from openprogram.state.safeguards.dlp import reset_dlp_engine
 from openprogram.state.org_hierarchy import get_org_hierarchy_store, reset_org_hierarchy_store
 from openprogram.state.tenant_quotas import get_tenant_quota_store, reset_tenant_quota_store
 from openprogram.state.test_quarantine import (

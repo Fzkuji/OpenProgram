@@ -15,7 +15,7 @@ from openprogram.interfaces.mcp_server.oauth21 import (
     build_www_authenticate_header,
     canonical_origin,
 )
-from openprogram.state.a2a_store import get_a2a_store
+from openprogram.state.protocols.a2a import get_a2a_store
 
 _MAX_A2A_BODY_BYTES = 1_048_576  # 1 MiB
 

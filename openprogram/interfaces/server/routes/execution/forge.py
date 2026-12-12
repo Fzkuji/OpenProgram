@@ -15,7 +15,7 @@ from openprogram.operations.forge_plane import get_forge_control_plane
 from openprogram.state.audit_chain import get_audit_chain_store
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.forge_connections import get_forge_connection_store
-from openprogram.state.secret_vault import get_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault
 
 _MAX_FORGE_BODY_BYTES = 256 * 1024
 

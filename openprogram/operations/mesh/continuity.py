@@ -26,12 +26,12 @@ from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
     get_state_backend_adapter,
 )
-from openprogram.state.dlp import get_dlp_engine
+from openprogram.state.safeguards.dlp import get_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
 from openprogram.state.relational import configured_relational_dialect
-from openprogram.state.secret_removal import remove_secrets
-from openprogram.state.taint_ledger import contains_secret_material
+from openprogram.state.secrets.removal import remove_secrets
+from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
 _MAX_CLIPBOARD_BYTES = 64 * 1024  # 64 KiB
 _MAX_CLIPBOARD_MEDIA_BYTES = 16 * 1024 * 1024  # 16 MiB

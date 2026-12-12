@@ -167,7 +167,7 @@ def config() -> dict[str, Any]:
             row["fields"] = fields
         out["agents"].append(row)
     try:
-        from openprogram.state import model_facts
+        from openprogram.state.facts import model as model_facts
         for name, state in sorted(model_facts.provider_status().items()):
             out["providers"].append({"id": name, "method": str(state.get("method") or ""),
                                      "set_up": bool(state.get("available"))})

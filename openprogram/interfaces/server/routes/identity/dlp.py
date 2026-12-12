@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
-from openprogram.state.dlp import DLPPolicy, get_anomaly_detector, get_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_anomaly_detector, get_dlp_engine
 from openprogram.state.org_hierarchy import workspace_belongs_to_org
 
 router = APIRouter()

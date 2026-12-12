@@ -9,7 +9,7 @@ import httpx
 
 from openprogram.host.security.url_policy import URLPolicyError, evaluate_url
 from openprogram.runtime.execution.trajectory import redact_secrets
-from openprogram.state.secret_vault import SecretVaultStore, get_secret_vault
+from openprogram.state.secrets.vault import SecretVaultStore, get_secret_vault
 
 _log = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ def scrub_forge_text(text: str, *, workspace_id: str = "default", max_chars: int
     if not isinstance(cleaned, str):
         cleaned = str(cleaned)
     try:
-        from openprogram.state import dlp as _dlp_mod
+        from openprogram.state.safeguards import dlp as _dlp_mod
 
         if getattr(_dlp_mod, "_DEFAULT_DLP_ENGINE", None) is not None:
             dec = _dlp_mod.get_dlp_engine().inspect_text(

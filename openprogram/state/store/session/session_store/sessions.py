@@ -1,6 +1,6 @@
 """SessionStore sessions operations."""
 from __future__ import annotations
-from openprogram.state import execution_facts
+from openprogram.state.facts import execution as execution_facts
 
 from . import shared
 

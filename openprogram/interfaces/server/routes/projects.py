@@ -678,11 +678,11 @@ def register(app) -> None:
             req_model = WorkspacePurgeRequest.model_validate(body)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        from openprogram.operations.privacy import purge_tenant_workspace_data
+        from openprogram.operations.workspace_purge import purge_workspace_data
 
         try:
             report = await asyncio.to_thread(
-                purge_tenant_workspace_data,
+                purge_workspace_data,
                 workspace_id,
                 delete_sessions=req_model.delete_sessions,
                 anonymize_audit=req_model.anonymize_audit,

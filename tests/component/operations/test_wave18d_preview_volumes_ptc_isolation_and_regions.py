@@ -35,16 +35,13 @@ from openprogram.operations.worker.fleet import WorkerRegistry
 from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.runner import PTCIsolationError, run_ptc_code
 from openprogram.state.abac_policy import reset_abac_policy_engine
-from openprogram.state.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
+from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.org_hierarchy import (
     PolicySpec,
     get_org_hierarchy_store,
     reset_org_hierarchy_store,
 )
-from openprogram.state.sandbox_volumes import (
-    get_sandbox_volume_store,
-    reset_sandbox_volume_store,
-)
+from openprogram.state.sandbox.volumes import get_sandbox_volume_store, reset_sandbox_volume_store
 
 _OWNER_RAW = bytes.fromhex("ab" * 32)
 

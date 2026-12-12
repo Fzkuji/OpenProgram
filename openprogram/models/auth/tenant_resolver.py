@@ -14,12 +14,12 @@ from openprogram.state.backend_adapter import (
     distributed_coordination_enabled,
     get_state_backend_adapter,
 )
-from openprogram.state import secret_vault as _secret_vault
-from openprogram.state.envelope import EnvelopeDecryptionError
+from openprogram.state.secrets import vault as _secret_vault
+from openprogram.state.secrets.envelope import EnvelopeDecryptionError
 from openprogram.state.paths import get_state_dir
 from openprogram.state.provider_pools import ProviderDeployment
 from openprogram.state.relational import configured_relational_dialect
-from openprogram.state.secret_vault import get_secret_vault
+from openprogram.state.secrets.vault import get_secret_vault
 
 _log = logging.getLogger(__name__)
 _WINDOW_SECONDS = 60.0

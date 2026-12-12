@@ -210,7 +210,7 @@ class SessionToolResultCache:
                 distributed_coordination_enabled,
                 get_state_backend_adapter,
             )
-            from openprogram.state.taint_ledger import contains_secret_material
+            from openprogram.state.safeguards.taint_ledger import contains_secret_material
 
             if not distributed_coordination_enabled():
                 return

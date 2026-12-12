@@ -57,7 +57,7 @@ def _locked_use_changed(value, _config) -> str | None:
 
 def register() -> None:
     from openprogram.runtime.conversation import screen_tool, turn_hooks
-    from openprogram.state import setting_rules
+    from openprogram.state.facts import setting_rules
 
     screen_tool.register(
         available_targets=_available_targets,

@@ -10,9 +10,9 @@
 .message-content a.md-file-link {
   cursor: pointer;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent-blue) 40%, transparent);
-  text-underline-offset: 2px;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
 }
 .message-content a.md-file-link:hover { text-decoration-color: currentColor; }
-.message-content a.md-file-link code { color: var(--accent-blue); }
+.message-content a.md-file-link code { color: var(--md-link); }
 .message-content a.md-file-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); }

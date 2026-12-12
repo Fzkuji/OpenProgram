@@ -296,29 +296,35 @@
                          }
                      }
                  case let .group(peers):
-@@ -3944,6 +3942,12 @@
-                                 currentCredibilityIconContent = nil
-                             } else if case .savedMessagesChats = item.chatListLocation, peer.id == item.context.account.peerId {
-                                 currentCredibilityIconContent = nil
-+                            } else if let agentSpec = OpenProgramAgentAvatar.resolve(peer: peer), agentSpec.alwaysOn {
-+                                let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-+                                currentCredibilityIconContent = .text(
-+                                    color: item.presentationData.theme.list.itemAccentColor,
-+                                    string: zh ? "常驻" : "Always-on"
-+                                )
-                             } else if peer.isScam {
-                                 currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased())
-                             } else if peer.isFake {
-@@ -3975,6 +3979,12 @@
-                         currentCredibilityIconContent = nil
-                     } else if case let .savedMessagesChats(peerId) = item.chatListLocation, peer.id == peerId {
-                         currentCredibilityIconContent = nil
-+                    } else if let agentSpec = OpenProgramAgentAvatar.resolve(peer: peer), agentSpec.alwaysOn {
-+                        let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-+                        currentCredibilityIconContent = .text(
-+                            color: item.presentationData.theme.list.itemAccentColor,
-+                            string: zh ? "常驻" : "Always-on"
-+                        )
-                     } else if case let .peer(peerData) = item.content, peerData.isSpam {
-                         currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Chat_SpamBadge.uppercased())
-                     } else if peer.isScam {
+--- a/Sources/ChatListControllerNode.swift
++++ b/Sources/ChatListControllerNode.swift
+@@ -254,19 +254,18 @@
+                 return
+             }
+             
+-            if !self.didSetupContentOffset, let initialScrollingOffset = self.initialScrollingOffset {
+-                self.initialScrollingOffset = nil
+-                self.didSetupContentOffset = true
++            if !self.didSetupContentOffset, let initialScrollingOffset = self.initialScrollingOffset, case .known = offset {
+                 self.isSettingUpContentOffset = true
+-                
+-                let _ = itemNode.listNode.scrollToOffsetFromTop(initialScrollingOffset, animated: false)
+-                
+-                let offset = itemNode.listNode.visibleContentOffset()
+-                self.contentOffset = offset
+-                self.contentOffsetChanged?(offset, self.currentItemNode)
+-                
++                let scrolled = itemNode.listNode.scrollToOffsetFromTop(initialScrollingOffset, animated: false)
++                let updatedOffset = itemNode.listNode.visibleContentOffset()
+                 self.isSettingUpContentOffset = false
+-                return
++                if scrolled, case let .known(value) = updatedOffset, value >= initialScrollingOffset - 1.0 {
++                    self.initialScrollingOffset = nil
++                    self.didSetupContentOffset = true
++                    self.contentOffset = updatedOffset
++                    self.contentOffsetChanged?(updatedOffset, self.currentItemNode)
++                    return
++                }
+             }
+             
+             if !self.isInlineMode, itemNode.listNode.isTracking && !self.currentItemNode.startedScrollingAtUpperBound && self.tempTopInset == 0.0 {
