@@ -649,6 +649,62 @@ def _broadcast_branches_refresh(session_id: str) -> None:
                    exc_info=True)
 
 
+def _try_resolve_direct_model(profile: dict, model_ref: Optional[str]) -> Optional[object]:
+    if not model_ref:
+        return None
+    try:
+        return _resolve_model(profile, model_ref)
+    except Exception:  # noqa: BLE001 - fallback chain tries the next direct model candidate
+        return None
+
+
+def _resolve_compaction_model(
+    profile: dict, pin_provider: Optional[str], pin_model: Optional[str]
+) -> Optional[object]:
+    """Resolve the LLM used to summarise history during manual ``/compact``.
+
+    Direct conversations resolve ``pin_provider/pin_model`` unchanged. Harness
+    conversations resolve an inner gateway model (``openprogram:<provider/model>``),
+    else a direct model on the agent profile, else the last used direct model.
+    """
+    from openprogram.runtime.harness_link import is_harness_provider
+
+    if not is_harness_provider(pin_provider):
+        override = f"{pin_provider}/{pin_model}" if pin_provider and pin_model else None
+        return _resolve_model(profile, override)
+
+    if isinstance(pin_model, str) and pin_model.startswith("openprogram:"):
+        model = _try_resolve_direct_model(profile, pin_model[len("openprogram:"):])
+        if model is not None:
+            return model
+
+    prof_req = (profile or {}).get("model")
+    prof_ref: Optional[str] = None
+    prof_provider: Optional[str] = None
+    if isinstance(prof_req, dict):
+        prof_provider = prof_req.get("provider") or None
+        prof_id = prof_req.get("id") or prof_req.get("model") or None
+        prof_ref = f"{prof_provider}/{prof_id}" if prof_provider and prof_id else prof_id
+    elif isinstance(prof_req, str) and prof_req:
+        prof_ref = prof_req
+        prof_provider = prof_req.split("/", 1)[0] if "/" in prof_req else None
+    if prof_ref and not is_harness_provider(prof_provider):
+        model = _try_resolve_direct_model(profile, prof_ref)
+        if model is not None:
+            return model
+
+    try:
+        from openprogram.models.providers.streaming.background_llm import background_model
+        pair = background_model()
+    except Exception:  # noqa: BLE001 - best-effort fallback
+        pair = None
+    if pair and pair[0] and pair[1] and not is_harness_provider(pair[0]):
+        model = _try_resolve_direct_model(profile, f"{pair[0]}/{pair[1]}")
+        if model is not None:
+            return model
+    return None
+
+
 def trigger_compaction(session_id: str, agent_id: str = "main",
                         on_event: Optional[EventCallback] = None,
                         *,
@@ -674,6 +730,7 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     on_event = on_event or _noop
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.context import resolve_engine_for
+    from openprogram.runtime import harness_link
 
     db = default_db()
     sess = db.get_session(session_id)
@@ -682,6 +739,29 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     head_id = sess.get("head_id")
     from openprogram.runtime.context.compaction.persistence import rendered_history
     history = rendered_history(db, session_id, head_id)
+
+    from openprogram.runtime.conversation.session_settings.session_model import ensure_session_chat_model
+
+    profile = _load_agent_profile(agent_id)
+    # Summarise on the model the conversation's turns run on: the branch's
+    # own, else its Agent's, else the one the person ran last.
+    pin_provider, pin_model = ensure_session_chat_model(session_id, agent_id)
+    harness_mode = harness_link.is_harness_provider(pin_provider)
+    branch_id = str(sess.get("active_branch_id") or "main")
+
+    if harness_mode and history:
+        native = harness_link.compact_thread(
+            pin_provider,
+            session_id=session_id,
+            branch_id=branch_id,
+            history=history,
+            model_id=pin_model,
+            on_event=on_event,
+            cancel_event=cancel_event,
+        )
+        if native is not None:
+            return native
+
     if len(history) < 4:
         # Tell the user instead of silently doing nothing — a manual
         # /compact with no visible response reads as a broken command.
@@ -696,14 +776,26 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
         return {"summary": "", "covered_count": 0, "message_count": len(history),
                 "summary_id": ""}
 
-    from openprogram.runtime.conversation.session_settings.session_model import ensure_session_chat_model
+    model = _resolve_compaction_model(profile, pin_provider, pin_model)
+    if model is None and harness_mode:
+        label = harness_link.harness_label(pin_provider) or pin_provider
+        msg = (
+            f"Compaction is not available for {label} because no direct summarization "
+            "model is configured. Configure a direct provider in Settings → Providers "
+            "to compact this conversation."
+        )
+        on_event({"type": "chat_response", "data": {
+            "type": "compaction_failed",
+            "session_id": session_id,
+            "user_initiated": True,
+            "trigger": "manual",
+            "cancelled": False,
+            "held": False,
+            "no_op": True,
+            "error": msg,
+        }})
+        return {"summary": "", "covered_count": 0, "summary_id": "", "error": msg}
 
-    profile = _load_agent_profile(agent_id)
-    # Summarise on the model the conversation's turns run on: the branch's
-    # own, else its Agent's, else the one the person ran last.
-    pin_provider, pin_model = ensure_session_chat_model(session_id, agent_id)
-    override = f"{pin_provider}/{pin_model}" if pin_provider and pin_model else None
-    model = _resolve_model(profile, override)
     engine = resolve_engine_for(profile)
 
     loop = asyncio.new_event_loop()
@@ -723,6 +815,9 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
     finally:
         _shutdown_loop_clients(loop)
         loop.close()
+
+    if harness_mode and pin_provider and result.ok and result.summary_id:
+        harness_link.reset_branch(db, session_id, pin_provider, branch_id)
 
     return {
         "summary": result.summary_text or "",

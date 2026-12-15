@@ -18,7 +18,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-LINKS = frozenset({"turn_engine", "runs_in_harness", "is_harness_provider"})
+LINKS = frozenset({
+    "turn_engine", "runs_in_harness", "is_harness_provider",
+    "compact_thread", "harness_label", "reset_branch",
+})
 
 _providers: dict[str, Callable[..., Any]] = {}
 
@@ -51,4 +54,44 @@ def is_harness_provider(provider: Any) -> bool:
     return bool(fn(provider)) if fn is not None else False
 
 
-__all__ = ["LINKS", "is_harness_provider", "register", "runs_in_harness", "turn_engine"]
+def compact_thread(provider: Any, *, session_id: str, branch_id: str,
+                   history: list[dict], model_id: Any, on_event: Any,
+                   cancel_event: Any) -> Any:
+    """Compact an existing external harness thread if its engine supports native compaction."""
+    fn = _providers.get("compact_thread")
+    if fn is None:
+        return None
+    return fn(
+        provider,
+        session_id=session_id,
+        branch_id=branch_id,
+        history=history,
+        model_id=model_id,
+        on_event=on_event,
+        cancel_event=cancel_event,
+    )
+
+
+def harness_label(provider: Any) -> str:
+    """Human-readable label for a registered harness provider."""
+    fn = _providers.get("harness_label")
+    return str(fn(provider)) if fn is not None else str(provider or "")
+
+
+def reset_branch(db: Any, session_id: str, provider: str, branch_id: str) -> None:
+    """Clear a branch's external thread binding after DAG compaction."""
+    fn = _providers.get("reset_branch")
+    if fn is not None:
+        fn(db, session_id, provider, branch_id)
+
+
+__all__ = [
+    "LINKS",
+    "compact_thread",
+    "harness_label",
+    "is_harness_provider",
+    "register",
+    "reset_branch",
+    "runs_in_harness",
+    "turn_engine",
+]

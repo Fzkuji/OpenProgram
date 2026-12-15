@@ -624,18 +624,6 @@ static int for_each_entry(const char *path, EntryVisitor visit, void *context) {
     return result;
 }
 
-static int shift_key_held(void) {
-    typedef SHORT (WINAPI *GetKeyStateFn)(int);
-    HMODULE user32 = LoadLibraryW(L"user32.dll");
-    GetKeyStateFn query;
-    int held;
-    if (!user32) return 0;
-    query = (GetKeyStateFn)(void (*)(void))GetProcAddress(user32, "GetAsyncKeyState");
-    held = query ? ((query(0x10 /* VK_SHIFT */) & 0x8000) != 0) : 0;
-    FreeLibrary(user32);
-    return held;
-}
-
 static int spawn_wait(char *const arguments[]) {
     pid_t child = fork();
     int status = 0;

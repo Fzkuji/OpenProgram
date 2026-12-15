@@ -114,8 +114,9 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
     ids = set(_ids(history))
     own = records.get(key) if isinstance(records, dict) else None
     taken = _taken(records)
-    if isinstance(own, dict) and own.get("handed_over"):
-        # Its thread went on in a retry on another branch: this branch starts over.
+    if isinstance(own, dict) and (own.get("handed_over") or own.get("compacted")):
+        # Its thread went on in a retry on another branch, or the conversation DAG
+        # was compacted in OpenProgram: this branch starts a fresh thread.
         return ThreadPlan("start", missed=list(history))
     if isinstance(own, dict) and own.get("thread_id") and not (own.get("shared") and own["thread_id"] in taken):
         seen = str(own.get("seen") or "")
@@ -202,6 +203,12 @@ def _line(message: dict) -> str:
     from openprogram.state.messages.attachment_markers import format_for_outside
     role = str(message.get("role") or "")
     text = _text(message)
+    if text and (
+        message.get("type") == "compactionSummary"
+        or message.get("token_model") == "context/summary"
+        or message.get("covers_ids")
+    ):
+        return f"Summary of earlier conversation: {text}"
     if role == "user":
         clean = format_for_outside(text, strip_images=False)
         return f"User: {clean}" if clean else ""
@@ -304,6 +311,22 @@ def write_record(db: Any, session_id: str, provider: str, key: str, record: dict
                         and held.get("thread_id") == merged["thread_id"]):
                     records[other] = {**{k: v for k, v in held.items() if k not in ("prior", "held_text")},
                                       "handed_over": True}
+        threads[provider] = records
+        return threads
+
+    if hasattr(db, "update_session_dict"):
+        db.update_session_dict(session_id, _SESSION_FIELD, update)
+    else:
+        row = db.get_session(session_id) or {}
+        db.update_session(session_id, **{_SESSION_FIELD: update(row.get(_SESSION_FIELD) or {})})
+
+
+def reset_branch(db: Any, session_id: str, provider: str, key: str) -> None:
+    """Drop one branch's external thread binding after DAG compaction so the next turn starts fresh."""
+    def update(current: dict) -> dict:
+        threads = dict(current or {})
+        records = dict(threads.get(provider) or {})
+        records[key] = {"compacted": True}
         threads[provider] = records
         return threads
 

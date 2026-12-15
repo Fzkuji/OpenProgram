@@ -104,7 +104,7 @@ def answer_simple(message: dict) -> bool:
             send({"id": request_id, "result": {"turnId": _active_turn}})
         else:
             send({"id": request_id, "error": {"code": -32600, "message": "no active turn"}})
-    elif method == "turn/start":
+    elif method in ("turn/start", "thread/compact/start"):
         return False
     else:
         send({"id": request_id, "error": {"code": -32601, "message": f"unknown {method}"}})
@@ -117,7 +117,10 @@ def run_turn(message: dict) -> None:
     turn_id = f"turn-{index}"
     _thread = (message.get("params") or {}).get("threadId") or ""
     _active_turn = turn_id
-    send({"id": message["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
+    if message.get("method") == "thread/compact/start":
+        send({"id": message["id"], "result": {}})
+    else:
+        send({"id": message["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
     send({"method": "turn/started", "params": {"threadId": _thread, "turn": {"id": turn_id}}})
     steps = json.load(open(SCENARIO)) if SCENARIO else []
     steps = steps[index] if index < len(steps) else []

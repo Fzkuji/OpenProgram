@@ -392,6 +392,35 @@ def _is_harness_provider(provider) -> bool:
     return is_harness_provider(provider)
 
 
+def _compact_thread(provider, *, session_id: str, branch_id: str,
+                    history: list[dict], model_id, on_event, cancel_event):
+    from openprogram.runtime.harnesses import engine_for
+
+    compact_fn = getattr(engine_for(provider), "compact", None)
+    if not callable(compact_fn):
+        return None
+    return compact_fn(
+        session_id=session_id,
+        branch_id=branch_id,
+        history=history,
+        model_id=model_id,
+        on_event=on_event,
+        cancel_event=cancel_event,
+    )
+
+
+def _harness_label(provider) -> str:
+    from openprogram.runtime.harnesses import engine_for
+
+    return getattr(engine_for(provider), "label", None) or str(provider or "")
+
+
+def _reset_harness_branch(db, session_id: str, provider: str, branch_id: str) -> None:
+    from openprogram.runtime.harnesses import handoff
+
+    handoff.reset_branch(db, session_id, provider, branch_id)
+
+
 # ── models.gateway.claude_code_port ──────────────────────────────────────
 
 def _claude_binary():
@@ -691,6 +720,9 @@ def _register_runtime_parts() -> None:
         turn_engine=_turn_engine,
         runs_in_harness=_runs_in_harness,
         is_harness_provider=_is_harness_provider,
+        compact_thread=_compact_thread,
+        harness_label=_harness_label,
+        reset_branch=_reset_harness_branch,
     )
 
 

@@ -1225,12 +1225,21 @@ export function handleChatResponse(data: ChatResponseData): void {
     }
     if (sid) {
       setRunPhase(sid, undefined);
-      const noOp = Boolean(data.no_op);
+      const info = data as {
+        no_op?: unknown;
+        user_initiated?: unknown;
+        harness?: unknown;
+        harness_label?: unknown;
+        summary_id?: unknown;
+        tokens_before?: unknown;
+        tokens_after?: unknown;
+      };
+      const noOp = Boolean(info.no_op);
       // A turn's own compaction that had nothing to cut leaves the history
       // as it was, which is all the person needs to see: only a /compact
       // they asked for answers that it changed nothing.
       if (noOp) {
-        if (!data.user_initiated) return;
+        if (!info.user_initiated) return;
         appendLocalNotice(sid, {
           id: "compaction_finished_" + Date.now().toString(36),
           role: "system",
@@ -1242,6 +1251,32 @@ export function handleChatResponse(data: ChatResponseData): void {
           ),
           status: "done",
         });
+      } else if (info.harness && !info.summary_id) {
+        if (info.user_initiated) {
+          const label = typeof info.harness_label === "string" && info.harness_label
+            ? info.harness_label
+            : String(info.harness);
+          const before = Number(info.tokens_before ?? 0);
+          const after = Number(info.tokens_after ?? 0);
+          const fmtTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n)));
+          const content = before > 0 && after > 0 && after < before
+            ? translateText(
+                `Compacted conversation context in ${label} (${fmtTok(before)} → ${fmtTok(after)} tokens).`,
+                `已在 ${label} 中压缩对话上下文（${fmtTok(before)} → ${fmtTok(after)} tokens）。`,
+              )
+            : translateText(
+                `Compacted conversation context in ${label}.`,
+                `已在 ${label} 中压缩对话上下文。`,
+              );
+          appendLocalNotice(sid, {
+            id: "compaction_finished_" + Date.now().toString(36),
+            role: "system",
+            rowKind: "system_event",
+            kind: "compaction",
+            content,
+            status: "done",
+          });
+        }
       } else {
         // The read brings the summary card that takes this notice's place.
         const sock = getSocket();

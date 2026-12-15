@@ -136,6 +136,74 @@ class CodexEngine:
             ordered_blocks_out=ordered_blocks_out, execution_context=execution_context,
         ).run()
 
+    def compact(self, *, session_id: str, branch_id: str, history: list[dict], model_id: Optional[str],
+                on_event: Any, cancel_event: Optional[threading.Event] = None) -> Optional[dict]:
+        return CodexCompaction(
+            session_id=session_id, branch_id=branch_id, history=history or [],
+            model_id=model_id, on_event=on_event, cancel_event=cancel_event,
+        ).run()
+
+
+def _launch_spec(model_id: Optional[str]) -> tuple[list[str], dict[str, str], Optional[str]]:
+    """Extra ``app-server`` arguments, environment, and the model id Codex is sent."""
+    if not model_id or model_id.strip().lower() in _MODEL_DEFAULTS:
+        return [], {}, None
+    if model_id.startswith(GATEWAY_PREFIX):
+        reference = model_id[len(GATEWAY_PREFIX):]
+        try:
+            from openprogram.models.gateway.launch import codex_launch
+        except ImportError as exc:
+            raise AppServerError(
+                "Running OpenProgram's models in Codex needs the local model gateway, "
+                "which this version does not have yet.") from exc
+        args, env = codex_launch(reference)
+        return list(args), dict(env), reference
+    return [], {}, model_id
+
+
+def _workdir_for(session_id: str, branch_id: Optional[str]) -> str:
+    import os
+    try:
+        from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
+        workdir = runtime_location_for(session_id, branch_id=branch_id).get("workdir")
+        if workdir:
+            return str(workdir)
+    except Exception:  # noqa: BLE001 - the server's folder is never a conversation's
+        _log.debug("workdir not resolved for %s", session_id, exc_info=True)
+    return os.path.expanduser("~")
+
+
+def _listed_model_for(req: Any, model_id: Optional[str]) -> Optional[dict]:
+    """The listed model the turn runs: the branch's, or Codex's default one for Auto."""
+    try:
+        from openprogram.runtime.harnesses.models import cached_harness, harness_model
+        listed = harness_model(PROVIDER, model_id)
+        if listed is None and str(model_id or "").strip().lower() in _MODEL_DEFAULTS:
+            profile_model = _profile_model(req)
+            if profile_model:
+                return harness_model(PROVIDER, profile_model)
+            listed = next((m for m in (cached_harness(PROVIDER) or {}).get("models") or []
+                           if m.get("default")), None)
+        return listed
+    except Exception:  # noqa: BLE001 - an unread listing only loses the effort check
+        return None
+
+
+def _agent_for(req: Any, listed: Optional[dict]) -> tuple[list[str], dict]:
+    """The branch's Codex agent choice: launch arguments (a profile) and
+    thread/turn parameters (a personality, for a model that takes one)."""
+    from openprogram.runtime.harnesses import branch_setting
+    choice = branch_setting(req, "harness_agent")
+    kind, _, value = choice.partition(":") if isinstance(choice, str) else ("", "", "")
+    args = ["-c", f"profile={json.dumps(value)}"] if kind == "profile" and value else []
+    if listed is None or not listed.get("personality"):
+        return args, {}
+    if args:
+        return args, {"personality": _profile_personality(value) or _configured_personality()}
+    if kind == "personality" and value:
+        return [], {"personality": value}
+    return [], {"personality": _configured_personality()}
+
 
 class CodexTurn:
     """The state of one turn: the frames sent, the blocks kept, the usage counted."""
@@ -294,48 +362,15 @@ class CodexTurn:
     # -- setup ------------------------------------------------------------
 
     def _cwd(self) -> str:
-        import os
-        try:
-            from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
-            workdir = runtime_location_for(self.req.session_id, branch_id=getattr(self.req, "branch_id", None)).get("workdir")
-            if workdir:
-                return str(workdir)
-        except Exception:  # noqa: BLE001 - the server's folder is never a conversation's
-            _log.debug("workdir not resolved for %s", self.req.session_id, exc_info=True)
-        return os.path.expanduser("~")
+        return _workdir_for(self.req.session_id, getattr(self.req, "branch_id", None))
 
     def _launch(self) -> tuple[list[str], dict[str, str], Optional[str]]:
         """Extra ``app-server`` arguments, environment, and the model id Codex is sent."""
-        model = self.model_id
-        if not model or model.strip().lower() in _MODEL_DEFAULTS:
-            return [], {}, None
-        if model.startswith(GATEWAY_PREFIX):
-            reference = model[len(GATEWAY_PREFIX):]
-            try:
-                from openprogram.models.gateway.launch import codex_launch
-            except ImportError as exc:
-                raise AppServerError(
-                    "Running OpenProgram's models in Codex needs the local model gateway, "
-                    "which this version does not have yet.") from exc
-            args, env = codex_launch(reference)
-            return list(args), dict(env), reference
-        return [], {}, model
+        return _launch_spec(self.model_id)
 
     def _listed_model(self) -> Optional[dict]:
         """The listed model the turn runs: the branch's, or Codex's default one for Auto."""
-        try:
-            from openprogram.runtime.harnesses.models import cached_harness, harness_model
-            listed = harness_model(PROVIDER, self.model_id)
-            if listed is None and str(self.model_id or "").strip().lower() in _MODEL_DEFAULTS:
-                # Auto runs the chosen profile's model when it names one, else Codex's default.
-                profile_model = _profile_model(self.req)
-                if profile_model:
-                    return harness_model(PROVIDER, profile_model)
-                listed = next((m for m in (cached_harness(PROVIDER) or {}).get("models") or []
-                               if m.get("default")), None)
-            return listed
-        except Exception:  # noqa: BLE001 - an unread listing only loses the effort check
-            return None
+        return _listed_model_for(self.req, self.model_id)
 
     def _supported_efforts(self) -> Optional[list[str]]:
         if str(self.model_id or "").startswith(GATEWAY_PREFIX):
@@ -364,20 +399,7 @@ class CodexTurn:
     def _agent(self) -> tuple[list[str], dict]:
         """The branch's Codex agent choice: launch arguments (a profile) and
         thread/turn parameters (a personality, for a model that takes one)."""
-        from openprogram.runtime.harnesses import branch_setting
-        choice = branch_setting(self.req, "harness_agent")
-        kind, _, value = choice.partition(":") if isinstance(choice, str) else ("", "", "")
-        args = ["-c", f"profile={json.dumps(value)}"] if kind == "profile" and value else []
-        listed = self._listed_model()
-        if listed is None or not listed.get("personality"):
-            return args, {}
-        if args:
-            # A personality stays with the thread: a profile asks for its own, or Codex's.
-            return args, {"personality": _profile_personality(value) or _configured_personality()}
-        if kind == "personality" and value:
-            return [], {"personality": value}
-        # A personality stays with the thread: Default asks for Codex's own again.
-        return [], {"personality": _configured_personality()}
+        return _agent_for(self.req, self._listed_model())
 
     def _thread(self, server: AppServer, fresh: bool, model: Optional[str], cwd: str,
                 settings: dict) -> Optional[str]:
@@ -895,6 +917,389 @@ class CodexTurn:
 #: Codex's requests this engine answers itself; the rest get the client's default answer.
 _ANSWERED_REQUESTS = frozenset({"item/commandExecution/requestApproval", "item/fileChange/requestApproval",
                                 "item/permissions/requestApproval", "item/tool/requestUserInput"})
+
+
+class CodexCompaction:
+    """Compacts an existing Codex thread via ``thread/compact/start``."""
+
+    def __init__(self, *, session_id: str, branch_id: str, history: list[dict],
+                 model_id: Optional[str], on_event: Any,
+                 cancel_event: Optional[threading.Event] = None) -> None:
+        self.session_id = session_id
+        self.branch_id = branch_id or "main"
+        self.history = history
+        self.model_id = model_id
+        self.on_event = on_event or (lambda _ev: None)
+        self.cancel_event = cancel_event or threading.Event()
+        self.req = SimpleNamespace(
+            session_id=session_id,
+            branch_id=self.branch_id,
+            model_override=f"{PROVIDER}/{model_id}" if model_id else PROVIDER,
+        )
+        self.pool_key = f"{session_id}:{self.branch_id}"
+        self.messages: "queue.Queue[dict]" = queue.Queue()
+        self.server: Optional[AppServer] = None
+        self.thread_id: Optional[str] = None
+        self.turn_id: Optional[str] = None
+        self.marked: Optional[tuple[str, str]] = None
+        self.compacting = False
+        self.last_error: Optional[dict] = None
+        self.latest_context_tokens = 0
+        self.context_window = DEFAULT_CONTEXT_WINDOW
+
+    def _tokens_before(self, sess: dict) -> int:
+        usage = sess.get("_usage") or {}
+        if isinstance(usage, str):
+            try:
+                usage = json.loads(usage)
+            except ValueError:
+                usage = {}
+        if isinstance(usage, dict):
+            prompt = int(usage.get("last_prompt_tokens") or 0) + int(usage.get("last_cache_read_tokens") or 0)
+            if prompt > 0:
+                return prompt
+        try:
+            from openprogram.runtime.context.token_accounting.session_stats import estimate_total_used
+            total, _ = estimate_total_used(self.session_id, sess.get("head_id"))
+            if total > 0:
+                return int(total)
+        except Exception:  # noqa: BLE001 - falls back to raw history estimate
+            _log.debug("tokens_before estimate fallback failed for %s", self.session_id, exc_info=True)
+        from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
+        return int(estimate_history_tokens(self.history))
+
+    def _emit_failed(self, error: str, *, cancelled: bool, tokens_before: int,
+                     started: float) -> dict:
+        self.on_event({"type": "chat_response", "data": {
+            "type": "compaction_failed",
+            "session_id": self.session_id,
+            "user_initiated": True,
+            "trigger": "manual",
+            "cancelled": cancelled,
+            "held": False,
+            "no_op": True,
+            "error": error,
+            "tokens_before": tokens_before,
+            "tokens_after": tokens_before,
+            "duration_ms": int((time.time() - started) * 1000) if started else 0,
+        }})
+        return {
+            "summary": "",
+            "covered_count": 0,
+            "summary_id": "",
+            "native_harness": True,
+            "cancelled": cancelled,
+            "error": error,
+        }
+
+    def _listen(self, message: dict) -> bool:
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        thread = params.get("threadId")
+        if thread and self.thread_id and thread != self.thread_id:
+            return False
+        if "id" in message:
+            return False
+        if message.get("method") != "openprogram/exited" and not self.compacting:
+            return False
+        self.messages.put(message)
+        return True
+
+    def _drain(self) -> Optional[dict]:
+        stop_seen: Optional[float] = None
+        interrupted = False
+        while True:
+            if self.cancel_event.is_set():
+                stop_seen = stop_seen or time.monotonic()
+                if not interrupted and self.turn_id and self.thread_id and self.server is not None:
+                    interrupted = True
+                    try:
+                        self.server.request(
+                            "turn/interrupt",
+                            {"threadId": self.thread_id, "turnId": self.turn_id},
+                            timeout=INTERRUPT_GRACE_SECONDS,
+                        )
+                    except AppServerError:
+                        _log.debug("Codex compaction interrupt not answered", exc_info=True)
+                if time.monotonic() - stop_seen > INTERRUPT_GRACE_SECONDS:
+                    if self.server is not None:
+                        self.server.kill()
+                    return None
+            try:
+                message = self.messages.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            completed = self._handle(message)
+            if completed is not None:
+                return None if (self.cancel_event.is_set() and completed.get("status") != "failed") else completed
+
+    def _handle(self, message: dict) -> Optional[dict]:
+        method = message.get("method")
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        if method == "openprogram/exited":
+            raise AppServerError("Codex stopped", exited=True)
+        if method == "turn/started":
+            self.turn_id = self.turn_id or (params.get("turn") or {}).get("id")
+        elif method == "thread/compacted":
+            self.turn_id = self.turn_id or params.get("turnId")
+        elif method == "thread/tokenUsage/updated":
+            token_usage = params.get("tokenUsage") or {}
+            window = token_usage.get("modelContextWindow")
+            if isinstance(window, int) and window > 0:
+                self.context_window = window
+            last = token_usage.get("last") or {}
+            prompt = int(last.get("inputTokens") or 0)
+            if prompt > 0:
+                self.latest_context_tokens = prompt
+        elif method == "error":
+            if not params.get("willRetry"):
+                self.last_error = params.get("error") or {}
+        elif method == "turn/completed":
+            turn = params.get("turn") or {}
+            if self.turn_id and turn.get("id") and turn["id"] != self.turn_id:
+                return None
+            return turn
+        return None
+
+    def run(self) -> Optional[dict]:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.runtime.harnesses import branch_setting
+
+        db = default_db()
+        records = handoff.read_records(db, self.session_id, PROVIDER)
+        plan = handoff.plan_thread(records, self.branch_id, self.history)
+        if plan.action not in ("resume", "fork") or not plan.thread_id:
+            return None
+
+        sess = db.get_session(self.session_id) or {}
+        active_branch_id = sess.get("active_branch_id")
+        tokens_before = self._tokens_before(sess)
+        started = time.time()
+
+        try:
+            extra_args, env, model = _launch_spec(self.model_id)
+        except AppServerError as exc:
+            return self._emit_failed(str(exc), cancelled=False, tokens_before=tokens_before, started=started)
+        agent_args, agent_params = _agent_for(self.req, _listed_model_for(self.req, self.model_id))
+        cwd = _workdir_for(self.session_id, self.branch_id)
+        settings = permission_settings(branch_setting(self.req, "permission_mode"))
+
+        pool().wait_closed(self.pool_key, self.cancel_event)
+        if self.cancel_event.is_set():
+            return self._emit_failed(
+                "Compaction cancelled; history unchanged",
+                cancelled=True, tokens_before=tokens_before, started=started,
+            )
+
+        server, fresh = pool().acquire(self.pool_key, extra_args=[*extra_args, *agent_args], env=env)
+        self.server = server
+        unlisten = server.listen(self._listen)
+        crashed = False
+        completed: Optional[dict] = None
+        fallback_to_dag = False
+        error_message: Optional[str] = None
+        cancelled = False
+
+        try:
+            common = {
+                "cwd": cwd,
+                "approvalPolicy": settings["approvalPolicy"],
+                "sandbox": settings["sandbox"],
+                "approvalsReviewer": settings["approvalsReviewer"],
+                **agent_params,
+            }
+            if model:
+                common["model"] = model
+            loaded: set = server.__dict__.setdefault("loaded_threads", set())
+            loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
+            thread_id: Optional[str] = None
+
+            if plan.action == "resume":
+                thread_id = plan.thread_id
+                if thread_id in loaded and not fresh and _synced_since(records, thread_id, loaded_at.get(thread_id, 0)):
+                    try:
+                        server.request("thread/unsubscribe", {"threadId": thread_id})
+                    except AppServerError as exc:
+                        if exc.exited:
+                            raise
+                    loaded.discard(thread_id)
+                if fresh or thread_id not in loaded:
+                    _match_provider(thread_id, model)
+                    try:
+                        server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **common})
+                    except AppServerError as exc:
+                        if exc.exited:
+                            raise
+                        _log.info("Codex thread %s not resumed for compaction (%s)", thread_id, exc)
+                        fallback_to_dag = True
+                        return None
+            else:
+                try:
+                    answer = server.request("thread/fork", {"threadId": plan.thread_id, **common})
+                    thread_id = ((answer or {}).get("thread") or {}).get("id")
+                except AppServerError as exc:
+                    if exc.exited:
+                        raise
+                    _log.info("Codex thread %s not forked for compaction (%s)", plan.thread_id, exc)
+                    fallback_to_dag = True
+                    return None
+                if not thread_id:
+                    fallback_to_dag = True
+                    return None
+                base_seen = handoff.resumed_position(self.history, plan)
+                handoff.write_record(
+                    db, self.session_id, PROVIDER, self.branch_id,
+                    {"thread_id": thread_id, **({"seen": base_seen} if base_seen else {})},
+                )
+
+            if thread_id not in loaded:
+                loaded_at[thread_id] = time.time()
+            loaded.add(thread_id)
+            self.thread_id = thread_id
+
+            if self.cancel_event.is_set():
+                cancelled = True
+            else:
+                self.marked = (PROVIDER, str(thread_id))
+                handoff.enter_running(self.marked)
+                self.on_event({"type": "chat_response", "data": {
+                    "type": "compaction_started",
+                    "session_id": self.session_id,
+                    "user_initiated": True,
+                    "trigger": "manual",
+                    "tokens_before": tokens_before,
+                }})
+                self.compacting = True
+                server.request("thread/compact/start", {"threadId": thread_id})
+                completed = self._drain()
+                if completed is None or completed.get("status") == "interrupted" or (
+                    self.cancel_event.is_set() and completed.get("status") != "failed"
+                ):
+                    cancelled = True
+                elif completed.get("status") == "failed":
+                    err = completed.get("error") or self.last_error or {}
+                    info = err.get("codexErrorInfo")
+                    msg = _usage_limit_message(info, str(err.get("message") or "Codex could not compact this thread."))
+                    if info == "unauthorized":
+                        msg = f"Codex: {msg}"
+                    error_message = msg
+        except AppServerError as exc:
+            crashed = exc.exited or not server.alive
+            if self.cancel_event.is_set() and crashed:
+                cancelled = True
+            else:
+                tail = server.stderr_tail().splitlines()[-1:] if crashed else []
+                error_message = (
+                    str(exc) if not crashed
+                    else "Codex stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
+                )
+        finally:
+            unlisten()
+            if crashed or not server.alive:
+                pool().discard(self.pool_key, server)
+            else:
+                pool().release(self.pool_key, server)
+            if self.turn_id and self.thread_id:
+                try:
+                    handoff.write_record(db, self.session_id, PROVIDER, self.branch_id, {
+                        "thread_id": self.thread_id,
+                        "own_turns": [self.turn_id],
+                        "last_turn_id": self.turn_id,
+                    })
+                except Exception:  # noqa: BLE001 - best-effort turn tracking
+                    _log.warning("Codex compaction turn record not kept for %s", self.session_id, exc_info=True)
+            if self.marked:
+                handoff.leave_running(self.marked)
+
+        if fallback_to_dag:
+            return None
+        if cancelled:
+            return self._emit_failed(
+                "Compaction cancelled; history unchanged",
+                cancelled=True, tokens_before=tokens_before, started=started,
+            )
+        if error_message is not None:
+            return self._emit_failed(
+                error_message,
+                cancelled=False, tokens_before=tokens_before, started=started,
+            )
+
+        tokens_after = (
+            self.latest_context_tokens
+            if (self.latest_context_tokens > 0 and (tokens_before <= 0 or self.latest_context_tokens < tokens_before))
+            else 0
+        )
+        from openprogram.runtime.context.token_accounting import measure
+        from openprogram.runtime.context.token_accounting.usage import default_tracker
+        from openprogram.runtime.events import emit_safe
+
+        measure.forget(self.session_id, branch_id=active_branch_id)
+        default_tracker.record_compaction(self.session_id)
+        if tokens_after > 0:
+            default_tracker.record_turn(
+                self.session_id,
+                usage={
+                    "context_tokens": tokens_after,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                branch_id=active_branch_id,
+            )
+            self.on_event({"type": "chat_response", "data": {
+                "type": "context_usage",
+                "session_id": self.session_id,
+                "msg_id": "compact",
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                },
+                "model": f"{PROVIDER}/{self.model_id}" if self.model_id else PROVIDER,
+                "context_window": self.context_window,
+                "context_tokens": tokens_after,
+            }})
+        emit_safe(
+            "context.compacted",
+            "system",
+            {
+                "ok": True,
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "reason": "manual",
+                "harness": PROVIDER,
+            },
+            {"session": self.session_id},
+        )
+        self.on_event({"type": "chat_response", "data": {
+            "type": "compaction_finished",
+            "error": None,
+            "session_id": self.session_id,
+            "user_initiated": True,
+            "trigger": "manual",
+            "cancelled": False,
+            "held": False,
+            "no_op": False,
+            "summary_id": "",
+            "summarised_count": 0,
+            "summarised_tokens": 0,
+            "tokens_before": tokens_before,
+            "tokens_after": tokens_after,
+            "duration_ms": int((time.time() - started) * 1000),
+            "fell_back_to_structural": False,
+            "used_previous_summary": False,
+            "harness": PROVIDER,
+            "harness_label": CodexEngine.label,
+        }})
+        return {
+            "summary": "",
+            "covered_count": 0,
+            "summary_id": "",
+            "native_harness": True,
+            "tokens_before": tokens_before,
+            "tokens_after": tokens_after,
+        }
 
 
 def _image_file(attachment: Any, session_id: str) -> Optional[str]:
