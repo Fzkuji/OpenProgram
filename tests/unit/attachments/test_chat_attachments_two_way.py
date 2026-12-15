@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.state import attachments as att
-from openprogram.state import attachment_markers as lexicon
+from openprogram.state.messages import attachment_markers as lexicon
 
 
 def test_attachment_index_write_does_not_require_fchmod(tmp_path, monkeypatch):
@@ -768,7 +768,6 @@ def test_a_resumed_turn_keeps_files_sent_before_the_pause(in_session, monkeypatc
 
     from openprogram.runtime.conversation import turn_runtime as T
     from openprogram.runtime.conversation.turn_runtime import finalize, persistence, turn_writer
-    from openprogram.runtime.context import Context
     from openprogram.runtime.context.compaction import persistence as context_persistence
     from openprogram.state.memory import policy
 
@@ -790,7 +789,7 @@ def test_a_resumed_turn_keeps_files_sent_before_the_pause(in_session, monkeypatc
             pass
 
     stored: list[str] = []
-    monkeypatch.setattr(Context, "turn_store", staticmethod(lambda _session_id: Store()))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.turn_store", lambda _session_id: Store())
     monkeypatch.setattr(context_persistence, "rendered_history", lambda *args, **kwargs: [])
     monkeypatch.setattr(policy, "bind_history", lambda *args: None)
     monkeypatch.setattr(T.TurnBindings, "bind",

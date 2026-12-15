@@ -1,0 +1,80 @@
+/* The preview toolbar: the file tab header's material (one hairline
+   under it, no fill of its own) and its buttons' size and ink. */
+.bar {
+  height: 40px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+
+.button {
+  height: var(--ui-button-h-sm);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--motion-fast), color var(--motion-fast);
+}
+.button:hover:not(:disabled),
+.button[aria-expanded="true"] { background: var(--bg-hover); color: var(--foreground); }
+/* A toggle that is on keeps the hover block, in the same greys (the
+   graph's controls do the same: no accent in a toolbar). */
+.button[aria-pressed="true"],
+.button[aria-pressed="true"]:hover { background: var(--bg-hover); color: var(--foreground); }
+.button:disabled { opacity: 0.4; cursor: default; }
+.button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+.readout {
+  min-width: 56px;
+  color: var(--text-secondary);
+}
+
+.separator {
+  width: 1px;
+  height: 16px;
+  background: var(--border-light);
+}
+
+.pageField {
+  color: var(--text-muted);
+}
+.pageField input {
+  height: var(--ui-button-h-xs);
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: center;
+}
+.pageField input:focus { outline: none; border-color: color-mix(in srgb, var(--text-primary) 40%, transparent); }
+
+.findBar {
+  height: 40px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-primary);
+}
+.field {
+  height: var(--ui-button-h-sm);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  color: var(--text-muted);
+}
+.field:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-primary) 35%, transparent); }
+.field input {
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-bright);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.count { color: var(--text-muted); font-size: var(--fs-xs); }

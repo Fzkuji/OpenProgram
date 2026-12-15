@@ -21,6 +21,17 @@ const nextConfig = {
   // inside every component it can prove safe and skips the rest; see
   // docs/reference/design/ui/performance-architecture.html.
   reactCompiler: true,
+  // How long the client router keeps a page's payload (out/<route>.txt). The
+  // export never changes under a running page, yet by default a route read
+  // more than five minutes ago was asked of the Worker again on its next
+  // click, and nothing on screen moved until the answer came. Kept for a
+  // week: a page open that long still has what it read; a new build reloads.
+  // A conversation's route (/s/<id>) keeps the default, read again on each
+  // open: kept, it committed before the right panel had resolved that
+  // conversation's project, and the file tree was dropped and built again.
+  experimental: {
+    staleTimes: { static: 7 * 24 * 60 * 60 },
+  },
   // TypeScript errors fail the build; ESLint runs separately (`npm run lint`)
   // so a stray lint warning does not block the worker's frontend export.
   // Always defined, so the production build inlines "0" and drops the marks.

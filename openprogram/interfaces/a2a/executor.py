@@ -10,8 +10,6 @@ import secrets
 import threading
 from typing import Any, Awaitable, Callable
 
-import httpx
-
 from openprogram.interfaces.a2a.protocol import (
     build_agent_card,
     extract_text_from_message,
@@ -43,6 +41,7 @@ def _default_task_handler(rec: A2ATaskRecord, message: dict[str, Any]) -> dict[s
 
 
 def _validate_webhook_url(raw_url: str) -> str:
+    from openprogram.host.security.safe_http import proxy_resolves
     from openprogram.host.security.url_policy import URLPolicyError, URLTrustClass, evaluate_url
 
     url = str(raw_url or "").strip()
@@ -55,6 +54,8 @@ def _validate_webhook_url(raw_url: str) -> str:
             url,
             trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
             allowed_methods=frozenset({"POST"}),
+            # Delivery goes through the managed client: decide as it will.
+            proxy_resolves=proxy_resolves("a2a.push_notification", url),
         )
     except URLPolicyError as exc:
         raise PermissionError(f"SSRF blocked push webhook URL: {exc}") from exc
@@ -183,11 +184,8 @@ class A2AService:
         rec: A2ATaskRecord,
         payload: dict[str, Any],
     ) -> None:
-        from openprogram.interfaces.a2a.client import (
-            A2AClientError,
-            PinnedDecisionTransport,
-            evaluate_a2a_url,
-        )
+        from openprogram.host.security.safe_http import safe_async_client
+        from openprogram.interfaces.a2a.client import A2AClientError, evaluate_a2a_url
 
         configs, err = await asyncio.to_thread(
             get_a2a_store().list_push_configs,
@@ -218,11 +216,8 @@ class A2AService:
                 if any(s.strip().lower() == "bearer" for s in cfg.auth_schemes):
                     hdrs["Authorization"] = f"Bearer {cfg.token}"
             try:
-                async with httpx.AsyncClient(
-                    transport=PinnedDecisionTransport(decision),
-                    timeout=3.0,
-                    follow_redirects=False,
-                ) as client:
+                # The client chose this URL: public addresses only, no redirects.
+                async with safe_async_client("a2a.push_notification", timeout=3.0) as client:
                     await client.post(decision.normalized_url, content=body.encode("utf-8"), headers=hdrs)
             except Exception:
                 _log.debug("A2A push delivery failed for %s -> %s", rec.task_id, cfg.url, exc_info=True)

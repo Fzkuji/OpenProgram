@@ -70,8 +70,8 @@
 <table class="stack">
 <thead><tr><th scope="col">存储值</th><th scope="col">显示名</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>格式正确的调用都运行</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>免判定调用运行，其余交模型审查。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。</td></tr>
+<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>格式正确的调用都运行。污染防火墙本来要询问的也直接运行；它拒绝的仍然拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>免判定调用运行。<code translate="no">tools.auto_mode_review</code> = <code translate="no">rules</code>（默认）不调用模型：高风险调用询问（<code translate="no">AUTO_HIGH_RISK</code>），工作目录外的编辑询问（<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>），其余运行（<code translate="no">AUTO_RULES</code>）。<code translate="no">model</code>：其余交模型审查。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
 <tr><th scope="row"><code translate="no">ask</code></th><td>Manual</td><td>免判定调用运行，其余询问。应用访问在首次触碰时询问，可为对话放行。</td></tr>
 <tr><th scope="row"><code translate="no">plan</code></th><td>Plan</td><td>同 Manual，且标记 <code translate="no">unsafe_in</code> plan 的工具被拒绝并隐藏</td></tr>
 <tr><th scope="row"><code translate="no">acceptEdits</code></th><td>Accept edits</td><td>未使用的选项，保留合法值以兼容已存对话</td></tr>

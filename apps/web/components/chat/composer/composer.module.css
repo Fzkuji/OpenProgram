@@ -56,8 +56,12 @@
 .tuckBand {
   position: absolute;
 }
-.inputArea:has([data-environment-row] [aria-expanded="true"]) > *,
-.inputArea:has([data-effort-expanded="true"]) > * {
+/* The area's children by name, not `> *`: a `:has()` rule whose subject is
+   `*` makes Chrome restyle whole subtrees on every DOM change anywhere on
+   the page (about 20 ms with a long chat). `:where()` keeps the weight of
+   `*`. A new direct child of the area belongs in this list. */
+.inputArea:has([data-environment-row] [aria-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, [data-queued-messages]),
+.inputArea:has([data-effort-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, [data-queued-messages]) {
   z-index: 51;
 }
 .inputArea {

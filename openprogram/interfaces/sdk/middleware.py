@@ -1,4 +1,4 @@
-"""Commercial Python SDK v2 middleware & structured-output helpers.
+"""Client middleware and structured-output helpers.
 
 Middlewares intercept turn commands, streaming events, tool calls, results,
 and errors with either synchronous or ``async`` hooks.
@@ -22,18 +22,28 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
+class _Drop:
+    def __repr__(self) -> str:
+        return "SDKMiddleware.DROP"
+
+
 class SDKMiddleware:
-    """Base middleware for SDK v2 turn lifecycle instrumentation and shaping.
+    """Base middleware: hooks around a turn's command, events, result and error.
 
     Subclasses override any subset of hooks; methods may be sync or ``async``.
+    A hook that returns nothing changes nothing; ``on_event`` returns
+    :attr:`DROP` to keep an event from the caller.
     """
+
+    #: What ``on_event`` returns to drop the event.
+    DROP: Any = _Drop()
 
     def on_turn_start(self, session_id: str, command: dict[str, Any]) -> Any:
         """Called before a ``chat`` command is sent; may return a modified command dict."""
         return command
 
     def on_event(self, event: ev.Event) -> Any:
-        """Called for each emitted SDK event; return the event or ``None`` to filter it."""
+        """Called for each event; return a replacement event, :attr:`DROP`, or nothing to keep it."""
         return event
 
     def on_tool_call(self, call: ev.ToolCall) -> Any:
@@ -80,9 +90,7 @@ class MiddlewareChain:
             elif isinstance(current, ev.ToolResult):
                 await _maybe_await(mw.on_tool_result(current))
             result = await _maybe_await(mw.on_event(current))
-            if result is None:
-                # None explicitly suppresses the event only if the hook returned None
-                # while overriding on_event; default returns current.
+            if result is SDKMiddleware.DROP:
                 return None
             if isinstance(result, ev.Event):
                 current = result
@@ -101,22 +109,20 @@ class MiddlewareChain:
             await _maybe_await(mw.on_error(error))
 
 
-def normalize_response_format(response_format: Any) -> tuple[Any, type | None]:
-    """Normalize a ``response_format`` dict or Pydantic ``BaseModel`` subclass.
+def response_format_payload(response_format: Any) -> tuple[Any, type | None]:
+    """A ``response_format`` as the Worker takes it, and its Pydantic model class if it is one.
 
+    It takes what a local call's ``response_format=`` takes; a model class
+    goes as its JSON Schema, and the reply comes back as an instance.
     Returns ``(wire_payload, model_class)``.
     """
-    if response_format is None:
-        return None, None
-    if isinstance(response_format, type) and hasattr(response_format, "model_json_schema"):
-        schema = response_format.model_json_schema()
-        payload = {
-            "type": "json_schema",
-            "name": response_format.__name__,
-            "schema": schema,
-        }
-        return payload, response_format
-    return response_format, None
+    from openprogram.models.providers.structured_output import model_output, output_model
+
+    model = output_model(response_format)
+    if model is None:
+        return response_format, None
+    output = model_output(model)
+    return {"type": "json_schema", "name": output.name, "schema": output.schema}, model
 
 
 def parse_structured_output(model_cls: type | None, structured_output: Any, text: str) -> Any:
@@ -205,6 +211,6 @@ __all__ = [
     "MiddlewareChain",
     "PartialObjectStreamParser",
     "SDKMiddleware",
-    "normalize_response_format",
+    "response_format_payload",
     "parse_structured_output",
 ]

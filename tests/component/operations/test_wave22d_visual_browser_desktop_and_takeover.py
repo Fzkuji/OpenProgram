@@ -59,6 +59,14 @@ from openprogram.state.sandbox.visual_sessions import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _keywords_mark_suspicious(monkeypatch):
+    """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
+    from openprogram.runtime.context.prompt_assembly import taint as _taint
+
+    monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
+
+
 def _auth_state(port: int = 18100) -> OwnerAuthState:
     return OwnerAuthState.from_raw_token(
         bytes(range(32)),
@@ -652,7 +660,7 @@ def test_rest_isolation_cdp_ws_tools_sdk_parity_and_postgres_ddl(tmp_path: Path)
         assert tk_res["session"]["status"] == "awaiting_human"
         owner_cli = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         owner_cli._connected = lambda: asyncio.sleep(0, result=_AsgiConn(auth.token))  # type: ignore[method-assign]
-        hb_res = await owner_cli.visual_session_takeover(sdk_vid, action="handback", note="Done")
+        hb_res = await owner_cli.visual_sessions.take_over(sdk_vid, action="handback", note="Done")
         assert hb_res["session"]["status"] == "agent_active"
         aud = await cli.list_visual_session_audit(sdk_vid)
         assert len(aud) >= 3
@@ -664,16 +672,16 @@ def test_rest_isolation_cdp_ws_tools_sdk_parity_and_postgres_ddl(tmp_path: Path)
     sync_cli = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
     sync_cli._client._connected = lambda: asyncio.sleep(0, result=_AsgiConn(auth.token))  # type: ignore[method-assign]
     try:
-        s2 = sync_cli.create_visual_session(host_kind="sandbox", sandbox_id=sbx_a, workspace_id="ws_alpha")
+        s2 = sync_cli.visual_sessions.create(host_kind="sandbox", sandbox_id=sbx_a, workspace_id="ws_alpha")
         sv2 = s2["session"]["visual_id"]
-        assert sync_cli.get_visual_session(sv2)["session"]["visual_id"] == sv2
-        sync_cli.visual_session_action(sv2, "scroll", args={"dy": 200})
-        sync_cli.visual_session_snapshot(sv2)
-        sync_cli.visual_session_takeover(sv2, action="request", reason="SSO")
-        sync_cli.visual_session_takeover(sv2, action="handback", note="Signed in")
-        assert sync_cli.list_visual_session_audit(sv2)
-        assert sync_cli.list_visual_sessions()
-        assert sync_cli.close_visual_session(sv2)["session"]["status"] == "closed"
+        assert sync_cli.visual_sessions.get(sv2)["session"]["visual_id"] == sv2
+        sync_cli.visual_sessions.act(sv2, "scroll", args={"dy": 200})
+        sync_cli.visual_sessions.snapshot(sv2)
+        sync_cli.visual_sessions.take_over(sv2, action="request", reason="SSO")
+        sync_cli.visual_sessions.take_over(sv2, action="handback", note="Signed in")
+        assert sync_cli.visual_sessions.list_audit(sv2)
+        assert sync_cli.visual_sessions.list()
+        assert sync_cli.visual_sessions.close(sv2)["session"]["status"] == "closed"
     finally:
         sync_cli.close()
 

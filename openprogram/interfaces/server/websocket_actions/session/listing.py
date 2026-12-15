@@ -75,6 +75,7 @@ def _format_session_row(
         title = preview
     if not title and not preview:
         return None
+    imported = row.get("imported_from")
     return {
         "id": sid,
         "title": title or sid,
@@ -82,6 +83,9 @@ def _format_session_row(
         "updated_at": row.get("updated_at") or row.get("created_at") or 0,
         "agent_id": row.get("agent_id"),
         "source": row.get("source"),
+        # The agent a conversation was brought in from (``codex``), also when it was
+        # imported by hand and its ``source`` says only ``import``.
+        "origin": (imported.get("agent") or None) if isinstance(imported, dict) else None,
         "peer_display": row.get("peer_display"),
         "channel": row.get("channel"),
         "harness": row.get("harness") or None,

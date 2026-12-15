@@ -27,8 +27,11 @@ def test_a_sample_names_the_module_level_cache_that_grew_and_no_content(monkeypa
     monkeypatch.setitem(sys.modules, module.__name__, module)
     sample = memory_sample.take_sample()
     assert "openprogram._memory_sample_probe._cache" in sample
-    assert "openprogram._memory_sample_probe" in sample.split("by what holds them:")[1] or "dict['kept']" in sample
     assert "s3cret" not in sample
+    # The largest strings of a long test run may be others': the cache's own
+    # string is named by the containers that hold it, and its text is not.
+    strings = "\n".join(memory_sample._strings([module._cache, module._cache["kept"]]))
+    assert "dict['kept']" in strings and "s3cret" not in strings
 
 
 def test_a_shared_object_is_counted_for_one_holder_only():

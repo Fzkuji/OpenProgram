@@ -8,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "@/lib/i18n";
 import { selectRow, selectViewRows, useSessionStore, type AssistantBlock, type ChatMsg } from "@/lib/session-store";
 import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
-import { parseAttachments, type ParsedAttachment } from "../attachments/user-attachments";
+import { parseAttachments, type ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
 import { AssistantFileCards } from "../attachments/assistant-file-cards";
 import {
   botCitations, botFailure, botReplyFiles, botReplyParts, botShows, botWorksAfterText, botTimeLine, botWritten,
@@ -108,9 +108,6 @@ function Reply({
       <div className="bot-bubble bot-status" role="status">{text("Waiting for your confirmation…", "等待你的确认…")}</div>
     ) : working ? <BotTyping /> : null}
     <FailureLine msg={msg} />
-    {!streaming && msg.status === "cancelled" && botFailure(msg) === null ? (
-      <div className="bot-bubble bot-status" role="status">{text("You stopped this reply.", "你停止了这次回复。")}</div>
-    ) : null}
     {hasActions ? (
       <div className="message-actions-footer">
         <MessageActions msg={msg} sessionIdOverride={sessionId} />

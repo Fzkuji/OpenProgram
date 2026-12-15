@@ -2,7 +2,7 @@
 
 The person's shortcuts are one file, ``<state dir>/keybindings.json``,
 which the Web UI, the desktop App and the terminal UI all read
-(:mod:`openprogram.state.keybindings`). The Web composer opens Settings →
+(:mod:`openprogram.state.user.keybindings`). The Web composer opens Settings →
 Keyboard shortcuts for this command and the terminal UI opens its own
 list, where a key is recorded by pressing it; this shared handler answers
 everywhere else (a channel, the REPL) in text:
@@ -25,7 +25,7 @@ USAGE = ("Usage: /keybindings [set ACTION KEYS | add ACTION KEYS | remove ACTION
 
 
 def _listing() -> str:
-    from openprogram.state import keybindings as kb
+    from openprogram.state.user import keybindings as kb
 
     path = kb.keybindings_path()
     overrides = {k: v for k, v in kb.read_overrides(path).items() if not k.startswith("$")}
@@ -45,7 +45,7 @@ def _listing() -> str:
 
 def keybindings_builtin_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:
     del session_ctx
-    from openprogram.state import keybindings as kb
+    from openprogram.state.user import keybindings as kb
 
     words = (raw_args or "").split()
     try:

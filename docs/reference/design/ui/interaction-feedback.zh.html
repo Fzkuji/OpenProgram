@@ -40,7 +40,8 @@
 <tr><th scope="row">聊天消息 <code translate="no">&lt; N/M &gt;</code> 切换器</th><td>0ms 标签更新到目标；重载填充；失败时恢复标签并提示</td></tr>
 <tr><th scope="row">分支面板切换</th><td>0ms 高亮所点的行；真实 <code translate="no">branch.active</code> 替换；10s 自行清除</td></tr>
 <tr><th scope="row">聊天重试、编辑、分支、回退</th><td><code translate="no">setBusy(true)</code> 使按钮变暗，<code translate="no">setRunActive</code> 禁用编辑和重试</td></tr>
-<tr><th scope="row">侧栏切换会话</th><td><code translate="no">router.push</code>；路由切换时渲染缓存消息</td></tr>
+<tr><th scope="row">侧栏切换会话</th><td>该行 0ms 点亮；这一帧画出后再打开对话，先画最新一屏，缓存消息立即显示</td></tr>
+<tr><th scope="row">中间标签或侧栏菜单</th><td>标签或菜单项 0ms 点亮；这一帧画出后再切换内容，连续快点只切到最后一次</td></tr>
 <tr><th scope="row">启用或禁用模型、工具、开关</th><td>立即更新本地 store</td></tr>
 </tbody>
 </table>

@@ -498,23 +498,23 @@ def test_wave17b_sdk_v2_and_openapi_typescript_contract_parity():
     async def _exercise_async():
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=admin_tok, start=False)
         sdk._connection = _ASGINativeConn(admin_tok)  # type: ignore[assignment]
-        q_res = await sdk.set_quota("ws-sdk", rpm=15, burst=5)
+        q_res = await sdk.quotas.set("ws-sdk", rpm=15, burst=5)
         assert q_res["quota"]["rpm"] == 15
-        assert (await sdk.get_quota("ws-sdk"))["quota"]["rpm"] == 15
+        assert (await sdk.quotas.get("ws-sdk"))["quota"]["rpm"] == 15
 
-        rp = await sdk.set_routing_policy(workspace_id="ws-sdk", downgrade_model_map={"m1": "m2"})
+        rp = await sdk.routing.set_policy(workspace_id="ws-sdk", downgrade_model_map={"m1": "m2"})
         assert rp["policy"]["downgrade_model_map"] == {"m1": "m2"}
-        assert (await sdk.routing_cache_stats(workspace_id="ws-sdk"))["enabled"] is False
+        assert (await sdk.routing.get_cache_stats(workspace_id="ws-sdk"))["enabled"] is False
 
-        pol = await sdk.upsert_policy(name="deny-del", effect="deny", conditions={"action": {"eq": "x"}}, workspace_id="ws-sdk")
+        pol = await sdk.policies.upsert(name="deny-del", effect="deny", conditions={"action": {"eq": "x"}}, workspace_id="ws-sdk")
         pid = pol["policy"]["policy_id"]
-        assert (await sdk.evaluate_policy(action="x", workspace_id="ws-sdk"))["effect"] == "deny"
-        assert (await sdk.delete_policy(pid))["deleted"] is True
+        assert (await sdk.policies.evaluate(action="x", workspace_id="ws-sdk"))["effect"] == "deny"
+        assert (await sdk.policies.delete(pid))["deleted"] is True
 
-        diag = await sdk.workflow_diagram("sdk_wf")
+        diag = await sdk.workflows.get_diagram("sdk_wf")
         assert diag["workflow_name"] == "sdk_wf"
-        assert (await sdk.healthz_live())["status"] == "alive"
-        assert (await sdk.healthz_ready())["status"] == "ready"
+        assert (await sdk.system.get_liveness())["status"] == "alive"
+        assert (await sdk.system.get_readiness())["status"] == "ready"
 
     asyncio.run(_exercise_async())
 

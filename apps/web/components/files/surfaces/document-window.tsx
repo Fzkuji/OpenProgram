@@ -1,7 +1,7 @@
 "use client";
 import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-requests";
 import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Download, ExternalLink, History } from "lucide-react";
+import { Code, Columns2, Download, ExternalLink, Eye, Globe, History, PencilLine } from "lucide-react";
 import { FileTextIcon, RefreshCwIcon } from "@/components/animated-icons";
 import { useActionIconAnimation } from "@/components/chat/messages/bubbles/use-action-icon-animation";
 import { useTranslation } from "@/lib/i18n";
@@ -11,8 +11,6 @@ import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
 import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
 import type { DocumentHistoryEntry, DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
-import { CAPSULE_GROOVE, CAPSULE_OPTION, CHOSEN_OPTION } from "@/components/ui/capsule";
-import { SlidingThumb } from "@/components/ui/sliding-thumb";
 
 import { describeFileFormat, isKnownBinaryExtension, isMarkdownPath, isUtf8TextBytes, officeCapability } from "@/lib/documents/file-formats";
 import { canBrowseLocalFiles } from "@/lib/files/local-file-url";
@@ -385,22 +383,28 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
       ) : (
         <span className={styles.statusPill} role="status">{text("Saving…", "保存中…")}</span>
       ))}
-      {showModeSwitch && <div className={CAPSULE_GROOVE} role="group" aria-label={text("View", "视图")}>
-        <button type="button" className={CAPSULE_OPTION}
-          aria-pressed={mode === "preview" && !selected} onClick={() => void showCurrent()}>{isHtml ? text("Source", "源代码") : text("Preview", "预览")}</button>
-        {isHtml && <button type="button" className={CAPSULE_OPTION}
-          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "html-preview" && !selected}
-          onClick={() => void switchMode("html-preview")}>{text("Page preview", "网页视图")}</button>}
-        {canSplit && <button type="button" className={CAPSULE_OPTION}
-          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "split" && !selected}
-          onClick={() => void switchMode("split")}>{text("Split", "分屏")}</button>}
-        {!readOnly && (isText || isRaster || isSvg) && <button type="button" className={CAPSULE_OPTION}
-          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "edit" && !selected}
-          onClick={() => void switchMode("edit")}>{text("Edit", "编辑")}</button>}
-        {isSvg && <button type="button" className={CAPSULE_OPTION}
-          disabled={!state.snapshot || state.restoring || state.renaming} aria-pressed={mode === "source" && !selected}
-          onClick={() => void switchMode("source")}>{text("Source", "源码")}</button>}
-        <SlidingThumb selector={CHOSEN_OPTION} />
+      {/* The modes are icon buttons like Refresh and Download beside them,
+          the chosen one held pressed: one size with the rest of the row. */}
+      {showModeSwitch && <div className="flex shrink-0 items-center gap-1" role="group" aria-label={text("View", "视图")}>
+        {isHtml ? <button type="button" className={styles.iconButton}
+          aria-pressed={mode === "preview" && !selected} aria-label={text("Source", "源代码")} data-tip={text("Source", "源代码")}
+          onClick={() => void showCurrent()}><Code size={14} aria-hidden /><span className="sr-only">{text("View", "视图")}</span></button>
+          : <button type="button" className={styles.iconButton}
+          aria-pressed={mode === "preview" && !selected} aria-label={text("Preview", "预览")} data-tip={text("Preview", "预览")}
+          onClick={() => void showCurrent()}><Eye size={14} aria-hidden /><span className="sr-only">{text("Preview", "预览")}</span></button>}
+        {isHtml && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+          aria-pressed={mode === "html-preview" && !selected} aria-label={text("Page preview", "网页视图")} data-tip={text("Page preview", "网页视图")}
+          onClick={() => void switchMode("html-preview")}><Globe size={14} aria-hidden /><span className="sr-only">{text("Page preview", "网页视图")}</span></button>}
+        {canSplit && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+          aria-pressed={mode === "split" && !selected} aria-label={text("Split", "分屏")} data-tip={text("Split", "分屏")}
+          onClick={() => void switchMode("split")}><Columns2 size={14} aria-hidden /><span className="sr-only">{text("Split", "分屏")}</span></button>}
+        {!readOnly && (isText || isRaster || isSvg) && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+          aria-pressed={mode === "edit" && !selected} aria-label={text("Edit", "编辑")} data-tip={text("Edit", "编辑")}
+          onClick={() => void switchMode("edit")}><PencilLine size={14} aria-hidden /><span className="sr-only">{text("Edit", "编辑")}</span></button>}
+        {isSvg && <button type="button" className={styles.iconButton} disabled={!state.snapshot || state.restoring || state.renaming}
+          aria-pressed={mode === "source" && !selected} aria-label={text("Source", "源码")} data-tip={text("Source", "源码")}
+          onClick={() => void switchMode("source")}><Code size={14} aria-hidden /><span className="sr-only">{text("Source", "源码")}</span></button>}
+        <span className={styles.sep} aria-hidden />
       </div>}
       {!readOnly && office?.conversionRequired && !selected && <button type="button" className={BUTTON}
         disabled={!currentBytes || converting} onClick={() => void convert()}>

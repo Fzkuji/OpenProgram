@@ -212,7 +212,7 @@ def start_web_frontend(
             web_port = int(env_wp)
     if web_port is None:
         try:
-            from openprogram.state.preferences import read_ui_prefs
+            from openprogram.state.user.preferences import read_ui_prefs
             web_port = read_ui_prefs().get("web_port")
         except Exception:
             # Falls back to the default web port.

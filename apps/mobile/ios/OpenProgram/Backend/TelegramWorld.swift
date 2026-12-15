@@ -201,6 +201,7 @@ final class TelegramWorld {
 
     let identity = TelegramIdentity()
     let files = TelegramFiles()
+    let thinkingTranslations = TelegramThinkingTranslationStore()
     /// Updates for Telegram, as the computer's frames make them.
     var changed: ((Api.Updates) -> Void)?
     /// The computer answers (true) or cannot be reached (false).
@@ -524,6 +525,7 @@ final class TelegramWorld {
                 self.projects = []
                 self.chats = [:]
                 self.agents = []
+                self.thinkingTranslations.resetModes()
                 self.becomeReady()
             } else if self.connection.target?.computer.id == Computer.demoID {
                 self.loadDemoData(for: self.connection.target!.computer)
@@ -543,6 +545,7 @@ final class TelegramWorld {
             self.chats = [:]
             self.projects = []
             self.built = false
+            self.thinkingTranslations.resetModes()
             self.computer = target.computer
             self.rawProjects = nil
             self.rawSessions = nil

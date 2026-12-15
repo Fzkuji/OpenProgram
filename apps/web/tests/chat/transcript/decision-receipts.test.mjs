@@ -7,8 +7,10 @@ test("a granted or refused permission leaves no card behind", () => {
   assert.equal(showsReceipt({ kind: "approval" }, { status: "declined" }), false);
 });
 
-test("a permission that closed unconfirmed or failed keeps its card", () => {
-  assert.equal(showsReceipt({ kind: "approval" }, { status: "closed" }), true);
+test("a permission whose answer failed keeps its card; one that ended before its answer leaves none", () => {
+  assert.equal(showsReceipt({ kind: "approval" }, { status: "closed" }), false);
+  assert.equal(showsReceipt({ kind: "approval" }, { status: "closed", error: "ended" }), false);
+  assert.equal(showsReceipt({ kind: "ask" }, { status: "closed" }), true);
   assert.equal(showsReceipt({ kind: "approval" }, { status: "answered", error: "lost" }), true);
 });
 

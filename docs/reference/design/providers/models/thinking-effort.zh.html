@@ -52,13 +52,17 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">reasoning=false</code> 的模型没有档位，也没有选择器。</p>
+<ul>
+<li>自己决定思考量的服务商（<code translate="no">wire_format: "always"</code>）也没有档位。MiniMax 无论给什么预算、什么档位、还是什么都不给，思考量都一样，所以什么都不发，从模型列表拉到或已保存的档位也会被丢弃。</li>
+<li>没有自己目录的 <code translate="no">-coding-plan</code> 服务商读同区域服务商的配置，和它的接口地址一样（<code translate="no">minimax-cn-coding-plan</code> → <code translate="no">minimax-cn</code>）。</li>
+</ul>
 
 <h2 id="translate-reasoning">档位到 API 值</h2>
 <p><code translate="no">thinking_spec.translate_reasoning</code> 取第一个匹配：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">wire_format</code> 缺失或为 <code translate="no">none</code></th><td><code translate="no">None</code></td></tr>
+<tr><th scope="row"><code translate="no">wire_format</code> 缺失、为 <code translate="no">none</code> 或 <code translate="no">always</code></th><td><code translate="no">None</code></td></tr>
 <tr><th scope="row">档位 <code translate="no">off</code>（或 <code translate="no">none</code>）</th><td>override 的 <code translate="no">off</code>（<code translate="no">null</code> 即 <code translate="no">None</code>），否则它映射表里的，否则服务商映射表里的：OpenAI Responses 上是 <code translate="no">none</code>，所以关掉思考会像 Pi 和 Codex 那样发 <code translate="no">effort: "none"</code>，而不是让服务端按默认强度推理。比 <code translate="no">none</code> 早的模型（o 系列、gpt-5 到 gpt-5-pro）映射为 <code translate="no">null</code>。<code translate="no">off</code> 从不作为选择器里的档位</td></tr>
 <tr><th scope="row">模型覆盖项的映射为空</th><td><code translate="no">None</code>：会推理，但不发强度参数</td></tr>
 <tr><th scope="row">档位在覆盖项映射里</th><td>对应的值</td></tr>
@@ -69,6 +73,7 @@
 </tbody>
 </table>
 <p class="note">框架只传深度，token 用量由 API 决定。Gemini 和 Anthropic 旧模型要具体数字，所以有 <code translate="no">budget_map</code>。</p>
+<p>思考预算花在输出上限之内。输出上限按上下文窗口算定，不会为思考调高。上限装不下的预算会缩小，给回答留出 1024 个 token。缩小后能用来思考的不足 1024 个 token 时，Anthropic API 不开思考，Bedrock 拒绝这次请求。</p>
 
 <h2 id="probing">探测模型能力</h2>
 <table class="stack">
@@ -103,7 +108,8 @@
 <tr><th scope="row">anthropic</th><td>claude-opus-4-5</td><td>low、medium、high</td><td>覆盖项</td></tr>
 <tr><th scope="row">deepseek</th><td>v4-flash、v4-pro</td><td>minimal、low、medium、high、max</td><td>提供商映射</td></tr>
 <tr><th scope="row">openai-codex</th><td>gpt-5.5</td><td>low、medium、high、xhigh、max（发送为 xhigh）</td><td>覆盖项</td></tr>
-<tr><th scope="row">minimax-cn、openrouter</th><td>支持推理的模型</td><td>low、medium、high</td><td>兜底</td></tr>
+<tr><th scope="row">minimax、minimax-cn 及其编程套餐</th><td>全部</td><td>无：自己决定思考量</td><td>服务商配置</td></tr>
+<tr><th scope="row">openrouter</th><td>支持推理的模型</td><td>low、medium、high</td><td>兜底</td></tr>
 </tbody>
 </table>
 

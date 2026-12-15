@@ -12,7 +12,7 @@ import { absRawFileUrl } from "@/lib/files/files-shared";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
 import { copyConversation } from "@/lib/chat/copy-conversation";
-import { parseAttachments } from "@/components/chat/messages/attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 
 import {
   DIALOG_DELAY_MS,

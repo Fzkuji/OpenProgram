@@ -233,7 +233,7 @@ def test_message_budget_guard(parent_turn, monkeypatch):
         set_chain_messages, _chain_messages,
     )
     from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"agent": {"max_messages": 8}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"agent": {"max_messages": 8}})
     tok = set_chain_messages(8)
     try:
         with pytest.raises(Refused) as refused:
@@ -260,7 +260,7 @@ def test_hop_limit_refuses_the_fifth_hop(parent_turn):
 
 def test_hourly_send_limit(parent_turn, monkeypatch):
     from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"agent": {"max_sends_per_hour": 2}})
     send("one", to="p1:a0")
     send("two", to="p1:a0")

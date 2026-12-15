@@ -823,7 +823,7 @@ def _turn_stream_event(frame: Any, session_id: str, own_ids: frozenset) -> tuple
     event = data.get("event") or {}
     etype = event.get("type")
     if etype == "text":
-        from openprogram.state.reply_text import stream_text
+        from openprogram.state.messages.reply_text import stream_text
 
         txt = stream_text(event)
         return ("text", txt) if txt else None

@@ -33,6 +33,7 @@ import {
   dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { pushPath } from "@/lib/nav/shallow-nav";
+import { afterNextPaintLatest } from "@/lib/nav/after-paint";
 import { navigate } from "@/lib/nav/navigate";
 import { cancelTabRouteNavigation, navigateTabRoute } from "@/lib/tabs/navigation/route";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
@@ -55,6 +56,10 @@ export interface TabLifecycleOptions {
    *  activation request so it can recover from another route. */
   activeId: string | null;
   setFocusedTabId(tabId: string | null): void;
+  /** Mark a tab as the active one in the strip before it is (null: show the
+   *  store's). A click marks its tab in its own frame; the switch follows
+   *  once that frame is painted (lib/nav/after-paint.ts). */
+  showActive(tabId: string | null): void;
   /** Pin the surviving tabs to their current widths (Chrome's close-with-
    *  the-mouse freeze). Only the mouse close path calls this. */
   freezeWidthsForMouseClose(closeTarget?: EventTarget | null): void;
@@ -66,6 +71,7 @@ export function useTabLifecycle({
   cancelDrag,
   activeId,
   setFocusedTabId,
+  showActive,
   freezeWidthsForMouseClose,
   releaseFrozenWidths,
 }: TabLifecycleOptions) {
@@ -243,18 +249,33 @@ export function useTabLifecycle({
     onTabClick(tab);
   }
 
+  /** Mark the tab at once and switch to it once that mark is on screen.
+   *  Switching draws what the tab shows (a whole conversation, a file
+   *  viewer); done in the click's render, the tab lit only after all of it
+   *  was drawn. Of quick clicks only the newest is switched to. */
   function onTabClick(tab: CenterTab) {
+    showActive(tab.id);
+    setFocusedTabId(tab.id);
+    afterNextPaintLatest("center-tab-switch", () => {
+      switchToTab(tab.id);
+      showActive(null);
+    });
+  }
+
+  function switchToTab(tabId: string) {
+    const centerTabs = useCenterTabs.getState();
+    const tab = centerTabs.tabs.find((candidate) => candidate.id === tabId);
+    if (!tab) return;
     // The transcript read leaves now, not after the route transition commits.
     if (tab.kind === "session" && tab.sessionId && !tab.draft && !tab.navigationRoute) preloadSession(tab.sessionId);
     const reactivateCurrentSession =
-      tab.kind === "session" && tab.id === activeId;
-    setFocusedTabId(tab.id);
+      tab.kind === "session" && tab.id === centerTabs.activeId;
     setActive(tab.id);
     if (reactivateCurrentSession) {
       setSessionActivationRequest((request) => request + 1);
     }
     if (tab.navigationRoute) return; // The activation effect owns route navigation.
-    if (tab.kind !== "session" && !isChatRoute(pathname)) router.push("/chat");
+    if (tab.kind !== "session" && !isChatRoute(window.location.pathname)) router.push("/chat");
   }
 
   /** The strip button: every window as a card, over the chat area. */

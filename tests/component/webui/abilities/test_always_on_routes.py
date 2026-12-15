@@ -2,6 +2,7 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 import openprogram.interfaces.channels  # noqa: F401  the Server registers the channel interface the routes read
 from openprogram.programs.tools.planning.goal import standing
@@ -15,7 +16,7 @@ def _client(tmp_path, monkeypatch) -> TestClient:
     manager.create("main", name="Default Agent", make_default=True)
     app = FastAPI()
     agents.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_always_on_section_saves_and_status_reads(tmp_path, monkeypatch) -> None:
@@ -112,7 +113,7 @@ def _work_client(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.scheduler.service.list_tasks", lambda: tasks)
     app = FastAPI()
     conversation_work.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_a_conversation_reads_its_own_work(tmp_path, monkeypatch) -> None:

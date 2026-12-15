@@ -145,7 +145,7 @@ def connect(session: str, browser: str):
 
 def token() -> str:
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         value = (read_config().get("computer_use") or {}).get("chrome_extension_token")
     except Exception:
         return ""

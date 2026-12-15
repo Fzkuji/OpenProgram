@@ -5,7 +5,7 @@
 
 <p>One text marker carries every file in a message:</p>
 <pre translate="no"><code>[attachment: notes.txt (txt, 18 KB, 4210 lines) @json "/abs/path/notes.txt"]</code></pre>
-<p class="note">Written only by <code translate="no">format_marker</code> in <code translate="no">openprogram/state/attachment_markers.py</code>; a fifth source calls it too. Read on the web only by <code translate="no">parseAttachments</code>. An optional <code translate="no">@previewjson</code> names a saved preview. The older <code translate="no">@ /abs/path</code> spelling stays readable. How content enters model context: <a href="attachment-handling.html">Attachment handling</a>.</p>
+<p class="note">Written only by <code translate="no">format_marker</code> in <code translate="no">openprogram/state/messages/attachment_markers.py</code>; a fifth source calls it too. Read on the web only by <code translate="no">parseAttachments</code>. An optional <code translate="no">@previewjson</code> names a saved preview. The older <code translate="no">@ /abs/path</code> spelling stays readable. How content enters model context: <a href="attachment-handling.html">Attachment handling</a>.</p>
 
 <h2 id="now-in">Inbound</h2>
 <table class="stack">
@@ -328,12 +328,13 @@
 <details>
 <summary>Code locations</summary>
 <dl class="pairs">
-<dt>Marker, roots</dt><dd><code translate="no">openprogram/state/attachment_markers.py</code>, <code translate="no">openprogram/state/attachments.py</code></dd>
+<dt>Marker, roots</dt><dd><code translate="no">openprogram/state/messages/attachment_markers.py</code>, <code translate="no">openprogram/state/attachments.py</code></dd>
 <dt>Web persistence</dt><dd><code translate="no">openprogram/interfaces/server/websocket_actions/chat/attachments.py</code></dd>
 <dt>Channel inbound</dt><dd><code translate="no">openprogram/interfaces/channels/inbound/_attachments.py</code></dd>
 <dt>Channel delivery</dt><dd><code translate="no">openprogram/interfaces/channels/inbound/_conversation.py</code>, <code translate="no">_transport.py</code></dd>
 <dt>Tool, turn end</dt><dd><code translate="no">openprogram/programs/tools/interaction/send_file.py</code>, <code translate="no">openprogram/runtime/conversation/turn_runtime/__init__.py</code></dd>
 <dt>Routes</dt><dd><code translate="no">openprogram/interfaces/server/routes/files/file_search.py</code>, <code translate="no">archives.py</code></dd>
+<dt>Reading markers</dt><dd><code translate="no">apps/web/lib/chat/transcript/message-attachments.ts</code></dd>
 <dt>Chips, cards</dt><dd><code translate="no">apps/web/components/chat/messages/attachments/</code></dd>
 <dt>Paths in a reply, file menu</dt><dd><code translate="no">apps/web/components/chat/messages/bubbles/prose-file-links.tsx</code>, <code translate="no">apps/web/lib/files/prose-file-paths.ts</code>, <code translate="no">file-path-lookup.ts</code>, <code translate="no">apps/web/components/files/file-path-menu.tsx</code>, <code translate="no">apps/desktop/main/files/open-default.js</code></dd>
 <dt>Viewer</dt><dd><code translate="no">apps/web/components/files/file-viewer.tsx</code>, <code translate="no">preview/archive-preview.tsx</code></dd>

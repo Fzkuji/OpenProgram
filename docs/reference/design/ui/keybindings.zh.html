@@ -1,6 +1,6 @@
 <title>网页、App 和 TUI 的快捷键</title>
 <meta name="description" content="网页、桌面 App 和 TUI 共用一张动作表、一个 keybindings.json 和一套解析规则；网页的注册表、录键、桌面菜单，以及每个决定所依据的同类产品。">
-<meta name="covers" content="apps/web/lib/keybindings/ openprogram/state/keybinding_actions.json openprogram/state/keybindings.py openprogram/interfaces/server/routes/settings/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/desktop/main/keybindings.js">
+<meta name="covers" content="apps/web/lib/keybindings/ openprogram/state/user/keybinding_actions.json openprogram/state/user/keybindings.py openprogram/interfaces/server/routes/settings/keybindings.py openprogram/runtime/commands/keybindings.py apps/cli/src/keybindings/ apps/desktop/main/keybindings.js">
 <h1>网页、App 和 TUI 的快捷键</h1>
 <svg class="fig-wide" viewBox="0 0 680 210" role="img" aria-label="动作表和用户的 keybindings.json 进入同一个解析器 core.ts。网页注册表、TUI，以及经由渲染进程的桌面主进程，各自使用它的结果。Worker 为网页和 /keybindings 读写这个文件，并广播每次改动。">
 <rect class="tone-gray" x="0" y="10" width="200" height="44" rx="8"/>
@@ -23,7 +23,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
 <tbody>
-<tr><th scope="row">动作表</th><td><code translate="no">openprogram/state/keybinding_actions.json</code>：每个动作写一次，含 id（<code translate="no">area.verb</code>，沿用 TUI 的 id）、分组、上下文、所在界面（<code translate="no">web</code>、<code translate="no">desktop</code>、<code translate="no">tui</code>）、默认键（平台不同时用 <code translate="no">keysMac</code> 和 <code translate="no">keysWindows</code>）和两种语言的标题。标记：<code translate="no">reserved</code>（显示但不能改）、<code translate="no">menu</code>（桌面菜单快捷键）、<code translate="no">system</code>（向系统注册）、<code translate="no">hold</code>（按住说话）。网页和 TUI 直接导入它，Python 读它做校验。</td></tr>
+<tr><th scope="row">动作表</th><td><code translate="no">openprogram/state/user/keybinding_actions.json</code>：每个动作写一次，含 id（<code translate="no">area.verb</code>，沿用 TUI 的 id）、分组、上下文、所在界面（<code translate="no">web</code>、<code translate="no">desktop</code>、<code translate="no">tui</code>）、默认键（平台不同时用 <code translate="no">keysMac</code> 和 <code translate="no">keysWindows</code>）和两种语言的标题。标记：<code translate="no">reserved</code>（显示但不能改）、<code translate="no">menu</code>（桌面菜单快捷键）、<code translate="no">system</code>（向系统注册）、<code translate="no">hold</code>（按住说话）。网页和 TUI 直接导入它，Python 读它做校验。</td></tr>
 <tr><th scope="row">用户的文件</th><td><code translate="no">&lt;state dir&gt;/keybindings.json</code>，扁平的 <code translate="no">id → "keys" | ["keys"] | "none"</code>，只记改动。每个写入方（Worker 路由、<code translate="no">/keybindings</code>、TUI 录键）只重写点到的项，其余照留，<code translate="no">$schema</code> 也留；读不懂的文件绝不覆盖。</td></tr>
 <tr><th scope="row">按键写法</th><td>修饰键和键用 <code translate="no">+</code> 连接；空格分开组合键的两个键。<code translate="no">mod</code> 在 macOS 窗口里是 ⌘，在其他窗口和所有终端里是 Ctrl；<code translate="no">cmd</code> 是 ⌘，或 Windows / Super 键。<code translate="no">mod++</code> 是加号键。写入方一律写 <code translate="no">mod</code>，录下的键换到用户别的电脑上也能用。</td></tr>
 <tr><th scope="row">上下文</th><td><code translate="no">global</code>、<code translate="no">input</code>、<code translate="no">chat</code>、<code translate="no">queue</code>、<code translate="no">graph</code>、<code translate="no">webpage</code>。两个上下文相同、其中一个是 global（TUI 的排队列表除外）、或是 input 与 chat 时算重叠。只有重叠的上下文才会冲突。</td></tr>

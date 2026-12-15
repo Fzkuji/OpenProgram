@@ -12,11 +12,11 @@ runtime = _test_chat_goal.runtime
 
 
 @pytest.fixture
-def client(runtime):
+def client(runtime, as_owner):
     from openprogram.interfaces.server.routes.execution.goal import register
     app = FastAPI()
     register(app)
-    with TestClient(app) as value:
+    with as_owner(app) as value:
         yield value
 
 

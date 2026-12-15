@@ -14,7 +14,7 @@
 <tr><th scope="row">分组</th><td>今天、昨天，然后是日期</td><td>Codex 也这样分；一周几个标题就够。</td></tr>
 <tr><th scope="row">铃铛小点</th><td>任一未归档对话在等输入时显示琥珀色（<code translate="no">--status-needs-input</code>）</td><td>等待输入是唯一会卡住工作的状态；其余状态可以等用户来看。</td></tr>
 <tr><th scope="row">⋯ 菜单</th><td><strong>全部标为已读</strong>：WebSocket 动作 <code translate="no">mark_sessions_read</code> 清除所列 id 的 <code translate="no">unread</code> 和待处理消息，和逐个打开一样，并广播 <code translate="no">session_updated</code>。不改变任何客户端的焦点。</td><td><code translate="no">mark_session_read</code> 还会记录这个连接的焦点，批量清除不能这样做。</td></tr>
-<tr><th scope="row">为空</th><td>标题加一行浅色文字：“没有要处理的对话”</td><td>侧栏不放加载、报错或重试提示。</td></tr>
+<tr><th scope="row">为空</th><td>标题加一行浅色文字：“没有要处理的对话”。服务端的对话列表到达之前，这里显示占位行（<code translate="no">list-skeleton.tsx</code>）</td><td>侧栏不放加载、报错或重试提示。列表还没读到不等于为空，所以不这样说。</td></tr>
 <tr><th scope="row">记住</th><td>每个浏览器的列表视图里的 <code translate="no">activity</code>（<code translate="no">lib/prefs/recents-view.ts</code>）</td><td>和其他列表视图选择一样，它描述的是这个浏览器的显示方式。</td></tr>
 <tr><th scope="row">快捷键</th><td><code translate="no">lib/tabs/navigation/tab-shortcuts.ts</code> 里的 <code translate="no">toggle-activity</code>；App 的“视图”菜单用加速键发送它</td><td>沿用 Codex 的按键；App 的菜单加速键在网页有焦点时也有效。</td></tr>
 </tbody>

@@ -1,11 +1,25 @@
 """JSON Schema generation from Python function signatures and docstrings."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Mapping
+import enum
 import inspect
 import re
+import threading
 from types import UnionType
-from typing import Any, Callable, Literal, Optional, Union, get_args, get_origin, get_type_hints
+from typing import (
+    Any,
+    Callable,
+    Literal,
+    Optional,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    is_typeddict,
+)
 
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _DOC_ARG_RE = re.compile(r"^\s*(\w+)\s*:\s*(.+)$")
@@ -15,8 +29,132 @@ _PRIMITIVE_TYPES = {
     float: "number",
     bool: "boolean",
 }
+#: Parameters a Program may name to have the host pass them in (the cancel
+#: event, the progress callback, the call's context) rather than the model.
 _PROGRAM_EXCLUDED_PARAMS = frozenset({"on_update", "cancel", "signal", "ctx", "context"})
+#: The same for a plain function given as a tool or an ``App`` command.
 _CALLABLE_EXCLUDED_PARAMS = frozenset({"signal", "cancel"})
+#: Names under which older code receives the cancel event without annotating it.
+CANCEL_PARAM_NAMES = ("signal", "cancel")
+_EVENT_TYPES = (threading.Event, asyncio.Event)
+_EVENT_TYPE_NAMES = frozenset({"threading.Event", "asyncio.Event", "Event"})
+
+
+def _strip_optional(tp: Any) -> Any:
+    """``X`` for ``Optional[X]`` / ``X | None``; the annotation itself otherwise."""
+    if isinstance(tp, str):
+        text = tp.replace(" ", "")
+        if text.startswith("Optional[") and text.endswith("]"):
+            return text[len("Optional["):-1]
+        parts = [p for p in text.split("|") if p != "None"]
+        return parts[0] if len(parts) == 1 else text
+    if get_origin(tp) in (Union, UnionType):
+        non_none = [a for a in get_args(tp) if a is not type(None)]
+        if len(non_none) == 1:
+            return non_none[0]
+    return tp
+
+
+def _is_event_type(tp: Any) -> bool:
+    """Whether an annotation asks for the cancel event (``threading.Event`` or
+    ``asyncio.Event``, optional or not; a string annotation that names one)."""
+    tp = _strip_optional(tp)
+    if isinstance(tp, str):
+        return tp in _EVENT_TYPE_NAMES
+    return isinstance(tp, type) and issubclass(tp, _EVENT_TYPES)
+
+
+def _is_data_type(tp: Any) -> bool:
+    """Whether a JSON value can carry an argument of this annotation: the
+    primitives, ``None``, lists, tuples and dicts of them, ``Literal``,
+    an ``Enum``, a ``TypedDict``, ``Any`` and unions of those."""
+    if tp is Any or tp is object or tp is None or tp is type(None):
+        return True
+    if isinstance(tp, str):
+        # An annotation left as text (``from __future__ import annotations``
+        # in a module whose names do not resolve): only the plain builtins.
+        return tp.replace(" ", "").replace("|None", "") in {
+            "str", "int", "float", "bool", "list", "dict", "tuple", "Any"}
+    if tp in _PRIMITIVE_TYPES or tp in (list, dict, tuple, Mapping):
+        return True
+    if isinstance(tp, type) and (issubclass(tp, enum.Enum) or is_typeddict(tp)):
+        return True
+    origin = get_origin(tp)
+    if origin is Literal:
+        return True
+    if origin in (Union, UnionType, list, tuple, dict, Mapping):
+        return all(_is_data_type(a) for a in get_args(tp) if a is not Ellipsis)
+    return False
+
+
+def is_injected_parameter(name: str, annotation: Any, reserved: frozenset[str]) -> bool:
+    """Whether the caller, not the model or the command line, passes this parameter.
+
+    A parameter annotated ``threading.Event`` or ``asyncio.Event`` receives the
+    cancel event, whatever its name. A reserved name (``signal``, ``cancel``,
+    and for Programs ``on_update``, ``ctx``, ``context``) is passed in when it
+    has no annotation or one that is not data; annotated with a data type, as
+    in ``signal: str``, it is an argument like any other.
+    """
+    if annotation is inspect.Parameter.empty or annotation is None:
+        return name in reserved
+    if _is_event_type(annotation):
+        return True
+    return name in reserved and not _is_data_type(annotation)
+
+
+def _resolved_annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+    """Each parameter's annotation, resolved where it was written as text.
+
+    ``get_type_hints`` resolves all or nothing; when one name does not resolve
+    (a class local to a function) the others are resolved one by one, and that
+    one stays text.
+    """
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return {}
+    try:
+        hints = get_type_hints(fn)
+    except Exception:
+        hints = {}
+        namespace = getattr(inspect.unwrap(fn), "__globals__", {})
+        for name, param in sig.parameters.items():
+            if isinstance(param.annotation, str):
+                with contextlib.suppress(Exception):
+                    hints[name] = eval(param.annotation, dict(namespace))  # noqa: S307 - the function's own annotation, as get_type_hints evaluates it
+    return {
+        name: hints.get(name, param.annotation)
+        for name, param in sig.parameters.items()
+    }
+
+
+def cancel_parameter(
+    fn: Callable[..., Any],
+    names: tuple[str, ...] = CANCEL_PARAM_NAMES,
+) -> str | None:
+    """The parameter of ``fn`` that receives the cancel event, if any.
+
+    The one annotated ``threading.Event`` or ``asyncio.Event``; else, for code
+    written before annotations decided it, an unannotated parameter named in
+    ``names`` (``signal`` before ``cancel``). Two parameters annotated as an
+    event is a mistake the caller cannot resolve, so it raises ``TypeError``.
+    """
+    annotations = _resolved_annotations(fn)
+    typed = [name for name, ann in annotations.items()
+             if ann is not inspect.Parameter.empty and _is_event_type(ann)]
+    if len(typed) > 1:
+        fn_name = getattr(fn, "__name__", repr(fn))
+        raise TypeError(
+            f"{fn_name} has more than one parameter annotated as the cancel event: "
+            f"{', '.join(typed)}"
+        )
+    if typed:
+        return typed[0]
+    for name in names:
+        if name in annotations and annotations[name] is inspect.Parameter.empty:
+            return name
+    return None
 
 
 def _parse_docstring(doc: str) -> tuple[str, dict[str, str]]:
@@ -143,6 +281,26 @@ def _python_type_to_json_schema(tp: Any, *, preserve_null: bool = False) -> dict
         return {"type": "null"}
     if tp in _PRIMITIVE_TYPES:
         return {"type": _PRIMITIVE_TYPES[tp]}
+    if isinstance(tp, type) and issubclass(tp, enum.Enum):
+        return {"enum": [member.value for member in tp]}
+    if isinstance(tp, type) and is_typeddict(tp):
+        try:
+            fields = get_type_hints(tp)
+        except Exception:
+            fields = dict(getattr(tp, "__annotations__", {}))
+        required_keys = getattr(tp, "__required_keys__", frozenset(fields))
+        out: dict[str, Any] = {
+            "type": "object",
+            "properties": {
+                key: _python_type_to_json_schema(value, preserve_null=preserve_null)
+                for key, value in fields.items()
+            },
+            "additionalProperties": False,
+        }
+        required = [key for key in fields if key in required_keys]
+        if required:
+            out["required"] = required
+        return out
 
     origin = get_origin(tp)
     args = get_args(tp)
@@ -243,7 +401,8 @@ def _build_parameters_schema(
     required: list[str] = []
 
     for name, param in sig.parameters.items():
-        if name in excluded_params:
+        annotation = resolved_hints.get(name, param.annotation)
+        if is_injected_parameter(name, annotation, excluded_params):
             continue
         if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             if reject_varargs:
@@ -280,8 +439,17 @@ def _build_parameters_schema(
     return parameters
 
 
-def callable_to_tool_spec(fn: Callable[..., Any]) -> dict[str, Any]:
-    """Build an OpenProgram tool spec dict from a plain Python callable."""
+def callable_to_tool_spec(
+    fn: Callable[..., Any],
+    *,
+    excluded_params: frozenset[str] = _CALLABLE_EXCLUDED_PARAMS,
+) -> dict[str, Any]:
+    """Build an OpenProgram tool spec dict from a plain Python callable.
+
+    ``excluded_params`` are the reserved names :func:`is_injected_parameter`
+    applies; a parameter annotated as the cancel event is left out whatever
+    its name.
+    """
     name = getattr(fn, "__name__", "")
     if not name or name == "<lambda>" or not _TOOL_NAME_RE.fullmatch(name):
         raise ValueError(
@@ -291,7 +459,7 @@ def callable_to_tool_spec(fn: Callable[..., Any]) -> dict[str, Any]:
     description, _ = _parse_docstring(getattr(fn, "__doc__", None) or "")
     parameters = _build_parameters_schema(
         fn,
-        excluded_params=_CALLABLE_EXCLUDED_PARAMS,
+        excluded_params=excluded_params,
         preserve_null=True,
         widen_none_default=True,
         reject_varargs=True,
@@ -301,8 +469,11 @@ def callable_to_tool_spec(fn: Callable[..., Any]) -> dict[str, Any]:
 
 
 __all__ = [
+    "CANCEL_PARAM_NAMES",
     "_CALLABLE_EXCLUDED_PARAMS",
     "_PROGRAM_EXCLUDED_PARAMS",
+    "cancel_parameter",
+    "is_injected_parameter",
     "_allow_null",
     "_build_parameters_schema",
     "_close_objects",

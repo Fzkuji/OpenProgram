@@ -16,6 +16,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 
 import { useSessionStore } from "@/lib/session-store";
+import { copiedFilesFor, loadCopiedFiles } from "@/lib/chat/clipboard/copied-message";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
 import {
   collectImagesFromTransfer,
   type PendingImage,
@@ -118,6 +121,19 @@ export function usePasteTokens({
         }
       }
       const text = e.clipboardData?.getData("text") ?? "";
+      // A message copied here pastes with its images and files: the text
+      // goes in as usual, the files are attached beside it.
+      const copied = addFiles ? copiedFilesFor(text) : null;
+      if (copied && addFiles) {
+        void loadCopiedFiles(copied).then(async ({ files, missing }) => {
+          if (files.length) await addFiles(files);
+          if (missing) {
+            showToast(translateText(
+              `${missing} file(s) of the copied message could not be read again`,
+              `复制的消息里有 ${missing} 个文件读不到了`), { tone: "error" });
+          }
+        });
+      }
       if (text.length < LONG_PASTE_THRESHOLD) return;
       // Replace the textarea selection with our placeholder token and
       // stash the real content in the paste store.

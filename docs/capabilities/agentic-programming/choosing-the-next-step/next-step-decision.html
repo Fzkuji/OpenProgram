@@ -1,7 +1,8 @@
 <title>Next-step decision</title>
 <meta name="description" content="Give the model a set of options; its pick resolves directly into the result of the next step.">
 <h1>Next-step decision</h1>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, decision
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
+from openprogram.runtime.agent import decision
 
 class ExampleAgent(Agent):
     method_options = {'route_message': {'tool': True}}
@@ -23,7 +24,7 @@ class ExampleAgent(Agent):
         """Read the ticket, look things up, then decide which flow to route to."""
         return agent(
             f"Handle this ticket: {ticket}",
-            toolset="default",          # before: research with tools, run commands
+            tools="default",            # before: research with tools, run commands
             choices={                   # closing: the return must be one of these
                 "refund":    issue_refund,
                 "escalate":  escalate_to_human,

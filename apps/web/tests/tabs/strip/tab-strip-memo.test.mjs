@@ -35,6 +35,10 @@ globalThis.CSS = { escape: (value) => String(value).replaceAll(":", "\\:") };
 const { createElement: h } = await import("react");
 const { CenterTabStrip } = await import("../../../components/center-tabs/strip/center-tab-strip.tsx");
 const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
+const { afterNextPaint } = await import("../../../lib/nav/after-paint.ts");
+/** A click lights its tab at once and switches to it once that frame is
+ *  painted: wait for the frame after it. */
+const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 
 const web = (id) => ({ id: `w:${id}`, kind: "web", title: `Page ${id}`, url: `https://p${id}.test/` });
 
@@ -54,6 +58,9 @@ test("activating one of 60 tabs renders only the two tabs that changed", async (
     globalThis.__tabRenders = 0;
     const target = view.container.querySelector(`[data-tab-id="${tabs[45].id}"]`).parentElement;
     await view.act(() => { target.dispatchEvent(new window.Event("click", { bubbles: true })); });
+    const lit = [...view.container.querySelectorAll('[role="tab"][aria-selected="true"]')];
+    assert.deepEqual(lit.map((tab) => tab.dataset.tabId), [tabs[45].id], "the tab lights in the click's own render");
+    await view.act(painted);
     assert.equal(useCenterTabs.getState().activeId, tabs[45].id);
     assert.ok(globalThis.__tabRenders <= 4, `rendered ${globalThis.__tabRenders} tabs`);
   } finally {

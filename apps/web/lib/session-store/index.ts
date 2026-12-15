@@ -20,6 +20,8 @@ import {
 } from "../runtime-bridge/actions/draft-channel-choice";
 import type { SessionTransferSnapshot } from "../tabs/transfer/tab-transfer-journal";
 import { forgetTakeLatestSession } from "@/lib/chat/history/chat-scroll";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { isPhoneViewport } from "@/lib/layout/phone";
 import { setRunningConversations } from "@/lib/browser/control/browser-control";
 import { noteMessageArrival, rekeyMessageArrival } from "./messages/message-arrivals";
@@ -147,6 +149,10 @@ interface ConvState {
   archivedCount: number;
   /** Server-reported total active (unarchived) session count across all pages. */
   totalActive: number;
+  /** Whether a list of conversations has come from the server. Until it
+   *  has, an empty list is still loading, not empty (the sidebar shows
+   *  placeholder rows, not "No conversations yet"). */
+  sessionsListed: boolean;
   /** Whether archived sessions have been fetched into `conversations`. */
   archivedLoaded: boolean;
   /** Whether older active sessions remain on the server (Telegram-style cursor pagination). */
@@ -794,6 +800,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   channelHealth: "unknown",
   setChannelHealth: (h) => set({ channelHealth: h }),
   conversations: {},
+  sessionsListed: false,
   membershipVersion: 0,
   archivedCount: 0,
   totalActive: 0,
@@ -868,6 +875,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       const { projectPage, ...restMeta } = meta ?? {};
       return {
         conversations: next,
+        sessionsListed: true,
         membershipVersion: sameMembership ? s.membershipVersion : s.membershipVersion + 1,
         ...restMeta,
         ...(projectPage
@@ -896,6 +904,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       const { projectPage, ...restMeta } = meta ?? {};
       return {
         conversations: next,
+        sessionsListed: true,
         membershipVersion: added ? s.membershipVersion + 1 : s.membershipVersion,
         ...restMeta,
         ...(projectPage
@@ -974,6 +983,20 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       const nextDrafts = { ...s.composerDrafts };
       delete nextDrafts[id];
       dropSessionStore(id);
+      // What the conversation was doing goes with it: left behind, the
+      // sidebar's "something is running" kept counting a deleted chat.
+      useAppActivity.getState().set(id, null);
+      if (id in useOtherBranchRuns.getState().runs) {
+        useOtherBranchRuns.setState((runs) => {
+          const next = { ...runs.runs };
+          const applied = { ...runs.applied };
+          delete next[id];
+          delete applied[id];
+          return { runs: next, applied };
+        });
+      }
+      const runningTasks = { ...s.runningTasks };
+      delete runningTasks[id];
       const nextPendingProjects = { ...s.pendingProjectsByChat };
       delete nextPendingProjects[id];
       persistComposerDrafts(nextDrafts);
@@ -997,6 +1020,9 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
         activeChatKey: s.activeChatKey === id ? null : s.activeChatKey,
         composerDrafts: nextDrafts,
         pendingProjectsByChat: nextPendingProjects,
+        ...(id in s.runningTasks ? { runningTasks } : {}),
+        ...(s.pendingDecisions.some((d) => d.sessionId === id)
+          ? { pendingDecisions: s.pendingDecisions.filter((d) => d.sessionId !== id) } : {}),
       };
     }),
 
@@ -1344,6 +1370,9 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   pendingDecisions: [],
   enqueueDecision: (d) =>
     set((state) => {
+      // A list fetched before the run ended must not bring its card back:
+      // no later frame would take it down again.
+      if (d.executionId && state.executionUpdateOrders[d.executionId]?.terminal) return {};
       const previous = state.pendingDecisions.find((p) => p.id === d.id);
       const task = state.runningTasks[d.sessionId];
       if (!d.anchorId && !previous?.anchorId && task?.reply_id && task.execution_id === d.executionId) {

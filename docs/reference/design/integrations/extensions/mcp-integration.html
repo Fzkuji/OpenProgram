@@ -110,6 +110,7 @@
 <tr><th scope="row">App lifespan and <code translate="no">/healthz</code></th><td>Ready while MCP transport, npm download or OAuth is pending; canonical execution recovery still gates readiness</td></tr>
 <tr><th scope="row">Status and tool registry</th><td>Starting and failed clients show actual ready, error and auth fields, masked secrets, no premature tools</td></tr>
 <tr><th scope="row">Successful connection</th><td>Namespaced tools and prompts become available</td></tr>
+<tr><th scope="row">A server started by a package runner</th><td>In the sandbox the home directory is read-only, so <code translate="no">npx</code>, <code translate="no">uvx</code> and the like get a download cache of their own under <code translate="no">mcp/cache/</code> in the state directory, which they may write.</td></tr>
 <tr><th scope="row">Shutdown during startup</th><td>Startup cancelled and drained; clients, supervisors, callback resources and registrations released; no late registration</td></tr>
 <tr><th scope="row">Owner deletes or disables a queued server</th><td>Stays absent or disabled; no new process or tools; a management replacement wins over the startup snapshot</td></tr>
 <tr><th scope="row">Owned OAuth callback cancelled</th><td>Socket, thread and waiter released, no false code; normal code and state validation intact</td></tr>

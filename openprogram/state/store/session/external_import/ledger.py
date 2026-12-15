@@ -12,13 +12,32 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
+import shutil
+import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 
+_log = logging.getLogger(__name__)
+
 _FILE = "external_sessions.json"
+#: The ledger as it was a while ago, read when the ledger itself cannot be.
+_BACKUP = "external_sessions.backup.json"
+#: How old the backup gets before a save replaces it.
+_BACKUP_SECONDS = 600
+
+
+class LedgerUnreadable(RuntimeError):
+    """The ledger file is there and cannot be read, and neither can its backup.
+
+    Read as empty, every synced conversation would be made a second time and
+    the ledger of what is here overwritten: a sync stops instead, until the
+    file is repaired or removed.
+    """
 
 
 def default_root() -> Path:
@@ -34,21 +53,61 @@ class Ledger:
     def __init__(self, root: Optional[Path] = None):
         self.root = Path(root) if root else default_root()
         self.path = self.root / _FILE
+        self.backup_path = self.root / _BACKUP
         self.entries: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _read(path: Path) -> Optional[dict[str, dict[str, Any]]]:
+        """The entries of a ledger file; ``None`` when there is no file. Raises on one
+        that is there and is not a ledger."""
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        data = json.loads(text)
+        entries = data.get("sources") if isinstance(data, dict) else None
+        if not isinstance(entries, dict):
+            raise ValueError("no sources in the ledger")
+        return entries
 
     def load(self) -> "Ledger":
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        entries = data.get("sources") if isinstance(data, dict) else None
-        self.entries = entries if isinstance(entries, dict) else {}
+            entries = self._read(self.path)
+        except (OSError, ValueError) as error:  # json.JSONDecodeError is a ValueError
+            try:
+                entries = self._read(self.backup_path)
+            except (OSError, ValueError):
+                entries = None
+            if entries is None:
+                raise LedgerUnreadable(
+                    f"{self.path} cannot be read ({error}) and has no readable backup; "
+                    "repair or remove it to sync again") from error
+            _log.warning("%s cannot be read (%s): its backup is used", self.path, error)
+        self.entries = entries if entries is not None else {}
         return self
 
     def save(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        self._keep_backup()
         atomic_write_text(self.path, json.dumps(
             {"version": 1, "sources": self.entries}, ensure_ascii=False, indent=1))
+
+    def _keep_backup(self) -> None:
+        """Keep the ledger about to be replaced as the backup, if it reads and the
+        backup is old."""
+        try:
+            if time.time() - self.backup_path.stat().st_mtime < _BACKUP_SECONDS:
+                return
+        except OSError:
+            pass  # no backup yet
+        try:
+            if self._read(self.path) is None:
+                return
+            staged = self.backup_path.with_suffix(".tmp")
+            shutil.copyfile(self.path, staged)
+            replace_file(staged, self.backup_path)
+        except (OSError, ValueError):
+            pass  # an unreadable ledger never replaces a readable backup
 
     def get(self, agent: str, source_id: str) -> Optional[dict[str, Any]]:
         return self.entries.get(key(agent, source_id))
@@ -85,10 +144,16 @@ def save_scans(scans: dict[str, dict[str, Any]], root: Optional[Path] = None) ->
 
 @contextlib.contextmanager
 def locked(root: Optional[Path] = None) -> Iterator[Ledger]:
-    """The ledger, loaded under its lock and saved on a clean exit."""
+    """The ledger, loaded under its lock and saved on the way out.
+
+    Saved after a failure too: what the pass wrote before it failed is in the
+    store, and a ledger that did not know of it would have it written again.
+    """
     ledger = Ledger(root)
     ledger.root.mkdir(parents=True, exist_ok=True)
     with registry_file_lock(ledger.root, "external-imports"):
         ledger.load()
-        yield ledger
-        ledger.save()
+        try:
+            yield ledger
+        finally:
+            ledger.save()

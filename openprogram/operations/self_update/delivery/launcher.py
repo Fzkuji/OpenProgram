@@ -93,19 +93,25 @@ def _ready_pid(update_dir: Path, update_id: str, installer_sha256: str) -> int |
     return None
 
 
+# A busy computer can take many seconds to start the supervisor; one that has
+# exited is seen at once, so only a live and silent one is waited on this long.
+_READY_SECONDS = 30.0
+
+
 def _wait_ready(
     update_dir: Path,
     update_id: str,
     installer_sha256: str,
     expected_pid: int,
-    timeout: float = 5.0,
 ) -> bool:
-    deadline = time.monotonic() + timeout
+    from openprogram.host._platform.processes import process_alive
+
+    deadline = time.monotonic() + _READY_SECONDS
     while time.monotonic() < deadline:
+        if not process_alive(expected_pid):
+            return False
         if _ready_pid(update_dir, update_id, installer_sha256) == expected_pid:
-            from openprogram.host._platform.processes import process_alive
-            if process_alive(expected_pid):
-                return True
+            return True
         time.sleep(0.05)
     return False
 

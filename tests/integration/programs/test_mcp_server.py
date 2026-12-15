@@ -766,7 +766,9 @@ def test_real_sdk_in_memory_maps_all_six_wrappers_and_method_errors():
 
     async def prompt_send(prompt, **kwargs):
         request_ids.append(kwargs["request_id"])
-        return json_result({"prompt": prompt, "session_id": kwargs["session_id"]})
+        # The payload prompt_result gives, as prompt_send's output schema requires.
+        return json_result({"session_id": kwargs["session_id"], "text": f"echo {prompt}",
+                            "assistant_msg_id": "a1", "failed": False})
 
     service.prompt_send = prompt_send
     async def prompt_cancel(session_id):
@@ -821,7 +823,7 @@ def test_real_sdk_in_memory_maps_all_six_wrappers_and_method_errors():
     assert [item.content[0].text for item in results] == [
         '[{"id":"s"}]',
         '{"session_id":"s"}',
-        '{"prompt":"p","session_id":"s"}',
+        '{"assistant_msg_id":"a1","failed":false,"session_id":"s","text":"echo p"}',
         '{"cancelled":false,"session_id":"s"}',
         "[]",
         "demo:7",

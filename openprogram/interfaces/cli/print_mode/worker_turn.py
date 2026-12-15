@@ -722,7 +722,7 @@ class _Relay:
                 event = data.get("event")
                 if (self.on_text is not None and isinstance(event, dict)
                         and event.get("type") == "text"):
-                    from openprogram.state.reply_text import stream_text
+                    from openprogram.state.messages.reply_text import stream_text
                     self.on_text(stream_text(event))
                 elif (self.on_notice is not None and isinstance(event, dict)
                         and event.get("type") == "retry" and event.get("reason") == "credential"

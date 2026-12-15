@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from openprogram.state.private_files import _private_atomic_write, _private_file_lock
+from openprogram.state.files.private import _private_atomic_write, _private_file_lock
 
 from .company_keys import COMPANY_MARK, company_for, takes_company_keys
 from .login.login_method_registry import env_vars, listed_providers, placement_snapshot, provider_auth

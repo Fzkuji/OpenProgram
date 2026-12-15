@@ -1,0 +1,95 @@
+"""History lists a project's workbenches: every .canvas file in its folder."""
+import json
+import os
+
+import pytest
+
+
+def _canvas(path, nodes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"nodes": nodes, "edges": []}), encoding="utf-8")
+
+
+def test_every_canvas_is_found_with_a_thumbnail_layout_and_skipped_folders_stay_skipped(tmp_path):
+    from openprogram.host.resources.workbench_files import find_workbenches
+
+    _canvas(tmp_path / "workbenches" / "Ideas.canvas", [
+        {"id": "g", "type": "group", "x": 0, "y": 0, "width": 500, "height": 300, "color": "4"},
+        {"id": "a", "type": "text", "text": "hi", "x": 10, "y": 10, "width": 100, "height": 60},
+        {"id": "b", "type": "file", "file": "a.pdf", "x": 200, "y": 10, "width": 100, "height": 60},
+    ])
+    _canvas(tmp_path / "deep" / "er" / "Plan.CANVAS", [])
+    for skipped in ("node_modules/pkg", ".git", ".hidden", "build"):
+        _canvas(tmp_path / skipped / "No.canvas", [])
+    (tmp_path / "broken.canvas").write_text("{not json", encoding="utf-8")
+    os.symlink(tmp_path / "workbenches", tmp_path / "linked")
+    old = tmp_path / "deep" / "er" / "Plan.CANVAS"
+    os.utime(old, (1, 1))
+
+    result = find_workbenches(str(tmp_path))
+    assert result["truncated"] is False
+    paths = [item["path"] for item in result["items"]]
+    assert sorted(paths) == ["broken.canvas", "deep/er/Plan.CANVAS", "workbenches/Ideas.canvas"]
+    assert paths[-1] == "deep/er/Plan.CANVAS", "newest first"
+    ideas = next(item for item in result["items"] if item["path"] == "workbenches/Ideas.canvas")
+    assert ideas["name"] == "Ideas"
+    assert ideas["cards"] == 2, "a group frames cards and is not one"
+    assert ideas["kinds"] == {"group": 1, "text": 1, "file": 1}
+    assert ideas["layout"][0] == {"type": "group", "x": 0.0, "y": 0.0, "w": 500.0, "h": 300.0, "color": "4"}
+    broken = next(item for item in result["items"] if item["path"] == "broken.canvas")
+    assert broken["cards"] == 0 and broken["layout"] == []
+
+
+def test_a_walk_that_runs_long_says_it_stopped(tmp_path):
+    from openprogram.host.resources.workbench_files import find_workbenches
+
+    for index in range(30):
+        _canvas(tmp_path / f"d{index}" / "x.canvas", [])
+    result = find_workbenches(str(tmp_path), max_entries=10)
+    assert result["truncated"] is True
+    assert len(result["items"]) < 30
+
+
+def test_the_project_route_lists_workbenches_for_a_reader(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.routes import projects
+
+    _canvas(tmp_path / "Board.canvas", [])
+    monkeypatch.setattr(projects, "_require_project_owner", lambda request, **kwargs: ({}, None))
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.files.remote.target", lambda pid: None)
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.files.query._project_info",
+                        lambda pid: (str(tmp_path), "P", None) if pid == "p1" else (None, None, "unknown project"))
+    app = FastAPI()
+    projects.register(app)
+    with TestClient(app) as client:
+        listed = client.get("/api/projects/p1/workbenches")
+        assert listed.status_code == 200
+        assert [item["path"] for item in listed.json()["items"]] == ["Board.canvas"]
+        assert client.get("/api/projects/nope/workbenches").status_code == 404
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_a_workbench_near_the_top_is_found_before_a_deep_tree_runs_the_walk_out(tmp_path, monkeypatch, descending):
+    from contextlib import contextmanager
+    from openprogram.host.resources import workbench_files
+
+    for name in ("a_deep", "z_deep"):
+        deep = tmp_path / name
+        for depth in range(40):
+            deep = deep / f"level{depth}"
+            deep.mkdir(parents=True)
+            for index in range(3):
+                (deep / f"filler{index}.txt").write_text("x")
+    _canvas(tmp_path / "m_top" / "Board.canvas", [])
+    real = os.scandir
+
+    @contextmanager
+    def ordered(path):
+        with real(path) as entries:
+            yield sorted(entries, key=lambda entry: entry.name, reverse=descending)
+
+    monkeypatch.setattr(workbench_files.os, "scandir", ordered)
+    result = workbench_files.find_workbenches(str(tmp_path), max_entries=40)
+    assert result["truncated"] is True
+    assert [item["path"] for item in result["items"]] == ["m_top/Board.canvas"]

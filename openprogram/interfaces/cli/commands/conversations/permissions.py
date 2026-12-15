@@ -37,7 +37,7 @@ def _case(rules, tool, args, expected=None):
 
 def _live_rules(args) -> PermissionRules:
     from openprogram.runtime.permissions.rule import load_merged_rules
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     from openprogram.state.store.project import project_store as _projects
 
     use_global = bool(getattr(args, "use_global", False))
@@ -86,7 +86,7 @@ def run(args) -> int:
             return 0
         if action == 'apply-preset':
             from openprogram.runtime.permissions.presets import merge_preset_rules
-            from openprogram.state.config import read_config, update_config
+            from openprogram.state.user.config import read_config, update_config
             from openprogram.state.store.project import project_store as _projects
 
             project_id = getattr(args, 'project', None)

@@ -162,7 +162,7 @@ def test_telegram_get_me_uses_fixed_managed_service_client(managed_service_clien
 @pytest.fixture
 def imported_speech_key(tmp_path, monkeypatch):
     from openprogram.models.auth import store
-    from openprogram.state import config
+    from openprogram.state.user import config
     monkeypatch.setattr("openprogram.models.providers.catalog.sources.models_dev._load", lambda: {})
 
     def import_key(provider, name):

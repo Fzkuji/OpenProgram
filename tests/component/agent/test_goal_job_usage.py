@@ -14,9 +14,8 @@ transport = _test_goal_request_budget.transport
 
 
 @pytest.mark.parametrize("process_status", ["running", "unknown", "exited"])
-def test_cross_session_job_managed_work_blocks_verification(tmp_path, monkeypatch, store_fixture, transport, process_status):
+def test_cross_session_job_managed_work_blocks_verification(tmp_path, monkeypatch, store_fixture, transport, process_status, as_owner):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from openprogram.runtime.execution.run_control import (
         get_current_execution_id,
         get_current_session_id,
@@ -53,7 +52,7 @@ def test_cross_session_job_managed_work_blocks_verification(tmp_path, monkeypatc
     assert verification.managed_work(store, "p2", goals.load_goal("p2")) == []
     app = FastAPI()
     register(app)
-    with TestClient(app) as client:
+    with as_owner(app) as client:
         controls = client.get("/api/sessions/p1/goal").json()["controls"]
         assert controls["can_verify"] is (expected is None)
         assert controls["reasons"]["verify"] == expected

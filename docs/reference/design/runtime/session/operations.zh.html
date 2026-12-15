@@ -34,6 +34,9 @@
 <tr><th scope="row">归档，WebSocket</th><td><code translate="no">{"action": "update_session_flags", "session_id": ..., "archived": true}</code></td></tr>
 <tr><th scope="row">归档，REST</th><td><code translate="no">POST /api/sessions/archive</code>、<code translate="no">POST /api/sessions/unarchive</code>，请求体 <code translate="no">{"session_id": ...}</code></td></tr>
 <tr><th scope="row">归档，CLI</th><td><code translate="no">openprogram sessions archive &lt;id&gt;</code>、<code translate="no">openprogram sessions unarchive &lt;id&gt;</code></td></tr>
+<tr><th scope="row">删除，WebSocket</th><td><code translate="no">{"action": "delete_session", "session_id": ...}</code></td></tr>
+<tr><th scope="row">删除，REST</th><td><code translate="no">POST /api/sessions/delete</code>，请求体 <code translate="no">{"session_id": ...}</code>；未知 id 返回 404</td></tr>
+<tr><th scope="row">删除，CLI</th><td><code translate="no">openprogram sessions delete &lt;id&gt;</code>：Worker 在运行时走上面的 REST 调用，因为在别的进程里删的会话会被 Worker 的会话索引写回列表；没有 Worker 时在 CLI 进程里删</td></tr>
 <tr><th scope="row">删除的落盘步骤</th><td>在 <code translate="no">.deleted/</code> 记录删除意图；销毁 session 目录和记录的其他位置；清除运行表；移除 <code translate="no">.file-recovery/&lt;id&gt;</code>；释放文件历史；移除锁文件。见<a href="#after-delete">删除之后</a></td></tr>
 </tbody>
 </table>

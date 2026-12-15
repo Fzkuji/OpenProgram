@@ -16,6 +16,7 @@ import {
   hostPaintsRows,
   noteChatWidth,
   offsetOf,
+  rowsToFill,
   setRowHeight,
 } from "../../../../lib/chat/history/message-window.ts";
 
@@ -81,6 +82,73 @@ test("measured offscreen rows recycle; last and rail target stay live", () => {
   assert.ok(live.has(last));
   assert.ok(live.has("m40"));
   assert.equal(live.has("m20"), false);
+});
+
+test("an opening paints the rows that fill the view, counted from the end", () => {
+  clearHeights();
+  const list = nodes(10);
+  const heights = new Map([["m9", 300], ["m8", 300]]);
+  // 300 + 300 measured, then rows never measured count as short ones (48).
+  assert.equal(rowsToFill(list, heights, 700), 5);
+  assert.equal(rowsToFill(list, heights, 600), 2);
+  assert.equal(rowsToFill(list, heights, 100_000), 10);
+  assert.equal(rowsToFill([], heights, 700), 0);
+});
+
+test("while a conversation opens only its last rows and the pinned ones paint", () => {
+  clearHeights();
+  const n = 60;
+  const always = new Set(["m3"]);
+  const live = decideLiveRows({
+    nodes: nodes(n),
+    heights: new Map(),
+    scrollTop: Infinity,
+    viewH: 800,
+    always,
+    listLen: n,
+    tailRows: 5,
+  });
+  assert.deepEqual([...live].sort(), ["m3", "m55", "m56", "m57", "m58", "m59"].sort());
+  // A short list, which the window mounts whole, opens the same way.
+  const short = decideLiveRows({
+    nodes: nodes(10),
+    heights: new Map(),
+    scrollTop: Infinity,
+    viewH: 800,
+    always: new Set(),
+    listLen: 10,
+    tailRows: 3,
+  });
+  assert.deepEqual([...short], ["m7", "m8", "m9"]);
+  // Done opening, the window decides alone.
+  const done = decideLiveRows({
+    nodes: nodes(10),
+    heights: new Map(),
+    scrollTop: Infinity,
+    viewH: 800,
+    always: new Set(),
+    listLen: 10,
+    tailRows: Infinity,
+  });
+  assert.equal(done, null);
+});
+
+test("a view scrolled up mid-opening paints the rows it shows", () => {
+  clearHeights();
+  const n = 60;
+  // Rows never measured stand at the estimate (200): with no lead, m10
+  // spans 2000..2200, so a view at 2050 shows m10 and m11.
+  const live = decideLiveRows({
+    nodes: nodes(n),
+    heights: new Map(),
+    scrollTop: 2050,
+    viewH: 300,
+    always: new Set(),
+    listLen: n,
+    lead: 0,
+    tailRows: 2,
+  });
+  assert.deepEqual([...live].sort(), ["m10", "m11", "m58", "m59"].sort());
 });
 
 test("a row's offset is the sum of the measured rows above it", () => {

@@ -215,6 +215,10 @@ def reload() -> dict[str, Model]:
     Returns the same dict for convenience.
     """
     fresh = _load()
+    # The thinking fields import time fills in (catalog/models.py), so a
+    # Refresh leaves the same picker a restart would.
+    from ..settings.thinking_spec import apply_thinking_fields
+    apply_thinking_fields(fresh)
     ENABLED_MODELS.clear()
     ENABLED_MODELS.update(fresh)
     # Outside agents connected to the model gateway keep a copy of the model

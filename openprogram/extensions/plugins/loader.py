@@ -498,6 +498,26 @@ def unload_plugin(name: str) -> Plugin:
     return p
 
 
+def _repin_linked(p: Plugin) -> None:
+    """A plugin installed from a path links the owner's own folder, so edits
+    apply on reload: a reload the owner asks for takes the files now on disk
+    as the plugin's pin. npm and git installs keep the pin of their install,
+    and a start checks every pin as it is."""
+    from openprogram.state.safeguards.extension_supply_chain import (
+        compute_directory_sha256,
+        get_extension_supply_chain_store,
+    )
+
+    store = get_extension_supply_chain_store()
+    pin = store.get_pin("plugin", p.name)
+    if pin is None or pin.source != "link" or pin.signature_b64 or not p.manifest.root:
+        return
+    try:
+        store.record_pin("plugin", p.name, compute_directory_sha256(Path(p.manifest.root)), source="link")
+    except Exception:  # noqa: BLE001 - the load reports the mismatch
+        _log.warning("plugin %s pin not refreshed on reload", p.name, exc_info=True)
+
+
 def reload_plugin(name: str) -> Plugin:
     """Unload, re-read the manifest and its files from disk, load again.
 
@@ -515,6 +535,7 @@ def reload_plugin(name: str) -> Plugin:
         p = _plugins.get(name)
         if p is None:
             raise KeyError(f"plugin {name} is no longer installed")
+        _repin_linked(p)
     try:
         return load_plugin(name)
     except Exception:

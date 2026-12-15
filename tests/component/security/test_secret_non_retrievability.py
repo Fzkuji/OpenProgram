@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.models.auth.store import AuthStore, set_store_for_testing
 from openprogram.models.auth.types import Credential, CredentialData
@@ -21,7 +21,7 @@ _NEW_SECRET = "sk-new-secret-abc4"
 @pytest.fixture
 def secret_api(tmp_path, monkeypatch):
     """Minimal route app with isolated config, environment and AuthStore."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.listing import credentials
 
     config_path = tmp_path / "config.json"
@@ -53,7 +53,7 @@ def secret_api(tmp_path, monkeypatch):
     providers.register(app)
     provider_credentials.register(app)
     config.register(app)
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with owner_client(app, raise_server_exceptions=False) as client:
         yield SimpleNamespace(
             client=client,
             store=store,

@@ -242,6 +242,9 @@
 <thead><tr><th scope="col">转换</th><th scope="col">用户看到</th><th scope="col">执行</th></tr></thead>
 <tbody>
 <tr><th scope="row">运行中 → 重启 → 恢复中或排队</th><td>无需点恢复；障碍显示原因、操作和重试。恢复按钮只用于用户暂停的工作。</td><td>每个工作项一个轮次；不盲目重发</td></tr>
+<tr><th scope="row"><code translate="no">active</code> → 休息 → <code translate="no">active</code></th><td>“休息中 · 12 分钟后继续”、原因，以及“现在继续”</td><td><code translate="no">update_goal(status="rest")</code> 把 <code translate="no">rest</code> 存在 Goal 上；休息结束前不接纳轮次，重启后重新挂上唤醒，用户发消息会结束休息</td></tr>
+<tr><th scope="row">截止时间已过</th><td>预算耗尽，原因是截止时间</td><td><code translate="no">deadline_at</code> 按真实时间算，休息也计入；和其他预算在同一处检查</td></tr>
+<tr><th scope="row">在外部代理里跑的轮次</th><td>和普通 Goal 轮次一样；报告完成显示为暂停，等用户确认</td><td>回复最后一行（<code translate="no">GOAL: complete|blocked|rest</code>）代替 <code translate="no">update_goal</code>；逐字重复的回复算空转轮次</td></tr>
 <tr><th scope="row">步骤 5/5 → 验收中</th><td>“5/5 · 验收中”，不是“完成”</td><td>验收后才显示“Goal 已完成”</td></tr>
 <tr><th scope="row"><code translate="no">active</code> → 暂停</th><td>自动续跑停止；“仍在停止”单独显示</td><td>阻止准入，取消当前运行，不撤销任何内容</td></tr>
 <tr><th scope="row">未完成 → 结束 → <code translate="no">cancelled</code></th><td>“Goal 已结束”，并显示遗留进程或未知项</td><td>无需对账；旧运行不再触发续跑</td></tr>

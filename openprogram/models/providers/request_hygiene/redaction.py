@@ -239,7 +239,7 @@ def restoring_stream(inner: Any, vault: Vault) -> Any:
 
 def redaction_enabled() -> bool:
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
 
         return bool(((user_config.read_config().get("privacy") or {}).get("redact_requests")))
     except Exception:

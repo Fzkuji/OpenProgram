@@ -185,6 +185,29 @@ def memory_access(what: str) -> Refused:
                            "only the owner reads another conversation", _OWNER_MUST_START))
 
 
+def mesh_owner(uri: str, who: str) -> Refused:
+    """A ``mesh://`` file on a paired computer, reached from work the owner did not start."""
+    return Refused(Refusal("identity", "MESH_URI_UNAUTHORIZED", f"access to {uri}",
+                           f"{who} may not reach files on a paired computer (mesh_uri_unauthorized)",
+                           _OWNER_MUST_START))
+
+
+def mesh_taint(uri: str, tier: str) -> Refused:
+    """A ``mesh://`` file the conversation's taint tier keeps it from (writes too when untrusted)."""
+    return Refused(Refusal("rule", "MESH_URI_TAINTED", f"access to {uri}",
+                           f"this conversation's taint tier {tier!r} blocks files on a paired computer "
+                           "(mesh_uri_blocked_by_taint)",
+                           "Security > Dataflow-Taint Policy (/api/security/taint/policy), or have the owner "
+                           "do this from a conversation that did not read untrusted text"))
+
+
+def mesh_check_failed(uri: str, error: str) -> Refused:
+    """The ``mesh://`` owner and taint check itself failed, so the access is refused (fails closed)."""
+    return Refused(Refusal("identity", "MESH_URI_CHECK_FAILED", f"access to {uri}",
+                           f"who started this work could not be checked: {error} (mesh_uri_security_check_failed)",
+                           "try again; if this keeps happening, have the owner do it from their own conversation"))
+
+
 # -- rules ---------------------------------------------------------------------
 
 def rule_deny(name: str, args: Any, rule: str | None, origin: str) -> Refusal:

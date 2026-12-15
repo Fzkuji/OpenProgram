@@ -356,24 +356,26 @@ def test_wave23f2_forge_diff_git_runner_url_policy_and_scoped_repo_path(
 ) -> None:
     """Blocks DELETE/POST unless explicit? Allows HTTPS GET/POST; blocks symlinks/binary diffs/non-git diffs; confines scoped repo_path."""
     # 1. URL policy allows HTTPS POST/PATCH when transport is None, while still blocking SSRF targets
-    from openprogram.operations.forge import common as _forge_common
+    from openprogram.host.security import safe_http as _safe_http
 
-    orig_client = _forge_common.httpx.Client
-    monkeypatch.setattr(
-        _forge_common.httpx,
-        "Client",
-        lambda **kw: orig_client(
+    managed_consumers: list[str] = []
+
+    def _managed_client(consumer: str, **kw: Any) -> httpx.Client:
+        managed_consumers.append(consumer)
+        return httpx.Client(
             transport=httpx.MockTransport(lambda _r: httpx.Response(201, json={"ok": True})),
-            follow_redirects=kw.get("follow_redirects", False),
+            follow_redirects=False,
             timeout=kw.get("timeout", 20.0),
-        ),
-    )
+        )
+
+    monkeypatch.setattr(_safe_http, "safe_client", _managed_client)
     status_code, body_bytes, _ = forge_http_request(
         "POST",
         "https://api.github.com/repos/acme/app/issues",
         json_body={"title": "hi"},
     )
     assert status_code == 201 and json.loads(body_bytes)["ok"] is True
+    assert managed_consumers == ["forge.api"]
     with pytest.raises(ValueError, match="SSRF"):
         forge_http_request("POST", "https://127.0.0.1/repos/acme/app/issues")
 

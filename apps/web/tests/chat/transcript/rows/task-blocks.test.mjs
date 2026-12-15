@@ -197,7 +197,11 @@ test("progress leaves dropped steps out and is absent for a task that never adva
 test("a block opens by itself while it runs last, when it stopped, or while its sub-agent runs", () => {
   assert.equal(autoOpen("running", true, false), true);
   assert.equal(autoOpen("running", false, false), false, "a later task in the reply folds the earlier one");
-  for (const drawn of ["stopped", "failed", "interrupted"]) assert.equal(autoOpen(drawn, false, false), true);
+  for (const drawn of ["stopped", "failed", "interrupted"]) {
+    assert.equal(autoOpen(drawn, false, false), true);
+    assert.equal(autoOpen(drawn, true, false, false, true), false, "a newer message makes it history: it folds");
+  }
+  assert.equal(autoOpen("running", true, false, false, true), true);
   for (const drawn of ["done", "carried", "displaced"]) assert.equal(autoOpen(drawn, true, false), false);
   assert.equal(autoOpen("done", true, true), true);
   assert.equal(autoOpen("carried", true, false, true), false);

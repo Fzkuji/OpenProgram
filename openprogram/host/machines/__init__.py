@@ -65,7 +65,7 @@ from urllib.parse import urlsplit
 from openprogram.host.backend import docker as _docker
 from openprogram.host.machines import here, kinds
 from openprogram.host.machines.kinds import Kind, KindError
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 
 _log = logging.getLogger(__name__)
@@ -308,7 +308,7 @@ def _read_secrets(machine_id: str) -> dict[str, str]:
 
 
 def _write_secrets(machine_id: str, values: dict[str, str]) -> None:
-    from openprogram.state.private_files import _private_atomic_write
+    from openprogram.state.files.private import _private_atomic_write
     path = _secrets_path(machine_id)
     if not values:
         with contextlib.suppress(OSError):
@@ -723,6 +723,10 @@ def current_environment() -> Machine:
         if not machine.is_local:
             _pinned(machine.id, "this conversation's project")
         return machine
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        # A script's run belongs to no project, so it runs on this computer.
+        return local_machine()
     from openprogram.state.facts.execution import current_session_id
     return resolve_for_session(current_session_id())
 

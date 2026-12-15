@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.models.auth.store import AuthStore, set_store_for_testing
 from openprogram.models.auth.types import Credential, CredentialData
@@ -72,7 +73,7 @@ def _normalize_in_browser_code(cases: list[tuple[str, str]]) -> list[str | None]
 @pytest.fixture
 def secret_flow(tmp_path, monkeypatch):
     """Live route app whose credential probe always accepts."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.listing import credentials
 
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
@@ -103,7 +104,7 @@ def secret_flow(tmp_path, monkeypatch):
     providers.register(app)
     provider_credentials.register(app)
     config.register(app)
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with owner_client(app, raise_server_exceptions=False) as client:
         yield SimpleNamespace(client=client, store=store, user_config=user_config, cid=cred.id)
 
     set_store_for_testing(None)

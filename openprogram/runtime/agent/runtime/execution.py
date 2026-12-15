@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 from contextlib import contextmanager
 
@@ -65,7 +66,7 @@ def _exec_usage_scope():
 def _metered_exec(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        with _exec_usage_scope():
+        with _exec_usage_scope(), _choice_scope(kwargs.get("choices")):
             return fn(*args, **kwargs)
     return wrapper
 
@@ -73,9 +74,27 @@ def _metered_exec(fn):
 def _metered_async_exec(fn):
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
-        with _exec_usage_scope():
+        with _exec_usage_scope(), _choice_scope(kwargs.get("choices")):
             return await fn(*args, **kwargs)
     return wrapper
+
+
+def _choice_scope(choices):
+    """A call with ``choices`` ends in a pick (``decision.is_picking`` says so)."""
+    if choices is None:
+        return contextlib.nullcontext()
+    from openprogram.runtime.agent.decision import picking
+
+    return picking()
+
+
+def _output_value(prep: dict, reply: Any) -> Any:
+    """The call's result: an instance of the response format's Pydantic model, when it is one."""
+    if prep["output_class"] is None:
+        return reply
+    from openprogram.models.providers.structured_output import output_value
+
+    return output_value(prep["output_class"], reply)
 
 
 class ExecutionOperations:
@@ -209,13 +228,18 @@ class ExecutionOperations:
         )
         if opts.stop_after_tool_round and opts.response_format is not None:
             raise ValueError("stop_after_tool_round cannot be combined with response_format")
-        structured_format = None
+        structured_format = output_class = None
+        call_response_format = opts.response_format
         if opts.response_format is not None:
             from openprogram.models.providers.structured_output import (
-                normalize_response_format,
+                normalize_response_format, output_model,
             )
 
             structured_format = normalize_response_format(opts.response_format)
+            output_class = output_model(opts.response_format)
+            if output_class is not None:
+                # A Runtime's own _call takes a schema, never the model class.
+                call_response_format = structured_format
 
         from openprogram.runtime.agent.scopes.state import _run_pre_invocation_hooks
 
@@ -251,6 +275,8 @@ class ExecutionOperations:
         return {
             "opts": opts,
             "structured_format": structured_format,
+            "output_class": output_class,
+            "call_response_format": call_response_format,
             "content": content,
             "content_text": content_text,
             "use_model": use_model,
@@ -368,7 +394,7 @@ class ExecutionOperations:
     ) -> None:
         """Close an unclosed DAG node and reset all per-exec ContextVars."""
         import sys as _sys
-        from openprogram.host.cancellation import CancelledError as _HostCE
+        from openprogram.host.cancellation import Cancelled as _HostCE
         from openprogram.models.providers.failures.errors import ExecInterrupt
         from openprogram.models.providers.failures.recovery import current_recovery
         from openprogram.models.providers.http_transport import deadline as _dl
@@ -422,8 +448,8 @@ class ExecutionOperations:
         fn_label: str,
     ) -> None:
         """Abort before starting another attempt if deadline passed or run cancelled."""
-        from openprogram.host.cancellation import CancelledError as _CE, check_cancelled
-        from openprogram.models.providers.failures.errors import ErrorReason as _ER, ExecInterrupt
+        from openprogram.host.cancellation import Cancelled as _CE, check_cancelled
+        from openprogram.models.providers.failures.errors import ErrorReason as _ER, ExecCancelled
 
         deadline = prep["deadline"]
         timeout_s = prep["timeout_s"]
@@ -446,7 +472,7 @@ class ExecutionOperations:
         try:
             check_cancelled()
         except _CE:
-            raise ExecInterrupt("cancelled") from None
+            raise ExecCancelled("cancelled") from None
 
     def _reserve_transport_retry(self, *, attempts_used: int) -> None:
         """Reserve a shared transport-recovery slot on retry attempts."""
@@ -733,8 +759,8 @@ class ExecutionOperations:
             effort=effort,
             execution_kind=execution_kind,
         )
-        from openprogram.host.cancellation import CancelledError as _CE, check_cancelled
-        from openprogram.models.providers.failures.errors import ExecInterrupt
+        from openprogram.host.cancellation import Cancelled as _CE, check_cancelled
+        from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
 
         opts = prep["opts"]
         call_input = prep["content"]
@@ -756,7 +782,7 @@ class ExecutionOperations:
                     attempts_used += 1
                     self._reserve_transport_retry(attempts_used=attempts_used)
                     raw_reply = self._call(
-                        call_input, model=prep["use_model"], response_format=opts.response_format,
+                        call_input, model=prep["use_model"], response_format=prep["call_response_format"],
                     )
                     reply = self._finish_attempt_success(
                         scope,
@@ -788,7 +814,7 @@ class ExecutionOperations:
                             try:
                                 check_cancelled()
                             except _CE:
-                                raise ExecInterrupt("cancelled") from None
+                                raise ExecCancelled("cancelled") from None
         finally:
             self._exit_exec_scope(
                 scope,
@@ -799,7 +825,7 @@ class ExecutionOperations:
             )
 
         if choices is None:
-            return reply
+            return _output_value(prep, reply)
 
         from openprogram.runtime.agent.decision import resolve_decision
 
@@ -895,7 +921,7 @@ class ExecutionOperations:
                     attempts_used += 1
                     self._reserve_transport_retry(attempts_used=attempts_used)
                     pending_call = self._async_call(
-                        call_input, model=prep["use_model"], response_format=opts.response_format,
+                        call_input, model=prep["use_model"], response_format=prep["call_response_format"],
                     )
                     raw_reply = (
                         await asyncio.wait_for(
@@ -931,7 +957,7 @@ class ExecutionOperations:
             )
 
         if choices is None:
-            return reply
+            return _output_value(prep, reply)
 
         from openprogram.runtime.agent.decision import resolve_decision
 

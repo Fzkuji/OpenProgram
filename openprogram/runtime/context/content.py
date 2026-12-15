@@ -1,0 +1,153 @@
+"""What the runtime does with a Context on a model request.
+
+A :class:`~openprogram.runtime.context.model.Context` is the user's object:
+named content, providers and a history selection. These functions are the
+runtime's side of it: they resolve and render the content into a request,
+narrow the history the request sees, and record a ``history="thread"`` turn.
+They are not part of the Context API.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+from copy import deepcopy
+from typing import Any
+
+from openprogram.runtime.context.model import Context, resolve_provider
+
+
+def resolve_blocks(context: Context) -> dict[str, Any]:
+    """Resolve and freeze the named content for one request."""
+    result = deepcopy(context._blocks)
+    with context.bind():
+        for name, provider in context._providers.items():
+            result[name] = resolve_provider(context, name, provider)
+    return result
+
+
+def render_blocks(context: Context) -> list:
+    """Resolve the named content once, as text blocks for a provider request."""
+    from openprogram.models.providers.types import TextContent
+    blocks = []
+    for name, value in resolve_blocks(context).items():
+        if value is None or value == '':
+            continue
+        value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        blocks.append(TextContent(text=f'{name}:\n{value}'))
+    return blocks
+
+
+def add_to_messages(context: Context, messages, *, blocks=None):
+    """Add the named content to the last user message, never to system authority."""
+    from openprogram.models.providers.types import TextContent
+    blocks = render_blocks(context) if blocks is None else blocks
+    result = list(messages)
+    if blocks:
+        for index in range(len(result) - 1, -1, -1):
+            message = result[index]
+            if getattr(message, 'role', None) == 'user':
+                content = list(message.content) if isinstance(message.content, list) else [TextContent(text=message.content)]
+                result[index] = message.model_copy(update={'content': blocks + content})
+                break
+    return result
+
+
+def filter_history(context: Context, history):
+    """Narrow an already authorized branch before model preparation."""
+    if context.history in (None, "thread"):
+        return []
+    if context.store is None or (context.history == "chat" and not context.excluded_call_ids):
+        return list(history)
+    graph = context.store.load()
+    ids = [row['id'] for row in history if row.get('id') in graph.nodes]
+    selected = set(select_history(context, graph, ids))
+    return [row for row in history if row.get('id') in selected]
+
+
+def select_history(context: Context, graph, read_ids: list[str], *,
+                   call_id: str | None = None) -> list[str]:
+    """Filter IDs already selected by the DAG visibility policy.
+
+    It cannot restore IDs excluded by DAG authority, branch, or
+    render-range rules.
+    """
+    scope_id = context.call_id or call_id
+    excluded = set(context.excluded_call_ids)
+    scope_node = graph.nodes.get(scope_id)
+    task_id = (scope_node.metadata or {}).get("task_id") if scope_node is not None else None
+    if task_id:
+        branch = scope_node
+        visited = set()
+        while branch.caller and branch.caller not in visited:
+            visited.add(branch.id)
+            parent = graph.nodes.get(branch.caller)
+            if parent is None or (parent.metadata or {}).get("task_id") != task_id:
+                break
+            branch = parent
+        ancestors = set()
+        current = branch.caller
+        while current and current not in ancestors:
+            ancestors.add(current)
+            node = graph.nodes.get(current)
+            current = node.caller if node is not None else None
+        # A sibling task can start after this branch entered. Include
+        # those new sibling roots in the exclusion snapshot at read time.
+        for node in graph.nodes.values():
+            other_task = (node.metadata or {}).get("task_id")
+            if other_task and other_task != task_id and node.caller in ancestors and node.seq >= branch.seq:
+                excluded.add(node.id)
+
+    def selected(node_id: str) -> bool:
+        current = node_id
+        seen = set()
+        while current and current not in seen:
+            if current in excluded:
+                return False
+            seen.add(current)
+            node = graph.nodes.get(current)
+            current = node.caller if node is not None else None
+        if callable(context.history):
+            value = context.history(graph.nodes[node_id], context)
+            if inspect.isawaitable(value):
+                if inspect.iscoroutine(value):
+                    value.close()
+                raise TypeError("History selector must return a synchronous value.")
+            return bool(value)
+        return context.history == "chat"
+
+    deduped = list(dict.fromkeys(node_id for node_id in read_ids if selected(node_id)))
+    if callable(context.history) or excluded:
+        from openprogram.runtime.context.session_dag.nodes import close_causal_ids
+
+        return close_causal_ids(graph, list(read_ids), set(deduped), excluded=excluded)
+    return deduped
+
+
+def record_turn(context: Context, prompt: Any, reply: Any) -> None:
+    """Add one call's prompt and reply to the context's thread (``history="thread"``)."""
+    if context.history != "thread":
+        return
+    context._thread.append({"role": "user", "text": _turn_text(prompt)})
+    context._thread.append({"role": "assistant", "text": _turn_text(reply)})
+
+
+def _turn_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(str(block.get("text", "")) for block in value
+                         if isinstance(block, dict) and block.get("type") == "text")
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except Exception:
+        return str(value)
+
+
+__all__ = [
+    "add_to_messages",
+    "filter_history",
+    "record_turn",
+    "render_blocks",
+    "resolve_blocks",
+    "select_history",
+]

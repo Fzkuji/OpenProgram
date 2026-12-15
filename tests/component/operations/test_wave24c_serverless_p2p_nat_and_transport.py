@@ -337,13 +337,19 @@ def test_wave24c_serverless_3node_zero_knowledge_peer_hop_and_revocation(tmp_pat
                 await asyncio.wait_for(asyncio.gather(*pending_c), timeout=2.0)
             assert p2p_c.stats()["peer_hop_forwards"] >= 2
 
-            # Loop guard: hop != 0 must be silently dropped by _relay_peer_hop
+            # Loop guard: hops are bounded (max_hops, capped at 4) and a wrapper that
+            # already passed through C is silently dropped by _relay_peer_hop
             before_hops = p2p_c.stats()["peer_hop_forwards"]
-            await p2p_c._relay_peer_hop(
-                sender=nid_a,
-                wrapper={"kind": "hop", "hop": 1, "origin": nid_a, "target": nid_b},
-                env={"from_node_id": nid_a, "to_node_id": nid_b},
-            )
+            for looping in (
+                {"hop": 1, "visited": [nid_a, nid_c]},
+                {"hop": 3, "max_hops": 3},
+                {"hop": 4, "max_hops": 99},
+            ):
+                await p2p_c._relay_peer_hop(
+                    sender=nid_a,
+                    wrapper={"kind": "hop", "origin": nid_a, "target": nid_b, **looping},
+                    env={"from_node_id": nid_a, "to_node_id": nid_b},
+                )
             assert p2p_c.stats()["peer_hop_forwards"] == before_hops
 
             # Revocation evicts P2P transport state immediately

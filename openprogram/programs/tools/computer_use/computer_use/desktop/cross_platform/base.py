@@ -99,7 +99,7 @@ class RefusedApps:
 
     def __init__(self, own: frozenset[str]) -> None:
         from openprogram.runtime.agent.turns.request import get_turn_request
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         listed = (read_config().get("computer_use") or {}).get("refused_apps")
         self.listed = {str(item).strip().lower() for item in listed} if isinstance(listed, list) else set()
         self.own = own
@@ -125,7 +125,7 @@ class RefusedApps:
 def refuse_password_field(what: str) -> None:
     """Raise the standard refusal when the owner has turned password fields off."""
     from openprogram.runtime.permissions import refusal
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     if (read_config().get("computer_use") or {}).get("refuse_password_fields") is True:
         raise refusal.computer_use_password_field(what)
 

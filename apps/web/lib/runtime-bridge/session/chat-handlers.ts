@@ -328,7 +328,8 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
   // no reply stands behind it) leaves only the send's reservation in the
   // running slot; a running turn's slot names its ids and stays.
   if (data && data.type === "error" && typeof data.session_id === "string") {
-    clearSendPlaceholder(data.session_id);
+    // The send ended before its ack: a Stop pressed on it goes with it.
+    if (clearSendPlaceholder(data.session_id)) delete runtimeState._optimisticStops[data.session_id];
   }
   // Cancelled envelope without a msg_id is the force-stop signal.
   if (data && data.type === "cancelled") {
@@ -355,7 +356,11 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
   handleChatResponse(data);
   if (data && (data.type === "result" || data.type === "error")) {
     if (responseTargetsActiveChat(data, runtimeState.currentSessionId)) {
-      setRunActive(false);
+      // From the store, not from the frame: a nested result (an inline
+      // Agent finishing, turn_continues) leaves the turn running, and Edit
+      // and Retry stay disabled until it ends.
+      const sid = runtimeState.currentSessionId;
+      setRunActive(Boolean(sid && useSessionStore.getState().runningTasks[sid]));
     }
   }
 }

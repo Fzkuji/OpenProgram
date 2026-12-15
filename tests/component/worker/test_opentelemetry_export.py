@@ -89,9 +89,12 @@ def test_environment_turns_it_on_and_the_sdk_switch_keeps_it_off():
     assert on.enabled and on.protocol == "grpc"
     assert not on.log_user_prompts and not on.log_tool_details
     assert resolve({"telemetry.otel.enabled": True}, env={"OTEL_SDK_DISABLED": "true"}).enabled is False
-    # An exporter the Python SDK has no OTLP exporter for falls back to http/protobuf.
+    # A protocol no exporter here speaks falls back to http/protobuf; http/json has
+    # the built-in OTLP/HTTP JSON exporter, so it is kept.
     assert resolve({"telemetry.otel.enabled": True},
-                   env={"OTEL_EXPORTER_OTLP_PROTOCOL": "http/json"}).protocol == "http/protobuf"
+                   env={"OTEL_EXPORTER_OTLP_PROTOCOL": "http/thrift"}).protocol == "http/protobuf"
+    assert resolve({"telemetry.otel.enabled": True},
+                   env={"OTEL_EXPORTER_OTLP_PROTOCOL": "http/json"}).protocol == "http/json"
     stored = resolve({"telemetry.otel.enabled": True, "telemetry.otel.protocol": "http/protobuf",
                       "telemetry.otel.endpoint": "http://collector:4318/"},
                      env={"OTEL_EXPORTER_OTLP_PROTOCOL": "grpc", "OTEL_METRICS_EXPORTER": "none"})

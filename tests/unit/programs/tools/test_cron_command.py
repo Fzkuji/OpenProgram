@@ -320,7 +320,7 @@ def test_prompt_job_uses_the_sandbox_configured_when_it_runs(
         sandbox, "_process_policy_override", sandbox._NO_PROCESS_POLICY,
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"sandbox": {"mode": "danger-full-access"}},
     )
     seen = {}

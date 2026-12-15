@@ -2,8 +2,8 @@
 
 User Programs and examples must stay isolated from internal host refactors
 (e.g., moving runtime or model helper modules). Allowed ``openprogram`` imports
-are top-level ``openprogram``, ``openprogram.mcp``, and the explicit host
-manifest ``openprogram.programs.host_api``. Any remaining legacy exceptions live
+are top-level ``openprogram``, ``openprogram.errors``, ``openprogram.mcp``, and
+the explicit host manifest ``openprogram.programs.host_api``. Any remaining legacy exceptions live
 in ``KNOWN_VIOLATIONS`` and shrink to empty as Programs are migrated.
 """
 

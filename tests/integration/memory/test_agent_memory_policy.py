@@ -16,7 +16,7 @@ def runtime(tmp_path, monkeypatch):
 
     state = tmp_path / 'state'
     monkeypatch.setattr('openprogram.state.paths.get_state_dir', lambda: state)
-    monkeypatch.setattr('openprogram.state.config.read_config', lambda: {})
+    monkeypatch.setattr('openprogram.state.user.config.read_config', lambda: {})
     db = SessionDB(tmp_path / 'sessions')
     monkeypatch.setattr('openprogram.runtime.context.session_database.default_db', lambda: db)
     profile = {'id': 'private', 'memory': {'mode': 'off', 'read_spaces': ['self'], 'write_space': 'self', 'required': False}, 'memory_policy_epoch': 1}

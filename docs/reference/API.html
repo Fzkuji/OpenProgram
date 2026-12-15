@@ -7,13 +7,22 @@
 <tr><th scope="row"><a href="api/agent.html"><code translate="no">Agent</code> <code translate="no">Context</code> <code translate="no">agent</code> <code translate="no">agent_async</code></a></th><td><code translate="no">runtime/agent/</code>, <code translate="no">runtime/context/model.py</code></td><td>Direct calls, configured Agent methods, automatic execution context</td></tr>
 <tr><th scope="row"><a href="api/runtime.html"><code translate="no">Runtime</code></a></th><td><code translate="no">runtime/agent/runtime/</code></td><td>Computes context from the DAG, calls the LLM, writes the response back</td></tr>
 <tr><th scope="row"><a href="api/providers.html"><code translate="no">create_runtime</code> and providers</a></th><td><code translate="no">runtime/agent/runtime/factory.py</code>, <code translate="no">models/providers/</code></td><td>Detect or explicitly create a Runtime</td></tr>
+<tr><th scope="row"><a href="../capabilities/agentic-programming/software-as-tools.html"><code translate="no">App</code></a></th><td><code translate="no">interfaces/app/</code></td><td>One set of commands as a CLI and an MCP server</td></tr>
+<tr><th scope="row"><a href="../capabilities/agentic-programming/embedding-in-your-own-stack.html"><code translate="no">openprogram.mcp</code></a></th><td><code translate="no">extensions/mcp/standalone.py</code></td><td>A script's tools from MCP servers: configured, by URL or by command</td></tr>
+<tr><th scope="row"><a href="../interfaces/sdk.html"><code translate="no">OpenProgram</code> <code translate="no">AsyncOpenProgram</code></a></th><td><code translate="no">interfaces/sdk/</code></td><td>Drives a running Worker: conversations, and every other resource by namespace</td></tr>
 </tbody>
 </table>
 <p class="note">Paths are under <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/"><code translate="no">openprogram/</code></a>. The session context is a flat DAG of user messages, LLM calls and function calls: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/context/README.md">architecture</a>.</p>
 <h2>Imports</h2>
-<pre translate="no"><code>from openprogram import Agent, Context, agent, agent_async, Runtime, Session, decision
-from openprogram import ChatAgent, TurnRequest, TurnResult
-from openprogram.runtime.agent.runtime.factory import create_runtime</code></pre>
+<pre translate="no"><code>from openprogram import Agent, Context, agent, agent_async, run_scope, Runtime, create_runtime
+from openprogram import App, JsonSchemaOutput, Cancelled, check_cancelled, cancel_scope
+from openprogram import step, workflow, parallel, script_roles
+from openprogram.errors import LLMError, StructuredOutputError, ErrorReason   # every error type
+from openprogram.mcp import connect, connect_async
+from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram       # a running Worker
+
+# Only a host that runs conversation turns:
+from openprogram.runtime.conversation import ChatAgent, TurnRequest, TurnResult</code></pre>
 <h2>Example</h2>
 <pre translate="no"><code>from openprogram import Agent
 

@@ -1047,7 +1047,7 @@ def _dispatch_settings_command(args) -> None:
         return
 
     if args.command == "ports":
-        from openprogram.state.preferences import set_ui_ports
+        from openprogram.state.user.preferences import set_ui_ports
 
         def _valid(p):
             return p is None or 1 <= p <= 65535

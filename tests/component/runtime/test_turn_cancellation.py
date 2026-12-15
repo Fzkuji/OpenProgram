@@ -17,7 +17,7 @@ from openprogram.runtime.conversation import run_control as ps
 from openprogram.runtime.execution.run_control import tokens as run_control_tokens
 from openprogram.runtime.execution import run_control as execution_run_control
 from openprogram.runtime.execution.run_control import binding as run_control_binding
-from openprogram.host.cancellation import CancelledError
+from openprogram.host.cancellation import Cancelled
 
 
 @pytest.fixture(autouse=True)
@@ -290,7 +290,7 @@ def test_cancel_hook_raises_inside_a_cancelled_turn():
     try:
         ps._cancel_hook()  # not cancelled yet → no raise
         execution_run_control.mark_cancelled("s1", execution_id="e1")
-        with pytest.raises(CancelledError):
+        with pytest.raises(Cancelled):
             ps._cancel_hook()
     finally:
         execution_run_control.reset_current_session_id(tok)
@@ -302,7 +302,7 @@ def test_check_cancelled_matches_the_hook():
     tok = execution_run_control.set_current_session_id("s1")
     try:
         execution_run_control.mark_cancelled("s1", execution_id="e1")
-        with pytest.raises(CancelledError):
+        with pytest.raises(Cancelled):
             ps.check_cancelled()
     finally:
         execution_run_control.reset_current_session_id(tok)
@@ -342,7 +342,7 @@ def test_context_bound_token_wins_over_the_registry():
         assert ps.is_cancelled("s1") is False, "registry moved to a clean turn"
 
         # The frame still belongs to the cancelled turn, so it must abort.
-        with pytest.raises(CancelledError):
+        with pytest.raises(Cancelled):
             ps.check_cancelled()
     finally:
         execution_run_control.reset_current_session_id(tok_s)

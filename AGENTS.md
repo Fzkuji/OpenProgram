@@ -18,6 +18,13 @@
 - 本地只保留这两份可见 App；更新时覆盖现有内容，不创建按 commit 命名的 App 副本。
 - CLI 的 profile 功能属于产品能力；本仓库的本地运行只用默认 profile（稳定版）和 `dev` profile（开发版），不再起其他 profile 或端口。
 
+### 测试会话用完就删
+
+- 在稳定版或开发版里做完实验、探针、基准测试或可视验收，结束前删掉这次产生的会话：空白会话、“你好”“Reply with ok”之类的探针、重复的测试会话、子代理留下的空标题会话。
+- 只有一种保留：某个功能专门要测或要展示的场景，每个场景留一个会话（例如开发版 `samples/` 对应的演示会话），标题写清它展示什么。
+- 在 App 里删，或用 `openprogram [--profile dev] sessions delete <id>`（Worker 在运行时由 Worker 删）。删完用 `openprogram [--profile dev] sessions list --chat --all --json` 核对。
+- 不删用户自己的对话，也不删从 Claude Code、Codex、Cursor、Antigravity、Hermes 导入的会话。
+
 ## 共享工作区
 
 多个会话同时在主检出的 `dev` 分支上工作，共用一个 index。
@@ -44,6 +51,8 @@
   - **先预览再发功能版本**：新功能全部进上一线的最后一个小版本（如 1.6.x）作为预览，构建和打包问题都在那一版解决；功能版本只改版本号、README 和发布说明，直接发。
 - **网站**：每次发版（小版本和功能版本）脚本都会启动 `docs-pages.yml` 更新网站，不带标签的同步不更新。改版本号时 `website/index.html` 里的版本号和发版链接要一起改，否则同步会被拒绝。
 - **发布说明**（`.github/release-notes/vX.Y.Z.md`）：标题下面先写 1–8 条编号短句（`1. …`），App 的更新面板只显示这几条，不放大段文字；下面的分节给 GitHub Release 页面，每条一两句。
+- **X 发版帖**：每次正式发版（`publish-github.sh --tag vX.Y.Z`，功能版本 `vX.Y.0` 等 Release 工作流和 `announce-when-built.sh` 完成后）确认 GitHub Release 页面可访问后，在 X 发一条三段式纯英文版本公告（无 emoji、无 `#hashtag`、无竖排列表）：第一段写版本号与真实 git 提交/天数和外部贡献者统计，第二段用 `Highlights: ...` 逗号串联 4–6 项要点，第三段写 `Full changelog and downloads for OpenProgram vX.Y.Z:` 并紧接 Release 链接以自动生成 GitHub 预览卡片。运行 `.venv/bin/python scripts/publishing/draft_x_release_post.py vX.Y.Z --intent-url` 生成草稿（若中间有未发布的作废标签，加 `--since <上一已发布标签>`），确认后由用户确认或通过浏览器在 X 发布。
+- **AI / 大模型宣传总结**：每次正式发版（无论是否同步发 X 帖）都要附带一份面向宣传的 **AI / 大模型与 Agent 新功能总结**，仅基于上一已发布版本到本版本的真实 git 提交提炼（不编造指标或未落地功能），按模型与推理控制、Agent 运行时与 SDK、工具/MCP/工作流、面向用户的 AI 能力分组，方便直接用于 X、公众号、知乎或发布文案。
 - 禁止手动 `git push`；`.git/hooks/pre-push` 只放行脚本推送的 `main` 和指向它的标签，其他分支一律拒绝。不要从本地分支向 GitHub 开 PR。
 - worktree 分支合入 `dev` 或放弃后删除，想留着的放到 `refs/archive/`。
 

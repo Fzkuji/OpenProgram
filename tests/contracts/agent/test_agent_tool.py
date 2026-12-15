@@ -473,7 +473,7 @@ def test_agent_method_ctx_and_context_parameters_are_llm_controllable():
 
 def test_fanout_refuses_the_spawn_past_the_limit(store, fake_dispatcher, monkeypatch):
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_fanout": 8}},
     )
     for i in range(8):
@@ -489,7 +489,7 @@ def test_fanout_is_counted_per_turn(store, fake_dispatcher, monkeypatch):
     """A new turn spawns with a fresh budget — the cap stops one runaway
     turn, it is not a session-lifetime quota."""
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_fanout": 2}},
     )
     for i in range(3):
@@ -513,7 +513,7 @@ def test_fanout_slot_is_not_spent_by_a_refused_spawn(store, fake_dispatcher, mon
     )
 
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 1, "max_spawn_fanout": 8}},
     )
     tok = set_chain_generations(1)

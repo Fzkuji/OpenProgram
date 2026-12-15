@@ -37,30 +37,55 @@ export const FONT_LABELS: Record<FontKey, string> = {
 
 const subscribers = new Set<(f: FontKey) => void>();
 
-function writeCookie(font: FontKey): void {
+function storageGet(key: string): string | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    if (typeof window !== "undefined") window.localStorage.setItem(key, value);
+  } catch {
+    // Preference still applies to the active document when localStorage is unavailable.
+  }
+}
+
+function writePrefCookie(name: string, value: string): void {
   if (typeof document === "undefined") return;
   // 1 year, root path, Lax so it rides the top-level navigation that
   // SSR reads. Not HttpOnly — the client needs to read/write it too.
   document.cookie =
-    `${FONT_COOKIE}=${font}; path=/; max-age=31536000; samesite=lax`;
+    `${name}=${value}; path=/; max-age=31536000; samesite=lax`;
 }
 
-function readCookie(): FontKey | null {
+function readRawCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
   const m = document.cookie.match(
-    new RegExp(`(?:^|;\\s*)${FONT_COOKIE}=([^;]+)`),
+    new RegExp(`(?:^|;\\s*)${name}=([^;]+)`),
   );
-  return m ? coerceFontKey(m[1]) : null;
+  return m ? m[1] : null;
 }
 
 function readStored(): FontKey {
   if (typeof window === "undefined") return DEFAULT_FONT;
-  return readCookie() ?? DEFAULT_FONT;
+  const fromCookie = readRawCookie(FONT_COOKIE);
+  if (fromCookie) return coerceFontKey(fromCookie);
+  const fromStorage = storageGet(FONT_COOKIE);
+  if (fromStorage) {
+    const coerced = coerceFontKey(fromStorage);
+    writePrefCookie(FONT_COOKIE, coerced);
+    return coerced;
+  }
+  return DEFAULT_FONT;
 }
 
 function applyFont(font: FontKey): void {
   if (typeof document === "undefined") return;
   document.documentElement.style.setProperty("--font-sans", FONT_STACKS[font]);
+  document.documentElement.setAttribute("data-font", font);
 }
 
 let current: FontKey = DEFAULT_FONT;
@@ -69,7 +94,8 @@ export function setFont(next: FontKey): void {
   if (!(next in FONT_STACKS)) return;
   current = next;
   if (typeof window !== "undefined") {
-    writeCookie(next);
+    writePrefCookie(FONT_COOKIE, next);
+    storageSet(FONT_COOKIE, next);
     applyFont(next);
   }
   subscribers.forEach((s) => s(next));
@@ -78,14 +104,28 @@ export function setFont(next: FontKey): void {
 export function useFontPref() {
   const [font, setFontState] = useState<FontKey>(current);
   useEffect(() => {
-    const stored = readStored();
-    current = stored;
-    applyFont(stored);
-    setFontState(stored);
+    const sync = () => {
+      const stored = readStored();
+      current = stored;
+      applyFont(stored);
+      setFontState(stored);
+    };
+    sync();
     const sub = (v: FontKey) => setFontState(v);
     subscribers.add(sub);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === FONT_COOKIE || event.key === null) {
+        const next = coerceFontKey(storageGet(FONT_COOKIE));
+        current = next;
+        writePrefCookie(FONT_COOKIE, next);
+        applyFont(next);
+        subscribers.forEach((s) => s(next));
+      }
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       subscribers.delete(sub);
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
   return { font, setFont };
@@ -97,10 +137,15 @@ const tabularSubscribers = new Set<(on: boolean) => void>();
 
 function readTabularNums(): boolean {
   if (typeof document === "undefined") return false;
-  const m = document.cookie.match(
-    new RegExp(`(?:^|;\\s*)${TABULAR_NUMS_COOKIE}=([^;]+)`),
-  );
-  return m?.[1] === "on";
+  const fromCookie = readRawCookie(TABULAR_NUMS_COOKIE);
+  if (fromCookie !== null) return fromCookie === "on";
+  const fromStorage = storageGet(TABULAR_NUMS_COOKIE);
+  if (fromStorage !== null) {
+    const value = fromStorage === "on" ? "on" : "off";
+    writePrefCookie(TABULAR_NUMS_COOKIE, value);
+    return value === "on";
+  }
+  return false;
 }
 
 function applyTabularNums(on: boolean): void {
@@ -110,9 +155,10 @@ function applyTabularNums(on: boolean): void {
 }
 
 export function setTabularNums(on: boolean): void {
+  const encoded = on ? "on" : "off";
   if (typeof document !== "undefined") {
-    document.cookie =
-      `${TABULAR_NUMS_COOKIE}=${on ? "on" : "off"}; path=/; max-age=31536000; samesite=lax`;
+    writePrefCookie(TABULAR_NUMS_COOKIE, encoded);
+    storageSet(TABULAR_NUMS_COOKIE, encoded);
     applyTabularNums(on);
   }
   tabularSubscribers.forEach((s) => s(on));
@@ -126,8 +172,18 @@ export function useTabularNumsPref() {
     applyTabularNums(stored);
     setOn(stored);
     tabularSubscribers.add(setOn);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TABULAR_NUMS_COOKIE || event.key === null) {
+        const next = storageGet(TABULAR_NUMS_COOKIE) === "on";
+        writePrefCookie(TABULAR_NUMS_COOKIE, next ? "on" : "off");
+        applyTabularNums(next);
+        tabularSubscribers.forEach((s) => s(next));
+      }
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       tabularSubscribers.delete(setOn);
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
   return { tabularNums: on, setTabularNums };
@@ -141,10 +197,15 @@ const chatWidthSubscribers = new Set<(width: ChatWidth) => void>();
 
 function readChatWidth(): ChatWidth {
   if (typeof document === "undefined") return "narrow";
-  const m = document.cookie.match(
-    new RegExp(`(?:^|;\\s*)${CHAT_WIDTH_COOKIE}=([^;]+)`),
-  );
-  return m?.[1] === "full" ? "full" : "narrow";
+  const fromCookie = readRawCookie(CHAT_WIDTH_COOKIE);
+  if (fromCookie !== null) return fromCookie === "full" ? "full" : "narrow";
+  const fromStorage = storageGet(CHAT_WIDTH_COOKIE);
+  if (fromStorage !== null) {
+    const width: ChatWidth = fromStorage === "full" ? "full" : "narrow";
+    writePrefCookie(CHAT_WIDTH_COOKIE, width);
+    return width;
+  }
+  return "narrow";
 }
 
 function applyChatWidth(width: ChatWidth): void {
@@ -155,8 +216,8 @@ function applyChatWidth(width: ChatWidth): void {
 
 export function setChatWidth(width: ChatWidth): void {
   if (typeof document !== "undefined") {
-    document.cookie =
-      `${CHAT_WIDTH_COOKIE}=${width}; path=/; max-age=31536000; samesite=lax`;
+    writePrefCookie(CHAT_WIDTH_COOKIE, width);
+    storageSet(CHAT_WIDTH_COOKIE, width);
     applyChatWidth(width);
   }
   chatWidthSubscribers.forEach((s) => s(width));
@@ -171,8 +232,18 @@ export function useChatWidthPref() {
     applyChatWidth(stored);
     setWidth(stored);
     chatWidthSubscribers.add(setWidth);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === CHAT_WIDTH_COOKIE || event.key === null) {
+        const next: ChatWidth = storageGet(CHAT_WIDTH_COOKIE) === "full" ? "full" : "narrow";
+        writePrefCookie(CHAT_WIDTH_COOKIE, next);
+        applyChatWidth(next);
+        chatWidthSubscribers.forEach((s) => s(next));
+      }
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       chatWidthSubscribers.delete(setWidth);
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
   return { chatWidth: width, setChatWidth };

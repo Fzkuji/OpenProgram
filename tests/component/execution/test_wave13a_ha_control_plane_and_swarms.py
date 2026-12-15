@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 
@@ -79,6 +80,10 @@ class _FakePGConn:
     def execute(self, sql: str, params=()):
         self.seen_sql.append(sql)
         assert "?" not in sql, f"untranslated placeholder in Postgres SQL: {sql}"
+        if re.fullmatch(r"\s*ALTER TABLE \w+ DROP CONSTRAINT IF EXISTS \w+;?\s*", sql):
+            # SQLite has no named constraints to drop: Postgres's default
+            # <table>_<column>_key names nothing here.
+            return self.db.execute("SELECT 1")
         local = (
             sql.replace("DOUBLE PRECISION", "REAL")
             .replace("BYTEA", "BLOB")

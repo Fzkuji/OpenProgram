@@ -285,9 +285,9 @@ def forked_prompt(req) -> Optional[str]:
     if not isinstance(anchor, str) or not anchor or not getattr(req, "session_id", None):
         return None
     try:
-        from openprogram.runtime.context import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.context.prompt_assembly.system_prompt_node import latest_recorded_prompt
-        return latest_recorded_prompt(Context.turn_store(req.session_id), req.session_id, anchor)
+        return latest_recorded_prompt(session_database.turn_store(req.session_id), req.session_id, anchor)
     except Exception:  # noqa: BLE001 - built afresh; the cache is not shared
         _log.debug("caller prompt not read for fork in %s", req.session_id, exc_info=True)
         return None
@@ -508,10 +508,10 @@ def resolve_agent_runtime(
         # movable sections changed (memory, environment, AGENTS.md, open
         # work, capabilities); the turn then carries each changed section
         # beside its message (_new_turn_agent_context).
-        from openprogram.runtime.context import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.context.prompt_assembly.turn_context import kept_sections
         recordable_prompt, sections = kept_sections(
-            Context.turn_store(req.session_id), req.session_id, recordable_prompt,
+            session_database.turn_store(req.session_id), req.session_id, recordable_prompt,
         )
     # The parts the sent prompt is joined from, named so a prompt-cache
     # check can say which one changed (components.remember_composed).
@@ -870,10 +870,11 @@ def _new_turn_agent_context(
         record_system_prompt(db, req.session_id, recordable_system_prompt)
     session = db.get_session(req.session_id) or {}
     from openprogram.runtime.context import Context
+    from openprogram.runtime.context.content import filter_history
     from openprogram.runtime.context.session_dag.tail import BACKGROUND_TAIL_TOKENS
     request_context = Context.current()
     if request_context is not None:
-        history = request_context.filter_history(history)
+        history = filter_history(request_context, history)
     # Only the turns that need them pass these, so a registered engine that
     # predates them keeps serving every ordinary turn.
     bounded = {"tail_tokens": BACKGROUND_TAIL_TOKENS} if req.background else {}
@@ -1169,9 +1170,9 @@ def _recorded_prompt(req) -> Optional[str]:
     if not getattr(req, "session_id", None):
         return None
     try:
-        from openprogram.runtime.context import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.context.prompt_assembly.system_prompt_node import latest_recorded_prompt
-        return latest_recorded_prompt(Context.turn_store(req.session_id), req.session_id,
+        return latest_recorded_prompt(session_database.turn_store(req.session_id), req.session_id,
                                       getattr(req, "user_msg_id", None) or None)
     except Exception:  # noqa: BLE001 - no record: the checkpoint keeps the text
         return None
@@ -1263,9 +1264,10 @@ def _permission_context_transform(req, continuation):
         from openprogram.runtime.agent.loop.message_context import RuntimeNote
         from openprogram.runtime.permissions import current_permission_request
         from openprogram.runtime.context import Context
+        from openprogram.runtime.context.content import add_to_messages
         request_context = Context.current()
         if request_context is not None and continuation is None:
-            messages = request_context.add_to_messages(messages)
+            messages = add_to_messages(request_context, messages)
         current = current_permission_request(req)
         version = getattr(current, "_permission_version", 0)
         if not version:
@@ -1589,8 +1591,8 @@ def run_loop_blocking(
     # before every provider call so newly-loaded deferred tools show up with
     # full schema on the next call. The catalog component only lists the
     # *initial* deferred names so the LLM can discover them from turn 1.
-    from openprogram.runtime.context import Context
-    db = Context.turn_store(req.session_id)
+    from openprogram.runtime.context import session_database
+    db = session_database.turn_store(req.session_id)
     turn_compaction: dict = {}
     if continuation is not None:
         context = _continuation_agent_context(

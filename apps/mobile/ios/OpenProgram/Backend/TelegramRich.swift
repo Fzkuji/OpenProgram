@@ -393,7 +393,77 @@ enum TelegramRich {
         return (zh ? "已完成思考" : "Thought", false)
     }
 
-    private static func statusCardBlock(for group: [[String: Any]], running: Bool) -> Api.PageBlock? {
+    static func thinkingSourcesByGroup(in blocks: [[String: Any]]) -> [Int: String] {
+        var result: [Int: String] = [:]
+        var pendingGroup: [[String: Any]] = []
+        var groupIndex = 0
+
+        func flush() {
+            guard !pendingGroup.isEmpty else {
+                return
+            }
+            let texts = pendingGroup.compactMap { block -> String? in
+                guard (block["type"] as? String) == "thinking",
+                      let text = block["text"] as? String,
+                      !text.isEmpty else {
+                    return nil
+                }
+                return text
+            }
+            if !texts.isEmpty {
+                result[groupIndex] = texts.joined(separator: "\n\n")
+            }
+            groupIndex += 1
+            pendingGroup.removeAll(keepingCapacity: true)
+        }
+
+        for block in blocks {
+            switch block["type"] as? String {
+            case "text":
+                if let text = block["text"] as? String, !text.isEmpty {
+                    flush()
+                }
+            case "thinking", "tool":
+                pendingGroup.append(block)
+            default:
+                break
+            }
+        }
+        flush()
+        return result
+    }
+
+    static func thinkingSource(in blocks: [[String: Any]], groupIndex: Int) -> String? {
+        return self.thinkingSourcesByGroup(in: blocks)[groupIndex]
+    }
+
+    private static func makeThinkingTranslateBar(
+        turn: Int,
+        rowIndex: Int,
+        groupIndex: Int,
+        active: ThinkingLang,
+        zh: Bool
+    ) -> Api.PageBlock {
+        let options: [(lang: ThinkingLang, label: String)] = [
+            (.original, zh ? "原文" : "Original"),
+            (.zh, "中文"),
+            (.en, "EN"),
+        ]
+        let buttons: [Api.RichText] = options.map { option in
+            let isActive = option.lang == active
+            let payload = "opt:\(turn):\(rowIndex):\(groupIndex):\(option.lang.rawValue)"
+            let style: Api.RichButtonStyle? = isActive ? .richButtonStyle(.init(flags: 1 << 0)) : nil
+            return .textButton(.init(
+                flags: isActive ? (1 << 0) : 0,
+                text: .textPlain(.init(text: option.label)),
+                type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data(payload.utf8)))),
+                style: style
+            ))
+        }
+        return .pageBlockParagraph(.init(text: .textConcat(.init(texts: buttons))))
+    }
+
+    private static func statusCardBlock(for group: [[String: Any]], running: Bool, groupIndex: Int = 0, thinkingContext: ThinkingContext? = nil) -> Api.PageBlock? {
         let zh = self.isChinese
         var thinkingTexts: [String] = []
         var toolBlocks: [[String: Any]] = []
@@ -510,8 +580,32 @@ enum TelegramRich {
                 inside.append(self.makeStepParagraph(title: step.title, status: step.status))
             }
         }
-        for text in thinkingTexts {
-            inside.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: text)))))))
+        if !thinkingTexts.isEmpty {
+            let display = thinkingContext?.overrides[groupIndex]
+            let activeMode = display?.mode ?? .original
+            if let ctx = thinkingContext {
+                inside.append(self.makeThinkingTranslateBar(
+                    turn: ctx.turn,
+                    rowIndex: ctx.rowIndex,
+                    groupIndex: groupIndex,
+                    active: activeMode,
+                    zh: zh
+                ))
+            }
+            if activeMode != .original, let translated = display?.translatedText, !translated.isEmpty {
+                let rawParagraphs = translated
+                    .components(separatedBy: "\n\n")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let paragraphs = rawParagraphs.isEmpty ? [translated] : rawParagraphs
+                for text in paragraphs {
+                    inside.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: text)))))))
+                }
+            } else {
+                for text in thinkingTexts {
+                    inside.append(.pageBlockParagraph(.init(text: .textItalic(.init(text: .textPlain(.init(text: text)))))))
+                }
+            }
         }
         for block in toolBlocks {
             let line = self.actionLine(for: block)
@@ -542,7 +636,11 @@ enum TelegramRich {
                 let countSuffix = zh ? " · \(toolBlocks.count) 步" : (toolBlocks.count == 1 ? " · 1 step" : " · \(toolBlocks.count) steps")
                 toggleTitle += countSuffix
             }
-            cardBlocks.append(.pageBlockDetails(.init(flags: 0, blocks: inside, title: .textPlain(.init(text: toggleTitle)))))
+            let display = thinkingContext?.overrides[groupIndex]
+            let activeMode = display?.mode ?? .original
+            let keepOpen = (display?.keepExpanded == true) || activeMode != .original
+            let detailsFlags: Int32 = keepOpen ? (1 << 0) : 0
+            cardBlocks.append(.pageBlockDetails(.init(flags: detailsFlags, blocks: inside, title: .textPlain(.init(text: toggleTitle)))))
         } else {
             cardBlocks.append(.pageBlockParagraph(.init(text: .textPlain(.init(text: summaryResult.text)))))
         }
@@ -555,7 +653,7 @@ enum TelegramRich {
 
     /// What marks a reply's thinking and tool calls in the text Telegram is
     /// compared by, so a change of theirs is a change of the message.
-    static func digest(_ blocks: [[String: Any]], running: Bool = false) -> String {
+    static func digest(_ blocks: [[String: Any]], running: Bool = false, thinkingOverrides: [Int: ThinkingDisplay] = [:]) -> String {
         var result = running ? "\u{1}r1" : "\u{1}r0"
         var hasContent = false
         for block in blocks {
@@ -582,13 +680,21 @@ enum TelegramRich {
                 break
             }
         }
+        if !thinkingOverrides.isEmpty {
+            for idx in thinkingOverrides.keys.sorted() {
+                if let d = thinkingOverrides[idx] {
+                    hasContent = true
+                    result += "\u{1}tr\(idx):\(d.mode.rawValue):\(d.translatedText?.count ?? 0):\(d.keepExpanded ? 1 : 0)"
+                }
+            }
+        }
         return hasContent ? result : ""
     }
 
     /// A reply with its thinking and its tool calls, in the order they came:
     /// consecutive thinking and tool blocks render in a compact status card
     /// showing what is happening right now and a clean summary once finished.
-    static func format(_ markdown: String, blocks: [[String: Any]], running: Bool = false) -> Formatted {
+    static func format(_ markdown: String, blocks: [[String: Any]], running: Bool = false, thinkingContext: ThinkingContext? = nil) -> Formatted {
         guard blocks.contains(where: { ["thinking", "tool"].contains(($0["type"] as? String) ?? "") }), let context = self.context else {
             return self.format(markdown)
         }
@@ -605,14 +711,16 @@ enum TelegramRich {
 
         var pendingGroup: [[String: Any]] = []
         var pendingHasLastNonText = false
+        var groupIndex = 0
 
         func flushGroup() {
             guard !pendingGroup.isEmpty else {
                 return
             }
-            if let card = self.statusCardBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText) {
+            if let card = self.statusCardBlock(for: pendingGroup, running: activeAtEnd && pendingHasLastNonText, groupIndex: groupIndex, thinkingContext: thinkingContext) {
                 page.append(card)
             }
+            groupIndex += 1
             pendingGroup.removeAll(keepingCapacity: true)
             pendingHasLastNonText = false
         }

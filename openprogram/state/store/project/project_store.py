@@ -88,7 +88,9 @@ def projects_dir() -> Path:
 
 
 def _registry_path() -> Path:
-    return projects_dir() / "projects.json"
+    # A lookup must not create the folder: only a write does.
+    from openprogram.state.paths import get_state_dir
+    return Path(get_state_dir()) / "projects" / "projects.json"
 
 
 # Project record
@@ -603,6 +605,7 @@ def _write_registry(reg: dict[str, dict]) -> None:
     """Publish the whole registry by rename so a reader never sees half of it."""
     global _snapshot
     p = _registry_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:

@@ -222,7 +222,7 @@ def security_posture_summary() -> dict:
     """Summarize the live instance's control-plane, sandbox, and rule posture."""
     from openprogram.runtime.permissions.modes import global_default_permission
     from openprogram.state.sandbox import settings as sandbox_settings
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     from openprogram.state.paths import get_state_dir
 
     cfg = read_config() or {}

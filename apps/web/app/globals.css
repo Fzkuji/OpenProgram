@@ -12,12 +12,10 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* Inter Variable — loaded locally so the font picker's "Inter" option
-   actually resolves (was a CSS reference to an uninstalled family).
-   Inter has the high x-height we need to match Claude's Anthropic Sans
-   visual weight in the user-menu footer and other UI text. */
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+/* All four bundled Latin variable faces (Google Sans Flex, Google Sans Code,
+   Inter, JetBrains Mono) load through next/font/local in app/fonts.ts with
+   <link rel="preload"> and `display: block`, avoiding duplicate CSS @font-face
+   chunks on initial load. */
 
 @import "./styles/design/tailwind.css";
 @import "./styles/design/index.css";

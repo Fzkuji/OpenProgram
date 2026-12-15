@@ -49,7 +49,7 @@ CHECK_EVERY_S = 5.0
 
 def _config_number(key: str, default: float) -> float:
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         value = (user_config.read_config().get("agent") or {}).get(key)
         if value in (None, "") or isinstance(value, bool):
             return default

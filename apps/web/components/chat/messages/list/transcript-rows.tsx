@@ -86,12 +86,15 @@ export function TranscriptRows({
   for (const id of ids) {
     if (embedded) nodes.push(<MessageRow key={keyOf(id)} id={id} />);
     else nodes.push(
-      liveRows && chatKey ? (
+      // One row component at every length: a transcript that crosses the
+      // recycling threshold (40 rows) keeps its rows mounted instead of
+      // remounting all of them, which redrew every message at once.
+      chatKey ? (
         <RecyclableRow
           key={keyOf(id)}
           id={id}
           chatKey={chatKey}
-          live={liveRows.has(id)}
+          live={liveRows ? liveRows.has(id) : true}
           onMeasured={onMeasured ?? noop}
         />
       ) : (

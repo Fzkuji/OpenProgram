@@ -70,8 +70,8 @@
 <table class="stack">
 <thead><tr><th scope="col">Stored value</th><th scope="col">Label</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>Everything well-formed runs</td></tr>
-<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>Free calls run; the rest go to model review. Review errors fail closed; 3 consecutive or 20 total blocks fall back to a card if someone can approve.</td></tr>
+<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>Everything well-formed runs. What the taint firewall would ask about runs too; what it denies is denied.</td></tr>
+<tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>Free calls run. <code translate="no">tools.auto_mode_review</code> = <code translate="no">rules</code> (default), no model call: high-risk asks (<code translate="no">AUTO_HIGH_RISK</code>), an edit outside the working directories asks (<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>), the rest runs (<code translate="no">AUTO_RULES</code>). <code translate="no">model</code>: the rest are reviewed. Review errors fail closed; 3 consecutive or 20 total blocks fall back to a card if someone can approve. After suspicious input a fetch, or a shell command that only fetches, is reviewed; a shell command that sends something out and a send on the person's behalf ask.</td></tr>
 <tr><th scope="row"><code translate="no">ask</code></th><td>Manual</td><td>Free calls run; the rest ask. App access asks on first touch and can be allowed for the conversation.</td></tr>
 <tr><th scope="row"><code translate="no">plan</code></th><td>Plan</td><td>As Manual, and tools marked <code translate="no">unsafe_in</code> plan are refused and hidden</td></tr>
 <tr><th scope="row"><code translate="no">acceptEdits</code></th><td>Accept edits</td><td>Unused option, still valid so stored conversations keep working</td></tr>

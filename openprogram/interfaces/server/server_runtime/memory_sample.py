@@ -136,17 +136,35 @@ def _describe(holder: Any, held: Any) -> str:
     return f"{type(holder).__module__}.{type(holder).__qualname__}"
 
 
-def _holder_of(obj: Any, objects_ids: set[int], depth: int = 4) -> list[str]:
-    """The chain of tracked objects that holds ``obj``, nearest first."""
-    chain = []
+def _holder_chains(starts: list[Any], objects: list[Any], depth: int = 4) -> dict[int, list[str]]:
+    """For each of ``starts``, the chain of tracked objects that holds it,
+    nearest first. Each level is one pass over the heap for every object
+    still sought: asking ``gc.get_referrers`` per object scans the heap each
+    time, which on a large Worker took minutes."""
+    chains: dict[int, list[str]] = {id(obj): [] for obj in starts}
+    # id of an object whose holder is sought -> (the object, the starts it leads to)
+    seeking: dict[int, tuple[Any, list[int]]] = {id(obj): (obj, [id(obj)]) for obj in starts}
     for _ in range(depth):
-        holder = next((h for h in gc.get_referrers(obj)
-                       if id(h) in objects_ids and not isinstance(h, types.FrameType)), None)
-        if holder is None:
+        if not seeking:
             break
-        chain.append(_describe(holder, obj))
-        obj = holder
-    return chain
+        holders: dict[int, Any] = {}
+        for holder in objects:
+            if isinstance(holder, types.FrameType):
+                continue
+            for held in gc.get_referents(holder):
+                key = id(held)
+                if key in seeking and key not in holders:
+                    holders[key] = holder
+        following: dict[int, tuple[Any, list[int]]] = {}
+        for key, (obj, start_ids) in seeking.items():
+            holder = holders.get(key)
+            if holder is None:
+                continue
+            for start in start_ids:
+                chains[start].append(_describe(holder, obj))
+            following.setdefault(id(holder), (holder, []))[1].extend(start_ids)
+        seeking = following
+    return chains
 
 
 def _strings(objects: list) -> list[str]:
@@ -166,12 +184,13 @@ def _strings(objects: list) -> list[str]:
                 # collector, so it is reached only through what holds it.
                 pending.append((value, (*path, value)))
     total = sum(size for size, _ in best.values())
-    ids = {id(obj) for obj in objects}
+    largest = sorted(best.values(), key=lambda item: item[0], reverse=True)[:400]
+    held_by = _holder_chains(list({id(path[0]): path[0] for _, path in largest}.values()), objects)
     chains: collections.Counter[str] = collections.Counter()
     counts: collections.Counter[str] = collections.Counter()
-    for size, path in sorted(best.values(), key=lambda item: item[0], reverse=True)[:400]:
+    for size, path in largest:
         inner = [_describe(path[i], path[i + 1]) for i in range(len(path) - 2, -1, -1)]
-        chain = " < ".join([*inner, *_holder_of(path[0], ids)])
+        chain = " < ".join([*inner, *held_by[id(path[0])]])
         chains[chain] += size
         counts[chain] += 1
     lines = [f"{_megabytes(total)} in {len(best)} strings of 50,000 characters or more, by what holds them:"]

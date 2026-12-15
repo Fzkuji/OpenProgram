@@ -230,7 +230,7 @@ def _chart_value(value: Any, depth: int = 0) -> Any:
 
 
 def _owned(event: Mapping[str, Any]) -> dict[str, Any]:
-    """The task the call was made for, when its reply stamped one (``state/task_blocks.py``)."""
+    """The task the call was made for, when its reply stamped one (``state/messages/task_blocks.py``)."""
     task = event.get("task")
     return {"task": task} if task else {}
 
@@ -545,7 +545,7 @@ def _revision(index: Any, source: _Source, reads: ExecutionReads) -> str:
 
 def _task_owners(reply: Any) -> dict[str, str]:
     """Each call of the reply that was made for a task, by its call id.
-    The reply's stored blocks carry the stamp (``state/task_blocks.py``)."""
+    The reply's stored blocks carry the stamp (``state/messages/task_blocks.py``)."""
     extra = _metadata(reply).get("extra")
     if isinstance(extra, str):
         try:

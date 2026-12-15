@@ -1006,6 +1006,13 @@ class RelationalStore:
                             )
                             if transient:
                                 _mark_broken_pooled_conn(conn)
+                            else:
+                                # The connection goes back to the pool: whatever BEGIN left
+                                # open is rolled back first.
+                                try:
+                                    conn.execute("ROLLBACK")
+                                except Exception:
+                                    _log.debug("rollback after failed BEGIN failed", exc_info=True)
                             try:
                                 cm.__exit__(type(exc), exc, exc.__traceback__)
                             except Exception:

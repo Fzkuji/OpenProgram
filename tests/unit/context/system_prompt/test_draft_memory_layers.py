@@ -19,7 +19,7 @@ def env(tmp_path, monkeypatch):
     import openprogram.runtime.context.token_accounting.tokens as tokens
     import openprogram.state.paths as paths
     import openprogram.programs as programs
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.state.memory import store
     from openprogram.state.memory.project_layer import project_memory_root
     from openprogram.state.store.project import project_store

@@ -63,7 +63,7 @@ export function setSessionTranscriptView(sessionId: string, view: TranscriptView
 
 function subscribe(onChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
-  const onStorage = (event: StorageEvent) => { if (event.key === KEY) { cached = null; onChange(); } };
+  const onStorage = (event: StorageEvent) => { if (event.key === KEY || event.key === null) { cached = null; onChange(); } };
   window.addEventListener(EVENT, onChange);
   window.addEventListener("storage", onStorage);
   return () => { window.removeEventListener(EVENT, onChange); window.removeEventListener("storage", onStorage); };

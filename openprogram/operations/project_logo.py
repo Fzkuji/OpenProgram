@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
-from openprogram.state import config as state_config
+from openprogram.state.user import config as state_config
 from openprogram.state.paths import get_config_path, get_state_dir
 from openprogram.state.store.project import project_store
 
@@ -111,9 +111,10 @@ def generating_project_ids() -> list[str]:
         return sorted(_in_flight)
 
 
-_CAPABILITIES_CACHE_TTL_SECONDS = 5.0
+_CAPABILITIES_CACHE_TTL_SECONDS = 60.0
 _capabilities_lock = threading.Lock()
 _capabilities_cache: tuple[tuple, float, dict[str, Any]] | None = None
+_capabilities_inflight: dict[tuple, threading.Event] = {}
 
 
 def _path_mtime_key(path: Path) -> tuple[int, int] | None:
@@ -124,8 +125,31 @@ def _path_mtime_key(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _compute_logo_capabilities() -> dict[str, Any]:
+    from openprogram.models.gateway import image_models
+
+    models = available_image_models()
+    # When the default gateway helpers are active, image_models() already places
+    # the default drawer first, avoiding a second full media_models("image") scan.
+    if (
+        available_image_models.__module__ == __name__
+        and default_image_model.__module__ == __name__
+        and image_models.image_models.__module__ == "openprogram.models.gateway.image_models"
+        and image_models.drawer.__module__ == "openprogram.models.gateway.image_models"
+    ):
+        default_model = str(models[0]["id"]) if models else ""
+    else:
+        default_model = default_image_model()
+    return {
+        "available": bool(default_model),
+        "default_model": default_model,
+        "models": models,
+        "auto_generate": auto_generate_enabled(),
+    }
+
+
 def logo_capabilities_summary() -> dict[str, Any]:
-    """Return logo capability metadata, coalescing concurrent lookups."""
+    """Return logo capability metadata with single-flight coalescing and no lock held during I/O."""
     from openprogram.models.gateway import image_models
 
     global _capabilities_cache
@@ -139,20 +163,50 @@ def logo_capabilities_summary() -> dict[str, Any]:
         id(image_models.image_models),
     )
     now = time.monotonic()
+    wait_event: threading.Event | None = None
+    own_event: threading.Event | None = None
     with _capabilities_lock:
         cached = _capabilities_cache
         if cached is not None and cached[0] == key and now < cached[1]:
             base = dict(cached[2])
         else:
-            models = available_image_models()
-            default_model = default_image_model()
-            base = {
-                "available": bool(default_model),
-                "default_model": default_model,
-                "models": models,
-                "auto_generate": auto_generate_enabled(),
-            }
-            _capabilities_cache = (key, time.monotonic() + _CAPABILITIES_CACHE_TTL_SECONDS, base)
+            existing = _capabilities_inflight.get(key)
+            if existing is not None:
+                if cached is not None and cached[0] == key:
+                    # Stale-while-revalidate: return cached value without piling up threads.
+                    base = dict(cached[2])
+                else:
+                    wait_event = existing
+                    base = None
+            else:
+                own_event = threading.Event()
+                _capabilities_inflight[key] = own_event
+                base = None
+
+    if base is None:
+        if wait_event is not None:
+            wait_event.wait(timeout=15.0)
+            with _capabilities_lock:
+                cached = _capabilities_cache
+                if cached is not None and cached[0] == key:
+                    base = dict(cached[2])
+            if base is None:
+                base = _compute_logo_capabilities()
+        else:
+            assert own_event is not None
+            try:
+                base = _compute_logo_capabilities()
+                with _capabilities_lock:
+                    _capabilities_cache = (
+                        key,
+                        time.monotonic() + _CAPABILITIES_CACHE_TTL_SECONDS,
+                        base,
+                    )
+            finally:
+                with _capabilities_lock:
+                    if _capabilities_inflight.get(key) is own_event:
+                        _capabilities_inflight.pop(key, None)
+                own_event.set()
     return {
         **base,
         "generating": generating_project_ids(),

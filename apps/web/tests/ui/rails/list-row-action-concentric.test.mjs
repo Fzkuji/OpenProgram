@@ -35,8 +35,13 @@ test('list-row.css defines concentric action classes and focus/open title-fade r
   );
   assert.match(
     listRowCss,
-    /\.group:hover \.title-fade,\s*\.group:focus-within \.title-fade,\s*\.group:has\(\[data-state="open"\]\) \.title-fade/,
+    /\.group:hover \.title-fade,\s*\.group:focus-within \.title-fade,\s*\.group\[data-menu-open\] \.title-fade/,
   );
+  // A :has() here costs every DOM change on the page a restyle; the rows
+  // mark their open menu themselves.
+  assert.doesNotMatch(listRowCss.replace(/\/\*[\s\S]*?\*\//g, ""), /:has\(/);
+  assert.match(read('components/sidebar/sessions/conv-item.tsx'), /data-menu-open=\{menuOpen \? "" : undefined\}/);
+  assert.match(read('components/sidebar/sessions/project-group-header.tsx'), /data-menu-open=\{menuOpen \? "" : undefined\}/);
 });
 
 test('sidebar row trailing actions use shared concentric classes and 22px action size', () => {

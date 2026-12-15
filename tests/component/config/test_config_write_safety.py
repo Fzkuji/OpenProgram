@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 from openprogram.state.settings import set_setting
 
 
@@ -94,7 +94,7 @@ def test_provider_update_waits_to_read_and_preserves_concurrent_api_key(
             """
 import sys, time
 from pathlib import Path
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 ready, release = map(Path, sys.argv[1:])
 def update(config):
     ready.write_text('ready')
@@ -117,7 +117,7 @@ user_config.update_config(update)
             """
 import sys, time
 from pathlib import Path
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 from openprogram.models.providers.catalog.last_used import record_last_used_model
 read_started, update_started, release = map(Path, sys.argv[1:])
 real_read = user_config.read_config
@@ -199,7 +199,7 @@ def test_two_process_custom_provider_creates_preserve_both_providers(
     script = """
 import sys, time
 from pathlib import Path
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 from openprogram.models.providers.settings.storage import create_custom_provider
 name = sys.argv[1]
 ready, release = map(Path, sys.argv[2:])

@@ -33,6 +33,11 @@
   display: flex;
   justify-content: flex-end;   /* default: right (user) */
   margin-top: 4px;
+  /* The row is as tall with only a timestamp (a reply still streaming, the
+     "Thinking…" indicator) as with its buttons, so a reply finishing does
+     not grow by the difference. */
+  min-height: var(--ui-button-h-xs);
+  align-items: center;
 }
 .message.assistant .message-actions-footer {
   justify-content: flex-start; /* assistant: bottom-left */

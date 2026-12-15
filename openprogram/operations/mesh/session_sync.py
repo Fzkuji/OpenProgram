@@ -189,7 +189,7 @@ def export_session_to_mesh(
         )
         if dag_meta is not None:
             dag_payload = json.dumps({"role": role, **dag_meta}, ensure_ascii=False, separators=(",", ":"))
-            st.crdt_put(_DAG_CRDT_NS, f"{sid}:{msg_id}", dag_payload)
+            st.put_crdt(_DAG_CRDT_NS, f"{sid}:{msg_id}", dag_payload)
         if created:
             exported += 1
     return {"session_id": sid, "exported": exported}
@@ -295,11 +295,11 @@ def hydrate_mesh_session_into_store(
     )
     dag_meta_by_msg_id: dict[str, dict[str, Any]] = {}
     with_prefix = f"{sid}:"
-    for entry in st.crdt_list(_DAG_CRDT_NS):
-        ekey = str(entry.get("key") or "")
-        if not ekey.startswith(with_prefix) or entry.get("deleted"):
+    for entry in st.list_crdt(_DAG_CRDT_NS):
+        ekey = entry.key
+        if not ekey.startswith(with_prefix) or entry.deleted:
             continue
-        raw_val = entry.get("value")
+        raw_val = entry.value
         if not isinstance(raw_val, str) or not raw_val.strip() or len(raw_val.encode("utf-8", errors="ignore")) > _MAX_DAG_META_BYTES:
             continue
         try:

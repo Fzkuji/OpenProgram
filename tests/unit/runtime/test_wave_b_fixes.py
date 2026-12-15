@@ -91,14 +91,20 @@ def test_harness_permission_modes_and_rules(tmp_path, monkeypatch):
         req_accept, tool="bash", arguments={"command": "pytest"}, kind="execute"
     ) == ("ask", "MODE_APPROVAL")
 
-    # 5. auto allows read-only calls and asks for side-effecting calls.
+    # 5. auto allows read-only and ordinary calls, and asks only about destructive ones.
     req_auto = SimpleNamespace(permission_mode="auto", permission_rules=None)
     assert evaluate_harness_permission(
         req_auto, tool="grep", arguments={"pattern": "foo"}, kind="search"
     ) == ("allow", "SAFE_READ")
     assert evaluate_harness_permission(
         req_auto, tool="write_file", arguments={"path": str(tmp_path / "x.txt")}, kind="edit"
-    ) == ("ask", "MODE_APPROVAL")
+    ) == ("allow", "AUTO_LOW_RISK")
+    assert evaluate_harness_permission(
+        req_auto, tool="bash", arguments={"command": "pytest -q"}, kind="execute"
+    ) == ("allow", "AUTO_LOW_RISK")
+    assert evaluate_harness_permission(
+        req_auto, tool="bash", arguments={"command": "rm -rf ~/"}, kind="execute"
+    ) == ("ask", "AUTO_HIGH_RISK")
 
 
 def test_cursor_and_antigravity_permission_helpers(monkeypatch):

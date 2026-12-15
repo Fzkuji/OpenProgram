@@ -3,7 +3,7 @@ import threading
 from types import SimpleNamespace
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.runtime.conversation.always_on import runtime, store
 from openprogram.runtime.agent_registry import manager
@@ -74,7 +74,7 @@ def _client(tmp_path, monkeypatch, *, running=False, initial_agent="main", runti
     monkeypatch.setattr(session_agent, "emit_ws_frame", lambda frame: frames.append(frame))
     app = FastAPI()
     session_agent.register(app)
-    return TestClient(app), db, live, pins, frames
+    return owner_client(app), db, live, pins, frames
 
 
 def test_switching_is_blocked_while_running_and_allowed_when_idle(tmp_path, monkeypatch) -> None:

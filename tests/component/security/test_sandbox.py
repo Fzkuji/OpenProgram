@@ -39,7 +39,7 @@ from openprogram.host.sandbox import (
 def cfg(monkeypatch):
     """A config the sandbox module reads, without touching the real one."""
     state: dict = {}
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: state)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: state)
     monkeypatch.setattr(
         sandbox, "_process_policy_override", sandbox._NO_PROCESS_POLICY,
     )

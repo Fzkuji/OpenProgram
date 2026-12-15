@@ -48,7 +48,7 @@ def _patch_model_resolution(
 def test_writer_defaults_to_the_chat_agents_model(monkeypatch):
     seen: list[str | None] = []
     _patch_model_resolution(monkeypatch, seen)
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
     from openprogram.state.memory import writing
 
@@ -60,7 +60,7 @@ def test_writer_defaults_to_the_chat_agents_model(monkeypatch):
 def test_an_organize_pass_writes_on_the_last_used_model(monkeypatch):
     seen: list[str | None] = []
     _patch_model_resolution(monkeypatch, seen, last_used=("chat", "last-model"))
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
     from openprogram.state.memory import writing
 
@@ -71,7 +71,7 @@ def test_an_organize_pass_writes_on_the_last_used_model(monkeypatch):
 def test_a_conversation_is_written_on_its_own_model(monkeypatch):
     seen: list[str | None] = []
     _patch_model_resolution(monkeypatch, seen, last_used=("chat", "last-model"))
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
     from openprogram.state.memory import writing
 
@@ -91,7 +91,7 @@ def test_the_writer_setting_wins_over_the_conversations_model(monkeypatch):
     seen: list[str | None] = []
     _patch_model_resolution(monkeypatch, seen)
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"writer": {"model": "other/model"}}},
     )
 
@@ -171,7 +171,7 @@ def test_writer_setting_overrides_only_the_model(monkeypatch):
     seen: list[str | None] = []
     _patch_model_resolution(monkeypatch, seen)
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"writer": {"model": "other/model"}}},
     )
 

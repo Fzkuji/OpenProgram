@@ -38,9 +38,10 @@ def test_frame_replay_buffer_sequences_eviction_and_filtering():
     assert res_exact.truncated is False
     assert [e.seq for e in res_exact.entries] == [2, 3, 4]
 
-    # Filter by session_ids + principal_id keeps matching session + global/unscoped frames.
+    # Filter by session_ids + principal_id keeps only that session's frames: a session-filtered
+    # stream fails closed on frames that name no session (the global frame 3).
     res_s1 = buf.replay_since(after_seq=1, session_ids={"s1"}, principal_id="p1")
-    assert [e.seq for e in res_s1.entries] == [3, 4]
+    assert [e.seq for e in res_s1.entries] == [4]
 
     # Default principal_id=None fails closed against principal-scoped frames
     res_unscoped = buf.replay_since(after_seq=1)

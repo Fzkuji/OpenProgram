@@ -44,7 +44,7 @@ OWNER = {
 def setup(tmp_path, monkeypatch):
     """Personal memory, a registered project, and switchable layer settings."""
     import openprogram.state.paths as paths
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.runtime.execution import run_control as execution_run_control
     from openprogram.state.memory import store
     from openprogram.state.store.project import project_store

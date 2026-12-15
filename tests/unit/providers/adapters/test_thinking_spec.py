@@ -10,14 +10,18 @@ import pytest
 
 from openprogram.models.providers.settings import cache_spec
 from openprogram.models.providers.settings.thinking_spec import (
+    apply_thinking_fields,
+    derive_thinking_fields,
     derive_thinking_levels,
     get_default_effort,
     get_model_variant,
     get_thinking_spec,
     invalidate_cache,
     normalize_reasoning_level,
+    thinks_on_its_own,
     translate_reasoning,
 )
+from openprogram.models.providers.types import Model
 
 
 @pytest.fixture(autouse=True)
@@ -67,9 +71,11 @@ def test_translate_anthropic_effort():
 
 
 def test_translate_google_budget():
-    val = translate_reasoning("google", "gemini-3-pro", "high")
+    val = translate_reasoning("google", "gemini-2.5-pro", "high")
     assert val == 24576
     assert isinstance(val, int)
+    # Gemini 3 takes a thinking level instead of a budget.
+    assert translate_reasoning("google", "gemini-3-pro", "high") == "high"
 
 
 def test_translate_openai_codex_direct_pass():
@@ -152,3 +158,33 @@ def test_reads_from_provider_json():
     assert get_thinking_spec("anthropic")["wire_format"] == "effort_string"
     assert cache_spec.get_cache_spec("anthropic")["mode"] == "explicit"
 
+
+def test_minimax_thinks_on_its_own():
+    # Measured: a budget, an effort and no thinking field at all give MiniMax
+    # the same thinking, so it offers no levels and nothing is sent.
+    for pid in ("minimax", "minimax-cn", "minimax-cn-coding-plan", "minimax-coding-plan"):
+        assert thinks_on_its_own(pid)
+        assert derive_thinking_fields(pid, "MiniMax-M4", True) == ([], None, None)
+        assert translate_reasoning(pid, "MiniMax-M4", "high") is None
+        assert translate_reasoning(pid, "MiniMax-M4", "off") is None
+    assert not thinks_on_its_own("anthropic")
+
+
+def test_a_coding_plan_without_a_directory_reads_its_region_sibling():
+    assert get_thinking_spec("minimax-cn-coding-plan") is get_thinking_spec("minimax-cn")
+    assert get_thinking_spec("nonexistent-coding-plan").get("_fallback") is True
+
+
+def test_saved_levels_go_for_a_provider_that_thinks_on_its_own():
+    def model(provider, model_id, levels, default):
+        return Model(id=model_id, name=model_id, api="anthropic-messages", provider=provider,
+                     base_url="https://example.invalid/anthropic", reasoning=True,
+                     thinking_levels=levels, default_thinking_level=default)
+    models = {
+        "minimax": model("minimax-cn-coding-plan", "MiniMax-M4", ["low", "medium", "high"], "medium"),
+        "claude": model("anthropic", "claude-opus-4-6", ["low", "high"], "high"),
+    }
+    apply_thinking_fields(models)
+    assert models["minimax"].thinking_levels == []
+    assert models["minimax"].default_thinking_level is None
+    assert models["claude"].thinking_levels == ["low", "high"]

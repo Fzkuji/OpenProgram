@@ -30,7 +30,7 @@ def explicit_web_port() -> tuple[int, str] | None:
         except ValueError:
             pass
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         ui = read_config().get("ui") or {}
         if ui.get("web_port"):
             return int(ui["web_port"]), "ui.web_port"

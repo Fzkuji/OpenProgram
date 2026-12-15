@@ -6,7 +6,7 @@ import subprocess
 import time
 
 from openprogram.host._platform.process_ownership import ProcessTreeOwner
-from openprogram.host.cancellation import CancelledError, check_cancelled
+from openprogram.host.cancellation import Cancelled, check_cancelled
 from openprogram.host.backend.base import decode_maybe
 
 
@@ -22,7 +22,7 @@ def run_command(
     """Collect an owned process tree, preserving bounded timeout/cleanup behavior."""
     try:
         check_cancelled()
-    except CancelledError:
+    except Cancelled:
         return subprocess.CompletedProcess(
             args, -1, "", "[cancelled before process start]"
         )
@@ -82,7 +82,7 @@ def run_command(
                 if drain_error.stderr is not None
                 else getattr(exc, "stderr", None)
             )
-        if isinstance(exc, CancelledError) and terminated and drained:
+        if isinstance(exc, Cancelled) and terminated and drained:
             return subprocess.CompletedProcess(
                 args,
                 proc.returncode or -1,

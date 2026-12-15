@@ -679,7 +679,7 @@ def _run_turn_core(
                 and data.get("session_id") in (None, session_key)
                 and _own_turn(data.get("msg_id"))):
             if ev_type == "text":
-                from openprogram.state.reply_text import stream_text
+                from openprogram.state.messages.reply_text import stream_text
                 streamer.feed(stream_text(ev))
             elif ev_type == "tool_use":
                 streamer.flush(response_ended=not ev.get("provider_executed"))
@@ -1020,7 +1020,7 @@ class _BlockStreamer:
     def _emit(self, length: int) -> None:
         chunk = self.streamed[self.sent_upto:self.sent_upto + length]
         self.sent_upto += length
-        from openprogram.state.attachment_markers import strip_markers
+        from openprogram.state.messages.attachment_markers import strip_markers
         text = strip_markers(chunk).strip()
         if text:
             self.send(text)
@@ -1070,7 +1070,7 @@ class _BlockStreamer:
         """最终回复里还没发出去的部分, 含发送时扣下的附件标记."""
         if not self.sent_any:
             return reply_text
-        from openprogram.state.attachment_markers import find_markers
+        from openprogram.state.messages.attachment_markers import find_markers
         sent = self.streamed[:self.sent_upto].strip()
         held = [marker for marker, _name, _path in find_markers(sent)]
         body = reply_text
@@ -1106,7 +1106,7 @@ def _deliver_outbound_files(
       没这回事.
     * 传失败 (网络 / 太大 / 凭据) — 同样改写成一句说明, 并落日志.
     """
-    from openprogram.state.attachment_markers import find_markers
+    from openprogram.state.messages.attachment_markers import find_markers
     markers = find_markers(reply_text)
     if not markers:
         return reply_text

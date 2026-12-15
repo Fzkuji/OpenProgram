@@ -87,7 +87,7 @@ import {
 } from "@/lib/access/system-access-wait-state";
 import {
   clearPendingFirstAck,
-  clearPendingUserText,
+  rejectPendingUserText,
   getPendingUserMessageId,
   hasPendingFirstAck,
   hasPendingUserText,
@@ -95,8 +95,9 @@ import {
 import { frameNamesPendingSend, markSendNotSent, settleSendsOnDisconnect } from "@/lib/net/ws/unacked-sends";
 import { handleAppActivity, useAppActivity } from "@/lib/chat/run/app-activity";
 
-/** Release only a chat turn rejected before chat_ack. The composer owns the
- * draft and attachments, so this intentionally never invokes ACK cleanup. */
+/** Release only a chat turn rejected before chat_ack. The ACK cleanup never
+ * runs; the reject callback does, giving the composer back the draft and
+ * files it handed over when the socket took the frame. */
 export function releaseChatOperationError(
   data?: Record<string, unknown>,
 ): boolean {
@@ -106,8 +107,10 @@ export function releaseChatOperationError(
   if (!hasPendingUserText(sid) && !hasPendingFirstAck(sid)) return false;
   if (!frameNamesPendingSend(sid, data)) return false;
   markSendNotSent(sid, getPendingUserMessageId(sid), typeof data.code === "string" ? data.code : undefined);
-  clearPendingUserText(sid);
+  rejectPendingUserText(sid);
   clearPendingFirstAck(sid);
+  // The refused send gets no ack, so a Stop pressed on it has nothing left to stop.
+  delete runtimeState._optimisticStops[sid];
   const task = useSessionStore.getState().runningTasks[sid];
   if (task && !task.execution_id && !task.msg_id) {
     useSessionStore.getState().setRunningTaskFor(sid, null, "always");
@@ -1160,6 +1163,18 @@ export function useWS(): void {
           include_archived: false,
           limit: 150,
         }));
+        // A run's step ("Compacting context…") ends with a frame of its
+        // own, which a socket that was down may have missed: the step is
+        // dropped here. A compaction still going then reads as an ordinary
+        // running turn until it ends.
+        {
+          const store = useSessionStore.getState();
+          for (const [sid, task] of Object.entries(store.runningTasks)) {
+            if (!task?.phase || task.op_kind === "compact") continue;
+            const { phase: _phase, ...rest } = task;
+            store.setRunningTaskFor(sid, rest, "never");
+          }
+        }
         // Turns already going announced themselves before this socket
         // opened: ask which conversations run (the `running_sessions` case).
         socket?.send(JSON.stringify({ action: "get_running_sessions" }));

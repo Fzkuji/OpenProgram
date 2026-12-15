@@ -201,13 +201,13 @@ class AntigravityTurn:
 
     def _text(self, note: Optional[str], *, has_pictures: bool = False) -> str:
         from openprogram.runtime.harnesses.permissions import plan_mode_prefix
-        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         raw_text = format_for_outside(
             self.req.user_text or "",
             strip_images=has_pictures and self.via != AGY,
         )
-        text = render_outside_input(self.req, raw_text)
+        text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         if self.via == AGY:
             images = [a for a in getattr(self.req, "attachments", None) or []
                       if isinstance(a, dict) and a.get("type") == "image"]
@@ -338,7 +338,7 @@ class AntigravityTurn:
                 self._remember(db, seen=finished)
             for mark in marked:
                 handoff.leave_running(mark)
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _follow(self, cid: str, before: int) -> None:
@@ -374,7 +374,8 @@ class AntigravityTurn:
                 continue
             step = steps[index]
             if not whole and step.get("status") not in (None, "DONE", "ERROR", "CANCELED", "CANCELLED"):
-                break  # being written: read whole once done, and the ones after it then
+                if not antigravity.is_background_handoff(step):
+                    break  # being written: read whole once done, and the ones after it then
             shown.add(index)
             if self._step(index, step):
                 return True
@@ -510,7 +511,7 @@ class AntigravityTurn:
             if agy.signs_in(message):
                 raise _signed_out(self.model_id)
             raise _failure(message.strip().splitlines()[0] if not denied else message.strip())
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         if response and response not in reply_text(self.blocks):
             self._add_text("text", response)
         if denied:

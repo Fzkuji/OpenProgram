@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 
 def test_api_tools_dynamic_module_grouping():
@@ -10,7 +10,7 @@ def test_api_tools_dynamic_module_grouping():
 
     app = FastAPI()
     register(app)
-    client = TestClient(app, base_url="http://127.0.0.1")
+    client = owner_client(app)
     resp = client.get("/api/tools")
     assert resp.status_code == 200
     by_name = {row["name"]: row["group"] for row in resp.json()}

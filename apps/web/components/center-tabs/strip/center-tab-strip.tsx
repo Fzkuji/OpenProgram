@@ -80,6 +80,11 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
 
   const groups = useCenterTabs((s) => s.groups);
   const activeId = useCenterTabs((s) => s.activeId);
+  // The tab a click picked, lit in the click's own frame; the switch itself
+  // follows once that frame is painted (use-tab-lifecycle.ts). Everything the
+  // strip draws as active reads this; what the tabs do reads the store.
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const shownActiveId = pickedId ?? activeId;
 
   const [focusedTabId, setFocusedTabId] = useState<string | null>(activeId);
   const [dragAnnouncement, setDragAnnouncement] = useState("");
@@ -191,6 +196,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     cancelDrag: () => cancelDragRef.current(),
     activeId,
     setFocusedTabId,
+    showActive: setPickedId,
     freezeWidthsForMouseClose,
     releaseFrozenWidths,
   });
@@ -322,8 +328,8 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
     const availableWidth = availableWidthRef.current;
     const activeIndex = stripEntries.findIndex((entry) =>
       entry.kind === "group"
-        ? entry.group.memberIds.includes(activeId ?? "")
-        : entry.tabId === activeId,
+        ? entry.group.memberIds.includes(shownActiveId ?? "")
+        : entry.tabId === shownActiveId,
     );
     const activeIsCompound =
       activeIndex >= 0 && stripEntries[activeIndex]?.kind === "group";
@@ -380,7 +386,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
 
   useLayoutEffect(() => {
     syncStripLayout(false);
-  }, [stripEntries, activeId, phone]);
+  }, [stripEntries, shownActiveId, phone]);
 
   useEffect(() => {
     const strip = stripRef.current;
@@ -499,7 +505,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
                 key={entry.id}
                 group={entry.group}
                 tabs={tabs}
-                activeId={activeId}
+                activeId={shownActiveId}
                 focusedTabId={stripFocusId ?? null}
                 closingIds={closingIds}
                 onActivate={onTabClickFromPointer}
@@ -519,7 +525,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
             <TabItem
               key={entry.id}
               tab={tab}
-              active={tab.id === activeId}
+              active={tab.id === shownActiveId}
               tabStop={tab.id === stripFocusId}
               enter={enteringIds.has(tab.id)}
               closing={closingIds.has(tab.id)}
@@ -553,7 +559,7 @@ export const CenterTabStrip = memo(function CenterTabStrip() {
         <TabListMenu
           entries={stripEntries}
           tabs={tabs}
-          activeId={activeId}
+          activeId={shownActiveId}
           getOverflowEntryIds={overflowSource.get}
           subscribeOverflow={overflowSource.subscribe}
           overflowBadgeRef={overflowBadgeRef}

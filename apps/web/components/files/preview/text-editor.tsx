@@ -1,5 +1,9 @@
 "use client";
 
+import { CaseSensitive, Replace, ReplaceAll } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { FindBar, ToolbarButton, ToolbarSeparator } from "./toolbar/preview-toolbar";
+import toolbarStyles from "./toolbar/preview-toolbar.module.css";
 import { useMemo, useRef, useState } from "react";
 import { fileExtension } from "@/lib/documents/file-formats";
 import { useTranslation } from "@/lib/i18n";
@@ -150,50 +154,24 @@ export function EditorArea({
       }}
     >
       {findOpen ? (
-        <div className={`${previewStyles.controls} flex`}>
-          <div className={`${previewStyles.subtoolbar} w-full`}>
-            <input
-              ref={findInputRef}
-              autoFocus
-              value={findQuery}
-              onChange={(event) => setFindQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") { event.preventDefault(); findNext(event.shiftKey); }
-                if (event.key === "Escape") { event.preventDefault(); closeFind(); }
-              }}
-              placeholder={text("Find…", "查找…")}
-              aria-label={text("Find in file", "在文件中查找")}
-              className="w-36"
-            />
-            {findQuery ? (
-              <span className={previewStyles.meta}>
-                {text(`${matchCount} matches`, `${matchCount} 处`)}
-              </span>
-            ) : null}
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <button type="button" onClick={() => findNext(true)}>{text("Prev", "上一个")}</button>
-              <button type="button" onClick={() => findNext(false)}>{text("Next", "下一个")}</button>
-            </div>
-            <span className={previewStyles.sep} aria-hidden="true" />
-            <input
-              value={replaceQuery}
+        <FindBar inputRef={findInputRef} value={findQuery} onChange={setFindQuery} placeholder={text("Find in file", "在文件中查找")}
+          count={findQuery ? { total: matchCount } : null}
+          onNext={() => findNext(false)} onPrevious={() => findNext(true)} onClose={closeFind}>
+          <ToolbarButton icon={CaseSensitive} label={text("Match case", "区分大小写")} pressed={matchCase} onClick={() => setMatchCase((v) => !v)} />
+          <ToolbarSeparator />
+          <span className={cn(toolbarStyles.field, "flex w-40 min-w-24 shrink items-center gap-1.5 px-2")}>
+            <Replace size={14} aria-hidden="true" />
+            <input data-slot="toolbar-input" value={replaceQuery} className="min-w-0 flex-1"
               onChange={(event) => setReplaceQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (event.key === "Enter") { event.preventDefault(); replaceOne(); }
                 if (event.key === "Escape") { event.preventDefault(); closeFind(); }
               }}
-              placeholder={text("Replace…", "替换…")}
-              aria-label={text("Replace with", "替换为")}
-              className="w-32"
-            />
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <button type="button" onClick={replaceOne}>{text("Replace", "替换")}</button>
-              <button type="button" onClick={replaceAll}>{text("All", "全部")}</button>
-            </div>
-            <span className="flex-1" />
-            <button type="button" aria-pressed={matchCase} onClick={() => setMatchCase((v) => !v)}>Aa</button>
-            <button type="button" aria-label={text("Close find", "关闭查找")} onClick={closeFind}>×</button>
-          </div>
-        </div>
+              placeholder={text("Replace", "替换为")} aria-label={text("Replace with", "替换为")} />
+          </span>
+          <ToolbarButton icon={Replace} label={text("Replace", "替换")} onClick={replaceOne} />
+          <ToolbarButton icon={ReplaceAll} label={text("Replace all", "全部替换")} onClick={replaceAll} />
+        </FindBar>
       ) : null}
       <div className={styles.editorWrap}>
         <div ref={gutterRef} className={styles.editorGutter} aria-hidden="true">

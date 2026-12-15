@@ -99,11 +99,11 @@ class CallScope:
         if not self.record:
             return False
         from . import state as f
-        from openprogram.host.cancellation import CancelledError
+        from openprogram.host.cancellation import Cancelled
         from ..durable_steps import FunctionSuspended
         if isinstance(exc, FunctionSuspended):
             self.status = 'paused'
-        elif isinstance(exc, (asyncio.CancelledError, CancelledError)):
+        elif isinstance(exc, (asyncio.CancelledError, Cancelled)):
             self.status, self.error = 'cancelled', 'Cancelled by user'
         elif exc is not None:
             self.status, self.error = 'error', str(exc)

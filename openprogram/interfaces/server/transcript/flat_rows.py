@@ -21,7 +21,7 @@ def _text(row: dict) -> str:
     content = row.get("content")
     if isinstance(content, str) and content:
         return content
-    from openprogram.state.reply_text import reply_text
+    from openprogram.state.messages.reply_text import reply_text
     return reply_text(block for block in row.get("blocks") or () if isinstance(block, dict))
 
 

@@ -2,14 +2,14 @@
 <meta name="description" content="The single atomic entry point for changing config.json, the two locks behind it, and who uses it.">
 <h1>Config write safety</h1>
 <p><code translate="no">config.json</code> is one file mutated from several surfaces and processes. Without a lock over the whole read-modify-write, the later writer discards the earlier one.</p>
-<pre translate="no"><code>from openprogram.state.config import update_config
+<pre translate="no"><code>from openprogram.state.user.config import update_config
 
 def mutate(cfg):
     cfg["ui"]["web_port"] = 8101
 
 result = update_config(mutate)          # returns the resulting config
 update_config(mutate, expected_revision=revision)  # with a revision check</code></pre>
-<p class="note"><code translate="no">openprogram.state.config.update_config</code> is the only correct way to change part of the config. Writes back with mode <code translate="no">0o600</code>. The caller never holds a config dict across the lock boundary. <code translate="no">read_config</code> and <code translate="no">write_config</code> stay for read-only access and full replacement; a bare pair of them races.</p>
+<p class="note"><code translate="no">openprogram.state.user.config.update_config</code> is the only correct way to change part of the config. Writes back with mode <code translate="no">0o600</code>. The caller never holds a config dict across the lock boundary. <code translate="no">read_config</code> and <code translate="no">write_config</code> stay for read-only access and full replacement; a bare pair of them races.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Lock</th><th scope="col">Covers</th></tr></thead>
 <tbody>
@@ -25,7 +25,7 @@ update_config(mutate, expected_revision=revision)  # with a revision check</code
 <tbody>
 <tr><th scope="row"><code translate="no">settings.set_setting</code></th><td>TUI <code translate="no">/config</code>, web Model Services → Behavior and General → Web server, <code translate="no">openprogram config</code>; <code translate="no">_set_at</code> and <code translate="no">tools.disabled</code> branches</td></tr>
 <tr><th scope="row"><code translate="no">routes/settings/config.py</code></th><td>Web API-key merge and delete</td></tr>
-<tr><th scope="row"><code translate="no">state/preferences.py</code></th><td><code translate="no">set_ui_ports</code>, <code translate="no">write_search_default_provider</code></td></tr>
+<tr><th scope="row"><code translate="no">state/user/preferences.py</code></th><td><code translate="no">set_ui_ports</code>, <code translate="no">write_search_default_provider</code></td></tr>
 <tr><th scope="row"><code translate="no">interfaces/cli/setup_sections/sections.py</code></th><td><code translate="no">openprogram setup</code> wizard</td></tr>
 <tr><th scope="row"><code translate="no">models/providers/settings/storage.py</code></th><td>Providers section</td></tr>
 <tr><th scope="row"><code translate="no">models/providers/catalog/last_used.py</code>, <code translate="no">host/machines</code>, <code translate="no">models/providers/recording</code></th><td>Last model, machines, recordings</td></tr>

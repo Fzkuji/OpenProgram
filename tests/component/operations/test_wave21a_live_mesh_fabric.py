@@ -368,15 +368,15 @@ def test_wave21a_port_tunnel_presence_lease_dlp_clipboard_revocation_and_sdk_par
 
                 sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
                 sdk._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
-                pairs = await sdk.mesh_sync_pairs()
+                pairs = await sdk.mesh.sync_pairs.list()
                 assert isinstance(pairs, list)
-                pres = await sdk.mesh_presence_update("sess-collab", node_id="node-a", active_file="main.py", follow_mode=True)
+                pres = await sdk.mesh.presence.update("sess-collab", node_id="node-a", active_file="main.py", follow_mode=True)
                 assert pres["devices"]
-                got_pres = await sdk.mesh_presence_get("sess-collab")
+                got_pres = await sdk.mesh.presence.get("sess-collab")
                 assert any(d["node_id"] == "node-a" for d in got_pres)
-                tuns = await sdk.mesh_tunnels()
+                tuns = await sdk.mesh.tunnels.list()
                 assert any(t["tunnel_id"] == tid for t in tuns)
-                clip_sdk = await sdk.mesh_clipboard_push("hello unified os")
+                clip_sdk = await sdk.mesh.push_clipboard("hello unified os")
                 assert clip_sdk["clipboard"]["text"] == "hello unified os"
 
             asyncio.run(_verify_sdk())

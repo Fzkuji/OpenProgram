@@ -790,7 +790,7 @@ def test_room_list_writes_wait_for_the_cross_process_lock(
     import threading
 
     from openprogram.interfaces.channels.inbound import _room
-    from openprogram.state.private_files import _private_file_lock
+    from openprogram.state.files.private import _private_file_lock
 
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
@@ -816,7 +816,7 @@ def test_an_inbound_turn_uploads_only_what_it_recorded(
     from types import SimpleNamespace
 
     from openprogram.interfaces.channels.delivery._transport import SendResult
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
 
     uploaded: list[str] = []
 

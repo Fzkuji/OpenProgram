@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 import pytest
 
 from openprogram.interfaces.server.routes import chat as chat_routes
@@ -21,7 +22,7 @@ def _clear_thinking_cache():
 def _client() -> TestClient:
     app = FastAPI()
     chat_routes.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_resolve_target_lang_auto():

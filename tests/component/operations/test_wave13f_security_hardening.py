@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import sqlite3
 import tarfile
 import urllib.request
 
@@ -154,14 +156,21 @@ def test_saml_hardening_xorg_acs_origin_rotation_and_backup_redaction(tmp_path, 
         store = SAMLConfigStore(state_dir=state)
         store.put_config(cfg_a)
 
-        # 1) signing_secret is encrypted at rest and redacted from default backups
-        raw_json = (state / "identity" / "saml_configs.json").read_text(encoding="utf-8")
+        # 1) signing_secret is encrypted at rest and redacted from default backups.
+        # The configs live in identity/saml_configs.sqlite, one JSON payload per org;
+        # read together they have the layout of the legacy saml_configs.json.
+        with sqlite3.connect(state / "identity" / "saml_configs.sqlite") as conn:
+            stored = {org: json.loads(payload) for org, payload in conn.execute("SELECT org_id, payload_json FROM saml_configs")}
+        raw_json = json.dumps(stored, sort_keys=True)
+        assert stored["org-a"]["signing_secret"]
         assert "super-secret-saml-hmac" not in raw_json
         assert store.get_config("org-a").signing_secret == "super-secret-saml-hmac"
 
         archive = create_backup(include_credentials=False, label="saml-test")
         with tarfile.open(archive, "r:gz") as tf:
             names = tf.getnames()
+            assert "identity/saml_configs.sqlite" in names
+            assert b"super-secret-saml-hmac" not in tf.extractfile("identity/saml_configs.sqlite").read()
             if "identity/saml_configs.json" in names:
                 backed = tf.extractfile("identity/saml_configs.json").read().decode("utf-8")
                 assert "super-secret-saml-hmac" not in backed

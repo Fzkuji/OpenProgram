@@ -289,7 +289,6 @@ export default function QuickEntryOverlayPage() {
             {appContext && (
               <span
                 className="inline-flex h-(--ui-button-h-xs) max-w-[360px] items-center gap-[6px] rounded-md bg-bg-input pl-[8px] pr-[2px] text-fs-xs text-text-primary shadow-raised"
-                title={contextLabel}
               >
                 <SolarIcon name="monitor" size={14} className="text-text-secondary shrink-0" />
                 <span className="truncate">{contextLabel}</span>

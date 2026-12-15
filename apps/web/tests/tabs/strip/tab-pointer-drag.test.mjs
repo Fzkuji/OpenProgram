@@ -44,6 +44,9 @@ const { useCanvasOverview } = await import("../../../lib/tabs/canvas/canvas-over
 
 const web = (id) => ({ id: `w:${id}`, kind: "web", title: id.toUpperCase(), url: `https://${id}.test/` });
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const { afterNextPaint } = await import("../../../lib/nav/after-paint.ts");
+/** A click switches to its tab once the frame that lights it is painted. */
+const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 const TAB = 100;
 const SLOT = TAB + STRIP_GAP;
 
@@ -135,6 +138,7 @@ describe("press", () => {
     assert.equal(entry("w:b").hasAttribute("data-pointer-drag"), false, "movement under the threshold is not a drag");
     await release(52, 20);
     await view.act(async () => entry("w:b").click());
+    await view.act(painted);
     assert.deepEqual(calls, [["prepare", ["w:b"]], ["cancel", "token"]]);
     assert.equal(dragCoordinator.current(), null);
     assert.equal(useCenterTabs.getState().activeId, "w:b");

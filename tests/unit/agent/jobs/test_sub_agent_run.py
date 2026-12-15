@@ -321,7 +321,7 @@ def test_spawn_without_pick_leaves_model_to_profile(parent_store,
 
 def test_a_sub_agent_with_no_parent_turn_uses_the_default(parent_store, fake_dispatcher, monkeypatch):
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import _execute_agent_turn
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     _execute_agent_turn(session_id="p1", prompt="go", agent_id="main", branch_from="a1")
     assert fake_dispatcher["calls"][-1]["permission_mode"] == "auto"
 

@@ -97,13 +97,18 @@ class TokenCounter:
             "resolution": resolution,
             "fallback_encoding": fallback_encoding,
             "fallback_reason": fallback_reason,
+            "disallowed_special": [],
             "provider_exact": False,
             "counting_note": (
                 "Local tiktoken count used for an enforceable experiment budget; "
                 "it is not a provider-reported exact count."
             ),
         }
-        return cls(identity=identity, encoder=encoding.encode, decoder=encoding.decode)
+        return cls(
+            identity=identity,
+            encoder=lambda text: list(encoding.encode(text, disallowed_special=())),
+            decoder=encoding.decode,
+        )
 
     @classmethod
     def from_identity(cls, identity: Mapping[str, Any]) -> TokenCounter:

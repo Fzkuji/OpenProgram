@@ -469,7 +469,7 @@ def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
 
 def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
     if hooks_config is None:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         hooks_config = user_config.read_config().get("hooks") or {}
 
     count = 0

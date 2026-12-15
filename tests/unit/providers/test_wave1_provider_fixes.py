@@ -91,17 +91,19 @@ def test_google_reasoning_off_and_thinking_only_models():
     from openprogram.models.providers.adapters.google.google import _build_config
 
     ctx = Context(messages=[UserMessage(content="hi", timestamp=0)])
-    flash = _model("google", "gemini-2.5-flash", "google-generative-ai")
+    # These Gemini models all think; the catalog marks them reasoning-capable, and a model
+    # that is not gets no thinking config at all.
+    flash = _model("google", "gemini-2.5-flash", "google-generative-ai").model_copy(update={"reasoning": True})
     cfg_off = _build_config(flash, ctx, SimpleStreamOptions(reasoning="off"))
     assert cfg_off.thinking_config is not None
     assert cfg_off.thinking_config.thinking_budget == 0
 
     # Thinking-only models reject thinking_budget=0 with HTTP 400
-    pro25 = _model("google", "gemini-2.5-pro", "google-generative-ai")
+    pro25 = _model("google", "gemini-2.5-pro", "google-generative-ai").model_copy(update={"reasoning": True})
     cfg_pro = _build_config(pro25, ctx, SimpleStreamOptions(reasoning=None))
     assert cfg_pro.thinking_config is None
 
-    pro3 = _model("google", "gemini-3-pro-preview", "google-generative-ai")
+    pro3 = _model("google", "gemini-3-pro-preview", "google-generative-ai").model_copy(update={"reasoning": True})
     cfg_g3 = _build_config(pro3, ctx, SimpleStreamOptions(reasoning="off"))
     assert cfg_g3.thinking_config is None
 

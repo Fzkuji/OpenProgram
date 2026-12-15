@@ -24,6 +24,16 @@
 </table>
 <p class="note">未通过检查的写入既不改文件，也不改历史。</p>
 <p><strong>History</strong> 从新到旧列出版本并显示本地时间，选中查看增删行。<strong>Restore this version</strong> 先记录当前状态，再把恢复作为新提交，因此可以反悔。恢复保留有效的来源引用，并拒绝破坏其他 Memory 文档的链接。</p>
+<h2 id="when-memory-is-written">何时写入 Memory</h2>
+<table>
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">结果</th></tr></thead>
+<tbody>
+<tr><th scope="row">进行中的对话</th><td>上下文被压缩时写入。把 <code translate="no">memory.writer.trigger</code> 设为 <code translate="no">tokens</code>，则改为每积累 <code translate="no">memory.writer.trigger_tokens</code> 写一次。</td></tr>
+<tr><th scope="row">闲置的对话</th><td>闲置 <code translate="no">memory.writer.idle_minutes</code> 后写入，默认 360 分钟。</td></tr>
+<tr><th scope="row">从其他工具导入的对话</th><td>不写入，除非打开 <code translate="no">memory.writer.imported_sessions</code>。它们仍可作为对话阅读和搜索。</td></tr>
+<tr><th scope="row">整理</th><td>写入积累后和 03:00 运行，只在 Topic 有改动时运行。每份记忆每天最多用 <code translate="no">memory.organize.daily_tokens</code>，默认 300,000。</td></tr>
+</tbody>
+</table>
 <h2 id="when-automatic-writing-stops">自动写入停了的时候</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">自动修复</th></tr></thead>

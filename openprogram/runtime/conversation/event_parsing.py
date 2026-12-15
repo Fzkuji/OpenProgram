@@ -93,7 +93,7 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                           if args is not None else None,
                  "tool_call_id": getattr(ev, "tool_call_id", None)}
         if getattr(ev, "task_effect", None) is not None:
-            # The call's ``task_progress`` moved the reply (``state.task_blocks``).
+            # The call's ``task_progress`` moved the reply (``state.messages.task_blocks``).
             event["task_effect"] = ev.task_effect
         return {
             "type": "chat_response",
@@ -117,7 +117,7 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                                    "tool_call_id": getattr(ev, "tool_call_id", None),
                                    "mcp_app": app}},
             }
-        delta_text = stringify_tool_result(partial) if partial is not None else ""
+        delta_text = progress_text(partial)
         if not delta_text:
             return None
         return {
@@ -226,7 +226,7 @@ def extract_text(msg) -> str:
     call or reasoning came between are a blank line apart)."""
     if msg is None:
         return ""
-    from openprogram.state.reply_text import reply_text
+    from openprogram.state.messages.reply_text import reply_text
     return reply_text(getattr(msg, "content", None))
 
 
@@ -401,3 +401,21 @@ def stringify_tool_result(value) -> str:
         return json.dumps(value, default=str)
     except Exception:
         return str(value)
+
+
+def progress_text(partial) -> str:
+    """The output a tool's progress update carries: the text a Python tool
+    streamed, or the text blocks of a partial result. An update with no text
+    (a view, a details-only update) is not output, so unlike a final result
+    it never falls back to the object's repr."""
+    if isinstance(partial, str):
+        return partial
+    parts: list[str] = []
+    try:
+        for block in getattr(partial, "content", None) or ():
+            txt = getattr(block, "text", None)
+            if isinstance(txt, str) and txt:
+                parts.append(txt)
+    except TypeError:
+        return ""
+    return "\n".join(parts)

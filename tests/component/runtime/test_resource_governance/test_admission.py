@@ -149,7 +149,7 @@ def test_admission_rejects_spawn_beyond_durable_depth_without_persisting(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 1, "max_spawn_fanout": 8}},
     )
     ledger = UsageLedger(tmp_path / "usage.db")
@@ -180,7 +180,7 @@ def test_fanout_admission_is_atomic_for_24_threads(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 0, "max_spawn_fanout": 5}},
     )
     ledger = UsageLedger(tmp_path / "usage.db")
@@ -221,7 +221,7 @@ def test_fanout_admission_is_atomic_for_24_threads(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 0, "max_spawn_fanout": 5}},
     )
     resolved = resolve_resource_limits(ResourceLimits(), scheduler_capacity=32)
@@ -261,7 +261,7 @@ def test_idempotent_admission_does_not_spend_fanout_twice(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 0, "max_spawn_fanout": 1}},
     )
     ledger = UsageLedger(tmp_path / "usage.db")
@@ -300,7 +300,7 @@ def test_fanout_is_keyed_by_caller_session_across_target_sessions(
     tmp_path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"max_spawn_depth": 0, "max_spawn_fanout": 1}},
     )
     governor = ResourceGovernor(UsageLedger(tmp_path / "usage.db"))

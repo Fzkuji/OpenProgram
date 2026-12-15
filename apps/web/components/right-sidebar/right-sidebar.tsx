@@ -167,6 +167,13 @@ export const RightSidebar = memo(function RightSidebar() {
   const lastTreeProjectId = useRef<string | null>(null);
   if (onChatRoute) lastTreeProjectId.current = routedProjectId;
   const treeProjectId = onChatRoute ? routedProjectId : lastTreeProjectId.current;
+  // A conversation just opened resolves its project for a moment, and the
+  // tree of the one before is not shown meanwhile. It stays mounted, hidden
+  // and idle: put away for that moment and brought back with the same
+  // project, it was built again whole (every node of the tree, on every
+  // switch whose route commits before the project resolves).
+  const resolvingFrom = onChatRoute && activeTab?.kind !== "file" && currentProject === undefined && !treeProjectId
+    ? shownProject.current.projectId : null;
   const folderHere = useMachines((s) =>
     !currentProject || currentProject.id !== treeProjectId || projectFolderHere(currentProject, s.items),
   );
@@ -321,15 +328,15 @@ export const RightSidebar = memo(function RightSidebar() {
           open (`active`). */}
       <div className="right-view-host rail-open-only rail-open-width">
         {/* Files view — the default: a plain project file tree. */}
-        <div className="right-view" data-view={VIEW_FILES}>
+        <div className="right-view" data-view={VIEW_FILES} style={resolvingFrom ? { contentVisibility: "hidden" } : undefined}>
           {treeProjectId && !folderHere ? (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}
             >
               {text("This project's files live on its remote machine.", "该项目的文件夹位于远程机器上。")}
             </div>
-          ) : treeProjectId ? (
-            profiled("FileTree", <FileTree projectId={treeProjectId} active={open && visible && view === VIEW_FILES} />)
+          ) : treeProjectId || resolvingFrom ? (
+            profiled("FileTree", <FileTree projectId={(treeProjectId || resolvingFrom)!} active={!!treeProjectId && open && visible && view === VIEW_FILES} />)
           ) : (
             <div
               style={{ padding: 16, fontSize: "var(--right-panel-meta-size, var(--fs-sm))", color: "var(--text-secondary)" }}

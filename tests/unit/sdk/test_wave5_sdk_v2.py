@@ -20,7 +20,7 @@ from openprogram.interfaces.sdk import (
     TurnResult,
 )
 from openprogram.interfaces.sdk.connection import Connection, Endpoint
-from openprogram.interfaces.sdk.middleware import normalize_response_format
+from openprogram.interfaces.sdk.middleware import response_format_payload
 from openprogram.state.follow_up_session import Session as StateSession
 
 
@@ -86,11 +86,13 @@ def test_top_level_lazy_exports_preserve_internal_session():
     assert openprogram.AsyncOpenProgram is AsyncOpenProgram
     assert openprogram.AsyncSession is AsyncSession
     assert openprogram.SDKMiddleware is SDKMiddleware
-    assert openprogram.Session is StateSession
+    with pytest.warns(DeprecationWarning, match='follow_up_session'):
+        assert openprogram.Session is StateSession
+    assert 'Session' not in openprogram.__all__
 
 
-def test_normalize_response_format_supports_pydantic_model():
-    wire, cls = normalize_response_format(_OutputSchema)
+def test_response_format_payload_supports_pydantic_model():
+    wire, cls = response_format_payload(_OutputSchema)
     assert cls is _OutputSchema
     assert wire["type"] == "json_schema"
     assert wire["name"] == "_OutputSchema"
@@ -263,7 +265,7 @@ def test_turn_and_session_lifecycle_helpers(monkeypatch):
         monkeypatch.setattr(client, "_connected", lambda: asyncio.sleep(0, result=conn))
 
         assert (await client.health())["version"] == "1.6.1"
-        replay = await client.replay_execution("exec-1", after_sequence=4)
+        replay = await client.executions.list_events("exec-1", after_sequence=4)
         assert replay["execution_id"] == "exec-1"
 
         session = client.session("s1")

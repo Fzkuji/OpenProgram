@@ -635,7 +635,7 @@ def _settle_managed_version(port: int) -> None:
     try:
         moved = undo.reconcile_manual_move(runtime.layout, runtime.version, tell=owner_notice.tell)
         if moved is not None:
-            worker_print(f"version: adopted {moved.version} as the local line")
+            worker_print(f"version: adopted {moved.version}")
     except Exception as exc:  # noqa: BLE001
         worker_print(f"version move could not be adopted: {exc}")
     try:
@@ -656,6 +656,41 @@ _STOP_POLL_SECONDS = 0.25
 #: Windows a lock wait does not return for Ctrl-C, so it wakes every second
 #: to let the interrupt through.
 _STOP_WAKE_SECONDS = 1.0 if sys.platform == "win32" else 300.0
+
+
+#: SIGBREAK is Ctrl-Break in a Windows console; it exists only there.
+_STOP_SIGNALS = ("SIGTERM", "SIGBREAK")
+
+
+def _set_stop_signals(handler) -> None:
+    for name in _STOP_SIGNALS:
+        number = getattr(_signal, name, None)
+        if number is None:
+            continue
+        try:
+            _signal.signal(number, handler)
+        except (ValueError, OSError):
+            pass
+
+
+def _ignore_stop_signals() -> None:
+    # A handler that does nothing, not SIG_IGN: a child process inherits that.
+    _set_stop_signals(lambda _signum, _frame: None)
+
+
+def _stop_on_signals() -> None:
+    """The first stop signal raises ``KeyboardInterrupt``; later ones do nothing.
+
+    ``launchctl`` and ``worker stop`` can both send one. The second used to
+    raise out of the shutdown itself, up to closing the search index at exit.
+    A shutdown that hangs is ended by the sender's SIGKILL.
+    """
+
+    def stop(_signum, _frame):
+        _ignore_stop_signals()
+        raise KeyboardInterrupt
+
+    _set_stop_signals(stop)
 
 
 def _wait_for_stop(wait=None) -> None:
@@ -1116,18 +1151,7 @@ def run_foreground() -> int:
 
     threading.Thread(target=_warm_providers, daemon=True, name="provider-warmup").start()
 
-    def _on_sigterm(_signum, _frame):
-        raise KeyboardInterrupt
-
-    # SIGBREAK is Ctrl-Break in a Windows console; it exists only there.
-    for _name in ("SIGTERM", "SIGBREAK"):
-        _number = getattr(_signal, _name, None)
-        if _number is None:
-            continue
-        try:
-            _signal.signal(_number, _on_sigterm)
-        except (ValueError, OSError):
-            pass
+    _stop_on_signals()
 
     try:
         # Block until asked to stop — webui server runs on its own
@@ -1136,6 +1160,7 @@ def run_foreground() -> int:
         # (worker can keep running with just webui though, so don't exit).
         _wait_for_stop()
     except KeyboardInterrupt:
+        _ignore_stop_signals()  # a stop request file raises this with no signal sent yet
         print()
         worker_print("stopping...")
         drain_summary = drain_active_work(default_timeout_s=3.0, fleet_worker_id=fleet_worker_id)

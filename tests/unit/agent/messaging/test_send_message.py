@@ -264,7 +264,7 @@ def test_message_budget_refuses(parent_turn, monkeypatch):
         set_chain_messages, _chain_messages,
     )
     from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"agent": {"max_messages": 8}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"agent": {"max_messages": 8}})
     tok = set_chain_messages(8)
     try:
         with pytest.raises(Refused) as refused:

@@ -8,12 +8,17 @@
   padding: 16px 24px;
   max-width: 100%;
   animation: msgAppear 0.3s ease forwards;
+  /* A reply row that takes the "Thinking…" indicator's place goes on from
+     where the indicator was (message-rows.tsx sets the delay). */
+  animation-delay: var(--appear-delay, 0ms);
   position: relative;
 }
 
 @keyframes msgAppear {
   from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  /* none, not translateY(0): a kept transform makes the row a containing
+     block for fixed-position children. */
+  to { opacity: 1; transform: none; }
 }
 
 /* Three message roles render with three distinct surfaces so the
@@ -58,6 +63,7 @@
   margin-right: 0;
   text-align: left;
   color: var(--text-bright);
+  font-variation-settings: normal;
 }
 .message.user:not(.is-editing) .message-content:hover {
   box-shadow: var(--composer-shadow-focus);
@@ -122,7 +128,7 @@
 }
 
 .message.assistant {
-  --reply-gap: 22px;
+  --reply-gap: 14px;
   background: transparent;          /* no bubble — assistant text flows on the left */
 }
 /* Transcript turns run edge to edge in the column, so assistant text and
@@ -260,8 +266,10 @@
   margin: 0;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 0.867em;
-  line-height: 1.55;
+  font-variation-settings: normal;
+  font-feature-settings: normal;
+  font-size: var(--fs-chat);
+  line-height: 1.5;
   color: var(--text-primary);
   text-autospace: no-autospace;
   white-space: pre-wrap;
@@ -269,36 +277,33 @@
 }
 
 .message-content code {
-  font-family: var(--font-mono);
-  font-size: 0.875em;
+  font-family: inherit;
+  font-feature-settings: "zero" 0;
+  font-size: 1em;
   text-autospace: no-autospace;
-  /* Cool periwinkle-blue inline code on a translucent navy-tinted pill,
-     distinct from brighter --md-link links so agent prose carries clear
-     colour hierarchy without enlarging line height. */
+  /* Near-white faint blue wash in light mode, soft cool blue in dark,
+     sharing the same unified sans family as prose. */
   background: var(--md-code-bg);
   border: 0;
   color: var(--md-code-ink);
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
   /* Inline code is one unbroken token by nature (paths, identifiers) —
      let it wrap rather than widen the column. `pre code` opts back out
      via the rule below, since the <pre> scrolls instead. */
   overflow-wrap: anywhere;
 }
-.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; overflow-wrap: inherit; }
+.message-content pre code { background: none; border: 0; color: inherit; padding: 0; font-size: inherit; font-family: inherit; font-variation-settings: normal; font-feature-settings: normal; overflow-wrap: inherit; }
 
 /* Fenced code block chrome (lib/chat/markdown/code-card.ts):
-   distinct elevated dark / calm light surface, sticky header bar with
+   high-contrast Antigravity card, sticky header bar with
    language + Wrap / Copy controls, and default horizontal scrolling. */
 .md-rendered .md-code {
   position: relative;
-  --md-code-card-bg: light-dark(
-    color-mix(in srgb, var(--bg-secondary) 60%, var(--bg-primary)),
-    color-mix(in srgb, var(--bg-tertiary) 62%, var(--bg-primary))
-  );
+  --md-code-card-bg: var(--md-code-card-surface);
   background: var(--md-code-card-bg);
-  border: 0.5px solid color-mix(in srgb, var(--text-bright) 7%, transparent);
-  border-radius: var(--radius-xl);
+  border: 1px solid var(--md-code-card-border);
+  border-radius: var(--radius-lg);
   overflow: clip;
 }
 .md-rendered .md-code pre {
@@ -306,11 +311,13 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 8px 16px 16px;
+  padding: 10px 14px 12px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  line-height: 1.625;
+  font-variation-settings: normal;
+  font-feature-settings: normal;
+  font-size: var(--fs-chat);
+  line-height: 1.5;
   color: var(--text-primary);
   tab-size: 2;
   text-autospace: no-autospace;
@@ -338,8 +345,8 @@
   justify-content: space-between;
   min-height: 30px;
   padding: 4px 8px 4px 14px;
-  background: color-mix(in srgb, var(--text-bright) 2.5%, var(--md-code-card-bg));
-  border-bottom: 0.5px solid color-mix(in srgb, var(--text-bright) 5%, transparent);
+  background: var(--md-code-head-surface);
+  border-bottom: 1px solid var(--md-code-card-border);
   font-family: var(--font-sans);
   font-size: var(--fs-xs);
   color: var(--text-muted);
@@ -423,7 +430,14 @@
    half a gap higher above and a third of one tighter below. */
 .message.assistant .message-content {
   color: color-mix(in srgb, var(--text-bright) 78%, var(--text-primary));
-  line-height: 1.6;
+  line-height: 1.5;
+}
+:is(html[data-font="system"], html:not([data-font])) .message.assistant .message-content {
+  font-weight: var(--fw-chat);
+}
+html[data-font="google-sans"] .message.assistant .message-content {
+  font-variant-ligatures: no-contextual;
+  font-variation-settings: "ROND" 0, "slnt" 0, "wdth" 92;
 }
 .message-content .md-rendered {
   display: grid;
@@ -452,18 +466,18 @@
 .message-content .callout-content > :last-child { margin-bottom: 0; }
 .message-content :is(blockquote, li, .callout-content) :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 4px; }
 .message-content :is(blockquote, li, .callout-content) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
-.message-content ul, .message-content ol { padding-left: 32px; }
-.message-content li { padding-left: 8px; }
-.message-content li + li { margin-top: 4px; }
+.message-content ul, .message-content ol { padding-left: 20px; }
+.message-content li { padding-left: 2px; }
+.message-content li + li { margin-top: 3px; }
 /* Tailwind preflight strips list markers; chat markdown needs them back. */
-.message-content ul { list-style: disc; }
-.message-content ol { list-style: decimal; }
-.message-content ul ul { list-style: disc; }
-.message-content ul ul ul { list-style: square; }
-.message-content li::marker { color: var(--text-secondary); }
-.message-content ul > li::marker { font-size: 0.7em; }
+.message-content ul { list-style-type: disc; }
+.message-content ol { list-style-type: decimal; }
+.message-content ul ul { list-style-type: disc; }
+.message-content ul ul ul { list-style-type: square; }
+.message-content li::marker { color: var(--text-primary); }
+.message-content ul > li::marker { font-size: 0.9em; }
 .message-content li { margin: 0; }
-.message-content li > :is(ul, ol) { margin: 4px 0 0; }
+.message-content li > :is(ul, ol) { margin: 3px 0 0; padding-left: 18px; }
 /* A task item's checkbox stands where its bullet would, the text in line
    with the other items' (as on GitHub and in the Claude app). */
 .message-content li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
@@ -477,13 +491,15 @@
   color: var(--text-muted);
   text-decoration: line-through;
 }
-/* Headings, the Claude app's: bold (Tailwind's preflight drops it) at
-   22 / 18 / 16 / 16 / 14 / 14px. They were rem, which the 14px root
-   shrank to 19.25 / 15.75 / 14px. */
-.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 700; line-height: 1.4; }
-.message-content h1 { font-size: var(--fs-lg); }
-.message-content h2 { font-size: var(--fs-title); }
-.message-content :is(h3, h4) { font-size: var(--fs-md); }
+/* Headings, Antigravity restrained tier: semibold (600) at
+   18 / 16 / 15 / 15 / 14 / 14px for a calmer hierarchy. */
+.message-content :is(h1, h2, h3, h4, h5, h6) { color: var(--text-bright); font-weight: 600; line-height: 1.38; }
+html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3) {
+  font-variation-settings: "ROND" 20, "slnt" 0, "wdth" 100;
+}
+.message-content h1 { font-size: var(--fs-title); letter-spacing: -0.012em; }
+.message-content h2 { font-size: var(--fs-md); letter-spacing: -0.008em; }
+.message-content :is(h3, h4) { font-size: var(--fs-chat); }
 .message-content :is(h5, h6) { font-size: var(--fs-base); }
 .message-content a[href],
 .message-content a.md-file-link {
@@ -518,7 +534,7 @@
 .message-citation:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .message-citation-index { flex: none; color: var(--text-muted); }
 .message-citation-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.message-content blockquote { margin: 0 0 0 8px; border-left: 4px solid color-mix(in srgb, var(--text-bright) 10%, transparent); padding: 0 0 0 16px; color: var(--text-secondary); }
+.message-content blockquote { margin: 0; border-left: 3px solid var(--md-quote-border); padding: 0 0 0 12px; color: var(--text-secondary); }
 .message-content hr { margin: 0 6px; border: 0; border-top: 0.5px solid var(--border); }
 /* Tables, the Codex app's: the full column wide, a hairline under each
    row (a firmer one under the header, none under the last row), no grid
@@ -531,8 +547,8 @@
   border-collapse: separate;
   border-spacing: 0;
   margin: 0;
-  font-size: var(--fs-xs);
-  line-height: 1.71429;
+  font-size: var(--fs-chat);
+  line-height: 1.5;
 }
 /* With no rule on top, a table's visible top is its header text, inside
    the cell padding; it gives that back (and, with no rule under the last
@@ -543,18 +559,18 @@
 .message-content th, .message-content td {
   border: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--text-bright) 9%, transparent);
-  padding: 10px 8px;
+  padding: 7px 8px;
   text-align: start;
   /* The table scrolls, so cells keep their natural width instead of
      inheriting the bubble's mid-token breaking. */
   overflow-wrap: normal;
 }
 .message-content th {
-  padding-block: 8px;
+  padding-block: 6px;
   background: transparent;
   color: var(--text-bright);
   font-weight: 600;
-  line-height: 1.125rem;
+  line-height: 1.35;
   border-bottom-color: color-mix(in srgb, var(--text-bright) 16%, transparent);
   /* A squeezed column never breaks a CJK heading between its characters
      ("宽表" stacked one per line); it still breaks at spaces. */
@@ -565,17 +581,9 @@
 .message-content tbody tr:last-child td { border-bottom: 0; }
 .message-content :is(th, td)[align="center"] { text-align: center; }
 .message-content :is(th, td)[align="right"] { text-align: end; }
-/* Code in a cell is Codex's quiet chip, in the text's own colour, and
-   keeps whole (breaking it anywhere let the column shrink to a few
-   letters). */
+/* Keep inline code in table cells visually identical to prose inline code,
+   only preventing mid-letter breaks inside narrow columns. */
 .message-content :is(th, td) code {
-  color: inherit;
-  background: color-mix(in srgb, var(--text-bright) 5%, transparent);
-  border: 0;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-bright) 8%, transparent);
-  border-radius: var(--radius-xs);
-  padding: 1px 0.3rem;
-  font-weight: 500;
   overflow-wrap: normal;
 }
 /* Footnotes (marked-footnote): a small number in the text, and the notes
@@ -746,8 +754,13 @@
    code a surface that stands apart from the bubble's own surface. */
 .message.user .user-md { --reply-gap: 8px; }
 .message.user .user-md .md-code { background: var(--bg-primary); }
-.message.user .user-md code { background: color-mix(in srgb, var(--bg-primary) 70%, transparent); }
-.message.user .user-md .md-code code { background: none; }
+.message.user .user-md code {
+  color: inherit;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+}
+.message.user .user-md .md-code code { background: none; padding: 0; }
 
 /* The message that set a Goal opens with the Goal label in the accent ink;
    the objective follows on the same line and wraps as text does. Every

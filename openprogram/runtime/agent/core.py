@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import inspect
 import sys
-from functools import wraps
+import warnings
+from functools import partial, wraps
 from contextlib import contextmanager
 from typing import Any
 
@@ -11,15 +12,37 @@ from openprogram.runtime.context import Context
 
 _UNSET = object()
 
+# Class attributes that configure an Agent; a subclass sets them to values.
+_SETTINGS = frozenset({"model", "effort", "instructions", "context", "tools",
+                       "runtime", "method_options"})
+# Moved to ChatAgent (TurnOperations); kept on Agent, deprecated, for 1.x callers.
+_DEPRECATED_TURN_METHODS = frozenset({"run_turn", "resume_turn", "arun_turn", "aresume_turn"})
 
-from .turns.api import TurnOperations
 
-
-class Agent(TurnOperations):
+class Agent:
     """Configure model calls and automatically scope ordinary subclass methods.
 
     Context stores explicit named content. Each independent invocation owns a
     separate execution session. Methods are not registered as model tools.
+
+    A subclass's own methods share a namespace with the SDK's: defining
+    ``choose``, ``arun`` or ``from_spec`` (or, on a ``ChatAgent``, a turn
+    method) replaces the SDK's method, so it must be marked
+    ``@typing.override``; and the settings (``model``, ``tools``, ...) are
+    values, not methods. Both are checked when the subclass is defined.
+
+    ``tools`` is what the model may call. Left as ``None``, a script's call
+    has none, and a call inside the host (a conversation, a Program) has the
+    host's default set. Otherwise it is one of:
+
+    - the name of a tool set (``"default"``, ``"full"``, ...);
+    - ``[]``, for no tools;
+    - a list of registered tool names, Python functions, ``AgentTool`` objects
+      (from ``openprogram.mcp.connect``, say) and other Agents' methods.
+
+    A ``ChatAgent``'s turns are stored and may resume after a restart, so
+    their tools are names only: a function cannot be stored. ``run_turn``
+    refuses any other entry and says so.
     """
 
     model = None
@@ -29,6 +52,9 @@ class Agent(TurnOperations):
     tools = None
     runtime = None
     method_options = {}
+
+    # The SDK's own methods here (see the class docstring).
+    _sdk_entry_points = frozenset({"choose", "achoose", "arun", "from_spec"})
 
     def __init__(self, model=_UNSET, instructions=_UNSET, context=_UNSET,
                  tools=_UNSET, runtime=_UNSET, *, effort=_UNSET, **options):
@@ -41,11 +67,12 @@ class Agent(TurnOperations):
             raise TypeError("Agent context must be a Context or None.")
         if self.context is not None:
             self.context = self.context.derive()
-        from openprogram.runtime.agent.invoke import agent
+        from openprogram.runtime.agent.invoke import agent, warn_deprecated_tool_options
         allowed = set(inspect.signature(agent).parameters) - {"prompt"}
         unknown = set(options) - allowed
         if unknown:
             raise TypeError("Unsupported Agent options: " + ", ".join(sorted(unknown)))
+        warn_deprecated_tool_options(options, caller="Agent", stacklevel=2)
         self._options = dict(options)
         self._method_tools = {}
         from openprogram.runtime.agent.methods import register_agent_method
@@ -82,7 +109,9 @@ class Agent(TurnOperations):
                              excluded_call_ids=ambient.excluded_call_ids if ambient is not None else ())
 
     def _call_options(self, overrides):
+        from openprogram.runtime.agent.invoke import warn_deprecated_tool_options
         from openprogram.runtime.agent.runtime.shared import _current_agent_options
+        warn_deprecated_tool_options(overrides, caller="Agent", stacklevel=3)
         ambient = _current_agent_options.get()
         options = dict(ambient)
         configured = dict(self._options, model=self.model, effort=self.effort,
@@ -94,6 +123,10 @@ class Agent(TurnOperations):
                                  *(overrides.get("tools_deny") or [])]))
         if deny:
             options["tools_deny"] = deny
+        if isinstance(options.get("tools"), str):
+            # A toolset's name is the runtime's to resolve (it also narrows a
+            # saved profile's tools), so the methods' own exec calls see it too.
+            options["toolset"], options["tools"] = options["tools"], None
         if getattr(self, "_spec", None) is not None:
             from openprogram.runtime.agent import engine_link
             options["tools"] = engine_link.resolve_tools(self._spec.to_dict(),
@@ -110,7 +143,8 @@ class Agent(TurnOperations):
     def _record_turn(self, context, prompt, reply):
         target = self.context if context is _UNSET else context
         if isinstance(target, Context):
-            target.record_turn(prompt, reply)
+            from openprogram.runtime.context.content import record_turn
+            record_turn(target, prompt, reply)
 
     def __call__(self, prompt: str | list[dict], **overrides) -> Any:
         """Run one synchronous agent call with explicit option overrides."""
@@ -123,32 +157,70 @@ class Agent(TurnOperations):
         with _configuration_scope(self, context=context, instructions=instructions,
                                   runtime=overrides.get("runtime", _UNSET), request=True) as link, \
                 prepared_agent_call(), bind_site(site):
-            result = agent(prompt=prompt, **self._call_options(overrides))
+            with _reported_deprecations():
+                result = agent(prompt=prompt, **self._call_options(overrides))
             if link is not None:
                 link.output = result
         self._record_turn(context, prompt, result)
         return result
 
     def choose(self, prompt: str, options: dict[str, str], *, context=_UNSET,
-               model: str = "", effort: str = "", timeout_s: float | None = None) -> str:
-        """Return one supplied option ID without tools or automatic re-picking."""
-        if not isinstance(options, dict) or not options or any(
-            not isinstance(key, str) or not key.strip() or not isinstance(label, str)
-            for key, label in options.items()
-        ):
-            raise ValueError("Choice options must map non-empty string IDs to string labels.")
+               model: str | None = None, effort: str | None = None,
+               timeout_s: float | None = None) -> str:
+        """Pick one of ``options`` and return its ID.
+
+        ``options`` maps each option's ID to what it means. The model sees the
+        prompt and the options, with no tools, and answers with one ID; an
+        answer that names none is an error, not a second try. To have the pick
+        run what it picked, see ``agent(prompt, choices=...)`` (the model may
+        work first) and ``openprogram.runtime.agent.decision.make``.
+        """
         from openprogram.runtime.agent.invoke import llm
         from openprogram.runtime.agent.scopes.call import managed_function
-        from openprogram.runtime.agent.runtime.shared import (
-            _current_agent_options, _current_response_format, _current_model_call_budget,
-        )
         from openprogram.runtime.agent.scopes.site import bind_site
+        menu = _choice_menu(options)
         site = self._role_site(sys._getframe(1))
 
         def choose(prompt, **options):
             with bind_site(site):
                 return llm(prompt, **options)
 
+        with self._choice_scope(context) as link:
+            result = managed_function(choose, name="choose")(
+                prompt, choices=menu, model=model, effort=effort, timeout_s=timeout_s)
+            if link is not None:
+                link.output = result
+        self._record_turn(context, prompt, result)
+        return result
+
+    async def achoose(self, prompt: str, options: dict[str, str], *, context=_UNSET,
+                      model: str | None = None, effort: str | None = None,
+                      timeout_s: float | None = None) -> str:
+        """The awaitable ``choose``: the same options and result."""
+        from openprogram.runtime.agent.invoke import allm
+        from openprogram.runtime.agent.scopes.call import managed_function
+        from openprogram.runtime.agent.scopes.site import bind_site
+        menu = _choice_menu(options)
+        site = self._role_site(sys._getframe(1))
+
+        async def choose(prompt, **options):
+            with bind_site(site):
+                return await allm(prompt, **options)
+
+        with self._choice_scope(context) as link:
+            result = await managed_function(choose, name="choose")(
+                prompt, choices=menu, model=model, effort=effort, timeout_s=timeout_s)
+            if link is not None:
+                link.output = result
+        self._record_turn(context, prompt, result)
+        return result
+
+    @contextmanager
+    def _choice_scope(self, context):
+        """This Agent's configuration, minus tools and any output contract around it."""
+        from openprogram.runtime.agent.runtime.shared import (
+            _current_agent_options, _current_response_format, _current_model_call_budget,
+        )
         with _configuration_scope(self, context=context, request=True) as link:
             # A selection has its own output contract, independent of any
             # surrounding tool loop or structured-output repair defaults.
@@ -159,18 +231,11 @@ class Agent(TurnOperations):
             format_token = _current_response_format.set(None)
             budget_token = _current_model_call_budget.set(None)
             try:
-                result = managed_function(choose, name="choose")(
-                    prompt, choices={key: (key, label) for key, label in options.items()},
-                    model=model, effort=effort, timeout_s=timeout_s,
-                )
-                if link is not None:
-                    link.output = result
+                yield link
             finally:
                 _current_model_call_budget.reset(budget_token)
                 _current_response_format.reset(format_token)
                 _current_agent_options.reset(token)
-        self._record_turn(context, prompt, result)
-        return result
 
     async def arun(self, prompt: str | list[dict], **overrides) -> Any:
         """Run one asynchronous agent call with explicit option overrides."""
@@ -183,21 +248,49 @@ class Agent(TurnOperations):
         with _configuration_scope(self, context=context, instructions=instructions,
                                   runtime=overrides.get("runtime", _UNSET), request=True) as link, \
                 prepared_agent_call(), bind_site(site):
-            result = await agent_async(prompt, **self._call_options(overrides))
+            with _reported_deprecations():
+                result = await agent_async(prompt, **self._call_options(overrides))
             if link is not None:
                 link.output = result
         self._record_turn(context, prompt, result)
         return result
+
+    # Deprecated: persistent turns are ChatAgent's (TurnOperations). These run
+    # the same turn and warn; they go in 2.0.
+    def run_turn(self, request, **options):
+        """Deprecated: use ``ChatAgent.run_turn``."""
+        _warn_turn_method_moved("run_turn")
+        from .turns.api import run_agent_turn
+        return run_agent_turn(self, request, **options)
+
+    def resume_turn(self, continuation, **options):
+        """Deprecated: use ``ChatAgent.resume_turn``."""
+        _warn_turn_method_moved("resume_turn")
+        from .turns.api import resume_agent_turn
+        return resume_agent_turn(self, continuation, **options)
+
+    async def arun_turn(self, request, **options):
+        """Deprecated: use ``ChatAgent.arun_turn``."""
+        _warn_turn_method_moved("arun_turn")
+        from .turns.api import await_turn, run_agent_turn
+        return await await_turn(partial(run_agent_turn, self), request, **options)
+
+    async def aresume_turn(self, continuation, **options):
+        """Deprecated: use ``ChatAgent.aresume_turn``."""
+        _warn_turn_method_moved("aresume_turn")
+        from .turns.api import await_turn, resume_agent_turn
+        return await await_turn(partial(resume_agent_turn, self), continuation, **options)
 
     @classmethod
     def from_spec(cls, spec, **overrides):
         """Use saved parameters, inheriting caller instructions when none are saved."""
         policy = spec.tools or {}
         options = dict(model=spec.model.id, effort=spec.thinking_effort,
-                       instructions=spec.system_prompt or None)
-        options.update(toolset=policy.get("toolset"), tools_deny=policy.get("disabled"))
+                       instructions=spec.system_prompt or None, tools_deny=policy.get("disabled"))
         if policy.get("mode") == "none" or policy.get("enabled") is False:
             options["tools"] = []
+        elif policy.get("toolset"):
+            options["tools"] = policy["toolset"]
         options.update(overrides)
         instance = cls(**options)
         instance._spec = spec
@@ -207,6 +300,7 @@ class Agent(TurnOperations):
         super().__init_subclass__(**kwargs)
         if "instructions" not in vars(cls) and cls.__doc__:
             cls.instructions = inspect.cleandoc(cls.__doc__)
+        entry_points = _check_own_names(cls)
         merged_options = {}
         for base in reversed(cls.__mro__):
             for method_name, method_options in getattr(base, "method_options", {}).items():
@@ -217,7 +311,9 @@ class Agent(TurnOperations):
             if method_name not in declarations and hasattr(cls, method_name):
                 declarations[method_name] = inspect.getattr_static(cls, method_name)
         for name, descriptor in declarations.items():
-            if name.startswith("__") or name in TurnOperations.__dict__:
+            # The SDK's own entry points manage their own scopes; an override
+            # replaces one and is not wrapped as an ordinary method.
+            if name.startswith("__") or name in entry_points or name in _DEPRECATED_TURN_METHODS:
                 continue
             kind = type(descriptor) if isinstance(descriptor, (staticmethod, classmethod)) else None
             fn = descriptor.__func__ if kind else descriptor
@@ -241,6 +337,62 @@ class Agent(TurnOperations):
             wrapped._is_agent_configured_method = True
             wrapped._agent_method_source = fn
             setattr(cls, name, kind(wrapped) if kind else wrapped)
+
+
+def _choice_menu(options):
+    """The ``decision`` menu of ``choose``'s options: each ID resolves to itself."""
+    if not isinstance(options, dict) or not options or any(
+        not isinstance(key, str) or not key.strip() or not isinstance(label, str)
+        for key, label in options.items()
+    ):
+        raise ValueError("Choice options must map non-empty string IDs to string labels.")
+    return {key: (key, label) for key, label in options.items()}
+
+
+@contextmanager
+def _reported_deprecations():
+    """Around an Agent's own agent() call: the Agent warned where it was configured."""
+    from openprogram.runtime.agent.invoke import _deprecations_reported
+    token = _deprecations_reported.set(True)
+    try:
+        yield
+    finally:
+        _deprecations_reported.reset(token)
+
+
+def _warn_turn_method_moved(name):
+    warnings.warn(
+        f"Agent.{name} is deprecated and goes in 2.0: persistent turns are ChatAgent's "
+        f"(from openprogram.runtime.conversation import ChatAgent; ChatAgent(...).{name}(...)).",
+        DeprecationWarning, stacklevel=3)
+
+
+def _check_own_names(cls):
+    """Refuse a subclass name that would silently replace the SDK's; return the SDK's names.
+
+    A method that replaces an SDK entry point must say so with
+    ``@typing.override`` (or ``typing_extensions.override``), which marks it
+    ``__override__``; a setting must not be a method.
+    """
+    entry_points = frozenset().union(*(
+        vars(base).get("_sdk_entry_points", frozenset()) for base in cls.__mro__[1:]))
+    for name, value in vars(cls).items():
+        fn = value.__func__ if isinstance(value, (staticmethod, classmethod)) else value
+        if not inspect.isfunction(fn):
+            continue
+        if name in _SETTINGS:
+            raise TypeError(
+                f"{cls.__qualname__}.{name} is a method, but {name!r} is an Agent setting "
+                "(set it to a value); give the method another name.")
+        if name in entry_points and not (getattr(value, "__override__", False)
+                                         or getattr(fn, "__override__", False)):
+            owner = next(base.__name__ for base in cls.__mro__[1:]
+                         if name in vars(base).get("_sdk_entry_points", ()))
+            raise TypeError(
+                f"{cls.__qualname__}.{name} replaces {owner}.{name}, which the SDK calls. "
+                "Give the method another name, or mark it @typing.override if it is "
+                "meant to replace the SDK's.")
+    return entry_points
 
 
 @contextmanager

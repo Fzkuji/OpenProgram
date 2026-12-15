@@ -595,17 +595,17 @@ def test_p0_sdk_payload_alignment_and_cli_version():
     sdk._connected = _fc  # type: ignore[method-assign]
 
     async def _run():
-        await sdk.create_api_key("k1", ttl_seconds=60.0)
-        await sdk.create_webhook("https://example.com/h", event_types=["turn.*"], workspace_id="ws-1")
-        await sdk.create_trigger("t1", workflow_name="wf1", source="github", event_type="push")
-        exported = await sdk.export_audit()
+        await sdk.api_keys.create("k1", ttl_seconds=60.0)
+        await sdk.webhooks.create("https://example.com/h", event_types=["turn.*"], workspace_id="ws-1")
+        await sdk.triggers.create("t1", workflow_name="wf1", source="github", event_type="push")
+        exported = await sdk.audit.export()
         assert isinstance(exported, str) and '"seq":1' in exported
-        await sdk.delete_webhook("wh_1")
-        await sdk.list_webhook_dlq()
-        await sdk.replay_webhook_dlq("whd_1")
-        await sdk.delete_trigger("trg_1")
-        await sdk.run_eval("s1", version=3)
-        await sdk.update_eval_suite("s1", description="v4")
+        await sdk.webhooks.delete("wh_1")
+        await sdk.webhooks.dlq.list()
+        await sdk.webhooks.dlq.replay("whd_1")
+        await sdk.triggers.delete("trg_1")
+        await sdk.evals.run("s1", version=3)
+        await sdk.evals.suites.update("s1", description="v4")
 
     asyncio.run(_run())
     by_path = {(m, p): b for m, p, b in calls}

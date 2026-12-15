@@ -469,6 +469,8 @@ def rewind_to(
             except Exception:
                 # The rewind already moved the head; only the commit marker is missing.
                 _log.warning("rewind not committed for session %s", session_id, exc_info=True)
+            from openprogram.runtime.conversation import turn_hooks
+            turn_hooks.conversation_moved(session_id)
     return response
 
 

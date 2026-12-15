@@ -104,6 +104,14 @@ const AGENT_NAMES: Record<string, string> = {
  *  `source` their conversations carry. */
 export const SYNCED_SOURCES = ["codex", "claude-code", "deepseek-harness", "antigravity", "cursor", "hermes"];
 
+/** The outside agent a chat belongs to for the Source filters: the one it runs in,
+ *  else the one its app's conversation was synced or imported from. */
+export function outsideAgent(conv: { harness?: string | null; source?: string | null; origin?: string | null }): string | undefined {
+  if (conv.harness) return conv.harness;
+  if (conv.source && SYNCED_SOURCES.includes(conv.source)) return conv.source;
+  return conv.origin && SYNCED_SOURCES.includes(conv.origin) ? conv.origin : undefined;
+}
+
 export function agentLogo(id: string | null | undefined): string | undefined {
   return id ? AGENT_LOGOS[id] : undefined;
 }

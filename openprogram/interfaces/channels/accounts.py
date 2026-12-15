@@ -212,7 +212,7 @@ def create(
         # Empty credentials.json with 0600 so later secrets don't
         # briefly live world-readable.
         cred_path = account_credentials_path(channel, account_id)
-        from openprogram.state.private_files import (
+        from openprogram.state.files.private import (
             _private_atomic_write,
             _private_file_lock,
             _read_private_bytes,
@@ -303,7 +303,7 @@ def save_credentials(
     """Atomically replace credentials.json with ``creds``."""
     with _lock:
         path = account_credentials_path(channel, account_id)
-        from openprogram.state.private_files import _private_atomic_write
+        from openprogram.state.files.private import _private_atomic_write
         from openprogram.state.paths import get_state_dir
 
         state_dir = get_state_dir()
@@ -325,7 +325,7 @@ def update_credentials(
         path = account_credentials_path(channel, account_id)
         updated: dict[str, Any] = {}
         from openprogram.state.secrets.envelope import EnvelopeDecryptionError
-        from openprogram.state.private_files import _private_atomic_update
+        from openprogram.state.files.private import _private_atomic_update
         from openprogram.state.paths import get_state_dir
 
         state_dir = get_state_dir()

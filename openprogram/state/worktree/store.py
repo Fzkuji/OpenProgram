@@ -149,6 +149,9 @@ def list_worktrees(
     parent_job: Optional[str] = None,
 ) -> list[Worktree]:
     """Return all worktrees matching the filters, newest-first."""
+    if not _store_path().exists():
+        # Nothing was ever registered; reading creates no lock file.
+        return []
     with _worktrees_lock():
         rows = _load_raw()
     out: list[Worktree] = []

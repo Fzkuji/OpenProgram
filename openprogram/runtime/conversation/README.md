@@ -22,10 +22,16 @@ registers with ``turn_hooks``; what a turn asks of the screen tool, the tool
 answers through ``screen_tool``; the tool registry and its policy chain are
 reached through ``openprogram.runtime.program_host``.
 
+A host that runs conversation turns from Python imports what it needs here:
+
+    from openprogram.runtime.conversation import ChatAgent, TurnRequest, TurnResult
+
+(importing this package is also what registers the engine those turns run on).
+
 ## Files in this directory
 
 - **`bound_reply.py`** — Deliver a bound chat's assistant replies to its channel conversation
-- **`chat.py`** — Conversation policy on the public Agent execution contract
+- **`chat.py`** — ChatAgent: a configured Agent that runs turns of saved conversations
 - **`checkpoint.py`** — Resuming an Agent turn from its journal
 - **`event_parsing.py`** — Agent-event → chat envelope translation + usage extraction
 - **`memory_agent.py`** — Synchronous memory-writer adapter over OpenProgram's normal Agent

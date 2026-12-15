@@ -60,7 +60,7 @@ def _close_open(session_id, todos, tasks, plans, task, anchor, scope):
     task_id = str(task["id"])
     steps = shared.steps_of(todos, task_id)
     running = shared.current_step(steps)
-    if (running is not None and task.get("advanced") and not task.get("goal_id")
+    if (running is not None and task.get("advanced") and not shared.goal_task(session_id, task)
             and not any(s.get("status") == "pending" for s in steps)):
         shared.set_step(running, "completed", anchor=anchor)
     kept = shared.counted(steps)
@@ -100,12 +100,12 @@ def _task_start_impl(title: str, purpose: str = "", steps: list[str] | str | Non
     sid = helpers.current_session_id()
     if not sid:
         return "[task_start error] no active session context"
-    title = " ".join(str(title or "").split())[:shared.MAX_TITLE].strip()
+    title = shared.plain(title)[:shared.MAX_TITLE].strip()
     if not title:
         return "[task_start error] title required"
     if isinstance(steps, str):
         steps = steps.splitlines()
-    subjects = [s for s in (" ".join(str(item or "").split()) for item in (steps or [])) if s]
+    subjects = [s for s in (shared.plain(item) for item in (steps or [])) if s]
     if len(subjects) > shared.MAX_STEPS:
         return (f"Nothing was changed: a task starts with at most {shared.MAX_STEPS} steps and this one has "
                 f"{len(subjects)}. Merge steps into {shared.MAX_STEPS} or fewer, or start with the first ones "
@@ -121,7 +121,7 @@ def _task_start_impl(title: str, purpose: str = "", steps: list[str] | str | Non
         changed: list = []
         notes: list[str] = []
         previous = shared.open_task(tasks, scope)
-        if previous is not None and " ".join(str(previous.get("title") or "").split()).casefold() == title.casefold():
+        if previous is not None and shared.plain(previous.get("title")).casefold() == title.casefold():
             # The open task again: nothing to start.
             return f"Task {previous['id']} '{previous.get('title')}' is already open.\n" + shared.progress(todos, previous)
         if previous is not None:
@@ -136,7 +136,7 @@ def _task_start_impl(title: str, purpose: str = "", steps: list[str] | str | Non
             **({"goal_id": goal["goal_id"], "goal_revision": goal["revision"]} if goal.get("goal_id") else {}),
         }
         task = {
-            "id": task_id, "title": title, "purpose": " ".join(str(purpose or "").split()),
+            "id": task_id, "title": title, "purpose": shared.plain(purpose),
             "status": "open", "outcome": "", "advanced": False,
             "created_at": now, "updated_at": now, "ended_at": None, **owner,
             **({"calls": [call_id]} if call_id else {}),

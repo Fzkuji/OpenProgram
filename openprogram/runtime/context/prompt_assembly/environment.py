@@ -52,6 +52,10 @@ def worktree_notice(cwd: str) -> str:
     """One line when the turn runs in an agent worktree, as Claude Code's
     ``buildWorktreeNotice`` tells a forked agent: where the checkout is,
     that it is untouched, and that earlier paths and reads refer to it."""
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        # A script runs where it was started; it is never an agent worktree.
+        return ""
     try:
         from openprogram.state.worktree.store import active_at_path
         wt = active_at_path(cwd)

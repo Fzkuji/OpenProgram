@@ -35,6 +35,7 @@ const COMMAND_ICONS: Record<string, SolarIconName> = {
   "/rewind": "history",
   "/doctor": "sledgehammer",
   "/goal": "target",
+  "/persistent": "target",
   "/commit-message": "git-graph",
 };
 const SOURCE_ICONS: Record<string, SolarIconName> = {

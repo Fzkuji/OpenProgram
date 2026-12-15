@@ -50,7 +50,7 @@ def register(app):
         from openprogram.programs.tools.web.web_search.registry import registry as _wsr
         from openprogram.programs.tools.web.web_search import catalog as _wsc
         import openprogram.programs.tools.web.web_search.providers  # noqa: F401
-        from openprogram.state.preferences import read_search_default_provider
+        from openprogram.state.user.preferences import read_search_default_provider
         default = read_search_default_provider()
         out = []
         for p in _wsr.all():
@@ -81,7 +81,7 @@ def register(app):
 
     @app.get("/api/search-providers/default")
     def api_search_providers_default():
-        from openprogram.state.preferences import read_search_default_provider
+        from openprogram.state.user.preferences import read_search_default_provider
         return JSONResponse(content={"provider": read_search_default_provider()})
 
     @app.post("/api/search-providers/{provider_id}/test")
@@ -151,7 +151,7 @@ def register(app):
         error = check_request_body(body, allowed={"provider"}, required={"provider"})
         if error is not None:
             return JSONResponse(content={"error": error}, status_code=400)
-        from openprogram.state.preferences import write_search_default_provider
+        from openprogram.state.user.preferences import write_search_default_provider
         from openprogram.programs.tools.web.web_search.registry import registry as _wsr
         import openprogram.programs.tools.web.web_search.providers  # noqa: F401
         name = body["provider"]

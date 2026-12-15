@@ -275,8 +275,15 @@ extension TelegramServer {
 
         self.on("messages.getBotCallbackAnswer") { [weak self] request, reply in
             guard let rawData = request["data"] as? Data,
-                  let payload = String(data: rawData, encoding: .utf8),
-                  payload.hasPrefix("opw:") else {
+                  let payload = String(data: rawData, encoding: .utf8) else {
+                reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
+                return
+            }
+            if payload.hasPrefix("opt:") {
+                self?.handleThinkingTranslationCallback(request: request, payload: payload, reply: reply)
+                return
+            }
+            guard payload.hasPrefix("opw:") else {
                 reply(.value(TelegramResponse.data(Api.messages.BotCallbackAnswer.botCallbackAnswer(.init(flags: 0, message: nil, url: nil, cacheTime: 0)))))
                 return
             }

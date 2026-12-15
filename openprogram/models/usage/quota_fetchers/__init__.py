@@ -72,6 +72,10 @@ _log = logging.getLogger(__name__)
 STALE_AFTER_S = 10 * 60
 #: Wait after the quota endpoint itself answered 429 without Retry-After.
 ENDPOINT_429_WAIT_S = 5 * 60
+#: Backoff after consecutive 401/403 refusals (manual / key_added still bypass).
+ENDPOINT_AUTH_HOLD_S = 6 * 3600
+#: Backoff after consecutive 5xx or unreachable failures (manual / key_added still bypass).
+ENDPOINT_ERROR_HOLD_S = 60 * 60
 #: A request's time budget.
 TIMEOUT_S = 10.0
 
@@ -261,7 +265,10 @@ def _due(cred: FetchCredential, reason: str, now: float) -> bool:
         return False
     record = _read_record(cred.provider, cred.account)
     if (record.get("held_until") or 0.0) > now:
-        return False
+        # A 429 hold applies even to manual refreshes; auth/error holds only
+        # suppress automatic polling so manual Refresh / key_added still work.
+        if record.get("status") == 429 or reason not in ("manual", "key_added"):
+            return False
     if reason == "open":
         stored = default_store.last_fetched(cred.provider, cred.account, SOURCE_ENDPOINT)
         last = max((t for t in (stored, record.get("read_at")) if t is not None), default=None)
@@ -330,8 +337,10 @@ def fetch_one(
     with probing(cred.provider, KIND_QUOTA):
         answer = _dispatch_request(req, http_get, http_post)
     account = (cred.provider, cred.account)
+    prev = _read_record(*account)
     if answer is None:
-        _note_read(*account, read_at=now, status=None, error="unreachable")
+        held = now + ENDPOINT_ERROR_HOLD_S if prev.get("error") == "unreachable" else None
+        _note_read(*account, read_at=now, status=None, error="unreachable", held_until=held)
         return None
     status, body, response_headers = answer
     if status == 429:
@@ -339,7 +348,12 @@ def fetch_one(
         _note_read(*account, read_at=now, status=status, error="HTTP 429", held_until=now + wait)
         return None
     if status != 200:
-        _note_read(*account, read_at=now, status=status, error=f"HTTP {status}")
+        held: Optional[float] = None
+        if status in (401, 403) and prev.get("status") in (401, 403):
+            held = now + ENDPOINT_AUTH_HOLD_S
+        elif status >= 500 and isinstance(prev.get("status"), int) and prev["status"] >= 500:
+            held = now + ENDPOINT_ERROR_HOLD_S
+        _note_read(*account, read_at=now, status=status, error=f"HTTP {status}", held_until=held)
         if status == 401 and cred.account and getattr(module, "VERIFIED", False) \
                 and getattr(module, "REFUSAL_IS_THE_KEYS", True) and not _is_spent_balance(body):
             _refused_key(cred)
@@ -366,7 +380,7 @@ def fetch_one(
                     limits = extra
     if limits:
         default_store.observe(cred.provider, cred.account, limits, force_write=True, replace_source=True)
-    _note_read(*account, read_at=now, status=status, error=None if limits else "no quota in the answer")
+    _note_read(*account, read_at=now, status=status, error=None if limits else "no quota in the answer", held_until=None)
     return limits or None
 
 

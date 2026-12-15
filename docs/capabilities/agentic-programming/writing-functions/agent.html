@@ -56,19 +56,20 @@ answer = agent("Summarize this text", tools=[])
 <h2>Ordinary Program functions</h2>
 <p>The managed loader captures source-defined functions in authorized Program packages, not arbitrary host files or dependencies. List public entries in <code translate="no">PROGRAM_ENTRIES</code>; private helpers keep runtime access without DAG nodes or tool status. Compose deterministically in Python, or supply registered tools for <a href="../choosing-the-next-step/tool-calling.html">model-selected calls</a>.</p>
 <h2>Persistent conversations</h2>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, TurnRequest
+<pre translate="no" tabindex="0"><code>from openprogram import Context
 from openprogram.runtime.context.session_database import default_db
+from openprogram.runtime.conversation import ChatAgent, TurnRequest
 
 context = Context.for_session(default_db(), "example-conversation",
                               blocks={"reference": "User-supplied reference material"})
-worker = Agent(context=context)
+worker = ChatAgent(context=context)
 result = worker.run_turn(
     TurnRequest(session_id="example-conversation", user_text="Summarize the reference",
                 agent_id="main", source="python"),
     on_event=lambda event: print(event["type"]),
 )
 print(result.final_text)</code></pre>
-<p class="note"><code translate="no">ChatAgent</code> is the conversation subtype behind the App, Web, TUI and channel adapters. It and <code translate="no">Agent.run_turn()</code> share one turn runtime for history, permissions, tools, streaming, compression and final persistence.</p>
+<p class="note"><code translate="no">ChatAgent</code> is the conversation subtype behind the App, Web, TUI and channel adapters; its turns run on the one turn runtime for history, permissions, tools, streaming, compression and final persistence. A turn is stored, so its <code translate="no">tools</code> are registered names. <code translate="no">Agent.run_turn()</code> still works and is deprecated.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
 <tbody>

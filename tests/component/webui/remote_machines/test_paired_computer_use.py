@@ -14,7 +14,7 @@ def _served(monkeypatch):
     ran: list[tuple[dict, str]] = []
     monkeypatch.setattr(tool, "run", lambda call, session: ran.append((call, session)) or ToolReturn(
         text="ran here", images=[PNG]))
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"tools": {"permission_rules": {}}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"tools": {"permission_rules": {}}})
     return ran
 
 
@@ -29,7 +29,7 @@ def test_the_endpoint_refuses_while_the_switch_is_off(monkeypatch):
     client = TestClient(app)
     ran = _served(monkeypatch)
     config: dict = {}
-    monkeypatch.setattr("openprogram.state.config.read_config_value", lambda key: config.get(key))
+    monkeypatch.setattr("openprogram.state.user.config.read_config_value", lambda key: config.get(key))
     answer = client.post("/api/computer-use/call", json={"type": "screen", "action": "screenshot"})
     assert answer.status_code == 403 and answer.json() == {"detail": paired.OFF} and ran == []
 

@@ -139,7 +139,7 @@ def test_a_fresh_install_gets_assistant_as_default_with_the_other_builtins(tmp_p
     # at startup, so an install only ever opened in the App has every one.
     monkeypatch.setattr(manager, "_state_root", lambda: tmp_path)
     from openprogram.runtime.agent_registry.builtin_agents import BUILTIN_IDS, create_builtin_agents, ensure_default_agent
-    assert BUILTIN_IDS[0] == "main" and len(BUILTIN_IDS) == 18
+    assert BUILTIN_IDS[0] == "main" and len(BUILTIN_IDS) == 20
     assert manager.list_all() == []
     create_builtin_agents()
     assert {row.id for row in manager.list_all()} == set(BUILTIN_IDS)
@@ -177,9 +177,21 @@ def test_an_upgraded_install_does_not_bring_back_a_deleted_assistant(tmp_path, m
     assert manager.get_default().id == others[0]
 
 
+def _new_release(monkeypatch):
+    """A changed definition ships in a new release, a new process.
+
+    The module remembers each shipped fingerprint for the life of the
+    process, so a test that changes a definition in place starts over as
+    the new release's process would.
+    """
+    from openprogram.runtime.agent_registry import builtin_agents
+    monkeypatch.setattr(builtin_agents, "_SHIPPED_FINGERPRINTS", {})
+
+
 def _ship_new_prompt(monkeypatch, agent_id, text):
     from openprogram.runtime.agent_registry.builtin_agents import builtin
     monkeypatch.setitem(builtin(agent_id), "system_prompt", text)
+    _new_release(monkeypatch)
 
 
 def test_every_shipped_definition_is_a_known_fingerprint_in_each_language(tmp_path, monkeypatch):
@@ -265,11 +277,13 @@ def test_a_setting_a_new_definition_drops_goes_back_to_a_new_records_value(tmp_p
     module.create_builtin_agents()
     entry = module.builtin("butler")
     monkeypatch.setitem(entry, "always_on", {"research": False, "wake_minutes": 30})
+    _new_release(monkeypatch)
     first = module._fingerprint(module._shipped_record("butler", "en"))
     monkeypatch.setitem(module._KNOWN_FINGERPRINTS["butler"], first, "en")
     module.create_builtin_agents()
     assert manager.get("butler").always_on["wake_minutes"] == 30
     monkeypatch.setitem(entry, "always_on", {})
+    _new_release(monkeypatch)
     module.create_builtin_agents()
     butler = manager.get("butler")
     assert (butler.always_on["research"], butler.always_on["wake_minutes"]) == (True, None)
@@ -291,6 +305,7 @@ def test_an_untouched_chinese_copy_stays_chinese(tmp_path, monkeypatch):
     create_builtin_agents(language="zh")
     monkeypatch.setitem(builtin("writer"), "description_zh", "新的说明")
     monkeypatch.setitem(builtin("writer"), "description", "New description")
+    _new_release(monkeypatch)
     create_builtin_agents()
     assert manager.get("writer").description == "新的说明"
 

@@ -271,7 +271,7 @@ def test_shared_cache_retires_client_when_live_owner_policy_changes(
             }
         }
     }
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: state)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: state)
 
     async def _body():
         first = hc.get_shared_async_client("same", **_SCOPE)
@@ -303,7 +303,7 @@ def test_shared_cache_retires_client_when_live_owner_exception_is_revoked(
         "origin": _SCOPE["configured_origin"],
     }
     state = {"security": {"outbound_url": {"exceptions": [exception]}}}
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: state)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: state)
 
     async def _body():
         authorized = hc.get_shared_async_client("same", **_SCOPE)

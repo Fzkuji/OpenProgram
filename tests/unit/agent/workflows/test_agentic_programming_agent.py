@@ -61,7 +61,7 @@ def test_agent_choices_return_the_resolved_pick_after_the_tool_loop():
             calls.append(kwargs)
             return {"status": "closed"}
 
-    assert agent("handle the ticket", toolset="default", choices=choices,
+    assert agent("handle the ticket", tools="default", choices=choices,
                  runtime=Runtime()) == {"status": "closed"}
     assert calls[0]["choices"] is choices
     assert calls[0]["toolset"] == "default"

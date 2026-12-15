@@ -14,6 +14,25 @@ import openprogram.programs.tools.planning.goal as _goal
 
 
 BUDGET_KEYS = ("max_tokens", "max_elapsed_s", "max_cost_usd")
+#: How long a persistent Goal runs when no time is given, and the longest it may be given.
+PERSISTENT_DEFAULT_S = 24 * 3600.0
+PERSISTENT_MAX_S = 30 * 24 * 3600.0
+_DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def duration_seconds(text: str) -> float | None:
+    """``24h``, ``90m``, ``2d``, ``3600s`` or a bare number of hours, in seconds; None
+    when ``text`` is not a duration."""
+    text = (text or "").strip().lower()
+    unit = _DURATION_UNITS.get(text[-1:]) if text else None
+    number = text[:-1] if unit else text
+    try:
+        value = float(number)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return value * (unit or 3600.0)
 
 
 def _cancel_execution(session_id: str, goal: dict) -> None:
@@ -74,6 +93,29 @@ def _apply_goal_action(session_id: str, action: str, **values) -> dict:
                 budget[key] = parse(values[key], name=key)
         goal["budget"] = budget
         _goal.save_goal(session_id, goal)
+    elif action == "deadline":
+        # A wall-clock end for the Goal; None removes it. Rests count toward it.
+        seconds = values.get("seconds")
+        if seconds is None:
+            goal.pop("deadline_at", None)
+            goal.pop("persistent", None)
+        else:
+            seconds = float(seconds)
+            if not 0 < seconds <= PERSISTENT_MAX_S:
+                raise ValueError("A Goal deadline is between a moment and 30 days from now")
+            import time
+            goal["deadline_at"] = time.time() + seconds
+            goal["persistent"] = True
+        _goal.save_goal(session_id, goal)
+    elif action == "wake":
+        # End a rest now: its wake looks at the time again within a few seconds.
+        if goal.get("status") != "active" or goal.get("phase") != "resting" or not isinstance(goal.get("rest"), dict):
+            raise ValueError("The Goal is not resting")
+        import time
+        goal["rest"] = {**goal["rest"], "until": time.time()}
+        _goal.save_goal(session_id, goal)
+        from . import chat
+        chat.wake_after_rest(session_id, str(goal.get("execution_id") or ""))
     elif action in {"clear", "cancel"}:
         goal.update({
             "status": "cancelled",
@@ -117,9 +159,11 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
     if args.lower() == "help":
         return {"text": (
             "/goal | /goal status — show objective, usage, limits and steps\n"
-            "/goal pause | resume | verify | clear | stop (retry saved stop)\n/goal edit <objective>\n"
+            "/goal pause | resume | wake (end a rest) | verify | clear | stop (retry saved stop)\n/goal edit <objective>\n"
             "/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=5\n"
-            "Zero removes a limit."
+            "Zero removes a limit.\n"
+            "/goal persistent [24h] <objective> — keep working, resting and waking by itself until the time is up\n"
+            "/goal deadline 24h | off — give the current Goal a deadline, or remove it"
         ), "send_text": None}
     if head == "budget":
         try:
@@ -130,6 +174,30 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
             return {"text": "Goal limits saved.", "send_text": None}
         except ValueError as exc:
             return {"text": str(exc), "send_text": None}
+    if head == "deadline":
+        rest = args[len(args.split()[0]):].strip().lower()
+        seconds = None if rest in {"off", "none", "0", "clear"} else duration_seconds(rest)
+        if seconds is None and rest not in {"off", "none", "0", "clear"}:
+            return {"text": "Usage: /goal deadline 24h (or 90m, 2d), /goal deadline off", "send_text": None}
+        try:
+            apply_goal_action(session_id, "deadline", seconds=seconds)
+        except ValueError as exc:
+            return {"text": str(exc), "send_text": None}
+        return {"text": "Goal deadline removed." if seconds is None else "Goal deadline saved. "
+                + _goal._status_text(_goal.load_goal(session_id), session_id), "send_text": None}
+    if head == "persistent":
+        words = args.split()[1:]
+        seconds = duration_seconds(words[0]) if words else None
+        objective = " ".join(words[1:] if seconds is not None else words).strip()
+        seconds = seconds if seconds is not None else PERSISTENT_DEFAULT_S
+        if not objective:
+            return {"text": "Usage: /goal persistent [24h] <objective>", "send_text": None}
+        if seconds > PERSISTENT_MAX_S:
+            return {"text": "A persistent Goal runs for 30 days at most.", "send_text": None}
+        from . import chat
+        chat.create(session_id, objective, deadline_s=seconds)
+        return {"text": "Persistent Goal saved; working in this conversation until its deadline.",
+                "send_text": objective, "starts_goal": True}
     if head in _goal._CLEAR_VERBS:
         try:
             apply_goal_action(session_id, "cancel")
@@ -142,6 +210,12 @@ def _handle_goal_command(session_id: str, raw_args: str) -> dict:
         except ValueError as exc:
             return {"text": str(exc), "send_text": None}
         return {"text": _goal._status_text(stopped, session_id), "send_text": None}
+    if head == "wake":
+        try:
+            apply_goal_action(session_id, "wake")
+        except ValueError as exc:
+            return {"text": str(exc), "send_text": None}
+        return {"text": "Goal rest ended; it continues in a moment.", "send_text": None}
     if head == "pause":
         try:
             apply_goal_action(session_id, "pause")
@@ -221,6 +295,15 @@ def _status_text(goal: Optional[dict], session_id: str = "") -> str:
         lines.append(f"  checklist: {done}/{len(items)}")
         lines.extend(f"  [ ] {it.get('text')}" for it in items
                      if not it.get("done"))
+    if goal.get("deadline_at"):
+        import time
+        left = max(0.0, float(goal["deadline_at"]) - time.time())
+        lines.append(f"  deadline: {int(left // 3600)}h {int(left % 3600 // 60):02d}m left")
+    if goal.get("phase") == "resting" and isinstance(goal.get("rest"), dict):
+        import time
+        left = max(0.0, float(goal["rest"].get("until") or 0) - time.time())
+        why = f" ({goal['rest']['reason']})" if goal["rest"].get("reason") else ""
+        lines.append(f"  resting: wakes in {int(left // 60)}m{why}")
     if goal.get("last_reason"):
         lines.append(f"  last reason: {goal['last_reason']}")
     return "\n".join(lines)

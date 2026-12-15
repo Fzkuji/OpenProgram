@@ -14,5 +14,5 @@
   text-underline-offset: 3px;
 }
 .message-content a.md-file-link:hover { text-decoration-color: currentColor; }
-.message-content a.md-file-link code { color: var(--md-link); }
+.message-content a.md-file-link code { color: var(--md-link); background: transparent; }
 .message-content a.md-file-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); }

@@ -62,7 +62,7 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
 
     monkeypatch.setattr(dispatcher, "_resolve_model", resolve)
     try:
-        execution = _chat(harness)
+        execution = _chat(harness, permission_mode="ask")
         assert execution.capabilities.names() == frozenset({"steer"})
         question = _pending_question(harness, kind="approval")
         assert question.prompt == "允许执行 bash？"

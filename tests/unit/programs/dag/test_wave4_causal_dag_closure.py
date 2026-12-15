@@ -1,6 +1,7 @@
 """Wave 4C tests: Causal DAG closure across render_context, active_summary_for_chain, and select_history."""
 from __future__ import annotations
 
+from openprogram.runtime.context.content import select_history
 from openprogram.runtime.context.model import Context
 from openprogram.runtime.context.session_dag.nodes import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
@@ -89,7 +90,7 @@ def test_context_select_history_closes_llm_code_and_drops_excluded_children():
         history=lambda node, _ctx: node.is_user() or node.is_code(),
         excluded_call_ids=(m2.id,),
     )
-    selected = ctx.select_history(g, read_ids)
+    selected = select_history(ctx, g, read_ids)
     assert u.id in selected
     assert m1.id in selected and c1.id in selected
     assert m2.id not in selected and c2.id not in selected

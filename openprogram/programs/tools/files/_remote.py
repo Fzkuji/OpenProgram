@@ -501,7 +501,13 @@ def set_mesh_uri_auth_context(ctx: Optional[dict[str, object]]) -> None:
 
 
 def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
-    """Require host-owner authority and non-tainted session context for native ``mesh://`` operations."""
+    """Require host-owner authority and non-tainted session context for native ``mesh://`` operations.
+
+    A refusal is raised as :class:`~openprogram.runtime.permissions.refusal.Refused`, which the
+    tool executor turns into the standard denied result; the ``mesh_*`` helpers let it through.
+    """
+    from openprogram.runtime.permissions import refusal
+
     if os.environ.get("OPENPROGRAM_ALLOW_SCOPED_MESH_URI", "").strip().lower() in {"1", "true", "yes", "on"}:
         return
     auth_ctx = _MESH_URI_AUTH_CONTEXT.get()
@@ -514,9 +520,9 @@ def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
         from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 
         if tier != "owner" or sp_kind in SCOPED_SPEAKER_KINDS:
-            raise PermissionError(f"mesh_uri_unauthorized: scoped or non-owner authority cannot access {uri!r}")
+            raise refusal.mesh_owner(uri, "work with scoped or non-owner authority")
         if taint == "suspicious_injection" or (write and taint == "untrusted_external"):
-            raise PermissionError(f"mesh_uri_blocked_by_taint: taint tier {taint!r} blocks {uri!r}")
+            raise refusal.mesh_taint(uri, taint)
         return
 
     try:
@@ -542,7 +548,7 @@ def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
                     if (req_tier and req_tier != "owner") or req_kind in SCOPED_SPEAKER_KINDS or (
                         req_spid and req_spid != LOCAL_OWNER_SPEAKER
                     ):
-                        raise PermissionError(f"mesh_uri_unauthorized: non-owner turn cannot access {uri!r}")
+                        raise refusal.mesh_owner(uri, "a turn the owner did not start")
         if sid and (
             _taint._DEFAULT_LEDGER is not None
             or (get_state_dir() / "security" / "taint_ledger.sqlite").exists()
@@ -551,11 +557,11 @@ def _assert_mesh_uri_authorized(uri: str, *, write: bool = False) -> None:
             if rec is not None and (
                 rec.tier == "suspicious_injection" or (write and rec.tier == "untrusted_external")
             ):
-                raise PermissionError(f"mesh_uri_blocked_by_taint: session taint {rec.tier!r} blocks {uri!r}")
-    except PermissionError:
+                raise refusal.mesh_taint(uri, rec.tier)
+    except refusal.Refused:
         raise
     except Exception as exc:
-        raise PermissionError(f"mesh_uri_security_check_failed: {exc}") from exc
+        raise refusal.mesh_check_failed(uri, f"{type(exc).__name__}: {exc}") from exc
 
 
 def is_mesh_uri(path: str | None) -> bool:
@@ -615,6 +621,13 @@ def _supports_fencing_token(fn: Any) -> bool:
     )
 
 
+def _lease_project_id(target: MeshTarget) -> str:
+    """The project's own id, which write leases are keyed by: ``mesh://B/B:app`` and
+    ``mesh://B/app`` name the same project, and both lease ``app``."""
+    node_part, sep, project = target.project_id.partition(":")
+    return project if sep and project and node_part == target.node_id else target.project_id
+
+
 def _acquire_mesh_write_lease(
     backend: MeshExecutionBackend,
     target: MeshTarget,
@@ -631,7 +644,7 @@ def _acquire_mesh_write_lease(
         holder_nid = _local_mesh_actor_id(backend)
         hub = get_mesh_continuity_hub()
         granted, lease = hub.acquire_resource_lease(
-            target.project_id,
+            _lease_project_id(target),
             target.rel_path,
             holder_nid,
             ttl_s=ttl_s,
@@ -659,7 +672,7 @@ def _release_mesh_write_lease(
         from openprogram.operations.mesh.continuity import get_mesh_continuity_hub
 
         get_mesh_continuity_hub().release_resource_lease(
-            target.project_id,
+            _lease_project_id(target),
             target.rel_path,
             holder_nid,
             fencing_token=fencing_token,

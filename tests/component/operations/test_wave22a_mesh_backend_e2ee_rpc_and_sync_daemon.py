@@ -547,17 +547,17 @@ def test_wave22a_unified_mesh_uri_op_route_and_sdk_v2_parity(tmp_path: Path):
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         sdk._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
 
-        w_res = await sdk.mesh_uri_op(
+        w_res = await sdk.mesh.uri_op(
             f"mesh://{nid_a}/proj-u/new_file.txt",
             action="write",
             content="hello-unified-os",
         )
         assert w_res["uri"] == f"mesh://{nid_a}/proj-u/new_file.txt"
 
-        r_res = await sdk.mesh_uri_op(f"mesh://{nid_a}/proj-u/new_file.txt", action="read")
+        r_res = await sdk.mesh.uri_op(f"mesh://{nid_a}/proj-u/new_file.txt", action="read")
         assert r_res["content"] == "hello-unified-os"
 
-        x_res = await sdk.mesh_uri_op(
+        x_res = await sdk.mesh.uri_op(
             f"mesh://{nid_a}/proj-u",
             action="exec",
             command="cat new_file.txt",
@@ -565,7 +565,7 @@ def test_wave22a_unified_mesh_uri_op_route_and_sdk_v2_parity(tmp_path: Path):
         assert x_res["job"]["exit_code"] == 0
         assert "hello-unified-os" in x_res["job"]["stdout"]
 
-        rec_res = await sdk.mesh_reconcile_all_sync_pairs()
+        rec_res = await sdk.mesh.sync_pairs.reconcile_all()
         assert "synced" in rec_res
 
         direct_list = await execute_mesh_uri_op(coord_a, f"mesh://{nid_a}/proj-u", action="list")
@@ -577,9 +577,9 @@ def test_wave22a_unified_mesh_uri_op_route_and_sdk_v2_parity(tmp_path: Path):
     sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
     sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
     try:
-        out_r = sync_sdk.mesh_uri_op(f"mesh://{nid_a}/proj-u/app.txt", action="read")
+        out_r = sync_sdk.mesh.uri_op(f"mesh://{nid_a}/proj-u/app.txt", action="read")
         assert out_r["content"] == "initial-local"
-        assert isinstance(sync_sdk.mesh_reconcile_all_sync_pairs()["synced"], int)
+        assert isinstance(sync_sdk.mesh.sync_pairs.reconcile_all()["synced"], int)
     finally:
         sync_sdk.close()
 

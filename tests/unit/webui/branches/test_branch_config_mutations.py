@@ -1,14 +1,28 @@
 """Old branch requests cannot mutate the currently selected branch."""
 import asyncio
 import json
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
+
+from tests.support.owner_client import owner_client
 from tests.unit.dag.test_rewind_modes import Session, store
 from tests.unit.dag.test_shared_workspace_rewind import _checkout_server
 
 
 def endpoint(app, path, method):
-    return next(r.endpoint for r in app.routes if r.path == path and method in r.methods)
+    """Calls ``path`` on ``app`` over HTTP as the owner: ``{session_id}`` takes
+    the first argument and the last one is the JSON body."""
+    client = owner_client(app)
+
+    def call(*args):
+        *ids, body = args
+        url = path.replace("{session_id}", ids[0]) if ids else path
+        response = client.request(method, url, json=body)
+        return SimpleNamespace(status_code=response.status_code, body=response.content)
+
+    return call
 
 
 def test_branch_settings_rejects_stale_and_persists_empty(store, monkeypatch):
@@ -21,12 +35,12 @@ def test_branch_settings_rejects_stale_and_persists_empty(store, monkeypatch):
     frames = []
     monkeypatch.setattr(
         "openprogram.interfaces.server.routes.execution.session_agent.emit_ws_frame", frames.append)
-    result = asyncio.run(save("s", {"expected_branch_id": "A", "thinking_effort": "low"}))
+    result = save("s", {"expected_branch_id": "A", "thinking_effort": "low"})
     assert result.status_code == 409
     assert frames == []
     assert store.get_session("s")["thinking_effort"] == "high"
-    result = asyncio.run(save("s", {"expected_branch_id": "B", "reset_fields": ["thinking_effort"],
-                                    "web_search": False}))
+    result = save("s", {"expected_branch_id": "B", "reset_fields": ["thinking_effort"],
+                                    "web_search": False})
     assert result.status_code == 200
     # The effort menu's default puts the branch back to inherit.
     assert store.get_session("s")["thinking_effort"] is None
@@ -42,9 +56,9 @@ def test_model_stale_request_does_not_build_or_change_runtime(store, monkeypatch
     store.update_session("s", active_branch_id="B", model_override="old")
     from openprogram.interfaces.server.routes.execution.runtime import register
     app = FastAPI(); register(app)
-    result = asyncio.run(endpoint(app, "/api/model", "POST")({
+    result = endpoint(app, "/api/model", "POST")({
         "session_id": "s", "model": "new", "provider": "p", "expected_branch_id": "A",
-    }))
+    })
     assert result.status_code == 409
     assert store.get_session("s")["model_override"] == "old"
 
@@ -89,8 +103,8 @@ def test_settings_response_and_mirror_use_checkout_winner(store, monkeypatch):
     monkeypatch.setattr(store, "update_branch_config", interleave)
     from openprogram.interfaces.server.routes.execution.session_agent import register
     app = FastAPI(); register(app)
-    result = asyncio.run(endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")(
-        "s", {"expected_branch_id": "A", "thinking_effort": "low"}))
+    result = endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")(
+        "s", {"expected_branch_id": "A", "thinking_effort": "low"})
     data = json.loads(result.body)
     assert data["active_branch_id"] == "B"
     assert data["settings"]["thinking_effort"] == "max"
@@ -106,15 +120,15 @@ def test_reset_fields_must_name_settings_and_not_repeat_a_value(store, monkeypat
                  {"reset_fields": "thinking_effort"},
                  {"reset_fields": ["thinking_effort"], "thinking_effort": "low"},
                  {"thinking_effort": ""}):
-        assert asyncio.run(save("s", body)).status_code == 400
+        assert save("s", body).status_code == 400
 
 
 def test_invalid_unhashable_settings_is_bad_request(store, monkeypatch):
     _checkout_server(monkeypatch, store)
     from openprogram.interfaces.server.routes.execution.session_agent import register
     app = FastAPI(); register(app)
-    result = asyncio.run(endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")(
-        "s", {"thinking_effort": []}))
+    result = endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")(
+        "s", {"thinking_effort": []})
     assert result.status_code == 400
 
 
@@ -233,7 +247,7 @@ def test_guarded_model_endpoint_accepts_only_its_own_draft_initialization(store,
     body = {"session_id": "newdraft", "model": "new", "provider": "p", "expected_branch_id": None}
     if transport == "rest":
         app = FastAPI(); runtime.register(app)
-        result = asyncio.run(endpoint(app, "/api/model", "POST")(body))
+        result = endpoint(app, "/api/model", "POST")(body)
         assert result.status_code == 200, json.loads(result.body)
     else:
         from openprogram.interfaces.server.websocket_actions.runtime import handle_switch_model

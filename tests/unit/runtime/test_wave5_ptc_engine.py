@@ -1,12 +1,22 @@
 """Wave 5A unit tests: Programmatic Tool Calling (PTC) engine, batching, limits, and fail-closed permissions."""
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from types import SimpleNamespace
 
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.ptc import PTCToolBroker, run_ptc_code
+
+
+@pytest.fixture(autouse=True)
+def _keywords_mark_suspicious(monkeypatch):
+    """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
+    from openprogram.runtime.context.prompt_assembly import taint as _taint
+
+    monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
 
 
 def _sample_tools():

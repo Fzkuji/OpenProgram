@@ -595,7 +595,7 @@ def test_a_report_carries_a_card_only_for_a_recorded_file(world):
     """A report is posted as the Agent's message, so a marker the model wrote
     in it would draw a file card for any path; only a file the run recorded
     keeps its marker."""
-    from openprogram.state.attachment_markers import find_markers, format_marker
+    from openprogram.state.messages.attachment_markers import find_markers, format_marker
     sid = world["db"].create_session("c1", "scout")
     forged = format_marker("id_rsa", "/home/me/.ssh/id_rsa", 1)
     sent = format_marker("deck.pptx", "/w/deck.pptx", 2048)
@@ -2055,7 +2055,7 @@ def test_a_check_in_fetches_on_the_strict_client(monkeypatch):
     from openprogram.programs.tools.web import _owner_fetch
     from openprogram.runtime.agent.turns.request import current_turn_request
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     for is_check_in, expected in ((False, True), (True, False)):
         request, _tool = _permission_turn(monkeypatch, check_in=is_check_in)
         token = _in_turn(request)
@@ -4008,7 +4008,7 @@ def test_a_cut_report_body_tells_the_model(monkeypatch):
 
 
 def test_a_scheduled_result_keeps_its_file_past_the_body_limit():
-    from openprogram.state.attachment_markers import find_markers, format_marker
+    from openprogram.state.messages.attachment_markers import find_markers, format_marker
 
     marker = format_marker("a.txt", "/tmp/a.txt", 10)
     body = runtime._body_with_files("y" * (store.BODY_MAX + 500) + "\n" + marker)
@@ -4018,7 +4018,7 @@ def test_a_scheduled_result_keeps_its_file_past_the_body_limit():
 
 def test_a_file_in_a_report_reaches_a_channel_as_a_file_not_a_marker(tmp_path, monkeypatch):
     from openprogram.runtime import channel_link
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
 
     marker = format_marker("a.txt", "/tmp/a.txt", 10)
     uploads, sent = [], []

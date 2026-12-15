@@ -401,13 +401,17 @@ def _build_boto_retry_config():
     )
 
 
+# Anthropic's smallest extended-thinking budget.
+_MIN_THINKING_BUDGET = 1024
+
+
 def stream_simple_bedrock(
     model: "Model",
     context: "Context",
     options: "SimpleStreamOptions | None" = None,
 ) -> EventStream:
     """Simple interface for Bedrock streaming."""
-    from openprogram.models.providers.shared.simple_options import adjust_max_tokens_for_thinking, build_base_options, clamp_reasoning
+    from openprogram.models.providers.shared.simple_options import build_base_options, clamp_reasoning
 
     base = build_base_options(model, options)
     base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
@@ -428,20 +432,32 @@ def stream_simple_bedrock(
 
         from openprogram.models.providers.shared.simple_options import (
             DEFAULT_THINKING_BUDGETS,
-            fit_thinking_budget_and_max_tokens,
+            MIN_OUTPUT_TOKENS,
         )
 
         level_key = clamp_reasoning(reasoning) or "low"
         budgets = dict(getattr(options, "thinking_budgets", None) or {})
-        raw_max = int(base_dict.get("max_tokens", 0) or model.max_tokens or 4096)
-        raw_budget = int(budgets.get(level_key, DEFAULT_THINKING_BUDGETS.get(level_key, 2048)) or 0)
-        adj_max, adj_budget = fit_thinking_budget_and_max_tokens(raw_max, model.max_tokens or raw_max, raw_budget)
-        if adj_budget <= 0:
-            return stream_bedrock(model, context, {**base_dict, "max_tokens": adj_max})
-        budgets[level_key] = adj_budget
+        max_tokens = int(base_dict.get("max_tokens", 0) or model.max_tokens or 4096)
+        requested_budget = int(budgets.get(level_key, DEFAULT_THINKING_BUDGETS.get(level_key, 2048)) or 0)
+        if requested_budget <= 0:
+            return stream_bedrock(model, context, {**base_dict, "max_tokens": max_tokens})
+        # The output limit was resolved to fit the context window
+        # (runtime/context/compaction/request.py) and thinking is spent
+        # inside it, so thinking never raises the limit: a budget the limit
+        # cannot hold shrinks to leave room for the answer, and when too
+        # little is left to think with, the request is refused.
+        budget = requested_budget
+        if budget >= max_tokens:
+            budget = max_tokens - MIN_OUTPUT_TOKENS
+            if budget < _MIN_THINKING_BUDGET:
+                raise ValueError(
+                    f"Output token limit of {max_tokens} leaves no room for the "
+                    f"{level_key} thinking budget of {requested_budget} tokens"
+                )
+        budgets[level_key] = budget
         return stream_bedrock(model, context, {
             **base_dict,
-            "max_tokens": adj_max,
+            "max_tokens": max_tokens,
             "reasoning": reasoning,
             "thinking_budgets": budgets,
         })

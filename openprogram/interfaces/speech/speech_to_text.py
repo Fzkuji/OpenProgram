@@ -94,7 +94,7 @@ def model_for(engine: str, settings: VoiceSettings) -> str:
 
 def read_settings() -> VoiceSettings:
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         cfg = (read_config().get("voice") or {})
     except Exception:
         cfg = {}

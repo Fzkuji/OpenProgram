@@ -7,7 +7,7 @@ from openprogram.host._platform import power
 
 
 def test_disabled_does_not_acquire(monkeypatch):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     acquire = Mock()
     monkeypatch.setattr(power, "_acquire_assertion", acquire)
     with power.prevent_idle_sleep():
@@ -17,7 +17,7 @@ def test_disabled_does_not_acquire(monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_enabled_releases_on_exit(monkeypatch, fails):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
     release = Mock()
     monkeypatch.setattr(power, "_acquire_assertion", lambda: release)
     try:
@@ -31,7 +31,7 @@ def test_enabled_releases_on_exit(monkeypatch, fails):
 
 
 def test_nested_executions_own_separate_assertions(monkeypatch):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
     first, second = Mock(), Mock()
     monkeypatch.setattr(power, "_acquire_assertion", Mock(side_effect=[first, second]))
     with power.prevent_idle_sleep():
@@ -43,7 +43,7 @@ def test_nested_executions_own_separate_assertions(monkeypatch):
 
 
 def test_native_failure_does_not_fail_execution(monkeypatch, caplog):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
     monkeypatch.setattr(power, "_acquire_assertion", Mock(side_effect=OSError("unsupported")))
     with power.prevent_idle_sleep():
         pass
@@ -51,7 +51,7 @@ def test_native_failure_does_not_fail_execution(monkeypatch, caplog):
 
 
 def test_release_failure_preserves_turn_error(monkeypatch):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
     monkeypatch.setattr(power, "_acquire_assertion", lambda: Mock(side_effect=OSError("release")))
     with pytest.raises(ValueError, match="turn error"):
         with power.prevent_idle_sleep():
@@ -212,7 +212,7 @@ def test_support_names_what_each_platform_needs():
 
 
 def test_a_host_refusal_is_one_line_once(monkeypatch, caplog):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {"prevent_idle_sleep": True}})
     monkeypatch.setattr(power, "_acquire_assertion", Mock(side_effect=OSError("no logind here")))
     monkeypatch.setattr(power, "_reported", set())
     for _ in range(3):

@@ -127,7 +127,7 @@ def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
     dropped: list[str] = []
     tokens = 0
     for index, (chunk, block_id) in enumerate(chunks):
-        size = len(encoding.encode(chunk))
+        size = len(encoding.encode(chunk, disallowed_special=()))
         if tokens + size > budget_tokens:
             dropped.extend(
                 value for _chunk, value in chunks[index:] if value

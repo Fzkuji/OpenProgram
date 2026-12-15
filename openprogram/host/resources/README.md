@@ -9,9 +9,11 @@
 - **`conversation_changes.py`** — Telling a conversation's windows that its resources list changed
 - **`desktop_link.py`** — The link between the core and the desktop windows a client keeps open
 - **`native_window.py`** — The native app window an Agent operates, for the conversation's preview
+- **`pinned.py`** — Resources a person added to a conversation by hand
 - **`registry.py`** — Capability validation and dispatch; providers retain execution authority
 - **`session.py`** — Session-attributed resource uses reported by integrations, not host discovery
 - **`terminal.py`** — Single-use invocation tickets for the existing native Desktop terminals
+- **`workbench_files.py`** — The workbenches (JSON Canvas ``.canvas`` files) in a project folder
 
 ## Sub-packages
 

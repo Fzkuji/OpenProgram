@@ -11,17 +11,18 @@ EXPECTED_SOURCES = {
         "read", "terminal_use", "worktree", "write", "write_stdin",
     },
     "web": {
-        "image_analyze", "image_generate", "pdf",
+        "dependency_docs", "image_analyze", "image_generate", "pdf",
         "web_fetch", "web_search",
     },
     "knowledge": {"memory", "read_conversation"},
-    "planning": {"goal", "open_work", "plan_mode", "todo"},
-    "agents": {"agent", "mixture_of_agents", "send_message"},
+    "planning": {"goal", "open_work", "plan_mode", "todo", "work_board"},
+    "agents": {"agent", "mixture_of_agents", "send_message", "speculative_solve"},
     "jobs": {"cron", "routine"},
-    "code": {"execute_code", "lsp", "semble"},
+    # repo_index is no tool: it re-exports state.code_index for its old importers.
+    "code": {"execute_code", "lsp", "ptc_execute", "repo_graph", "repo_index", "semble"},
     "interaction": {"always_on_preference", "always_on_report", "always_on_schedule", "ask_user", "canvas", "chat_send", "clarify", "send_file"},
     "runtime": {"framework", "help", "mcp_meta", "plugin", "program", "resource", "skill"},
-    "computer_use": {"computer_use"},
+    "computer_use": {"computer_use", "sandbox_visual"},
     "system": {"self_update"},
 }
 

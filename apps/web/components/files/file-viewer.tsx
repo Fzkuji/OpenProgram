@@ -9,6 +9,7 @@ import type { FileSectionNavigation } from "@/lib/tabs/panes/file-section-reques
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { describeFileFormat } from "@/lib/documents/file-formats";
+import { siblingPath } from "@/lib/model3d/model-formats";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
@@ -41,6 +42,8 @@ const NotebookPreview = lazy(() => import("./preview/notebook-preview").then((mo
 const MermaidPreview = lazy(() => import("./preview/mermaid-preview").then((module) => ({ default: module.MermaidPreview })));
 const LatexPreview = lazy(() => import("./preview/latex-preview").then((module) => ({ default: module.LatexPreview })));
 const DiffPreview = lazy(() => import("./preview/diff-preview").then((module) => ({ default: module.DiffPreview })));
+const ModelPreview = lazy(() => import("./preview/model-preview").then((module) => ({ default: module.ModelPreview })));
+const WorkbenchPreview = lazy(() => import("@/components/workbench/workbench-preview").then((module) => ({ default: module.WorkbenchPreview })));
 
 /** Attachments already read, by session and path. An attachment does not
  *  change once sent, so a viewer opened again draws it on its first frame. */
@@ -146,6 +149,19 @@ export function FileViewer({
           {format.preview === "pdf"
             ? <PdfPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />
             : <LayeredImagePreview key={sourceUrl} sourceUrl={sourceUrl} path={path} hideDownload={inDocumentWindow} />}
+        </Suspense>
+      </div>
+    );
+  }
+  if (format.preview === "model3d") {
+    const resolveSibling = abs ? undefined : (relative: string) => {
+      const sibling = siblingPath(path, relative);
+      return sibling === null ? null : rawFileUrl(projectId, sibling);
+    };
+    return (
+      <div className={previewStyles.preview}>
+        <Suspense fallback={null}>
+          <ModelPreview key={sourceUrl} sourceUrl={sourceUrl} path={path} resolveSibling={resolveSibling} hideDownload={inDocumentWindow} />
         </Suspense>
       </div>
     );
@@ -372,6 +388,14 @@ function TextViewer({
           <div className={previewStyles.preview}>
             <Suspense fallback={null}>
               <DiffPreview source={activeText} inDocumentWindow={inDocumentWindow} readOnly={abs} fallback={fallback} />
+            </Suspense>
+          </div>
+        );
+      case "workbench":
+        return (
+          <div className="flex h-full min-h-0 flex-1 flex-col">
+            <Suspense fallback={null}>
+              <WorkbenchPreview source={activeText} projectId={projectId} path={path} readOnly={abs} onChange={!abs ? onDraftChange : undefined} />
             </Suspense>
           </div>
         );

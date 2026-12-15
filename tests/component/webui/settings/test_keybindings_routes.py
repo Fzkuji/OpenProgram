@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from openprogram.state import keybindings as kb
+from openprogram.state.user import keybindings as kb
 
 
 @pytest.fixture()

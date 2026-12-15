@@ -264,7 +264,7 @@ def test_auto_unarchive_on_turn_and_background_loop(monkeypatch):
 
     monkeypatch.setattr(batch, "has_active_always_on_goal", lambda _sid: False)
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"sessions": {"auto_archive_after_days": "30", "auto_archive_sync_external": False}},
     )
     archived = asyncio.run(batch.run_auto_archive_once())

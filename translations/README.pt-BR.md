@@ -130,12 +130,14 @@ Veja [como escrever workflows](https://openprogram.io/docs/capabilities/workflow
 
 ## Novidades
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Bancadas, recursos fixados e barra de visualização compartilhada, Python SDK unificado com formatos Pydantic, UI mais rápida no compositor e pré-compilação de bytecode, reinícios mais seguros em atualizações completas no Desktop e tradução inline EN/ZH no iOS.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Malha P2P sem servidor QUIC/TURN/caixa postal cega, endurecimento no Windows para Desktop e CLI, Postgres RLS e Redis HA corporativos, Gemini Live/Veo e OpenTelemetry GenAI + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Malha P2P multicomputador sem servidor, execução especulativa em streaming de ferramentas, tunelamento de servidor dev e proxy remoto de capacidades MCP sem segredos.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Busca unificada no CommandPalette, itens fixados na barra lateral, reinício imediato em atualizações no App, Auto Research reconstruído no SDK e TUI/CLI renovados.
 
 <details>
 <summary>Anteriores</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Busca unificada no CommandPalette, itens fixados na barra lateral, reinício imediato em atualizações no App, Auto Research reconstruído no SDK e TUI/CLI renovados.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Atualizações confiáveis no local para o shell do App, ponte de histórico DMG, fases visíveis de preparação e resolução unificada de proxy do sistema no macOS/Windows.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — App iOS nativo baseado no Telegram, busca de sessões com SQLite FTS5, página unificada de Permissões e Tailscale integrado mais resiliente.

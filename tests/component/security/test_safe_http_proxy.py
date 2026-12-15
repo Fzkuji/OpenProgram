@@ -570,3 +570,46 @@ def test_proxy_resolved_decision_never_opens_a_direct_socket():
     with pytest.raises(URLPolicyError) as exc:
         DecisionNetworkBackend(decision).connect_tcp("github.com", 443)
     assert exc.value.reason == "PROXY_ROUTE_REQUIRED"
+
+
+def _fake_ip_dns(monkeypatch):
+    # A check made before a request resolves with this machine's resolver,
+    # which a fake-IP proxy answers from 198.18.0.0/15 for every name.
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.104", port or 0))
+        ],
+    )
+
+
+def test_checks_before_a_request_take_a_fake_ip_answer_as_the_request_will(monkeypatch):
+    from openprogram.host.security.safe_http import proxy_resolves
+    from openprogram.interfaces.a2a.client import A2AClientError, evaluate_a2a_url
+    from openprogram.interfaces.a2a.executor import _validate_webhook_url
+    from openprogram.runtime.events.webhooks import validate_webhook_url
+
+    _ambient_security(monkeypatch, _fake_ip_resolver)
+    _fake_ip_dns(monkeypatch)
+    hook, agent = "https://hooks.example.com/x", "https://agent.example.com/a2a"
+
+    # Sent directly, the answer says nothing about the target: refused before
+    # the request, as the request itself would be.
+    assert not proxy_resolves("runtime.webhooks.outbound", hook)
+    with pytest.raises(ValueError, match="NON_GLOBAL_ADDRESS"):
+        validate_webhook_url(hook)
+    with pytest.raises(A2AClientError, match="NON_GLOBAL_ADDRESS"):
+        asyncio.run(evaluate_a2a_url(agent))
+
+    # Sent through the user's proxy, the proxy resolves the name: the checks
+    # admit what the managed client will send.
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    assert proxy_resolves("runtime.webhooks.outbound", hook)
+    assert validate_webhook_url(hook) == hook
+    assert _validate_webhook_url(hook) == hook
+    assert asyncio.run(evaluate_a2a_url(agent)).hostname == "agent.example.com"
+    # An owner-configured service keeps its direct, address-checked connection.
+    assert not proxy_resolves("computer_use.osworld", hook)

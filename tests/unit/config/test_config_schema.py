@@ -6,7 +6,7 @@ def _setting(key: str) -> dict:
 
 
 def test_mcp_exposed_tools_missing_config_is_default_empty(monkeypatch):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
     row = _setting("mcp_server.exposed_tools")
 
@@ -33,7 +33,7 @@ def test_mcp_exposed_tools_validates_before_persistence(monkeypatch):
         mutator(config)
         saved.append(config)
 
-    monkeypatch.setattr("openprogram.state.config.update_config", capture_update)
+    monkeypatch.setattr("openprogram.state.user.config.update_config", capture_update)
 
     accepted = set_setting("mcp_server.exposed_tools", '["read", "memory_get"]')
     assert accepted == {

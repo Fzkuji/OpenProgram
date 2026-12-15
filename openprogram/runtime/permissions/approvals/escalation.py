@@ -378,6 +378,14 @@ class ApprovalEscalationRouter:
                         "session_id": record["session_id"],
                     }
                     self._emit_action(dispatcher, "timeout", action)
+                    try:
+                        # The card is taken back where it is shown: left up, it took
+                        # an answer that could no longer be accepted.
+                        from openprogram.runtime.events import emit_ws_frame
+                        emit_ws_frame({"type": "question.rejected", "data": {
+                            "id": wait_id, "session_id": record["session_id"], "reason": "timeout"}})
+                    except Exception:
+                        _log.debug("Timed out approval %s not taken back on screen", wait_id, exc_info=True)
                     actions.append(action)
                     continue
 

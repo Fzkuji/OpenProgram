@@ -44,7 +44,7 @@ from pathlib import Path, PurePath
 import re
 from typing import Any
 
-from openprogram.state.last_good import BACKUP_SUFFIX, UNREADABLE_SUFFIX
+from openprogram.state.files.last_good import BACKUP_SUFFIX, UNREADABLE_SUFFIX
 from openprogram.state.object_store import (
     ObjectMeta,
     ObjectStore,
@@ -141,6 +141,7 @@ REGENERATED: tuple[str, ...] = (
     # downloads and caches
     "cache", "programs-cache", "program-dependencies", "extras", "voice", "node_modules", "repo_index",
     "folder-sizes.json", "skills_discovery.json", "latest-release.json", "update.last_check",
+    "mcp",  # the download caches of MCP servers started with npx or uvx
     # results and history that only serve the current machine
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",
     "trash", "shadow-git", "logs", "telemetry", "user_errors.jsonl", "run-state", "mutation-locks",
@@ -208,7 +209,7 @@ def _profile_name() -> str:
 def backups_dir() -> Path:
     state = _state_dir()
     state.mkdir(parents=True, exist_ok=True)
-    from openprogram.state.private_files import _ensure_private_directory
+    from openprogram.state.files.private import _ensure_private_directory
 
     directory = _ensure_private_directory(state / "backups", root=state)
     from openprogram.host._platform.filesystem import restrict_directory_to_user
@@ -225,7 +226,7 @@ def _excluded(path: Path) -> bool:
         return True
     # A state file's recovery copies (<file>.bak, <file>.bad-<time>) are not
     # state, and a credential file's would carry its secrets past the
-    # inventory's redaction (openprogram.state.last_good).
+    # inventory's redaction (openprogram.state.files.last_good).
     if path.name.endswith(BACKUP_SUFFIX) or UNREADABLE_SUFFIX in path.name:
         return True
     # Symlinks are skipped rather than followed: a link out of the state
@@ -310,7 +311,7 @@ def create_backup(
         backup_bytes,
         inventory_for_path,
     )
-    from openprogram.state.private_files import _private_atomic_write
+    from openprogram.state.files.private import _private_atomic_write
 
     included_secret_kinds: set[str] = set()
     redacted_secret_kinds: set[str] = set()
@@ -581,7 +582,7 @@ def _restore_state_lock(state: Path):
 def _restore_target_locks(state: Path, relative_paths: Iterable[str]):
     """Hold target writer locks in one stable order for a restore transaction."""
 
-    from openprogram.state.private_files import _private_file_lock
+    from openprogram.state.files.private import _private_file_lock
 
     with ExitStack() as stack:
         for relative in sorted(set(relative_paths)):
@@ -744,7 +745,7 @@ class _RestoreJournal:
 
     def finish(self) -> None:
         from openprogram.models.auth.credentials import inventory_for_path
-        from openprogram.state.private_files import _read_private_bytes
+        from openprogram.state.files.private import _read_private_bytes
 
         for entry in self.entries:
             relative = entry["relative_path"]
@@ -873,7 +874,7 @@ def recover_interrupted_restore(state: Path, *, _lock_held: bool = False) -> boo
         journal_file.unlink(missing_ok=True)
         return False
 
-    from openprogram.state.private_files import PrivateAtomicWriteError
+    from openprogram.state.files.private import PrivateAtomicWriteError
 
     try:
         with _restore_target_locks(
@@ -1230,7 +1231,7 @@ def _restore_opened_source(source: int, parent: int, target_name: str) -> None:
 def _publish_restored(target: Path, payload: bytes, *, root: Path) -> None:
     """Publish one validated member through the shared private writer."""
 
-    from openprogram.state.private_files import _private_atomic_write
+    from openprogram.state.files.private import _private_atomic_write
 
     _private_atomic_write(target, lambda handle: handle.write(payload), root=root)
 
@@ -1253,7 +1254,7 @@ def restore_archive(
         inventory_for_path,
         preserve_local_secret_bytes,
     )
-    from openprogram.state.private_files import _read_private_bytes
+    from openprogram.state.files.private import _read_private_bytes
 
     state = Path(state).resolve()
     if not _lock_held:
@@ -1396,7 +1397,7 @@ def restore_archive(
                 for relative, staged_file, inventory in staged_files:
                     payload = staged_file.read_bytes()
                     target = state / relative
-                    from openprogram.state.private_files import _ensure_private_directory
+                    from openprogram.state.files.private import _ensure_private_directory
 
                     _ensure_private_directory(target.parent, root=state)
                     if inventory and all(not entry.whole_file for entry in inventory):
@@ -1459,7 +1460,7 @@ def pitr_dir(state_dir: Path | str | None = None) -> Path:
     """Return the Point-In-Time Recovery (PITR) checkpoint directory under state."""
     state = Path(state_dir) if state_dir is not None else _state_dir()
     state.mkdir(parents=True, exist_ok=True)
-    from openprogram.state.private_files import _ensure_private_directory
+    from openprogram.state.files.private import _ensure_private_directory
 
     directory = _ensure_private_directory(state / "pitr", root=state)
     from openprogram.host._platform.filesystem import restrict_directory_to_user

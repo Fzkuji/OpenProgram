@@ -4,7 +4,7 @@
 <p>With <code translate="no">from openprogram import App</code>, you write ordinary typed Python functions once and get both a command-line interface for people and a stdio MCP server for Agents. Both surfaces derive their argument parsing and <code translate="no">inputSchema</code> from the same schema generator, so flags, types, descriptions and validation never drift.</p>
 
 <h2>Define commands once with <code translate="no">@app.command</code></h2>
-<p>Create an <code translate="no">App</code> instance and decorate each Python function with <code translate="no">@app.command</code>. Parameter types and Google-style <code translate="no">Args:</code> docstrings become CLI flags and MCP tool schemas automatically. Inside a command, <code translate="no">Agent(...)</code> receives <strong>no tools by default</strong> (<code translate="no">tools=[]</code>); pass <code translate="no">tools=[...]</code> or <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code> explicitly if the inner model call needs tools.</p>
+<p>Create an <code translate="no">App</code> instance and decorate each Python function with <code translate="no">@app.command</code>. Parameter types and Google-style <code translate="no">Args:</code> docstrings become CLI flags and MCP tool schemas automatically. Inside a command, <code translate="no">Agent(...)</code> receives <strong>no tools by default</strong> (<code translate="no">tools=[]</code>); pass <code translate="no">tools=[...]</code> or <code translate="no">tools="default"</code> / <code translate="no">tools="full"</code> explicitly if the inner model call needs tools.</p>
 <pre translate="no" tabindex="0"><code>from pathlib import Path
 from typing import Any
 

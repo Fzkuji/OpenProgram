@@ -40,7 +40,7 @@ def host(tmp_path, monkeypatch):
     config.write_text("{}", encoding="utf-8")
     os.chmod(config, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: config)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: config)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: config)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(here, "own_names", lambda: {"studio"})
     monkeypatch.setattr(here, "_resolve", lambda name: set())

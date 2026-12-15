@@ -440,6 +440,15 @@ class WarmSandboxPool:
                     t = asyncio.create_task(disp(frame, lambda reply: self._send_reply(worker, reply)))
                     worker.pump_tasks.add(t)
                     t.add_done_callback(worker.pump_tasks.discard)
+        except asyncio.CancelledError:
+            # The frame read runs in a thread that cancellation cannot stop; it only
+            # returns once the child's end of the pipe closes. Without a pump the worker
+            # can never be served again, so end it rather than leave the thread blocked
+            # (which also blocks the event loop's executor shutdown).
+            if worker.proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    worker.proc.kill()
+            raise
         except Exception as exc:
             fut = worker.active_done_fut
             if fut is not None and not fut.done():
@@ -841,7 +850,10 @@ class WarmSandboxPool:
                     "isolation_mode": worker.active_isolation,
                 }
         finally:
-            worker.in_use = False
+            # A spawn that fails or is cancelled leaves no worker; touching it here
+            # would replace the real exception (even CancelledError) with AttributeError.
+            if worker is not None:
+                worker.in_use = False
 
     async def evict(self, workspace_id: str, session_id: str | None = None) -> int:
         to_close: list[_WarmWorker] = []

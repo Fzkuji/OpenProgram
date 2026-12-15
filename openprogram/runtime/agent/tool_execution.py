@@ -27,7 +27,7 @@ What stays local, and why
 * Cancel delivery differs: ``@function`` injects an ``asyncio.Event``
   kwarg; Agent methods bind ``_current_cancel``. Same Event
   object, two plumbing paths — do not unify.
-* ``CancelledError → status=cancelled`` DAG write lives only in
+* ``Cancelled → status=cancelled`` DAG write lives only in
   Agent methods sync/async wrappers. ``@function`` has no
   DAG node; it re-raises ``asyncio.CancelledError``.
 * On timeout, Agent methods also call ``cancel.set()`` and update

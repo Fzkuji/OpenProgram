@@ -21,6 +21,7 @@ from openprogram.operations.telemetry.prompt_rollouts import PromptRolloutManage
 from openprogram.operations.telemetry.recorder import TelemetryRecorder
 from openprogram.operations.telemetry.trace_store import TraceAnalyticsStore
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
+from openprogram.operations.worker.fleet import reset_worker_registry
 from openprogram.operations.worker.runner import (
     _install_prompt_rollout_port,
     execute_swarm_task_with_context,
@@ -126,11 +127,15 @@ def _clean_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     reset_live_guardrail_registry()
     reset_workflow_engine()
     reset_state_backend_adapter()
+    # The daemons consult the process's worker fleet when one exists; these tests run one
+    # standalone node, so a fleet an earlier test created must not decide its dispatch.
+    reset_worker_registry()
     yield
     reset_prompt_rollout_port()
     reset_live_guardrail_registry()
     reset_workflow_engine()
     reset_state_backend_adapter()
+    reset_worker_registry()
 
 
 def test_control_plane_daemons_background_jobs_non_blocking(tmp_path: Path):
@@ -584,10 +589,16 @@ def test_compliance_evidence_builder_postgres_ha_parity(tmp_path: Path, monkeypa
             "workspaces": 1,
             "projects": 1,
         }
-        assert ev["cryptography"] == {
+        crypto = dict(ev["cryptography"])
+        kms_rotation = crypto.pop("kms_rotation")
+        assert crypto == {
             "master_key_present": True,
             "encrypted_secrets_count": 1,
         }
+        # The master key was just created: one key, no rotation due.
+        assert kms_rotation["key_count"] == 1
+        assert kms_rotation["rotation_due"] is False
+        assert kms_rotation["active_kid"]
         assert ev["observability"]["recorded_traces"] == 1
         assert all(c["status"] == "pass" for c in ev["controls"])
         assert verify_evidence_bundle(bundle, state_dir=empty_state)["valid"] is True

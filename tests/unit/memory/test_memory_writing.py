@@ -435,6 +435,8 @@ def test_a_busy_workspace_is_reported_on_the_per_turn_call(
         )
 
     monkeypatch.setattr(writing, "workspace_write_lock", _busy)
+    # The per-turn call writes once the conversation was compacted.
+    writing.note_compacted("s7")
 
     from openprogram.state.memory import get_backend
 

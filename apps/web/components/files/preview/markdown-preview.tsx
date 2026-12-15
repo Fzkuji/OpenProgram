@@ -11,7 +11,8 @@ import { DocumentOutlineBar, estimateReadingMinutes, extractMarkdownHeadings } f
 import styles from "./markdown-preview.module.css";
 
 /** A markdown file read as a document, laid out like Obsidian's reading
- *  view: the file name as an inline title, the frontmatter as a
+ *  view: the file name as an inline title (left out when the body opens
+ *  with its own top heading), the frontmatter as a
  *  Properties table, then the body with Obsidian's syntax (callouts,
  *  ==highlights==, #tags, [[wikilinks]], ![[image embeds]]). Relative
  *  images load from the document's own folder through the same scoped
@@ -26,6 +27,9 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
   const headings = useMemo(() => extractMarkdownHeadings(body), [body]);
   const readMinutes = useMemo(() => estimateReadingMinutes(body), [body]);
   const title = (path.split(/[\\/]/).pop() ?? path).replace(/\.(md|markdown|mdx)$/i, "");
+  // A document that opens with its own top heading already has a title:
+  // the file name above it would say the same thing twice.
+  const ownTitle = useMemo(() => /^\s*#\s+\S/.test(body), [body]);
   const article = useRef<HTMLElement>(null);
   const [missing, setMissing] = useState(false);
   const navigate = useCallback((fragment: string) => {
@@ -72,7 +76,7 @@ export function MarkdownPreview({ source, projectId, path, abs = false, sessionI
     <DocumentOutlineBar headings={headings} readMinutes={readMinutes} onSelect={navigate} />
     <div className={`${styles.scroll} min-h-0 flex-1`} onClick={onClick}>
     <article ref={article} className={styles.document}>
-      <h1 className={styles.inlineTitle}>{title}</h1>
+      {!ownTitle && <h1 className={styles.inlineTitle}>{title}</h1>}
       {properties.length > 0 && <section className={styles.properties} aria-label={text("Properties", "属性")}>
         <div className={styles.propertiesHeading}>{text("Properties", "属性")}</div>
         <dl>

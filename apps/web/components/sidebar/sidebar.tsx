@@ -487,8 +487,8 @@ export const Sidebar = memo(function Sidebar() {
               the group headers' ＋ buttons run the same newChat flow as
               the nav item above, then record the project for that draft
               key. Mounted in both states, at the open width: collapsed, it
-              is faded out, and inert once the close has settled
-              (use-resizable-rail.ts). */}
+              is faded out, and its contents are skipped once the close has
+              settled (use-resizable-rail.ts). */}
           <div
             id="convSection"
             className="rail-open-only rail-open-width flex flex-col"

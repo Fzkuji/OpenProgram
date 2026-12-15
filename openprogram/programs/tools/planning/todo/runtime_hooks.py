@@ -46,9 +46,14 @@ def _reply_segment(request: Any, assistant_msg_id: str, task_id: str) -> None:
 def _reply_ended(request: Any, assistant_msg_id: str) -> None:
     from openprogram.programs.tools.planning.todo import shared as tasks
 
-    tasks.close_at_turn_end(request.session_id, assistant_msg_id,
-                            scope=tasks.scope_of(request, assistant_msg_id),
-                            branch_id=getattr(request, "branch_id", None))
+    scope = tasks.scope_of(request, assistant_msg_id)
+    branch_id = getattr(request, "branch_id", None)
+    tasks.close_at_turn_end(request.session_id, assistant_msg_id, scope=scope, branch_id=branch_id)
+    # A reply of the conversation's own agent that left the carried task
+    # alone ends it. A scheduled check-in is not such a reply: it looks at
+    # the unfinished work and may leave it for the owner.
+    if not scope and getattr(request, "source", None) not in ("scheduler", "check_in"):
+        tasks.end_left_behind(request.session_id, assistant_msg_id, branch_id=branch_id)
 
 
 def _unfinished_work(session_id: str) -> bool:
@@ -66,8 +71,15 @@ def _unfinished_work(session_id: str) -> bool:
                for item in tasks.load(session_id))
 
 
+def _conversation_moved(session_id: str) -> None:
+    from openprogram.programs.tools.planning.todo import shared as tasks
+
+    tasks.follow_line(session_id)
+
+
 def register() -> None:
     turn_hooks.register("reply_task_owner", OWNER, _reply_task_owner)
     turn_hooks.register("reply_segment", OWNER, _reply_segment)
     turn_hooks.register("reply_ended", OWNER, _reply_ended)
     turn_hooks.register("unfinished_work", OWNER, _unfinished_work)
+    turn_hooks.register("conversation_moved", OWNER, _conversation_moved)

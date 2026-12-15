@@ -34,7 +34,7 @@ class Block(TypedDict, total=False):
     citations: list[Any]
     timestamp: float
     # The task and the step a text, thinking or tool block belongs to
-    # (``state/task_blocks.py``); absent when it belongs to none.
+    # (``state/messages/task_blocks.py``); absent when it belongs to none.
     task: str
     step: str
     # A tool call's MCP App view (``extensions/mcp/apps.py``): the server and

@@ -315,6 +315,11 @@ def configured_workdir() -> Optional[str]:
     env_v = os.environ.get("OPENPROGRAM_WORKDIR")
     if env_v and env_v.strip() and os.path.isdir(env_v):
         return env_v
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        # A script works where it was started, not in the folder the
+        # profile's owner picked for their chats.
+        return None
     try:
         cfg = json.loads(get_config_path().read_text(encoding="utf-8"))
         wd = cfg.get("default_workdir")

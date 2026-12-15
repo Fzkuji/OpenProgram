@@ -442,12 +442,12 @@ class ClaudeTurn:
         return list(listed.get("efforts") or []) if listed else None
 
     def _message_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
-        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        text = render_outside_input(self.req, raw_text)
+        text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         return f"{note}\n\n{text}" if note else text
 
     def _opening_message(self, note: Optional[str]) -> dict:
@@ -671,7 +671,7 @@ class ClaudeTurn:
                     self._write_record(seen=False, holds=held)
             if self.marked:
                 handoff.leave_running(self.marked)
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _unresumable(self, exc: ClaudeError) -> bool:
@@ -840,11 +840,11 @@ class ClaudeTurn:
             return
         import asyncio
         from types import SimpleNamespace
-        from openprogram.runtime.context import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.conversation.turn_runtime.loop_runner import _steering_source
 
         take, delivered = _steering_source(
-            self.req, model=SimpleNamespace(input=["text"]), db=Context.turn_store(self.req.session_id),
+            self.req, model=SimpleNamespace(input=["text"]), db=session_database.turn_store(self.req.session_id),
             assistant_msg_id=self.assistant_msg_id, execution_context=self.execution_context,
         )
         for message in asyncio.run(take()):
@@ -935,15 +935,31 @@ class ClaudeTurn:
         from openprogram.state.store.session.external_import.claude_code import tool_name
         shown_tool, shown_arguments = tool_name(tool), arguments
         prompt, detail = f"允许执行 {shown_tool}？", str(request.get("decision_reason") or "")
+        mode_allows = None
         if tool == "ExitPlanMode":
             # The plan itself is what is approved: shown as written, not as an argument list.
             prompt, detail, shown_arguments = "批准这个计划？", str(arguments.get("plan") or detail), {}
+        else:
+            # Claude Code asks when its own mode did not take (no auto mode on this
+            # account, Bypass not allowed at launch) or was changed mid-turn: the
+            # mode chosen here answers, not the person.
+            from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
+            verdict, _why = live_verdict(self.req, tool=shown_tool, arguments=arguments)
+            if verdict == "allow":
+                self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
+                return
+            if verdict == "deny":
+                self.process.respond(request_id, {"behavior": "deny",
+                                                  "message": "A permission rule denies this."})
+                return
+            mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
         decision = ask_live_approval(
             owner, tool=shown_tool, arguments=shown_arguments, prompt=prompt, detail=detail,
             reason=detail if tool != "ExitPlanMode" else "",
             allowed_scopes=("once", "session") if suggestions else ("once",),
             risk_level="high" if tool == "Bash" else "medium",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
+            allowed_now=mode_allows,
         )
         if self._taken_back(request_id):
             return  # Claude Code took it back: an answer now would only interrupt what it went on with

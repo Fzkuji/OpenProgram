@@ -14,7 +14,7 @@ from openprogram.models.providers.types import (
     Context,
     Tool,
 )
-from openprogram.models.providers.failures.errors import ExecInterrupt
+from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
 from openprogram.models.providers.streams.event_stream import EventStream, leave_unwinding
 
 from openprogram.runtime.events import emit_safe
@@ -90,7 +90,7 @@ def _instant_steer_enabled() -> bool:
     being generated instead of waiting for it to finish (Codex's
     ``instant_interrupt``). Read once per provider response."""
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
 
         execution = read_config().get("execution", {})
         return not (isinstance(execution, dict) and execution.get("instant_steer") is False)
@@ -234,6 +234,11 @@ async def _prepare_llm_messages(
     if prefetch_block is None:
         prefetch_block = ""
         latest_user_text = _latest_user_text(messages)
+        from openprogram.state.memory.policy import current as _memory_policy_now
+        from openprogram.state.standalone import is_standalone_run
+        if is_standalone_run() and _memory_policy_now() is None:
+            # A script's run recalls nothing from the profile owner's memory.
+            latest_user_text = ""
         if latest_user_text:
             try:
                 from openprogram.state.memory import get_backend
@@ -923,7 +928,7 @@ async def _stream_in_conversation(
         try:
             while True:
                 if structured_plan is not None and cancel_event and cancel_event.is_set():
-                    raise ExecInterrupt("cancelled")
+                    raise ExecCancelled("cancelled")
                 timeout = _job_operation_timeout(None)
                 try:
                     if not can_steer:
@@ -952,7 +957,7 @@ async def _stream_in_conversation(
 
                 _record_job_activity("provider_data")
                 if structured_plan is not None and cancel_event and cancel_event.is_set():
-                    raise ExecInterrupt("cancelled")
+                    raise ExecCancelled("cancelled")
                 if repetition_guard is not None and event.type in _REPETITION_RESET_EVENTS:
                     repetition_guard.reset()
                 if (

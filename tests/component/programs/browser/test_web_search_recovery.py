@@ -31,7 +31,7 @@ def registry(monkeypatch):
     value = ProviderRegistry('web_search')
     monkeypatch.setattr(combine, 'registry', value)
     monkeypatch.setattr(search, 'registry', value)
-    monkeypatch.setattr('openprogram.state.preferences.read_search_default_provider', lambda: None)
+    monkeypatch.setattr('openprogram.state.user.preferences.read_search_default_provider', lambda: None)
     return value
 
 
@@ -86,7 +86,7 @@ def test_successful_empty_response_is_not_an_error(registry, strategy):
 def test_saved_unavailable_default_falls_back_but_explicit_choice_does_not(registry, monkeypatch):
     registry.register(Backend('saved', lambda: [], available=False))
     registry.register(Backend('working', lambda: [SearchResult('found', 'https://example.com')]))
-    monkeypatch.setattr('openprogram.state.preferences.read_search_default_provider', lambda: 'saved')
+    monkeypatch.setattr('openprogram.state.user.preferences.read_search_default_provider', lambda: 'saved')
     assert 'found' in search.execute(query='query')
     assert search.execute(query='query', provider='saved').startswith('Error:')
 

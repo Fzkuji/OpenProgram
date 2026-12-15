@@ -140,7 +140,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>DeepSeek Harness 把每种组合的确切系统提示和工具 schema 录成测试快照，每个包都写明自己对 token 和缓存的影响</td></tr>
 <tr><th scope="row">来源</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td>一个契约测试为标准 Agent（固定路径和系统，没有 AGENTS.md、记忆和技能）构建默认网页提示和常驻 schema，与 <code translate="no">system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code> 和 token 估算比对；测试文档字符串里的命令会重新生成它们。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
+<tr><th scope="row">OpenProgram</th><td>一个契约测试为标准 Agent（固定路径和系统，没有 AGENTS.md、记忆、技能，也不算本机装了哪些外部代理命令行）构建默认网页提示和常驻 schema，与 <code translate="no">system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code> 和 token 估算比对；测试文档字符串里的命令会重新生成它们。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
 <tr><th scope="row">判断</th><td>已做：默认前缀（约 1.7k 提示 token、7.7k schema token）的增长在评审时显成 diff</td></tr>
 </tbody>
 </table>

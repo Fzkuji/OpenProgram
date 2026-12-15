@@ -96,7 +96,7 @@ def _write_private_text(
     path: Path, content: str, *, expected_revision: str | None = None
 ):
     if path.name == "token":
-        from openprogram.state.private_files import _private_atomic_write
+        from openprogram.state.files.private import _private_atomic_write
 
         return _private_atomic_write(
             path,
@@ -397,7 +397,7 @@ class OwnerAuthState:
             )
             return state
         except Exception as exc:
-            from openprogram.state.private_files import PrivateAtomicWriteError
+            from openprogram.state.files.private import PrivateAtomicWriteError
 
             if isinstance(exc, PrivateAtomicWriteError) and exc.committed:
                 if "state" in locals() and state._lock_handle is handle:
@@ -837,10 +837,14 @@ def _shell_content_security_policy(
             "ascii"
         )
         hashes.append(f"'sha256-{digest}'")
-    script_sources = " ".join(("'self'", *hashes))
+    # 'wasm-unsafe-eval' lets the page compile WebAssembly (3D model and
+    # Gaussian-splat decoders) without allowing eval() of JavaScript; the
+    # same decoders run in workers the page's own scripts start from blob
+    # URLs, which only same-origin script can mint.
+    script_sources = " ".join(("'self'", "'wasm-unsafe-eval'", *hashes))
     return (
         f"object-src 'none'; base-uri 'none'; frame-ancestors {frame_ancestors}; "
-        f"script-src {script_sources}; connect-src 'self' blob:"
+        f"script-src {script_sources}; worker-src 'self' blob:; connect-src 'self' blob:"
     ).encode("ascii")
 
 

@@ -91,7 +91,7 @@ def test_agent_context_overrides_ambient_content_at_public_call(override):
     def provider(content, **kwargs):
         context = Context.current()
         observations.append(context.history)
-        return json.dumps(context.resolve_blocks())
+        return json.dumps(dict(context))
 
     runtime = Runtime(call=provider)
     instance = Agent(context=configured, runtime=runtime, tools=[])
@@ -107,8 +107,8 @@ def test_agent_context_overrides_ambient_content_at_public_call(override):
             expected.update(topic="call" if override == "call" else "instance", inner="configured")
         assert result == expected
         assert observations == ["thread"]
-        assert configured.resolve_blocks() == {"topic": "instance", "inner": "configured"}
-        assert ambient.resolve_blocks() == {"topic": "ambient", "outer": "inherited"}
+        assert dict(configured) == {"topic": "instance", "inner": "configured"}
+        assert dict(ambient) == {"topic": "ambient", "outer": "inherited"}
     finally:
         runtime.close()
 

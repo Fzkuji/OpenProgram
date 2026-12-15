@@ -250,6 +250,11 @@ def test_a_reply_the_provider_aborts_itself_ends_with_typed_text(
     # The loop's cancel cuts the producer at once, so here it only sets the
     # signal: the provider reads it on its next frame and answers first.
     _late_cancel_bridge(monkeypatch, 0.0, wake_producer=False)
+    # The accepted stop also wakes the loop's provider poll at once, which
+    # raises on the cancel; held back like the producer's wakeup, the poll
+    # waits for its backstop and the provider's answer comes first.
+    from openprogram.runtime.execution.run_control import wakeups
+    monkeypatch.setattr(wakeups, "fire_execution", lambda execution_id: None)
     finals = []
 
     import openprogram.runtime.agent.loop.runner as agent_loop

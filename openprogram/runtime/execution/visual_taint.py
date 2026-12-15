@@ -104,15 +104,8 @@ def taint_visual_observation(
     is_secret = bool(contains_secret_material(combined))
     fps = tuple(extract_taint_fingerprints(combined, origin=url or f"visual:{visual_id}"))
 
-    if patterns:
-        trust = "suspicious"
-        tier = "suspicious_injection"
-    elif is_secret:
-        trust = "secret"
-        tier = "secret_bearing"
-    else:
-        trust = "untrusted"
-        tier = "untrusted_external"
+    from openprogram.runtime.context.prompt_assembly.taint import _trust_of
+    trust, tier = _trust_of(patterns, is_secret)
 
     if session_id:
         record_taint(

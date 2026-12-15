@@ -59,6 +59,9 @@ _BLOCKED_HOOK_METADATA_HOSTS = frozenset({
 
 
 def _validate_hook_url(url: str) -> None:
+    """The owner wrote this URL, in config.json or an enabled plugin's hooks,
+    so it may name a service on this computer or the LAN, as Claude Code's
+    http hooks may; only cloud metadata addresses are refused."""
     from urllib.parse import urlparse
 
     parsed = urlparse(str(url or "").strip())
@@ -67,15 +70,6 @@ def _validate_hook_url(url: str) -> None:
     host = parsed.hostname.strip().lower().rstrip(".")
     if host in _BLOCKED_HOOK_METADATA_HOSTS:
         raise PermissionError(f"hook URL host {host!r} is blocked (SSRF guard)")
-    try:
-        from openprogram.host.security.safe_http import validate_url
-
-        if not host.startswith(("127.", "localhost", "::1")):
-            validate_url(url, allow_http=(parsed.scheme.lower() == "http"), resolve_dns=False)
-    except ImportError:
-        pass
-    except ValueError as exc:
-        raise PermissionError(f"hook URL blocked by SSRF guard: {exc}") from exc
 
 
 def _headers(raw: Any, *, allow_env_expansion: bool = True) -> dict[str, str]:

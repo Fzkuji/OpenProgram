@@ -298,17 +298,17 @@ def test_prime_forged_title_address_without_actual_branch_is_never_read(
 @pytest.mark.parametrize("when", ["before", "after_first_read"])
 def test_prime_cancellation_stops_all_later_native_reads(originals, monkeypatch, when):
     from openprogram.host import cancellation
-    from openprogram.host.cancellation import CancelledError
+    from openprogram.host.cancellation import Cancelled
 
     originals[1]("other")
     gate, calls = tracked_gate(monkeypatch)
 
     def cancel():
         if when == "before" or calls:
-            raise CancelledError()
+            raise Cancelled()
 
     monkeypatch.setattr(cancellation, "_cancellation_check", cancel)
-    with pytest.raises(CancelledError):
+    with pytest.raises(Cancelled):
         gate.prime()
     assert len(calls) == (0 if when == "before" else 1)
 
@@ -352,7 +352,7 @@ def test_prime_six_thousand_character_receipt_cannot_bind_dropped_turns(
 def test_actual_prime_host_records_survive_reload_with_program_origin(
     originals, monkeypatch, outcome
 ):
-    from openprogram.host.cancellation import CancelledError
+    from openprogram.host.cancellation import Cancelled
     from openprogram import Agent
     from openprogram.state.store.session.nodes import Call, ROLE_CODE
     from openprogram.runtime.events import register_tool_gate
@@ -375,7 +375,7 @@ def test_actual_prime_host_records_survive_reload_with_program_origin(
 
         async def fail(*args):
             if outcome == "cancelled":
-                raise CancelledError("source read cancelled")
+                raise Cancelled("source read cancelled")
             raise ValueError("source read failed")
 
         gate.native = native.model_copy(update={"execute": fail})
@@ -393,7 +393,7 @@ def test_actual_prime_host_records_survive_reload_with_program_origin(
     try:
         with session_scope(db, "report"):
             if outcome == "cancelled":
-                with pytest.raises(CancelledError):
+                with pytest.raises(Cancelled):
                     source_report_program()
             else:
                 source_report_program()

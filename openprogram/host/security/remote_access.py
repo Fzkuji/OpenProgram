@@ -191,14 +191,14 @@ def node_name() -> str:
 
 
 def anywhere_configured() -> bool:
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     web = read_config().get("web") or {}
     return isinstance(web, dict) and web.get("anywhere") is True
 
 
 def set_anywhere_configured(on: bool) -> None:
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def mutate(cfg: dict) -> None:
         web = cfg.get("web") if isinstance(cfg.get("web"), dict) else {}

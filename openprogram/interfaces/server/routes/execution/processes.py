@@ -96,6 +96,9 @@ def register(app):
             items.extend(browser_items)
             from openprogram.programs._host.ui.bindings import list_bindings
             items.extend(list_bindings(session_id))
+            from openprogram.host.resources.pinned import PinnedResourceStore
+            items.extend({**row, "source": "pinned", "status": "open"}
+                         for row in PinnedResourceStore().list(session_id))
             return JSONResponse(
                 {
                     "items": items, "now": time.time(),
@@ -131,6 +134,37 @@ def register(app):
             entry = latest_window(session_id)
             return JSONResponse({"window": public_window(entry) if entry else None},
                                 headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error(exc)
+
+    @app.post("/api/session/{session_id}/resources/pinned")
+    def add_pinned_resource(session_id: str, request: Request, body: dict):
+        """A workbench or file the person adds to the conversation's Resources."""
+        try:
+            _authorize(request, session_id, stop=True)
+            from openprogram.host.resources.pinned import InvalidPinnedResource, PinnedResourceStore
+            from openprogram.runtime.execution.projections.public import project_id_for_session
+            owner = project_id_for_session(session_id)
+            if owner and body.get("project_id") != owner:
+                return JSONResponse({"error": "invalid_command", "field": "project_id"}, status_code=400)
+            try:
+                row = PinnedResourceStore().add(session_id, body.get("kind"), body.get("target"),
+                                                body.get("project_id"), body.get("title"))
+            except InvalidPinnedResource as exc:
+                return JSONResponse({"error": "invalid_command", "field": str(exc)}, status_code=400)
+            return JSONResponse({**row, "source": "pinned", "status": "open"},
+                                headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error(exc)
+
+    @app.delete("/api/session/{session_id}/resources/pinned/{record_id}")
+    def remove_pinned_resource(session_id: str, record_id: str, request: Request):
+        try:
+            _authorize(request, session_id, stop=True)
+            from openprogram.host.resources.pinned import PinnedResourceStore
+            if not PinnedResourceStore().remove(session_id, record_id):
+                return JSONResponse({"error": "not_found"}, status_code=404)
+            return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error(exc)
 

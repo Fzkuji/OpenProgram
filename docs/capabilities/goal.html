@@ -49,12 +49,18 @@
 <tr><th scope="row"><code translate="no">/goal edit &lt;objective&gt;</code></th><td>Saves a new revision and pauses</td></tr>
 <tr><th scope="row"><code translate="no">/goal clear</code></th><td>Cancels the Goal</td></tr>
 <tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>Token, active-seconds and cost limits; zero removes one</td></tr>
+<tr><th scope="row"><code translate="no">/goal persistent [24h] &lt;objective&gt;</code></th><td>Starts a persistent Goal: it works, rests and continues by itself until the deadline (24 hours unless a time such as <code translate="no">90m</code> or <code translate="no">2d</code> is given, 30 days at most)</td></tr>
+<tr><th scope="row"><code translate="no">/goal deadline 24h</code>, <code translate="no">/goal deadline off</code></th><td>Gives the current Goal a wall-clock deadline, or removes it. Rests count toward it; when it passes the Goal ends as budget exhausted</td></tr>
+<tr><th scope="row"><code translate="no">/goal wake</code></th><td>Ends a rest now</td></tr>
+<tr><th scope="row"><code translate="no">/persistent [24h] &lt;objective&gt;</code></th><td>The same as <code translate="no">/goal persistent</code></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">Use</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">create_goal</code>, <code translate="no">get_goal</code>, <code translate="no">update_goal</code></th><td>Short state operations; they do not do the task</td></tr>
+<tr><th scope="row"><code translate="no">update_goal(status="rest", rest_minutes=N)</code></th><td>For work that can only wait on something outside (a build, a review, a download). After the turn the Goal shows Resting: no turn runs and no model is used until the time is up (1 minute to 24 hours, never past the deadline), then it continues by itself. A message from you, Continue now in the Goal details, or <code translate="no">/goal wake</code> ends the rest early; a restart takes it up again</td></tr>
+<tr><th scope="row">Conversation in Claude Code, Codex or another outside agent</th><td>The agent has no Goal tools: it is told the objective with each message and reports on the last line of a reply, <code translate="no">GOAL: complete</code>, <code translate="no">GOAL: blocked</code> or <code translate="no">GOAL: rest &lt;minutes&gt; &lt;reason&gt;</code>. Complete pauses the Goal for you to check, since no verification turn runs there. The same reply twice in a row counts as a turn that got nowhere</td></tr>
 <tr><th scope="row"><code translate="no">blocked</code> status</th><td>Only after the same verified blocker recurs for at least three consecutive Goal turns with no independent work left. The runtime enforces the count; the agent verifies it is the same blocker.</td></tr>
 </tbody>
 </table>

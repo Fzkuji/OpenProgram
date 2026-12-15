@@ -91,9 +91,13 @@ from openprogram.runtime.agent.tool_execution import (
 import logging
 from openprogram.programs._host.tool_schema import _null_defaults
 from openprogram.runtime.agent.tool_schema import (
+    _PROGRAM_EXCLUDED_PARAMS,
     _build_parameters_schema,
     _parse_docstring,
+    _resolved_annotations,
     _widen_optionals_to_null,
+    cancel_parameter,
+    is_injected_parameter,
 )
 
 _log = logging.getLogger(__name__)
@@ -248,7 +252,29 @@ def unregister(name: str, *, reason: str = "") -> None:
         _unexposed.discard(name)
 
 
+# Programs whose loading was put off until a lookup needs them (a script's
+# run defers the owner's; ``registry.ensure_owner_programs``).
+_pending_loader: Optional[Callable[[], None]] = None
+
+
+def before_lookup(loader: Optional[Callable[[], None]]) -> None:
+    """Run ``loader`` before the next registry lookup; ``None`` clears it."""
+    global _pending_loader
+    _pending_loader = loader
+
+
+def before_lookup_pending(loader: Callable[[], None]) -> bool:
+    return _pending_loader is loader
+
+
+def _load_pending() -> None:
+    loader = _pending_loader
+    if loader is not None:
+        loader()
+
+
 def get(name: str) -> Optional[AgentTool]:
+    _load_pending()
     with _registry_lock:
         return _registry.get(name)
 
@@ -275,6 +301,7 @@ def current_tool(tool: AgentTool) -> AgentTool:
 
 
 def all_tools() -> list[AgentTool]:
+    _load_pending()
     with _registry_lock:
         return list(_registry.values())
 
@@ -292,6 +319,7 @@ def exposed_names() -> set[str]:
     """Every registered tool name whose tier is not hidden: the universe
     every preset and the per-call cascade filter subsets of, so an MCP
     tool or a newly loaded application entry is visible on registration."""
+    _load_pending()
     with _registry_lock:
         return set(_registry.keys()) - _unexposed
 
@@ -302,6 +330,7 @@ def filter_for(*, names: Optional[list[str]] = None,
     """Pick tools by name list, toolset name, or both. Excludes any
     tool flagged unsafe in `source`.
     """
+    _load_pending()
     with _registry_lock:
         if names is not None:
             candidates = [t for t in (_registry.get(n) for n in names) if t is not None]
@@ -638,8 +667,12 @@ def function(
         parameters or _build_parameters_schema(fn))
     null_defaults = _null_defaults(fn, sig)
     is_async_fn = inspect.iscoroutinefunction(fn)
-    accepts_cancel = "cancel" in sig.parameters
-    accepts_on_update = "on_update" in sig.parameters
+    # The cancel event goes to the parameter annotated as one, or an
+    # unannotated ``cancel`` or ``signal``; ``cancel: bool`` is an argument.
+    cancel_param = cancel_parameter(fn, names=("cancel", "signal"))
+    accepts_cancel = cancel_param is not None
+    accepts_on_update = "on_update" in sig.parameters and is_injected_parameter(
+        "on_update", _resolved_annotations(fn).get("on_update"), _PROGRAM_EXCLUDED_PARAMS)
     accepts_timeout = "timeout" in sig.parameters
     timeout_is_clampable = (
         accepts_timeout
@@ -669,7 +702,7 @@ def function(
             record_current_job_activity,
         )
         if accepts_cancel:
-            passable_kwargs["cancel"] = cancel_event
+            passable_kwargs[cancel_param] = cancel_event
 
         # Streaming on_update — wrap through a bounded tail buffer so a
         # noisy tool can't grow without limit. The wrapper still forwards

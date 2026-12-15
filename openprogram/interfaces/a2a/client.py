@@ -46,6 +46,10 @@ class PinnedDecisionTransport(httpx.AsyncHTTPTransport):
         )
 
 
+# The managed client that sends what each check here admits.
+_MANAGED_CONSUMER = {"a2a_push_webhook": "a2a.push_notification"}
+
+
 async def evaluate_a2a_url(
     raw_url: str,
     *,
@@ -69,16 +73,41 @@ async def evaluate_a2a_url(
                 allowed_ports=None,
                 callback_origin=norm.origin,
             )
+        from openprogram.host.security.safe_http import proxy_resolves
+
+        # The request goes through a managed client: decide as it will.
+        managed = _MANAGED_CONSUMER.get(consumer, "a2a.remote_agent")
         return await asyncio.to_thread(
-            evaluate_url,
-            consumer,
-            method,
-            url,
-            trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
-            allowed_methods=frozenset({method}),
+            lambda: evaluate_url(
+                consumer,
+                method,
+                url,
+                trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
+                allowed_methods=frozenset({method}),
+                proxy_resolves=proxy_resolves(managed, url),
+            )
         )
     except URLPolicyError as exc:
         raise A2AClientError(f"SSRF policy rejected {url!r}: {exc}", is_ssrf_blocked=True) from exc
+
+
+# Refusals of what a remote agent sent back, as opposed to where we connect.
+_RESPONSE_POLICY_REASONS = frozenset({
+    "BODY_TOO_LARGE",
+    "CONTENT_ENCODING_FORBIDDEN",
+    "CONTENT_LENGTH_INVALID",
+    "HEADERS_TOO_LARGE",
+    "MIME_TYPE_FORBIDDEN",
+    "OVERALL_TIMEOUT",
+    "REDIRECT_FORBIDDEN",
+    "TOO_MANY_HEADERS",
+})
+
+
+def _managed_refusal(decision: URLDecision, exc: URLPolicyError) -> A2AClientError:
+    if exc.reason in _RESPONSE_POLICY_REASONS:
+        return A2AClientError(f"remote A2A agent {decision.origin} reply refused: {exc.reason}")
+    return A2AClientError(f"SSRF policy rejected {decision.origin}: {exc.reason}", is_ssrf_blocked=True)
 
 
 def _coerce_message(
@@ -142,20 +171,26 @@ class A2AClient:
     def _client(
         self,
         *,
-        decision: URLDecision | None = None,
+        decision: URLDecision,
         headers: dict[str, str] | None = None,
     ) -> httpx.AsyncClient:
         from openprogram.state.trace_context import current_traceparent
 
-        transport = (
-            self._transport
-            if self._transport is not None
-            else (PinnedDecisionTransport(decision) if decision is not None else None)
-        )
         hdrs = dict(headers or {})
         if not any(k.lower() == "traceparent" for k in hdrs):
             if tp := current_traceparent():
                 hdrs["traceparent"] = tp
+        if self._transport is None and decision.trust_class == URLTrustClass.UNTRUSTED_PUBLIC:
+            # A remote agent's URL is the caller's choice: the managed client
+            # re-checks every request against public-only, no-redirect policy.
+            from openprogram.host.security.safe_http import safe_async_client
+
+            client = safe_async_client("a2a.remote_agent", timeout=self._timeout_s)
+            client.headers.update(hdrs)
+            return client
+        # A transport the caller supplied (tests), or allow_private: the one
+        # numeric loopback address evaluate_a2a_url accepted, dialled pinned.
+        transport = self._transport if self._transport is not None else PinnedDecisionTransport(decision)
         return httpx.AsyncClient(
             transport=transport,
             timeout=self._timeout_s,
@@ -186,7 +221,7 @@ class A2AClient:
                                 raise A2AClientError("remote AgentCard missing required name or url")
                             return card
                         last_err = f"HTTP {resp.status_code}"
-                except httpx.HTTPError as exc:
+                except (httpx.HTTPError, URLPolicyError) as exc:
                     last_err = str(exc)
                     continue
         raise A2AClientError(f"failed to discover A2A AgentCard from {safe_base}: {last_err}")
@@ -200,12 +235,15 @@ class A2AClient:
         allow_private: bool = False,
     ) -> Any:
         decision = await evaluate_a2a_url(agent_url, method="POST", allow_private=allow_private)
-        async with self._client(decision=decision, headers=headers) as client:
-            async with client.stream("POST", decision.normalized_url, json=req) as resp:
-                resp.raise_for_status()
-                body = await _read_bounded_json_response(
-                    resp, max_bytes=_MAX_RPC_BYTES, label="A2A RPC response"
-                )
+        try:
+            async with self._client(decision=decision, headers=headers) as client:
+                async with client.stream("POST", decision.normalized_url, json=req) as resp:
+                    resp.raise_for_status()
+                    body = await _read_bounded_json_response(
+                        resp, max_bytes=_MAX_RPC_BYTES, label="A2A RPC response"
+                    )
+        except URLPolicyError as exc:
+            raise _managed_refusal(decision, exc) from exc
         if isinstance(body, dict) and body.get("error"):
             raise A2AClientError(f"A2A RPC error: {body['error']}")
         return body.get("result") if isinstance(body, dict) else {}
@@ -239,37 +277,40 @@ class A2AClient:
         decision = await evaluate_a2a_url(agent_url, method="POST", allow_private=allow_private)
         deadline = time.monotonic() + max(5.0, self._timeout_s * 4.0)
         events_seen = 0
-        async with self._client(
-            decision=decision,
-            headers={**dict(headers or {}), "Accept": "text/event-stream"},
-        ) as client:
-            async with client.stream("POST", decision.normalized_url, json=req) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if time.monotonic() > deadline:
-                        raise A2AClientError("A2A stream exceeded overall timeout")
-                    if len(line.encode("utf-8")) > _MAX_SSE_LINE_BYTES:
-                        raise A2AClientError("A2A SSE line exceeded maximum size limit")
-                    clean = line.strip()
-                    if not clean.startswith("data:"):
-                        continue
-                    data_str = clean[5:].strip()
-                    if not data_str:
-                        continue
-                    events_seen += 1
-                    if events_seen > _MAX_SSE_EVENTS:
-                        raise A2AClientError("A2A stream exceeded maximum event limit")
-                    try:
-                        parsed = json.loads(data_str)
-                    except ValueError as exc:
-                        raise A2AClientError(f"invalid A2A SSE JSON frame: {exc}") from exc
-                    if isinstance(parsed, dict):
-                        if parsed.get("error") is not None:
-                            err = parsed["error"]
-                            msg = err.get("message") if isinstance(err, dict) else str(err)
-                            raise A2AClientError(f"A2A SSE JSON-RPC error: {msg}")
-                        if "result" in parsed:
-                            yield parsed["result"]
+        try:
+            async with self._client(
+                decision=decision,
+                headers={**dict(headers or {}), "Accept": "text/event-stream"},
+            ) as client:
+                async with client.stream("POST", decision.normalized_url, json=req) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if time.monotonic() > deadline:
+                            raise A2AClientError("A2A stream exceeded overall timeout")
+                        if len(line.encode("utf-8")) > _MAX_SSE_LINE_BYTES:
+                            raise A2AClientError("A2A SSE line exceeded maximum size limit")
+                        clean = line.strip()
+                        if not clean.startswith("data:"):
+                            continue
+                        data_str = clean[5:].strip()
+                        if not data_str:
+                            continue
+                        events_seen += 1
+                        if events_seen > _MAX_SSE_EVENTS:
+                            raise A2AClientError("A2A stream exceeded maximum event limit")
+                        try:
+                            parsed = json.loads(data_str)
+                        except ValueError as exc:
+                            raise A2AClientError(f"invalid A2A SSE JSON frame: {exc}") from exc
+                        if isinstance(parsed, dict):
+                            if parsed.get("error") is not None:
+                                err = parsed["error"]
+                                msg = err.get("message") if isinstance(err, dict) else str(err)
+                                raise A2AClientError(f"A2A SSE JSON-RPC error: {msg}")
+                            if "result" in parsed:
+                                yield parsed["result"]
+        except URLPolicyError as exc:
+            raise _managed_refusal(decision, exc) from exc
 
     async def stream_message(
         self,

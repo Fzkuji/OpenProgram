@@ -1,11 +1,12 @@
 /** Sends written to the socket that have no `chat_ack` yet. */
 import {
   clearPendingFirstAck,
-  clearPendingUserText,
+  rejectPendingUserText,
   getPendingUserRequestId,
   hasPendingUserText,
 } from "@/lib/chat/send/pending-user-text";
 import { selectRow, useSessionStore } from "@/lib/session-store";
+import { runtimeState } from "@/lib/runtime-bridge/state";
 
 /** Whether a frame answers the send waiting for its ACK in `sid`. A frame
  *  echoing a `client_request_id` answers only that request; one naming none
@@ -38,7 +39,20 @@ export function settleSendsOnDisconnect(): void {
     });
     if (!pending.length && !hasPendingUserText(sid)) continue;
     for (const id of pending) markSendNotSent(sid, id, "disconnected");
-    clearPendingUserText(sid);
+    // The send's files and draft left the composer when the socket took the
+    // frame: its reject callback gives them back. Dropping the callback
+    // unrun lost them, with a "Not sent" bubble that cannot retry files.
+    rejectPendingUserText(sid);
     clearPendingFirstAck(sid);
+    // A Stop pressed on that send waits for its ack, which now never comes:
+    // left behind, it would stop the next message's turn instead.
+    delete runtimeState._optimisticStops[sid];
+    // A placeholder that names no turn belongs to that unsent message:
+    // "Thinking…" and Stop do not stay under "Not sent". If the backend did
+    // take the send, the load after reconnecting puts the run back.
+    const task = useSessionStore.getState().runningTasks[sid];
+    if (task && !task.execution_id && !task.msg_id) {
+      useSessionStore.getState().setRunningTaskFor(sid, null, "always");
+    }
   }
 }

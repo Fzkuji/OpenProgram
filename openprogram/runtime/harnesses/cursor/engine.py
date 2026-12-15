@@ -177,10 +177,10 @@ class CursorTurn:
 
     def _text(self, note: Optional[str]) -> str:
         from openprogram.runtime.harnesses.permissions import plan_mode_prefix
-        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         raw_text = format_for_outside(self.req.user_text or "", strip_images=False)
-        text = render_outside_input(self.req, raw_text)
+        text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         images = [a for a in self.req.attachments or [] if isinstance(a, dict) and a.get("type") == "image"]
         if images:
             # Never dropped unsaid: the agent can tell the person it did not see them.
@@ -275,7 +275,7 @@ class CursorTurn:
                 self._remember(db, seen=finished)
             if marked:
                 handoff.leave_running(marked)
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _follow(self, binary: str, text: str, *, retry: bool = True) -> bool:

@@ -32,6 +32,7 @@ import { generateAllProjectLogos, generateProjectLogo, useProjectLogoCapabilitie
 import { ProjectEditor, type EditableProject } from "@/components/sidebar/projects/project-editor";
 import { ProjectIcon } from "./project-icon";
 import { Button } from "@/components/ui/button";
+import { ProjectWorkbenches } from "@/components/workbench/project-workbenches";
 import { CHOSEN_OPTION, SECTION_BAR, SECTION_GROOVE, SECTION_OPTION } from "@/components/ui/capsule";
 import { SectionSlide } from "@/components/ui/section-slide";
 import { SlidingThumb } from "@/components/ui/sliding-thumb";
@@ -64,8 +65,8 @@ interface Project extends EditableProject {
 /** The History page's project rail; its header shows the toggle. */
 export const PROJECTS_RAIL = "projects";
 
-export type ProjectTab = "chats" | "memory" | "settings" | "info";
-const PROJECT_TABS: ProjectTab[] = ["chats", "memory", "settings", "info"];
+export type ProjectTab = "chats" | "workbenches" | "memory" | "settings" | "info";
+const PROJECT_TABS: ProjectTab[] = ["chats", "workbenches", "memory", "settings", "info"];
 /** Settings and Info scroll inside the panel, under fixed head and tabs, on
     the Settings page's blocks and the Chats tab's 24px edge. */
 const TAB_SCROLL = "flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto px-6 pt-5 pb-8 max-[760px]:px-4";
@@ -506,7 +507,9 @@ export function ProjectsPage({
                     >
                       {tk === "chats"
                         ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{chatCounts.get(selected.id) ?? 0}</span></>
-                        : tk === "memory"
+                        : tk === "workbenches"
+                          ? text("Workbenches", "工作台")
+                          : tk === "memory"
                           ? text("Memory", "记忆")
                           : tk === "settings"
                             ? text("Settings", "设置")
@@ -535,6 +538,10 @@ export function ProjectsPage({
                     projectId={selected.id}
                     projects={projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: label(p) }))}
                   />
+                )}
+
+                {tab === "workbenches" && (
+                  <ProjectWorkbenches key={selected.id} projectId={selected.id} query={query} />
                 )}
 
                 {tab === "memory" && (

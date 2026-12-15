@@ -266,11 +266,11 @@ def test_three_computer_symmetric_mesh_transitive_join_messaging_crdt_outbox_and
 
             sdk = AsyncOpenProgram(url=node_a.base_url, token=node_a.auth_state.token)
             monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_ASGIAdapter(ca)))
-            assert (await sdk.get_mesh_status())["identity"]["node_id"] == id_a["node_id"]
-            assert any(p["owner_node_id"] == id_a["node_id"] for p in await sdk.list_mesh_projects())
-            crdt_out = await sdk.put_mesh_state("prefs", "theme", "dark")
+            assert (await sdk.mesh.get_status())["identity"]["node_id"] == id_a["node_id"]
+            assert any(p["owner_node_id"] == id_a["node_id"] for p in await sdk.mesh.list_projects())
+            crdt_out = await sdk.mesh.put_state("prefs", "theme", "dark")
             assert crdt_out["value"] == "dark"
-            search_sdk = await sdk.search_mesh("GPU")
+            search_sdk = await sdk.mesh.search("GPU")
             assert any(s["session_id"] == "sess-on-b" for s in search_sdk["sessions"])
         finally:
             await ca.aclose()

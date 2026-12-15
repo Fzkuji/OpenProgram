@@ -51,7 +51,7 @@ def _known(fields: dict) -> dict:
 
 
 def _owned(block: dict) -> dict:
-    """The task and step a block belongs to (``state/task_blocks.py``)."""
+    """The task and step a block belongs to (``state/messages/task_blocks.py``)."""
     return {key: block[key] for key in ("task", "step") if isinstance(block.get(key), str) and block[key]}
 
 

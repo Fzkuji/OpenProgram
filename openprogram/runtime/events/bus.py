@@ -40,6 +40,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openprogram.state.standalone import is_standalone_run
+
 from openprogram.host._platform.asyncio import run_in_background
 from openprogram.runtime.events.event_log import log_event as _log_event
 from openprogram.runtime.events.registry import EVENTS
@@ -215,7 +217,7 @@ class EventBus:
         # A gate event may pass through typed observers before its
         # synchronous verdict.  Defer its only log row until emit_gate
         # can include that verdict instead of writing the same ID twice.
-        if self.log_events and (spec is None or spec.kind != "gate"):
+        if self.log_events and (spec is None or spec.kind != "gate") and not is_standalone_run():
             _log_event(target)
         with self._lock:
             subs = list(self._subscribers)
@@ -300,7 +302,7 @@ class EventBus:
         gate_count: int, started: float,
     ) -> GateOutcome:
         outcome = GateOutcome(allowed=not reasons, reasons=reasons, sources=tuple(sources))
-        if self.log_events:
+        if self.log_events and not is_standalone_run():
             gate_info: dict[str, Any] = {
                 "allowed": outcome.allowed,
                 "reasons": outcome.reasons,

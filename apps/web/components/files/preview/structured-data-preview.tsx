@@ -1,5 +1,7 @@
 "use client";
 
+import { Braces, ChevronsDownUp, ChevronsUpDown, Minimize2 } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { fileExtension } from "@/lib/documents/file-formats";
@@ -250,52 +252,21 @@ export function StructuredDataPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={previewStyles.subtoolbar}>
-        <input
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          placeholder={text("Filter keys or values…", "筛选键或值…")}
-          aria-label={text("Filter JSON tree", "筛选 JSON 树")}
-          className="w-40"
-        />
-        <span className={previewStyles.sep} aria-hidden="true" />
-        <div className="inline-flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => { setDefaultDepth(8); setExpandGen((g) => g + 1); }}
-          >
-            {text("Expand all", "全部展开")}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setDefaultDepth(1); setExpandGen((g) => g + 1); }}
-          >
-            {text("Collapse all", "全部折叠")}
-          </button>
-        </div>
+      <PreviewToolbar label={text("Data controls", "数据控制")}>
+        <ToolbarFilter value={filter} onChange={setFilter} placeholder={text("Filter keys or values", "筛选键或值")} />
+        <ToolbarSeparator />
+        <ToolbarButton icon={ChevronsUpDown} label={text("Expand all", "全部展开")} onClick={() => { setDefaultDepth(8); setExpandGen((g) => g + 1); }} />
+        <ToolbarButton icon={ChevronsDownUp} label={text("Collapse all", "全部折叠")} onClick={() => { setDefaultDepth(1); setExpandGen((g) => g + 1); }} />
         {canEditJson ? (
           <>
-            <span className={previewStyles.sep} aria-hidden="true" />
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => onChange!(JSON.stringify(parsed.value, null, 2) + "\n")}
-              >
-                {text("Format JSON", "格式化")}
-              </button>
-              <button
-                type="button"
-                onClick={() => onChange!(JSON.stringify(parsed.value) + "\n")}
-              >
-                {text("Minify", "压缩")}
-              </button>
-            </div>
+            <ToolbarSeparator />
+            <ToolbarButton icon={Braces} label={text("Format JSON", "格式化")} onClick={() => onChange!(JSON.stringify(parsed.value, null, 2) + "\n")} />
+            <ToolbarButton icon={Minimize2} label={text("Minify", "压缩")} onClick={() => onChange!(JSON.stringify(parsed.value) + "\n")} />
           </>
         ) : null}
-        <span className="flex-1" />
+        <ToolbarSpacer />
         <span className={previewStyles.meta}>{summarizeValue(parsed.value)}</span>
-      </div>
+      </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto p-3">
         <JsonNode
           key={expandGen}

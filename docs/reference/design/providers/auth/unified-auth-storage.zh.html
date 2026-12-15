@@ -57,7 +57,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">写入（<code translate="no">state/private_files._atomic_write</code>）</th><td>被替换的文件是合法 JSON 时保留为 <code translate="no">&lt;file&gt;.bak</code>（<code translate="no">state/last_good.keep_previous</code>）</td></tr>
+<tr><th scope="row">写入（<code translate="no">state/files/private._atomic_write</code>）</th><td>被替换的文件是合法 JSON 时保留为 <code translate="no">&lt;file&gt;.bak</code>（<code translate="no">state/files/last_good.keep_previous</code>）</td></tr>
 <tr><th scope="row">读到非法 JSON（<code translate="no">last_good.load_json</code>）</th><td>把原字节复制一次到 <code translate="no">&lt;file&gt;.bad-&lt;UTC 时间&gt;-&lt;摘要&gt;</code>，返回合法的 <code translate="no">.bak</code>，否则返回空</td></tr>
 <tr><th scope="row">使用方</th><td><code translate="no">read_config</code>、<code translate="no">update_config</code>、认证存储</td></tr>
 <tr><th scope="row">删除或更换密钥</th><td>它所在列表的 <code translate="no">.bak</code> 和 <code translate="no">.bad-</code> 副本也一起删除，旧密钥不留在磁盘上</td></tr>

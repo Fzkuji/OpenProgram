@@ -345,6 +345,10 @@ def budget_exhausted(goal: dict, *, now: float | None = None) -> str:
     usage = goal.get("usage") or {}
     if budget.get("max_tokens") and int(usage.get("total_tokens") or 0) >= int(budget["max_tokens"]):
         return "tokens"
+    # A wall-clock end, unlike ``max_elapsed_s`` (time spent working): rests count toward it.
+    deadline = goal.get("deadline_at")
+    if deadline and (time.time() if now is None else now) >= float(deadline):
+        return "deadline"
     if budget.get("max_elapsed_s"):
         observed = dict(goal, usage=dict(usage))
         elapsed = checkpoint_active_elapsed(observed, now=now)

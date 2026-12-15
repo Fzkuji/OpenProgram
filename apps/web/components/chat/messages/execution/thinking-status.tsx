@@ -11,6 +11,7 @@
  */
 import { useTranslation } from "@/lib/i18n";
 import { CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
+import { ShimmerText } from "./shimmer-text";
 
 export function ThinkingStatus() {
   const { text } = useTranslation();
@@ -20,7 +21,7 @@ export function ThinkingStatus() {
     <span className="tl-toggle is-static thinking-status">
       {codeRain
         ? <CodeRainText className="tl-label" text={label} />
-        : <span className="tl-label tl-label-shimmer">{label}</span>}
+        : <ShimmerText className="tl-label" text={label} />}
     </span>
   );
 }

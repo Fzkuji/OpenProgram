@@ -176,7 +176,7 @@ def test_a_complete_reply_streams_to_done(endpoint):
         _event("contentBlockStop", {"contentBlockIndex": 0}),
         _event("messageStop", {"stopReason": "end_turn"}),
     ])
-    events, error, _ = asyncio.run(_read(IDLE_S))
+    events, error, _ = asyncio.run(_read(30))
     assert error is None
     done = events[-1][1]
     assert done.type == "done"

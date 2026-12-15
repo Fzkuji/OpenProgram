@@ -130,12 +130,14 @@ def triage(ticket: str) -> str:
 
 ## ニュース
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — ワークベンチ・ピン留めリソース・共通プレビューツールバー、Pydantic 形式対応の統一 Python SDK、コンポジターアニメーションとバイトコード事前コンパイルによる高速化、安全なデスクトップ完全更新再起動、iOS インライン思考翻訳トグル。
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — サーバーレス P2P QUIC/TURN/メールボックスメッシュ、Windows デスクトップ・CLI の強化、エンタープライズ Postgres RLS & Redis HA、Gemini Live/Veo、GenAI OpenTelemetry + RunClient SDK。
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — サーバーレス P2P マルチコンピューターメッシュ、ストリーミング投機的ツール実行、開発サーバー トンネリング、ゼロシークレット遠隔 MCP 機能プロキシ。
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統合 CommandPalette 検索、サイドバーのピン留め、即時アプリ内アップデート再起動、SDK ベースで再構築した Auto Research、刷新された TUI/CLI。
 
 <details>
 <summary>以前のリリース</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統合 CommandPalette 検索、サイドバーのピン留め、即時アプリ内アップデート再起動、SDK ベースで再構築した Auto Research、刷新された TUI/CLI。
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 確実なアプリ内シェル上書きアップデート、DMG 履歴ブリッジ、準備フェーズの進捗表示、macOS/Windows システムプロキシ統合解決。
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Telegram ベースのネイティブ iOS アプリ、SQLite FTS5 セッション検索、統合権限設定ページ、安定化した内蔵 Tailscale。

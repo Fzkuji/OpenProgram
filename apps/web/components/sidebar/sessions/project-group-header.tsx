@@ -34,7 +34,7 @@ export function ProjectGroupHeader({
   dragProps,
   onMove,
   reorderHint,
-  icon, logoUrl, menuTrigger,
+  icon, logoUrl, menuTrigger, menuOpen = false,
 }: {
   name: string;
   path: string;
@@ -50,6 +50,9 @@ export function ProjectGroupHeader({
   icon?: string;
   logoUrl?: string;
   menuTrigger: React.ReactNode;
+  /** The project menu is open: the name fades early (list-row.css) and
+   *  the + stays shown, as on hover. */
+  menuOpen?: boolean;
 }) {
   const remote = !!machineId && machineId !== LOCAL_ID;
   const machines = useMachines((s) => s.items);
@@ -64,6 +67,7 @@ export function ProjectGroupHeader({
         + " relative"
         + " select-none cursor-grab active:cursor-grabbing"}
       data-project-header=""
+      data-menu-open={menuOpen ? "" : undefined}
       role="button"
       tabIndex={0}
       aria-expanded={!collapsed}
@@ -113,7 +117,7 @@ export function ProjectGroupHeader({
             e.stopPropagation();
             onNewSession();
           }}
-          className={sidebarProjectActionClass + " text-text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 group-has-[[data-state=open]]:opacity-100 hover:text-text-bright"}
+          className={sidebarProjectActionClass + " text-text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus:opacity-100 group-data-[menu-open]:opacity-100 hover:text-text-bright"}
         >
           <Plus size={SIDEBAR_ROW_ACTION_ICON} strokeWidth={2} />
         </button>

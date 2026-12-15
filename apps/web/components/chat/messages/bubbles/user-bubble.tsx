@@ -16,7 +16,8 @@ import { useTranslation } from "@/lib/i18n";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 
 import { MessageActions } from "./message-actions";
-import { AttachmentChips, parseAttachments } from "../attachments/user-attachments";
+import { AttachmentChips } from "../attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { MessageEditor } from "../editing/message-editor";
 import { RewindContextMenu } from "../../rewind/rewind-context-menu";
 import { RecordingCard } from "../../recording/recording-card";

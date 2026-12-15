@@ -10,13 +10,24 @@
  */
 import { create } from "zustand";
 
+export interface AppBackgroundTask {
+  id: string;
+  kind: "timer" | "command";
+  label: string;
+  started_at?: number;
+  ends_at?: number;
+  duration_s?: number;
+}
+
 export interface AppActivity {
-  /** `thinking` while the model works, `tool` while a tool runs. */
-  state: "thinking" | "tool";
+  /** `thinking` while the model works, `tool` while a tool runs, `waiting` while waiting on background tasks/timers. */
+  state: "thinking" | "tool" | "waiting";
   tool?: string;
   since?: number;
-  /** The app answering: `Claude`, `Codex`. */
+  /** The app answering: `Claude`, `Codex`, `Antigravity`. */
   app?: string;
+  /** Background commands and timers the app is waiting on. */
+  tasks?: AppBackgroundTask[];
 }
 
 interface AppActivityStore {
@@ -31,7 +42,7 @@ interface AppActivityStore {
 function activityOf(value: unknown): AppActivity | null {
   if (!value || typeof value !== "object") return null;
   const state = (value as { state?: unknown }).state;
-  return state === "thinking" || state === "tool" ? (value as AppActivity) : null;
+  return state === "thinking" || state === "tool" || state === "waiting" ? (value as AppActivity) : null;
 }
 
 export const useAppActivity = create<AppActivityStore>((set) => ({

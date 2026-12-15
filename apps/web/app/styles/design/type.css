@@ -19,9 +19,10 @@
    Each tier carries its line height (--lh-*): text-fs-* sets both,
    CSS sets the line height itself where it needs another one.
 
-   Weights are 400 body, 500 labels and controls, 600 titles and
-   emphasis, 700 only for transcript headings (font-normal / medium /
-   semibold / bold). */
+   Weights are 400 body (`--fw-chat: 430` for the Codex-aligned
+   variable-SF-Pro assistant prose weight), 500 labels and controls,
+   600 titles and emphasis, 700 only for transcript headings
+   (font-normal / medium / semibold / bold). */
 :root {
   --fs-2xs: 11px;
   --fs-xs: 12px;
@@ -37,12 +38,13 @@
   --lh-sm: 18px;
   --lh-base: 20px;
   --lh-chat: 24px;
+  --fw-chat: 430;
   --lh-md: 24px;
   --lh-title: 28px;
   --lh-lg: 28px;
   --lh-display: 36px;
 
-  --font-mono: var(--font-geist-mono-latin, 'Geist Mono Variable'), 'Geist Mono Variable', 'Geist Mono', 'SF Mono', 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', 'Menlo', 'Monaco', 'Consolas', 'Liberation Mono', 'Courier New', ui-monospace, monospace;
+  --font-mono: var(--font-google-sans-code-latin, 'Google Sans Code Variable'), 'Google Sans Code Variable', 'Google Sans Code', ui-monospace, 'SF Mono', SFMono-Regular, 'PingFang SC', 'Hiragino Sans', 'Apple SD Gothic Neo', 'Segoe UI Mono', 'Liberation Mono', 'Courier New', monospace;
   /* SSR default. The runtime inline script in layout.tsx overrides
      this per agentic_font cookie/localStorage. Start the chain at real,
      always-present bundled/system font names. */

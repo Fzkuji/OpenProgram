@@ -156,8 +156,8 @@ class Persister:
             return None
 
         if db is None:
-            from openprogram.runtime.context.model import Context
-            db = Context.turn_store(session_id)
+            from openprogram.runtime.context import session_database
+            db = session_database.turn_store(session_id)
 
         covered = history[:cut_idx]
         first = covered[0]

@@ -1,10 +1,10 @@
 {
   "system_prompt": 1860,
-  "tool_schemas": 8716,
-  "total": 10576,
+  "tool_schemas": 8569,
+  "total": 10429,
   "resident_tools": 20,
   "per_tool": {
-    "agent": 1180,
+    "agent": 1033,
     "apply_patch": 152,
     "bash": 1170,
     "chat_send": 224,

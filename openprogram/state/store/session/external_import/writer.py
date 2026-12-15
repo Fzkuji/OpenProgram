@@ -83,7 +83,7 @@ def with_pictures(store, session_id: str, turn: Turn, text: Optional[str] = None
     if not any(data for data, _mime, _place in turn.images):
         return text, []
     from pathlib import Path
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
     from openprogram.state.store.session.files import media as _media
     try:
         session_dir = store._session_dir(session_id)  # noqa: SLF001 - the conversation's own folder

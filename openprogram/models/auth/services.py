@@ -62,7 +62,7 @@ def setting(name: str) -> str:
     ``config.json``'s, else the variable where it is set."""
     section, key = SETTINGS[name]
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         value = ((read_config().get(section) or {}).get(key) or "").strip()
     except Exception:
         value = ""
@@ -71,7 +71,7 @@ def setting(name: str) -> str:
 
 def save_setting(name: str, value: str) -> None:
     section, key = SETTINGS[name]
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def _set(cfg: dict) -> None:
         part = dict(cfg.get(section) or {})
@@ -93,7 +93,7 @@ SPEECH_KEYS = "speech"
 
 def speech_key_binding(root: Path) -> Optional[tuple[str, str]]:
     """An owner's custom speech key name to capture when this profile starts."""
-    from openprogram.state.config import get_config_path, read_config_value
+    from openprogram.state.user.config import get_config_path, read_config_value
     if get_config_path().parent.resolve() != root.resolve():
         return None
     cfg = read_config_value("tts")
@@ -178,7 +178,7 @@ def stored_key(name: str) -> str:
     variable itself), or ``""``."""
     if name in SETTINGS:
         section, key = SETTINGS[name]
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         return ((read_config().get(section) or {}).get(key) or "").strip()
     company = company_for_env_var(name)
     if not company:

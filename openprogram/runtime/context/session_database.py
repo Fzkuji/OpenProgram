@@ -26,4 +26,29 @@ def default_db() -> SessionStore:
     return default_store()
 
 
-__all__ = ["SessionDB", "default_db"]
+def turn_store(session_id: str) -> SessionStore:
+    """The store a turn of ``session_id`` reads and writes: the bound Context's, or the default."""
+    from openprogram.runtime.context.scope import _current_context
+    current = _current_context.get()
+    if current is not None and current.store is not None:
+        if current.session_id != session_id:
+            raise ValueError('Context belongs to a different session.')
+        return current.store.store
+    return default_db()
+
+
+def bound_turn_store(session_id: str) -> SessionStore | None:
+    """The turn store, or None for a standalone run that bound none.
+
+    A script's run keeps its conversation in memory; it has no record in
+    the host's store and must not open it.
+    """
+    from openprogram.runtime.context.scope import _current_context
+    from openprogram.state.standalone import is_standalone_run
+    current = _current_context.get()
+    if is_standalone_run() and (current is None or current.store is None):
+        return None
+    return turn_store(session_id)
+
+
+__all__ = ["SessionDB", "bound_turn_store", "default_db", "turn_store"]

@@ -79,7 +79,7 @@ def test_orderly_restart_preserves_default_intent_and_explicit_deadline(
 
     h = real_agent_chat
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"execution": {} if window is None else {"auto_resume_window_seconds": window}},
     )
     resumes = window != 7200 or elapsed <= window
@@ -332,7 +332,7 @@ def test_disabled_restart_window_does_not_request_pause(real_agent_chat, monkeyp
 
     h = real_agent_chat
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"execution": {"auto_resume_window_seconds": 0}},
     )
     h.provider.add_response(ScriptedToolCall("first", {}, "first-call"))
@@ -474,7 +474,7 @@ def test_restart_resume_skips_stuck_turns_and_yields_to_newer_ones(
     )
 
     h = real_agent_chat
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": {}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": {}})
     h.provider.add_response(ScriptedToolCall("first", {}, "first-call"))
     h.provider.add_response(ScriptedText("done"))
     h.tools.blocked.add("first")

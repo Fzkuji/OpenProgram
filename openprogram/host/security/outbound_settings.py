@@ -26,7 +26,7 @@ from pydantic import (
 
 from openprogram.host.security import http_proxy
 from openprogram.host.security.url_policy import OwnerURLException, normalize_url
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 if TYPE_CHECKING:
     from openprogram.host.security.safe_http import OutboundSecurityConfig

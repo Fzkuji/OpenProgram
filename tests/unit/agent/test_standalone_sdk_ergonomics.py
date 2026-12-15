@@ -71,7 +71,8 @@ def test_standalone_default_has_no_tools_even_after_turn_result_import(tmp_path)
     # Regression: accessing TurnResult imports conversation and populates
     # process-global engine_link.current(), which must NOT grant tools to
     # standalone calls unless an active Worker turn or Program call is running.
-    assert openprogram.TurnResult is not None
+    from openprogram.runtime.conversation import TurnResult
+    assert TurnResult is not None
     assert engine_link.current() is not None
 
     runtime = _fake_model_runtime()

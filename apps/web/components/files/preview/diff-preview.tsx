@@ -1,5 +1,7 @@
 "use client";
 
+import { FileDiff, FileText } from "lucide-react";
+import { PreviewToolbar, ToolbarChoice, ToolbarSeparator } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { parseUnifiedDiff } from "@/lib/documents/diff-parser";
@@ -25,18 +27,12 @@ export function DiffPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={previewStyles.subtoolbar}>
+      <PreviewToolbar label={text("Diff controls", "差异控制")}>
         {showModeToggle ? (
           <>
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <button type="button" aria-pressed={!showRaw} onClick={() => setShowRaw(false)}>
-                {text("Diff", "差异视图")}
-              </button>
-              <button type="button" aria-pressed={showRaw} onClick={() => setShowRaw(true)}>
-                {text("Raw", "原始文本")}
-              </button>
-            </div>
-            <span className={previewStyles.sep} aria-hidden="true" />
+            <ToolbarChoice showLabels label={text("View", "视图")} value={showRaw ? "raw" : "diff"} onChange={(value) => setShowRaw(value === "raw")}
+              options={[{ value: "diff", label: text("Diff", "差异视图"), icon: FileDiff }, { value: "raw", label: text("Raw", "原始文本"), icon: FileText }]} />
+            <ToolbarSeparator />
           </>
         ) : null}
         <span className={previewStyles.meta}>
@@ -44,7 +40,7 @@ export function DiffPreview({
         </span>
         <span className="font-mono text-fs-xs text-(--accent-green)">+{parsed.additions}</span>
         <span className="font-mono text-fs-xs text-(--accent-red)">−{parsed.deletions}</span>
-      </div>
+      </PreviewToolbar>
       {showRaw || parsed.files.length === 0 ? (
         <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>
       ) : (

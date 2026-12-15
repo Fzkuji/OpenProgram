@@ -12,9 +12,9 @@ import json
 
 import pytest
 
-from openprogram.state.private_files import _atomic_write
-from openprogram.state import config as user_config
-from openprogram.state import last_good
+from openprogram.state.files.private import _atomic_write
+from openprogram.state.user import config as user_config
+from openprogram.state.files import last_good
 
 
 def _write(path, document) -> None:

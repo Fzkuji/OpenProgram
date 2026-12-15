@@ -6,7 +6,7 @@ import pytest
 def test_memory_settings_are_declared_and_validated(monkeypatch):
     from openprogram.state.settings import get_settings, set_setting
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     rows = {row["key"]: row for row in get_settings()}
 
     assert rows["memory.writer.enabled"]["value"] is True
@@ -109,7 +109,7 @@ def test_organize_topics_uses_live_recent_limit(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"recent": {"limit": 25}}},
     )
     seen = {}

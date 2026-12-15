@@ -56,19 +56,20 @@ answer = agent("Summarize this text", tools=[])
 <h2>普通 Program 函数</h2>
 <p>托管加载器捕获已授权 Program 包内源码定义的函数，不包括任意宿主文件或依赖。把公开入口列入 <code translate="no">PROGRAM_ENTRIES</code>；私有帮助函数保留运行时访问，但不产生 DAG 节点，也不成为工具。确定性组合用 Python；<a href="../choosing-the-next-step/tool-calling.zh.html">由模型选择的调用</a>要提供已注册的工具。</p>
 <h2>持久对话</h2>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, TurnRequest
+<pre translate="no" tabindex="0"><code>from openprogram import Context
 from openprogram.runtime.context.session_database import default_db
+from openprogram.runtime.conversation import ChatAgent, TurnRequest
 
 context = Context.for_session(default_db(), "example-conversation",
                               blocks={"reference": "User-supplied reference material"})
-worker = Agent(context=context)
+worker = ChatAgent(context=context)
 result = worker.run_turn(
     TurnRequest(session_id="example-conversation", user_text="Summarize the reference",
                 agent_id="main", source="python"),
     on_event=lambda event: print(event["type"]),
 )
 print(result.final_text)</code></pre>
-<p class="note"><code translate="no">ChatAgent</code> 是 App、Web、TUI 和频道适配器使用的对话子类型。它和 <code translate="no">Agent.run_turn()</code> 共用同一回合运行时：历史、权限、工具、流式、压缩和最终持久化。</p>
+<p class="note"><code translate="no">ChatAgent</code> 是 App、Web、TUI 和频道适配器使用的对话子类型，它的回合跑在同一个回合运行时上：历史、权限、工具、流式、压缩和最终持久化。回合会被保存，所以它的 <code translate="no">tools</code> 只能是已注册的名字。<code translate="no">Agent.run_turn()</code> 仍然可用，但已弃用。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">规则</th></tr></thead>
 <tbody>

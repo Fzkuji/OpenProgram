@@ -40,7 +40,8 @@
 <tr><th scope="row">Chat message <code translate="no">&lt; N/M &gt;</code> switcher</th><td>Label advances to the target at 0ms; reload backfills; failure reverts the label and toasts</td></tr>
 <tr><th scope="row">Branches panel checkout</th><td>Clicked row highlighted active at 0ms; real <code translate="no">branch.active</code> supersedes it; 10s self-clear</td></tr>
 <tr><th scope="row">Chat Retry, Edit, Branch, Rewind</th><td><code translate="no">setBusy(true)</code> dims the buttons and <code translate="no">setRunActive</code> greys Edit and Retry</td></tr>
-<tr><th scope="row">Session switch in the sidebar</th><td><code translate="no">router.push</code>; cached messages render on route change</td></tr>
+<tr><th scope="row">Session switch in the sidebar</th><td>The row is lit at 0ms; the conversation opens after that frame is painted, its latest screen first, cached messages at once</td></tr>
+<tr><th scope="row">Centre tab or sidebar menu</th><td>The tab or entry is lit at 0ms; the switch to what it shows runs after that frame is painted, only the newest of quick clicks</td></tr>
 <tr><th scope="row">Enable or disable models, tools, toggles</th><td>Local store flip</td></tr>
 </tbody>
 </table>

@@ -15,6 +15,9 @@
 .iconButton { display:inline-flex; align-items:center; justify-content:center; width:var(--ui-button-h-sm); height:var(--ui-button-h-sm); padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-secondary); cursor:pointer; flex-shrink:0; text-decoration:none; }
 .iconButton:hover:not(:disabled) { background:var(--bg-hover); color:var(--text-primary); }
 .iconButton[aria-expanded="true"] { background:var(--bg-tertiary); color:var(--text-primary); border-color:var(--border-subtle); }
+/* The chosen mode: the hover wash held, no outline, as a pressed preview
+   toolbar button. */
+.iconButton[aria-pressed="true"], .iconButton[aria-pressed="true"]:hover:not(:disabled) { background:var(--bg-hover); color:var(--text-primary); }
 .iconButton:disabled { opacity:.45; cursor:default; }
 .iconButton:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
 .toolButton { display:inline-flex; align-items:center; gap:4px; height:var(--ui-button-h-xs); padding:0 7px; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-xs); cursor:pointer; white-space:nowrap; flex-shrink:0; }

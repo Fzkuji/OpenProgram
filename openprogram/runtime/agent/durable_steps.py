@@ -1,7 +1,13 @@
 """Durable, explicitly delimited function steps, recorded in the function's own log.
 
-Orchestration outside ``step`` must be deterministic and free of side effects.
-A step result is JSON data, never a pickled Python frame or executable object.
+``step`` runs one action once; ``workflow`` nests an orchestration with its
+own step names; ``parallel`` runs named workflows at once. Orchestration
+outside ``step`` must be deterministic and free of side effects. A step
+result is JSON data, never a pickled Python frame or executable object.
+
+The three check their names, inputs and results the same way inside a
+durable run and outside one, so a test of the code meets the ``StepError``
+a durable run would.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ import hashlib
 import importlib
 import inspect
 import json
+import math
 import os
 import platform
 import sys
@@ -21,6 +28,7 @@ from pathlib import Path
 import textwrap
 import types
 
+from openprogram.host.errors import OpenProgramError
 from openprogram.runtime.execution import AttemptStore, RuntimeControlService
 from openprogram.runtime.execution.recovery.checkpoints import CheckpointFragment
 from openprogram.runtime.execution.driver import DriverRegistry
@@ -34,7 +42,29 @@ class FunctionSuspended(BaseException):
 
 
 class FunctionCompatibilityError(FunctionSuspended):
-    """Saved execution cannot safely use the requested code or inputs."""
+    """Saved execution cannot safely use the requested code or inputs.
+
+    It suspends the run (as ``FunctionSuspended`` does) rather than failing
+    it, so the completed steps are kept for a resume with changed code.
+    """
+
+
+class StepError(OpenProgramError, TypeError):
+    """A step, workflow or parallel branch that a durable run cannot record.
+
+    A name must be a nonempty string. The inputs are hashed, so they must
+    serialize to JSON; the result is stored and returned again when a run
+    resumes, so it must be a JSON value: a dict with string keys, a list, a
+    string, a finite number, a boolean or None (not a tuple, a set or an
+    object). ``step``, ``workflow`` and ``parallel`` check this inside a
+    durable run and outside one alike, the name and inputs before the
+    function runs and the result after it.
+    """
+
+
+# What every StepError about a value says.
+_JSON_RULE = ("a durable run stores it as JSON: dicts with string keys, lists, strings, "
+              "finite numbers, booleans and None")
 
 
 _agent_base_type: type | None = None
@@ -74,6 +104,75 @@ def _result_json(value):
 
 def _digest(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+def _not_json(value, path):
+    """Where ``value`` stops being a JSON value (``_result_json``'s rule), or None."""
+    if value is None or type(value) in {bool, int, str}:
+        return None
+    if type(value) is float:
+        return None if math.isfinite(value) else f"{path} is {value!r}"
+    if type(value) is list:
+        for index, item in enumerate(value):
+            if problem := _not_json(item, f"{path}[{index}]"):
+                return problem
+        return None
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                return f"{path} has the {type(key).__name__} key {key!r}"
+            if problem := _not_json(item, f"{path}[{key!r}]"):
+                return problem
+        return None
+    return f"{path} is a {type(value).__name__}"
+
+
+def _check_name(kind, name):
+    if not isinstance(name, str) or not name:
+        raise StepError(f"A {kind} needs a nonempty string name; got {name!r}")
+
+
+def _check_inputs(kind, name, args, kwargs):
+    """The inputs a run hashes for this call must serialize to JSON (before it runs)."""
+    try:
+        _json({"args": args, "kwargs": kwargs})
+    except (TypeError, ValueError) as exc:
+        raise StepError(f"{kind.capitalize()} {name!r}: its inputs are not JSON ({exc}); "
+                        "a durable run hashes them to know the call again") from None
+
+
+def _result_problem(kind, name, result):
+    problem = _not_json(result, "its result")
+    return None if problem is None else f"{kind.capitalize()} {name!r}: {problem}; {_JSON_RULE}"
+
+
+def _checked_result(kind, name, result):
+    if problem := _result_problem(kind, name, result):
+        raise StepError(problem)
+    return result
+
+
+def _call_arguments(fn, args, kwargs):
+    """The call ``invoke`` makes: an Agent receiver bound, a method's ``runtime`` set apart.
+
+    Returns ``(fn, args, kwargs, runtime)``; a run hashes ``args`` and
+    ``kwargs`` (and a method's receiver state) to know the call again.
+    """
+    if inspect.isfunction(fn) and args and _agent_base_type is not None \
+            and isinstance(args[0], _agent_base_type):
+        fn, args = types.MethodType(fn, args[0]), args[1:]
+    if inspect.ismethod(fn):
+        values = dict(inspect.signature(fn).bind(*args, **kwargs).arguments)
+        runtime = values.pop("runtime", None)
+        return fn, (), values, runtime
+    return fn, args, kwargs, None
+
+
+def _check_call_inputs(kind, name, fn, args, kwargs):
+    """Check the inputs a run hashes for ``invoke(fn, name, args, kwargs)``."""
+    if getattr(fn, "_package_revision", None) is None:
+        _fn, args, kwargs, _runtime = _call_arguments(_source_callable(fn), args, kwargs)
+    _check_inputs(kind, name, args, kwargs)
 
 
 def _module_identity(module):
@@ -631,11 +730,11 @@ class _Execution:
         return self.log.saved(kind, key)
 
     def boundary(self):
-        from openprogram.host.cancellation import CancelledError
+        from openprogram.host.cancellation import Cancelled
 
         stop = self.owner.stop_requested()
         if stop == "cancel":
-            raise CancelledError()
+            raise Cancelled()
         if stop == "pause":
             raise FunctionSuspended()
 
@@ -764,17 +863,8 @@ def invoke(fn, name, args, kwargs):
         # A workflow entry is identified by its package revision, not by a
         # source snapshot: it runs the loaded package code, roles included.
         return _invoke(fn, name, args, kwargs, revision=revision())
-    fn = _source_callable(fn)
-    if inspect.isfunction(fn) and args:
-        if isinstance(args[0], _agent_base()):
-            fn = types.MethodType(fn, args[0])
-            args = args[1:]
-    if inspect.ismethod(fn):
-        bound = inspect.signature(fn).bind(*args, **kwargs)
-        values = dict(bound.arguments)
-        runtime = values.pop("runtime", None)
-        return _invoke(fn, name, (), values, runtime=runtime)
-    return _invoke(fn, name, args, kwargs)
+    fn, args, kwargs, runtime = _call_arguments(_source_callable(fn), args, kwargs)
+    return _invoke(fn, name, args, kwargs, runtime=runtime)
 
 
 def _invoke(fn, name, args, kwargs, *, runtime=None, revision=None):
@@ -785,6 +875,7 @@ def _invoke(fn, name, args, kwargs, *, runtime=None, revision=None):
         raise FunctionCompatibilityError(
             "Nested durable functions require an explicit step boundary"
         )
+    _check_inputs("function", name, args, kwargs)
     key = context.call_key
     arguments = _digest({"args": args, "kwargs": kwargs,
                          **({"receiver": _receiver_state(fn.__self__)} if inspect.ismethod(fn) else {})})
@@ -846,7 +937,8 @@ def _invoke(fn, name, args, kwargs, *, runtime=None, revision=None):
             raise FunctionCompatibilityError(
                 "New code removed a previously executed step"
             )
-        _result_json(result)
+        if problem := _result_problem("function", name, result):
+            raise FunctionCompatibilityError(problem)
         _activate_version(context, frame)
         context.save("function.completed", key, {"result": result})
         return result
@@ -897,12 +989,22 @@ def _node(context, kind, name):
 
 
 def workflow(name, fn, *args, **kwargs):
-    """A nested durable orchestration with its own stable step namespace."""
+    """Run ``fn(*args, **kwargs)`` as a nested durable orchestration and return its result.
+
+    Its steps are named within it, so two workflows can use the same step
+    names. In a durable run it is admitted and recorded like the function
+    that calls it, and a resumed run returns its recorded result; outside
+    one it just runs ``fn``. Either way the name must be a nonempty string,
+    the inputs must serialize to JSON and the result must be a JSON value
+    (``StepError`` otherwise).
+    """
+    _check_name("workflow", name)
+    _check_call_inputs("workflow", name, fn, args, kwargs)
     context = _current.get()
     if context is None:
-        return fn(*args, **kwargs)
-    if not isinstance(name, str) or not name or not context.frames:
-        raise FunctionCompatibilityError("A nested workflow needs a stable name")
+        return _checked_result("workflow", name, fn(*args, **kwargs))
+    if not context.frames:
+        raise FunctionCompatibilityError("A nested workflow runs inside a durable function")
     identity = _node(context, "workflow", name)
     child = replace(
         context,
@@ -918,14 +1020,25 @@ def workflow(name, fn, *args, **kwargs):
 
 
 def parallel(branches):
-    """Run named workflows concurrently; wait for every branch before suspending.
+    """Run named workflows at once and return their results by name.
 
-    Each value is ``(function, positional_args, keyword_args)``. Branch names
-    and admission order are stable; completion order does not define identity.
+    ``branches`` maps each branch's name to ``(fn, args, kwargs)``; each
+    branch is a ``workflow`` with that name, checked the same way. The call
+    waits for every branch before it suspends or raises. Branch names and
+    admission order are stable; completion order does not identify a branch.
     """
     import contextvars
     from concurrent.futures import ThreadPoolExecutor
 
+    if not isinstance(branches, dict):
+        raise StepError("parallel() takes a dict of branch name -> (fn, args, kwargs)")
+    for name, branch in branches.items():
+        _check_name("parallel branch", name)
+        if not (isinstance(branch, tuple) and len(branch) == 3 and callable(branch[0])
+                and isinstance(branch[1], (tuple, list)) and isinstance(branch[2], dict)):
+            raise StepError(f"Parallel branch {name!r} must be (fn, args, kwargs); got {branch!r}")
+    for name, (fn, args, kwargs) in branches.items():
+        _check_call_inputs("parallel branch", name, fn, tuple(args), kwargs)
     context = _current.get()
     prepared = []
     for name, (fn, args, kwargs) in sorted(branches.items()):
@@ -955,7 +1068,7 @@ def parallel(branches):
             return (
                 invoke(fn, name, args, kwargs)
                 if child is not None
-                else fn(*args, **kwargs)
+                else _checked_result("parallel branch", name, fn(*args, **kwargs))
             )
         finally:
             _current.reset(token)
@@ -979,18 +1092,37 @@ def parallel(branches):
 
 
 def step(name, fn, *args, **kwargs):
-    """Execute one action once, or recover its committed JSON result."""
+    """Run ``fn(*args, **kwargs)`` once as a durable step, or return its recorded result.
+
+    In a durable run (a resumable Program function), the first time the run
+    reaches the step it runs ``fn`` and records the result; a resumed run
+    returns the recorded result without running ``fn`` again. Outside a
+    durable run it just runs ``fn``.
+
+    ``name`` identifies the step within its function (with how many times it
+    came before), so it is a nonempty string that does not depend on data.
+    The inputs must serialize to JSON: a resumed run whose inputs changed
+    stops. The result must be a JSON value, since a resumed run returns it:
+    a dict with string keys, a list, a string, a finite number, a boolean or
+    None. Both modes check this and raise ``StepError``, the name and inputs
+    before ``fn`` runs and the result after, so a test of the code meets the
+    error a durable run would. In a durable run a result that is not JSON
+    suspends the run instead: the step has run, so its outcome needs
+    reconciling before the run resumes.
+    """
+    _check_name("step", name)
+    if not callable(fn):
+        raise StepError(f"Step {name!r}: {fn!r} is not callable")
+    _check_inputs("step", name, args, kwargs)
     return _step(name, fn, args, kwargs)
 
 
 def _step(name, fn, args, kwargs):
     context = _current.get()
     if context is None:
-        return fn(*args, **kwargs)
-    if not context.frames or not isinstance(name, str) or not name:
-        raise FunctionCompatibilityError(
-            "A durable step needs a function and a stable nonempty name"
-        )
+        return _checked_result("step", name, fn(*args, **kwargs))
+    if not context.frames:
+        raise FunctionCompatibilityError("A durable step runs inside a durable function")
     identity = _node(context, "step", name)
     action_id = _digest(identity)
     input_hash = _digest({"args": args, "kwargs": kwargs})
@@ -1014,7 +1146,11 @@ def _step(name, fn, args, kwargs):
     result = fn(*args, **kwargs)
     # A crash before this line leaves the step's outcome unknown rather than
     # reissuing a possibly completed external write.
-    payload = _result_json(result)
+    if problem := _result_problem("step", name, result):
+        # It has run: suspend, leaving its outcome to be reconciled.
+        raise FunctionCompatibilityError(
+            f"{problem}. The step has run, so its outcome needs reconciling before the run resumes")
+    payload = _json(result)
     context.owner.validate()
     current = context.log.step(action_id)
     if current is None or current.status != DISPATCHED:
@@ -1042,7 +1178,7 @@ def default_policy(store=None, execution_id=None):
         log = store.function_log(execution_id)
         for saved in log.admitted() if log is not None else ():
             return saved.get("policy", "keep_original")
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     settings = read_config().get("execution", {})
     value = (

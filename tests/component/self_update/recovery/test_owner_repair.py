@@ -440,7 +440,11 @@ def test_public_repair_waits_for_restarted_worker_web_readiness(recoverable, mon
         return proc
     monkeypatch.setattr(subprocess, "Popen", popen)
     # macOS starts the worker with posix_spawn, as its own responsible process.
+    # With the desktop App installed it would run in the App's executable, so the
+    # spawned process would be that host, not the fixture child: keep the App out.
     from openprogram.host._platform import own_responsibility
+    from openprogram.host.system_access import macos_identity
+    monkeypatch.setattr(macos_identity, "desktop_app_bundle", lambda *a, **kw: None)
     native_spawn = own_responsibility.spawn
     def spawn(argv, **kwargs):
         proc = native_spawn(argv, **kwargs)

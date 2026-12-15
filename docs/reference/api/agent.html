@@ -49,19 +49,20 @@ with run_scope(trace_dir="./traces"):
         response_format=SUMMARY_SCHEMA,
     )
 # In async code: answer = await researcher.arun("Summarize the topic.")</code></pre>
-<p class="note">Standalone <code translate="no">Agent</code> calls reuse configured providers under <code translate="no">~/.openprogram</code> and receive <strong>no tools by default</strong> (<code translate="no">tools=[]</code>) unless you pass <code translate="no">tools=[...]</code> or <code translate="no">toolset=</code>. Ordinary calls need no manual <code translate="no">Context</code>.</p>
+<p class="note">Ordinary calls need no manual <code translate="no">Context</code>. Which providers and tools a script's call gets, and what it reads and writes: <a href="../../capabilities/agentic-programming/embedding-in-your-own-stack.html">Build software with the SDK</a>.</p>
 
 <h2 id="primary-options">Primary <code translate="no">Agent</code> options</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">instructions</code></th><td>System instructions for this role</td></tr>
-<tr><th scope="row"><code translate="no">tools</code></th><td>List of Python functions or <code translate="no">AgentTool</code> objects (e.g. from <code translate="no">openprogram.mcp.connect</code>). <code translate="no">[]</code> requests none; <code translate="no">None</code> resolves ambient host defaults (0 tools in standalone scripts unless <code translate="no">toolset="default"</code> or <code translate="no">"full"</code> is passed).</td></tr>
+<tr><th scope="row"><code translate="no">tools</code></th><td>A tool set's name (<code translate="no">"default"</code>, <code translate="no">"full"</code>, …), or a list of registered tool names, Python functions and <code translate="no">AgentTool</code> objects (e.g. from <code translate="no">openprogram.mcp.connect</code>). <code translate="no">[]</code> requests none; <code translate="no">None</code> gives none in a script and the host's default set inside the host. A <code translate="no">ChatAgent</code> turn is stored, so its tools are names only.</td></tr>
 <tr><th scope="row"><code translate="no">on_stream</code></th><td>Callback <code translate="no">fn(event: dict)</code> passed on <code translate="no">Agent(..., on_stream=...)</code> to receive incremental <code translate="no">{"type": "text", "text": ...}</code> and tool events</td></tr>
-<tr><th scope="row"><code translate="no">response_format</code></th><td>Pass <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code> (or a JSON Schema dict). <code translate="no">fallback="auto"</code> (default) fails closed with <code translate="no">StructuredOutputUnsupportedError</code> on providers lacking verified native structured output; pass <code translate="no">fallback="prompt"</code> for prompt-based JSON Schema enforcement + validation retries across any provider, or <code translate="no">fallback="none"</code> for native-only.</td></tr>
+<tr><th scope="row"><code translate="no">response_format</code></th><td>Pass <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code> (or a JSON Schema dict). <code translate="no">fallback="auto"</code> (default) fails closed with <code translate="no">StructuredOutputUnsupportedError</code> on providers lacking verified native structured output; pass <code translate="no">fallback="prompt"</code> for prompt-based JSON Schema enforcement + validation retries across any provider, or <code translate="no">fallback="none"</code> for native-only. A Pydantic model class also works; the reply is then an instance of it.</td></tr>
 <tr><th scope="row"><code translate="no">context</code></th><td>Default <code translate="no">Context(...)</code> merged with any per-call <code translate="no">context=Context(...)</code></td></tr>
 <tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>Model/effort overrides or an explicit <code translate="no">Runtime</code>. Tool execution options: <a href="runtime.html">Runtime</a></td></tr>
-<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code></th><td>Pick one key from <code translate="no">options: dict[str, str]</code> without tools; returns the chosen option ID</td></tr>
+<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code>, <code translate="no">await role.achoose(...)</code></th><td>Pick one key from <code translate="no">options: dict[str, str]</code> without tools; returns the chosen option ID</td></tr>
+<tr><th scope="row"><code translate="no">with cancel_scope(event):</code></th><td>Calls inside stop at their next checkpoint once <code translate="no">event</code> (a <code translate="no">threading.Event</code> or <code translate="no">asyncio.Event</code>) is set, raising <code translate="no">Cancelled</code>; your own code calls <code translate="no">check_cancelled()</code></td></tr>
 </tbody>
 </table>
 
@@ -109,7 +110,7 @@ with run_scope(trace_dir="./traces", session_id="research") as scope:
         context=Context({"previous": first}),
     )</code></pre>
 <ul>
-<li><code translate="no">trace_dir</code> writes the session DAG to that directory; omit it (or pass <code translate="no">False</code>) to reuse one <code translate="no">Runtime</code> without persisting traces.</li>
+<li><code translate="no">trace_dir</code> writes the session DAG to that directory. Omitted, traces go to <code translate="no">$OPENPROGRAM_TRACE_DIR</code> when it is set, otherwise into the enclosing scope's store or memory only; <code translate="no">False</code> keeps them in memory only. <code translate="no">True</code> names no folder and is refused.</li>
 <li>Exiting <code translate="no">run_scope</code> closes any <code translate="no">Runtime</code> and store opened by the scope.</li>
 </ul>
 
@@ -321,7 +322,7 @@ report = _example_agent.report</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Name</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">Agent.run_turn(request, *, context=None, on_event=None, cancel_event=None, execution_context=None)</code></th><td>Returns <code translate="no">TurnResult</code>. Instance configuration applies before a fresh turn. Import <code translate="no">TurnRequest</code> and <code translate="no">TurnResult</code> from <code translate="no">openprogram</code>.</td></tr>
+<tr><th scope="row"><code translate="no">ChatAgent.run_turn(request, *, context=None, on_event=None, cancel_event=None, execution_context=None)</code></th><td>Returns <code translate="no">TurnResult</code>. Instance configuration applies before a fresh turn. Import <code translate="no">ChatAgent</code>, <code translate="no">TurnRequest</code> and <code translate="no">TurnResult</code> from <code translate="no">openprogram.runtime.conversation</code>. The same methods on <code translate="no">Agent</code> are deprecated and go in 2.0.</td></tr>
 <tr><th scope="row"><code translate="no">arun_turn(request, **options)</code></th><td>Same, asynchronous, with cooperative cancellation</td></tr>
 <tr><th scope="row"><code translate="no">resume_turn(continuation, **options)</code>, <code translate="no">aresume_turn(...)</code></th><td>Reuse the checkpoint's request without repeating admission</td></tr>
 <tr><th scope="row"><code translate="no">Context.for_session(store, session_id, head_id=, blocks=, providers=)</code></th><td>Binds a persistent store and branch. A request for another session is rejected. <code translate="no">Context.session_id</code> exposes the graph identity.</td></tr>

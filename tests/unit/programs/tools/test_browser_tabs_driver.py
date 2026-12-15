@@ -465,6 +465,42 @@ def test_a_failing_script_says_what_the_page_threw(driver, monkeypatch):
     assert tab.last_write(), "the script may have changed the page before it failed"
 
 
+def test_a_script_cut_off_by_a_navigation_runs_again_on_the_new_page_when_it_only_reads(driver, monkeypatch):
+    gone = "Page.evaluate: Execution context was destroyed, most likely because of a navigation."
+
+    class _Redirecting(_Page):
+        url = "https://example.com/final"
+
+        def __init__(self):
+            super().__init__()
+            self.runs, self.waited = 0, []
+
+        def wait_for_load_state(self, state, timeout=None):
+            self.waited.append(state)
+
+        def evaluate(self, script, *args):
+            self.runs += 1
+            if self.runs == 1:
+                raise RuntimeError(gone)
+            return "Paper title"
+
+    tab = tabs.Tab(id="t1", window_id="main", tab_id="a", target_id="tg")
+    page = _Redirecting()
+    monkeypatch.setattr(driver, "_page", lambda tab: page)
+    monkeypatch.setattr("openprogram.programs.applications.browser.privacy.password_values", lambda page: [])
+    driver._watches["tg"] = tabs._Watch()
+    result = driver._operate(tab, "evaluate", {"script": "() => document.title"})
+    assert result["result"] == "Paper title" and page.runs == 2 and page.waited == ["domcontentloaded"]
+
+    # A script that can itself move the page is not sent twice: its first run may be the cause.
+    acting = _Redirecting()
+    monkeypatch.setattr(driver, "_page", lambda tab: acting)
+    with pytest.raises(tabs.BrowserError) as failed:
+        driver._operate(tab, "evaluate", {"script": "() => document.querySelector('form').submit()"})
+    assert acting.runs == 1 and failed.value.reason_code == "script_error"
+    assert "went to another document" in str(failed.value) and "https://example.com/final" in str(failed.value)
+
+
 def test_a_script_on_an_element_runs_on_its_locator(driver, monkeypatch):
     ran = []
 

@@ -87,8 +87,9 @@ def _stream_capturing(seen_tools: list[list[str]]):
 def test_standalone_scripts_resolve_zero_tools_even_after_engine_imports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert openprogram.TurnResult is not None
-    assert openprogram.ChatAgent is not None
+    from openprogram.runtime.conversation import ChatAgent, TurnResult
+    assert TurnResult is not None
+    assert ChatAgent is not None
     assert engine_link.current() is not None
     assert _host_default_toolset.get() is None
 

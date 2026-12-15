@@ -45,6 +45,7 @@ import { useTranslation } from "@/lib/i18n";
 
 import { useChatAreaStick } from "../messages/list/use-chat-area-stick";
 import { useMessageViewport } from "../messages/list/use-message-viewport";
+import { useTranscriptOpening } from "../messages/list/use-transcript-opening";
 import { useHistoryWindow } from "../messages/list/use-history-window";
 import { DecisionOutputs } from "../messages/runtime/decision-output";
 import { SystemAccessWaits } from "../messages/runtime/system-access-waits";
@@ -192,8 +193,8 @@ export const PeerSessionPane = memo(function PeerSessionPane({
   const alwaysLive = collectAlwaysLive(ids, (id) => heldRows[id], [railTarget, findTarget]);
   const { view, notifyMeasured } = useMessageViewport(chatKey, ids.length, true, areaRef);
   const windowNodes: WindowNode[] = ids.map((id) => ({ kind: "row", id }));
-  const liveSet = chatKey
-    ? decideLiveRows({
+  const windowOpts = chatKey
+    ? {
         nodes: windowNodes,
         heights: heightsFor(chatKey),
         scrollTop: view.top,
@@ -202,8 +203,12 @@ export const PeerSessionPane = memo(function PeerSessionPane({
         always: alwaysLive,
         listLen: ids.length,
         recycleMin: RECYCLE_MIN_ROWS,
-      })
+      }
     : null;
+  // Opens as the main chat does: the latest screen first, the rows above
+  // over the next frames.
+  const tailRows = useTranscriptOpening(chatKey, windowOpts);
+  const liveSet = windowOpts ? decideLiveRows({ ...windowOpts, tailRows }) : null;
 
   // `flex: 1` (not just height) — the .center-split-* wrapper is a flex row
   // with no explicit height, so the pane fills its slot by flexing.

@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .ledger import Ledger
+from .ledger import Ledger, LedgerUnreadable
 from .model import ANTIGRAVITY, CLAUDE_CODE, CODEX
 
 _log = logging.getLogger(__name__)
@@ -112,21 +112,40 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
     changed = False
     held = in_trash()
     read_meta = getattr(store, "get_session_meta", store.get_session)
-    for key, entry in Ledger(ledger_root).load().entries.items():
+    try:
+        entries = Ledger(ledger_root).load().entries
+    except LedgerUnreadable:
+        return False  # nothing is known of what was synced: nothing is archived on a guess
+    # A conversation can hold several of its apps' threads (a branch run in another thread,
+    # a turn on another engine). It is gone once every one of them is: judged thread by
+    # thread, one archived and one still shown would archive and restore it on every pass.
+    shown: dict[str, bool] = {}
+    # Whether a thread of the conversation came in from the app. One whose every thread
+    # an engine started here (a turn of OpenProgram's own conversation run on Hermes) is
+    # OpenProgram's: that thread going from the app's list archives nothing here.
+    from_app: set[str] = set()
+    for key, entry in entries.items():
         if key in held:
             continue  # archived by its move to the trash, taken out by its restore
         agent, _, source_id = key.partition(":")
         verdict = verdicts.get(agent)
         session_id = entry.get("session_id") if isinstance(entry, dict) else None
-        if verdict is None or not session_id:
+        if verdict is None or not session_id or entry.get("deleted"):
             continue
         gone = verdict(source_id, entry)
         if gone is None:
             continue
+        shown[session_id] = shown.get(session_id, False) or not gone
+        if not entry.get("engine"):
+            from_app.add(session_id)
+    for session_id, still_shown in shown.items():
+        gone = not still_shown
         row = read_meta(session_id)
         if not row or has_pending_outbound(row):
             continue
         imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
+        if gone and session_id not in from_app and not imported.get("agent"):
+            continue
         try:
             if gone and not row.get("archived") and not imported.get(FLAG):
                 # (Archived here before and taken out here since: the person's choice stands.)

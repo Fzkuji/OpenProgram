@@ -258,7 +258,7 @@ def test_repair_marks_itself_done_when_folders_cannot_be_tightened(tmp_path, mon
 def test_a_lock_another_process_holds_is_not_removed(tmp_path):
     import fcntl
 
-    from openprogram.state.private_files import _private_file_lock, drop_unused_lock
+    from openprogram.state.files.private import _private_file_lock, drop_unused_lock
 
     lock = tmp_path / "p" / "credentials.json.lock"
     lock.parent.mkdir()

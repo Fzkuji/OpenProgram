@@ -63,6 +63,7 @@ while test "$(date +%s)" -lt "$deadline"; do
     test -n "$announce_out" && printf '%s\n' "$announce_out"
     if test "$status" -eq 0; then
       notify "$tag 已发布，用户的 App 一小时内会提示更新"
+      printf '%s X release post draft: .venv/bin/python scripts/publishing/draft_x_release_post.py %s --intent-url\n' "$(date '+%F %T')" "$tag"
       exit 0
     fi
     if printf '%s\n' "$announce_out" | grep -Eiq 'No space left on device|Errno 28'; then

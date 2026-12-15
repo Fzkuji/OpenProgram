@@ -13,6 +13,7 @@ import sys
 
 ALLOWED_MODULES = frozenset({
     "openprogram",
+    "openprogram.errors",
     "openprogram.mcp",
     "openprogram.programs.host_api",
 })
@@ -39,7 +40,7 @@ REPLACEMENT_HINTS: dict[str, str] = {
     "openprogram.models.providers.failures.errors": "from openprogram import LLMError",
     "openprogram.models.providers.utils.failures.errors": "from openprogram import LLMError",
     "openprogram.models.usage": "from openprogram.programs.host_api import register_usage_hook",
-    "openprogram.host.cancellation": "from openprogram import CancelledError",
+    "openprogram.host.cancellation": "from openprogram import Cancelled",
     "openprogram.host.sandbox": "from openprogram.programs.host_api import validate_read_path, validate_write_path",
     "openprogram.programs._authoring.testing": "from openprogram import script_roles",
     "openprogram.programs._host.packages": "from openprogram.programs.host_api import load_user_packages",
@@ -73,7 +74,8 @@ def _hint_for(module: str, names: tuple[str, ...]) -> str:
     for prefix, hint in REPLACEMENT_HINTS.items():
         if module.startswith(prefix + "."):
             return hint
-    return "use top-level openprogram, openprogram.mcp, or openprogram.programs.host_api"
+    return ("use top-level openprogram, openprogram.errors, openprogram.mcp, "
+            "or openprogram.programs.host_api")
 
 
 def _iter_python_files(root: Path):

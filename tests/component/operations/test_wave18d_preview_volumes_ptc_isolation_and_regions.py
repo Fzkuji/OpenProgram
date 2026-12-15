@@ -595,16 +595,16 @@ def test_sandbox_volumes_and_ports_rest_and_sdk_v2_parity(
     monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=conn))
 
     async def _run_async_flow() -> tuple[str, str]:
-        created = await sdk.create_sandbox_volume("weights-vol", region="us-east-1", max_size_mb=512)
+        created = await sdk.sandboxes.volumes.create("weights-vol", region="us-east-1", max_size_mb=512)
         vol = created["volume"]
         vol_id = vol["volume_id"]
         assert vol["name"] == "weights-vol"
         assert vol["region"] == "us-east-1"
 
-        vols = await sdk.list_sandbox_volumes()
+        vols = await sdk.sandboxes.volumes.list()
         assert any(v["volume_id"] == vol_id for v in vols)
 
-        snap = await sdk.snapshot_sandbox_volume(vol_id, label="baseline")
+        snap = await sdk.sandboxes.volumes.snapshot(vol_id, label="baseline")
         snap_id = snap["snapshot"]["snapshot_id"]
         assert snap["snapshot"]["volume_id"] == vol_id
 
@@ -630,19 +630,19 @@ def test_sandbox_volumes_and_ports_rest_and_sdk_v2_parity(
         assert r_sb["sandbox"]["region"] == "us-east-1"
         assert r_sb["sandbox"]["gpu_spec"] == {"count": 1, "type": "t4"}
 
-        exp = await sdk.expose_sandbox_port(sb_id, 3000, label="web")
+        exp = await sdk.sandboxes.expose_port(sb_id, 3000, label="web")
         assert exp["port"] == 3000
         assert exp["token"].startswith("opv1.")
 
-        ports = await sdk.list_sandbox_ports(sb_id)
+        ports = await sdk.sandboxes.list_ports(sb_id)
         assert [p["port"] for p in ports] == [3000]
 
-        rev = await sdk.revoke_sandbox_port(sb_id, 3000)
+        rev = await sdk.sandboxes.revoke_port(sb_id, 3000)
         assert rev["revoked"] is True
-        assert await sdk.list_sandbox_ports(sb_id) == []
+        assert await sdk.sandboxes.list_ports(sb_id) == []
 
         await conn.http("DELETE", f"/api/sandboxes/{sb_id}")
-        deleted = await sdk.delete_sandbox_volume(vol_id)
+        deleted = await sdk.sandboxes.volumes.delete(vol_id)
         assert deleted["deleted"] is True
         await conn.close()
         return vol_id, sb_id
@@ -681,21 +681,21 @@ def test_sandbox_volumes_and_ports_rest_and_sdk_v2_parity(
             recorded.append(("revoke_port", (sandbox_id, port)))
             return {"revoked": True}
 
-        monkeypatch.setattr(sync_client._client, "create_sandbox_volume", _fake_create_vol)
-        monkeypatch.setattr(sync_client._client, "list_sandbox_volumes", _fake_list_vols)
-        monkeypatch.setattr(sync_client._client, "snapshot_sandbox_volume", _fake_snap_vol)
-        monkeypatch.setattr(sync_client._client, "delete_sandbox_volume", _fake_del_vol)
-        monkeypatch.setattr(sync_client._client, "expose_sandbox_port", _fake_expose)
-        monkeypatch.setattr(sync_client._client, "list_sandbox_ports", _fake_list_ports)
-        monkeypatch.setattr(sync_client._client, "revoke_sandbox_port", _fake_revoke)
+        monkeypatch.setattr(sync_client._client.sandboxes.volumes, "create", _fake_create_vol)
+        monkeypatch.setattr(sync_client._client.sandboxes.volumes, "list", _fake_list_vols)
+        monkeypatch.setattr(sync_client._client.sandboxes.volumes, "snapshot", _fake_snap_vol)
+        monkeypatch.setattr(sync_client._client.sandboxes.volumes, "delete", _fake_del_vol)
+        monkeypatch.setattr(sync_client._client.sandboxes, "expose_port", _fake_expose)
+        monkeypatch.setattr(sync_client._client.sandboxes, "list_ports", _fake_list_ports)
+        monkeypatch.setattr(sync_client._client.sandboxes, "revoke_port", _fake_revoke)
 
-        assert sync_client.create_sandbox_volume("v", region="us-west-2")["volume"]["volume_id"] == "vol_sync"
-        assert len(sync_client.list_sandbox_volumes(workspace_id="ws-1")) == 1
-        assert sync_client.snapshot_sandbox_volume("vol_sync", label="s1")["snapshot"]["snapshot_id"] == "vsnap_1"
-        assert sync_client.expose_sandbox_port("sb_1", 8080, label="app")["port"] == 8080
-        assert sync_client.list_sandbox_ports("sb_1") == [{"port": 8080}]
-        assert sync_client.revoke_sandbox_port("sb_1", 8080)["revoked"] is True
-        assert sync_client.delete_sandbox_volume("vol_sync", force=True)["deleted"] is True
+        assert sync_client.sandboxes.volumes.create("v", region="us-west-2")["volume"]["volume_id"] == "vol_sync"
+        assert len(sync_client.sandboxes.volumes.list(workspace_id="ws-1")) == 1
+        assert sync_client.sandboxes.volumes.snapshot("vol_sync", label="s1")["snapshot"]["snapshot_id"] == "vsnap_1"
+        assert sync_client.sandboxes.expose_port("sb_1", 8080, label="app")["port"] == 8080
+        assert sync_client.sandboxes.list_ports("sb_1") == [{"port": 8080}]
+        assert sync_client.sandboxes.revoke_port("sb_1", 8080)["revoked"] is True
+        assert sync_client.sandboxes.volumes.delete("vol_sync", force=True)["deleted"] is True
         assert len(recorded) == 7
     finally:
         sync_client.close()

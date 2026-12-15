@@ -201,7 +201,7 @@ def test_explicit_parent_context_preserves_content_not_graph(chat, entry):
     observed = []
     def provider(content, **kwargs):
         ctx = Context.current()
-        observed.append((ctx.resolve_blocks(), _store.get().session_id,
+        observed.append((dict(ctx), _store.get().session_id,
                          set(_store.get().load().nodes)))
         return 'done'
     class Parent(Agent):

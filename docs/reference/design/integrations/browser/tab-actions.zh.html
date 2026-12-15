@@ -83,6 +83,7 @@
 <tr><th scope="row">元素</th><td>带 <code translate="no">element</code>（ref，或 <code translate="no">role</code> 和 <code translate="no">name</code>）时，函数脚本的参数就是那个元素。</td></tr>
 <tr><th scope="row">写法</th><td>函数脚本直接调用；其他脚本像控制台那样运行：先当表达式解析，不行就当多条语句（最后一条的值是结果），再不行（有 <code translate="no">await</code> 时）当 async 函数体（<code translate="no">return</code> 的值是结果），所以只运行一次；返回的 Promise 最多等 30 秒（<code translate="no">SCRIPT_SECONDS</code>）。</td></tr>
 <tr><th scope="row">错误</th><td>脚本抛错时以 <code translate="no">script_error</code> 失败，带页面自己的错误信息。</td></tr>
+<tr><th scope="row">脚本运行时页面跳转</th><td>重定向，或“正在检查浏览器”页面通过，会换掉脚本所在的文档。驱动等新文档加载。只读脚本在新文档上再运行一次。可能让页面跳转或操作页面的脚本（location、click、submit、fetch），或指定了元素的脚本，不会重跑：以 <code translate="no">script_error</code> 失败，并说明现在所在的页面。</td></tr>
 <tr><th scope="row">上限</th><td>脚本上限 8000 字符，结果上限 20,000 字符。</td></tr>
 </tbody>
 </table>

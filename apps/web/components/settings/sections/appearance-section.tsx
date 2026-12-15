@@ -50,6 +50,7 @@ export function AppearanceSection() {
   const {
     style,
     mode,
+    resolvedMode,
     setStyle,
     setMode,
     accent,
@@ -113,7 +114,7 @@ export function AppearanceSection() {
             options={THEME_STYLES.map((s) => ({
               value: s,
               label: STYLE_LABELS[s],
-              theme: mode === "auto" ? THEME_STYLE_PAIRS[s].dark : THEME_STYLE_PAIRS[s][mode],
+              theme: THEME_STYLE_PAIRS[s][resolvedMode],
             }))}
           />
         </SettingsRow>
@@ -186,7 +187,7 @@ export function AppearanceSection() {
               <label key={value} htmlFor={id} className={styles.themeTile}>
                 <span
                   className={styles.themeSwatch}
-                  data-theme={mode === "auto" ? THEME_STYLE_PAIRS[style].dark : THEME_STYLE_PAIRS[style][mode]}
+                  data-theme={THEME_STYLE_PAIRS[style][resolvedMode]}
                   data-scene={value}
                   aria-hidden="true"
                 >

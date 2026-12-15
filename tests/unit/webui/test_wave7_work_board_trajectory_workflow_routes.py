@@ -311,9 +311,9 @@ def test_trajectory_counterfactual_and_workflow_signal_routes_and_sdk(tmp_path, 
     client = AsyncOpenProgram(url="http://127.0.0.1:18100", token="tok")
     client._connection = _FakeConn()  # type: ignore[assignment]
     client._endpoint = Endpoint(origin="http://127.0.0.1:18100", token="tok")
-    asyncio.run(client.export_trajectory("exec-w7d", format="jsonl", include_audit=True))
-    asyncio.run(client.replay_counterfactual("exec-w7d", fork_at_step=2, override_model="claude-sonnet-4-6"))
-    asyncio.run(client.send_workflow_signal("exec-w7d", "go", payload={"k": 1}))
+    asyncio.run(client.executions.export_trajectory("exec-w7d", format="jsonl", include_audit=True))
+    asyncio.run(client.executions.replay_counterfactual("exec-w7d", fork_at_step=2, override_model="claude-sonnet-4-6"))
+    asyncio.run(client.executions.signal("exec-w7d", "go", payload={"k": 1}))
     assert calls[0] == ("GET", "/api/execution/exec-w7d/trajectory?format=jsonl&include_audit=true", None)
     assert calls[1][0] == "POST" and calls[1][1] == "/api/execution/exec-w7d/counterfactual"
     assert calls[2] == ("POST", "/api/execution/exec-w7d/signal", {"signal_key": "go", "payload": {"k": 1}})

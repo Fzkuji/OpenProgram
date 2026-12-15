@@ -469,6 +469,37 @@ _SPECS = (
     # computer_use on a machine whose screen kind is "osworld": the OSWorld server at its address.
     replace(_api("computer_use.osworld", URLTrustClass.CONFIGURED_SERVICE),
             accepted_mime_prefixes=("image/", "application/", "text/")),
+    # URLs that an API caller, a remote agent or a remote server chooses:
+    # public addresses only, and no redirects, as their callers always had.
+    # A remote A2A agent an a2a:invoke caller names: card discovery and RPC.
+    # The client caps cards and RPC replies itself; this cap bounds SSE streams.
+    replace(_api("a2a.remote_agent", URLTrustClass.UNTRUSTED_PUBLIC), redirect_policy="deny",
+            max_decoded_body_bytes=128 * 1024 * 1024),
+    # The push-notification URL an A2A client set for its task; the reply is not read.
+    replace(_api("a2a.push_notification", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_methods=frozenset({"POST"}), redirect_policy="deny",
+            accepted_mime_prefixes=_ANY_MIME),
+    # The token endpoint an MCP server's OAuth metadata names, for a proactive refresh.
+    replace(_api("mcp.oauth.refresh", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"POST"}),
+            allowed_ports=frozenset({443}), redirect_policy="deny",
+            max_decoded_body_bytes=1024 * 1024),
+    # The Client ID Metadata Document at the URL an OAuth client gives as its client_id.
+    replace(_api("mcp.oauth21.cimd", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=frozenset({"GET"}),
+            redirect_policy="deny", max_decoded_body_bytes=1024 * 1024,
+            credential_origin_policy="none"),
+    # A webhook subscription's URL, set by a webhooks:write caller; the reply is not read.
+    replace(_api("runtime.webhooks.outbound", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_methods=frozenset({"POST"}), redirect_policy="deny",
+            accepted_mime_prefixes=_ANY_MIME, credential_origin_policy="none"),
+    # A Git forge's API at the base URL of an installation, which scoped callers may register.
+    # The caller stops reading at its own byte cap, so a large declared body (a CI log)
+    # must not be refused before it reads.
+    replace(_api("forge.api", URLTrustClass.UNTRUSTED_PUBLIC),
+            allowed_schemes=_HTTPS_SCHEME, allowed_methods=_ALL_METHODS - {"OPTIONS"},
+            redirect_policy="deny", max_decoded_body_bytes=128 * 1024 * 1024,
+            accepted_mime_prefixes=_ANY_MIME),
 )
 
 if len({spec.consumer for spec in _SPECS}) != len(_SPECS):
@@ -951,6 +982,58 @@ def tell_network(timing: NetTiming) -> None:
             observer(timing)
 
 
+def _ambient_proxy_route(
+    consumer: str, security: OutboundSecurityConfig, normalized_url: str
+) -> str | None:
+    """The user's ordinary proxy route for a target, or None for direct.
+
+    Uses the immutable routing snapshot and HTTPX's own pattern
+    precedence, so NO_PROXY bypasses behave as in any HTTPX client.
+    """
+    if (
+        security.policy_proxy is not None
+        or not security.service_proxy_mounts
+        or not uses_ambient_proxy(consumer)
+    ):
+        return None
+    from httpx._utils import URLPattern
+
+    target = httpx.URL(normalized_url)
+    mounts = sorted(
+        (URLPattern(pattern), proxy_url)
+        for pattern, proxy_url in security.service_proxy_mounts
+    )
+    return next((value for pattern, value in mounts if pattern.matches(target)), None)
+
+
+def _proxy_resolves(consumer: str, security: OutboundSecurityConfig, url: str) -> bool:
+    if CONSUMER_REGISTRY[consumer].trust_class not in _AMBIENT_PROXY_TRUST:
+        return False
+    try:
+        target = normalize_url(url).normalized_url
+    except URLPolicyError:
+        return False
+    return _ambient_proxy_route(consumer, security, target) is not None
+
+
+def proxy_resolves(consumer: str, url: str) -> bool:
+    """Whether a managed client of ``consumer`` sends ``url`` through the
+    user's forward proxy by hostname, so that the proxy resolves it.
+
+    The route is chosen before the policy runs so both agree. A check made
+    ahead of the request passes this to ``evaluate_url`` and so decides a
+    fake-IP proxy's DNS answer as the request will. An unreadable outbound
+    setting answers False, the stricter check.
+    """
+    from openprogram.host.security.outbound_settings import load_outbound_security_config
+
+    try:
+        security = load_outbound_security_config(consumer)
+    except (OSError, ValueError):
+        return False
+    return _proxy_resolves(consumer, security, url)
+
+
 class _ManagedTransportBase:
     def __init__(
         self,
@@ -1010,15 +1093,7 @@ class _ManagedTransportBase:
         )
         # The route is chosen before the policy runs so both agree: a public
         # target sent through the user's forward proxy is resolved there.
-        proxy_resolves = False
-        if spec.trust_class in _AMBIENT_PROXY_TRUST:
-            try:
-                target = normalize_url(url).normalized_url
-            except URLPolicyError:
-                target = None
-            proxy_resolves = (
-                target is not None and self._ambient_proxy_url(target) is not None
-            )
+        proxy_resolves = _proxy_resolves(self._consumer, self._security, url)
         try:
             decision = evaluate_url(
                 self._consumer,
@@ -1075,25 +1150,8 @@ class _ManagedTransportBase:
         return decision
 
     def _ambient_proxy_url(self, normalized_url: str) -> str | None:
-        """The user's ordinary proxy route for a target, or None for direct.
-
-        Uses the immutable routing snapshot and HTTPX's own pattern
-        precedence, so NO_PROXY bypasses behave as in any HTTPX client.
-        """
-        if (
-            self._security.policy_proxy is not None
-            or not self._security.service_proxy_mounts
-            or not uses_ambient_proxy(self._consumer)
-        ):
-            return None
-        from httpx._utils import URLPattern
-
-        url = httpx.URL(normalized_url)
-        mounts = sorted(
-            (URLPattern(pattern), proxy_url)
-            for pattern, proxy_url in self._security.service_proxy_mounts
-        )
-        return next((value for pattern, value in mounts if pattern.matches(url)), None)
+        """The user's ordinary proxy route for a target, or None for direct."""
+        return _ambient_proxy_route(self._consumer, self._security, normalized_url)
 
     def _service_proxy(self, target: URLDecision) -> tuple[httpx.Proxy, URLDecision] | None:
         if self._security.policy_proxy is not None:
@@ -2227,6 +2285,7 @@ __all__ = [
     "SafeHTTPStatusError",
     "configured_safe_async_client",
     "configured_safe_client",
+    "proxy_resolves",
     "require_json_mime",
     "raise_for_status_sanitized",
     "require_active_sdk_transport",

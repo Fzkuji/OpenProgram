@@ -53,8 +53,8 @@ class OnlineMemoryRuntime:
         *,
         token_counter: Callable[[str], int],
         token_threshold: int = 8_000,
-        local_batch_threshold: int = 5,
-        local_token_threshold: int = 40_000,
+        local_batch_threshold: int = 20,
+        local_token_threshold: int = 300_000,
         memory_config: MemoryConfig | None = None,
     ):
         self.memory_dir = Path(memory_dir)

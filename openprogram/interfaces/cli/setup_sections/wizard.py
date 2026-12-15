@@ -140,7 +140,7 @@ def _print_intro() -> None:
 
 def _print_summary() -> None:
     """Recap the stored config at the end of the wizard."""
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     from openprogram.models.providers.catalog.last_used import read_last_used_model
     cfg = read_config()
     last = read_last_used_model()

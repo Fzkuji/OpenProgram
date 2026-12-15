@@ -183,3 +183,26 @@ def test_a_running_process_reads_a_stop_asked_from_another(request_file) -> None
             child.wait()
     assert output.strip() == "stopping"
     assert child.returncode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill there ends the process")
+def test_a_second_stop_signal_does_not_interrupt_the_shutdown() -> None:
+    script = textwrap.dedent("""
+        import atexit, os, signal
+        from openprogram.operations.worker import runner
+
+        def closing():
+            os.kill(os.getpid(), signal.SIGTERM)
+            print("closed")
+
+        atexit.register(closing)
+        runner._stop_on_signals()
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            signal.pause()
+        except KeyboardInterrupt:
+            print("stopping")
+        os.kill(os.getpid(), signal.SIGTERM)
+    """)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.split(), done.stderr) == (0, ["stopping", "closed"], "")

@@ -1023,7 +1023,7 @@ def test_function_cancel_wins_over_a_pause_at_the_boundary(tmp_path, monkeypatch
     import pytest
 
     from openprogram.runtime.agent.durable_steps import function_execution
-    from openprogram.host.cancellation import CancelledError
+    from openprogram.host.cancellation import Cancelled
 
     store, active, control, program = _pause_admission_owner(tmp_path, monkeypatch)
     _request_pause(store, control, active.execution_id, "pause")
@@ -1032,7 +1032,7 @@ def test_function_cancel_wins_over_a_pause_at_the_boundary(tmp_path, monkeypatch
         command_id="cancel", execution_id=current.execution_id,
         expected_version=current.status_version, actor={"surface": "test"}, reason_code="user_cancel",
     ))
-    with pytest.raises(CancelledError):
+    with pytest.raises(Cancelled):
         with function_execution(
             store, attempt_id=active.attempt_id, generation=active.generation, call_key="cancelled-call",
         ):

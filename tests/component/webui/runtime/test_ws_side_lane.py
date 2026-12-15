@@ -289,16 +289,22 @@ def test_read_only_probes_and_per_session_lanes_do_not_block_other_sessions(monk
     events: list[str] = []
 
     async def exercise():
+        slow_started = asyncio.Event()
         fast_answered = asyncio.Event()
         done = asyncio.Event()
 
         async def load(ws, cmd):
             if cmd["session_id"] == "slow":
                 events.append("slow started")
+                slow_started.set()
                 await asyncio.wait_for(fast_answered.wait(), 5)
                 events.append("slow answered")
                 done.set()
             else:
+                # Each frame is authorized off the event loop, so either
+                # session's read may reach its action first; the fast one
+                # answers while the slow one is still running.
+                await asyncio.wait_for(slow_started.wait(), 5)
                 events.append("fast answered")
                 fast_answered.set()
 

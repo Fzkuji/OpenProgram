@@ -501,7 +501,9 @@ export function applyTranscriptChanges(view: ViewRows, changes: readonly Transcr
         if (change.list === "blocks") {
           const blocks = placeBlock(held.blocks, change.item, change.index);
           if (!blocks) { missItem(change.turnId, context, out); break; }
-          rows[change.rowId] = { ...held, blocks };
+          // A block from the model (a tool call with no text before it
+          // included) is new output: it ends the wait a retry notice showed.
+          rows[change.rowId] = held.retryStatus ? { ...held, blocks, retryStatus: undefined } : { ...held, blocks };
           release(change.rowId, change.turnId);
           break;
         }

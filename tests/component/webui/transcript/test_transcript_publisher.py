@@ -372,7 +372,7 @@ def test_a_running_replys_call_goes_out_again_when_the_step_it_belongs_to_change
     chat.client_read("open")
     chat.wait_published()
     chat.timeline.clear()
-    # The step call issued before it returned: the block is stamped again (state/task_blocks.py).
+    # The step call issued before it returned: the block is stamped again (state/messages/task_blocks.py).
     chat.sessions.update_node(chat.session_id, "a_reply", extra={"blocks": [{**call, "task": "T3", "step": "15"}]})
     chat.wait_published()
     (change,) = [c for c in _changes(chat) if c["kind"] == "item_upsert" and c["list"] == "blocks"]

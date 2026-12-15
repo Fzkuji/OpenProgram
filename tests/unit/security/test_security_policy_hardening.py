@@ -313,9 +313,10 @@ def test_sandbox_blocks_privileged_daemon_sockets(tmp_path, monkeypatch):
     # Linux bwrap masks present daemon/SSH sockets when not escalated
     monkeypatch.setattr(_sb, "_LINUX_DAEMON_SOCKETS", (str(ssh_sock),))
     bwrap_cmd = _sb._bwrap_args("echo ok", str(tmp_path), pol)
-    assert "--ro-bind" in bwrap_cmd
-    idx = bwrap_cmd.index("/dev/null")
-    assert bwrap_cmd[idx + 1] == str(ssh_sock)
+    # Other protected files (the state folder's credentials) are masked the same way.
+    masked = [bwrap_cmd[i + 2] for i, arg in enumerate(bwrap_cmd[:-2])
+              if arg == "--ro-bind" and bwrap_cmd[i + 1] == "/dev/null"]
+    assert str(ssh_sock) in masked
 
 
 def test_hook_name_attribution_and_posture_and_audit_reader(tmp_path, monkeypatch):

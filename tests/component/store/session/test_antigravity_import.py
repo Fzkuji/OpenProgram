@@ -117,3 +117,57 @@ def test_t3_code_profiles_are_among_the_homes(tmp_path, monkeypatch) -> None:
 def test_agys_notes_after_a_prompt_are_not_what_was_typed() -> None:
     assert antigravity.request_text(ASK["content"]) == "/guide hello"
     assert antigravity.request_text("look\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>") == "look"
+
+
+def test_activity_tracks_background_commands_and_timers_until_completion(tmp_path) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    now_dt = datetime.now(timezone.utc)
+    ts = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    transcript = tmp_path / "brain" / "bg-1" / antigravity.TRANSCRIPT
+    transcript.parent.mkdir(parents=True)
+
+    def write(rows: list[dict]) -> None:
+        with transcript.open("a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+
+    write([
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": ts, "content": "<USER_REQUEST>\n继续\n</USER_REQUEST>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": ts, "tool_calls": [
+             {"name": "run_command", "args": {"CommandLine": "\"git status\"", "toolSummary": "\"Repo status and health\""}},
+             {"name": "schedule", "args": {"DurationSeconds": "60", "Prompt": "\"Check\"", "TimerCondition": "\"any\""}},
+         ]},
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING", "created_at": ts,
+         "content": "Created At: " + ts + "\nTool is running as a background task with task id: bg-1/task-2\nTask Description: git status"},
+        {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "RUNNING", "created_at": ts,
+         "content": "Created At: " + ts + "\nTool is running as a background task with task id: bg-1/task-3\nTask Description: Timer: 1m, Prompt: Check"},
+        {"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": ts, "content": "Waiting for background check."},
+    ])
+
+    live = antigravity.LiveTranscripts()
+    act = live.activity(transcript)
+    assert act is not None
+    assert act.state == "waiting"
+    assert len(act.tasks) == 2
+    by_id = {t["id"]: t for t in act.tasks}
+    assert by_id["bg-1/task-2"]["kind"] == "command"
+    assert by_id["bg-1/task-2"]["label"] == "Repo status and health"
+    assert by_id["bg-1/task-3"]["kind"] == "timer"
+    assert by_id["bg-1/task-3"]["label"] == "1m timer"
+    assert by_id["bg-1/task-3"]["duration_s"] == 60
+    assert "ends_at" in by_id["bg-1/task-3"]
+
+    # Background command completes -> TimerCondition="any" timer is also cleared;
+    # subsequent final PLANNER_RESPONSE returns activity to None.
+    write([
+        {"step_index": 5, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": ts,
+         "content": 'sender=bg-1/task-2 content=Task id "bg-1/task-2" finished with result:\nCommand exited with code 0.'},
+        {"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": ts, "content": "All done."},
+    ])
+    assert live.activity(transcript) is None

@@ -149,7 +149,7 @@ def _applied(call_id: str) -> Optional[dict]:
 
 def _title(value: Any) -> str:
     from . import shared
-    return " ".join(str(value or "").split())[:shared.MAX_TITLE].strip()
+    return shared.plain(value)[:shared.MAX_TITLE].strip()
 
 
 def _number(value: Any) -> Optional[int]:
@@ -171,7 +171,8 @@ def apply(value: Any, call_id: str) -> tuple[Optional[dict], str]:
         return None, f"{KEY} ignored: it is an object such as {{\"step\": 2}}."
     title = _title(value.get("task"))
     number = _number(value.get("step"))
-    result = " ".join(str(value.get("result") or "").split())
+    from .shared import plain
+    result = plain(value.get("result"))
     if number == 0 or (number is not None and number < 0):
         return None, f"{KEY} ignored: step is the number of a step, 1 for the first."
     if not title and number is None:
@@ -202,7 +203,11 @@ def apply(value: Any, call_id: str) -> tuple[Optional[dict], str]:
         if result:
             # The step goes on; its result so far is kept on it.
             _keep_result(str(running["id"]), result)
-        return effect, ""
+        # A later reply taking the step up again (the one before stopped,
+        # failed or carried it) has no segment of the task yet. Without one
+        # its work is drawn outside the block and the reply's end never
+        # closes the task, which then stays open for good.
+        return effect or _continued(task, steps), ""
     if number <= len(steps) and steps[number - 1].get("status") in ("completed", "dropped"):
         # A step already finished or given up is not taken up again: a
         # parallel call written for the step before, sent after the call
@@ -217,6 +222,22 @@ def apply(value: Any, call_id: str) -> tuple[Optional[dict], str]:
     from .task_step.task_step import _task_step_impl
     moved = _task_step_impl(False, number, None, None, result, "", call_id=call_id)
     return _effect(moved) or effect, ""
+
+
+def _continued(task: dict, steps: list) -> Optional[dict]:
+    """This reply's segment of the open task, begun now if it has none.
+    None when the reply already has it: nothing moved."""
+    from . import shared
+    from openprogram.state.store.snapshot import read_tracking
+    sid = helpers.current_session_id()
+    anchor = read_tracking.current_anchor()
+    if not sid or not anchor:
+        return None
+    task_id = str(task["id"])
+    if any(p.get("anchor_id") == anchor and p.get("plan_id") == task_id for p in shared.load_plans(sid)):
+        return None
+    shared.open_turn_segment(sid, anchor, task_id, scope=shared.current_scope())
+    return _owner(task, steps)
 
 
 def _keep_result(step_id: str, result: str) -> None:

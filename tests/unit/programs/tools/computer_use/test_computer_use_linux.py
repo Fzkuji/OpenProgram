@@ -107,9 +107,9 @@ Sink Input #13
 
 def test_refused_apps_are_the_owners_list_and_openprogram(monkeypatch):
     refused = linux.LinuxComputer._refused
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     assert not refused({"desktop_id": "org.gnome.seahorse.Application", "executable": "seahorse"})
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"computer_use": {"refused_apps": ["seahorse"]}})
     assert refused({"desktop_id": "org.gnome.seahorse.Application", "executable": "seahorse"})
     assert refused({"desktop_id": "ai.openprogram.desktop", "executable": "openprogram"})

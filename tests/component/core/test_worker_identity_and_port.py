@@ -87,7 +87,7 @@ def state(tmp_path, monkeypatch):
     record = tmp_path / "web-port"
     monkeypatch.setattr(lifecycle.paths, "web_port_record_path", lambda: record)
     monkeypatch.delenv("OPENPROGRAM_WEB_PORT", raising=False)
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     taken: set[int] = set()
     monkeypatch.setattr(ports, "port_bindable", lambda port, host="127.0.0.1": port not in taken)
     return types.SimpleNamespace(record=record, taken=taken)
@@ -115,7 +115,7 @@ def test_a_chosen_port_taken_later_moves_and_the_record_follows(state):
 
 
 def test_a_port_the_user_set_never_moves(state, monkeypatch):
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"ui": {"web_port": 18555}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"ui": {"web_port": 18555}})
     state.taken.add(18555)
     assert lifecycle.claim_worker_port(held=18555) == (18555, "ui.web_port")
     monkeypatch.setenv("OPENPROGRAM_WEB_PORT", "18777")

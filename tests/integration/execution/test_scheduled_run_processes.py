@@ -164,6 +164,26 @@ def finish(folder, process):
     assert process.exitcode == 0
 
 
+def keep_exit(process):
+    """The Worker's relay closes a run's process once it ends (its file descriptors go),
+    after which ``is_alive`` and ``exitcode`` raise: keep the exit code it had then."""
+    seen = {}
+    close = process.close
+
+    def keep_then_close():
+        seen["exitcode"] = process.exitcode
+        close()
+    process.close = keep_then_close
+
+    def state():
+        """Whether the run's process is alive, and its exit code."""
+        try:
+            return process.is_alive(), process.exitcode
+        except ValueError:  # closed by the relay: it had ended
+            return False, seen["exitcode"]
+    return state
+
+
 def new_session(folder):
     from openprogram.runtime.context.session_database import default_db
     default_db().create_session(SESSION, "main", work_dir=str(folder))
@@ -185,8 +205,9 @@ def sub_agent(folder):
                                       authority=local_owner_authority(), origin=(SESSION, "main"))
     entry = {"id": "hourly", "title": "Hourly", "cron": "0 * * * *", "prompt": "check", "execution": spec}
     process = worker._spawn(entry, str(Path(folder) / "logs"))
+    state = keep_exit(process)
     process.join(90)
-    alive = process.is_alive()
+    alive, _ = state()
     if alive:
         process.terminate()
         process.join(10)
@@ -479,19 +500,21 @@ def stop_from_the_worker(folder):
 
     lock = worker_lock()
     process, _ = start_a_task(folder, sys.argv[3], loaded=sys.argv[4] == "loaded")
+    state = keep_exit(process)
     store, execution_id = running_execution(folder)
     asked = time.monotonic()
     answer = cancel_execution(execution_id)
     process.join(30)
     took = time.monotonic() - asked
-    alive = process.is_alive()
+    alive, _ = state()
     if alive:
         process.terminate()
         process.join(10)
     relay_done()
+    _, exitcode = state()
     record = store.get_execution(execution_id)
     print(json.dumps({
-        "answer": answer["status"], "alive": alive, "seconds": took, "exitcode": process.exitcode,
+        "answer": answer["status"], "alive": alive, "seconds": took, "exitcode": exitcode,
         "status": record.status.value, "slept": (Path(folder) / "slept").exists(),
         "closed": closed(folder), "execution_id": execution_id, "runs": task_runs.recent("hourly"),
     }))

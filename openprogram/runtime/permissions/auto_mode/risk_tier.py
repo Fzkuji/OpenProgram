@@ -29,12 +29,26 @@ _HIGH_CMD_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\brm\s+[^\n;|&]*-r", re.I), "recursive remove"),
     (re.compile(r"\bgit\b(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+push\b[^\n]*\s(?:--force(?:-with-lease)?|-f)\b", re.I), "forced git push"),
     (re.compile(r"\bgit\b(?:\s+(?:-\S+(?:\s+\S+)?))*?\s+reset\b[^\n]*--hard", re.I), "hard git reset"),
-    (re.compile(r"\b(?:curl|wget)\b", re.I), "network transfer tool"),
 )
+# A plain curl or wget is an ordinary command: Sandbox decides whether it reaches
+# the network, as Codex's does. Piped into a shell it is critical (above), and
+# after suspicious input an upload asks (``_UPLOAD_CMD_RE``).
 
 _EXFIL_CMD_RE = re.compile(
     r"\b(?:curl|wget|nc|ncat|scp|ssh|sftp|rsync)\b|"
     r"python[0-9.]*\s+-c[^\n]*(?:urllib|requests|httpx|socket)",
+    re.I,
+)
+
+#: Of those, what sends something out (a body, a file, a remote shell): asked about
+#: after suspicious input, where a plain fetch is reviewed.
+_UPLOAD_CMD_RE = re.compile(
+    r"\b(?:nc|ncat|scp|ssh|sftp|rsync)\b|"
+    r"\bcurl\b[^\n;|&]*\s(?:-d\b|--data\S*|-F\b|--form\S*|-T\b|--upload-file\b|"
+    r"(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b)|"
+    r"\bwget\b[^\n;|&]*--(?:post|body)-\S+|"
+    r"requests\.(?:post|put|patch)\b|httpx\.(?:post|put|patch)\b|method\s*=\s*['\"](?:POST|PUT|PATCH)['\"]|"
+    r"\bdata\s*=|(?:^|[\s/'\"@])\.env\b|id_rsa|\.ssh/|\.aws/",
     re.I,
 )
 
@@ -89,13 +103,25 @@ def assess_tool_risk(
                     escalation="ask",
                     fast_allow=False,
                 )
-        if suspicious_taint and _EXFIL_CMD_RE.search(cmd):
-            reasons.append("outbound network shell command while session holds suspicious untrusted input")
+        if suspicious_taint and _UPLOAD_CMD_RE.search(cmd):
+            reasons.append("outbound upload shell command while session holds suspicious untrusted input")
             return RiskAssessment(
                 tier="critical",
                 reasons=tuple(reasons),
                 tainted=True,
                 escalation="ask",
+                fast_allow=False,
+            )
+        if suspicious_taint and _EXFIL_CMD_RE.search(cmd):
+            # A command that only fetches is reviewed with the taint in front of the
+            # reviewer, not put to the person: after one suspicious page every curl
+            # or script that reads the web would ask.
+            reasons.append("outbound network shell command while session holds suspicious untrusted input")
+            return RiskAssessment(
+                tier="high",
+                reasons=tuple(reasons),
+                tainted=True,
+                escalation="classify",
                 fast_allow=False,
             )
         for pat, desc in _HIGH_CMD_RES:

@@ -110,6 +110,7 @@
 <tr><th scope="row">App lifespan 和 <code translate="no">/healthz</code></th><td>MCP 传输、npm 下载或 OAuth 未完成时也就绪；标准执行恢复仍是就绪门槛</td></tr>
 <tr><th scope="row">状态和工具注册表</th><td>启动中和失败的客户端显示真实的就绪、错误、认证字段，密钥已掩码，不提前出现工具</td></tr>
 <tr><th scope="row">连接成功</th><td>带命名空间的工具和 prompt 变为可用</td></tr>
+<tr><th scope="row">用包运行器启动的服务</th><td>沙箱里主目录是只读的，所以 <code translate="no">npx</code>、<code translate="no">uvx</code> 等会在状态目录的 <code translate="no">mcp/cache/</code> 下得到自己可写的下载缓存。</td></tr>
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
 <tr><th scope="row">自有 OAuth 回调被取消</th><td>释放 socket、线程和等待者，不伪造 code；正常的 code 和 state 校验不变</td></tr>

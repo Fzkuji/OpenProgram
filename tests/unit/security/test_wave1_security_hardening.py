@@ -236,14 +236,23 @@ def test_mcp_client_force_sandbox_and_strips_ambient_secrets(tmp_path, monkeypat
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:8888")
     monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
 
-    # Non-forced local MCP server must preserve runtime/OS env while dropping ambient secrets
-    cfg = MCPServerConfig(name="local", command=["python", "-m", "srv"], env={"EXPLICIT_VAR": "ok"})
+    # A local MCP server launched outside the sandbox must preserve runtime/OS env while
+    # dropping ambient secrets. (Stdio servers are sandboxed by default where a sandbox
+    # exists, so the unsandboxed launch is asked for explicitly.)
+    cfg = MCPServerConfig(name="local", command=["python", "-m", "srv"], env={"EXPLICIT_VAR": "ok"}, sandbox="off")
     params = MCPClient(cfg)._local_parameters()
     assert params.env["EXPLICIT_VAR"] == "ok"
     assert params.env["HTTP_PROXY"] == "http://127.0.0.1:8888"
     assert params.env["SYSTEMROOT"] == r"C:\Windows"
     assert "OPENAI_API_KEY" not in params.env
     assert "ANTHROPIC_API_KEY" not in params.env
+
+    # The default launch, sandboxed or not, drops the ambient secrets as well.
+    default_cfg = MCPServerConfig(name="local", command=["python", "-m", "srv"], env={"EXPLICIT_VAR": "ok"})
+    default_params = MCPClient(default_cfg)._local_parameters()
+    assert default_params.env["EXPLICIT_VAR"] == "ok"
+    assert "OPENAI_API_KEY" not in default_params.env
+    assert "ANTHROPIC_API_KEY" not in default_params.env
 
     # force_sandbox=True must call resolve_policy(session_enabled=True) cleanly (no TypeError)
     seen_kwargs: list[dict] = []

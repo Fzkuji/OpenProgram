@@ -96,6 +96,24 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
     run = op.run_program("research", {"topic": "agent sandboxes"})
     print(run.result().output)</code></pre>
 <p>和 Programs 页面里运行一样：对话里的一个代码节点，在 Worker 上单独的进程里运行。</p>
+<h2 id="resources">Worker 的其他功能</h2>
+<p>除了对话，客户端还能访问 Worker 的全部其他资源，按作用对象分组：<code translate="no">op.executions</code>、<code translate="no">op.workflows</code>、<code translate="no">op.sandboxes</code>、<code translate="no">op.mesh</code>、<code translate="no">op.api_keys</code>、<code translate="no">op.system</code> 等（完整列表见 <code translate="no">openprogram.interfaces.sdk.resources.NAMESPACES</code>）。每个方法按它做的事命名，动词在前。</p>
+<pre translate="no" tabindex="0"><code>with OpenProgram() as op:
+    run = op.executions.start("research", {"topic": "agent sandboxes"})
+    done = op.executions.wait(run["execution_id"], timeout_s=600)
+    for event in op.workflows.runs.stream(run_id):      # server-sent events
+        print(event)
+    op.workflows.runs.signal(run_id, "approve", payload={"by": "me"})
+    print(op.system.get_readiness())</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">选项</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">OpenProgram(socket=False)</code></th><td>只走 HTTP，不建立长连接，适合只调用命名空间的脚本</td></tr>
+<tr><th scope="row">1.x 的扁平方法名（<code translate="no">op.create_sandbox(...)</code> 等）</th><td>仍然可用，每个名字警告一次，2.0 移除；警告里写着新的调用</td></tr>
+<tr><th scope="row"><code translate="no">RunClient</code>、<code translate="no">AsyncRunClient</code></th><td>已弃用：改用 <code translate="no">OpenProgram(socket=False)</code> 和 <code translate="no">op.executions</code></td></tr>
+<tr><th scope="row"><code translate="no">SDKMiddleware.on_event</code></th><td>返回事件就把它传下去（什么都不返回则保持原样）；返回 <code translate="no">SDKMiddleware.DROP</code> 就丢掉它</td></tr>
+</tbody></table>
+<p>阻塞版客户端的命名空间是从异步版生成的，所以两者的调用完全一样。</p>
 <h2 id="errors">错误</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">错误</th><th scope="col">何时</th></tr></thead>

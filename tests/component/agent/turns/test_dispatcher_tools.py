@@ -1272,7 +1272,6 @@ def test_resumed_turn_releases_its_prepared_update(monkeypatch, turn_committed):
 
     from openprogram.runtime.conversation import turn_runtime as T
     from openprogram.runtime.conversation.turn_runtime import finalize, persistence, turn_writer
-    from openprogram.runtime.context import Context
     from openprogram.runtime.context.compaction import persistence as context_persistence
     from openprogram.state.memory import policy
 
@@ -1289,7 +1288,7 @@ def test_resumed_turn_releases_its_prepared_update(monkeypatch, turn_committed):
             self.statuses.append(fields["status"])
 
     store = Store()
-    monkeypatch.setattr(Context, "turn_store", staticmethod(lambda _session_id: store))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.turn_store", lambda _session_id: store)
     monkeypatch.setattr(context_persistence, "rendered_history", lambda *args, **kwargs: [])
     monkeypatch.setattr(policy, "bind_history", lambda *args: None)
     monkeypatch.setattr(T.TurnBindings, "bind",

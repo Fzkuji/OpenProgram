@@ -140,7 +140,7 @@ def test_permission_from_config_defaults_to_auto(monkeypatch):
     from openprogram.runtime.conversation.session_settings.session_config import (
         SessionRunConfig, permission_from_config,
     )
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     empty = SessionRunConfig()
     assert permission_from_config(empty) == "auto"
     assert permission_from_config(empty, default="not-a-mode") == "auto"
@@ -155,6 +155,9 @@ import pytest
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals import approval as _approval
+
+# These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
+pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
 
 
 def _make_tool(name: str):
@@ -880,7 +883,7 @@ def test_bypass_keeps_configured_sandbox(monkeypatch):
     from openprogram.state.sandbox.settings import MODE_WORKSPACE_WRITE
 
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"sandbox": {"mode": MODE_WORKSPACE_WRITE}},
     )
     seen = []

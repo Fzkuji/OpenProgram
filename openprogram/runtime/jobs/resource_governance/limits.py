@@ -288,7 +288,7 @@ MAX_RUNNING_AGENTS = 6
 def running_agents_default() -> int:
     """``agent.max_running_agents`` (6); 0 leaves only the worker pool."""
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         value = (user_config.read_config().get("agent") or {}).get("max_running_agents")
         return max(0, int(value)) if value not in (None, "") else MAX_RUNNING_AGENTS
     except Exception:
@@ -296,7 +296,7 @@ def running_agents_default() -> int:
 
 
 def global_resource_limits() -> ResourceLimits:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     cfg = user_config.read_config()
     raw = ((cfg.get("agent") or {}).get("resource_limits") or {})

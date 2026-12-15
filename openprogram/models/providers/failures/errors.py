@@ -29,6 +29,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from openprogram.host.cancellation import Cancelled
+from openprogram.host.errors import OpenProgramError
+
 
 class ExecInterrupt(BaseException):
     """Hard-stop signal that bypasses every ``except Exception`` retry layer.
@@ -55,6 +58,16 @@ class ExecInterrupt(BaseException):
     category.
     """
 
+
+
+class ExecCancelled(ExecInterrupt, Cancelled):
+    """The hard stop for a cancelled call: an :class:`ExecInterrupt` and a
+    :class:`~openprogram.host.cancellation.Cancelled`.
+
+    The retry layers let it through as an ``ExecInterrupt``; the code that
+    called the Agent (a script's ``except Cancelled``, an ``App`` command)
+    sees the documented ``Cancelled``.
+    """
 
 class StreamAborted(Exception):
     """User-initiated cancel observed mid-stream.
@@ -103,7 +116,7 @@ class ErrorReason(str, enum.Enum):
 
 
 @dataclass
-class LLMError(Exception):
+class LLMError(OpenProgramError):
     """Structured exception raised when an LLM call fails terminally.
 
     "Terminally" means: either ``runtime.exec()`` exhausted its retry
@@ -111,6 +124,8 @@ class LLMError(Exception):
     (auth, invalid request, context overflow). Provider streams use
     the same type when they give up so upper layers see a single
     error shape regardless of which provider failed.
+
+    ``code`` is ``reason``'s value (``"rate_limit"``, ``"auth"``, ...).
 
     Use ``raise LLMError(...) from original_exc`` to preserve the
     original traceback for debugging.
@@ -135,6 +150,10 @@ class LLMError(Exception):
         # Initialise Exception with the human-readable message so
         # str(exc) without our __str__ override still reads cleanly.
         super().__init__(self.message)
+
+    @property
+    def code(self) -> str:
+        return self.reason.value if isinstance(self.reason, ErrorReason) else str(self.reason)
 
     def __str__(self) -> str:
         parts = [self.message]

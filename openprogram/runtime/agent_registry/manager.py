@@ -542,10 +542,9 @@ class AgentSpec:
 # ---------------------------------------------------------------------------
 
 def _state_root() -> Path:
+    # A lookup must not create folders: only the writes below do.
     from openprogram.state.paths import get_state_dir
-    root = get_state_dir()
-    (root / "agents").mkdir(parents=True, exist_ok=True)
-    return root
+    return get_state_dir()
 
 
 def agent_dir(agent_id: str) -> Path:
@@ -581,6 +580,13 @@ def _file_lock(path: Path):
     close it to release the lock. Used for cross-process synchronization
     around the single agents.json and each agent.json."""
     lock_path = path.with_suffix(path.suffix + ".lock")
+    # Only a writer takes this lock, and a writer may be the first to touch
+    # the profile: lookups no longer create its folders.
+    if lock_path.parent == _state_root():
+        from openprogram.state.paths import ensure_state_dir
+        ensure_state_dir()
+    else:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+", encoding="utf-8")
     try:
         locking.flock(fh.fileno(), locking.LOCK_EX)
@@ -680,6 +686,8 @@ def record_builtins(agent_ids) -> None:
 
 def _write_index(data: dict[str, Any]) -> None:
     global _index_cache
+    from openprogram.state.paths import ensure_state_dir
+    ensure_state_dir()
     write_json_atomic(_index_file(), data, sort_keys=True)
     with _lock:
         _index_cache = None

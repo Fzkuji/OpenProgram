@@ -50,6 +50,10 @@ function dropRetiredBranchPoints() {
 }
 
 /** One selection listener per transcript, not per message. */
+/** The newest SelectionQuote in each host (the chat list, a split pane). */
+const latestQuote = new WeakMap<Element, number>();
+let quoteSeq = 0;
+
 export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
   const { text } = useTranslation();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -60,8 +64,22 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
   useEffect(() => {
     const root = anchor.current?.parentElement;
     if (!root || !sessionId) return;
-    const hide = () => setSelection(null);
+    // React 19 does not always run this effect's cleanup when the
+    // conversation changes (the key below): the old instance stays in the
+    // page, out of React's reach, with its listeners. One more set stayed
+    // per switch, and every pointer event set state on those lost rows,
+    // each a commit of its own. Only the newest instance in a host listens;
+    // an older one's listener takes its set away at its next event.
+    const token = ++quoteSeq;
+    latestQuote.set(root, token);
+    const alive = () => {
+      if (latestQuote.get(root) === token) return true;
+      dispose();
+      return false;
+    };
+    const hide = () => { if (alive()) setSelection(null); };
     const update = () => {
+      if (!alive()) return;
       const selected = window.getSelection();
       if (!selected || selected.isCollapsed || !selected.rangeCount) return hide();
       const element = (node: Node | null) => node instanceof Element ? node : node?.parentElement;
@@ -82,18 +100,19 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
     let pointerDown = false;
     const inPopup = (event: Event) => event.target instanceof Node && popup.current?.contains(event.target);
     const beginSelection = (event: PointerEvent) => {
-      if (inPopup(event)) return;
+      if (!alive() || inPopup(event)) return;
       pointerDown = true;
       hide();
     };
     const endSelection = (event: PointerEvent) => {
-      if (inPopup(event)) return;
+      if (!alive() || inPopup(event)) return;
       pointerDown = false;
       update();
     };
     const cancelSelection = () => { pointerDown = false; hide(); };
     const selectionChanged = () => {
       // Selection changes repeatedly while dragging. Only release/key-up opens the toolbar.
+      if (!alive()) return;
       if (pointerDown || window.getSelection()?.isCollapsed) hide();
     };
     const keyboardSelection = () => { if (!pointerDown) update(); };
@@ -105,7 +124,7 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
     document.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     window.addEventListener("blur", cancelSelection);
-    return () => {
+    const dispose = () => {
       document.removeEventListener("pointerdown", beginSelection, true);
       document.removeEventListener("pointerup", endSelection, true);
       document.removeEventListener("pointercancel", cancelSelection, true);
@@ -115,6 +134,7 @@ export function SelectionQuote({ sessionId }: { sessionId: string | null }) {
       window.removeEventListener("resize", hide);
       window.removeEventListener("blur", cancelSelection);
     };
+    return dispose;
   }, [sessionId]);
   return <><span ref={anchor} hidden />{selection && sessionId && createPortal(
     <div ref={popup} className={styles.quotePopup} role="group" aria-label={text("Quote selection", "引用选中文字")}

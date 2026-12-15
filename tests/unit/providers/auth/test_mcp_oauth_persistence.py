@@ -108,8 +108,8 @@ def test_clear_unlinks_symlink_without_deleting_target(tmp_path, monkeypatch):
 
 
 def test_clear_returns_no_success_when_unlink_fails(tmp_path, monkeypatch):
-    from openprogram.state.private_files import PrivateAtomicWriteError
-    from openprogram.state import private_files as io
+    from openprogram.state.files.private import PrivateAtomicWriteError
+    from openprogram.state.files import private as io
 
     tokens = tmp_path / "mcp_tokens"
     tokens.mkdir()

@@ -579,6 +579,24 @@ def _script_failure(exc: Exception) -> str:
     return first or type(exc).__name__
 
 
+def _left_by_navigation(exc: Exception) -> bool:
+    """Whether a script failed because its document was replaced under it."""
+    text = str(exc)
+    return ("Execution context was destroyed" in text or "Cannot find context with specified id" in text
+            or "frame was detached" in text.lower())
+
+
+# What in a script can itself take the page elsewhere or act on it: such a script is not
+# run a second time after a navigation, since its first run may be what caused it.
+_NAVIGATING = re.compile(
+    r"\blocation\b|\bhistory\s*\.|\.submit\s*\(|\.click\s*\(|\bwindow\s*\.\s*open\b|\.dispatchEvent\s*\("
+    r"|\bfetch\s*\(|XMLHttpRequest|sendBeacon|\.requestSubmit\s*\(")
+
+
+def _may_navigate(source: str) -> bool:
+    return bool(_NAVIGATING.search(source))
+
+
 def _http_url(url: Any) -> str:
     text = str(url or "").strip()
     if text and "://" not in text and not text.startswith(("about:", "data:")):
@@ -1574,7 +1592,26 @@ class Driver:
             except Exception as exc:
                 # The script may have changed the page before it failed.
                 tab.writes.append((next(_writes), _VIEWER.get()))
-                raise BrowserError("script_error", f"the script failed: {_script_failure(exc)}") from None
+                if not _left_by_navigation(exc):
+                    raise BrowserError("script_error", f"the script failed: {_script_failure(exc)}") from None
+                # The page moved to another document under the script (a redirect, a
+                # "checking your browser" page passing): what it ran on is gone. Wait
+                # for the new document; a script that only reads runs once more there.
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=ACTION_TIMEOUT_MS)
+                except Exception:
+                    _log.debug("load wait ended after a navigation under evaluate tab=%s", tab.id, exc_info=True)
+                again = None if args.get("element") or args.get("role") or _may_navigate(str(args.get("script") or args.get("expression") or source)) else page
+                try:
+                    if again is None:
+                        raise RuntimeError("not run again")
+                    value = again.evaluate(source)
+                except Exception:
+                    raise BrowserError(
+                        "script_error",
+                        "the page went to another document while the script ran, so the script did not finish"
+                        f" (now at {page.url}); read the page, then run it again if it is still wanted",
+                    ) from None
             # A script may change the page like any action.
             tab.writes.append((next(_writes), _VIEWER.get()))
             return {"ok": True, "tab": tab.id,

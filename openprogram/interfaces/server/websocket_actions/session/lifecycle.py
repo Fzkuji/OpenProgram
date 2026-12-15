@@ -34,11 +34,31 @@ def _remove_conversation_instances(*session_ids: str) -> None:
 
 async def handle_delete_session(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
 
     session_id = cmd.get("session_id")
     if not session_id:
         return
+    try:
+        await delete_session_now(session_id)
+    except Exception as e:
+        _s._log(f"[delete_session] {session_id}: {e}")
+        # The sender already dropped the row; hand it the real list so a
+        # session that is still on disk comes back instead of reappearing
+        # only after a reload.
+        await handle_list_sessions(ws, {})
+
+
+async def delete_session_now(session_id: str) -> None:
+    """Delete a conversation in this Worker, for every surface that deletes.
+
+    The Worker's own store drops the row from its in-memory index, so the
+    list stays right; a delete in another process would be written back.
+    Raises when the store refuses; the conversation's work is stopped first
+    either way.
+    """
+    from openprogram.interfaces.server import server as _s
+    from openprogram.runtime.context.session_database import default_db
+
     # A running turn, its approval prompts and its queued messages go with
     # the session; otherwise the turn keeps writing into a deleted repo and
     # its questions stay open in other tabs. Cancelling waits on the
@@ -52,15 +72,7 @@ async def handle_delete_session(ws, cmd: dict):
         if conv.get("runtime") and hasattr(conv["runtime"], "close"):
             conv["runtime"].close()
         _s._cleanup_session_resources(session_id, conv)
-    try:
-        await run_for_conversation(session_id, default_db().delete_session, session_id)
-    except Exception as e:
-        _s._log(f"[delete_session] {session_id}: {e}")
-        # The sender already dropped the row; hand it the real list so a
-        # session that is still on disk comes back instead of reappearing
-        # only after a reload.
-        await handle_list_sessions(ws, {})
-        return
+    await run_for_conversation(session_id, default_db().delete_session, session_id)
     _close_browser_tabs(session_id)
     _remove_conversation_instances(session_id)
     _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))

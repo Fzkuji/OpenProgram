@@ -13,10 +13,10 @@ registerHooks({
       };
     }
     if (specifier.startsWith("@/")) {
-      return {
-        url: new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href,
-        shortCircuit: true,
-      };
+      const base = new URL(`../../../${specifier.slice(2)}`, import.meta.url).href;
+      const file = `${base}.ts`;
+      const url = existsSync(fileURLToPath(file)) ? file : `${base}/index.ts`;
+      return { url, shortCircuit: true };
     }
     if (specifier.startsWith(".") && !/\.[a-z]+$/.test(specifier)) {
       const base = new URL(specifier, context.parentURL).href;

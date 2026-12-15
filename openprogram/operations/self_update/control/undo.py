@@ -13,7 +13,9 @@ is no longer on disk is rebuilt from its commit, so nothing that was ever on
 The launcher's guard, the shell's recovery page and ``openprogram versions use``
 move the pointer without touching ``local``. ``reconcile_manual_move`` catches
 ``local`` up at the next healthy start, so the next task does not begin from the
-code that was left, and the guard does not return to it.
+code that was left, and the guard does not return to it. A version built from
+another repository, as a developer's checkout, has no commit here for ``local``
+to move to: the line stays, and the version still becomes ``last_good``.
 """
 from __future__ import annotations
 
@@ -327,6 +329,17 @@ def _returned_notice(returned_from: str | None, version: str) -> str:
     return f"{left} did not start, so OpenProgram went back to version {version}."
 
 
+def _stepped_up_from(layout: Layout, present: pointers.Pointer) -> str | None:
+    """The proven version the owner left for a newer one, which nothing is wrong with."""
+    if present.writer != "bootstrap" or present.last_good in {"", present.version}:
+        return None
+    retained = _retained(layout)
+    earlier, running = retained.get(present.last_good), retained.get(present.version)
+    if earlier is None or running is None or str(earlier["built_at"]) >= str(running["built_at"]):
+        return None
+    return present.last_good
+
+
 def _fallback_for(layout: Layout, present: pointers.Pointer, abandoned: set[str]) -> tuple[str, str]:
     """A ``previous_good`` that is neither the running version nor the code left behind."""
     if present.previous_good and present.previous_good not in {present.version, *abandoned}:
@@ -356,12 +369,13 @@ def reconcile_manual_move(
     commit = official_repository.local_official(layout, commit) or commit
     tip = _commit(layout.repo, LOCAL)
     undone = None
-    if tip != commit:
-        if tip is None:
-            raise UndoError("The repository has no local line.")
-        undone = _save_tip(layout, f"manual-{present.generation}", tip)
-        _git(layout.repo, "update-ref", LOCAL, commit, tip)
-    _git(layout.repo, "update-ref", f"{VERSION_PREFIX}{running}", commit)
+    if tip is None:
+        raise UndoError("The repository has no local line.")
+    if _commit(layout.repo, commit) is not None:
+        if tip != commit:
+            undone = _save_tip(layout, f"manual-{present.generation}", tip)
+            _git(layout.repo, "update-ref", LOCAL, commit, tip)
+        _git(layout.repo, "update-ref", f"{VERSION_PREFIX}{running}", commit)
 
     left, was_on_probation = _left_behind(layout)
     returned_from = None
@@ -376,8 +390,11 @@ def reconcile_manual_move(
 
                 logging.getLogger(__name__).warning("could not report the return to a working version", exc_info=True)
 
-    abandoned = {name for name in (present.last_good, left) if name and name != running}
-    previous_good, previous_good_base = _fallback_for(layout, present, abandoned)
+    if _stepped_up_from(layout, present) is not None:
+        previous_good, previous_good_base = present.last_good, present.last_good_base
+    else:
+        abandoned = {name for name in (present.last_good, left) if name and name != running}
+        previous_good, previous_good_base = _fallback_for(layout, present, abandoned)
     try:
         pointers.compare_and_set(
             layout, present.generation, writer=RECONCILE_WRITER,

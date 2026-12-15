@@ -11,6 +11,7 @@
 <tr><th scope="row"><code translate="no">tool.before</code><span class="arg">gate · agent</span></th><td><code translate="no">{tool, tool_call_id, args}</code></td><td>每个工具执行前。拒绝理由成为模型收到的错误工具结果。<br><code translate="no">runtime/agent/loop/tool_dispatch.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.result</code><span class="arg">transform · tool</span></th><td><code translate="no">{tool, tool_call_id, args, is_error}; value: result text</code></td><td>结果进入模型上下文前；仅在有改写者时发生。图片和音频保留。<br><code translate="no">runtime/agent/loop/tool_dispatch.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.after</code><span class="arg">tool</span></th><td><code translate="no">{tool, tool_call_id, is_error, result_text}</code></td><td>工具调用结束后。只含文本通道。<br><code translate="no">runtime/agent/loop/tool_dispatch.py</code></td></tr>
+<tr><th scope="row"><code translate="no">tool.failed</code><span class="arg">tool</span></th><td><code translate="no">{tool, tool_call_id, args, error_text (≤2000)}</code></td><td>工具调用以出错结束后。<br><code translate="no">runtime/agent/loop/tool_dispatch.py</code></td></tr>
 <tr><th scope="row"><code translate="no">turn.start</code><span class="arg">system</span></th><td><code translate="no">{session_id, user_msg_id, assistant_msg_id}</code></td><td>用户消息已持久化，Agent 循环即将运行。<br><code translate="no">runtime/conversation/turn_runtime/__init__.py</code></td></tr>
 <tr><th scope="row"><code translate="no">turn.end</code><span class="arg">system</span></th><td><code translate="no">{session_id, user_msg_id, assistant_msg_id, usage}</code></td><td>收尾完成。<br><code translate="no">runtime/conversation/turn_runtime/__init__.py</code></td></tr>
 <tr><th scope="row"><code translate="no">turn.failed</code><span class="arg">system</span></th><td><code translate="no">{session_id, user_msg_id, assistant_msg_id, error_type}</code></td><td>Agent loop 抛出异常；这一轮以错误结束，不发 <code translate="no">turn.end</code>。<br><code translate="no">runtime/conversation/turn_runtime/__init__.py</code></td></tr>
@@ -31,6 +32,7 @@
 <tr><th scope="row"><code translate="no">question.asked</code><span class="arg">agent</span></th><td><code translate="no">{session_id, question, …}</code></td><td>Agent 通过提问通道提问。同时发送 <code translate="no">ws.frame</code>。<br><code translate="no">runtime/agent/questions.py</code></td></tr>
 <tr><th scope="row"><code translate="no">mcp.request.cancelled</code><span class="arg">system</span></th><td><code translate="no">{request_id, execution_id, session_id, client_id, reason}</code></td><td>MCP 提示请求被取消并清理。<br><code translate="no">interfaces/mcp_server/service.py</code></td></tr>
 <tr><th scope="row"><code translate="no">ws.frame</code><span class="arg">system</span></th><td><code translate="no">{frame}</code></td><td>把已渲染的 WebSocket 帧送到 WebUI，无需导入服务器。<br><code translate="no">runtime/events/bus.py (emit_ws_frame)</code></td></tr>
+<tr><th scope="row"><code translate="no">notification.emit</code><span class="arg">system</span></th><td><code translate="no">{title, message, level, kind, …}</code></td><td>有事在等用户：MCP 服务器请求输入（<code translate="no">kind</code>：<code translate="no">mcp.elicitation</code>）。<br><code translate="no">extensions/mcp/elicitation.py</code></td></tr>
 </tbody>
 </table>
 
@@ -44,6 +46,10 @@
 <tr><th scope="row"><code translate="no">reminder.fired</code><span class="arg">system</span></th><td><code translate="no">{task_id, title, message, session_id, agent_id, wake, scheduled_for, fired_at}</code></td><td>提醒到期；显示，wake 为真时唤醒 Agent。<br><code translate="no">runtime/scheduler/reminders.py</code></td></tr>
 <tr><th scope="row"><code translate="no">skills.changed</code><span class="arg">system</span></th><td><code translate="no">{}</code></td><td>skills 监视器发现磁盘上的安装或更新。<br><code translate="no">interfaces/server/server.py</code></td></tr>
 <tr><th scope="row"><code translate="no">plugins.update_available</code><span class="arg">system</span></th><td><code translate="no">{count}</code></td><td>更新检查发现新版本。注册表写的是 <code translate="no">{plugin, current, latest}</code>。<br><code translate="no">interfaces/server/server.py</code></td></tr>
+<tr><th scope="row"><code translate="no">workflow.step.started</code><span class="arg">workflow</span></th><td><code translate="no">{execution_id, step_id, step_name}</code></td><td>持久工作流的一步开始运行。<br><code translate="no">runtime/execution/workflows.py</code></td></tr>
+<tr><th scope="row"><code translate="no">workflow.step.completed</code><span class="arg">workflow</span></th><td><code translate="no">{execution_id, step_id, step_name}</code></td><td>持久工作流的一步提交了输出。<br><code translate="no">runtime/execution/workflows.py</code></td></tr>
+<tr><th scope="row"><code translate="no">workflow.step.failed</code><span class="arg">workflow</span></th><td><code translate="no">{execution_id, step_id, step_name, error}</code></td><td>持久工作流的一步重试后仍失败。<br><code translate="no">runtime/execution/workflows.py</code></td></tr>
+<tr><th scope="row"><code translate="no">workflow.step.skipped</code><span class="arg">workflow</span></th><td><code translate="no">{execution_id, step_name}</code></td><td>一步的 <code translate="no">when</code> 条件为假，跳过。<br><code translate="no">runtime/execution/workflows.py</code></td></tr>
 </tbody>
 </table>
 
@@ -52,11 +58,18 @@
 <thead><tr><th scope="col">事件</th><th scope="col">载荷</th><th scope="col">时机与发送位置</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">context.compacted</code><span class="arg">system</span></th><td><code translate="no">{ok, tokens_before, tokens_after, reason}</code></td><td>一次压缩结束。<br><code translate="no">runtime/context/engine.py</code></td></tr>
+<tr><th scope="row"><code translate="no">context.pre_compact</code><span class="arg">gate · system</span></th><td><code translate="no">{session_id, tokens, trigger: manual | auto}</code></td><td>压缩生成摘要之前。拒绝则历史保持不变。<br><code translate="no">runtime/context/engine.py</code></td></tr>
 <tr><th scope="row"><code translate="no">memory.degraded</code><span class="arg">system</span></th><td><code translate="no">{reason_code}</code></td><td>本轮可选记忆不可用。<br><code translate="no">runtime/conversation/memory_execution.py, state/memory/policy.py</code></td></tr>
 <tr><th scope="row"><code translate="no">memory.ingest_started</code><span class="arg">system</span></th><td><code translate="no">{messages}</code></td><td>会话监视器开始处理一批。<br><code translate="no">state/memory/session_watcher.py</code></td></tr>
 <tr><th scope="row"><code translate="no">memory.ingest_ended</code><span class="arg">system</span></th><td><code translate="no">{ok, retryable, reason, attempt?, next_attempt_at?}</code></td><td>摄取结束。<code translate="no">retryable=false</code> 时不再提交该会话，直到它变化；重试带上第几次和下次时间。<br><code translate="no">state/memory/session_watcher.py</code></td></tr>
 <tr><th scope="row"><code translate="no">security.risky_tool_delegated</code><span class="arg">system</span></th><td><code translate="no">{session_id, tool, source, authority}</code></td><td>委托的高风险工具检查被 bypass 或允许规则放行。不含参数内容，也不是执行回执。<br><code translate="no">runtime/permissions/audit.py</code></td></tr>
 <tr><th scope="row"><code translate="no">security.path_violation</code><span class="arg">system</span></th><td><code translate="no">{session_id, tool, reason}</code></td><td>委托的写目标检查拒绝访问。固定理由，不含路径。<br><code translate="no">runtime/permissions/audit.py</code></td></tr>
+<tr><th scope="row"><code translate="no">security.permission_denied</code><span class="arg">system</span></th><td><code translate="no">{session_id, tool, layer, reason_code}</code></td><td>权限检查拒绝了一次工具调用；只记元数据，不含参数。<br><code translate="no">runtime/permissions/audit.py</code></td></tr>
+<tr><th scope="row"><code translate="no">credential.cooldown</code><span class="arg">system</span></th><td><code translate="no">{provider, credential, detail}</code></td><td>服务商的某个密钥或登录被暂时搁置（限流、额度用完）。<br><code translate="no">runtime/events/bridges.py</code></td></tr>
+<tr><th scope="row"><code translate="no">credential.rotated</code><span class="arg">system</span></th><td><code translate="no">{provider, credential, detail}</code></td><td>服务商换用下一个密钥或登录。<br><code translate="no">runtime/events/bridges.py</code></td></tr>
+<tr><th scope="row"><code translate="no">credential.exhausted</code><span class="arg">system</span></th><td><code translate="no">{provider, credential, detail}</code></td><td>服务商已没有能接请求的密钥或登录。<br><code translate="no">runtime/events/bridges.py</code></td></tr>
+<tr><th scope="row"><code translate="no">approval.escalated</code><span class="arg">permissions</span></th><td><code translate="no">{action, wait_id, execution_id, session_id, …}</code></td><td>无人回答的审批升到下一级（<code translate="no">escalated</code>：tool、risk_level、tier、channel、elapsed_seconds），或超时被拒（<code translate="no">timed_out</code>：decision）。<br><code translate="no">runtime/permissions/approvals/escalation.py</code></td></tr>
+<tr><th scope="row"><code translate="no">audit.entry</code><span class="arg">system</span></th><td><code translate="no">{seq, event_id, ts, category, action, actor_principal, workspace_id, resource, outcome, metadata, prev_hash, entry_hash, hmac_sig, key_id}</code></td><td>审计哈希链追加了一条记录。<code translate="no">webhook.*</code> 动作不发。<br><code translate="no">interfaces/server/server.py</code></td></tr>
 </tbody>
 </table>
 
@@ -69,6 +82,9 @@
 <tr><th scope="row"><code translate="no">agents.listed</code><span class="arg">agent</span></th><td><code translate="no">{sessions, branches}</code></td><td><code translate="no">list_agents</code> 列出协作目标。<br><code translate="no">programs/tools/agents/send_message/list_agents/list_agents.py</code></td></tr>
 <tr><th scope="row"><code translate="no">subagent.started</code><span class="arg">system</span></th><td><code translate="no">{job_id, label}</code></td><td>后台 Agent 任务进入运行。<br><code translate="no">runtime/jobs/runner/shared.py</code></td></tr>
 <tr><th scope="row"><code translate="no">subagent.ended</code><span class="arg">system</span></th><td><code translate="no">{job_id, status, error}</code></td><td>后台 Agent 任务到达终态。<br><code translate="no">runtime/jobs/runner/shared.py</code></td></tr>
+<tr><th scope="row"><code translate="no">subagent.start</code><span class="arg">gate · agent</span></th><td><code translate="no">{agent, description, budget}</code></td><td>子 Agent 启动之前。拒绝则不启动。<br><code translate="no">programs/tools/agents/agent/agent/agent.py</code></td></tr>
+<tr><th scope="row"><code translate="no">subagent.stop</code><span class="arg">agent</span></th><td><code translate="no">{agent, execution_id, snapshot}</code></td><td>子 Agent 的一次执行结束。<br><code translate="no">programs/tools/agents/agent/agent/agent.py, runtime/jobs/runner/shared.py</code></td></tr>
+<tr><th scope="row"><code translate="no">subagent.remote.delta</code><span class="arg">agent</span></th><td><code translate="no">{node_id, session_id, kind, final}</code></td><td>在另一个 mesh 节点上运行的子 Agent 报告进度：每秒最多一条，最后一帧一定发。<br><code translate="no">programs/tools/agents/agent/agent/agent.py</code></td></tr>
 <tr><th scope="row"><code translate="no">branches.listed</code><span class="arg">agent</span></th><td><code translate="no">{session, count}</code></td><td>仅注册：没有发送点。<br><code translate="no">runtime/events/registry.py</code></td></tr>
 <tr><th scope="row"><code translate="no">sessions.listed</code><span class="arg">agent</span></th><td><code translate="no">{count}</code></td><td>仅注册：没有发送点。<br><code translate="no">runtime/events/registry.py</code></td></tr>
 </tbody>
@@ -111,7 +127,6 @@ remove = get_event_bus().subscribe_gate("tool.before", guard)</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">类型</th><th scope="col">情况</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">credential.cooldown</code>、<code translate="no">credential.rotated</code>、<code translate="no">credential.exhausted</code></th><td>由 <code translate="no">bridges.py</code> 从 AuthEvent 翻译而来，载荷 <code translate="no">{provider, credential, detail}</code>。总线容忍并每类型警告一次。</td></tr>
 <tr><th scope="row"><code translate="no">proactive.inject</code>、<code translate="no">proactive.prepare_requested</code></th><td>主动引擎的派生事件；引擎当前未安装。</td></tr>
 <tr><th scope="row"><code translate="no">question.replied</code>、<code translate="no">question.rejected</code>、<code translate="no">programs:changed</code></th><td>只是 <code translate="no">ws.frame</code> 内的帧类型，不是类型事件。spawn、attach 卡片、报告、通知、合并和删除以 <code translate="no">transcript_update</code> 送达打开的对话。</td></tr>
 </tbody>

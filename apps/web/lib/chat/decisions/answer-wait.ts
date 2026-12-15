@@ -33,7 +33,10 @@ export async function sendWaitAnswer(q: PendingDecision, action: WaitAction, val
       const questions = data.questions as Array<{ id: string; expected_version?: unknown; wait_generation?: unknown }>;
       const current = questions.find((item) => item.id === q.id);
       if (!current) {
-        save(command, "closed", text("This request has ended. This answer was not accepted.", "请求已结束，本次回答未被接受。"));
+        const ended = text("This request has ended. This answer was not accepted.", "请求已结束，本次回答未被接受。");
+        save(command, "closed", ended);
+        // An approval that ended leaves no card (the tool row shows what happened): say it once.
+        if (q.kind === "approval") showToast(ended, { tone: "error" });
         onResolve(q.id);
         return;
       }

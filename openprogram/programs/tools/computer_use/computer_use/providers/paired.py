@@ -262,7 +262,7 @@ registry.offer(METHOD, _open)
 
 def allowed(cfg: dict | None = None) -> bool:
     """Whether the owner of this computer lets paired devices operate it (off by default)."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     try:
         section = user_config.read_config_value(SETTING[0]) if cfg is None else cfg.get(SETTING[0])
     except Exception:
@@ -274,7 +274,7 @@ def _ruled_out(call: dict) -> str | None:
     """This computer's own permission rules for the call: a deny rule refuses it, and so does an ask rule,
     since nobody here is asked. A rule names ``computer_use(<key>)`` as in a conversation here."""
     from openprogram.runtime.permissions.rule import parse_rule, pattern_matches
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     from .. import tool
     try:

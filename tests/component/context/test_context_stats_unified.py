@@ -16,7 +16,7 @@ import json
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.runtime.context.token_accounting import session_stats as cs
 from openprogram.interfaces.server import server as srv
@@ -166,7 +166,7 @@ def test_panel_total_matches_the_ring_total(monkeypatch, session):
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import tree as _tree
     _tree.register(app)
-    panel = TestClient(app).get("/api/sessions/ctx-test/context").json()
+    panel = owner_client(app).get("/api/sessions/ctx-test/context").json()
 
     assert panel["total_used"] == ring_total
     assert panel["window"] == conv["_last_context_stats"]["window"]
@@ -205,7 +205,7 @@ def test_panel_drops_stale_breakdown_after_refresh_without_head_move(session):
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import tree as _tree
     _tree.register(app)
-    panel = TestClient(app).get("/api/sessions/ctx-test/context").json()
+    panel = owner_client(app).get("/api/sessions/ctx-test/context").json()
 
     assert panel["basis"] == "estimated"
     assert panel["total_used"] != 137_000
@@ -521,7 +521,7 @@ def test_a_stored_128k_window_is_replaced_by_the_real_one(monkeypatch, registry,
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import tree as _tree
     _tree.register(app)
-    panel = TestClient(app).get("/api/sessions/ctx-test/context").json()
+    panel = owner_client(app).get("/api/sessions/ctx-test/context").json()
     assert panel["window"] == panel["context_window"] == 500_000
     assert panel["free_space"] == 500_000 - 134_300
 
@@ -643,7 +643,7 @@ def test_a_branch_with_its_own_model_shows_that_models_window(branched):
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import tree as _tree
     _tree.register(app)
-    client = TestClient(app)
+    client = owner_client(app)
     panel = client.get("/api/sessions/ctx-test/context", params={"head_id": "head-b"}).json()
     assert panel["window"] == panel["context_window"] == 1_000_000
     assert panel["model"] == "gpt-6.1-terra"

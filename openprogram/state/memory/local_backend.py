@@ -306,10 +306,17 @@ class LocalMemoryBackend(MemoryBackend):
         config = load_memory_config()
         if not config.writer_enabled:
             return None
+        due = False
+        if not force and config.writer_trigger == "compaction":
+            # A live conversation is written once its context has been
+            # compacted, then a batch per turn until it owes nothing.
+            if not writing.write_due(session_id):
+                return None
+            due = True
         try:
             return writing.write(
                 session_id, messages,
-                token_threshold=config.writer_trigger_tokens, force=force,
+                token_threshold=config.write_batch_tokens, force=force, due=due,
             )
         except Exception as exc:  # noqa: BLE001
             # Memory must never take a conversation down with it. Retry only

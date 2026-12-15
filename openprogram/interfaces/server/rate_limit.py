@@ -368,6 +368,9 @@ class TenantRateLimiter:
                                 reason="rpm_exceeded",
                             )
                         rem = max(0, int(rem_tb))
+                        # The bucket decides admission; the window counts admitted
+                        # requests, which snapshot() reports as rpm_used.
+                        self._counter_adapter.incr_window(f"rl:rpm:{bucket_id}", 1, window_s=60.0)
                     else:
                         new_rpm = int(self._counter_adapter.incr_window(f"rl:rpm:{bucket_id}", 1, window_s=60.0))
                         if new_rpm > policy.rpm:

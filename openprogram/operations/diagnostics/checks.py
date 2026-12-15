@@ -198,7 +198,7 @@ def runtime_http_checks(
 ) -> list[tuple[bool, str, str]]:
     """Return stable, sanitized Runtime HTTP policy diagnostics."""
 
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.host.security.outbound_settings import parse_outbound_url_settings
     from openprogram.host.security.runtime_http_audit import (
         recent_runtime_http_denials,

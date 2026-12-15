@@ -11,7 +11,7 @@ const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.u
 const dir = scratchDir(web, "sidebar-focus");
 const stubs = {
   'next/navigation': 'export const usePathname=()=>"/s/a";',
-  '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});',
+  '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});export const translateText=x=>x;export const getLocale=()=>"en";',
   '@/lib/net/ws/ws-request': 'export const wsRequest=(...args)=>globalThis.sidebarRequest(...args);',
   '../session-resources/session-resources-panel': 'import React from "react"; export const SessionResourcesPanel=({sessionId})=>React.createElement("output",{"data-resources":sessionId},sessionId);',
   '../../net/fetch-client.ts': 'export const jsonFetch=(...args)=>globalThis.sidebarResourceFetch(...args);',
@@ -50,7 +50,10 @@ test('canvas focus switches activity and project without waiting for the legacy 
     await act(async()=>useCenterTabs.getState().setActive(b.id));
     assert.equal(useSessionStore.getState().currentSessionId,'a','legacy session deliberately stays unchanged');
     assert.equal(host.querySelector('[data-activity]').getAttribute('data-activity'),'b');
-    assert.equal(host.querySelector('[data-project]'),null,'do not show the previous conversation project');
+    // The previous conversation's tree may stay mounted while B's project
+    // resolves (built again whole otherwise), but never shown.
+    const held=host.querySelector('[data-project]');
+    assert.ok(!held || /visibility:\s*hidden/.test(held.closest('[data-view="files"]')?.getAttribute('style') ?? ''),'do not show the previous conversation project');
     assert.equal(requests.at(-1).args.session_id,'b');
     const pendingB=requests.at(-1);
     await act(async()=>useCenterTabs.getState().setActive(a.id));

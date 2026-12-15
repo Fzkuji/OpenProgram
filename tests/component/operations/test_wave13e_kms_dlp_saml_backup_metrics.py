@@ -366,6 +366,8 @@ def test_dlp_policy_engine_anomaly_detector_and_tool_dispatch_wiring():
         assert "blocked sensitive content" in blocked_res.content[0].text
         assert get_anomaly_detector() is not None
     finally:
+        # The policy is kept on disk, so a reset alone leaves it to later tests.
+        get_dlp_engine().delete_policy()
         reset_dlp_engine()
         reset_anomaly_detector()
 

@@ -291,7 +291,10 @@ def test_wave24b_ws_tunnel_peers_endpoint_and_zero_config_lan_discovery_healing(
     coord_b = MeshCoordinator(store=st_b, local_routes_provider=lambda: ["http://192.168.1.44:18200"])
     coord_c = MeshCoordinator(store=st_c, local_routes_provider=lambda: ["http://192.168.1.77:18300"])
 
-    # Initially Node B has old stale route 192.168.1.10 and relay-only connectivity
+    # Initially Node B has old stale route 192.168.1.10 and relay-only connectivity.
+    # Paired both ways: B presents b_to_a to A, so B's beacon carries a tag A checks
+    # before it heals B's route (an untagged beacon heals nothing).
+    b_to_a = "opm1.a.tok_fedcba9876543210fedcba9876543210"
     st_a.upsert_peer(
         node_id=nid_b,
         mesh_id=st_a.get_identity().mesh_id,
@@ -299,8 +302,16 @@ def test_wave24b_ws_tunnel_peers_endpoint_and_zero_config_lan_discovery_healing(
         routes=[],
         active_route=None,
         outbound_token="opm1.b.tok_0123456789abcdef0123456789abcd",
+        inbound_token=b_to_a,
         permissions=list(ALL_PEER_PERMISSIONS),
         status="offline",
+    )
+    st_b.upsert_peer(
+        node_id=nid_a,
+        mesh_id=st_b.get_identity().mesh_id,
+        display_name="Node-A",
+        routes=["http://127.0.0.1:18100"],
+        outbound_token=b_to_a,
     )
     # Pair B's incoming pubkey on broker via ws_mesh_tunnel_connect
     app = FastAPI()

@@ -8,7 +8,7 @@
 <tbody>
 <tr><th scope="row">顺序</th><td><code translate="no">stream_tap</code> 更新自己的块，经安静路径持久化，然后发出同样的 <code translate="no">stream_event</code> 帧，附加 <code translate="no">row_id</code>、<code translate="no">item_id</code>、<code translate="no">item_index</code>、<code translate="no">offset</code>。工具调用之后开启一段文字的文字帧还带 <code translate="no">separator</code>，页面把它放在这段增量之前写进行的 <code translate="no">content</code>，不写进任何块。</td></tr>
 <tr><th scope="row">任务戳</th><td>文本或思考帧在它的块属于某个任务时带 <code translate="no">task</code> 和 <code translate="no">step</code>；页面在建块时写上。工具块的戳随它的 <code translate="no">item_upsert</code> 到达，任务调用返回改变归属时再发一次。</td></tr>
-<tr><th scope="row">重试帧</th><td><code translate="no">retry</code> 和 <code translate="no">structured_output_retry</code> 留在这个帧上，设置仅客户端的 <code translate="no">retryStatus</code>。</td></tr>
+<tr><th scope="row">重试帧</th><td><code translate="no">retry</code> 和 <code translate="no">structured_output_retry</code> 留在这个帧上，设置仅客户端的 <code translate="no">retryStatus</code>。回复的下一段输出（文本或思考帧，或工具调用这样的块）和回合结束都会清掉它。</td></tr>
 <tr><th scope="row">引用</th><td><code translate="no">text_end</code> 保留，增加 <code translate="no">row_id</code> 和 <code translate="no">item_id</code>，给那个块设置引用而不碰其文本。</td></tr>
 <tr><th scope="row">安静路径</th><td>安静路径（<code translate="no">update_stream_progress</code>、<code translate="no">stream_node(quiet=True)</code>）是 <code translate="no">durable=False</code>，不触发观察者。回复第一次写入之后，每次写入都是一行 <code translate="no">node.stream</code>，只含自上次以来新增的部分。进程崩溃不丢失已写入的内容；断电可能丢失进行中回复的末尾。</td></tr>
 <tr><th scope="row">持久写入</th><td>工具、插话和引用的写入保持持久并触发观察者。</td></tr>
@@ -119,13 +119,15 @@
 <tr><th scope="row">替换</th><td><code translate="no">chat_ack</code> 把本地行改为服务端 id，服务端的行已经到达时则移除它。携带该 <code translate="no">clientRequestId</code> 的 <code translate="no">turn_upsert</code> 或读取即使抢在确认之前也会替换它，确认丢失后的重连会替换被 <code translate="no">settleSendsOnDisconnect</code> 标为 Not sent 的行。函数运行同理；占位在确认或 upsert 时移除。</td></tr>
 <tr><th scope="row">同一个气泡</th><td>行列表在行带 <code translate="no">clientRequestId</code> 时用它作 key（<code translate="no">row-render-key.ts</code> 的 <code translate="no">rowRenderKeys</code>），所以改 id 只是一个保持挂载的行换了字段：气泡从回车起就是同一个 DOM 节点，出现动画只播一次。</td></tr>
 <tr><th scope="row">高度不变</th><td>气泡下的操作行从第一帧就画出，确认前隐藏（<code translate="no">.is-pending</code>），所以确认不会让行变高；气泡从 0.6 到完全不透明是一次过渡。独立的“思考中…”指示也带着空回复的操作行（不可见），所以回复行替换它时什么都不动。</td></tr>
+<tr><th scope="row">替换时不闪</th><td>接替指示的回复行从指示已播放到的位置继续出现动画（<code translate="no">appearProgress</code>、<code translate="no">--appear-delay</code>），不会重新播放。操作行有没有按钮都是一个按钮高，回复结束时不会变高。任何长度下每一行都是 <code translate="no">RecyclableRow</code>：跨过 40 行的回收阈值不会重新挂载。完全在视口上方的行之后变高时，视口跟着移动同样的距离。</td></tr>
 <tr><th scope="row">确认重画什么</th><td>只重画它改变的部分。<code translate="no">markSessionReady</code> 只有在草稿标签变成对话时才改动标签状态，否则原样返回。输入框把运行任务读成两个标志（运行中、取消中），不读每个状态帧都会替换的任务对象。消息操作栏只在回退按钮里、以及通过一个分叉选择器读取运行状态，所以一轮开始或结束只重画最后一条提问的操作，而不是屏幕上的每个操作栏。</td></tr>
 <tr><th scope="row">确认重画什么：侧栏与项目</th><td>侧栏的行（<code translate="no">ConvRow</code>）只在它显示的字段变化时渲染，并通过共享的来源调用列表最新的处理函数。同一时刻读取对话项目列表的各处共用一次 <code translate="no">list_projects</code> 请求（<code translate="no">listSessionProjects</code>）；<code translate="no">project-changed</code> 事件结束共用。</td></tr>
 <tr><th scope="row">运行帧重画什么</th><td>消息列表只读它从运行任务里画出来的东西：是否运行、开始时间、操作的文字。回复通过 <code translate="no">useMessageIds</code> 读取行顺序，并且只在对话有任务时才读（<code translate="no">useRowTasks</code>）；store 自己的顺序数组每次写入都会被替换，直接读它会让每条回复在每个流出的 token 上重画。<code translate="no">setStatusBadge</code> 在字段都没变时保留原来的徽标。背景偏好只在值不同时通知读取方。</td></tr>
 <tr><th scope="row">外壳变化重画什么</th><td><code translate="no">AppShell</code> 在标签或路由变化时重画。它不带属性的子组件都做了记忆：标签栏、视图控件、右侧面板、欢迎页、页面外壳、聚焦对话的输入框。输入框的环境行和控件组也做了记忆，输入框保持它们的属性稳定（回调、思考档位、联网搜索的来源），所以敲一个键只重画输入区，不重画那些标签。右侧面板下的文件树同样做了记忆。</td></tr>
 <tr><th scope="row">新对话的第一条消息</th><td>草稿发出后沿用同一个对话 id，它的项目会按对话重新解析一次。这期间右侧面板保留这个对话的项目树，所以树不会重新加载，展开的文件夹保持展开。不会显示别的对话的项目。</td></tr>
 <tr><th scope="row">确认前错误</th><td>确认前的错误只标记那个本地行，把服务端文本作为 <code translate="no">errorDetail</code> 记录在上面，不造 <code translate="no">_reply</code>。失败气泡下的 <code translate="no">NotSent</code> 行在 "Not sent" 之后绘制该文本。</td></tr>
-<tr><th scope="row">没有本地行</th><td>没有本地行的拒绝保留 toast，<code translate="no">run_active</code> 保留其重排路径。</td></tr>
+<tr><th scope="row">确认前连接断开</th><td><code translate="no">settleSendsOnDisconnect</code> 把该行标为“未发送”，运行这次发送的拒绝回调，把草稿和文件还给输入框，并清掉没有指明轮次的占位，所以“思考中…”和停止按钮不会留着。<code translate="no">chat</code> 的 <code translate="no">operation_error</code> 同样归还草稿和文件。</td></tr>
+<tr><th scope="row">没有本地行</th><td>没有本地行的拒绝保留 toast，<code translate="no">run_active</code> 保留其重排路径：文本回到发送队列，页面再请求 <code translate="no">get_run_state</code>，让被拒发送占用的运行位得到命名或释放。</td></tr>
 <tr><th scope="row">插话</th><td>插话行把命令 id 作为 <code translate="no">clientRequestId</code>。当读取或更新交付带这个 id 的行时，reducer 返回 <code translate="no">settleSteers</code> 效果，调用方运行 <code translate="no">settleDeliveredSteer</code>。这也覆盖读取，帧做不到这一点。</td></tr>
 </tbody>
 </table>

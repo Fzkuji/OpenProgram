@@ -221,16 +221,19 @@ def test_usage_context_to_ledger_and_limiters_attribution(tmp_path):
         assert len(rows) == 1 and rows[0]["principal_id"] == "apikey/ws-prod/key_1"
 
         # Verify TPM limiter and SpendCircuitBreaker receive principal/tenant attribution!
+        # Tokens are charged to the event's tenant (the workspace); the middleware limits a
+        # workspace-bound key under "ws:<workspace>", which resolves to that same bucket.
         limiter = get_default_rate_limiter()
-        limiter.set_policy("apikey/ws-prod/key_1", TenantQuotaPolicy(rpm=100, burst=100, tpm=1000))
+        limiter.set_policy("ws-prod", TenantQuotaPolicy(rpm=100, burst=100, tpm=1000))
         forward_usage_to_default_limiter(ev)
-        verdict = limiter.acquire("apikey/ws-prod/key_1")
+        verdict = limiter.acquire("ws:ws-prod")
         assert verdict.allowed is False and verdict.reason == "tpm_exceeded"
 
         sb = get_spend_circuit_breaker()
         sb.set_caps(tenant_cap_usd=0.25)
         forward_usage_to_spend_breaker(ev)
-        snap = sb.snapshot(tenant_id="apikey/ws-prod/key_1")
+        # Spend is charged back to the event's workspace.
+        snap = sb.snapshot(tenant_id="ws-prod")
         assert snap["tenant_spend_usd"] == pytest.approx(0.35)
     finally:
         reset_default_rate_limiter()

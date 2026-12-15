@@ -26,8 +26,10 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any, ContextManager, Protocol
 
+from openprogram.host.errors import OpenProgramError
 
-class EngineUnavailable(RuntimeError):
+
+class EngineUnavailable(OpenProgramError, RuntimeError):
     """A call needs the conversation engine and none is registered."""
 
 

@@ -86,7 +86,7 @@ def set_agent_account(provider: str, agent: str, ref: str) -> dict[str, str]:
         if not found:
             raise AgentAccountError(f"{provider} has no account or key {ref!r}")
         ref = found
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def change(cfg: dict[str, Any]) -> None:
         providers = cfg.setdefault("providers", {})

@@ -34,7 +34,8 @@ def auto_research(paper_dir: str, task: str = "status", section: str = "", draft
                   space: str = "", trials: str = "", seconds: str = "", language: str = "", venue: str = "", exclude: str = "", theorem: str = "",
                   attempts: str = "", codebook: str = "", power: str = "",
                   effect: str = "", by_dataset: str = "", call: str = "", kinds: str = "", outputs: str = "",
-                  criteria: str = "", raters: str = "", responses: str = "", works: str = "", screeners: str = "", author: str = "") -> str:
+                  criteria: str = "", raters: str = "", responses: str = "", works: str = "", screeners: str = "", author: str = "",
+                  advisor_model: str = "", panel: str = "") -> str:
     """Run one task of a research project and say what to do next.
 
     task is status or one of the tasks in registry.TASKS. A task checks only its own
@@ -65,7 +66,9 @@ def auto_research(paper_dir: str, task: str = "status", section: str = "", draft
     ablation_target ablates components; topic_trends counts queries since a year;
     contamination checks text_field of data with ngram windows, sample items and
     infini_index; after_release follows work; paper_agent wraps code_dir; talk_prep makes
-    audio when asked. status lists every task with its declaration, its last runs and the current
+    audio when asked. paper_decisions turns work into research-decision questions and scores
+    the models of panel on them; paper_extension takes the next decisions of a project that
+    extends work, advised by advisor_model. status lists every task with its declaration, its last runs and the current
     state of its own inputs, for the app; it writes nothing. A task run creates its missing
     artifacts from templates; nothing in the paper is edited.
     """
@@ -101,6 +104,7 @@ def auto_research(paper_dir: str, task: str = "status", section: str = "", draft
              "kinds": kinds.strip(), "outputs": outputs.strip(), "criteria": criteria.strip(),
              "raters": raters.strip(), "responses": responses.strip(), "works": works.strip(),
              "screeners": screeners.strip(), "author": author.strip(),
+             "advisor_model": advisor_model.strip(), "panel": panel.strip(),
              "work": work.strip(), "code_dir": code_dir.strip(), "audio": audio.strip()}
     inputs = {k: v for k, v in given.items() if k in spec.inputs}
     for name in spec.required:
@@ -248,11 +252,16 @@ ENTRY_OPTIONS = {
             "sample": {"description": "How many test items contamination checks; empty is 200"},
             "infini_index": {"description": "infini-gram indexes contamination queries, comma separated; empty is v4_rpj_llama_s4"},
             "work": {"description": "The published paper after_release follows: DOI, arXiv id or OpenAlex id; empty reads "
-                                    "Published: in project.md. The work deep_read reads: arXiv id, DOI or PDF path"},
+                                    "Published: in project.md. The work deep_read reads, paper_decisions turns into "
+                                    "questions or paper_extension extends: arXiv id, DOI or PDF path"},
+            "advisor_model": {"description": "Model that proposes paper_extension's next steps (provider:model); the "
+                                             "caller's model selects among them; empty uses the caller's model"},
+            "panel": {"description": "Models that answer paper_decisions' questions (provider:model), comma separated, "
+                                     "up to 5; empty asks the caller's model three times"},
             "author": {"description": "publication_list's author: a name, ORCID iD, OpenAlex author id or DBLP pid; "
                                       "empty is the paper's first author"},
             "code_dir": {"description": "The code repository paper_agent wraps, code_wiki documents, code_origin checks or "
-                                        "software_citation describes; empty is the "
+                                        "software_citation describes, or the code of the work paper_extension extends; empty is the "
                                         "project or rules.json's code repo"},
             "audio": {"description": "yes makes talk_prep record the questions with macOS say for practice"},
             "funder": {"description": "The funder grant writes for: nsf, nih_r01, erc, nsfc, nsfc_youth or generic; "
@@ -271,7 +280,8 @@ ENTRY_OPTIONS = {
             "media_kind": {"description": "media makes a podcast or a video; empty is podcast"},
             "minutes": {"description": "About how long the podcast or video runs; empty is 5"},
             "count": {"description": "How many ideas facet_ideas writes up (empty is 6), or how many people "
-                                     "peer_feedback drafts requests for (empty is 5), or how many calls funding_calls lists or stronger works missing_baselines lists per benchmark (empty is 10)"},
+                                     "peer_feedback drafts requests for (empty is 5), or how many calls funding_calls lists or stronger works missing_baselines lists per benchmark (empty is 10), "
+                                     "or how many questions paper_decisions works out (empty is 12, or all)"},
             "theorem": {"description": "lean_prove proves only these declarations or paper labels, comma separated; "
                                        "empty is every sorry"},
             "attempts": {"description": "Prover rounds per declaration in lean_prove, 1 to 10; empty is 4"},

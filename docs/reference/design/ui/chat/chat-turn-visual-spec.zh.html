@@ -17,8 +17,8 @@
 <table class="stack">
 <thead><tr><th scope="col">表面</th><th scope="col">外观</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">用户气泡</th><td><code translate="no">--user-msg-bg</code>（<code translate="no">--bg-input</code>），16px 圆角，内边距 10px 16px，静态 <code translate="no">--composer-shadow</code>（悬停加深），按内容收缩、最高 75% 靠右对齐。默认字体采用系统原生无衬线（macOS 下为 <code translate="no">SF Pro + PingFang SC</code>）+ <code translate="no">Geist Mono</code>，正文保持比例数字。</td><td>窄屏下 <code translate="no">max-width: 88%</code>；内部代码块与折叠粘贴用 <code translate="no">--bg-primary</code> / <code translate="no">--bg-tertiary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
-<tr><th scope="row">助手回复</th><td>平铺在页面上，保持 15px / 1.6 行高（<code translate="no">--reply-gap: 22px</code>）与 Claude 标题阶梯（22 / 18 / 16 / 16 / 14 / 14px），正文向 <code translate="no">--text-bright</code> 调和 78%。通过双色阶蓝色区分代码与链接：冷浅蓝行内代码胶囊（<code translate="no">--md-code-ink</code> / <code translate="no">--md-code-bg</code>，0.875em）与更清亮的天青蓝链接（<code translate="no">--md-link</code>，默认隐藏下划线、悬停显现）；一、二级列表保持实心圆点，围栏代码卡（<code translate="no">--fs-xs</code>）与横线表格（<code translate="no">--fs-xs</code>）支持横向滚动。</td><td>没有 token 或服务等级页脚。</td></tr>
+<tr><th scope="row">用户气泡</th><td><code translate="no">--user-msg-bg</code>（<code translate="no">--bg-input</code>），16px 圆角，内边距 10px 16px，静态 <code translate="no">--composer-shadow</code>（悬停加深），按内容收缩、最高 75% 靠右对齐。采用默认系统无衬线字体（<code translate="no">-apple-system</code> / <code translate="no">SF Pro Text</code> + <code translate="no">PingFang SC</code>）与 <code translate="no">--bg-primary</code> 行内代码底色，与输入框保持一致、不做改动。</td><td>窄屏下 <code translate="no">max-width: 88%</code>；内部代码块与折叠粘贴用 <code translate="no">--bg-primary</code> / <code translate="no">--bg-tertiary</code> 内嵌。设定 Goal 的那条消息（<code translate="no">startsGoal</code>）在文字第一行开头放靶心图标（16）和“目标”，<code translate="no">--accent-blue</code>，字重 500。</td></tr>
+<tr><th scope="row">助手回复</th><td>平铺在页面上，保持紧凑 15px / 1.5 行高（<code translate="no">--reply-gap: 14px</code>），默认系统无衬线字体（<code translate="no">-apple-system</code> / <code translate="no">SF Pro Text</code> + <code translate="no">PingFang SC</code>）配与 Codex 对齐的 <code translate="no">font-weight: 430</code> 统一正文与行内代码，可选 <code translate="no">Google Sans Flex</code>（<code translate="no">wdth: 92, ROND: 0</code>），克制标题 <code translate="no">18/16/15px</code>（字重 600）。正文与表格统一 15px 同色系蓝：<code translate="no">--md-code-ink</code> 胶囊（<code translate="no">--md-code-bg</code>）与 <code translate="no">--md-link</code> 链接；实心圆点、10px <code translate="no">Google Sans Code</code> 代码卡（<code translate="no">--fs-chat</code>）、3px 蓝竖线引用与横线表格（<code translate="no">--fs-chat</code>）。</td><td>没有 token 或服务等级页脚。</td></tr>
 <tr><th scope="row">排队行</th><td>气泡表面，10px 圆角，位于输入框上方</td><td>尚未发送的用户消息</td></tr>
 <tr><th scope="row">发送中</th><td>气泡 60% 不透明度</td><td>未送达服务器的发送在气泡下一行说明。</td></tr>
 <tr><th scope="row">编辑框</th><td>占满整列，<code translate="no">--bg-input</code>，23px 圆角，输入框阴影，悬停和聚焦时加深</td><td>保留的附件（可逐个移除）、新附件条、带 @ 文件提及的输入行。底行：回形针（ghost 圆形 <code translate="no">icon-sm</code>，“添加图片或文件”），然后取消（elevated sm）和保存并重发（primary sm）。Esc 取消，⌘/Ctrl+Enter 保存，可拖入文件。动作行隐藏。</td></tr>
@@ -60,6 +60,7 @@
 <li>一行 15px（<code translate="no">--fs-chat</code>）纯文字加弱色 ›，无外框、无按钮底色，与正文列对齐。高 28px；悬停时文字与箭头同步提亮。</li>
 <li>依次是句子、实时重试状态、红色“· N 个失败”、已停止或已中断标签、+N −M 徽章。句子截断为一行。</li>
 <li>回复正文始终可见。</li>
+<li>由后台命令结束触发的回复，第一步就是这次结束，按函数调用画：“后台命令已结束：<em>命令</em>”，步骤里是退出码、用时和最后的输出，非零退出算一个失败的调用。触发这一轮的运行时通知不是谁打的字，从不画成消息。</li>
 </ul>
 <table class="stack">
 <thead><tr><th scope="col">转录视图</th><th scope="col">工具组</th><th scope="col">步骤</th></tr></thead>
@@ -360,6 +361,7 @@
 <li>通知显示到读者发出更新的消息为止。之后不再显示，只有报错的回复也不留一行：已经被回应过的报错不需要读者再做什么，三次失败的尝试会在成功的那条消息上方读成三次警报。</li>
 <li>部分块和失败详情是分开的字段。节点输出为模型上下文和非 Web 使用方保留错误文本；Web 映射器从有序文本块恢复回答。</li>
 <li>节点在最终失败事件前持久化详情、原因、可重试性和重试延迟，历史恢复同一通知。旧的错误输出可识别，不改写历史，也不在通知里重复回答。</li>
+<li>用户自己停止的回复不加提示：停止是用户自己做的。已输出的内容保留，还没输出任何内容就被停止的回复整行不显示。不是用户造成的中断显示“这次回复被中断了。”，直到用户发出更新的消息。块上的“已停止”标签跟着块保留。</li>
 <li>取消、审批、嵌套详情、重试和分支语义、Goal 报告不变。Provider 错误分类仍为权威；没有第二个错误存储。</li>
 </ul>
 <details>

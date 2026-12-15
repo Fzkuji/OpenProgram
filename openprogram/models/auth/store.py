@@ -3,7 +3,7 @@ The credential store: one ordered credential list per provider.
 
 Each provider's list is one file, ``<state>/auth/<provider>/credentials.json``
 (:class:`~openprogram.models.auth.types.CredentialPool`), written whole and
-atomically through the private-file seam (``state/private_files.py``, which
+atomically through the private-file seam (``state/files/private.py``, which
 publishes with ``filesystem.replace_file``). The store keeps the parsed
 lists in memory, re-reads a file another process changed (byte revision),
 serialises writes per process and per file, and fans an
@@ -337,7 +337,7 @@ class AuthStore:
         sees the current file. Returning :data:`UNCHANGED` saves nothing."""
         provider_id = canonical_provider(provider_id)
         path = self.pool_file(provider_id)
-        from openprogram.state.private_files import _private_file_lock
+        from openprogram.state.files.private import _private_file_lock
 
         self._private_folder(path)
         with self._sync_lock, _private_file_lock(path, root=self._root,
@@ -440,7 +440,7 @@ class AuthStore:
             if cached is not None and cached[0] == sig:
                 self._company_keys.move_to_end(company)
                 return [dict(item) for item in cached[1]]
-        from openprogram.state.private_files import _private_file_lock, _read_private_bytes
+        from openprogram.state.files.private import _private_file_lock, _read_private_bytes
         from .company_keys import parse
 
         with self._sync_lock:
@@ -468,7 +468,7 @@ class AuthStore:
         now and save them; ``change`` returns what this returns, or
         :data:`UNCHANGED` to write nothing."""
         path = self.keys_file(company)
-        from openprogram.state.private_files import _private_atomic_update
+        from openprogram.state.files.private import _private_atomic_update
         from .company_keys import dump, parse
 
         box: dict = {}
@@ -629,7 +629,7 @@ class AuthStore:
         for entry in self._keys_of(provider_id):
             self.remove_company_key(company, entry["id"])
         path = self.pool_file(provider_id)
-        from openprogram.state.private_files import _private_file_lock, _private_unlink
+        from openprogram.state.files.private import _private_file_lock, _private_unlink
 
         with self._sync_lock:
             with _private_file_lock(path, root=self._root, timeout=FILE_LOCK_TIMEOUT_SECONDS):
@@ -681,7 +681,7 @@ class AuthStore:
 
     def _drop_old_generations(self, provider_id: str) -> None:
         path = self.pool_file(provider_id)
-        from openprogram.state.private_files import _private_file_lock
+        from openprogram.state.files.private import _private_file_lock
 
         with self._sync_lock, _private_file_lock(path, root=self._root,
                                                  timeout=FILE_LOCK_TIMEOUT_SECONDS):
@@ -726,7 +726,7 @@ class AuthStore:
         self._write_usage(provider_id, path, _set)
 
     def _write_usage(self, provider_id: str, path: Path, updater) -> None:
-        from openprogram.state.private_files import _private_atomic_update, _revision
+        from openprogram.state.files.private import _private_atomic_update, _revision
 
         canonical = canonical_provider(provider_id)
         written: dict[str, bytes] = {}
@@ -762,11 +762,7 @@ class AuthStore:
 
     def _read_usage(self, provider_id: str) -> tuple[dict, str]:
         path = self.usage_file(provider_id)
-        from openprogram.state.private_files import (
-            _private_file_lock,
-            _read_private_bytes,
-            _revision,
-        )
+        from openprogram.state.files.private import _private_file_lock, _read_private_bytes, _revision
 
         if not path.parent.is_dir():
             # Nothing stored: no lock, so no folder is made by a read.
@@ -798,7 +794,7 @@ class AuthStore:
 
     def _private_folder(self, path: Path) -> None:
         """``auth/`` and the provider's folder owner-only before a write."""
-        from openprogram.state.private_files import tighten_private_directory
+        from openprogram.state.files.private import tighten_private_directory
 
         tighten_private_directory(self.base_dir())
         tighten_private_directory(path.parent)
@@ -807,7 +803,7 @@ class AuthStore:
         path = self.pool_file(pool.provider_id)
         data_bytes = json.dumps(pool.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
         from openprogram.state.secrets.envelope import encrypt_bytes, encrypt_secrets_enabled
-        from openprogram.state.private_files import _private_atomic_write
+        from openprogram.state.files.private import _private_atomic_write
 
         if encrypt_secrets_enabled():
             env = encrypt_bytes(data_bytes, state_dir=self._root)
@@ -831,11 +827,7 @@ class AuthStore:
     def _load(self, provider_id: str) -> Optional[CredentialPool]:
         path = self.pool_file(provider_id)
         from openprogram.state.secrets.envelope import decrypt_bytes, is_envelope
-        from openprogram.state.private_files import (
-            _private_file_lock,
-            _read_private_bytes,
-            _revision,
-        )
+        from openprogram.state.files.private import _private_file_lock, _read_private_bytes, _revision
 
         raw_bytes = None
         if path.parent.is_dir():
@@ -852,7 +844,7 @@ class AuthStore:
             d = json.loads(raw_bytes.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as e:
             # Unreadable is unknown, not empty: read the last good copy.
-            from openprogram.state.last_good import load_json
+            from openprogram.state.files.last_good import load_json
 
             d = load_json(path, raw_bytes)
             if isinstance(d, dict) and is_envelope(d):
@@ -878,7 +870,7 @@ class AuthStore:
         return CredentialPool.from_dict(d)
 
     def _reload_if_disk_changed(self, provider_id: str) -> None:
-        from openprogram.state.private_files import _revision, private_file_revision
+        from openprogram.state.files.private import _revision, private_file_revision
 
         pool_path = self.pool_file(provider_id)
         usage_path = self.usage_file(provider_id)
@@ -935,7 +927,7 @@ def _same_account(pool: CredentialPool, cred: Credential) -> Optional[Credential
 
 def _generations(path: Path) -> list[Path]:
     """``path`` and every older copy of it on disk (``.bak``, ``.bad-*``)."""
-    from openprogram.state.last_good import UNREADABLE_SUFFIX, backup_path
+    from openprogram.state.files.last_good import UNREADABLE_SUFFIX, backup_path
 
     return [path, backup_path(path), *sorted(path.parent.glob(path.name + UNREADABLE_SUFFIX + "*"))]
 
@@ -949,7 +941,7 @@ def _usage_doc(path: Path, raw: Optional[bytes]) -> dict:
     an unreadable one is read through its last good copy, else empty."""
     doc = None
     if raw is not None:
-        from openprogram.state.last_good import load_json
+        from openprogram.state.files.last_good import load_json
 
         doc = load_json(path, raw)
     if not isinstance(doc, dict):

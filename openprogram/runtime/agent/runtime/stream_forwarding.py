@@ -195,7 +195,7 @@ class _StreamForwarder:
                 )
                 if forward_structured_event:
                     from openprogram.host.cancellation import (
-                        CancelledError as _CE,
+                        Cancelled as _CE,
                         check_cancelled,
                     )
 

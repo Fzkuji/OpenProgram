@@ -164,7 +164,7 @@ def save_routine(
     cron: str | None = None,
 ) -> str:
     """Write the routine's Skill and, with ``cron``, schedule its runs."""
-    from openprogram.state.frontmatter import dump_frontmatter, parse_frontmatter
+    from openprogram.state.files.frontmatter import dump_frontmatter, parse_frontmatter
 
     title = _one_line(name)
     if not slug(title):

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from openprogram.host.errors import OpenProgramError
 from openprogram.models.providers.types import AssistantMessage
 
 
@@ -38,7 +39,7 @@ _REPETITION_TAIL_CHARS = 16 * 1024
 _REPETITION_CHECK_BYTES = 128
 
 
-class RepetitiveOutputError(RuntimeError):
+class RepetitiveOutputError(OpenProgramError, RuntimeError):
     """The current provider response repeated one text segment without progress."""
 
     code = "repetitive_output"

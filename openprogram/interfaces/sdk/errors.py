@@ -1,20 +1,16 @@
 """What the client SDK raises.
 
-Every error is an :class:`OpenProgramError`. Those that answer something the
-Worker said carry its ``code`` (the frame's or response's error code) so a
-caller can branch on it without parsing the message.
+Every error is an :class:`OpenProgramError`, the base the local SDK's errors
+share, so one ``except`` catches a failure wherever the work ran. Those that
+answer something the Worker said carry its ``code`` (the frame's or
+response's error code) so a caller can branch on it without parsing the
+message.
 """
 from __future__ import annotations
 
 from typing import Any
 
-
-class OpenProgramError(Exception):
-    """Base of every SDK error."""
-
-    def __init__(self, message: str, *, code: str | None = None) -> None:
-        super().__init__(message)
-        self.code = code
+from openprogram.host.errors import OpenProgramError
 
 
 class WorkerNotFound(OpenProgramError):

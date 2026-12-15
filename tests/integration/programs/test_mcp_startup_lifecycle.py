@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -141,7 +142,10 @@ def test_public_health_remains_ready_and_mcp_failure_status_is_truthful(app_fact
             await asyncio.sleep(0)
             status = (await _request(app, "/api/mcp/servers")).json()["servers"][0]
             assert status["ready"] is False and status["tool_count"] == 0
-            assert status["error"] == "mcp_server_unavailable" and status["error_kind"] == kind
+            # A transport failure is retried in the background (circuit open), so it shows as
+            # transient; a rejected authorization needs the owner and stops.
+            expected = {"fatal": "transient", "needs_reauth": "needs_reauth"}[kind]
+            assert status["error"] == "mcp_server_unavailable" and status["error_kind"] == expected
             assert "owned-fixture-secret" not in str(status)
         assert registry.list_clients() == []
     asyncio.run(run())
@@ -184,19 +188,25 @@ def test_public_queued_server_management_stays_authoritative(app_factory, monkey
     from openprogram.extensions.mcp.config import MCPServerConfig, save_configs
     from openprogram.programs._host.runtime import _registry
 
-    first = _remote_config()
+    # Startup boots six servers at a time; six remote ones held in their authorization
+    # keep the local one queued behind them until the test releases them.
+    first = [dataclasses.replace(_remote_config(), name=f"owned-pending-{n}") for n in range(6)]
+    pending = {cfg.name for cfg in first}
     second = MCPServerConfig(name="owned-queued", timeout_seconds=10,
                              command=[sys.executable, str(Path(__file__).with_name("_mcp_fake_server.py"))])
-    save_configs([first, second])
+    save_configs([*first, second])
 
     async def run():
         entered, release = asyncio.Event(), asyncio.Event()
+        waiting: set[str] = set()
         original_auth = MCPClient._build_remote_auth
 
         async def pending_auth(client):
-            if client.config.name != first.name:
+            if client.config.name not in pending:
                 return await original_auth(client)
-            entered.set()
+            waiting.add(client.config.name)
+            if waiting == pending:
+                entered.set()
             await release.wait()
             raise RuntimeError("owned transport released")
 

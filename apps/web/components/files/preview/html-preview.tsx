@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
 import previewStyles from "./preview.module.css";
+import { Monitor, RotateCw, Smartphone, Tablet } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarChoice, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 
 type ViewportPreset = "full" | "tablet" | "mobile";
 
@@ -81,29 +83,18 @@ export function HtmlPreview({
 
   return (
     <div className={`${previewStyles.preview} flex h-full min-h-0 flex-col`}>
-      <div className={previewStyles.subtoolbar} role="toolbar" aria-label={text("Page preview controls", "网页预览控制")}>
-        <button type="button" onClick={() => setReloadSeq((n) => n + 1)}>
-          {text("Reload", "重新加载")}
-        </button>
-        <span className={previewStyles.sep} aria-hidden="true" />
-        <div className="inline-flex shrink-0 items-center gap-0.5">
-          <button type="button" aria-pressed={viewport === "full"} onClick={() => setViewport("full")}>
-            {text("Full", "自适应")}
-          </button>
-          <button type="button" aria-pressed={viewport === "tablet"} onClick={() => setViewport("tablet")}>
-            768px
-          </button>
-          <button type="button" aria-pressed={viewport === "mobile"} onClick={() => setViewport("mobile")}>
-            390px
-          </button>
-        </div>
-        <span className="flex-1" />
-        {useDraftFrame ? (
-          <span className={previewStyles.meta}>
-            {text("Live draft sandbox", "实时草稿沙箱预览")}
-          </span>
-        ) : null}
-      </div>
+      <PreviewToolbar label={text("Page preview controls", "网页预览控制")}>
+        <ToolbarButton icon={RotateCw} label={text("Reload", "重新加载")} onClick={() => setReloadSeq((n) => n + 1)} />
+        <ToolbarSeparator />
+        <ToolbarChoice label={text("Page width", "页面宽度")} value={viewport} onChange={setViewport}
+          options={[
+            { value: "full", label: text("Fit the pane", "自适应"), icon: Monitor },
+            { value: "tablet", label: text("Tablet · 768px", "平板 · 768px"), icon: Tablet },
+            { value: "mobile", label: text("Phone · 390px", "手机 · 390px"), icon: Smartphone },
+          ]} />
+        <ToolbarSpacer />
+        {useDraftFrame ? <span className={previewStyles.meta}>{text("Live draft sandbox", "实时草稿沙箱预览")}</span> : null}
+      </PreviewToolbar>
       <div className={`flex min-h-0 flex-1 overflow-auto ${frameWidth ? "justify-center bg-(--bg-secondary) p-3" : ""}`}>
         <iframe
           key={`${useDraftFrame ? "draft" : pageSrc}:${reloadSeq}`}

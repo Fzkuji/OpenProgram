@@ -1564,14 +1564,14 @@ class P2PUDPTransport:
                     if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
                         return
             else:
+                # First contact: the sender has no key of ours to MAC with, so the
+                # packet is checked (timestamp) before its key is taken, not after.
+                if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
+                    return
                 if isinstance(body.get("key_announcement"), dict):
                     if not self._try_rotate_from_announcement(sender, body):
                         return
-                    if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
-                        return
                 else:
-                    if not self._verify_packet_body(sender, _PKT_PUNCH, body, check_ts=True):
-                        return
                     if not pub:
                         return
                     with self._lock:

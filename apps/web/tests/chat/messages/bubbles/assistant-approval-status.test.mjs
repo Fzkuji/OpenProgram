@@ -29,7 +29,7 @@ await build({
       a.path.includes('markdown-render') ? 'export const typesetMath=()=>{};' :
       a.path.includes('mermaid') ? 'export const renderMermaidLazily=()=>{};' :
       a.path.includes('visual-frames') ? 'export const mountVisualsIn=()=>{};' :
-      a.path.includes('user-attachments') ? 'export const parseAttachments=text=>({attachments:[],text}), AttachmentChips=()=>null;' :
+      a.path.includes('message-attachments') ? 'export const parseAttachments=text=>({attachments:[],text});' :
       a.path.includes('turn-files-presentation') ? 'export const shouldRenderTurnFiles=()=>false;' :
       a.path.includes('assistant-file-cards') ? 'export const AssistantFileCards=()=>null; export const sentFilePath=()=>null;' :
       a.path.includes('prose-file-links') ? 'export const ProseFileLinks=({children})=>children;' :
@@ -45,7 +45,7 @@ await build({
       a.path.includes('/task-block') ? 'export const TaskBlock=()=>null;' :
       a.path.includes('transcript-view-scope') ? 'export const useRowSessionId=(own)=>own??globalThis.approvalState.currentSessionId;' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"});' :
-      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
+      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],
 });
@@ -163,17 +163,23 @@ test('live tools suppress motion alongside text and retry keeps its status label
   assert.doesNotMatch(renderToStaticMarkup(createElement(AssistantBubble,{msg:{...msg,status:'cancelled'}})),/class="thinking-status"/);
 });
 
-for (const [status,label] of [['cancelled','You stopped this reply'],['interrupted','This reply was interrupted']]) {
-  test(`${status} empty and partial replies show terminal status`, () => {
-    for (const blocks of [[],[{type:'text',text:'Saved partial reply'}]]) {
-      const html=renderBlocks(blocks,status);
-      assert.match(html, new RegExp(label));
-      assert.doesNotMatch(html, /data-active="true"|typing-indicator/);
-      if (blocks.length) assert.match(html,/Saved partial reply/);
-    }
-    assert.doesNotMatch(renderBlocks([],'done'),new RegExp(label));
-  });
-}
+test('interrupted empty and partial replies show terminal status', () => {
+  const label = 'This reply was interrupted';
+  for (const blocks of [[],[{type:'text',text:'Saved partial reply'}]]) {
+    const html=renderBlocks(blocks,'interrupted');
+    assert.match(html, new RegExp(label));
+    assert.doesNotMatch(html, /data-active="true"|typing-indicator/);
+    if (blocks.length) assert.match(html,/Saved partial reply/);
+  }
+  assert.doesNotMatch(renderBlocks([],'done'),new RegExp(label));
+});
+
+test('a reply the reader stopped carries no note, and one stopped before any output leaves no row', () => {
+  assert.equal(renderBlocks([],'cancelled'), '');
+  const partial=renderBlocks([{type:'text',text:'Saved partial reply'}],'cancelled');
+  assert.match(partial,/Saved partial reply/);
+  assert.doesNotMatch(partial,/You stopped this reply|turn-stopped-note|data-active="true"|typing-indicator/);
+});
 
 test('a split pane keeps its own sub-agent cards in its timeline, whatever session has focus', () => {
   globalThis.approvalState={currentSessionId:'focused',pendingDecisions:[],executionUpdateOrders:{}};

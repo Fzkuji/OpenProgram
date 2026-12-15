@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   ForwardRefExoticComponent,
   ReactNode,
@@ -45,6 +45,7 @@ function SidebarNavLink({
   className = "",
   action,
   prefetch,
+  onPick,
 }: {
   href: string;
   id: string;
@@ -55,12 +56,20 @@ function SidebarNavLink({
   action?: ReactNode;
   /** The page whose first reads start when the pointer or focus arrives. */
   prefetch?: PrefetchPage;
+  /** Light this link before its route commits. */
+  onPick?: (href: string) => void;
 }) {
   const iconRef = useRef<AnimatedNavIconHandle>(null);
   return (
     <Link
       href={href}
       prefetch={false}
+      onClick={(event) => {
+        // A plain click navigates here; one with a modifier opens elsewhere.
+        if (event.defaultPrevented || event.button !== 0
+          || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        onPick?.(href);
+      }}
       className={
         sidebarNavItemClass +
         " rail-row" +
@@ -113,6 +122,16 @@ export function navSectionFor(pathname: string): NavSection {
 export function SidebarPrimaryNav() {
   // shell-route: the active link is drawn from the route; this leaf is all that renders on a navigation.
   const pathname = usePathname();
+  // The route changes once the page it opens is ready, so a link lit from
+  // the route lit only then. The link a click picked is lit in the click's
+  // own frame; the pick stands until the route changes.
+  const [pick, setPick] = useState<{ section: NavSection; over: string } | null>(null);
+  const routeRef = useRef(pathname);
+  useLayoutEffect(() => { routeRef.current = pathname; }, [pathname]);
+  const onPick = useCallback((href: string) => {
+    setPick({ section: navSectionFor(href), over: routeRef.current });
+  }, []);
+  const active = pick && pick.over === pathname ? pick.section : navSectionFor(pathname);
   const [abilityHref, setAbilityHref] = useState("/programs");
   useEffect(() => {
     try {
@@ -121,10 +140,10 @@ export function SidebarPrimaryNav() {
       else if (kind === "plugins" || kind === "skills" || kind === "programs") setAbilityHref(`/${kind}`);
     } catch { /* ignore */ }
   }, [pathname]);
-  return <PrimaryNavLinks active={navSectionFor(pathname)} abilityHref={abilityHref} />;
+  return <PrimaryNavLinks active={active} abilityHref={abilityHref} onPick={onPick} />;
 }
 
-const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref }: { active: NavSection; abilityHref: string }) {
+const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref, onPick }: { active: NavSection; abilityHref: string; onPick: (href: string) => void }) {
   const { t, text } = useTranslation();
   // What always-on Agents and scheduled tasks left for the user (the Tasks page's Inbox).
   const { items: inbox } = usePendingInbox();
@@ -269,6 +288,7 @@ const PrimaryNavLinks = memo(function PrimaryNavLinks({ active, abilityHref }: {
         <SidebarNavLink
           key={item.id}
           {...item}
+          onPick={onPick}
           action={item.id === "navAbility" ? refreshAction : item.id === "navTasks" ? inboxCount : undefined}
         />
       ))}

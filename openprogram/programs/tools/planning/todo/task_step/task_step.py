@@ -99,12 +99,12 @@ def _task_step_impl(next: bool = False, step: int = 0, add: list[str] | str | No
         return "Nothing was changed: step is the number of a step, 1 for the first."
     if isinstance(add, str):
         add = add.splitlines()
-    added = [s for s in (" ".join(str(item or "").split()) for item in (add or [])) if s]
+    added = [s for s in (shared.plain(item) for item in (add or [])) if s]
     dropped = _numbers(drop)
     if dropped is None:
         return "Nothing was changed: drop is a list of step numbers, 1 for the first."
-    result = " ".join(str(result or "").split())
-    outcome = " ".join(str(outcome or "").split())
+    result = shared.plain(result)
+    outcome = shared.plain(outcome)
     advance = bool(next) and str(next).lower() not in ("false", "0", "no")
     if not (advance or number or added or dropped or result or outcome):
         return _NOTHING

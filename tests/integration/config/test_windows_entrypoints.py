@@ -35,6 +35,8 @@ def test_site_assembly_publishes_both_root_installers(tmp_path):
                     if step.get('name') == 'Assemble the site')
     site = tmp_path / 'docs/_site'
     shutil.copytree(ROOT / 'docs/_static_root', site)
+    # The step reads the checkout's docs/_static_root to know which files go to the site root.
+    shutil.copytree(ROOT / 'docs/_static_root', tmp_path / 'docs/_static_root')
     website = tmp_path / 'website'
     website.mkdir()
     (website / 'index.html').write_text('<!doctype html><title>fixture</title>')

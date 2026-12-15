@@ -1,5 +1,7 @@
 "use client";
 
+import { Code, ImageDown, Workflow } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarChoice, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { renderMermaidSource } from "@/lib/chat/markdown/mermaid";
@@ -75,19 +77,18 @@ export function MermaidPreview({
   if (!svg || showSource) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className={previewStyles.subtoolbar}>
+        <PreviewToolbar label={text("Mermaid controls", "Mermaid 控制")}>
           {svg ? (
-            <button type="button" onClick={() => setShowSource(false)}>
-              {text("Diagram", "图表")}
-            </button>
+            <ToolbarChoice showLabels label={text("View", "视图")} value="source" onChange={(value) => setShowSource(value === "source")}
+              options={[{ value: "diagram", label: text("Diagram", "图表"), icon: Workflow }, { value: "source", label: text("Source", "源码"), icon: Code }]} />
           ) : (
             <span role="alert" className={previewStyles.meta}>
               {text("Unable to parse Mermaid diagram; showing source.", "无法解析 Mermaid 图表，已显示源码。")}
             </span>
           )}
-          <span className="flex-1" />
+          <ToolbarSpacer />
           <span className={previewStyles.meta}>Mermaid</span>
-        </div>
+        </PreviewToolbar>
         <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>
       </div>
     );
@@ -102,23 +103,14 @@ export function MermaidPreview({
       path={path}
       hideDownload={hideDownload}
       extraToolbar={
-        <div className="inline-flex shrink-0 items-center gap-0.5">
-          {showSourceToggle ? (
-            <button type="button" onClick={() => setShowSource(true)}>
-              {text("Source", "源码")}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            disabled={exporting}
+        <span className="inline-flex shrink-0 items-center gap-0.5">
+          {showSourceToggle ? <ToolbarButton icon={Code} label={text("Source", "源码")} onClick={() => setShowSource(true)} /> : null}
+          <ToolbarButton icon={ImageDown} label={text("Export PNG", "导出 PNG")} disabled={exporting}
             onClick={() => {
               setExporting(true);
               void exportSvgToPng(sizedSvg, path).catch(() => undefined).finally(() => setExporting(false));
-            }}
-          >
-            {text("Export PNG", "导出 PNG")}
-          </button>
-        </div>
+            }} />
+        </span>
       }
     />
   );

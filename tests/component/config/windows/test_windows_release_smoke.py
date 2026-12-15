@@ -178,7 +178,7 @@ def test_a_running_worker_finds_the_provider_the_smoke_writes(tmp_path, monkeypa
     # restart is needed. Same lookup, in this process, after it has started.
     from openprogram.models.providers.catalog import enabled_models
     from openprogram.models.providers.catalog.models import get_model
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     smoke = _smoke_module()
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")

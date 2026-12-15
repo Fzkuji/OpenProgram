@@ -34,7 +34,7 @@ from openprogram.runtime.execution.run_control import (  # noqa: F401 -- server 
     set_current_session_id as _set_current_session_id,
     reset_current_session_id as _reset_current_session_id,
 )
-from openprogram.host.cancellation import CancelledError as _CancelledError  # noqa: F401 -- server namespace, read as server.<name>
+from openprogram.host.cancellation import Cancelled as _CancelledError  # noqa: F401 -- server namespace, read as server.<name>
 from openprogram.runtime.execution.projections.dag import reconcile_interrupted_runs
 
 logger = logging.getLogger(__name__)
@@ -519,7 +519,7 @@ def _web_config() -> dict:
     """Return the configured bind host and explicit browser origins."""
     bind_host, allowed_origins = "127.0.0.1", ()
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         web = read_config().get("web") or {}
         bind_host = str(web.get("host") or "127.0.0.1")
         raw = web.get("allowed_origins") or ()

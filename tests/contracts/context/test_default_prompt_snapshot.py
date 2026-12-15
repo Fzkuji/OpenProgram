@@ -5,7 +5,8 @@ them shows in review as a diff of the checked-in snapshots under
 ``prompt_snapshot/`` (DeepSeek Harness's ``system-prompt.expected.md`` and
 ``tool-schemas.expected.json``). The canonical Agent is environment
 independent: fixed working directory, OS, shell, Programs folder and guide
-path, no AGENTS.md, memory, installed skills or other saved Agents.
+path, no AGENTS.md, memory, installed skills, other saved Agents or outside
+agent CLIs installed on this computer.
 
 Regenerate after an intended change, then review the diff::
 
@@ -38,13 +39,14 @@ GUIDE = "/opt/openprogram/docs/capabilities/workflows/authoring.html"
 @pytest.fixture
 def canonical(monkeypatch):
     """Pin every input that differs between machines, users and days."""
+    import importlib
     import platform
 
     from openprogram.host import machines
     from openprogram.runtime import extension_link, interface_link
     from openprogram.runtime.agent_registry import delegation
     from openprogram.runtime.context.prompt_assembly import agents_md, components, environment
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.state import paths, program_directory
     from openprogram.state.memory import policy
     from openprogram.state.worktree import context as worktree_context
@@ -64,6 +66,9 @@ def canonical(monkeypatch):
     monkeypatch.setattr(program_directory, "programs_root", lambda: PROGRAMS)
     monkeypatch.setattr(interface_link, "document_file", lambda name: f"/opt/openprogram/docs/{name}.html")
     monkeypatch.setattr(delegation, "delegatable", lambda: [])
+    # Which outside agent CLIs (Codex, Claude Code, ...) this computer has.
+    agent_tool = importlib.import_module("openprogram.programs.tools.agents.agent.agent.agent")
+    monkeypatch.setattr(agent_tool, "outside_roster", lambda: [])
 
 
 def _render() -> tuple[str, list[dict], dict]:

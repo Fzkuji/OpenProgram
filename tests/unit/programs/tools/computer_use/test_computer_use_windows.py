@@ -80,9 +80,9 @@ def test_control_types_cover_the_uia_range_with_tree_role_names():
 
 def test_refused_apps_are_the_owners_list_and_openprogram(monkeypatch):
     refused = windows.WindowsComputer._refused
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     assert not refused(win_win32.App(pid=2, name="consent", exe=r"C:\Windows\System32\consent.exe"))
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"computer_use": {"refused_apps": ["credentialuibroker", "consent"]}})
     assert refused(win_win32.App(pid=1, name="Windows Security", exe=r"C:\Windows\System32\CredentialUIBroker.exe"))
     assert refused(win_win32.App(pid=2, name="consent", exe=r"C:\Windows\System32\consent.exe"))

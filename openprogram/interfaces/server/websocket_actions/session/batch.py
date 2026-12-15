@@ -462,7 +462,7 @@ async def handle_batch_delete_sessions(ws, cmd: dict) -> None:
 async def run_auto_archive_once() -> list[str]:
     """Run one background auto-archive pass according to user config."""
     from openprogram.runtime.context.session_database import default_db
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     cfg = user_config.read_config()
     sessions_cfg = cfg.get("sessions") if isinstance(cfg, dict) else {}

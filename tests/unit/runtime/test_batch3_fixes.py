@@ -120,11 +120,13 @@ def test_run_tables_index_rollback_tail_read_and_event_trimming(tmp_path, monkey
     log = rt.RunLogFiles(tmp_path / "runs")
     tables = rt.RunTables(log)
 
-    # 1. Index rollback when add_to_index raises
-    def broken_add(_eid, _sid):
+    # 1. Index rollback when writing the index raises
+    def broken_add(*_args):
         raise OSError("disk full")
 
+    # New executions go to the index in one batch where the log offers it.
     monkeypatch.setattr(log, "add_to_index", broken_add)
+    monkeypatch.setattr(log, "add_many_to_index", broken_add)
     now = time.time()
     try:
         with tables.transaction() as handle:

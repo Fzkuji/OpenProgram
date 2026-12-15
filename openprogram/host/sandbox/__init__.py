@@ -279,7 +279,7 @@ def is_available() -> bool:
 
 def _config_section() -> dict:
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         return (read_config().get("sandbox") or {})
     except Exception:  # noqa: BLE001 — a broken config must not break bash
         return {}

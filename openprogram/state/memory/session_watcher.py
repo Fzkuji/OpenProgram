@@ -53,7 +53,7 @@ from openprogram.host._platform.filesystem import replace_file
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_IDLE_MINUTES = 30
+DEFAULT_IDLE_MINUTES = 360
 DEFAULT_POLL_INTERVAL = 300  # seconds — 5 min, the longest wait between passes
 
 STATE_FILE = "ingest-state.json"
@@ -313,7 +313,7 @@ def _config_digest() -> str:
     """The user configuration, as a fingerprint: any change to it may be
     the fix for a stopped cause."""
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
 
         text = json.dumps(read_config(), sort_keys=True, default=str)
     except Exception:  # noqa: BLE001 - unreadable reads as one value
@@ -461,10 +461,13 @@ def _all_sessions(db: Any) -> list[dict[str, Any]]:
 
 def start_idle_session_watcher(
     *,
-    idle_minutes: int = DEFAULT_IDLE_MINUTES,
+    idle_minutes: int | None = None,
     poll_interval: int = DEFAULT_POLL_INTERVAL,
 ) -> threading.Thread | None:
-    """Spawn the watcher thread. Returns the thread or None if disabled."""
+    """Spawn the watcher thread. Returns the thread or None if disabled.
+
+    ``idle_minutes`` left unset follows ``memory.writer.idle_minutes``,
+    read again on every pass."""
     import os
     from . import is_enabled
 
@@ -481,7 +484,7 @@ def start_idle_session_watcher(
         time.sleep(poll_interval)
         while True:
             try:
-                _scan(idle_minutes)
+                _scan(idle_minutes if idle_minutes is not None else configured_idle_minutes())
             except Exception as e:  # noqa: BLE001
                 logger.debug("session-end scan failed: %s", e)
             organize_after_scan()
@@ -490,6 +493,16 @@ def start_idle_session_watcher(
     t = threading.Thread(target=_loop, name="memory-session-end", daemon=True)
     t.start()
     return t
+
+
+def configured_idle_minutes() -> int:
+    """``memory.writer.idle_minutes``; the default when it cannot be read."""
+    try:
+        from .management.config import load_memory_config
+
+        return load_memory_config().writer_idle_minutes
+    except Exception:  # noqa: BLE001 - a bad config never stops the watcher
+        return DEFAULT_IDLE_MINUTES
 
 
 def organize_after_scan() -> None:

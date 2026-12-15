@@ -142,7 +142,7 @@ def test_keys_in_way_files_move_to_their_company(tmp_path, monkeypatch):
 
 
 def test_config_keys_move_to_the_store(tmp_path, monkeypatch):
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("openprogram.models.auth.key_move._state_dir", lambda: tmp_path)
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
@@ -316,7 +316,7 @@ def test_a_moved_request_uses_only_the_key_it_follows(store):
 
 
 def test_a_services_setting_is_kept_with_the_settings(tmp_path, monkeypatch):
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
     monkeypatch.setattr("openprogram.models.auth.key_move._state_dir", lambda: tmp_path)
     monkeypatch.delenv("GOOGLE_PSE_CX", raising=False)

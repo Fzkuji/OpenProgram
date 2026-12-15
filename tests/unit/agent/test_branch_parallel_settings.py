@@ -292,7 +292,9 @@ def test_a_retry_of_a_turn_that_only_failed_takes_its_place():
 def test_a_read_baseline_comes_from_the_branchs_own_history(monkeypatch, tmp_path):
     from openprogram.state.store.snapshot import read_tracking as rt
     anchor = {"node": "a1"}
-    lines = {"a1": ({"u1", "a1"}, 0.0), "b1": ({"u1", "b1"}, 0.0)}
+    # A line: its node ids, its latest compaction time, and the ids a
+    # compaction summary on it covers.
+    lines = {"a1": ({"u1", "a1"}, 0.0, set()), "b1": ({"u1", "b1"}, 0.0, set())}
     monkeypatch.setattr(rt, "current_anchor", lambda: anchor["node"])
     monkeypatch.setattr(rt, "_ledger", lambda _sid: None)
     monkeypatch.setattr(rt, "_ledger_file", lambda _sid: tmp_path / "read_baselines.jsonl")
@@ -311,9 +313,9 @@ def test_a_read_baseline_comes_from_the_branchs_own_history(monkeypatch, tmp_pat
     assert rt.check_fresh(path, session_id="s") == rt.NEVER_READ
     # A compaction after the read on the same line makes the model read again.
     anchor["node"] = "a1"
-    lines["a1"] = ({"u1", "a1"}, 10**12)
+    lines["a1"] = ({"u1", "a1"}, 10**12, set())
     assert rt.check_fresh(path, session_id="s") == rt.NEVER_READ
-    lines["a1"] = ({"u1", "a1"}, 0.0)
+    lines["a1"] = ({"u1", "a1"}, 0.0, set())
     target.write_text("two")
     assert rt.check_fresh(path, session_id="s") == rt.STALE
 

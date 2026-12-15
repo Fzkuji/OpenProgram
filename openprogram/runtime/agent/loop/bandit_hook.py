@@ -46,8 +46,10 @@ def prefetch_promoted_playbooks(
     limit: int = 2,
 ) -> str:
     """Return XML-wrapped distilled playbooks matching ``latest_user_text`` for user-prefix injection."""
+    from openprogram.state.standalone import is_standalone_run
     query = str(latest_user_text or "").strip()
-    if not query or not has_initialized_playbook_store():
+    # Promoted playbooks are learned from the owner's conversations.
+    if not query or is_standalone_run() or not has_initialized_playbook_store():
         return ""
     try:
         hits = get_playbook_store().search_playbooks(

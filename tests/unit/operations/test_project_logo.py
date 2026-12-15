@@ -186,3 +186,53 @@ def test_batch_generation_and_auto_schedule(project_env, monkeypatch):
 
     asyncio.run(run_auto())
     assert store.read_project_logo("b") is not None
+
+
+def test_logo_capabilities_summary_coalesces_and_serves_stale_while_revalidating(monkeypatch):
+    import threading
+    import time
+
+    calls = 0
+    lock_free_during_io = False
+
+    def fake_models():
+        nonlocal calls, lock_free_during_io
+        calls += 1
+        # Lock must not be held during model discovery I/O.
+        acquired = project_logo._capabilities_lock.acquire(blocking=False)
+        if acquired:
+            lock_free_during_io = True
+            project_logo._capabilities_lock.release()
+        return [{"id": f"openai/gpt-image-{calls}", "name": "GPT Image", "images": True}]
+
+    monkeypatch.setattr(project_logo, "_capabilities_cache", None)
+    monkeypatch.setattr(project_logo, "_capabilities_inflight", {})
+    monkeypatch.setattr(project_logo, "available_image_models", fake_models)
+    monkeypatch.setattr(project_logo, "default_image_model", lambda: f"openai/gpt-image-{calls}")
+    monkeypatch.setattr(project_logo, "auto_generate_enabled", lambda: True)
+
+    first = project_logo.logo_capabilities_summary()
+    assert lock_free_during_io is True
+    assert calls == 1
+    assert first["default_model"] == "openai/gpt-image-1"
+
+    # Fresh cache hit avoids recomputation.
+    second = project_logo.logo_capabilities_summary()
+    assert calls == 1
+    assert second["default_model"] == "openai/gpt-image-1"
+
+    # Expire cache and mark an in-flight refresh: caller gets stale value immediately without re-scanning.
+    key, _exp, base = project_logo._capabilities_cache
+    project_logo._capabilities_cache = (key, time.monotonic() - 1.0, base)
+    project_logo._capabilities_inflight[key] = threading.Event()
+    try:
+        stale = project_logo.logo_capabilities_summary()
+        assert calls == 1
+        assert stale["default_model"] == "openai/gpt-image-1"
+    finally:
+        project_logo._capabilities_inflight.pop(key, None)
+
+    # Once no refresh is in flight, expired entry refreshes normally.
+    refreshed = project_logo.logo_capabilities_summary()
+    assert calls == 2
+    assert refreshed["default_model"] == "openai/gpt-image-2"

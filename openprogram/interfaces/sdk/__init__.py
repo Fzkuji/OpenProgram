@@ -17,6 +17,18 @@ Worker's public protocol (the WebSocket ``chat`` command and its frames,
 docs/interfaces/sdk.html and
 docs/reference/design/integrations/client-sdk.html.
 
+Conversations are methods of the client; everything else the Worker keeps
+is a namespace of it, one per kind of resource::
+
+    op.sandboxes.create(image="python:3.12")
+    op.workflows.runs.signal(run_id, "approved")
+    for event in op.events.stream(session_ids=[sid]):
+        ...
+
+``resources/`` holds the asynchronous namespaces and ``sync_resources`` their
+blocking twins, generated from them. The flat names of earlier releases
+(``op.create_sandbox``) still work and warn.
+
 The package imports no server code, so it works against a Worker of
 another installation or another computer (``url=`` and ``token=``).
 """
@@ -71,7 +83,8 @@ __all__ = [
 
 def __getattr__(name: str):
     if name == "App":
-        from openprogram.interfaces.sdk.app import App
+        # Lives in openprogram.interfaces.app (``from openprogram import App``).
+        from openprogram.interfaces.app import App
 
         globals()["App"] = App
         return App

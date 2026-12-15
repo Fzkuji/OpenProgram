@@ -29,3 +29,23 @@ test("each frame moves one conversation on, and the turn's end clears it", () =>
   handleAppActivity({ session_id: "codex", activity: null });
   assert.deepEqual(useAppActivity.getState().bySession, {});
 });
+
+test("waiting state with background tasks is preserved by the store", () => {
+  useAppActivity.getState().seed([]);
+  handleAppActivity({
+    session_id: "ag-1",
+    activity: {
+      state: "waiting",
+      app: "Antigravity",
+      tasks: [
+        { id: "ag-1/task-1", kind: "timer", label: "1m timer", duration_s: 60, ends_at: 1060 },
+        { id: "ag-1/task-2", kind: "command", label: "Repo status and health" },
+      ],
+    },
+  });
+  const entry = useAppActivity.getState().bySession["ag-1"];
+  assert.equal(entry.state, "waiting");
+  assert.equal(entry.tasks.length, 2);
+  assert.equal(entry.tasks[0].label, "1m timer");
+  assert.equal(entry.tasks[1].label, "Repo status and health");
+});

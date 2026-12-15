@@ -47,7 +47,7 @@ def cfg_path(tmp_path, monkeypatch, removed):
     p.write_text("{}", encoding="utf-8")
     os.chmod(p, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: p)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: p)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: p)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(machines, "_remove_instances_later", lambda machine_id: removed.append(machine_id))
     return p
@@ -268,7 +268,7 @@ def test_methods_name_their_settings_and_validate_them():
 def test_the_shell_feature_decides_which_methods_run_commands():
     """The device layer knows no feature: the shell feature maps methods to how commands run."""
     from openprogram.host.backend import SHELLS
-    assert set(SHELLS) == {"local", "ssh", "docker"}
+    assert set(SHELLS) == {"local", "ssh", "docker", "mesh", "remote_sandbox"}
     assert SHELLS["ssh"].remote_files and SHELLS["ssh"].instance_scope == "machine"
     assert SHELLS["docker"].instance_scope == "conversation" and not SHELLS["docker"].remote_files
     paired = Machine("studio", "Studio", Connection("openprogram", {"url": "http://10.0.0.9:18100"}))

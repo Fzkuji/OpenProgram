@@ -14,7 +14,7 @@ import { scratchDir } from '../../scratch-dir.mjs';
 
 installLoader({
   replace: {
-    '/components/chat/messages/attachments/user-attachments.tsx': 'export const parseAttachments = (text) => ({ text, attachments: [] });',
+    '/lib/chat/transcript/message-attachments.ts': 'export const parseAttachments = (text) => ({ text, attachments: [] });',
     '/lib/runtime-bridge/session/session-load.ts': 'export const sendRuntimeCommand = () => true;',
   },
 });

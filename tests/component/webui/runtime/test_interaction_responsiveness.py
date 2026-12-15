@@ -272,7 +272,7 @@ def test_branch_graph_preparation_keeps_event_loop_responsive(monkeypatch):
     started = threading.Event()
     release = threading.Event()
 
-    def slow_payload(sid):
+    def slow_payload(sid, include_graph=True):
         started.set()
         assert release.wait(2)
         return {'session_id': sid, 'graph': []}
@@ -290,6 +290,8 @@ def test_branch_graph_preparation_keeps_event_loop_responsive(monkeypatch):
         task = asyncio.create_task(branch.handle_list_branches(ws, {'session_id': 's'}))
         try:
             while not started.is_set():
+                if task.done():
+                    task.result()  # a handler that failed before the payload says why
                 await asyncio.sleep(0)
             assert not task.done()
             assert not ws.frames

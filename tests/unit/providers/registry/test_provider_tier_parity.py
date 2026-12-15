@@ -55,7 +55,7 @@ def mem_cfg(monkeypatch):
     monkeypatch.setattr(st, "_update_providers_cfg", _update)
     monkeypatch.setattr(tg, "_update_providers_cfg", _update)
     # The spec-migration marker lives in the TOP-LEVEL config
-    # (state.config.read_config / write_config), not in the providers
+    # (state.user.config.read_config / write_config), not in the providers
     # section stubbed above. Without these two stubs the migration pass
     # that create_custom_provider / add_manual_model trigger READS the
     # host's real ~/.openprogram marker (making the outcome depend on

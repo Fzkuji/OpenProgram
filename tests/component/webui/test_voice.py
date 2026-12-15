@@ -24,7 +24,7 @@ def no_local(monkeypatch):
 
 
 def test_settings_fall_back_to_auto_for_unknown_values():
-    with patch("openprogram.state.config.read_config", return_value=_cfg(engine="nope", language="xx", model=3)):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="nope", language="xx", model=3)):
         settings = voice.read_settings()
     assert settings == voice.VoiceSettings("auto", "auto", "")
 
@@ -32,7 +32,7 @@ def test_settings_fall_back_to_auto_for_unknown_values():
 def test_auto_prefers_openai_then_groq(monkeypatch, no_local):
     keys = {"openai": "sk-a", "groq": "gk"}
     monkeypatch.setattr(voice, "_provider_key", keys.get)
-    with patch("openprogram.state.config.read_config", return_value={}):
+    with patch("openprogram.state.user.config.read_config", return_value={}):
         assert voice.resolve_engine() == "openai"
         keys.pop("openai")
         assert voice.resolve_engine() == "groq"
@@ -45,7 +45,7 @@ def test_auto_prefers_a_local_model_that_is_already_downloaded(monkeypatch, tmp_
     monkeypatch.setattr(voice, "local_cli", lambda: "/usr/bin/whisper-cli")
     model = tmp_path / "ggml-large-v3-turbo-q5_0.bin"
     monkeypatch.setattr(voice, "local_model_path", lambda name: model)
-    with patch("openprogram.state.config.read_config", return_value={}):
+    with patch("openprogram.state.user.config.read_config", return_value={}):
         assert voice.resolve_engine() == "openai"
         model.write_bytes(b"x")
         assert voice.resolve_engine() == "local"
@@ -86,7 +86,7 @@ def test_transcribe_posts_wav_to_the_openai_endpoint(monkeypatch, no_local):
     # The request goes through the managed transport, never a bare httpx call.
     monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", fake_safe_client)
     monkeypatch.setattr("httpx.post", None)
-    with patch("openprogram.state.config.read_config", return_value=_cfg(language="zh")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(language="zh")):
         result = voice.transcribe(b"RIFF....")
     assert result == {"text": "你好", "engine": "openai", "model": "gpt-4o-mini-transcribe"}
     assert sent["consumer"] == "tool.voice_api.fixed" and sent["timeout"] == 120
@@ -99,7 +99,7 @@ def test_transcribe_posts_wav_to_the_openai_endpoint(monkeypatch, no_local):
 
 def test_transcribe_without_any_engine_explains_the_fix(monkeypatch, no_local):
     monkeypatch.setattr(voice, "_provider_key", lambda _: None)
-    with patch("openprogram.state.config.read_config", return_value={}):
+    with patch("openprogram.state.user.config.read_config", return_value={}):
         with pytest.raises(voice.VoiceError, match="Settings"):
             voice.transcribe(b"RIFF")
 
@@ -115,7 +115,7 @@ def test_routes_report_status_and_errors(monkeypatch, no_local):
     routes.register(app)
     client = TestClient(app)
     monkeypatch.setattr(voice, "_provider_key", lambda _: None)
-    with patch("openprogram.state.config.read_config", return_value={}):
+    with patch("openprogram.state.user.config.read_config", return_value={}):
         status = client.get("/api/voice/status").json()
         assert status["resolved_engine"] is None
         assert [row["id"] for row in status["engines"]] == ["openai", "groq", "local"]
@@ -145,7 +145,7 @@ def test_local_engine_asks_for_simplified_chinese(monkeypatch, tmp_path):
         return Done()
 
     monkeypatch.setattr(voice.subprocess, "run", fake_run)
-    with patch("openprogram.state.config.read_config", return_value=_cfg(engine="local", language="zh")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="local", language="zh")):
         assert voice.transcribe(b"RIFF")["text"] == "帮我整理一下"
     argv = seen["argv"]
     assert argv[argv.index("-l") + 1] == "zh"
@@ -279,7 +279,7 @@ def test_without_whisper_cli_the_local_engine_downloads_whisper_cpp_and_runs_it_
         return Done()
 
     monkeypatch.setattr(voice.subprocess, "run", fake_run)
-    with patch("openprogram.state.config.read_config", return_value=_cfg(engine="local", language="zh")):
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="local", language="zh")):
         result = voice.transcribe_segments(b"RIFF", language="zh")
     assert installed == [True]
     argv = seen["argv"]

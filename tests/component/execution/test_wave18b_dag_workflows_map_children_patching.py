@@ -507,13 +507,13 @@ def test_wave18b_workflow_control_rest_api_rbac_and_sdk_parity():
     async def _sdk_async():
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=tok_a, start=False)
         sdk._connection = _ASGINativeConn(tok_a)  # type: ignore[assignment]
-        r = await sdk.run_workflow("ctrl_wf", input_data={"k": 2})
+        r = await sdk.workflows.run("ctrl_wf", input_data={"k": 2})
         eid = r["run"]["execution_id"]
-        qr = await sdk.query_workflow_run(eid, "status")
+        qr = await sdk.workflows.runs.query(eid, "status")
         assert qr["result"]["status"] == "suspended"
-        sr = await sdk.signal_workflow_run(eid, "go", payload={"via": "sdk"})
+        sr = await sdk.workflows.runs.signal(eid, "go", payload={"via": "sdk"})
         assert sr["run"]["status"] == "completed"
-        inv = await sdk.invalidate_workflow_cache("ctrl_wf", step_name="finish")
+        inv = await sdk.workflows.invalidate_cache("ctrl_wf", step_name="finish")
         assert inv["invalidated"] == 1
 
     asyncio.run(_sdk_async())
@@ -521,8 +521,8 @@ def test_wave18b_workflow_control_rest_api_rbac_and_sdk_parity():
     cli = OpenProgram(url="http://127.0.0.1:18100", token=tok_a, start=False)
     cli._client._connection = _ASGINativeConn(tok_a)  # type: ignore[assignment]
     with cli:
-        r_sync = cli.run_workflow("ctrl_wf", input_data={"k": 3})
+        r_sync = cli.workflows.run("ctrl_wf", input_data={"k": 3})
         eid_sync = r_sync["run"]["execution_id"]
-        assert cli.query_workflow_run(eid_sync, "status")["result"]["status"] == "suspended"
-        c_sync = cli.cancel_workflow_run(eid_sync, reason="sync_abort")
+        assert cli.workflows.runs.query(eid_sync, "status")["result"]["status"] == "suspended"
+        c_sync = cli.workflows.runs.cancel(eid_sync, reason="sync_abort")
         assert c_sync["run"]["status"] == "cancelled"

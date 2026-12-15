@@ -48,13 +48,13 @@ def test_public_surface_imports_without_heavy_modules():
 
     code = (
         "import sys\n"
-        "from openprogram import Agent, Runtime, decision, Session\n"
+        "from openprogram import Agent, Runtime, Context, App\n"
         "loaded = [m for m in "
         f"{HEAVY_MODULES!r}"
         " if m in sys.modules]\n"
         "assert not loaded, loaded\n"
         "assert callable(Agent)\n"
-        "assert callable(decision.make)\n"
+        "assert callable(Context)\n"
         "print('ok')\n"
     )
     proc = subprocess.run(
@@ -75,16 +75,14 @@ def test_top_level_names_are_exported():
     from openprogram import (
         Agent,
         App,
-        CancelledError,
+        Cancelled,
         Context,
         JsonSchemaOutput,
         LLMError,
         Runtime,
-        Session,
         StructuredOutputError,
         check_cancelled,
         create_runtime,
-        decision,
         run_scope,
         script_roles,
         step,
@@ -97,48 +95,46 @@ def test_top_level_names_are_exported():
     assert Runtime is openprogram.Runtime
     assert create_runtime is openprogram.create_runtime
     assert run_scope is openprogram.run_scope
-    assert Session is openprogram.Session
-    assert decision is openprogram.decision
     assert Context is openprogram.Context
     assert JsonSchemaOutput is openprogram.JsonSchemaOutput
     assert StructuredOutputError is openprogram.StructuredOutputError
     assert LLMError is openprogram.LLMError
-    assert CancelledError is openprogram.CancelledError
+    assert Cancelled is openprogram.Cancelled
     assert check_cancelled is openprogram.check_cancelled
     assert step is openprogram.step
     assert script_roles is openprogram.script_roles
-    for name in (
-        "Agent",
-        "App",
-        "Runtime",
-        "create_runtime",
-        "run_scope",
-        "decision",
-        "Session",
-        "Context",
-        "JsonSchemaOutput",
-        "StructuredOutputError",
-        "LLMError",
-        "CancelledError",
-        "check_cancelled",
-        "step",
-        "script_roles",
-    ):
-        assert name in openprogram.__all__
+
+
+def test_moved_names_still_resolve_with_a_deprecation_warning():
+    """1.x exports that moved out of the package root warn and keep working."""
+    import openprogram
+    from openprogram.host.cancellation import Cancelled
+    from openprogram.runtime.agent import decision
+    from openprogram.runtime.conversation import ChatAgent, TurnRequest, TurnResult
+    from openprogram.state.follow_up_session import Session
+
+    for name, value in (("ChatAgent", ChatAgent), ("TurnRequest", TurnRequest),
+                        ("TurnResult", TurnResult), ("Session", Session),
+                        ("decision", decision), ("CancelledError", Cancelled)):
+        assert name not in openprogram.__all__
+        assert name not in dir(openprogram)
+        with pytest.warns(DeprecationWarning, match="goes in 2.0"):
+            assert getattr(openprogram, name) is value
 
 
 def test_import_openprogram_stays_lazy_until_app_accessed():
-    """``import openprogram`` does not import mcp, httpx, argparse, or interfaces.sdk.app."""
+    """``import openprogram`` does not import mcp, httpx, argparse, or interfaces.app."""
     import subprocess
 
     code = (
         "import sys\n"
         "import openprogram\n"
-        "before_blocked = ('mcp', 'httpx', 'argparse', 'openprogram.interfaces.sdk.app', 'fastapi', 'uvicorn', 'textual')\n"
+        "before_blocked = ('mcp', 'httpx', 'argparse', 'openprogram.interfaces.app', 'fastapi', 'uvicorn', 'textual')\n"
         "loaded_before = [m for m in sys.modules if any(m == b or m.startswith(b + '.') for b in before_blocked)]\n"
         "assert not loaded_before, loaded_before\n"
         "from openprogram import App\n"
-        "assert 'openprogram.interfaces.sdk.app' in sys.modules\n"
+        "assert 'openprogram.interfaces.app' in sys.modules\n"
+        "assert 'openprogram.interfaces.sdk' not in sys.modules\n"
         "after_blocked = ('mcp', 'httpx', 'fastapi', 'uvicorn', 'textual', 'openprogram.interfaces.server')\n"
         "loaded_after = [m for m in sys.modules if any(m == b or m.startswith(b + '.') for b in after_blocked)]\n"
         "assert not loaded_after, loaded_after\n"
@@ -230,13 +226,22 @@ def no_implicit_state_dir(monkeypatch):
     """
     import openprogram.state.paths as paths
 
+    real = paths.get_state_dir
+    guarding = [True]
+
     def _forbidden(*args, **kwargs):
+        # A module first imported during the test may keep this function as
+        # its own get_state_dir; after the test it forwards to the real one.
+        if not guarding[0]:
+            return real(*args, **kwargs)
         raise AssertionError(
             "embedded run reached openprogram.state.paths — state directory must be "
             "passed explicitly, not resolved from ~/.openprogram"
         )
 
     monkeypatch.setattr(paths, "get_state_dir", _forbidden)
+    yield
+    guarding[0] = False
 
 
 def test_function_executes_with_host_supplied_call(no_implicit_state_dir):
@@ -675,7 +680,7 @@ def test_external_project_pytest_runs_sdk_and_script_roles_with_real_home(tmp_pa
 def test_script_roles_never_touches_state_dir(tmp_path, monkeypatch):
     """Standalone Agent + script_roles reads no config/DB and creates no ~/.openprogram files."""
     import openprogram.runtime.context.session_database as session_db
-    import openprogram.state.config as state_config
+    from openprogram.state.user import config as state_config
     from openprogram import Agent, script_roles
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -695,3 +700,84 @@ def test_script_roles_never_touches_state_dir(tmp_path, monkeypatch):
     assert len(calls[writer]) == 1
     assert calls[writer][0].system == "Summarize."
     assert not (tmp_path / ".openprogram" / "agents").exists()
+
+
+def _host_dir_writes(tmp_path, monkeypatch):
+    data = tmp_path / "profile"
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(data))
+    monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
+    return data
+
+
+def test_a_script_run_writes_nothing_into_the_profile(tmp_path, monkeypatch):
+    """A script's Agent, agent() and agent_async() leave the profile folder alone.
+
+    No event log, conversation index, project registry, agent registry or
+    memory workspace: the run is not one of the host's conversations.
+    """
+    import asyncio
+
+    from openprogram import Agent, Runtime, agent, agent_async
+
+    data = _host_dir_writes(tmp_path, monkeypatch)
+    runtime = Runtime(call=echo_call, model="test")
+
+    class Writer(Agent):
+        """Write."""
+
+        def draft(self, topic: str) -> str:
+            return self(f"about {topic}")
+
+    assert Writer(runtime=runtime).draft("rivers") == "about rivers"
+    assert agent("plain", runtime=runtime, tools=[]) == "plain"
+    assert asyncio.run(agent_async("awaited", runtime=runtime, tools=[])) == "awaited"
+    assert not data.exists(), sorted(str(p.relative_to(data)) for p in data.rglob("*"))
+
+
+def test_a_script_run_reads_none_of_the_owners_memory(tmp_path, monkeypatch):
+    """The owner's personal memory never reaches a script's prompt."""
+    from openprogram import Agent, Runtime
+    import openprogram.state.memory as memory
+
+    _host_dir_writes(tmp_path, monkeypatch)
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("a script's run opened the owner's memory")
+
+    monkeypatch.setattr(memory, "get_backend", _forbidden)
+    seen = []
+
+    def call(content, model="test", response_format=None):
+        seen.append(content)
+        return "ok"
+
+    assert Agent(runtime=Runtime(call=call, model="test"), tools=[])("remember?") == "ok"
+    assert seen
+
+
+def test_the_host_marks_its_own_runs(tmp_path, monkeypatch):
+    """Inside host_run (``openprogram run``) the event log is kept."""
+    from openprogram import Agent, Runtime
+    from openprogram.runtime.events import event_log
+    from openprogram.state.standalone import host_run, is_standalone_run
+
+    _host_dir_writes(tmp_path, monkeypatch)
+    logged = []
+    monkeypatch.setattr("openprogram.runtime.events.bus._log_event",
+                        lambda event, gate=None: logged.append(event.type))
+    assert event_log is not None
+    marks = []
+
+    def call(content, model="test", response_format=None):
+        marks.append(is_standalone_run())
+        return "ok"
+
+    with host_run():
+        Agent(runtime=Runtime(call=call, model="test"), tools=[])("hi")
+    assert marks == [False]
+    assert logged
+
+    logged.clear()
+    Agent(runtime=Runtime(call=call, model="test"), tools=[])("hi")
+    assert marks == [False, True]
+    assert logged == []

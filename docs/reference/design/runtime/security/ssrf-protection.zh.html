@@ -3,10 +3,10 @@
 <h1>Runtime 出站 URL 防护</h1>
 
 <figure id="implementation">
-<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="调用方选择一个不可变的注册键，共 50 个消费者、五个信任等级，已配置服务还提供确切来源。纯策略判定规范化 URL 和来源，检查完整的 DNS 答案集和精确例外，返回原因代码。托管传输只连接已批准的 IP，保留原始 Host、SNI 和证书名，手动处理重定向并限制响应。策略或传输的拒绝带脱敏原因代码，不会用裸连接重试。">
+<svg class="fig-wide" viewBox="0 0 680 190" role="img" aria-label="调用方选择一个不可变的注册键，共 56 个消费者、五个信任等级，已配置服务还提供确切来源。纯策略判定规范化 URL 和来源，检查完整的 DNS 答案集和精确例外，返回原因代码。托管传输只连接已批准的 IP，保留原始 Host、SNI 和证书名，手动处理重定向并限制响应。策略或传输的拒绝带脱敏原因代码，不会用裸连接重试。">
   <defs><marker id="ss-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="34">注册键</text>
-  <text class="t-soft" x="0" y="62">50 个不可变消费者</text>
+  <text class="t-soft" x="0" y="62">56 个不可变消费者</text>
   <text class="t-soft" x="0" y="82">五个信任等级</text>
   <text class="t-soft" x="0" y="102">确切的已配置来源</text>
   <line class="ln" x1="170" y1="28" x2="222" y2="28" marker-end="url(#ss-a)"/>
@@ -23,7 +23,7 @@
   <text class="t-no" x="330" y="170">拒绝：脱敏原因代码，不用裸连接重试</text>
 </svg>
 <ol class="flow fig-narrow">
-  <li><strong>注册键</strong><small>50 个不可变消费者、五个信任等级、确切的已配置来源</small></li>
+  <li><strong>注册键</strong><small>56 个不可变消费者、五个信任等级、确切的已配置来源</small></li>
   <li><strong>策略判定</strong><small>规范化的 URL 和来源、每个 A 和 AAAA 答案、精确例外、原因代码</small><p class="refused">拒绝：脱敏原因代码，不用裸连接重试</p></li>
   <li class="flow-end"><strong>托管传输</strong><small>连接已批准的 IP，原始 Host、SNI 和证书名，手动重定向，限制响应体</small></li>
 </ol>
@@ -44,9 +44,9 @@
 <table class="stack">
 <thead><tr><th scope="col">等级（<code translate="no">URLTrustClass</code>）</th><th scope="col">目标</th><th scope="col">消费者数</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">untrusted_public</code></th><td>任意公网 URL；每个解析地址都必须是全局地址</td><td>4</td></tr>
-<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>随产品固定的服务来源</td><td>24</td></tr>
-<tr><th scope="row"><code translate="no">configured_service</code></th><td>Owner 配置的确切来源，可为私网或本地</td><td>19</td></tr>
+<tr><th scope="row"><code translate="no">untrusted_public</code></th><td>任意公网 URL，无论由模型、API 调用方还是远端服务器给出；每个解析地址都必须是全局地址</td><td>10</td></tr>
+<tr><th scope="row"><code translate="no">fixed_public_service</code></th><td>随产品固定的服务来源</td><td>23</td></tr>
+<tr><th scope="row"><code translate="no">configured_service</code></th><td>Owner 配置的确切来源，可为私网或本地</td><td>20</td></tr>
 <tr><th scope="row"><code translate="no">loopback_callback</code></th><td>本地回调</td><td>1</td></tr>
 <tr><th scope="row"><code translate="no">owner_tool</code></th><td><code translate="no">tool.web_fetch.owner</code>、<code translate="no">tool.image_result.download.owner</code>：无地址、端口或方法限制。仅在 Owner 的轮次且 <code translate="no">security.outbound_url.model_tools</code> 为默认的 <code translate="no">open</code> 时选用。</td><td>2</td></tr>
 </tbody>
@@ -58,8 +58,9 @@
 <tbody>
 <tr><th scope="row">任意和派生 URL</th><td><code translate="no">web_fetch</code>、附件、生成资产、图像结果下载、目录、市场、更新元数据：托管客户端，公网或精确服务策略</td></tr>
 <tr><th scope="row">固定和已配置 API</th><td>网页搜索、图像 API、频道 REST、TTS、提供商列表、探测和 OAuth、Web 模型列表、MCP HTTP 和 SSE、本地探测、模型网关的原生路由（<code translate="no">provider.native_api</code>：除 OPTIONS 外的任何方法、任何媒体类型、流式返回且响应体不受截止时间限制）：固定或 Owner 配置的确切来源</td></tr>
+<tr><th scope="row">调用方或远端服务器给出的服务网址</th><td>远端 A2A 智能体及其推送通知网址、MCP 服务器 OAuth 元数据里的令牌端点、OAuth 客户端元数据文档、webhook 订阅、Git forge API：托管客户端，只连公网地址，不跟随重定向</td></tr>
 <tr><th scope="row">第三方 SDK</th><td>见 <a href="#sdk">SDK 处置</a></td></tr>
-<tr><th scope="row">Owner 控制面存活探测</th><td>仅限回环的窄排除项，已列入清单；不算 Runtime URL 请求</td></tr>
+<tr><th scope="row">Owner 控制面</th><td>回环探测和本机服务、Owner 配置的端点、Owner 配对的 OpenProgram 电脑：窄排除项，各自连同理由列入清单；不算 Runtime URL 请求</td></tr>
 <tr><th scope="row">不在本设计内</th><td>浏览器导航、弹窗、Service Worker 和页面子资源（浏览器控制设计及 Owner 出口隔离）。沙箱代码、插件、外部提供商 CLI、包管理器（沙箱、插件信任、子进程和安装边界）。</td></tr>
 </tbody>
 </table>
@@ -103,16 +104,18 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">排除项</th><th scope="col">归属与窄理由</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">security/safe_http.py</code></th><td>托管传输；唯一直接构造 <code translate="no">httpcore</code> 连接池和代理的地方</td></tr>
-<tr><th scope="row"><code translate="no">programs/applications/browser/app_endpoint.py</code></th><td>浏览器控制；对 App 的 CDP 端点的回环探测</td></tr>
-<tr><th scope="row"><code translate="no">cli/commands/capabilities/mcp.py</code></th><td>Owner 控制面；仅认证后端 opener</td></tr>
-<tr><th scope="row"><code translate="no">cli/ink.py</code>、<code translate="no">cli/commands/maintenance/doctor.py</code>、<code translate="no">cli/commands/maintenance/rescue.py</code></th><td>Owner 控制面；仅确切的回环 Worker 存活 socket</td></tr>
-<tr><th scope="row"><code translate="no">models/gateway/agents/local_api.py</code>、<code translate="no">models/gateway/agents/dim.py</code></th><td>Owner 控制面；本机应用自己 API 的 Unix socket（Shelley、Avibe、Dim 守护进程），用来把网关写进它的设置</td></tr>
-<tr><th scope="row"><code translate="no">runtime/harnesses/antigravity/client.py</code></th><td>Owner 控制面；Antigravity App 自己的语言服务，端口取自它的 hub 文件，只连 127.0.0.1，带它的 CSRF 令牌</td></tr>
-<tr><th scope="row"><code translate="no">machines/peer.py</code>、<code translate="no">computer_use/providers/paired.py</code>、<code translate="no">security/remote_access.py</code></th><td>Owner 控制面；与 owner 连接的 OpenProgram 配对、探测，并把 computer_use 调用转发过去（带它的设备凭据），只用它链接里的地址，不走代理、不跟随重定向；一个只读取局域网地址的 UDP socket</td></tr>
-<tr><th scope="row"><code translate="no">interfaces/server/web_push.py</code></th><td>Owner 控制面；每次 POST 一条加密通知到白名单里的浏览器推送服务（Apple、Google、Mozilla、Microsoft 的 https 地址），不走代理、不跟随重定向</td></tr>
-<tr><th scope="row"><code translate="no">runtime/events/hook_handlers.py</code></th><td>Owner 控制面；http hook 只发到所有者写在 <code translate="no">config.json</code> 或已启用插件里的网址，从不由模型选择</td></tr>
-<tr><th scope="row"><code translate="no">operations/telemetry/exporters.py</code></th><td>Owner 控制面；OpenTelemetry 导出只发到所有者在设置或 <code translate="no">OTEL_EXPORTER_OTLP_*</code> 里指定的 OTLP collector，默认关闭，从不由模型选择</td></tr>
+<tr><th scope="row"><code translate="no">host/security/safe_http.py</code>、<code translate="no">models/providers/adapters/amazon_bedrock/managed_client.py</code></th><td>托管传输；唯一直接构造 <code translate="no">httpcore</code> 连接池和代理的地方，以及把每个请求交给托管客户端的 Bedrock boto3 客户端</td></tr>
+<tr><th scope="row"><code translate="no">programs/applications/browser/app_endpoint.py</code>、<code translate="no">programs/applications/browser/firefox.py</code>、<code translate="no">host/backend/visual_runtime.py</code></th><td>浏览器控制；对 App 的 CDP 端点、用户 Firefox 远程代理端口、可视运行时启动的无头 Chromium 的回环探测</td></tr>
+<tr><th scope="row"><code translate="no">interfaces/cli/worker_client.py</code>、<code translate="no">interfaces/cli/commands/capabilities/plugins.py</code>、<code translate="no">interfaces/sdk/connection.py</code>、<code translate="no">interfaces/sdk/resources/integrations.py</code>、<code translate="no">programs/_host/framework/client.py</code>、<code translate="no">programs/_authoring/application_client.py</code></th><td>Owner 控制面；CLI、SDK、工具或应用所指向的已认证 Worker 或后端，不跟随重定向</td></tr>
+<tr><th scope="row"><code translate="no">interfaces/cli/ink.py</code>、<code translate="no">interfaces/cli/commands/maintenance/rescue.py</code>、<code translate="no">operations/worker/runner.py</code>、<code translate="no">operations/worker/dev_instance.py</code>、<code translate="no">interfaces/standalone/server.py</code>、<code translate="no">operations/self_update/verification/system_probe.py</code>、<code translate="no">operations/self_update/trial/sandbox.py</code>、<code translate="no">host/processes/channel.py</code>、<code translate="no">models/gateway/agents/wsl_net.py</code></th><td>Owner 控制面；存活和健康探测、自更新探测与试用中继、命令的门铃，都在固定的数字回环端口上（Windows 上是 Worker 自己的端口，在 Windows 自己的某个地址上）</td></tr>
+<tr><th scope="row"><code translate="no">models/gateway/agents/local_api.py</code>、<code translate="no">models/gateway/agents/dim.py</code>、<code translate="no">runtime/harnesses/antigravity/client.py</code>、<code translate="no">models/gateway/claude_plan/mcp.py</code></th><td>Owner 控制面；本机应用自己的 API：Shelley、Avibe 或 Dim 守护进程的 Unix socket，Antigravity 语言服务（端口取自它的 hub 文件，只连 127.0.0.1），Claude plan 轮次用的 Worker 回环回调</td></tr>
+<tr><th scope="row"><code translate="no">host/machines/peer.py</code>、<code translate="no">programs/tools/computer_use/computer_use/providers/paired.py</code>、<code translate="no">interfaces/server/remote_machines/http_proxy.py</code>、<code translate="no">host/backend/mesh.py</code>、<code translate="no">operations/mesh/coordinator.py</code></th><td>Owner 控制面；Owner 连接或配对的 OpenProgram 电脑，只用其配对信息给出或已配对节点公布的地址，带它的凭据，不跟随重定向</td></tr>
+<tr><th scope="row"><code translate="no">operations/mesh/port_tunnel.py</code>、<code translate="no">operations/mesh/llm_mesh_bridge.py</code>、<code translate="no">operations/mesh/telemetry.py</code>、<code translate="no">interfaces/server/routes/execution/sandbox_preview.py</code></th><td>Owner 控制面；本机 127.0.0.1 上的服务：端口隧道的目标（拒绝 Docker、数据库和 OpenProgram 自己的端口）、本机 Ollama 或 vLLM 服务、沙箱暴露的预览端口</td></tr>
+<tr><th scope="row"><code translate="no">operations/mesh/capability_proxy.py</code></th><td>Owner 控制面；已配对节点远程运行时的凭据出口，只发往本机调用方写进租约的主机，连接校验过的全局地址，不跟随重定向</td></tr>
+<tr><th scope="row"><code translate="no">host/security/remote_access.py</code>、<code translate="no">operations/mesh/p2p_nat.py</code></th><td>Owner 控制面；UDP socket 指向固定数字地址，只为读出本机的局域网和全局 IPv6 地址，不发送数据；UPnP 端口映射只发往局域网 SSDP 应答给出的路由器 RFC1918 地址（<code translate="no">OPENPROGRAM_P2P_DISABLE_UPNP</code> 可关闭）</td></tr>
+<tr><th scope="row"><code translate="no">runtime/events/hook_handlers.py</code>、<code translate="no">operations/telemetry/exporters.py</code>、<code translate="no">interfaces/server/oidc.py</code>、<code translate="no">state/object_store.py</code>、<code translate="no">state/secrets/envelope.py</code>、<code translate="no">state/code_index.py</code>、<code translate="no">operations/mesh/p2p_rendezvous.py</code>、<code translate="no">host/backend/remote_sandbox.py</code>、<code translate="no">host/backend/cloud_sandboxes.py</code></th><td>Owner 控制面；Owner 写在 <code translate="no">config.json</code>、设置或环境变量里的端点：http hook、OTLP collector、OIDC JWKS、S3 兼容对象存储、AWS KMS 或 Vault Transit、嵌入端点、会合信箱、远程、E2B 和 Firecracker 沙箱 API。受限调用方无法设置，模型从不选择</td></tr>
+<tr><th scope="row"><code translate="no">interfaces/server/web_push.py</code>、<code translate="no">operations/billing.py</code></th><td>Owner 控制面；固定服务：每次 POST 一条加密通知到白名单里的浏览器推送服务（Apple、Google、Mozilla、Microsoft 的 https 地址），以及用 Owner 的密钥把 Stripe 计量事件发到 api.stripe.com</td></tr>
+<tr><th scope="row"><code translate="no">interfaces/a2a/client.py</code>、<code translate="no">runtime/events/webhooks.py</code>、<code translate="no">extensions/mcp/token_storage.py</code>、<code translate="no">operations/forge/common.py</code></th><td>调用方选择启用；只在调用方传入传输（测试）、A2A 设了 <code translate="no">allow_private</code>（一个数字回环地址）或用 <code translate="no">allow_private_urls</code> 构造分发器时出现。服务器路径使用托管的 <code translate="no">a2a.remote_agent</code>、<code translate="no">runtime.webhooks.outbound</code>、<code translate="no">mcp.oauth.refresh</code> 和 <code translate="no">forge.api</code> 客户端</td></tr>
 </tbody>
 </table>
 <p class="note">发布要求：策略和地址测试、真实同步异步 socket 和 TLS 对端测试、DNS 重绑定防护、重定向和凭据来源测试、响应解压和超时清理、所有消费者已迁移、活跃非托管传输为零、仅限 Owner 的精确例外、doctor、审计和静态强制，以及消费者兼容性契约。</p>
@@ -164,6 +167,7 @@
 <tr><th scope="row">浏览器导航和页面流量</th><td>在每个后端上定义并测试导航、弹窗、Service Worker、后台资源、重定向、下载、CDP 和配置文件策略；拦截不够时加强制的出口边界</td></tr>
 <tr><th scope="row">插件和任意代码的网络</th><td>信任和沙箱保持独立；需要限制网络时加 OS 或策略代理出口边界</td></tr>
 <tr><th scope="row">被禁用的 SDK 网络功能</th><td>SDK 支持托管传输注入，或强制策略代理有等效测试后才启用</td></tr>
+<tr><th scope="row">SDK websocket</th><td>Gemini Live 会话是 SDK 自己向 Gemini 基础网址打开的 websocket；托管客户端只承载它的 HTTP 调用，清单只扫描 HTTP，不扫描 websocket</td></tr>
 </tbody>
 </table>
 <p class="next"><a href="sandbox-architecture.zh.html">执行身份与沙箱</a> · <a href="../../providers/requests/network-proxy.zh.html">网络代理</a> · <a href="../../framework-comparison/feature-matrix.zh.html">功能矩阵</a></p>

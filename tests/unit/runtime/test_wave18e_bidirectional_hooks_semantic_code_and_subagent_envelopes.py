@@ -473,7 +473,7 @@ func persistTarArchive(path string) error {
         conn = _ASGINativeConn()
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
         monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=conn))
-        res = await sdk.semantic_code_search("circuit breaker", root=str(repo), limit=5)
+        res = await sdk.code.search("circuit breaker", root=str(repo), limit=5)
         assert res["count"] >= 1
         assert res["results"][0]["name"] == "scheduleNextAttempt"
         await conn.close()
@@ -485,8 +485,8 @@ func persistTarArchive(path string) error {
         async def _fake_sem(query, *, root=None, kind=None, limit=20, focus_paths=None):
             return {"query": query, "root": root, "limit": limit, "results": [{"name": "ok"}]}
 
-        monkeypatch.setattr(sync_client._client, "semantic_code_search", _fake_sem)
-        out = sync_client.semantic_code_search("retry logic", root=str(repo), limit=7)
+        monkeypatch.setattr(sync_client._client.code, "search", _fake_sem)
+        out = sync_client.code.search("retry logic", root=str(repo), limit=7)
         assert out["limit"] == 7 and out["results"][0]["name"] == "ok"
     finally:
         sync_client.close()
@@ -699,7 +699,7 @@ def test_subagent_budget_envelope_narrowing_rollup_loop_and_rest_sdk_v2(
 
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
         monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_Conn()))
-        env_res = await sdk.get_execution_envelope("exec-child")
+        env_res = await sdk.executions.get_envelope("exec-child")
         assert env_res["execution_id"] == "exec-child"
         assert env_res["envelope"]["usage"]["tokens_used"] == 250
         await conn_client.aclose()
@@ -711,8 +711,8 @@ def test_subagent_budget_envelope_narrowing_rollup_loop_and_rest_sdk_v2(
         async def _fake_get_env(exec_id: str):
             return {"execution_id": exec_id, "envelope": {"usage": {"turns_used": 1}}}
 
-        monkeypatch.setattr(sync_client._client, "get_execution_envelope", _fake_get_env)
-        s_env = sync_client.get_execution_envelope("exec-child")
+        monkeypatch.setattr(sync_client._client.executions, "get_envelope", _fake_get_env)
+        s_env = sync_client.executions.get_envelope("exec-child")
         assert s_env["envelope"]["usage"]["turns_used"] == 1
     finally:
         sync_client.close()

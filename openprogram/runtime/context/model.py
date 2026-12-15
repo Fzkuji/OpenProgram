@@ -7,6 +7,7 @@ from copy import deepcopy
 import inspect
 from typing import Any
 
+from openprogram.host.errors import OpenProgramError
 from openprogram.runtime.context.scope import _current_context
 
 UNSET = object()
@@ -20,9 +21,13 @@ HISTORY_MODES = (None, "thread", "chat")
 class Context(MutableMapping[str, Any]):
     """Named content with a parent scope and optional history selection.
 
-    Providers must be synchronous callables that accept one Context.
-    Local writes persist on this object. Derived scopes copy effective content.
-    Content does not change system instructions or tool permissions.
+    A Context is a mapping from names to content. A block is a value, copied
+    when it is stored; a provider is a synchronous callable that takes this
+    Context and computes the value each time it is read (``ctx[name]``,
+    ``dict(ctx)``) and on each model request. Local writes persist on this
+    object; derived scopes copy the effective content. ``Context.DELETE`` as a
+    value removes a name, including one a derived scope inherited. Content
+    does not change system instructions or tool permissions.
 
     ``history`` selects the history a model call sees: ``None`` for none,
     ``"thread"`` for the earlier calls made with this same context object,
@@ -30,6 +35,8 @@ class Context(MutableMapping[str, Any]):
     that selects conversation nodes. Unset, a plain call sees the
     conversation and a workflow role call sees none.
     """
+
+    DELETE = DELETE
 
     def __init__(self, blocks: Mapping[str, Any] | None = None, *,
                  parent: Context | None = None,
@@ -60,12 +67,7 @@ class Context(MutableMapping[str, Any]):
             self._thread = parent._thread
         self.call_id = (parent.call_id if parent is not None else None) if call_id is UNSET else call_id
         for name, value in (blocks or {}).items():
-            if value is DELETE:
-                self._blocks.pop(name, None)
-                self._providers.pop(name, None)
-                self._deleted.add(name)
-            else:
-                self[name] = deepcopy(value)
+            self[name] = value
         for name, provider in (providers or {}).items():
             if not callable(provider) or inspect.iscoroutinefunction(provider):
                 raise TypeError(f"Context provider {name!r} must be a synchronous callable.")
@@ -83,54 +85,6 @@ class Context(MutableMapping[str, Any]):
     def session_id(self):
         """The selected execution graph, independent of named content."""
         return getattr(self.store, 'session_id', None)
-
-    @classmethod
-    def turn_store(cls, session_id):
-        """Resolve a turn's store from its explicit Context or the default."""
-        current = cls.current()
-        if current is not None and current.store is not None:
-            if current.session_id != session_id:
-                raise ValueError('Context belongs to a different session.')
-            return current.store.store
-        from openprogram.runtime.context.session_database import default_db
-        return default_db()
-
-    def render_blocks(self):
-        """Resolve named content once for a provider request."""
-        import json
-        from openprogram.models.providers.types import TextContent
-        blocks = []
-        for name, value in self.resolve_blocks().items():
-            if value is None or value == '':
-                continue
-            value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-            blocks.append(TextContent(text=f'{name}:\n{value}'))
-        return blocks
-
-    def add_to_messages(self, messages, *, blocks=None):
-        """Add named content to a user message, never system authority."""
-        from openprogram.models.providers.types import TextContent
-        blocks = self.render_blocks() if blocks is None else blocks
-        result = list(messages)
-        if blocks:
-            for index in range(len(result) - 1, -1, -1):
-                message = result[index]
-                if getattr(message, 'role', None) == 'user':
-                    content = list(message.content) if isinstance(message.content, list) else [TextContent(text=message.content)]
-                    result[index] = message.model_copy(update={'content': blocks + content})
-                    break
-        return result
-
-    def filter_history(self, history):
-        """Narrow an already authorized branch before model preparation."""
-        if self.history in (None, "thread"):
-            return []
-        if self.store is None or (self.history == "chat" and not self.excluded_call_ids):
-            return list(history)
-        graph = self.store.load()
-        ids = [row['id'] for row in history if row.get('id') in graph.nodes]
-        selected = set(self.select_history(graph, ids))
-        return [row for row in history if row.get('id') in selected]
 
     @classmethod
     def current(cls) -> Context | None:
@@ -154,13 +108,6 @@ class Context(MutableMapping[str, Any]):
     def thread(self) -> list[dict]:
         """The ``{"role", "text"}`` turns recorded by calls made with this context."""
         return self._thread
-
-    def record_turn(self, prompt: Any, reply: Any) -> None:
-        """Add one call's prompt and reply to the thread."""
-        if self.history != "thread":
-            return
-        self._thread.append({"role": "user", "text": _turn_text(prompt)})
-        self._thread.append({"role": "assistant", "text": _turn_text(reply)})
 
     def merge(self, other: Context) -> Context:
         """Create a child with content and selection from another context."""
@@ -232,16 +179,25 @@ class Context(MutableMapping[str, Any]):
                 raise
 
     def __getitem__(self, name: str) -> Any:
+        """The content under ``name``: a block's value, or what its provider computes now."""
         if name in self._providers:
-            return self._providers[name]
+            with self.bind():
+                return resolve_provider(self, name, self._providers[name])
         return self._blocks[name]
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._blocks or name in self._providers
 
     def __setitem__(self, name: str, value: Any) -> None:
         if not isinstance(name, str):
             raise TypeError("Context block names must be strings.")
-        self._deleted.discard(name)
         self._providers.pop(name, None)
-        self._blocks[name] = value
+        if value is DELETE:
+            self._blocks.pop(name, None)
+            self._deleted.add(name)
+            return
+        self._deleted.discard(name)
+        self._blocks[name] = deepcopy(value)
 
     def __delitem__(self, name: str) -> None:
         if name in self._providers:
@@ -256,88 +212,29 @@ class Context(MutableMapping[str, Any]):
     def __len__(self) -> int:
         return len(set(self._blocks) | set(self._providers))
 
-    def resolve_blocks(self) -> dict[str, Any]:
-        """Resolve and freeze named content for one request."""
-        result = deepcopy(self._blocks)
-        with self.bind():
-            for name, provider in self._providers.items():
-                try:
-                    value = provider(self)
-                    if inspect.isawaitable(value):
-                        if inspect.iscoroutine(value):
-                            value.close()
-                        raise TypeError("The provider returned an awaitable.")
-                    result[name] = deepcopy(value)
-                except Exception as exc:
-                    error = RuntimeError(f"Context provider {name!r} failed: {exc}")
-                    error.retryable = False
-                    raise error from exc
-        return result
 
-    def select_history(self, graph, read_ids: list[str], *, call_id: str | None = None) -> list[str]:
-        """Filter IDs already selected by the DAG visibility policy.
-
-        It cannot restore IDs excluded by DAG authority, branch, or
-        render-range rules.
-        """
-        scope_id = self.call_id or call_id
-        excluded = set(self.excluded_call_ids)
-        scope_node = graph.nodes.get(scope_id)
-        task_id = (scope_node.metadata or {}).get("task_id") if scope_node is not None else None
-        if task_id:
-            branch = scope_node
-            visited = set()
-            while branch.caller and branch.caller not in visited:
-                visited.add(branch.id)
-                parent = graph.nodes.get(branch.caller)
-                if parent is None or (parent.metadata or {}).get("task_id") != task_id:
-                    break
-                branch = parent
-            ancestors = set()
-            current = branch.caller
-            while current and current not in ancestors:
-                ancestors.add(current)
-                node = graph.nodes.get(current)
-                current = node.caller if node is not None else None
-            # A sibling task can start after this branch entered. Include
-            # those new sibling roots in the exclusion snapshot at read time.
-            for node in graph.nodes.values():
-                other_task = (node.metadata or {}).get("task_id")
-                if other_task and other_task != task_id and node.caller in ancestors and node.seq >= branch.seq:
-                    excluded.add(node.id)
-        def selected(node_id: str) -> bool:
-            current = node_id
-            seen = set()
-            while current and current not in seen:
-                if current in excluded:
-                    return False
-                seen.add(current)
-                node = graph.nodes.get(current)
-                current = node.caller if node is not None else None
-            if callable(self.history):
-                value = self.history(graph.nodes[node_id], self)
-                if inspect.isawaitable(value):
-                    if inspect.iscoroutine(value):
-                        value.close()
-                    raise TypeError("History selector must return a synchronous value.")
-                return bool(value)
-            return self.history == "chat"
-        deduped = list(dict.fromkeys(node_id for node_id in read_ids if selected(node_id)))
-        if callable(self.history) or excluded:
-            from openprogram.runtime.context.session_dag.nodes import close_causal_ids
-
-            return close_causal_ids(graph, list(read_ids), set(deduped), excluded=excluded)
-        return deduped
-
-
-def _turn_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "\n".join(str(block.get("text", "")) for block in value
-                         if isinstance(block, dict) and block.get("type") == "text")
-    import json
+def resolve_provider(context: Context, name: str, provider: Callable) -> Any:
+    """Run one provider for ``context``; a failure names the provider and is not retried."""
     try:
-        return json.dumps(value, ensure_ascii=False, default=str)
-    except Exception:
-        return str(value)
+        value = provider(context)
+        if inspect.isawaitable(value):
+            if inspect.iscoroutine(value):
+                value.close()
+            raise TypeError("The provider returned an awaitable.")
+        return deepcopy(value)
+    except Exception as exc:
+        raise ContextProviderError(name, exc) from exc
+
+
+class ContextProviderError(OpenProgramError, RuntimeError):
+    """A Context provider raised; ``name`` is the provider's block name.
+
+    It is not retried (``retryable`` is False): the provider runs again on the
+    next read, so a retry would only repeat the failure.
+    """
+
+    retryable = False
+
+    def __init__(self, name: str, error: BaseException) -> None:
+        super().__init__(f"Context provider {name!r} failed: {error}")
+        self.name = name

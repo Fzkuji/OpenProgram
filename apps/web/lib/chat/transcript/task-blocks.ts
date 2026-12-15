@@ -295,11 +295,14 @@ export function progressOf(segment: TaskSegment): { done: number; total: number;
   return { done, total: counted.length, on: working >= 0 ? working + 1 : done };
 }
 
-/** Whether a block is open before the reader chooses. */
-export function autoOpen(drawn: DrawnState, lastTaskInReply: boolean, agentsRunning: boolean, legacy = false): boolean {
+/** Whether a block is open before the reader chooses. `answered`: the
+ *  reader has sent a newer message since this reply. A block that stopped,
+ *  failed or was cut off stays open only until then: after it, the reply is
+ *  history and its block folds like every other, its tag still on the row. */
+export function autoOpen(drawn: DrawnState, lastTaskInReply: boolean, agentsRunning: boolean, legacy = false, answered = false): boolean {
   if (legacy) return false;
   if (agentsRunning) return true;
-  if (drawn === "stopped" || drawn === "failed" || drawn === "interrupted") return true;
+  if (drawn === "stopped" || drawn === "failed" || drawn === "interrupted") return !answered;
   return drawn === "running" && lastTaskInReply;
 }
 

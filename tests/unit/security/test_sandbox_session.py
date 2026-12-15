@@ -14,7 +14,7 @@ from openprogram.host.sandbox import (
 @pytest.fixture
 def cfg(monkeypatch):
     state: dict = {}
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: state)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: state)
     monkeypatch.setattr(
         sandbox, "_process_policy_override", sandbox._NO_PROCESS_POLICY,
     )

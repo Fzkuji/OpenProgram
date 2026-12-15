@@ -436,7 +436,7 @@ def _backup(auth_dir: Path) -> Path:
 def _existing(target: Path) -> tuple[bool, Optional[bytes], Optional[dict]]:
     """``(readable, bytes, document)`` of a provider's current file, read
     through its last good copy; unreadable with no good copy is not empty."""
-    from openprogram.state.last_good import load_json
+    from openprogram.state.files.last_good import load_json
     try:
         raw = target.read_bytes()
     except FileNotFoundError:
@@ -479,7 +479,7 @@ def _one_row_per_key(provider: str, rows: list[dict]) -> list[dict]:
 def _carry_provider(auth_dir: Path, root: Path, provider: str, pools: dict[str, dict],
                     side: dict, now_ms: int, report: CarryOverReport) -> bool:
     """Write one provider's list; ``True`` when its old files may go."""
-    from openprogram.state.private_files import _private_atomic_write, _private_unlink
+    from openprogram.state.files.private import _private_atomic_write, _private_unlink
     from .types import CREDENTIAL_SCHEMA_VERSION, CredentialPool, _new_id
 
     flat = _flatten(provider, pools, side, now_ms)
@@ -548,7 +548,7 @@ def carry_over(auth_dir: Path, *, state_root: Optional[Path] = None) -> CarryOve
     if not needs_carry_over(auth_dir):
         return report
     root = state_root or auth_dir.parent
-    from openprogram.state.private_files import _private_file_lock, _private_unlink
+    from openprogram.state.files.private import _private_file_lock, _private_unlink
 
     with _private_file_lock(auth_dir / "_carry_over", root=root, timeout=60):
         old_files = _old_pool_files(auth_dir)
@@ -603,8 +603,8 @@ def _drop_lock_only_dirs(auth_dir: Path, root: Path) -> None:
     A lock file is removed only while this process holds it (taken without
     waiting, skipped when another process has it), so a writer that holds
     it is never cut off; a writer waiting on it sees it was removed and
-    takes the new one (``state.private_files._private_file_lock``)."""
-    from openprogram.state.private_files import drop_unused_lock
+    takes the new one (``state.files.private._private_file_lock``)."""
+    from openprogram.state.files.private import drop_unused_lock
     del root
     for d in auth_dir.iterdir():
         if not _is_provider_dir(d):
@@ -681,8 +681,8 @@ def repair(auth_dir: Path, *, state_root: Optional[Path] = None) -> list[str]:
     if not (backup / _BACKUP_MARK).is_file() or (backup / REPAIR_MARK).is_file():
         return []
     root = state_root or auth_dir.parent
-    from openprogram.state.last_good import backup_path
-    from openprogram.state.private_files import _private_atomic_update, _private_file_lock
+    from openprogram.state.files.last_good import backup_path
+    from openprogram.state.files.private import _private_atomic_update, _private_file_lock
 
     changed: list[str] = []
     now_ms = int(time.time() * 1000)
@@ -697,7 +697,7 @@ def repair(auth_dir: Path, *, state_root: Optional[Path] = None) -> list[str]:
 
             def _fix(raw: Optional[bytes], provider: str = d.name, target: Path = target,
                      last_good: list = last_good) -> bytes:
-                from openprogram.state.last_good import load_json
+                from openprogram.state.files.last_good import load_json
                 doc = load_json(target, raw) if raw is not None else None
                 if not isinstance(doc, dict):
                     raise ValueError("unreadable")

@@ -350,6 +350,8 @@ def _switch(
     if not moved:
         return _refused(session_id, "stale", "The conversation moved on. Reload and try again.")
     forget_read_baselines(session_id)
+    from openprogram.runtime.conversation import turn_hooks
+    turn_hooks.conversation_moved(session_id)
     return {
         "status": "committed",
         "session_id": session_id,

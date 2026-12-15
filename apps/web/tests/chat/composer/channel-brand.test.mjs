@@ -25,7 +25,7 @@ const DROPDOWN = `import { createElement as h } from "react";
 installLoader({
   stubs: { "@/lib/i18n": STUBS.i18n },
   replace: {
-    "/components/chat/messages/attachments/user-attachments.tsx": "export const parseAttachments = (text) => ({ text, attachments: [] });",
+    "/lib/chat/transcript/message-attachments.ts": "export const parseAttachments = (text) => ({ text, attachments: [] });",
     "/lib/runtime-bridge/session/session-load.ts": "export const sendRuntimeCommand = () => true;",
     "/components/chat/top-bar/menus/channel-choices.ts": [
       "import { channelBrand as brand } from '@/lib/channels/channel-brands';",

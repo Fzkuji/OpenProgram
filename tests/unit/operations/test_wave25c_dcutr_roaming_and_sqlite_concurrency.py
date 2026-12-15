@@ -182,7 +182,11 @@ def test_wave25c_serverless_dcutr_upgrades_peer_hop_to_zero_hop_direct(tmp_path:
             route = await p2p_a.upgrade_peer_hop_to_direct(nid_b, via_node_id=nid_c, timeout_s=3.0)
             await _drain_tasks(p2p_b)
             assert route is not None
-            assert route.addr == ("127.0.0.1", port_b)
+            # A direct route to B itself: B listens on 127.0.0.1 and, dual-stack, on ::1, and
+            # DCUtR punches every candidate B announced, so either loopback may answer first.
+            b_addrs = set(p2p_b.local_candidates())
+            assert ("127.0.0.1", port_b) in b_addrs
+            assert route.addr in b_addrs
             assert p2p_a.can_reach_peer(nid_b) == "p2p_udp"
             assert p2p_b.can_reach_peer(nid_a) == "p2p_udp"
             assert p2p_a.stats()["dcutr_upgrades"] >= 1

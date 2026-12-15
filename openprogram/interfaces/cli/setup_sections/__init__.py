@@ -1,7 +1,7 @@
 """The ``openprogram setup`` wizard.
 
 Config storage (``read_config``, ``update_config``, ``read_ui_prefs``) is
-:mod:`openprogram.state.config` and :mod:`openprogram.state.preferences`;
+:mod:`openprogram.state.user.config` and :mod:`openprogram.state.user.preferences`;
 this package is the interactive part:
     prompts.py  — questionary prompts with a plain ``input()`` fallback
     sections.py — providers/model/tools/agent/skills/ui/memory/profile/tts

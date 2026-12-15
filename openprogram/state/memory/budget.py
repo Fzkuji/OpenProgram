@@ -7,7 +7,7 @@ over changed Topics, nightly regrouping, repairs. A fault there (a model
 that keeps failing a check, a pass that keeps finding work) costs tokens
 nobody sees, so each memory (the personal one, each project's, each
 Agent's) has its own daily budget for it, ``memory.organize.daily_tokens``
-(3M by default, 0 for none). A busy project reaching it leaves the others
+(300k by default, 0 for none). A busy project reaching it leaves the others
 untouched; its organizing waits for the next local day and resumes where it
 stopped, with the files it did not reach first.
 
@@ -26,7 +26,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DAILY_TOKENS = 3_000_000
+DEFAULT_DAILY_TOKENS = 300_000
 
 #: The run stages that count as organizing.
 ORGANIZE_STAGES = ("organize", "regroup")

@@ -325,6 +325,7 @@ def test_a_goal_turn_that_ends_on_the_last_step_does_not_finish_it(board, monkey
     from openprogram.programs.tools.planning.goal import chat
     goal = {"goal_id": "g1", "revision": 2}
     monkeypatch.setattr(chat, "current_identity", lambda: dict(goal))
+    _goal_stored(monkeypatch, "g1")
     with turn("m1_reply"):
         _task_start_impl("Migrate", steps=["a", "b"])
         _task_step_impl(next=True)
@@ -352,9 +353,16 @@ def test_a_task_that_never_advanced_ends_without_ticking_its_steps(board):
     assert _branch(board)["tasks"][0]["status"] == "done"
 
 
+def _goal_stored(monkeypatch, goal_id):
+    """The conversation's Goal record, active."""
+    from openprogram.programs.tools.planning.goal import state as goal_state
+    monkeypatch.setattr(goal_state, "load_goal", lambda sid: {"goal_id": goal_id, "status": "active"})
+
+
 def test_a_goal_task_that_never_advanced_stays_open(board, monkeypatch):
     from openprogram.programs.tools.planning.goal import chat
     monkeypatch.setattr(chat, "current_identity", lambda: {"goal_id": "g1", "revision": 2})
+    _goal_stored(monkeypatch, "g1")
     with turn("m1_reply"):
         _task_start_impl("Migrate", steps=FIVE)
     task = _branch(board)["tasks"][0]

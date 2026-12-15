@@ -25,6 +25,16 @@
 </table>
 <p class="note">A write that fails its checks changes neither files nor history.</p>
 <p><strong>History</strong> lists revisions newest first with local time; selecting one shows added and removed lines. <strong>Restore this version</strong> records the current state, then the restoration as a new commit, so it can be reversed. It keeps valid source references and refuses to break links from other Memory documents.</p>
+<h2 id="when-memory-is-written">When Memory is written</h2>
+<table>
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">A conversation in progress</th><td>Written once its context is compacted. Set <code translate="no">memory.writer.trigger</code> to <code translate="no">tokens</code> to write every <code translate="no">memory.writer.trigger_tokens</code> instead.</td></tr>
+<tr><th scope="row">A conversation left idle</th><td>Written after <code translate="no">memory.writer.idle_minutes</code>, 360 by default.</td></tr>
+<tr><th scope="row">Conversations imported from other tools</th><td>Not written unless <code translate="no">memory.writer.imported_sessions</code> is on. They stay readable and searchable as conversations.</td></tr>
+<tr><th scope="row">Organizing</th><td>Runs after writes gather and at 03:00, only when Topics changed. Each memory may spend <code translate="no">memory.organize.daily_tokens</code> a day, 300,000 by default.</td></tr>
+</tbody>
+</table>
 <h2 id="when-automatic-writing-stops">When automatic writing stops</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Problem</th><th scope="col">Automatic repair</th></tr></thead>

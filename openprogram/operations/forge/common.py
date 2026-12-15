@@ -118,6 +118,8 @@ def forge_http_request(
     if parsed.scheme.lower() != "https" or not parsed.netloc:
         raise ValueError(f"forge URL must use https://: {url!r}")
     if transport is None:
+        from openprogram.host.security.safe_http import proxy_resolves
+
         try:
             evaluate_url(
                 "forge",
@@ -125,23 +127,40 @@ def forge_http_request(
                 url,
                 allowed_schemes=frozenset({"https"}),
                 allowed_methods=frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}),
+                # The request goes through the managed client: decide as it will.
+                proxy_resolves=proxy_resolves("forge.api", url),
             )
         except URLPolicyError as exc:
             raise ValueError(f"SSRF blocked forge URL {url!r}: {exc}") from exc
 
     req_headers = {"User-Agent": "OpenProgram-ForgePlane/1.0", **dict(headers or {})}
-    with httpx.Client(transport=transport, follow_redirects=False, timeout=timeout_s) as client:
-        with client.stream(method.upper(), url, headers=req_headers, json=json_body) as resp:
-            if 300 <= resp.status_code < 400:
-                raise ValueError(f"forge API returned disallowed redirect {resp.status_code}")
-            buf = bytearray()
-            for chunk in resp.iter_bytes():
-                if len(buf) + len(chunk) > max_bytes:
-                    buf.extend(chunk[: max(0, max_bytes - len(buf))])
-                    break
-                buf.extend(chunk)
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            return int(resp.status_code), bytes(buf), resp_headers
+    if transport is None:
+        # An installation's API base may come from a scoped caller: the managed
+        # client dials only public https addresses, checked again per request,
+        # keeps the credential on that origin and follows no redirect.
+        from openprogram.host.security.safe_http import safe_client
+
+        client = safe_client("forge.api", timeout=timeout_s)
+    else:
+        # Only a transport the caller passes in (tests) carries the request.
+        client = httpx.Client(transport=transport, follow_redirects=False, timeout=timeout_s)
+    with client:
+        try:
+            with client.stream(method.upper(), url, headers=req_headers, json=json_body) as resp:
+                if 300 <= resp.status_code < 400:
+                    raise ValueError(f"forge API returned disallowed redirect {resp.status_code}")
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    if len(buf) + len(chunk) > max_bytes:
+                        buf.extend(chunk[: max(0, max_bytes - len(buf))])
+                        break
+                    buf.extend(chunk)
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                return int(resp.status_code), bytes(buf), resp_headers
+        except URLPolicyError as exc:
+            if exc.reason == "REDIRECT_FORBIDDEN":
+                raise ValueError("forge API returned disallowed redirect") from exc
+            raise ValueError(f"forge request refused by SSRF policy ({exc.reason}): {exc.safe_url}") from exc
 
 
 __all__ = [

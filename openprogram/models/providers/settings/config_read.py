@@ -6,7 +6,7 @@ spec rows from config. It must NOT go through
 ``openprogram.models.providers.settings.storage._read_providers_cfg`` — that read runs the
 one-time spec migration, and the migration's own persist step reloads the
 registry, so routing the registry through it would recurse. This module is
-the reentrancy firewall: the same three-line read as ``state.config.read_config``,
+the reentrancy firewall: the same three-line read as ``state.user.config.read_config``,
 scoped to the one section the registry needs, never migrating. Profile-aware
 through ``openprogram.state.paths.get_config_path``.
 """

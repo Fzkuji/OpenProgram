@@ -33,7 +33,7 @@ _log = logging.getLogger(__name__)
 def _snapshot() -> dict:
     from openprogram.host import machines
     from openprogram.host.machines.status import state_of
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     cfg = read_config()
     items = machines.list_machines(cfg)
     try:

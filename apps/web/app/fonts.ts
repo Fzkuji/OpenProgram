@@ -1,25 +1,28 @@
 import localFont from "next/font/local";
 
-// Primary Latin faces load through next/font/local: the build adds
-// <link rel="preload"> so fonts travel with HTML and `display: block`
-// avoids a system-font flash on cold start. Other scripts fall through to
-// system CJK / OS faces cleanly; Inter & JetBrains Mono remain bundled
-// for users who choose them in Settings.
+// Primary bundled faces (Google Sans Code + Inter fallback) load with
+// <link rel="preload"> via next/font/local and `display: block` so the
+// default system stack falls back without reflow on non-macOS systems and
+// fenced code blocks paint immediately. Optional faces (Google Sans Flex
+// and JetBrains Mono) set `preload: false` and load on demand when picked
+// in Settings.
 export const googleSansLatin = localFont({
-  src: "../../../node_modules/@fontsource-variable/google-sans-flex/files/google-sans-flex-latin-opsz-normal.woff2",
+  src: "../../../node_modules/@fontsource-variable/google-sans-flex/files/google-sans-flex-latin-standard-normal.woff2",
   weight: "100 900",
   style: "normal",
   display: "block",
+  preload: false,
   variable: "--font-google-sans-latin",
   adjustFontFallback: false,
+  declarations: [{ prop: "font-stretch", value: "25% 151%" }],
 });
 
-export const geistMonoLatin = localFont({
-  src: "../../../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2",
-  weight: "100 900",
+export const googleSansCodeLatin = localFont({
+  src: "../../../node_modules/@fontsource-variable/google-sans-code/files/google-sans-code-latin-wght-normal.woff2",
+  weight: "300 800",
   style: "normal",
   display: "block",
-  variable: "--font-geist-mono-latin",
+  variable: "--font-google-sans-code-latin",
   adjustFontFallback: false,
 });
 
@@ -37,6 +40,7 @@ export const monoLatin = localFont({
   weight: "100 800",
   style: "normal",
   display: "block",
+  preload: false,
   variable: "--font-mono-latin",
   adjustFontFallback: false,
 });

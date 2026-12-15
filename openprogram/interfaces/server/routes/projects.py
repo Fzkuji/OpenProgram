@@ -200,7 +200,7 @@ def register(app) -> None:
             )
 
     @router.get("/api/projects/{project_id}/logo")
-    async def get_project_logo(project_id: str, request: Request, v: str = ""):
+    async def get_project_logo(project_id: str, request: Request):
         _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)
         if auth_err is not None:
             return auth_err
@@ -208,11 +208,8 @@ def register(app) -> None:
         if found is None:
             return JSONResponse({"error": "project logo not found"}, status_code=404)
         data, mime, version = found
-        cache_control = (
-            "private, max-age=31536000, immutable"
-            if v and v == version
-            else "private, no-cache"
-        )
+        # The owner middleware makes every protected response no-store; the
+        # ?v= the page adds still names each version apart.
         return Response(
             content=data,
             media_type=mime,
@@ -220,7 +217,6 @@ def register(app) -> None:
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "sandbox",
                 "ETag": f'"{version}"',
-                "Cache-Control": cache_control,
             },
         )
 
@@ -336,6 +332,25 @@ def register(app) -> None:
         if not math.isfinite(num) or num <= 0:
             raise ValueError(f"{field_name} must be a finite positive number")
         return num
+
+    @router.get("/api/projects/{project_id}/workbenches")
+    async def get_project_workbenches(project_id: str, request: Request):
+        """The project's workbenches (.canvas files), newest first."""
+        _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        from openprogram.interfaces.server.websocket_actions.files import remote as _remote
+        from openprogram.interfaces.server.websocket_actions.files.query import _project_info
+        from openprogram.host.resources.workbench_files import find_workbenches
+
+        if _remote.target(project_id) is not None:
+            return JSONResponse({"project_id": project_id, "items": [], "truncated": False, "remote": True},
+                                headers={"Cache-Control": "no-store"})
+        root, _name, error = await asyncio.to_thread(_project_info, project_id)
+        if error or not root:
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        result = await asyncio.to_thread(find_workbenches, root)
+        return JSONResponse({"project_id": project_id, **result}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/projects/{project_id}/work-board")
     async def get_work_board(project_id: str, request: Request, status: str | None = None):

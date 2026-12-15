@@ -20,6 +20,9 @@ from tests.support import screen_targets
 
 NAME = "computer_use"
 
+# These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
+pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
+
 
 @pytest.fixture(autouse=True)
 def targets(monkeypatch):

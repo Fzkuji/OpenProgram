@@ -4,7 +4,7 @@
 <p>使用 <code translate="no">from openprogram import App</code>，只需编写一次带类型注解的普通 Python 函数，就能同时得到给人使用的命令行工具和给 Agent 使用的 stdio MCP 服务器。两端从同一份 schema 生成器推导参数解析和 <code translate="no">inputSchema</code>，因此参数名、类型、说明和校验规则始终一致。</p>
 
 <h2>用 <code translate="no">@app.command</code> 定义一次命令</h2>
-<p>创建一个 <code translate="no">App</code> 实例，并用 <code translate="no">@app.command</code> 装饰每个 Python 函数。参数类型注解和 Google 风格的 <code translate="no">Args:</code> docstring 会自动转为 CLI 参数和 MCP 工具 schema。命令内部调用 <code translate="no">Agent(...)</code> 时<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>）；如果内部模型调用需要工具，请显式传入 <code translate="no">tools=[...]</code> 或 <code translate="no">toolset="default"</code> / <code translate="no">toolset="full"</code>。</p>
+<p>创建一个 <code translate="no">App</code> 实例，并用 <code translate="no">@app.command</code> 装饰每个 Python 函数。参数类型注解和 Google 风格的 <code translate="no">Args:</code> docstring 会自动转为 CLI 参数和 MCP 工具 schema。命令内部调用 <code translate="no">Agent(...)</code> 时<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>）；如果内部模型调用需要工具，请显式传入 <code translate="no">tools=[...]</code> 或 <code translate="no">tools="default"</code> / <code translate="no">tools="full"</code>。</p>
 <pre translate="no" tabindex="0"><code>from pathlib import Path
 from typing import Any
 

@@ -534,3 +534,25 @@ def test_credentials_prepares_oauth_before_resolving(monkeypatch):
     creds = quota_fetchers.credentials("gemini-subscription")
     assert prepared_called == ["g-oauth"]
     assert len(creds) == 1 and creds[0].token == "fresh-access"
+
+
+def test_consecutive_auth_and_server_errors_hold_automatic_polls_but_allow_manual(fake):
+    # First 401 retries after STALE_AFTER_S; second consecutive 401 sets a long hold.
+    fake.answers.append((401, '{"error": "bad key"}', {}))
+    fake.answers.append((401, '{"error": "bad key"}', {}))
+    quota_fetchers.refresh(["openrouter"], reason="open", http_get=fake.http_get, now=NOW)
+    assert len(fake.sent) == 1
+    quota_fetchers.refresh(["openrouter"], reason="open", http_get=fake.http_get, now=NOW + 11 * 60)
+    assert len(fake.sent) == 2
+
+    # Automatic open/failure polls are suppressed during the 6h auth hold.
+    quota_fetchers.refresh(["openrouter"], reason="open", http_get=fake.http_get, now=NOW + 2 * 3600)
+    quota_fetchers.refresh(["openrouter"], reason="failure", http_get=fake.http_get, now=NOW + 2 * 3600)
+    assert len(fake.sent) == 2
+
+    # Manual refresh bypasses the auth hold and clears it on HTTP 200.
+    quota_fetchers.refresh(["openrouter"], reason="manual", http_get=fake.http_get, now=NOW + 2 * 3600 + 10)
+    assert len(fake.sent) == 3
+    reads = quota_fetchers.last_reads("openrouter")
+    assert reads["cred-1"]["error"] is None
+    assert reads["cred-1"]["held_until"] is None

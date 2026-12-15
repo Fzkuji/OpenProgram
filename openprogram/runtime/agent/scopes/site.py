@@ -63,6 +63,9 @@ def _runtime_file(real: str) -> bool:
     ``.removed/`` holds set-aside directories; neither is Program source.
     """
     from openprogram.state.program_directory import REMOVED_DIR, RUNTIME_DIR
+    from openprogram.state.standalone import profile_closed
+    if profile_closed():
+        return False
     root = user_program_root()
     return any(real.startswith(os.path.join(root, name) + os.sep) for name in (RUNTIME_DIR, REMOVED_DIR))
 
@@ -76,11 +79,17 @@ def add_program_root(path: str | os.PathLike) -> None:
 
 
 def program_roots() -> tuple[str, ...]:
-    roots = [*builtin_program_roots(), user_program_root(), *_extra_roots]
+    from openprogram.state.standalone import profile_closed
+    # A run that has not opened the profile does not look up its folder.
+    user = [] if profile_closed() else [user_program_root()]
+    roots = [*builtin_program_roots(), *user, *_extra_roots]
     return tuple(dict.fromkeys(roots))
 
 
 def is_program_file(filename: str) -> bool:
+    from openprogram.state.standalone import profile_closed
+    if profile_closed():
+        return _is_program_file_without_profile(filename)
     cached = _file_cache.get(filename)
     if cached is not None:
         return cached
@@ -93,6 +102,14 @@ def is_program_file(filename: str) -> bool:
         )
     _file_cache[filename] = result
     return result
+
+
+def _is_program_file_without_profile(filename: str) -> bool:
+    """:func:`is_program_file` for a run that has not opened the profile; not cached."""
+    if not filename or filename.startswith("<"):
+        return False
+    real = os.path.realpath(filename)
+    return any(real == root or real.startswith(root + os.sep) for root in program_roots())
 
 
 def _frame_function(frame) -> Any:

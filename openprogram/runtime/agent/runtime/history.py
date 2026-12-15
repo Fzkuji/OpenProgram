@@ -275,7 +275,8 @@ class HistoryOperations:
                 frame_entry_seq=frame_entry_seq,
                 render_range=render_range,
             )
-            read_ids = context.select_history(graph, read_ids, call_id=frame_node_id)
+            from openprogram.runtime.context.content import select_history
+            read_ids = select_history(context, graph, read_ids, call_id=frame_node_id)
             model_node_id = getattr(self, "_active_llm_node_id", None)
             if model_node_id and model_node_id in graph.nodes:
                 read_ids = [node_id for node_id in read_ids if node_id != model_node_id]

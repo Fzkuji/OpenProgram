@@ -224,6 +224,11 @@ export function presentTool(
     case "bash":
       return { icon: "programming", tone: "shell", title: text("Ran", "运行"),
         target: firstLine(pick(args, "command", "cmd", "input")) };
+    case "background_exit":
+      // Not a tool the agent calls: a background command's end, drawn as
+      // the first step of the reply it started (background-exit-step.tsx).
+      return { icon: "programming", tone: "shell", title: text("Ended", "已结束"),
+        target: firstLine(pick(args, "command")) };
     case "write_stdin": {
       const chars = typeof args.chars === "string" ? args.chars : "";
       if (!chars) return { icon: "programming", tone: "shell", title: text("Waited for output", "等待输出") };

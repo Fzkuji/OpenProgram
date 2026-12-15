@@ -220,9 +220,28 @@ def test_loaded_job_rejects_stale_ready_marker(tmp_path: Path, monkeypatch) -> N
     marker.write_text(_ready("su_other", installer_sha256), encoding="utf-8")
     monkeypatch.setattr(paths, "get_state_dir", lambda: profile)
     monkeypatch.setattr(launcher, "_launchctl", lambda *args: (0, str(os.getpid()) if args[0] == "kickstart" else "loaded"))
+    monkeypatch.setattr(launcher, "_READY_SECONDS", 0.2)
 
     with pytest.raises(LaunchError, match="did not become ready"):
         launch_supervisor("su_launch")
+
+
+@pytest.mark.parametrize("alive, ready, waited", [(True, True, 12.0), (False, False, 0.0)])
+def test_a_slow_supervisor_is_waited_for_and_one_that_exited_is_not(
+        tmp_path: Path, monkeypatch, alive, ready, waited) -> None:
+    from types import SimpleNamespace
+
+    from openprogram.host._platform import processes
+    from openprogram.operations.self_update.delivery import launcher
+
+    now = [0.0]
+    monkeypatch.setattr(launcher, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(processes, "process_alive", lambda _pid: alive)
+    monkeypatch.setattr(launcher, "_ready_pid", lambda *_args: 41 if now[0] >= 12 else None)
+
+    assert launcher._wait_ready(tmp_path, "su_launch", "digest", 41) is ready
+    assert now[0] == pytest.approx(waited, abs=0.1)
 
 
 def test_launch_rejects_log_symlink(tmp_path: Path, monkeypatch) -> None:

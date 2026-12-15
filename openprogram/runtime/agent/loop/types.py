@@ -240,7 +240,7 @@ class AgentEventToolStart(BaseModel):
     # lifecycle events, but their arguments/results are never persisted.
     expose: str | None = None
     # What the call's ``task_progress`` made it and what follows belong to
-    # (``{"task", "step"}``, ``state.task_blocks``); None when it moved nothing.
+    # (``{"task", "step"}``, ``state.messages.task_blocks``); None when it moved nothing.
     task_effect: dict | None = None
     # Only an actual concurrent dispatcher supplies this id. The sequential
     # Python tool loop leaves it empty; consumers must not infer groups from

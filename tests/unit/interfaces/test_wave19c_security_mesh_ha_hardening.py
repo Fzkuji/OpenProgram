@@ -302,6 +302,8 @@ def test_p0_1_2_3_mesh_peer_privilege_isolation_anti_spoofing_ssrf_and_encryptio
                     status="delivered",
                 )
             st_a.update_peer_permissions(st_b.get_identity().node_id, ["read_projects", "send_messages", "sync_memory"])
+            # B serves its messages only to a peer it lets send messages (read_projects alone gets none).
+            st_b.update_peer_permissions(st_a.get_identity().node_id, ["read_projects", "send_messages", "sync_memory"])
             await coord_a.sync_with_peer(st_b.get_identity().node_id)
             assert len(st_a.list_messages("sess-bulk", limit=600)) == 500  # list_messages caps at 500
             # Verify specific last message synced beyond 500

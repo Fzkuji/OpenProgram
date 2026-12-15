@@ -544,12 +544,12 @@ def test_a2a_server_streaming_dlp_tenant_isolation_ssrf_and_sdk_v2_parity(
 
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18200", token=auth_state.token)
             monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_ASGIAdapter(client, hdr_a)))
-            assert (await sdk.get_a2a_agent_card())["protocolVersion"] == "0.3.0"
-            t_res = await sdk.send_a2a_message("hello via sdk")
+            assert (await sdk.a2a.get_agent_card())["protocolVersion"] == "0.3.0"
+            t_res = await sdk.a2a.send("hello via sdk")
             assert t_res["status"]["state"] == "completed"
-            assert (await sdk.get_a2a_task(t_res["id"]))["id"] == t_res["id"]
-            assert any(t["id"] == t_res["id"] for t in await sdk.list_a2a_tasks())
-            assert await sdk.list_mcp_elicitations() == []
+            assert (await sdk.a2a.get_task(t_res["id"]))["id"] == t_res["id"]
+            assert any(t["id"] == t_res["id"] for t in await sdk.a2a.list_tasks())
+            assert await sdk.mcp.list_elicitations() == []
 
     asyncio.run(_scenario())
 

@@ -4,7 +4,7 @@ on user-cancel or failure.
 
 Prompts (``_choose_one``, ``_checkbox``, ``_text``, ``_confirm``,
 ``_password``) come from ``prompts``; config storage comes from
-``openprogram.state.config`` and ``openprogram.state.preferences``.
+``openprogram.state.user.config`` and ``openprogram.state.user.preferences``.
 """
 from __future__ import annotations
 
@@ -139,7 +139,7 @@ def run_ui_section() -> int:
     """Web UI settings — rendered from the config schema's Ports group, so
     this wizard, the TUI panel, and ``openprogram config`` never drift."""
     from openprogram.interfaces.cli.setup_sections.prompts import prompt_schema_group
-    from openprogram.state.preferences import read_ui_prefs
+    from openprogram.state.user.preferences import read_ui_prefs
     rc = prompt_schema_group("Ports")
     if rc != 0:
         return rc
@@ -152,7 +152,7 @@ def run_ui_section() -> int:
 def run_memory_section() -> int:
     """Memory backend for the ``memory`` tool. local | none."""
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
-    from openprogram.state.config import read_config_with_revision, update_config
+    from openprogram.state.user.config import read_config_with_revision, update_config
     cfg, revision = read_config_with_revision()
     cur = (cfg.get("memory", {}) or {}).get("backend") or "local"
     choices = ["local", "none"]
@@ -176,7 +176,7 @@ def run_profile_section() -> int:
     """Named profile (active config slot). Only persists the name; per-
     profile isolation lives in the ``--profile`` launch flag."""
     from openprogram.interfaces.cli.setup_sections.prompts import _text
-    from openprogram.state.config import read_config_with_revision, update_config
+    from openprogram.state.user.config import read_config_with_revision, update_config
     cfg, revision = read_config_with_revision()
     cur = cfg.get("profile", "default") or "default"
     name = _text("Active profile name:", default=cur)
@@ -202,7 +202,10 @@ def run_search_section() -> int:
     status so users know which need an API key first.
     """
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one
-    from openprogram.state.preferences import read_search_default_provider, write_search_default_provider
+    from openprogram.state.user.preferences import (
+        read_search_default_provider,
+        write_search_default_provider,
+    )
     # Import the registry the same way the tool does — populates the
     # builtin provider list as a side effect of importing `providers`.
     from openprogram.programs.tools.web.web_search.registry import registry as _wsr
@@ -294,7 +297,7 @@ def run_search_section() -> int:
 def run_tts_section() -> int:
     """Text-to-speech backend + credentials."""
     from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _password
-    from openprogram.state.config import read_config_with_revision, update_config
+    from openprogram.state.user.config import read_config_with_revision, update_config
     cfg, revision = read_config_with_revision()
     tts = cfg.get("tts", {}) or {}
     cur_prov = tts.get("provider") or "none"

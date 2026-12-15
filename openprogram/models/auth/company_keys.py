@@ -124,7 +124,7 @@ def parse(raw: Optional[bytes], path: Path) -> list[dict]:
     """The keys in a keys file (an unreadable one through its last good copy)."""
     if raw is None:
         return []
-    from openprogram.state.last_good import load_json
+    from openprogram.state.files.last_good import load_json
     doc = load_json(path, raw)
     keys = doc.get("keys") if isinstance(doc, dict) else None
     return [k for k in keys if isinstance(k, dict) and k.get("id") and isinstance(k.get("value"), str)] \

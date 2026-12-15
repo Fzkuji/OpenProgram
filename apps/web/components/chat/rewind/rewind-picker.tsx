@@ -16,7 +16,7 @@ import { useTranslation } from "@/lib/i18n";
 import { closeRewindPicker, pickRewindPoint } from "@/lib/chat/rewind/rewind-actions";
 import { pickerLabel, type RewindPoint } from "@/lib/chat/rewind/rewind-logic";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
-import { parseAttachments } from "../messages/attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 
 function labelOf(point: RewindPoint): string {
   const parsed = parseAttachments(point.user_text || point.summary || "");

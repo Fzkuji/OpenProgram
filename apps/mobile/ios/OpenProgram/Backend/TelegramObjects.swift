@@ -219,9 +219,9 @@ extension TelegramWorld {
     /// own rewrites of a message, it is not marked as edited by its author.
     /// `markdown`: an agent's reply, formatted as Telegram formats Markdown.
     /// `media`: the file it carries, and `group` the album it is in.
-    func message(_ chat: Chat, _ side: Side = .forum, id: Int32, out: Bool, text: String, date: Int32, edited: Bool = false, markdown: Bool = false, blocks: [[String: Any]] = [], running: Bool = false, media: Api.MessageMedia? = nil, group: Int64? = nil, replyMarkup: Api.ReplyMarkup? = nil) -> Api.Message {
+    func message(_ chat: Chat, _ side: Side = .forum, id: Int32, out: Bool, text: String, date: Int32, edited: Bool = false, markdown: Bool = false, blocks: [[String: Any]] = [], running: Bool = false, thinkingContext: TelegramRich.ThinkingContext? = nil, media: Api.MessageMedia? = nil, group: Int64? = nil, replyMarkup: Api.ReplyMarkup? = nil) -> Api.Message {
         let from: Api.Peer = out ? .peerUser(.init(userId: TelegramIdentity.selfId)) : self.author(of: chat)
-        let formatted = markdown ? TelegramRich.format(text, blocks: blocks, running: running) : TelegramRich.Formatted(text: text, entities: [], rich: nil)
+        let formatted = markdown ? TelegramRich.format(text, blocks: blocks, running: running, thinkingContext: thinkingContext) : TelegramRich.Formatted(text: text, entities: [], rich: nil)
         let text = formatted.text
         return .message(.init(flags: bits(3, 8) | (out ? bits(1) : 0) | (replyMarkup == nil ? 0 : bits(6)) | (edited ? bits(15, 21) : 0) | (formatted.entities.isEmpty ? 0 : bits(7)) | (media == nil ? 0 : bits(9)) | (group == nil ? 0 : bits(17)), flags2: formatted.rich == nil ? 0 : bits(13), id: id, fromId: from, fromBoostsApplied: nil, fromRank: nil, peerId: self.peer(of: chat, side), savedPeerId: nil, fwdFrom: nil, viaBotId: nil, viaBusinessBotId: nil, guestchatViaFrom: nil, replyTo: self.inTopic(side == .forum ? chat.topic : chat.direct), date: date, message: text, media: media, replyMarkup: replyMarkup, entities: formatted.entities.isEmpty ? nil : formatted.entities, views: nil, forwards: nil, replies: nil, editDate: edited ? Int32(Date().timeIntervalSince1970) : nil, postAuthor: nil, groupedId: group, reactions: nil, restrictionReason: nil, ttlPeriod: nil, quickReplyShortcutId: nil, effect: nil, factcheck: nil, reportDeliveryUntilDate: nil, paidMessageStars: nil, suggestedPost: nil, scheduleRepeatPeriod: nil, summaryFromLanguage: nil, richMessage: formatted.rich))
     }
@@ -263,10 +263,14 @@ extension TelegramWorld {
             }
             return result
         }
-        var shown: [(turn: Int, index: Int, row: Row, mark: String)] = []
+        var shown: [(turn: Int, index: Int, row: Row, mark: String, overrides: [Int: TelegramRich.ThinkingDisplay])] = []
         for turn in chat.turns.keys.sorted() {
             for (index, row) in (chat.turns[turn] ?? []).enumerated() {
-                shown.append((turn, index, row, row.role == "user" ? "" : TelegramRich.digest(row.blocks, running: row.running)))
+                let overrides: [Int: TelegramRich.ThinkingDisplay] = row.role == "user"
+                    ? [:]
+                    : self.thinkingOverrides(for: chat, turn: turn, rowIndex: index, blocks: row.blocks)
+                let mark = row.role == "user" ? "" : TelegramRich.digest(row.blocks, running: row.running, thinkingOverrides: overrides)
+                shown.append((turn, index, row, mark, overrides))
             }
         }
         // The list's line stood for the last message written by the second
@@ -275,7 +279,7 @@ extension TelegramWorld {
         let final = shown.lastIndex(where: { (!$0.row.content.isEmpty || !$0.mark.isEmpty || !$0.row.files.isEmpty) && $0.row.date <= chat.updated })
         var before = topic
         for (place, item) in shown.enumerated() {
-            let (turn, index, row, mark) = item
+            let (turn, index, row, mark, overrides) = item
             let out = row.role == "user"
             // A row is dated when it was begun, and a reply is written for a
             // while after: the chat's last message is dated by the second
@@ -311,8 +315,9 @@ extension TelegramWorld {
                 let named = media.count != row.files.count && rides && row.content.isEmpty
                 let text = named ? row.files.map(\.name).joined(separator: "\n") : row.content
                 if !text.isEmpty || !mark.isEmpty {
-                    result.append(Entry(id: id, text: text + mark, message: self.message(chat, side, id: id, out: out, text: text, date: date, markdown: !out, blocks: row.blocks, running: row.running), edited: { [unowned self] in
-                        self.message(chat, side, id: id, out: out, text: text, date: date, edited: true, markdown: !out, blocks: row.blocks, running: row.running)
+                    let thinkingCtx: TelegramRich.ThinkingContext? = out ? nil : TelegramRich.ThinkingContext(turn: turn, rowIndex: index, overrides: overrides)
+                    result.append(Entry(id: id, text: text + mark, message: self.message(chat, side, id: id, out: out, text: text, date: date, markdown: !out, blocks: row.blocks, running: row.running, thinkingContext: thinkingCtx), edited: { [unowned self] in
+                        self.message(chat, side, id: id, out: out, text: text, date: date, edited: true, markdown: !out, blocks: row.blocks, running: row.running, thinkingContext: thinkingCtx)
                     }))
                 }
             }

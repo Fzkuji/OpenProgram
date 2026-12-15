@@ -58,6 +58,15 @@
 <tr><th scope="row">静止时不画</th><td>没人操作的页面不画新内容。Agents 页的角色只在指针或焦点落在 always-on Agent 上时动；always-on 卡片的浪纹每秒漂 25 px，按每秒 30 帧步进，合成工作是逐帧绘制的一半。原先二十个角色一起动，每秒大部分时间占着主线程。</td></tr>
 <tr><th scope="row">隐藏时不干活</th><td>在隐藏祖先下的面板保持 props 和状态不变、不绘制，重新显示时补一次。</td></tr>
 <tr><th scope="row">每帧一次</th><td>一起到达的值每帧合并处理一次，不是每个值各重画一遍。</td></tr>
+<tr><th scope="row">先亮再换</th><td>点选某样东西（标签、侧栏里的对话、菜单项）时，在点击的那一帧里就把它点亮；换成它要显示的内容，放到这一帧画出之后（<code translate="no">apps/web/lib/nav/after-paint.ts</code> 的 <code translate="no">afterNextPaint</code>），页面再重也不拖慢高亮。</td></tr>
+<tr><th scope="row">先画最新一屏</th><td>打开对话时，从末尾起只画填满视口的几行；这一帧画完后，上面的行在一次可被点击打断的 transition 里补齐，画出前用淡色线条占住位置；不论对话多长都只分两步（<code translate="no">use-transcript-opening.ts</code>）。在屏外等待的行，按放开时量到的高度占位，与窗口排布它所用的高度相同。</td></tr>
+<tr><th scope="row">先框架后内容</th><td>还没到的内容先显示占位，不显示错误的空状态：服务端的对话列表到达前，侧栏显示占位行；读取对话时显示对话骨架。</td></tr>
+<tr><th scope="row">不写覆盖全体的 <code translate="no">:has()</code></th><td>主体是通配、<code translate="no">:has()</code> 不在主体上的选择器（<code translate="no">X:has(y) &gt; *</code>、Tailwind 的 <code translate="no">group-has-*</code>）会让每次插入 DOM 都重算整棵树的样式：实测 2,200 个元素的页面每次约 20 ms。改为列出子元素的类名或用属性标记状态；<code translate="no">apps/web/scripts/postcss-has-ancestor.cjs</code> 把 Tailwind 的写法改成以类名为主体。</td></tr>
+<tr><th scope="row">隐藏而不重建</th><td>暂时收起、回来时不变的部分保持挂载，只隐藏且不工作（<code translate="no">content-visibility: hidden</code>，子元素不继承）。刚打开的对话还在解析所属项目时，右侧栏这样保留文件树；拿掉再放回，每次切换都会把整棵树重建一遍（<code translate="no">right-sidebar.tsx</code>）。</td></tr>
+<tr><th scope="row">每个宿主一套监听</th><td>React 19 在替换带 key 的实例时可能丢掉副作用的清理，留下挂在 document 上的监听。选中引用只让宿主里最新的实例监听；旧实例的监听在下一次事件时自行移除（<code translate="no">quote-to-chat.tsx</code>）。不处理时，每次点击会为每个残留监听产生一次空提交。</td></tr>
+<tr><th scope="row">持续动画交给合成器</th><td>随任务一直播放的动画只改 <code translate="no">transform</code> 和 <code translate="no">opacity</code>。改其他属性每帧都要占用主线程，其他正在播放的动画也会跟着重算样式：当前对话的流光原来移动 <code translate="no">background-position</code>，在 120 Hz、旁边有 60 个转圈图标时每秒占 419 毫秒，现在是 5 毫秒（<code translate="no">styles/base/motion.css</code>）。</td></tr>
+<tr><th scope="row">动画图层并列不嵌套</th><td>在移动的图层外面再套一层透明度动画，开销又会回来，所以每层各自带透明度动画。运行中步骤的光边也是这样，在静止的圆环里转动渐变（<code translate="no">execution-strip.css</code>）。运行中标签文字的扫光由 13 份带遮罩的文字副本组成，光经过时各自淡入淡出（<code translate="no">shimmer-text.tsx</code>）。</td></tr>
+<tr><th scope="row">副本共用一个循环</th><td>React 监听 <code translate="no">animationiteration</code>，所以 CSS 动画每循环一轮都会唤醒主线程。只有相位不同的图层共用一个循环，差别写在缓动曲线里：13 个不同的延迟每秒带来 70 次样式重算，共用一个循环约 5 次。</td></tr>
 <tr><th scope="row">先读后写</th><td>先读布局再写 DOM，每帧读一次；观察器用它回报的尺寸（<a href="https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing">布局抖动</a>）。</td></tr>
 <tr><th scope="row">存储小</th><td>持久化的界面状态不放原尺寸图片，内容没变不重写。</td></tr>
 <tr><th scope="row">规模</th><td>随使用增长的列表超过约一百行就虚拟化；每次交互的工作量不随对话数或标签数增长。</td></tr>

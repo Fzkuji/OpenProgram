@@ -112,7 +112,11 @@ def test_read_refuses_socket_or_special_device(tmp_path, monkeypatch):
     dummy.write_text("", encoding="utf-8")
     real_stat = os.stat
     fake_st = os.stat_result((stat.S_IFSOCK | 0o600, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-    monkeypatch.setattr(os, "stat", lambda p: fake_st if str(p) == str(dummy) else real_stat(p))
+    # Forward every argument: pathlib (and pytest itself) call os.stat(path, follow_symlinks=...).
+    monkeypatch.setattr(
+        os, "stat",
+        lambda p, *args, **kwargs: fake_st if str(p) == str(dummy) else real_stat(p, *args, **kwargs),
+    )
     out = read_mod.execute(str(dummy))
     assert "special device or socket" in out
 

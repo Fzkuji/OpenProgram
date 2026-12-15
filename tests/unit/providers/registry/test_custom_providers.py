@@ -46,7 +46,7 @@ def mem_cfg(monkeypatch):
     monkeypatch.setattr(st, "_read_providers_cfg", _read)
     monkeypatch.setattr(st, "_write_providers_cfg", _write)
     monkeypatch.setattr(st, "_update_providers_cfg", _update)
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     def _update_root(mutator, **_kwargs):
         root = {"providers": copy.deepcopy(store)}

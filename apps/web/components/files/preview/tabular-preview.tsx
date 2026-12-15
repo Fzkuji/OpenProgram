@@ -1,5 +1,7 @@
 "use client";
 
+import { BetweenHorizontalEnd, BetweenVerticalEnd } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarFilter, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { delimiterForPath, parseDelimited, serializeDelimited } from "@/lib/documents/tabular";
@@ -171,35 +173,24 @@ export function TabularPreview({
 
   return (
     <div className="@container flex h-full min-h-0 flex-col">
-      <div className={previewStyles.subtoolbar}>
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => { setQuery(event.target.value); setLimit(PAGE_SIZE); }}
-          placeholder={text("Filter rows…", "筛选行…")}
-          aria-label={text("Filter table rows", "筛选表格行")}
-          className="w-40"
-        />
+      <PreviewToolbar label={text("Table controls", "表格控制")}>
+        <ToolbarFilter value={query} onChange={(value) => { setQuery(value); setLimit(PAGE_SIZE); }} placeholder={text("Filter rows", "筛选行")} />
         <span className={previewStyles.meta}>
           {text(`${filtered.length} rows × ${colCount} cols`, `${filtered.length} 行 × ${colCount} 列`)}
         </span>
-        <span className="flex-1" />
+        <ToolbarSpacer />
         {onChange ? (
           <span className={`${previewStyles.meta} hidden @min-[560px]:inline`}>
             {text("Double-click to edit · Tab / Enter to move", "双击单元格或表头编辑 · Tab/Enter 切换")}
           </span>
         ) : null}
         {onChange ? (
-          <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" onClick={addRow}>
-              {text("Add row", "添加行")}
-            </button>
-            <button type="button" onClick={addColumn}>
-              {text("Add col", "添加列")}
-            </button>
-          </div>
+          <>
+            <ToolbarButton icon={BetweenHorizontalEnd} label={text("Add row", "添加行")} onClick={addRow} />
+            <ToolbarButton icon={BetweenVerticalEnd} label={text("Add column", "添加列")} onClick={addColumn} />
+          </>
         ) : null}
-      </div>
+      </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full border-collapse text-left font-mono text-fs-xs">
           <thead className="sticky top-0 z-10 bg-(--bg-secondary)">

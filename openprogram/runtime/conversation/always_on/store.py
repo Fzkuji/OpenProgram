@@ -298,7 +298,7 @@ def add_report(session_id: str, *, title: str, body: str, links: Any = None,
     # A report is posted as a message from the Agent. A marker in what the
     # model wrote is not a file a tool call recorded, so it reads as the
     # name: only ``attached_files`` get a card (send_file.with_attachments).
-    from openprogram.state.attachment_markers import markers_as_names
+    from openprogram.state.messages.attachment_markers import markers_as_names
     attached_files = list(attached_files or ())
     title = markers_as_names(str(title or ""), attached_files).strip()
     body = markers_as_names(str(body or ""), attached_files)

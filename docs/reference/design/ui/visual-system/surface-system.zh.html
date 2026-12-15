@@ -95,6 +95,7 @@
 <thead class="sr"><tr><th scope="col">控件</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">视图、筛选、设置</th><td>32px 高的槽（选项 <code translate="no">--ui-choice-h</code> 26px，四周 3px），看着和旁边浮起来的 30px 控件一样大；选项是纯文字，一块面（<code translate="no">SlidingThumb</code>）滑到选中项下面，冲过头移动距离的 8%（最多 8px），回摆一次再停住；到两端时被槽壁挡住。用 <code translate="no">ToggleGroup variant="segmented"</code>、<code translate="no">Tabs</code>，页面自己拼的一排用 <code translate="no">components/ui/capsule.ts</code> 的 <code translate="no">CAPSULE_GROOVE</code> 和 <code translate="no">CAPSULE_OPTION</code>。</td></tr>
+<tr><th scope="row">文件窗口里</th><td>不用凹槽。文件窗口的模式（预览、分屏、编辑，以及 HTML、SVG 文件的源代码和网页视图）是工具栏里的图标按钮，和旁边的刷新、下载一样大，当前模式保持按下：用凹槽的话，要么整组比按钮大一圈，要么选项比按钮小一圈。</td></tr>
 <tr><th scope="row">尺寸</th><td>页面上的选择一律默认 32px，并排时一样大。<code translate="no">sm</code> 只用于紧凑的工具栏（图片标注），<code translate="no">xs</code> 只用于列表行里。</td></tr>
 <tr><th scope="row">计数</th><td>标签后一个安静的数字，不用小药丸：药丸会让选项右边变重，面滑过去后看着不居中。</td></tr>
 <tr><th scope="row">拖动</th><td>像手指一样：在槽里任何位置按下，面马上滑到指针下面，按住时一直跟着走（每帧追上三分之一的距离）；松手时选中指针下面的那一项。</td></tr>

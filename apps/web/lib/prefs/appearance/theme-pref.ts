@@ -118,6 +118,7 @@ export function migrateLegacyThemePreferences(): void {
   currentMode = next.mode;
   currentAccent = next.accent;
   currentCssEnabled = next.customCssEnabled;
+  currentCustomCss = storageGet(CUSTOM_CSS_STORAGE_KEY) ?? "";
 }
 
 /** Resolved theme already stamped on <html>; desktop child surfaces forward it. */
@@ -188,11 +189,13 @@ function applyAccentColor(hex: string | null): void {
     root.removeProperty("--accent-orange");
     root.removeProperty("--accent-fill");
     root.removeProperty("--accent-orange-hover");
+    root.removeProperty("--md-link");
     return;
   }
   root.setProperty("--accent-orange", tokens["--accent-orange"]);
   root.setProperty("--accent-fill", tokens["--accent-fill"]);
   root.setProperty("--accent-orange-hover", tokens["--accent-orange-hover"]);
+  root.setProperty("--md-link", tokens["--accent-orange"]);
 }
 
 /** Vivid's tab-strip colour: an inline --tabrow-seed on <html>; none = base/desktop-chrome.css default. */
@@ -232,6 +235,7 @@ type ThemePreferences = {
   mode: ThemeMode;
   accent: string | null;
   tabrowColor: string | null;
+  customCss: string;
   customCssEnabled: boolean;
 };
 const subscribers = new Set<(preferences: ThemePreferences) => void>();
@@ -239,6 +243,7 @@ let currentStyle: ThemeStyle = DEFAULT_THEME_STYLE;
 let currentMode: ThemeMode = DEFAULT_THEME_MODE;
 let currentAccent: string | null = null;
 let currentTabrowColor: string | null = null;
+let currentCustomCss = "";
 let currentCssEnabled = false;
 
 function notify(): void {
@@ -247,6 +252,7 @@ function notify(): void {
     mode: currentMode,
     accent: currentAccent,
     tabrowColor: currentTabrowColor,
+    customCss: currentCustomCss,
     customCssEnabled: currentCssEnabled,
   };
   subscribers.forEach((subscriber) => subscriber(preferences));
@@ -284,6 +290,7 @@ export function setTabrowColor(next: string | null): void {
   if (typeof window !== "undefined") {
     storageSet(TABROW_COLOR_STORAGE_KEY, currentTabrowColor ?? "");
     applyTabrowColor(currentTabrowColor);
+    notifyDesktopChrome(resolvedThemeId(currentStyle, currentMode), currentStyle, currentMode);
   }
   notify();
 }
@@ -320,9 +327,13 @@ export function getCustomCss(): string {
 }
 
 export function setCustomCss(css: string): void {
-  if (typeof window === "undefined") return;
-  storageSet(CUSTOM_CSS_STORAGE_KEY, css);
-  applyCustomCss(css, currentCssEnabled);
+  currentCustomCss = css;
+  if (typeof window !== "undefined") {
+    storageSet(CUSTOM_CSS_STORAGE_KEY, css);
+    applyCustomCss(css, currentCssEnabled);
+    notifyDesktopChrome(resolvedThemeId(currentStyle, currentMode), currentStyle, currentMode);
+  }
+  notify();
 }
 
 export function setCustomCssEnabled(enabled: boolean): void {
@@ -339,9 +350,12 @@ export function setCustomCssEnabled(enabled: boolean): void {
 export function useThemePref() {
   const [style, setStyleState] = useState<ThemeStyle>(currentStyle);
   const [mode, setModeState] = useState<ThemeMode>(currentMode);
+  const [resolvedMode, setResolvedMode] = useState(() =>
+    resolveThemePreference(currentStyle, currentMode, currentSystemDark()).resolvedMode,
+  );
   const [accent, setAccentState] = useState<string | null>(currentAccent);
   const [tabrowColor, setTabrowColorState] = useState<string | null>(currentTabrowColor);
-  const [customCss, setCustomCssState] = useState("");
+  const [customCss, setCustomCssState] = useState(currentCustomCss);
   const [customCssEnabled, setCustomCssEnabledState] = useState(currentCssEnabled);
 
   useEffect(() => {
@@ -350,21 +364,25 @@ export function useThemePref() {
     currentMode = coerceThemeMode(storageGet(THEME_MODE_STORAGE_KEY));
     currentAccent = coerceAccentColor(storageGet(ACCENT_STORAGE_KEY));
     currentTabrowColor = normalizeAccentHex(storageGet(TABROW_COLOR_STORAGE_KEY));
+    currentCustomCss = getCustomCss();
     currentCssEnabled = storageGet(CUSTOM_CSS_ENABLED_STORAGE_KEY) === "1";
     applyTheme(currentStyle, currentMode, "settings-mount");
-    applyCustomCss(getCustomCss(), currentCssEnabled);
+    applyCustomCss(currentCustomCss, currentCssEnabled);
     setStyleState(currentStyle);
     setModeState(currentMode);
+    setResolvedMode(resolveThemePreference(currentStyle, currentMode, currentSystemDark()).resolvedMode);
     setAccentState(currentAccent);
     setTabrowColorState(currentTabrowColor);
-    setCustomCssState(getCustomCss());
+    setCustomCssState(currentCustomCss);
     setCustomCssEnabledState(currentCssEnabled);
 
     const sub = (preferences: ThemePreferences) => {
       setStyleState(preferences.style);
       setModeState(preferences.mode);
+      setResolvedMode(resolveThemePreference(preferences.style, preferences.mode, currentSystemDark()).resolvedMode);
       setAccentState(preferences.accent);
       setTabrowColorState(preferences.tabrowColor);
+      setCustomCssState(preferences.customCss);
       setCustomCssEnabledState(preferences.customCssEnabled);
     };
     subscribers.add(sub);
@@ -378,6 +396,7 @@ export function useThemePref() {
       if (document.documentElement.getAttribute("data-theme-mode") !== resolved) {
         applyTheme(currentStyle, currentMode, "system");
       }
+      setResolvedMode(resolved);
       notify();
     };
     mq.addEventListener("change", onSystemChange);
@@ -385,26 +404,23 @@ export function useThemePref() {
 
     const onStorage = (event: StorageEvent) => {
       if (
-        event.key === THEME_STYLE_STORAGE_KEY
+        event.key === null
+        || event.key === THEME_STYLE_STORAGE_KEY
         || event.key === THEME_MODE_STORAGE_KEY
         || event.key === ACCENT_STORAGE_KEY
         || event.key === TABROW_COLOR_STORAGE_KEY
+        || event.key === CUSTOM_CSS_STORAGE_KEY
+        || event.key === CUSTOM_CSS_ENABLED_STORAGE_KEY
       ) {
         currentStyle = coerceThemeStyle(storageGet(THEME_STYLE_STORAGE_KEY));
         currentMode = coerceThemeMode(storageGet(THEME_MODE_STORAGE_KEY));
         currentAccent = coerceAccentColor(storageGet(ACCENT_STORAGE_KEY));
         currentTabrowColor = normalizeAccentHex(storageGet(TABROW_COLOR_STORAGE_KEY));
+        currentCustomCss = getCustomCss();
+        currentCssEnabled = storageGet(CUSTOM_CSS_ENABLED_STORAGE_KEY) === "1";
+        applyCustomCss(currentCustomCss, currentCssEnabled);
         applyTheme(currentStyle, currentMode, "storage");
         notify();
-      } else if (
-        event.key === CUSTOM_CSS_STORAGE_KEY
-        || event.key === CUSTOM_CSS_ENABLED_STORAGE_KEY
-      ) {
-        currentCssEnabled = storageGet(CUSTOM_CSS_ENABLED_STORAGE_KEY) === "1";
-        setCustomCssState(getCustomCss());
-        setCustomCssEnabledState(currentCssEnabled);
-        applyCustomCss(getCustomCss(), currentCssEnabled);
-        applyTheme(currentStyle, currentMode, "storage");
       }
     };
     window.addEventListener("storage", onStorage);
@@ -420,6 +436,7 @@ export function useThemePref() {
   return {
     style,
     mode,
+    resolvedMode,
     setStyle: setThemeStyle,
     setMode: setThemeMode,
     accent,
@@ -443,6 +460,7 @@ export function useThemePref() {
     clearCustomCss: () => {
       setCustomCss("");
       setCustomCssState("");
+      if (currentCssEnabled) setCustomCssEnabled(false);
     },
   };
 }

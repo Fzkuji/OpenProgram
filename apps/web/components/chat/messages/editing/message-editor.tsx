@@ -19,7 +19,8 @@ import { useComposerAttachments } from "../../composer/attach/use-composer-attac
 import { attachmentsBlockSend } from "../../composer/attach/attachment-session-cache";
 import { AttachmentStrip } from "../../composer/attach/strip/attachment-strip";
 import { readImageFile, type PendingImage } from "../../composer/attach/image/image-attach";
-import { AttachmentChips, parseAttachments } from "../attachments/user-attachments";
+import { AttachmentChips } from "../attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import styles from "./message-editor.module.css";
 import { errorDetailText } from "@/lib/net/error-text";
 

@@ -18,12 +18,15 @@ from openprogram.runtime.harnesses.codex.client import AppServer
 
 
 def test_broadcast_parses_json_once_across_multiple_sockets(monkeypatch):
-    parse_calls = {"n": 0}
-    real_loads = json.loads
+    from openprogram.interfaces.server import ws_delivery
 
-    def spy_loads(s, *args, **kwargs):
+    parse_calls = {"n": 0}
+    # The server parses with orjson where it is installed, else json.
+    real_loads = ws_delivery._json_loads
+
+    def spy_loads(raw):
         parse_calls["n"] += 1
-        return real_loads(s, *args, **kwargs)
+        return real_loads(raw)
 
     class _DummyWS:
         def __init__(self, loop):
@@ -43,7 +46,7 @@ def test_broadcast_parses_json_once_across_multiple_sockets(monkeypatch):
         for s in sockets:
             s.managed.start()
         monkeypatch.setattr(server, "_ws_connections", [s.managed for s in sockets])
-        monkeypatch.setattr("openprogram.interfaces.server.ws_delivery.json.loads", spy_loads)
+        monkeypatch.setattr(ws_delivery, "_json_loads", spy_loads)
         payload = json.dumps({"type": "context_stats", "data": {"session_id": "s1", "msg_id": "m1"}})
         _broadcast(payload)
         await asyncio.sleep(0)

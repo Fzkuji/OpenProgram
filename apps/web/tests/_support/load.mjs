@@ -44,6 +44,7 @@ export const STUBS = {
     "const translation = { t: (key) => key, text: (en) => en, locale: 'en' };",
     "export const useTranslation = () => translation;",
     "export const translateText = (en) => en;",
+    "export const getLocale = () => 'en';",
   ].join("\n"),
   /** A router whose calls land in `globalThis.__routerCalls`; the path is `window.location.pathname`. */
   appRouter: [

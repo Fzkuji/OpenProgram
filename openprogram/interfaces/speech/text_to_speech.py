@@ -33,7 +33,7 @@ _WARNED_PROVIDERS: set[str] = set()
 
 def _read_tts_cfg() -> dict[str, Any]:
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         cfg = read_config()
     except Exception:
         return {}

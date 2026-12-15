@@ -119,6 +119,21 @@ def _resolve_project_workdir(coord: MeshCoordinator, project_id: str, owner_node
     return root
 
 
+async def _stop_socket_tasks(tasks: tuple[asyncio.Task[Any], ...], leave: Any) -> None:
+    """End a relay socket: ``leave()`` takes it off the broker first, so a cancellation of
+    the handler while its reader and writer stop cannot skip that. They are awaited with
+    ``asyncio.wait``, which passes the handler's own cancellation on; ``gather`` would
+    raise a stopped task's CancelledError in its place, which the server cannot tell
+    from a crash."""
+    leave()
+    for task in tasks:
+        task.cancel()
+    await asyncio.wait(tasks)
+    for task in tasks:
+        if not task.cancelled() and task.exception() is not None:
+            _log.debug("mesh socket task ended with an error", exc_info=task.exception())
+
+
 def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> None:
     """Mount Wave 21A live multi-computer unified OS fabric routes."""
     router = APIRouter(tags=["mesh"])
@@ -274,22 +289,15 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         w_task = asyncio.create_task(_writer())
         r_task = asyncio.create_task(_reader())
         try:
-            done, pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
-            for p_task in pending:
-                p_task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            done, _pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
             for d_task in done:
-                exc = d_task.exception()
+                exc = None if d_task.cancelled() else d_task.exception()
                 if exc is not None and not isinstance(exc, WebSocketDisconnect):
                     raise exc
         except WebSocketDisconnect:
             pass
         finally:
-            for t in (w_task, r_task):
-                if not t.done():
-                    t.cancel()
-            await asyncio.gather(w_task, r_task, return_exceptions=True)
-            broker.disconnect_node(node_id, queue=q)
+            await _stop_socket_tasks((w_task, r_task), lambda: broker.disconnect_node(node_id, queue=q))
 
     @router.websocket("/api/mesh/relays/federate")
     async def ws_mesh_relay_federate(websocket: WebSocket):
@@ -351,22 +359,15 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
         w_task = asyncio.create_task(_fed_writer())
         r_task = asyncio.create_task(_fed_reader())
         try:
-            done, pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
-            for p_task in pending:
-                p_task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            done, _pending = await asyncio.wait({w_task, r_task}, return_when=asyncio.FIRST_COMPLETED)
             for d_task in done:
-                exc = d_task.exception()
+                exc = None if d_task.cancelled() else d_task.exception()
                 if exc is not None and not isinstance(exc, WebSocketDisconnect):
                     raise exc
         except WebSocketDisconnect:
             pass
         finally:
-            for t in (w_task, r_task):
-                if not t.done():
-                    t.cancel()
-            await asyncio.gather(w_task, r_task, return_exceptions=True)
-            broker.unregister_federated_relay(raw_rid, queue=q)
+            await _stop_socket_tasks((w_task, r_task), lambda: broker.unregister_federated_relay(raw_rid, queue=q))
 
     # ── 2. Cross-Node Multiplayer Streaming PTY ──────────────────────────
 
@@ -1518,11 +1519,10 @@ def register(app: FastAPI, *, coordinator: MeshCoordinator | None = None) -> Non
 
             t1 = asyncio.create_task(_c2s())
             t2 = asyncio.create_task(_s2c())
-            _done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
-            for p in pending:
-                p.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            try:
+                await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                await _stop_socket_tasks((t1, t2), lambda: None)
         except WebSocketDisconnect:
             pass
         except Exception:

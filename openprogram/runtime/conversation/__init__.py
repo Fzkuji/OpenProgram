@@ -17,6 +17,12 @@ turns, the task board following a reply, ``send_file`` attaching files) it
 registers with ``turn_hooks``; what a turn asks of the screen tool, the tool
 answers through ``screen_tool``; the tool registry and its policy chain are
 reached through ``openprogram.runtime.program_host``.
+
+A host that runs conversation turns from Python imports what it needs here:
+
+    from openprogram.runtime.conversation import ChatAgent, TurnRequest, TurnResult
+
+(importing this package is also what registers the engine those turns run on).
 """
 
 # The call core, context and permission packages sit below this one;
@@ -29,3 +35,21 @@ from openprogram.runtime.conversation.layer_registrations import execution_hooks
 from openprogram.runtime.conversation.layer_registrations import engine_registration as _engine_registration  # noqa: E402,F401
 # Claim the call core's cancellation check and session-id provider.
 from openprogram.runtime.conversation import run_control as _run_control  # noqa: E402,F401
+
+_EXPORTS = {
+    "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
+    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest"),
+    "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult"),
+}
+
+__all__ = ["ChatAgent", "TurnRequest", "TurnResult"]
+
+
+def __getattr__(name):
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+    value = getattr(importlib.import_module(target[0]), target[1])
+    globals()[name] = value
+    return value

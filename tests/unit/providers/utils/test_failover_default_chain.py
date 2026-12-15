@@ -23,7 +23,7 @@ def _registry(*models: FakeModel) -> dict[str, FakeModel]:
 def config(monkeypatch):
     """The ``model_fallback`` block the Settings page writes (empty unless a
     test sets it), so no test reads the user's real config."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     block: dict = {}
     monkeypatch.setattr(user_config, "read_config", lambda: {"model_fallback": block} if block else {})

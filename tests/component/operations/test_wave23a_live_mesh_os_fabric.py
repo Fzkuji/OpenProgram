@@ -45,6 +45,7 @@ from openprogram.programs.tools.files import (
 from openprogram.programs.tools.files._remote import set_mesh_backend_factory
 from openprogram.state.mesh_state import (
     ALL_PEER_PERMISSIONS,
+    DEFAULT_PEER_PERMISSIONS,
     MeshStateStore,
     reset_mesh_state_store,
 )
@@ -189,7 +190,6 @@ def _pair_nodes(
                 routes=peer_b.routes,
                 active_route=peer_b.active_route,
                 outbound_token=peer_b.outbound_token,
-                inbound_token=peer_b.inbound_token,
                 permissions=permissions_a_to_b,
                 status=peer_b.status,
             )
@@ -289,7 +289,11 @@ def test_wave23a_session_store_replication_handoff_and_secret_scrubbing(tmp_path
 
 
 def test_wave23a_live_peer_gpu_inference_routing_and_revocation(tmp_path: Path):
-    st_a, st_b, coord_a, coord_b, _app_a, app_b = _pair_nodes(tmp_path)
+    # Joining records only the default permissions for the remote; A's owner
+    # names B an inference host explicitly.
+    st_a, st_b, coord_a, coord_b, _app_a, app_b = _pair_nodes(
+        tmp_path, permissions_a_to_b=[*DEFAULT_PEER_PERMISSIONS, "inference_host"]
+    )
     nid_b = st_b.get_identity().node_id
 
     # Stub upstream Ollama endpoint on Node B's localhost proxy transport

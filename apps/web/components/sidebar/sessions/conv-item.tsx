@@ -264,6 +264,8 @@ export function ConvItem({
         tabIndex={renaming ? undefined : 0}
         aria-current={active ? "true" : undefined}
         data-selected={selected ? "true" : undefined}
+        // list-row.css: the title fades early while the row's menu is open.
+        data-menu-open={menuOpen ? "" : undefined}
         onKeyDown={renaming ? undefined : event => { if (event.target === event.currentTarget) activateOnKey(onClick)(event); }}
         {...(renaming ? {} : dragProps)}
         onClick={renaming ? undefined : (event) => {
@@ -294,6 +296,8 @@ export function ConvItem({
         /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
            原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
       >
+        {/* The open conversation's running glow (styles/base/motion.css). */}
+        {running && active && <span className="convRunningGlow" aria-hidden="true"><span className="convRunningFlow" /></span>}
         {/* Leading status marker (Claude-Code-style). Priority:
             needs_input → live running task → unread (red when the turn
             failed) → pinned → idle.
@@ -445,6 +449,7 @@ export function ConvItem({
 /** Where a synced conversation also lives, by its source. */
 const ALSO_IN: Record<string, string> = {
   codex: "ChatGPT", "claude-code": "Claude Code", "deepseek-harness": "DeepSeek Harness",
+  antigravity: "Antigravity", cursor: "Cursor", hermes: "Hermes",
 };
 
 /** What a chat running in an outside agent shows on hover: its model and

@@ -222,9 +222,9 @@ def test_cancellation_does_not_start_validation_repair(monkeypatch):
 
     def check_cancelled():
         if calls:
-            from openprogram.host.cancellation import CancelledError
+            from openprogram.host.cancellation import Cancelled
 
-            raise CancelledError("cancelled")
+            raise Cancelled("cancelled")
 
     monkeypatch.setattr(
         "openprogram.host.cancellation.check_cancelled", check_cancelled
@@ -557,9 +557,9 @@ def test_async_cancellation_does_not_start_validation_repair(monkeypatch):
 
     def check_cancelled():
         if calls:
-            from openprogram.host.cancellation import CancelledError
+            from openprogram.host.cancellation import Cancelled
 
-            raise CancelledError("cancelled")
+            raise Cancelled("cancelled")
 
     monkeypatch.setattr(
         "openprogram.host.cancellation.check_cancelled", check_cancelled
@@ -585,9 +585,9 @@ def test_async_cancellation_after_repair_failure_blocks_outer_retry(monkeypatch)
 
     def check_cancelled():
         if len(calls) >= 2:
-            from openprogram.host.cancellation import CancelledError
+            from openprogram.host.cancellation import Cancelled
 
-            raise CancelledError("cancelled")
+            raise Cancelled("cancelled")
 
     monkeypatch.setattr(
         "openprogram.host.cancellation.check_cancelled", check_cancelled

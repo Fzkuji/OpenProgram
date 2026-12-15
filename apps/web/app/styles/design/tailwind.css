@@ -163,7 +163,7 @@
   /* families. type.css :root already defines --font-mono / --font-sans;
      re-aliasing them here would self-reference, so inline the same stacks
      (kept in sync with type.css). */
-  --font-mono: var(--font-geist-mono-latin, "Geist Mono Variable"), "Geist Mono Variable", "Geist Mono", "SF Mono", "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", "Menlo", "Monaco", "Consolas", "Liberation Mono", "Courier New", ui-monospace, monospace;
+  --font-mono: var(--font-google-sans-code-latin, "Google Sans Code Variable"), "Google Sans Code Variable", "Google Sans Code", ui-monospace, "SF Mono", SFMono-Regular, "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", "Segoe UI Mono", "Liberation Mono", "Courier New", monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", "Apple SD Gothic Neo", var(--font-inter-latin, "Inter Variable"), "Inter Variable", "Inter", system-ui, "Segoe UI", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
 
   /* font sizes → text-fs-*, one per tier of type.css, each with the

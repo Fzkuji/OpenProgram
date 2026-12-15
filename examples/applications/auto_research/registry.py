@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import brief, checks, release, stages
+from .tasks.bestpaper import bestpaper_writing
+from .tasks.pesto import paper_decisions, paper_extension
 from .tasks.citations import citation_check
 from .tasks.figures import paper_figures
 from .tasks.figures import scripts as figure_scripts
@@ -507,6 +509,19 @@ def run_deep_read(paper: Path, inputs: dict) -> dict:
     return json.loads(deep_read(str(paper), inputs["work"], out_dir=drafts(paper, "deep_read")))
 
 
+def run_paper_decisions(paper: Path, inputs: dict) -> dict:
+    """paper_decisions: a work turned into research-decision questions with rubrics, and the panel's scores."""
+    return json.loads(paper_decisions(str(paper), inputs["work"], panel=inputs.get("panel", ""),
+                                      count=inputs.get("count", ""), out_dir=drafts(paper, "paper_decisions")))
+
+
+def run_paper_extension(paper: Path, inputs: dict) -> dict:
+    """paper_extension: the next decisions of a project that extends a work, kept in workflow/extensions/."""
+    return json.loads(paper_extension(str(paper), inputs["work"], code_dir=inputs.get("code_dir", ""),
+                                      advisor_model=inputs.get("advisor_model", ""),
+                                      out_dir=drafts(paper, "paper_extension")))
+
+
 def run_lab_meeting(paper: Path, inputs: dict) -> dict:
     """lab_meeting: specialists and a critic discuss the agenda over the project's files."""
     return json.loads(lab_meeting(str(paper), inputs["agenda"], rounds=inputs.get("rounds") or "2",
@@ -529,6 +544,12 @@ def run_paper_translate(paper: Path, inputs: dict) -> dict:
     """paper_translate: the whole LaTeX paper translated and compiled, structure untouched."""
     return json.loads(paper_translate(str(paper), language=inputs.get("language") or "zh",
                                       out_dir=drafts(paper, "paper_translate")))
+
+
+def run_bestpaper_writing(paper: Path, inputs: dict) -> dict:
+    """bestpaper_writing: the abstract and introduction checked and rewritten the way award papers are."""
+    return json.loads(bestpaper_writing(str(paper), section=inputs.get("section", ""),
+                                        out_dir=drafts(paper, "bestpaper_writing")))
 
 
 def run_method_diagram(paper: Path, inputs: dict) -> dict:
@@ -712,6 +733,13 @@ TASKS = (
          goal="一篇论文从一句话到逐段的五层读法、公式推导逐步讲清，参考文献标出你读过、引过和没见过的。",
          brief="Run the task on an arXiv id, DOI or PDF, then read read.html with the author from the top level down; "
                "explain any derivation step they ask about from the work's own equations."),
+    Task("paper_decisions", "论文决策题", "research", inputs=("work", "panel", "count"), required=("work",),
+         worker=Worker("paper_decisions", run_paper_decisions),
+         done="Use the model that advises best on the decisions you face as advisor_model of 论文延伸.",
+         goal="一篇论文拆成“空白、想法、方法、实验、分析”的决策题，每题十条评分细则，看出哪个模型的研究建议更好。",
+         brief="Run the task on a paper, then go through questions.md with the author: let them answer a question "
+               "before you show what the paper did, and compare the models by kind of decision. The reference answer "
+               "is what this paper did, not the only good answer."),
     Task("source_independence", "支持文献独立性", "research", inputs=("by_dataset",),
          worker=Worker("source_independence", run_source_independence),
          done="For a claim resting on one group, cite an independent work that supports it, or soften the claim.",
@@ -810,6 +838,17 @@ TASKS = (
          goal="每条主张都有要做的实验；方法论文每条主张都有消融；做完的指向证据。",
          brief="From claims.md, list the experiments each claim needs (main comparison, ablation, robustness, "
                "significance) before compute is spent, and keep their status current."),
+    Task("paper_extension", "论文延伸", "research", inputs=("work", "code_dir", "advisor_model"), required=("work",),
+         worker=Worker("paper_extension", run_paper_extension), kinds=("method", "analysis", "benchmark"),
+         done="When the last analysis is in, write what held in findings.md, and the extension as a claim in "
+              "claims.md if its criteria are met.",
+         goal="从一篇论文出发，逐步定下空白、想法、方法和实验，跑完按结果修改一次，达到实验前定的标准。",
+         brief="Run the task; it decides the gap, idea, method and experiments and writes extension.md. Then carry out "
+               "the selected decisions: reproduce the baseline first, implement exactly the selected method on its own "
+               "git branch without replacing, broadening or combining it, never touch evaluation code or data, run the "
+               "designed experiment, and fill the results file the report names with measured numbers only. Run the "
+               "task again for the analysis and one bounded revision, carry that out, fill the second results file, "
+               "and run it a last time for the final analysis."),
     Task("experiment_loop", "实验循环", "research", gates=("experiment",),
          artifacts=("experiment.md", "results.tsv"), approves="experiment.md", kinds=("method", "analysis", "benchmark"),
          goal="循环的规格由你批准；每次运行都记在 results.tsv，每条分支保留的每一次都比上一次好，最好的一次合回主线。",
@@ -988,6 +1027,15 @@ TASKS = (
          goal="论文读起来像你自己写的：风格跟你以前的论文一致，没有被动堆砌和名词化。",
          brief="Run the task with the author's earlier papers, show them workflow/style.md to correct, then go through "
                "edits.json and apply the ones they accept."),
+    Task("bestpaper_writing", "顶会写法", "writing", inputs=("section",),
+         worker=Worker("bestpaper_writing", run_bestpaper_writing),
+         done="Fix every ERROR, apply the edits you agree with one at a time, answer the questions in the report, and "
+              "move a draft into the paper only after filling its [TODO]s.",
+         goal="摘要和引言按 CVPR/ICCV/NeurIPS 获奖论文的写法讲清动机、洞见和结果，检查器没有 ERROR。",
+         brief="Run the task (with section set to Method or Experiments to include that section). Go through the "
+               "report with the author: ERRORs first, then edits.json one at a time, then the questions only they can "
+               "answer. For drafting or rewriting beyond the edits, read SKILL.md in the skill folder the report "
+               "names and follow its steps, rules and checker; never invent results, numbers or references."),
     Task("paper_translate", "论文翻译", "writing", inputs=("language",),
          worker=Worker("paper_translate", run_paper_translate),
          done="Read the translated PDF; fix terms in workflow/glossary.md and run again.",
@@ -1225,14 +1273,14 @@ BY_NAME = {t.name: t for t in TASKS}
 # shown. Every task is in exactly one group of its own phase (check_registry).
 GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("research", "找方向", ("survey", "field_survey", "watch", "personal_rank", "topic_trends", "idea", "idea_generation",
-                         "facet_ideas", "lab_meeting", "research_map", "taxonomy")),
-    ("research", "读文献", ("deep_read", "literature_table", "claim_support", "source_independence", "meta_analysis")),
+                         "facet_ideas", "paper_extension", "lab_meeting", "research_map", "taxonomy")),
+    ("research", "读文献", ("deep_read", "paper_decisions", "literature_table", "claim_support", "source_independence", "meta_analysis")),
     ("research", "做实验", ("experiment_plan", "data_explore", "baseline_code", "baselines", "experiment_loop", "hparam_sweep",
                          "power_analysis", "ablation_target", "remote_run", "campaign", "findings")),
     ("research", "检验结果", ("method_lint", "claim_stats", "consensus", "contamination", "clean_rerun", "experiments")),
     ("research", "人工评测与访谈", ("human_eval_build", "human_eval_analyze", "thematic_analysis")),
     ("research", "基金", ("funding_calls", "call_requirements", "grant")),
-    ("writing", "写稿", ("plan", "related_by_paragraph", "writing_style", "paper_translate")),
+    ("writing", "写稿", ("plan", "related_by_paragraph", "bestpaper_writing", "writing_style", "paper_translate")),
     ("writing", "图表", ("figures", "method_diagram", "caption_check")),
     ("writing", "核对数字和引用", ("paper_check", "settings_check", "result_numbers", "baseline_numbers", "missing_baselines",
                               "citation_check", "citation_graph")),

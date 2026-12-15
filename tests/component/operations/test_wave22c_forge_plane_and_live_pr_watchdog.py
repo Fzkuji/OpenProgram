@@ -556,7 +556,7 @@ def test_wave22c_rest_api_security_daemon_poll_sdk_parity_and_postgres_ddl(tmp_p
         async def _verify_async() -> tuple[str, str]:
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
             sdk._connected = lambda: asyncio.sleep(0, result=_JsonConn())  # type: ignore[method-assign]
-            reg = await sdk.register_forge_installation(
+            reg = await sdk.forge.installations.register(
                 "github_app",
                 external_account="555",
                 secret_value="ghp_top_secret_val",
@@ -569,10 +569,10 @@ def test_wave22c_rest_api_security_daemon_poll_sdk_parity_and_postgres_ddl(tmp_p
             assert "ghp_top_secret_val" not in json.dumps(reg)
             assert "wh_top_secret" not in json.dumps(reg)
 
-            insts = await sdk.list_forge_installations(provider="github_app")
+            insts = await sdk.forge.installations.list(provider="github_app")
             assert any(i["installation_id"] == inst_id for i in insts)
 
-            att = await sdk.attach_pr_watchdog(
+            att = await sdk.forge.prs.attach(
                 inst_id,
                 "acme/api",
                 101,
@@ -582,10 +582,10 @@ def test_wave22c_rest_api_security_daemon_poll_sdk_parity_and_postgres_ddl(tmp_p
                 repo_path=str(repo),
             )
             b_id = att["binding"]["binding_id"]
-            bindings = await sdk.list_forge_pr_bindings(installation_id=inst_id)
+            bindings = await sdk.forge.prs.list(installation_id=inst_id)
             assert any(b["binding_id"] == b_id for b in bindings)
             # Rebase stack runs cleanly (no children -> empty conflicts)
-            rb = await sdk.rebase_pr_stack(b_id)
+            rb = await sdk.forge.prs.rebase_stack(b_id)
             assert rb["conflicts"] == []
             return inst_id, b_id
 
@@ -616,7 +616,7 @@ def test_wave22c_rest_api_security_daemon_poll_sdk_parity_and_postgres_ddl(tmp_p
         sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_JsonConn())  # type: ignore[method-assign]
         try:
-            assert any(i["installation_id"] == inst_id for i in sync_sdk.list_forge_installations())
-            assert sync_sdk.delete_forge_installation(inst_id)["deleted"] is True
+            assert any(i["installation_id"] == inst_id for i in sync_sdk.forge.installations.list())
+            assert sync_sdk.forge.installations.delete(inst_id)["deleted"] is True
         finally:
             sync_sdk.close()

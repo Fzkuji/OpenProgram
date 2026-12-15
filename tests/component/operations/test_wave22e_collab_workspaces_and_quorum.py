@@ -559,15 +559,15 @@ def test_rest_isolation_sdk_parity_and_postgres_ddl() -> None:
         assert ho["steering"]["fencing_token"] == 2
         await cli_owner.release_steering_lease("sess_sdk_collab", force=True)
 
-        q_open = await cli_a1.open_approval_quorum(
+        q_open = await cli_a1.approvals.open_quorum(
             "wait_sdk_1", session_id="sess_sdk_collab", action_summary="deploy", required_approvals=2
         )
         assert q_open["quorum"]["status"] == "pending"
-        v1 = await cli_a1.vote_approval_quorum("wait_sdk_1", "approve", comment="ok1")
+        v1 = await cli_a1.approvals.vote("wait_sdk_1", "approve", comment="ok1")
         assert v1["quorum"]["status"] == "pending"
-        v2 = await cli_a2.vote_approval_quorum("wait_sdk_1", "approve", comment="ok2")
+        v2 = await cli_a2.approvals.vote("wait_sdk_1", "approve", comment="ok2")
         assert v2["quorum"]["status"] == "approved"
-        fetched = await cli_a1.get_approval_quorum("wait_sdk_1")
+        fetched = await cli_a1.approvals.get_quorum("wait_sdk_1")
         assert fetched["quorum"]["status"] == "approved"
 
         await cli_owner.remove_session_collaborator("sess_sdk_collab", str(k_a1.principal_id))
@@ -588,15 +588,15 @@ def test_rest_isolation_sdk_parity_and_postgres_ddl() -> None:
     sync_cli = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
     sync_cli._client._connected = lambda: asyncio.sleep(0, result=_AsgiConn(auth.token))  # type: ignore[method-assign]
     try:
-        sync_cli.add_session_collaborator("sess_sync", principal_id="u_sync", role="driver", workspace_id="ws_a")
-        assert sync_cli.list_session_collaborators("sess_sync")
-        assert sync_cli.acquire_steering_lease("sess_sync")["acquired"] is True
-        sync_cli.handoff_steering_lease("sess_sync", "u_sync2", force=True)
-        sync_cli.release_steering_lease("sess_sync", force=True)
-        sync_cli.open_approval_quorum("wait_sync_1", session_id="sess_sync", required_approvals=1)
-        assert sync_cli.vote_approval_quorum("wait_sync_1", "approve", role="owner")["quorum"]["status"] == "approved"
-        assert sync_cli.get_approval_quorum("wait_sync_1")["quorum"]["status"] == "approved"
-        assert sync_cli.remove_session_collaborator("sess_sync", "u_sync")["removed"] is True
+        sync_cli.collaborators.add("sess_sync", principal_id="u_sync", role="driver", workspace_id="ws_a")
+        assert sync_cli.collaborators.list("sess_sync")
+        assert sync_cli.steering.acquire("sess_sync")["acquired"] is True
+        sync_cli.steering.hand_off("sess_sync", "u_sync2", force=True)
+        sync_cli.steering.release("sess_sync", force=True)
+        sync_cli.approvals.open_quorum("wait_sync_1", session_id="sess_sync", required_approvals=1)
+        assert sync_cli.approvals.vote("wait_sync_1", "approve", role="owner")["quorum"]["status"] == "approved"
+        assert sync_cli.approvals.get_quorum("wait_sync_1")["quorum"]["status"] == "approved"
+        assert sync_cli.collaborators.remove("sess_sync", "u_sync")["removed"] is True
     finally:
         sync_cli.close()
 

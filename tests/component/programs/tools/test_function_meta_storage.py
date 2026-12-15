@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 
 def _set_test_home(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
@@ -31,7 +31,7 @@ def meta_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     app = FastAPI()
     tree.register(app)
-    return TestClient(app), home, legacy_dir
+    return owner_client(app), home, legacy_dir
 
 
 def test_program_meta_is_profile_scoped_and_never_written_to_package(

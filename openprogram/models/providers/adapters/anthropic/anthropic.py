@@ -1060,11 +1060,15 @@ async def stream_simple(
 
     # Thinking configuration — reads from thinking.json via thinking_spec
     if reasoning_enabled:
-        from openprogram.models.providers.settings.thinking_spec import translate_reasoning, get_thinking_spec
+        from openprogram.models.providers.settings.thinking_spec import (
+            get_thinking_spec, thinks_on_its_own, translate_reasoning,
+        )
         if _supports_adaptive_thinking(model.id):
             effort = translate_reasoning(model.provider or "anthropic", model.id, opts.reasoning)
             params["thinking"] = {"type": "adaptive"}
             params["output_config"] = {"effort": effort}
+        elif thinks_on_its_own(model.provider or ""):
+            pass  # MiniMax reasons as it likes: a budget or an effort changes nothing
         else:
             from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
 

@@ -124,12 +124,12 @@ def test_live_fork_invoices_diagnostics_and_sdk_cli_parity(tmp_path, monkeypatch
     monkeypatch.setattr(sdk_client, "_connected", lambda: asyncio.sleep(0, result=_FakeConn()))
 
     async def _run_sdk():
-        await sdk_client.fork_execution_live("ex-1", fork_at_step=2)
-        await sdk_client.resize_process_pty("proc-1", 40, 120)
-        await sdk_client.purge_workspace("ws-1", dry_run=True)
-        await sdk_client.usage_cache_health(workspace_id="ws-1")
-        await sdk_client.usage_invoices(workspace_id="ws-1")
-        await sdk_client.reconcile_usage_invoice("ws-1", period_start=1.0, period_end=2.0)
+        await sdk_client.executions.fork_live("ex-1", fork_at_step=2)
+        await sdk_client.processes.resize_pty("proc-1", 40, 120)
+        await sdk_client.workspaces.purge("ws-1", dry_run=True)
+        await sdk_client.usage.get_cache_health(workspace_id="ws-1")
+        await sdk_client.usage.list_invoices(workspace_id="ws-1")
+        await sdk_client.usage.reconcile_invoice("ws-1", period_start=1.0, period_end=2.0)
 
     asyncio.run(_run_sdk())
     paths = [p for _, p, _ in seen_calls]

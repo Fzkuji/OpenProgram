@@ -230,12 +230,43 @@ REPAIRS_PER_SYNC = 20
 #: How often a conversation's repair is tried before it is left as it is.
 _REPAIR_TRIES = 3
 #: What a conversation synced since both repairs existed is marked with when made.
-REPAIRED = {"unwrapped": True, "pictured": True, "named": True}
+REPAIRED = {"unwrapped": True, "pictured": True, "named": True, "cleaned": True}
 
 
 def _session_meta(store, session_id: str) -> Optional[dict[str, Any]]:
     read_meta = getattr(store, "get_session_meta", store.get_session)
     return read_meta(session_id)
+
+
+def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> bool:
+    """The app's newer title (it names a conversation after its first turn), unless renamed here."""
+    imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
+    synced = imported.get("title")
+    if synced is None and isinstance(imported, dict) and imported and session.title and row.get("title") == session.title:
+        # Synced before titles were kept: the title it has is the app's, known from now on.
+        store.update_session(session_id, imported_from={**imported, "title": session.title})
+        return False
+    if synced is None or not session.title or session.title == synced or row.get("title") != synced:
+        return False
+    # Read again: the sync may have written other fields of it (``placed``) since ``row`` was read.
+    now = (_session_meta(store, session_id) or {}).get("imported_from")
+    imported = now if isinstance(now, dict) else imported
+    store.update_session(session_id, title=session.title, imported_from={**imported, "title": session.title})
+    return True
+
+
+def _deleted_here(store, session_id: Optional[str]) -> bool:
+    """Whether the person deleted this conversation here (the store's delete mark): its
+    app still has it, and it is not synced in again as a new one. ``openprogram sessions
+    import`` brings it back when asked to."""
+    root = getattr(store, "root_path", None)
+    if not session_id or root is None:
+        return False
+    try:
+        from openprogram.state.store.session.files.placement import is_deleted
+        return is_deleted(Path(root), session_id)
+    except Exception:  # noqa: BLE001 - not known to be deleted
+        return False
 
 
 def _repair_once(store, session_id: str, flag: str, budget: list[int], repair: Callable[[dict, dict], dict]) -> None:
@@ -290,6 +321,43 @@ def _unwrap_once(store, session_id: str, budget: list[int]) -> None:
         return {"title": renamed, **synced}
 
     _repair_once(store, session_id, "unwrapped", budget, repair)
+
+
+def _clean_once(store, session_id: str, budget: list[int]) -> None:
+    """Show the messages of a Claude conversation synced while they kept what the app adds
+    around them (what an artifact shows, a comment's envelope, a note between sessions) as
+    the person typed them, and a title named after one; once per conversation. Each stays
+    the turn it was: only what it shows changes."""
+    from .sanitize import shown_user_text
+    from .timeparse import fallback_title
+
+    def repair(row: dict, imported: dict) -> dict:
+        first: Optional[tuple[str, str]] = None
+        for message in store.get_messages(session_id):
+            text = message.get("content")
+            if (message.get("role") != "user" or message.get("source") != "import"
+                    or not isinstance(text, str) or not text.strip()):
+                continue
+            plain = shown_user_text(text) or text
+            first = (text, plain) if first is None else first
+            if plain != text:
+                keep = getattr(store, "merge_node_metadata", None)
+                if keep is not None:
+                    # What was synced stays with the message: a rule that takes out
+                    # too much can be undone from it.
+                    keep(session_id, message["id"], {"as_synced": text})
+                store.merge_node(session_id, message["id"], lambda node, old=text, new=plain:
+                                 {"output": new} if node.output == old else None)
+        title = str(row.get("title") or "")
+        if first is None or first[0] == first[1] or title != remove_secret_values(fallback_title(first[0])):
+            return {}  # named by its app, or renamed here
+        renamed = remove_secret_values(fallback_title(first[1]))
+        if not renamed or renamed == title:
+            return {}
+        synced = {"imported_from": {"title": renamed}} if imported.get("title") == title else {}
+        return {"title": renamed, **synced}
+
+    _repair_once(store, session_id, "cleaned", budget, repair)
 
 
 def _picture_once(store, session_id: str, entry: dict, agent: str, source_id: str,
@@ -378,6 +446,8 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
     fields: dict[str, Any] = {"imported_from": {
         "agent": CODEX, "source_id": thread.id, "path": str(thread.path),
         "cwd": session.cwd, "imported_at": time.time(),
+        # The title as Codex gave it: a later one replaces it, unless renamed here.
+        **({"title": session.title} if session.title else {}),
     }}
     project_id, settled = _project_of(session.cwd)
     fields["imported_from"].update(placed=settled, **REPAIRED)  # written as typed, with its pictures
@@ -412,7 +482,12 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
     after, shown = _after(store, session_id, row, tip)
     # The last turn written may still have been running in Codex then; when another
     # branch is shown, the thread's tip is its own last turn, rewritten in place.
-    if (0 < done <= len(session.turns) and tip == reply_id(prefix, done - 1)
+    # One that reads as it was written (its digest), and was not written running, is left:
+    # written again on every pass it would move the conversation up with nothing new in it.
+    settled = (not open_turn and not entry.get("open") and 0 < done <= len(session.turns)
+               and entry.get("last_digest") is not None
+               and session.turns[done - 1].digest() == entry.get("last_digest"))
+    if (0 < done <= len(session.turns) and tip == reply_id(prefix, done - 1) and not settled
             and (row.get("head_id") in (tip, None) or not shown)):
         indices.insert(0, done - 1)
     if not indices:
@@ -489,6 +564,11 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             session_id = entry.get("session_id")
             row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
+            if entry.get("deleted"):
+                continue
+            if not alive and _deleted_here(store, session_id):
+                ledger.put(CODEX, thread.id, {**entry, "deleted": True})
+                continue
             placed = False
             if alive:
                 placed = _place_once(store, session_id, row, thread.cwd)
@@ -542,6 +622,8 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                         results.append({"thread_id": thread.id, "status": "deferred"})
                         continue
                     status = "appended" if added else "unchanged"
+                    if _retitle(store, session_id, _session_meta(store, session_id) or {}, session):
+                        did_refresh.append(True)
                 now = _session_meta(store, session_id) or {}
                 # The thread's last turn here (not the head, when another branch is shown).
                 head = _tip(thread_records(now, thread.id), now.get("head_id"))

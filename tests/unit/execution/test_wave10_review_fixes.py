@@ -39,7 +39,7 @@ from openprogram.state.audit_chain import AuditChainStore
 from openprogram.state.authority import ROLE_DEFAULT_SCOPES
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
 from openprogram.state.secrets.envelope import EnvelopeDecryptionError
-from openprogram.state.private_files import PrivateAtomicWriteError
+from openprogram.state.files.private import PrivateAtomicWriteError
 from openprogram.state.secrets.removal import redact_pii_and_secrets
 
 

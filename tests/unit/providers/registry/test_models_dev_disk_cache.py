@@ -239,7 +239,7 @@ def test_structured_output_tri_state_survives_real_fetch_persist_reload_and_web(
     import copy
     import openprogram.models.providers.settings.config_read as config_read
     import openprogram.models.providers.catalog.enabled_models as enabled_models
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.settings import storage
     from openprogram.models.listing import listing, toggle
 

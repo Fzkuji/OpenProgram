@@ -130,12 +130,14 @@ def triage(ticket: str) -> str:
 
 ## 動態
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — 工作台、釘選資源與統一檔案預覽工具列，含 Pydantic 格式與共享錯誤的統一 Python SDK，合成器動畫與位元組碼預編譯加速，更穩妥的桌面全量更新重啟，以及 iOS 行內思考翻譯切換。
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — 零伺服器 P2P QUIC/TURN/信箱穿網、Windows 桌面端與 CLI 加固、企業級 Postgres RLS 與 Redis HA、Gemini Live/Veo，以及 GenAI OpenTelemetry 與 RunClient SDK。
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — 無伺服器 P2P 多機協同網格、串流推測工具執行、開發伺服器通道與零密鑰遠端 MCP 能力代理。
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統一 CommandPalette 搜尋、側邊欄釘選項目、即時應用內更新重啟、基於 SDK 重構的 Auto Research 與全面升級的 TUI/CLI。
 
 <details>
 <summary>更早</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 統一 CommandPalette 搜尋、側邊欄釘選項目、即時應用內更新重啟、基於 SDK 重構的 Auto Research 與全面升級的 TUI/CLI。
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 可靠的應用內殼層原地更新、DMG 歷史橋接、更新準備階段進度，以及統一的 macOS/Windows 系統代理識別。
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — 基於 Telegram 的原生 iOS App、SQLite FTS5 會話搜尋、統一權限設定頁與更穩健的內建 Tailscale。

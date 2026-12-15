@@ -48,6 +48,7 @@ import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcri
 import { SubAgentTranscript, subAgentKey } from "../cards/sub-agent-transcript";
 import { LlmNodeContent } from "./llm-node-content";
 import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
+import { ShimmerText } from "./shimmer-text";
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { MessageTimestamp } from "../bubbles/message-actions";
 import { CodeRainIcon, CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
@@ -152,7 +153,8 @@ export function ExecutionStrip({
       >
         {!summary.label ? null : streaming && codeRain
           ? <CodeRainText className="tl-label" text={summary.label} />
-          : <span className={"tl-label" + (streaming ? " tl-label-shimmer" : "")}>{summary.label}</span>}
+          : streaming ? <ShimmerText className="tl-label" text={summary.label} />
+          : <span className="tl-label">{summary.label}</span>}
         {status}
         {/* The dot is its own item, so the row's gap spaces both its sides. */}
         {failedNote ? <><span className="tl-fail" aria-hidden="true">·</span><span className="tl-fail">{failedNote}</span></> : null}
@@ -290,6 +292,10 @@ export function StepRow({
   const [copied, setCopied] = useState(false);
   const { text } = useTranslation();
   const codeRain = useCodeRainStyle() && !!running;
+  // A row fades in only when it arrives as work in progress. One that
+  // mounts already finished (a reload, an opened group, rows regrouped
+  // under a task) was there before and does not play its entrance again.
+  const [arrived] = useState(!!running);
   const persistedOpen = useSessionStore((state) =>
     stateKey ? state.llmContentOpen[stateKey] : undefined,
   );
@@ -341,7 +347,7 @@ export function StepRow({
     : icon === "llm" ? "cpu" : "sledgehammer");
   return (
     <div
-      className={"tl-step" + (expanded ? " open" : "")}
+      className={"tl-step" + (expanded ? " open" : "") + (arrived ? " tl-step-new" : "")}
       data-msg-id={dataMsgId}
       data-head-id={dataHeadId}
       // The block this step draws, so a row elsewhere (Activity's task
@@ -371,6 +377,7 @@ export function StepRow({
           ) : (
             <SolarIcon name={glyphName} size={20} motionPreset="none" />
           )}
+          {running ? <span className="tl-step-orbit" /> : null}
         </span>
         <span
           className={"tl-step-title" + (error ? " is-error" : "")
@@ -632,7 +639,8 @@ export function FunctionStep({
       open={app && !kids.length ? appChosen ?? true : undefined}
       onOpenChange={app && !kids.length ? setAppOpen : undefined}
       subSteps={kids.length > 0
-        ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId} />)
+        ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId}
+            ended={block.result != null || cancelled || unknown} />)
         : undefined}
     />
   );
@@ -698,11 +706,14 @@ export function ProviderSearchStep({
 
 /** context_tree / caller 链节点 → 递归步骤行。点行 → 右栏详情。
  *  defaultKidsOpen 只作用于当前节点，不向后代传播。 */
-export function TreeStep({ node, actions, defaultKidsOpen, sessionId }: {
+export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
   node: TNode;
   actions?: React.ReactNode;
   defaultKidsOpen?: boolean;
   sessionId?: string;
+  /** The call this tree belongs to is over. A node the last tree left as
+   *  running (a stop keeps the tree it had) is then not drawn running. */
+  ended?: boolean;
 }) {
   const { text } = useTranslation();
   // Subscribe so nested llm() block_delta updates re-render this row.
@@ -713,6 +724,7 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId }: {
   const kids = node.children || [];
   const running = (node.status === "running" || stream.phase === "running"
       || stream.phase === "syncing")
+    && !ended
     && !(node.duration_ms || node.end_time)
     && stream.phase !== "completed"
     && stream.phase !== "cancelled"
@@ -810,7 +822,7 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId }: {
       stateKey={node.path ? `llm:${node.path}` : undefined}
       subSteps={!isLlm && kids.length > 0
         ? kids.map((c, i) => (
-            <TreeStep key={c.path || i} node={c} sessionId={sessionId} />
+            <TreeStep key={c.path || i} node={c} sessionId={sessionId} ended={ended} />
           ))
         : undefined}
       defaultKidsOpen={defaultKidsOpen}

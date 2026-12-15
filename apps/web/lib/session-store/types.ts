@@ -515,6 +515,8 @@ export interface ConvSummary {
   sort_since?: number;
   agent_id?: string;
   source?: string;
+  /** The outside agent it was brought in from (`codex`), synced or imported by hand. */
+  origin?: string | null;
   peer_display?: string;
   channel?: string;
   machine_id?: string;

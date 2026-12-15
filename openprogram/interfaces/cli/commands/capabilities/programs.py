@@ -600,8 +600,9 @@ def _cmd_run(name, arg_list, provider=None, model=None):
             sys.exit(1)
 
     from openprogram.runtime.agent.tool_defaults import host_tool_default
+    from openprogram.state.standalone import host_run
 
-    with host_tool_default("full"):
+    with host_tool_default("full"), host_run():
         if provider or model:
             # Agent methods reach the model through the ambient runtime, so the
             # chosen provider must be in scope for the whole call.

@@ -132,7 +132,7 @@ def test_a_stop_fired_for_the_turn_wakes_the_wait(store, monkeypatch):
 
     def check():
         if stop.is_set():
-            raise cancellation.CancelledError("stopped")
+            raise cancellation.Cancelled("stopped")
 
     monkeypatch.setattr(cancellation, "_cancellation_waker", waker)
     monkeypatch.setattr(cancellation, "_cancellation_check", check)

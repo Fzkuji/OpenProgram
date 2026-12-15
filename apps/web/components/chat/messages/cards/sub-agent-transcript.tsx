@@ -42,6 +42,10 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
   const status = attach.status || "completed";
   const chatKey = subAgentChatKey(sessionId, key);
   const order = useSessionStore((s) => s.messageOrder[chatKey]);
+  // The server holds this view for the socket it was read on. A socket that
+  // came back holds none, so the rows are read again then: without it an
+  // agent that finished while the socket was down stays drawn as running.
+  const online = useSessionStore((s) => s.wsStatus === "open");
   // Whether the server has answered for this agent (its rows, or that there
   // is no transcript to read): until it has, an empty body says nothing.
   const [read, setRead] = useState(false);
@@ -52,6 +56,7 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
   tipRef.current = onTip;
 
   useEffect(() => {
+    if (!online) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Rows read before stay on screen from the store; this read refreshes
@@ -72,7 +77,7 @@ export function SubAgentTranscript({ card, sessionId, onTip }: {
       if (timer) clearTimeout(timer);
       closeSubAgentView(sessionId, key);
     };
-  }, [sessionId, key, jobId, headId]);
+  }, [sessionId, key, jobId, headId, online]);
 
   // Stay at the newest output while it streams, unless the reader scrolled up.
   useLayoutEffect(() => {

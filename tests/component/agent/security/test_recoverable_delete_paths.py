@@ -31,7 +31,7 @@ SHELLS = [shell for shell in ("dash", "bash", "zsh", "sh") if shutil.which(shell
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"sandbox": {"mode": "danger-full-access"}})
     return tmp_path
 
@@ -149,9 +149,11 @@ class _ContainerHere(DockerBackend):
         os.makedirs(self.trash_dir, exist_ok=True)
         return None
 
-    def _exec(self, command, timeout, cwd):
+    def _exec(self, command, timeout, cwd, *, injected=None):
+        # ``injected``: the secrets the container would get as ``-e`` variables.
+        env = {**os.environ, **injected} if injected else None
         return subprocess.run(["sh", "-c", self._argv(command, cwd)[-1]], cwd=cwd,
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def test_a_containers_trash_lists_here_and_restores_inside_the_container(state, monkeypatch):
@@ -264,7 +266,7 @@ def test_trash_list_and_restore_reach_an_ssh_machine(state, monkeypatch, capsys)
     os.chmod(config, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state / "state")
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: config)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: config)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: config)
     monkeypatch.setattr(machines, "_remove_instances_later", lambda machine_id: None)
     machines.save_machine({"id": "devbox", "name": "Dev box",
                            "connection": {"kind": "ssh", "target": "me@devbox"}})

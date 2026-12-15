@@ -174,6 +174,7 @@ def test_failure_before_agent_creation_is_reported_by_per_turn_path(
         "openprogram.state.memory.get_backend", lambda: LocalMemoryBackend(),
     )
 
+    writing.note_compacted("agent-error")
     dispatcher._memory_write("agent-error")
 
     writer = inspect.status(root)["writer"]

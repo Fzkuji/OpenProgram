@@ -5,11 +5,10 @@ keeps the branch's OpenProgram model and effort; switching back restores
 them. A pick on a branch that is not selected writes only that branch, and
 a model pick keeps the harness consistent with the model it names.
 """
-import asyncio
-import json
-
 import pytest
 from fastapi import FastAPI
+
+from tests.support.owner_client import owner_client
 
 from tests.unit.dag.test_rewind_modes import store  # noqa: F401 - fixture
 from tests.unit.webui.branches.test_model_pick_branch import picked  # noqa: F401 - fixture
@@ -21,11 +20,11 @@ def harness_routes(picked, monkeypatch):  # noqa: F811
     monkeypatch.setattr(routes, "emit_ws_frame", picked.frames.append)
     app = FastAPI()
     routes.register(app)
-    endpoints = {r.path: r.endpoint for r in app.routes if "POST" in getattr(r, "methods", ())}
+    client = owner_client(app)
 
     def post(path, body):
-        result = asyncio.run(endpoints[path]("s", body))
-        return result.status_code, json.loads(result.body)
+        response = client.post(path.replace("{session_id}", "s"), json=body)
+        return response.status_code, response.json()
 
     return post
 

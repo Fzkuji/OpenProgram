@@ -1,8 +1,8 @@
-"""Which task and step each block of a reply belongs to (state/task_blocks.py)."""
+"""Which task and step each block of a reply belongs to (state/messages/task_blocks.py)."""
 from __future__ import annotations
 
-from openprogram.state import task_blocks
-from openprogram.state.task_blocks import effects_of, owner_after, stamp
+from openprogram.state.messages import task_blocks
+from openprogram.state.messages.task_blocks import effects_of, owner_after, stamp
 
 
 def _tool(name, call_id, **more):

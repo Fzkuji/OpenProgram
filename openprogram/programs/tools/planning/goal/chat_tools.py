@@ -42,7 +42,11 @@ def get_goal() -> dict:
 
 
 @function(name="update_goal", toolset=["core"], unsafe_in=["wechat", "telegram"],
-          description="Submit a completion candidate only after checking every requirement against actual evidence and finishing or dropping every task step. This does not mark the Goal achieved: a separate read-only verification turn must pass. Mark blocked only after the SAME blocker recurs across at least three consecutive Goal turns with no independent work available. Never shrink the objective. Budget exhaustion is not completion. User pause/resume and budget changes use the Goal controls.")
-def update_goal(status: str) -> dict:
+          description="Submit a completion candidate only after checking every requirement against actual evidence and finishing or dropping every task step. This does not mark the Goal achieved: a separate read-only verification turn must pass. Mark blocked only after the SAME blocker recurs across at least three consecutive Goal turns with no independent work available. Never shrink the objective. Budget exhaustion is not completion. User pause/resume and budget changes use the Goal controls. status='rest' with rest_minutes (and a short reason) is for work that can only wait on something outside, such as a build, a review or a download: end the turn after it, and the Goal rests at no cost and continues by itself when the time is up.")
+def update_goal(status: str, rest_minutes: float | None = None, reason: str = "") -> dict:
     from . import chat
+    if str(status).strip().lower() == "rest":
+        if rest_minutes is None:
+            raise ValueError("status='rest' needs rest_minutes")
+        return chat.rest(_session(), rest_minutes, reason, expected=chat.current_identity())
     return chat.update(_session(), status, expected=chat.current_identity())

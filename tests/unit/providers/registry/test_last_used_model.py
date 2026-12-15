@@ -24,7 +24,7 @@ def cfg_path(tmp_path, monkeypatch):
     p.write_text("{}", encoding="utf-8")
     os.chmod(p, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: p)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: p)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: p)
 
     def _read():
         try:
@@ -36,8 +36,8 @@ def cfg_path(tmp_path, monkeypatch):
         p.write_text(json.dumps(cfg), encoding="utf-8")
         os.chmod(p, 0o600)
 
-    monkeypatch.setattr("openprogram.state.config.read_config", _read)
-    monkeypatch.setattr("openprogram.state.config.write_config", _write)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", _read)
+    monkeypatch.setattr("openprogram.state.user.config.write_config", _write)
     monkeypatch.setattr(last_used, "_newest_session_model", lambda: None)
     monkeypatch.setattr(last_used, "_release_default_agent_model", lambda: None)
     return p

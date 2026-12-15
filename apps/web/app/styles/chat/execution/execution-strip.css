@@ -125,27 +125,46 @@
 /* The 18px pill would sink with the baseline; centred on the line like
    the chevron. */
 .tl-diff { flex: none; align-self: center; }
-/* 流式进行中：折叠摘要小字的扫光 shimmer = "正在思考/运行"。
-   渐变裁剪文字实现，明暗主题都跟随文字变量。 */
-.tl-label-shimmer {
-  background: linear-gradient(
-    90deg,
-    var(--text-muted) 35%,
-    var(--text-primary) 50%,
-    var(--text-muted) 65%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: tlShimmer 1.8s linear infinite;
+/* 流式进行中：折叠摘要小字的扫光 shimmer = "正在思考/运行"
+   (shimmer-text.tsx)。明暗主题都跟随文字变量。
+   Light 0.3 of the label wide to each side of its peak travels two label
+   widths in 0.9 s. A gradient moving under clipped text drew that on the
+   main thread at every frame. Here each copy of the text is masked to the
+   stretch around its place (--at, 0 to 1), and its opacity rises and falls
+   as the peak passes (--pass, its easing); added together, neighbours give the light between
+   them. */
+.tl-label-shimmer.tl-label-shimmer {
+  position: relative;
+  color: var(--text-muted);
 }
+.tl-shimmer-light {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  color: var(--text-primary);
+  pointer-events: none;
+}
+.tl-shimmer-light > i {
+  --reach: calc(100% / 12);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  mix-blend-mode: plus-lighter;
+  opacity: 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent calc(var(--at) * 100% - var(--reach)), #000 calc(var(--at) * 100%), transparent calc(var(--at) * 100% + var(--reach)));
+  mask-image: linear-gradient(90deg, transparent calc(var(--at) * 100% - var(--reach)), #000 calc(var(--at) * 100%), transparent calc(var(--at) * 100% + var(--reach)));
+  animation: tlShimmer 0.9s var(--pass, linear) -0.585s infinite;
+}
+.tl-shimmer-light > i::before { content: attr(data-text); }
 @keyframes tlShimmer {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 /* 新步骤行淡入下滑：流式中往底部拼接新行时不突兀。 */
-.tl-step { animation: tlStepIn 0.22s ease both; }
+.tl-step-new { animation: tlStepIn 0.22s ease both; }
 @keyframes tlStepIn {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
@@ -226,26 +245,30 @@
   filter: none;
   opacity: 1;
 }
-/* Running: a conic sweep orbits the tile. */
-.tl-step-icon.is-running::after {
-  content: "";
+/* Running: a conic sweep orbits the tile. The span is the ring, masked and
+   still; the sweep inside it turns by transform, which the compositor runs
+   alone. Turning the gradient's own angle drew it on the main thread at
+   every frame. Half again the ring's size, the sweep covers its corners at
+   every angle. */
+.tl-step-orbit {
   position: absolute;
   inset: -2px;
   border-radius: var(--radius-md);
   padding: 1.5px;
-  background: conic-gradient(from var(--tl-angle, 0deg), transparent 0 65%, var(--tone) 100%);
+  overflow: hidden;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  animation: tlOrbit 1.1s linear infinite;
   pointer-events: none;
 }
-@property --tl-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
+.tl-step-orbit::before {
+  content: "";
+  position: absolute;
+  inset: -25%;
+  background: conic-gradient(transparent 0 65%, var(--tone) 100%);
+  animation: tlOrbit 1.1s linear infinite;
 }
-@keyframes tlOrbit { to { --tl-angle: 360deg; } }
+@keyframes tlOrbit { to { transform: rotate(360deg); } }
 
 .tl-step-title {
   flex: 0 1 auto;

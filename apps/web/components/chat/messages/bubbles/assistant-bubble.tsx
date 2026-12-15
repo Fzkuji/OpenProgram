@@ -27,6 +27,7 @@ import { useMachines } from "@/lib/machines/store";
 import { AttachCard } from "../cards/attach-card";
 import { RetryStep, RetryStrip, RetryTag } from "../execution/retry-status";
 import { CredentialNotices } from "../execution/credential-notice";
+import { BackgroundExitStep } from "../execution/background-exit-step";
 import {
   ExecutionStrip,
   FunctionStep,
@@ -54,7 +55,7 @@ import { useRowTasks } from "@/lib/chat/transcript/use-row-tasks";
 import { shouldRenderTurnFiles } from "../turn-files/turn-files-presentation";
 import { AssistantFileCards, sentFilePath } from "../attachments/assistant-file-cards";
 import { ProseFileLinks } from "./prose-file-links";
-import { parseAttachments } from "../attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { ThinkingStatus } from "../execution/thinking-status";
 import { UserBubble } from "./user-bubble";
 import { PendingSteers } from "./pending-steers";
@@ -323,9 +324,11 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   const rewindOffered = useRewindOffered(bubbleSessionId, msg.errorReason);
   // A failed reply the reader has already answered with a newer message:
   // its error says nothing they still act on, so the card is not drawn.
-  const answered = useSessionStore((s) => msg.status === "error" && !embedded && !!bubbleView
+  // `followed`: any reply the reader has sent a newer message after.
+  const followed = useSessionStore((s) => !embedded && !!bubbleView
     && !isLastPrompt(s.messageOrder?.[bubbleView], selectViewRows(bubbleView)(s), ownMsg.id)
     && !!s.messageOrder?.[bubbleView]?.includes(ownMsg.id));
+  const answered = msg.status === "error" && followed;
   const quotaCause = msg.status === "error" && msg.errorCause?.cause === "quota_exhausted" ? msg.errorCause : null;
   const { text } = useTranslation();
   const stoppedAs = !msg.goalVerification && isStopped(msg.status) ? msg.status : undefined;
@@ -383,9 +386,10 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // Screen readers announce the agent that wrote the reply; nothing is drawn.
   const namedAgent = msg.agentId && msg.agentId !== "main" ? msg.agentId : null;
   const sender = namedAgent ?? text("Assistant", "助手");
-  // Nothing but that error: the row is left out, so the two messages follow
-  // one another.
-  if (answered && !hasContent && !tools.length && !msg.blocks?.length
+  // Nothing but that error, or a stop before any output: the row is left
+  // out, so the two messages follow one another. The reader's own stop is
+  // never noted, so a reply they stopped before any output leaves no row.
+  if ((answered || stoppedAs === "cancelled" || (stoppedAs && followed)) && !hasContent && !tools.length && !msg.blocks?.length
       && !msg.attachCards?.length && !msg.callRoots?.length) return null;
   return (
     <div
@@ -406,6 +410,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
         <ProseFileLinks sessionId={bubbleSessionId} settled={!streaming}>
         <div className="chat-stream-body">
           <StepExpansionScope view={viewKey ?? bubbleSessionId} row={msg.id}>
+          <BackgroundExitStep reply={msg} viewKey={bubbleView} sessionId={bubbleSessionId} />
           <CredentialNotices notices={msg.credentialNotices} />
           {effBlocks ? (
             (() => {
@@ -551,6 +556,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                       active={activeExecution}
                       endedAt={replyEndedAt}
                       last={part === lastTask}
+                      answered={followed}
                       agentsRunning={cardsOf(part.items).some((card) => isAgentRunning(card.attach?.status))}
                       earlierAnchor={tasks.earlierAnchor[part.segment.taskId]}
                       renderItem={workNode}
@@ -660,12 +666,13 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               </Suspense>
             ) : plain;
           })() : null}
-          {stoppedAs && !stopTagged ? (
+          {/* The reader's own stop needs no note: they know they stopped it.
+              An interruption they did not cause is noted until they send a
+              newer message, like an answered failure. */}
+          {stoppedAs === "interrupted" && !stopTagged && !followed ? (
             <div className="turn-stopped-note" role="status">
               <Square size={14} aria-hidden="true" />
-              {stoppedAs === "cancelled"
-                ? text("You stopped this reply.", "你停止了这次回复。")
-                : text("This reply was interrupted.", "这次回复被中断了。")}
+              {text("This reply was interrupted.", "这次回复被中断了。")}
             </div>
           ) : null}
           {streaming && !embedded && bubbleSessionId && msg.id

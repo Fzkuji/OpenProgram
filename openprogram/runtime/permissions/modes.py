@@ -18,13 +18,26 @@ VALID_PERMISSION = {"ask", "acceptEdits", "plan", "auto", "bypass"}
 # ``tools.default_permission_mode`` sets one: Auto mode.
 # The Web composer shows the same default (use-permission-mode.ts).
 DEFAULT_PERMISSION = "auto"
+
+
+def auto_review_by_model() -> bool:
+    """Whether Auto has a model review the calls its rules do not settle
+    (``tools.auto_mode_review`` = ``model``). The default, ``rules``, makes no
+    model call: fixed rules decide, as in Codex (what stays inside the workspace
+    and the sandbox runs; a known-dangerous command or a write outside asks) and
+    OpenCode (allow by default, ask for an outside directory)."""
+    try:
+        from openprogram.state.settings import setting_value
+        return setting_value("tools.auto_mode_review") == "model"
+    except Exception:  # noqa: BLE001 - settings unreadable: the default
+        return False
 _PERMISSION_BY_LOWER = {m.lower(): m for m in VALID_PERMISSION}
 
 
 def global_default_permission() -> str:
     """Instance-wide default permission mode from ``tools.default_permission_mode``, else ``DEFAULT_PERMISSION``."""
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         cfg = read_config() or {}
         tools_cfg = cfg.get("tools") if isinstance(cfg, dict) else None
         raw = tools_cfg.get("default_permission_mode") if isinstance(tools_cfg, dict) else None

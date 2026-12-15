@@ -874,6 +874,18 @@ async def stream_simple(
         yield EventError(type="error", reason=stop, error=error_msg)
 
 
+def _gemini_api_base_url() -> tuple[str, str]:
+    """The Gemini API base URL google-genai picks for an API key on its own
+    (GOOGLE_GEMINI_BASE_URL when set, else the public endpoint), and its origin."""
+    from openprogram.host.security.url_policy import normalize_origin
+
+    base_url = (
+        os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip()
+        or "https://generativelanguage.googleapis.com"
+    )
+    return base_url, normalize_origin(base_url)
+
+
 async def open_gemini_live_session(
     model_id: str = "gemini-2.5-flash-native-audio-preview-12-2025",
     *,
@@ -883,8 +895,19 @@ async def open_gemini_live_session(
     """Open an async Gemini Live bidirectional multimodal session context manager."""
     from google import genai
 
+    from openprogram.host.security.url_policy import OwnerURLException
+    from openprogram.models.providers.http_transport.http_client import build_google_http_options
+
     eff_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    client = genai.Client(api_key=eff_key, http_options={"api_version": "v1alpha"})
+    base_url, origin = _gemini_api_base_url()
+    # The SDK's HTTP calls go through the managed clients; the Live session
+    # itself is a websocket to the same base URL, outside them.
+    http_options = build_google_http_options(
+        origin, owner_exception=OwnerURLException(consumer="provider.google.sdk", origin=origin)
+    )
+    http_options.base_url = base_url
+    http_options.api_version = "v1alpha"
+    client = genai.Client(api_key=eff_key, http_options=http_options)
     live_cfg = dict(config or {"response_modalities": ["AUDIO"]})
     return client.aio.live.connect(model=model_id, config=live_cfg)
 
@@ -901,8 +924,16 @@ async def generate_veo_video(
     """Generate video with Google Veo via ``client.aio.models.generate_videos`` and bounded polling."""
     from google import genai
 
+    from openprogram.host.security.url_policy import OwnerURLException
+    from openprogram.models.providers.http_transport.http_client import build_google_http_options
+
     eff_key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    client = genai.Client(api_key=eff_key)
+    base_url, origin = _gemini_api_base_url()
+    http_options = build_google_http_options(
+        origin, owner_exception=OwnerURLException(consumer="provider.google.sdk", origin=origin)
+    )
+    http_options.base_url = base_url
+    client = genai.Client(api_key=eff_key, http_options=http_options)
     op = await client.aio.models.generate_videos(
         model=model_id,
         prompt=str(prompt),

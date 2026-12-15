@@ -150,6 +150,8 @@ does the same. A task is named by its title in the app (its registry name in bra
 | Ax / BoTorch, Optuna | Bayesian-optimisation experiment planning | 超参数搜索 (hparam_sweep) |
 | PaperSpine | Style and motivation learned from the author's own papers | 写作风格 (writing_style) |
 | SciWrite (Writing in the Sciences) | Manuscript critique by the course's rules | 写作风格 rules |
+| Best-Paper-Writing-Skill | Abstract and introduction written like CVPR/ICCV/NeurIPS award papers, with a checker against 55 of them | 顶会写法 (bestpaper_writing), the skill kept in `tasks/bestpaper/skill/` |
+| PESTO (arXiv 2612.15445) | Papers turned into research-decision questions with rubrics; a paper extended by 16 candidates per decision and one revision on the results | 论文决策题 (paper_decisions), 论文延伸 (paper_extension); its trained model is not public, any model can advise |
 | gpt_academic | Whole LaTeX paper translated and recompiled | 论文翻译 (paper_translate) |
 | PaperBanana, AutomaTikZ, TikZero, StarVector | Method illustrations, text to editable TikZ | 方法示意图 (method_diagram) |
 | Scicapenter | Caption writing help | 图表标题检查 (caption_check) |
@@ -236,7 +238,7 @@ does the same. A task is named by its title in the app (its registry name in bra
 | KnowMe Paper Radar, paper-radar, Papertrails, Agora, Symposium, rStation, ZeroThesis, ScholarStack, Hypothesis Prism | Paper radars, research canvases | 新工作排序, 新工作跟踪, 研究地图 |
 | Unglazed, ArXivMax, Flashpapers, paper2anything, academic-ppt-master, speaker, AutoDesign | Audio, slides and talks from papers | 播客与讲解视频, 海报与报告材料, 报告问答准备 |
 | Agentero, PaperRead, nodus, easyread, NeoRead, textfold, PaperForge, paper-xray, TeXbrain, Aldine, Papiers.ai, Panel, Oleafly, papilot, lattice | Paper reading and translation, LaTeX workspaces | 论文精读, 论文翻译, the project's Git repository, task conversations |
-| anti-defensive-writing, oral-paper-skill, SciPilot, ieee-skills, Best-Paper-Writing, PaperPush, Paper-Rebuttal-Tips, Athena academic page | Writing style, submission packaging, rebuttal tips, academic pages | 写作风格, 论文校对, 投稿表单信息, 投稿前检查, 审稿回复, 论文列表 |
+| anti-defensive-writing, oral-paper-skill, SciPilot, ieee-skills, PaperPush, Paper-Rebuttal-Tips, Athena academic page | Writing style, submission packaging, rebuttal tips, academic pages | 写作风格, 论文校对, 投稿表单信息, 投稿前检查, 审稿回复, 论文列表 |
 | EvoMap AutoResearch, SoL-Pi, spark-to-paper, Light-Science, Draftpaper_loop, Argus, Polaris, ScienceBuddy, ResearchPilot, ai4s-skills, openJiuwen ScienceDiscovery, AI-Scientist-v3 | End-to-end research agents | the task list |
 
 ## How the list was made

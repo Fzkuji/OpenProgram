@@ -14,6 +14,9 @@ from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.runtime.execution import ExecutionStore
 from tests.component.agent.test_production_driver._support import _admitted
 
+# These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
+pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
+
 
 @pytest.fixture
 def automatic(tmp_path, monkeypatch):

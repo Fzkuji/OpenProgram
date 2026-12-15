@@ -79,7 +79,7 @@ def _close_whole_session(session_row: dict, *, cur: str, stop_only: bool) -> str
     title = str(session_row.get("title") or "").strip() or target_sid
     if cur and target_sid == cur:
         return (
-            "[close_agent refused] cannot close your own session — pass a child "
+            "[close_agent error] cannot close your own session — pass a child "
             "branch address or execution_id instead."
         )
     try:
@@ -147,7 +147,7 @@ def _close_agent_impl(target: str, reason: str = "", stop_only: bool = False) ->
         if stop_only:
             if cur and target_sid == cur:
                 return (
-                    "[close_agent refused] stop_only on your own session requires "
+                    "[close_agent error] stop_only on your own session requires "
                     "an execution_id."
                 )
             try:

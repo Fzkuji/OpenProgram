@@ -159,7 +159,7 @@ def memory_override(mode: str) -> dict | None:
 
 
 def _write_rooms(platform: str, account_id: str, rooms: dict) -> None:
-    from openprogram.state.private_files import _private_atomic_write
+    from openprogram.state.files.private import _private_atomic_write
     from openprogram.state.paths import get_state_dir
 
     payload = json.dumps(rooms, indent=2, sort_keys=True).encode("utf-8")
@@ -173,7 +173,7 @@ def _write_rooms(platform: str, account_id: str, rooms: dict) -> None:
 @contextmanager
 def _rooms_file_lock(platform: str, account_id: str):
     """Held across a read-modify-write: the CLI and the worker both write rooms.json."""
-    from openprogram.state.private_files import _private_file_lock
+    from openprogram.state.files.private import _private_file_lock
     from openprogram.state.paths import get_state_dir
 
     with _private_file_lock(_rooms_path(platform, account_id), root=get_state_dir(), timeout=10):

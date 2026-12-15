@@ -9,7 +9,7 @@ Why this exists: the chat-path / forced-tool-call wrapper used to run
 the tool body on the worker's own thread. Canonical execution cancellation
 can mark
 the session cancelled and the Agent method pre-invocation hook
-would eventually raise CancelledError — but only at the *next* hook
+would eventually raise Cancelled — but only at the *next* hook
 point, which for an agent in the middle of a vision call could be
 800–1500ms away. Users compared this to Claude Code's instant stop
 and asked for the same UX.

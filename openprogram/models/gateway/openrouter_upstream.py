@@ -99,7 +99,7 @@ def set_model_upstream(ref: str, slug: Any) -> dict[str, str]:
     if slug and not picks_upstream(provider):
         raise UpstreamError(f"{provider} is not OpenRouter: only a model of a provider at openrouter.ai can be "
                             "sent to one of its providers")
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def change(cfg: dict[str, Any]) -> None:
         pcfg = cfg.setdefault("providers", {}).setdefault(provider, {})

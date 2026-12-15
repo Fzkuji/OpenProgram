@@ -233,6 +233,32 @@ def _turn_records(messages: list[Any]) -> list[dict[str, Any]]:
     return records
 
 
+
+def _least_reasoning(model: Any) -> str:
+    """The least reasoning this model can be asked for.
+
+    ``"off"`` where the model can say so (an off value on the wire) or
+    reasons only when asked (Claude: no thinking field, no thinking).
+    Elsewhere ``"off"`` sends nothing and the model runs at its own default,
+    high on several: measured, such models spent four to eight output tokens
+    thinking for each one they wrote. They are asked for their lowest level
+    instead (``"minimal"`` is clamped to the nearest one a model has).
+    """
+    if not getattr(model, "reasoning", False):
+        return "off"
+    from openprogram.models.providers.settings.thinking_spec import off_wire_value
+
+    model_id = str(getattr(model, "id", "") or "")
+    api = getattr(model, "api", None)
+    try:
+        if off_wire_value(getattr(model, "provider", ""), model_id, api) is not None:
+            return "off"
+    except Exception:  # noqa: BLE001 - an unreadable spec keeps the old request
+        return "off"
+    if api == "anthropic-messages" and "claude" in model_id.lower():
+        return "off"
+    return "minimal"
+
 class OpenProgramAgent:
     """Run a detached AgentSession on the model asked for (the setting, or
     the conversation's own), else the last used one, else the default
@@ -322,7 +348,7 @@ class OpenProgramAgent:
             self.model,
             tools=[_native_tool(tool) for tool in tools or []],
             system_prompt=system_prompt,
-            thinking_level="off",
+            thinking_level=_least_reasoning(self.model),
             max_iterations=max_turns,
             stream_fn=self._stream_fn,
         )

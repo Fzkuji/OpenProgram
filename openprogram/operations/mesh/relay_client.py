@@ -752,7 +752,7 @@ def publish_active_relays_to_crdt(store: Any, relay_urls: list[str] | tuple[str,
             continue
         seen.add(clean_origin)
         payload = json.dumps({"relay_url": clean_origin, "active": True, "ts": time.time()}, separators=(",", ":"))
-        store.crdt_put(_RELAY_CRDT_NS, clean_origin, payload)
+        store.put_crdt(_RELAY_CRDT_NS, clean_origin, payload)
         published += 1
         if published >= 8:
             break
@@ -782,10 +782,10 @@ def discover_gossiped_relays(store: Any) -> list[dict[str, Any]]:
     """Return validated, RTT-ranked relay endpoints discovered via peer CRDT gossip."""
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for idx, entry in enumerate(store.crdt_list(_RELAY_CRDT_NS)):
-        if entry.get("deleted"):
+    for idx, entry in enumerate(store.list_crdt(_RELAY_CRDT_NS)):
+        if entry.deleted:
             continue
-        raw_val = entry.get("value")
+        raw_val = entry.value
         if not isinstance(raw_val, str) or not raw_val.strip():
             continue
         try:

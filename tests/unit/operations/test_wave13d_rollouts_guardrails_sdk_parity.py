@@ -395,53 +395,53 @@ def test_wave13d_routes_rbac_and_sdk_v2_full_parity(tmp_path, monkeypatch):
 
             # 1) Files & Batches
             jsonl = '{"custom_id": "r1", "method": "POST", "url": "/v1/responses", "body": {"input": "hi"}}\n'
-            f_created = await sdk.upload_file("batch.jsonl", content=jsonl, purpose="batch")
+            f_created = await sdk.files.upload("batch.jsonl", content=jsonl, purpose="batch")
             fid = f_created["id"]
-            assert (await sdk.get_file(fid))["filename"] == "batch.jsonl"
-            assert any(item["id"] == fid for item in (await sdk.list_files(purpose="batch"))["data"])
-            assert "custom_id" in str(await sdk.get_file_content(fid))
+            assert (await sdk.files.get(fid))["filename"] == "batch.jsonl"
+            assert any(item["id"] == fid for item in (await sdk.files.list(purpose="batch"))["data"])
+            assert "custom_id" in str(await sdk.files.get_content(fid))
 
-            b_res = await sdk.create_batch(fid, "/v1/responses", execute_immediately=True)
+            b_res = await sdk.batches.create(fid, "/v1/responses", execute_immediately=True)
             assert b_res["status"] == "completed"
-            assert any(item["id"] == b_res["id"] for item in (await sdk.list_batches())["data"])
-            assert (await sdk.get_batch(b_res["id"]))["id"] == b_res["id"]
-            b_queued = await sdk.create_batch(fid, "/v1/responses", execute_immediately=False)
-            assert (await sdk.cancel_batch(b_queued["id"]))["status"] in {"cancelling", "cancelled"}
-            assert (await sdk.delete_file(fid))["deleted"] is True
+            assert any(item["id"] == b_res["id"] for item in (await sdk.batches.list())["data"])
+            assert (await sdk.batches.get(b_res["id"]))["id"] == b_res["id"]
+            b_queued = await sdk.batches.create(fid, "/v1/responses", execute_immediately=False)
+            assert (await sdk.batches.cancel(b_queued["id"]))["status"] in {"cancelling", "cancelled"}
+            assert (await sdk.files.delete(fid))["deleted"] is True
 
             # 2) Sandboxes + CoW + Egress + PR Watchdog
-            sb = (await sdk.create_sandbox(allowed_domains=["pypi.org"], ttl_s=600.0))["sandbox"]
+            sb = (await sdk.sandboxes.create(allowed_domains=["pypi.org"], ttl_s=600.0))["sandbox"]
             sid = sb["sandbox_id"]
-            assert (await sdk.get_sandbox(sid))["sandbox"]["sandbox_id"] == sid
-            assert any(s["sandbox_id"] == sid for s in (await sdk.list_sandboxes())["sandboxes"])
-            exec_res = await sdk.exec_sandbox(sid, "echo sdk-sandbox-ok")
+            assert (await sdk.sandboxes.get(sid))["sandbox"]["sandbox_id"] == sid
+            assert any(s["sandbox_id"] == sid for s in (await sdk.sandboxes.list())["sandboxes"])
+            exec_res = await sdk.sandboxes.exec(sid, "echo sdk-sandbox-ok")
             assert exec_res["exit_code"] == 0
             assert "sdk-sandbox-ok" in exec_res["stdout"]
-            snap = (await sdk.snapshot_sandbox(sid, label="v1"))["snapshot"]
-            assert any(s["snapshot_id"] == snap["snapshot_id"] for s in (await sdk.list_sandbox_snapshots(sid))["snapshots"])
-            forked = (await sdk.fork_sandbox(sid, snapshot_id=snap["snapshot_id"]))["sandbox"]
+            snap = (await sdk.sandboxes.snapshot(sid, label="v1"))["snapshot"]
+            assert any(s["snapshot_id"] == snap["snapshot_id"] for s in (await sdk.sandboxes.list_snapshots(sid))["snapshots"])
+            forked = (await sdk.sandboxes.fork(sid, snapshot_id=snap["snapshot_id"]))["sandbox"]
             assert forked["sandbox_id"] != sid
-            eg_ok = await sdk.check_sandbox_egress(sid, "pypi.org", port=443, resolved_ips=["151.101.0.223"])
+            eg_ok = await sdk.sandboxes.check_egress(sid, "pypi.org", port=443, resolved_ips=["151.101.0.223"])
             assert eg_ok["decision"]["allowed"] is True
-            eg_no = await sdk.check_sandbox_egress(sid, "169.254.169.254", port=80)
+            eg_no = await sdk.sandboxes.check_egress(sid, "169.254.169.254", port=80)
             assert eg_no["decision"]["allowed"] is False
-            assert (await sdk.delete_sandbox(forked["sandbox_id"]))["deleted"] is True
-            assert (await sdk.delete_sandbox(sid))["deleted"] is True
+            assert (await sdk.sandboxes.delete(forked["sandbox_id"]))["deleted"] is True
+            assert (await sdk.sandboxes.delete(sid))["deleted"] is True
 
             repo_dir = tmp_path / "repo"
             repo_dir.mkdir(exist_ok=True)
-            wd = (await sdk.create_pr_watchdog_run(str(repo_dir), "feat/sdk", pr_number=17))["run"]
+            wd = (await sdk.watchdog_runs.create(str(repo_dir), "feat/sdk", pr_number=17))["run"]
             rid = wd["run_id"]
-            assert any(r["run_id"] == rid for r in (await sdk.list_pr_watchdog_runs())["runs"])
-            assert (await sdk.get_pr_watchdog_run(rid))["run"]["run_id"] == rid
-            ev_wd = (await sdk.evaluate_pr_watchdog_run(rid))["run"]
+            assert any(r["run_id"] == rid for r in (await sdk.watchdog_runs.list())["runs"])
+            assert (await sdk.watchdog_runs.get(rid))["run"]["run_id"] == rid
+            ev_wd = (await sdk.watchdog_runs.evaluate(rid))["run"]
             assert ev_wd["run_id"] == rid
 
             # 3) Routing health, Prompt Rollouts, Guardrails, SAML
-            rh = await sdk.routing_health()
+            rh = await sdk.routing.get_health()
             assert "routes" in rh and "summary" in rh
 
-            r_set = await sdk.set_prompt_rollout(
+            r_set = await sdk.prompts.set_rollout(
                 "sys-prompt",
                 baseline_version=1,
                 canary_version=2,
@@ -451,16 +451,16 @@ def test_wave13d_routes_rbac_and_sdk_v2_full_parity(tmp_path, monkeypatch):
                 workspace_id="ws-sdk",
             )
             assert r_set["rollout"]["canary_version"] == 2
-            assert (await sdk.get_prompt_rollout("sys-prompt", workspace_id="ws-sdk"))["rollout"]["canary_percent"] == 100
-            resolved = await sdk.resolve_prompt("sys-prompt", sticky_key="s1", workspace_id="ws-sdk")
+            assert (await sdk.prompts.get_rollout("sys-prompt", workspace_id="ws-sdk"))["rollout"]["canary_percent"] == 100
+            resolved = await sdk.prompts.resolve("sys-prompt", sticky_key="s1", workspace_id="ws-sdk")
             assert resolved["version"] == 2
-            rolled = await sdk.evaluate_prompt_rollout(
+            rolled = await sdk.prompts.evaluate_rollout(
                 "sys-prompt", version=2, ok=False, latency_ms=50.0, workspace_id="ws-sdk"
             )
             assert rolled["rolled_back"] is True
 
             gr = (
-                await sdk.evaluate_guardrails(
+                await sdk.evals.guardrails.evaluate(
                     '{"ok": true}',
                     mode="enforce",
                     rules={"json_schema": {"type": "object", "required": ["ok"]}},
@@ -469,10 +469,10 @@ def test_wave13d_routes_rbac_and_sdk_v2_full_parity(tmp_path, monkeypatch):
                 )
             )["report"]
             assert gr["passed"] is True
-            gs = (await sdk.guardrails_summary(workspace_id="ws-sdk"))["summary"]
+            gs = (await sdk.evals.guardrails.get_summary(workspace_id="ws-sdk"))["summary"]
             assert gs["total_evaluated"] == 1
 
-            saml_cfg = await sdk.configure_saml(
+            saml_cfg = await sdk.orgs.set_saml(
                 "acme-org",
                 {
                     "sp_entity_id": "https://sp.acme.test/metadata",
@@ -483,7 +483,7 @@ def test_wave13d_routes_rbac_and_sdk_v2_full_parity(tmp_path, monkeypatch):
                 },
             )
             assert saml_cfg["config"]["org_id"] == "acme-org"
-            assert (await sdk.get_saml_config("acme-org"))["config"]["idp_sso_url"] == "https://idp.acme.test/sso"
+            assert (await sdk.orgs.get_saml("acme-org"))["config"]["idp_sso_url"] == "https://idp.acme.test/sso"
 
         asyncio.run(_verify_async_and_rbac())
 
@@ -492,22 +492,22 @@ def test_wave13d_routes_rbac_and_sdk_v2_full_parity(tmp_path, monkeypatch):
         sync_conn = _ASGINativeConn(admin_token)
         monkeypatch.setattr(sync_sdk._client, "_connected", lambda: asyncio.sleep(0, result=sync_conn))
         try:
-            rh_sync = sync_sdk.routing_health()
+            rh_sync = sync_sdk.routing.get_health()
             assert "routes" in rh_sync
-            sf = sync_sdk.upload_file("sync.txt", content="hello sync", purpose="assistants")
-            assert sync_sdk.get_file(sf["id"])["filename"] == "sync.txt"
-            assert sync_sdk.delete_file(sf["id"])["deleted"] is True
+            sf = sync_sdk.files.upload("sync.txt", content="hello sync", purpose="assistants")
+            assert sync_sdk.files.get(sf["id"])["filename"] == "sync.txt"
+            assert sync_sdk.files.delete(sf["id"])["deleted"] is True
 
-            ssb = sync_sdk.create_sandbox(allowed_domains=["github.com"])["sandbox"]
-            assert sync_sdk.exec_sandbox(ssb["sandbox_id"], "echo sync-ok")["exit_code"] == 0
-            assert sync_sdk.check_sandbox_egress(ssb["sandbox_id"], "github.com")["decision"]["allowed"] is True
-            assert sync_sdk.delete_sandbox(ssb["sandbox_id"])["deleted"] is True
+            ssb = sync_sdk.sandboxes.create(allowed_domains=["github.com"])["sandbox"]
+            assert sync_sdk.sandboxes.exec(ssb["sandbox_id"], "echo sync-ok")["exit_code"] == 0
+            assert sync_sdk.sandboxes.check_egress(ssb["sandbox_id"], "github.com")["decision"]["allowed"] is True
+            assert sync_sdk.sandboxes.delete(ssb["sandbox_id"])["deleted"] is True
 
-            assert sync_sdk.set_prompt_rollout("sync-p", baseline_version=1, canary_version=2, canary_percent=10)["rollout"]["canary_percent"] == 10
-            assert sync_sdk.resolve_prompt("sync-p", sticky_key="u1")["version"] in {1, 2}
-            assert sync_sdk.evaluate_guardrails("safe text", rules={"secret_leak": True})["report"]["passed"] is True
-            assert sync_sdk.guardrails_summary()["summary"]["total_evaluated"] >= 1
-            assert sync_sdk.get_saml_config("acme-org")["config"]["org_id"] == "acme-org"
+            assert sync_sdk.prompts.set_rollout("sync-p", baseline_version=1, canary_version=2, canary_percent=10)["rollout"]["canary_percent"] == 10
+            assert sync_sdk.prompts.resolve("sync-p", sticky_key="u1")["version"] in {1, 2}
+            assert sync_sdk.evals.guardrails.evaluate("safe text", rules={"secret_leak": True})["report"]["passed"] is True
+            assert sync_sdk.evals.guardrails.get_summary()["summary"]["total_evaluated"] >= 1
+            assert sync_sdk.orgs.get_saml("acme-org")["config"]["org_id"] == "acme-org"
         finally:
             sync_sdk.close()
     finally:

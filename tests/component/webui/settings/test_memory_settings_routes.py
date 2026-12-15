@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 
 def test_enabled_model_listing_runs_outside_the_event_loop():
@@ -21,7 +21,7 @@ def test_enabled_model_listing_runs_outside_the_event_loop():
 def test_memory_settings_scope_skips_dynamic_provider_and_tool_rows(monkeypatch):
     from openprogram.interfaces.server.routes.settings.config import register
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     monkeypatch.setattr(
         "openprogram.models.providers.catalog.registry.check_providers",
         lambda: (_ for _ in ()).throw(
@@ -37,7 +37,7 @@ def test_memory_settings_scope_skips_dynamic_provider_and_tool_rows(monkeypatch)
     app = FastAPI()
     register(app)
 
-    response = TestClient(app).get("/api/settings?scope=memory")
+    response = owner_client(app).get("/api/settings?scope=memory")
 
     assert response.status_code == 200
     assert response.json()["settings"]
@@ -50,11 +50,11 @@ def test_memory_settings_scope_skips_dynamic_provider_and_tool_rows(monkeypatch)
 def test_editor_settings_scope_returns_only_the_editor_rows(monkeypatch):
     from openprogram.interfaces.server.routes.settings.config import register
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"editor": {"vim_mode": True}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"editor": {"vim_mode": True}})
     app = FastAPI()
     register(app)
 
-    response = TestClient(app).get("/api/settings?scope=editor")
+    response = owner_client(app).get("/api/settings?scope=editor")
 
     assert response.status_code == 200
     assert [(row["key"], row["value"]) for row in response.json()["settings"]] == [
@@ -84,12 +84,12 @@ def test_settings_route_rejects_unavailable_embedding_method(monkeypatch):
         lambda: saved.append(("validate", inside_worker)) or False,
     )
     monkeypatch.setattr(
-        "openprogram.state.config.update_config", lambda mutator: saved.append(mutator),
+        "openprogram.state.user.config.update_config", lambda mutator: saved.append(mutator),
     )
     app = FastAPI()
     register(app)
 
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/settings",
         json={"key": "memory.retrieval.method", "value": "hybrid"},
     )
@@ -110,12 +110,12 @@ def test_settings_route_accepts_agent_recall_without_embedding(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        "openprogram.state.config.update_config", lambda mutator: saved.append(mutator),
+        "openprogram.state.user.config.update_config", lambda mutator: saved.append(mutator),
     )
     app = FastAPI()
     register(app)
 
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/settings",
         json={"key": "memory.retrieval.method", "value": "agent"},
     )

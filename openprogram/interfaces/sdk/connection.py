@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
 
 from openprogram.interfaces.sdk.errors import (
     AuthenticationError,
@@ -37,6 +37,8 @@ _START_TIMEOUT_S = 60.0
 _START_POLL_S = 0.5
 # The last frame the Worker sends a new socket before it reads commands.
 _READY_FRAME = "worker_capabilities"
+#: The largest server-sent event :meth:`Connection.stream` takes, in bytes.
+DEFAULT_MAX_FRAME_BYTES = 1_048_576
 
 
 @dataclass(frozen=True)
@@ -388,23 +390,31 @@ class Connection:
             # closed socket's, already told to every listener.
             await asyncio.gather(self._reader, return_exceptions=True)
 
-    async def replay_execution(self, execution_id: str, *, after_sequence: int = 0) -> dict:
+    async def replay_execution(self, execution_id: str, *, after_sequence: int = 0,
+                               conversation_session_id: str | None = None) -> dict:
         """Fetch replayable events and snapshot for ``execution_id`` over HTTP."""
         encoded = urllib.parse.quote(execution_id, safe="")
-        seq = max(0, int(after_sequence))
-        result = await self.http("GET", f"/api/execution/{encoded}/events?after_sequence={seq}")
+        query = {"after_sequence": str(max(0, int(after_sequence)))}
+        if conversation_session_id:
+            query["conversation_session_id"] = conversation_session_id
+        result = await self.http("GET", f"/api/execution/{encoded}/events?{urllib.parse.urlencode(query)}")
         return result if isinstance(result, dict) else {}
 
     # -- HTTP ----------------------------------------------------------------
 
     async def http(self, method: str, path: str, body: dict | None = None) -> Any:
-        """One JSON request to the Worker's routes; a refusal raises :class:`RequestError`."""
-        return await asyncio.to_thread(self._http, method, path, body)
+        """One JSON request to the Worker's routes; a refusal raises :class:`RequestError`.
 
-    def _http(self, method: str, path: str, body: dict | None) -> Any:
+        The trace bound where it is called (``traceparent``) goes with it.
+        """
+        return await asyncio.to_thread(self._http, method, path, body, _traceparent())
+
+    def _http(self, method: str, path: str, body: dict | None, traceparent: str | None = None) -> Any:
         parsed = urllib.parse.urlsplit(self.endpoint.origin)
         headers = {"Accept": "application/json", "Authorization": f"Bearer {self.endpoint.token}",
                    "Host": parsed.netloc, "X-Forwarded-Proto": parsed.scheme}
+        if traceparent:
+            headers["traceparent"] = traceparent
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -434,6 +444,115 @@ class Connection:
                                payload=payload) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise ConnectionLost(f"cannot reach the Worker at {self.endpoint.origin}: {exc}") from exc
+
+    async def stream(self, path: str, *, params: Sequence[tuple[str, str]] = (),
+                     last_event_id: str | int | None = None, timeout_s: float | None = 300.0,
+                     max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES) -> AsyncIterator[dict[str, Any]]:
+        """The server-sent events of ``path``, each as ``{"id", "event", "data"}``.
+
+        ``data`` is parsed JSON when it is JSON. The stream ends when the
+        Worker closes it; past ``timeout_s`` seconds (None: no limit) it
+        raises :class:`TimeoutError`. ``last_event_id`` resumes after that event.
+        """
+        import httpx
+
+        headers = {"Accept": "text/event-stream", "Authorization": f"Bearer {self.endpoint.token}"}
+        traceparent = _traceparent()
+        if traceparent:
+            headers["traceparent"] = traceparent
+        if last_event_id is not None:
+            headers["Last-Event-ID"] = str(last_event_id)
+        limit = float(timeout_s) if timeout_s and timeout_s > 0 else None
+        deadline = time.monotonic() + limit if limit else None
+        parser = _EventStreamParser(max_frame_bytes=max_frame_bytes)
+        try:
+            async with httpx.AsyncClient(base_url=self.endpoint.origin, trust_env=False,
+                                         follow_redirects=False) as client:
+                async with client.stream("GET", path, headers=headers, params=list(params),
+                                         timeout=httpx.Timeout(None, connect=10.0, read=limit)) as resp:
+                    if resp.status_code >= 400:
+                        _raise_for_response(resp.status_code, await resp.aread())
+                    async for line in resp.aiter_lines():
+                        if deadline is not None and time.monotonic() > deadline:
+                            raise TimeoutError(f"the event stream ran past {timeout_s}s")
+                        frame = parser.feed(line)
+                        if frame is not None:
+                            yield frame
+                    tail = parser.flush()
+                    if tail is not None:
+                        yield tail
+        except httpx.ReadTimeout as exc:
+            raise TimeoutError(f"the event stream ran past {timeout_s}s") from exc
+        except httpx.TransportError as exc:
+            raise ConnectionLost(f"cannot reach the Worker at {self.endpoint.origin}: {exc}") from exc
+
+
+def _traceparent() -> str | None:
+    from openprogram.state.trace_context import current_traceparent
+
+    return current_traceparent()
+
+
+def _raise_for_response(status: int, raw: bytes) -> None:
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        payload: Any = json.loads(text) if text else {}
+    except ValueError:
+        payload = {"error": text[:512]}
+    if status in (401, 403):
+        raise AuthenticationError(f"the Worker refused the credential (HTTP {status})", code="unauthorized")
+    message = payload.get("error") if isinstance(payload, dict) else None
+    code = payload.get("code") if isinstance(payload, dict) else None
+    raise RequestError(str(message or f"HTTP {status}"), status=status, code=code, payload=payload)
+
+
+class _EventStreamParser:
+    """Server-sent event lines in, one frame per blank line out; an oversized frame raises."""
+
+    def __init__(self, *, max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES) -> None:
+        self._max = max(1024, int(max_frame_bytes))
+        self._reset()
+
+    def _reset(self) -> None:
+        self._id: str | None = None
+        self._event = "message"
+        self._data: list[str] = []
+        self._size = 0
+
+    def feed(self, line: str) -> dict[str, Any] | None:
+        clean = line.rstrip("\r\n")
+        if not clean:
+            return self.flush()
+        if clean.startswith(":"):
+            return None
+        self._size += len(clean.encode("utf-8"))
+        if self._size > self._max:
+            raise RequestError("a server-sent event exceeded max_frame_bytes", status=502,
+                               code="sse_frame_too_large")
+        field_name, _, value = clean.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if field_name == "id":
+            self._id = value.strip()
+        elif field_name == "event" and value.strip():
+            self._event = value.strip()
+        elif field_name == "data":
+            self._data.append(value)
+        return None
+
+    def flush(self) -> dict[str, Any] | None:
+        if not self._data and self._id is None and self._event == "message":
+            self._size = 0
+            return None
+        raw = "\n".join(self._data)
+        data: Any = raw
+        if raw:
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                data = raw
+        frame = {"id": self._id, "event": self._event, "data": data}
+        self._reset()
+        return frame
 
 
 def client_identity() -> dict[str, str]:

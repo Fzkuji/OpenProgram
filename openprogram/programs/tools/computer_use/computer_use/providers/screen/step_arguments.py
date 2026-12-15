@@ -31,7 +31,7 @@ class Policy:
 
 def _read_policy() -> Policy:
     from openprogram.runtime.agent.turns.request import get_turn_request
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     settings = read_config().get("computer_use") or {}
     listed = settings.get("refused_apps")
     refused = frozenset(str(item).strip().lower() for item in listed) if isinstance(listed, list) else frozenset()

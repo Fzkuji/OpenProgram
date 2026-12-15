@@ -636,8 +636,10 @@ def execute_local_file_op(
             rel_scope = str(target.relative_to(root_real)).replace("\\", "/") or "*"
         except ValueError:
             rel_scope = str(path or "*").strip() or "*"
+        # Write leases are keyed by the project's own id; the mesh id is
+        # ``node:project``, which no lease can carry.
         allowed_write, conflict = get_mesh_continuity_hub().check_resource_write_allowed(
-            proj["mesh_project_id"],
+            proj["project_id"],
             rel_scope,
             actor,
             fencing_token=eff_token,

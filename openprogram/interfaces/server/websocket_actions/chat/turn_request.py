@@ -223,6 +223,9 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
         text, recording_meta, recording_images = await asyncio.to_thread(
             _with_recording, text, cmd.get("recording"))
     if not text and not attachments:
+        # Answered, not dropped: the sender holds a pending bubble and a
+        # running indicator that only a reply to its send releases.
+        await _send_chat_error(ws, session_id, "empty_message", "The message was empty, so nothing was sent.")
         return None
     if not text and attachments:
         text = "(see attachment)"

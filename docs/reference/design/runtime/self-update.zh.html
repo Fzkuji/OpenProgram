@@ -354,6 +354,7 @@ writer=controller</pre>
 </tbody>
 </table>
 <p class="note"><code translate="no">bin/openprogram versions</code> 在任何版本启动前用 base 的 Python 运行 <code translate="no">bootstrap/versions.py</code>。<code translate="no">writer</code> 为 launcher、shell 或 bootstrap 的指针移动在下次健康启动时对账：旧 tip 存入 <code translate="no">undone</code>，<code translate="no">local</code> 和 <code translate="no">last_good</code> 指向运行中的版本。</p>
+<p class="note"><code translate="no">versions use</code> 切到更晚构建的版本时，原来的 <code translate="no">last_good</code> 成为 <code translate="no">previous_good</code>。<code translate="no">repo</code> 里没有该版本的提交时（从别的检出构建），<code translate="no">local</code> 不动，只更新指针。</p>
 
 <h2 id="retention">保留</h2>
 <dl class="pairs">

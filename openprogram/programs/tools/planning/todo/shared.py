@@ -50,6 +50,7 @@ the branch that was selected when it is first read.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from typing import Any, Optional
@@ -65,6 +66,20 @@ UNFINISHED = ("pending", "in_progress")
 
 #: A task title is cut to this many characters.
 MAX_TITLE = 40
+
+_ESCAPED_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def plain(value: Any) -> str:
+    """One line of what the model wrote, as people read it: runs of whitespace
+    become one space, and a character the model left as a literal ``\\uXXXX``
+    escape (seen with Chinese step names) is that character."""
+    text = _ESCAPED_RE.sub(lambda found: chr(int(found.group(1), 16)), str(value or ""))
+    try:
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16")  # join escaped surrogate pairs
+    except UnicodeError:
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return " ".join(text.split())
 
 #: Steps a task can be started with.
 MAX_STEPS = 7
@@ -471,6 +486,64 @@ def publish(session_id: str, changed: list[Optional[dict[str, Any]]], branch_id:
         _log.debug("todos broadcast failed session=%s", session_id, exc_info=True)
 
 
+def goal_task(session_id: str, task: dict[str, Any]) -> bool:
+    """Whether a task still belongs to a Goal: started under one that is
+    neither ended nor replaced. A Goal's turn ends whenever the model stops
+    calling tools, so its step stays in progress for the next turn; once the
+    Goal is cleared, finished or replaced no such turn comes, and the task
+    follows the rules of any other."""
+    goal_id = task.get("goal_id")
+    if not goal_id:
+        return False
+    try:
+        from openprogram.programs.tools.planning.goal.state import TERMINAL_STATUSES, load_goal
+        goal = load_goal(session_id)
+    except Exception:  # noqa: BLE001 - an unreadable Goal keeps the task as it was
+        return True
+    return bool(goal) and goal.get("goal_id") == goal_id and goal.get("status") not in TERMINAL_STATUSES
+
+
+#: A task whose replies a rewind took off the conversation's line. It is
+#: closed for everything that reads open tasks, and opens again when an undo
+#: puts one of its replies back on the line.
+REWOUND = "rewound"
+
+
+def follow_line(session_id: str, branch_id: Optional[str] = None) -> bool:
+    """Put the open tasks in step with the conversation's line after it moved
+    without a turn. Like Codex's plan, which is part of the history, a task
+    belongs to the replies that worked on it: a rewind to before all of them
+    puts it away, and its undo brings it back as it was. True when a task
+    changed."""
+    branch_id = branch_id or _selected_branch(session_id)
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        line = {str(row.get("id")) for row in default_db().get_branch(session_id) if row.get("id")}
+    except Exception:  # noqa: BLE001 - an unreadable line leaves the board as it is
+        _log.debug("todo board not reconciled session=%s", session_id, exc_info=True)
+        return False
+    with _lock:
+        tasks = load_tasks(session_id, branch_id)
+        plans = load_plans(session_id, branch_id)
+        changed = False
+        for task in tasks:
+            anchors = {str(p.get("anchor_id")) for p in plans if p.get("plan_id") == task.get("id")}
+            if not anchors:
+                continue
+            on_line = bool(anchors & line)
+            if task.get("status") == "open" and not on_line:
+                task["status"] = REWOUND
+                changed = True
+            elif task.get("status") == REWOUND and on_line:
+                task["status"] = "open"
+                changed = True
+        if changed:
+            save(session_id, load(session_id, branch_id), plans, tasks, branch_id)
+    if changed:
+        notify_goal(session_id)
+    return changed
+
+
 def turn_owner(session_id: str, scope: str, goal: Optional[dict[str, Any]],
                branch_id: Optional[str] = None) -> Optional[dict[str, str]]:
     """What a reply belongs to before it calls a task tool.
@@ -533,7 +606,7 @@ def close_at_turn_end(session_id: str, anchor: str, *, scope: str = "",
         todos = load(session_id, branch_id)
         steps = steps_of(todos, task_id)
         advanced = bool(task.get("advanced"))
-        of_goal = bool(task.get("goal_id"))
+        of_goal = goal_task(session_id, task)
         waiting = any(s.get("status") == "pending" for s in steps)
         if advanced and not waiting and (scope or not of_goal):
             for step in steps:
@@ -558,6 +631,46 @@ def close_at_turn_end(session_id: str, anchor: str, *, scope: str = "",
                 set_step(step, "dropped", anchor=anchor)
         save(session_id, todos, plans, tasks, branch_id)
         publish(session_id, [segment], branch_id)
+    notify_goal(session_id)
+    return segment
+
+
+def end_left_behind(session_id: str, anchor: str, *, branch_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Close the conversation's open task when a reply that ended normally
+    did not work on it.
+
+    A plan belongs to the turn that works on it (Codex shows the plan of the
+    turn; Claude Code's list is the one the model last wrote). A task carried
+    from an earlier reply that the next reply leaves alone is over: its
+    last segment says "not finished" at the step it reached, its open steps
+    are dropped, and nothing carries it into later turns. A Goal's task is
+    left for the Goal's next turn; a reply that did work on the task closes
+    it by :func:`close_at_turn_end` instead.
+    """
+    with _lock:
+        tasks = load_tasks(session_id, branch_id)
+        task = open_task(tasks, "")
+        if task is None or goal_task(session_id, task):
+            return None
+        task_id = str(task["id"])
+        plans = load_plans(session_id, branch_id)
+        own = [p for p in plans if p.get("plan_id") == task_id]
+        if not own or any(p.get("anchor_id") == anchor for p in own):
+            return None
+        last = own[-1]
+        if last.get("state") != "carried":
+            # A reply that was stopped or failed leaves its segment running:
+            # the task is taken up by what follows, not closed under it.
+            return None
+        todos = load(session_id, branch_id)
+        now = time.time()
+        task.update(status="displaced", ended_at=now, updated_at=now)
+        plans, segment = place_segment(session_id, todos, tasks, task_id, state="displaced",
+                                       anchor=str(last["anchor_id"]), actor="", plans=plans)
+        for step in unfinished(steps_of(todos, task_id)):
+            set_step(step, "dropped", anchor=str(last["anchor_id"]))
+        save(session_id, todos, plans, tasks, branch_id)
+        publish(session_id, [segment] if segment else [], branch_id)
     notify_goal(session_id)
     return segment
 

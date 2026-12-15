@@ -5,7 +5,7 @@ import base64
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.interfaces.server.remote_machines import links as remote_links
 from openprogram.interfaces.server.routes import projects as project_routes
@@ -28,7 +28,7 @@ def app_client(tmp_path, monkeypatch):
 
     app = FastAPI()
     project_routes.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_logo_capabilities_and_empty_logo_404(app_client, monkeypatch):
@@ -83,14 +83,15 @@ def test_generate_serve_batch_and_delete_project_logo(app_client, monkeypatch):
     assert body["project"]["logo_url"] == body["logo_url"]
     assert len(broadcasts) == 1
 
-    # Serving with matching version returns immutable cache headers and security headers.
+    # Serving returns the image with its security headers. A protected response
+    # is no-store whatever the route asks for: the owner middleware sets it.
     img = app_client.get(body["logo_url"])
     assert img.status_code == 200
     assert img.content == png_bytes
     assert img.headers["content-type"] == "image/png"
     assert img.headers["x-content-type-options"] == "nosniff"
     assert img.headers["content-security-policy"] == "sandbox"
-    assert "immutable" in img.headers["cache-control"]
+    assert img.headers["cache-control"] == "no-store"
 
     # WS project dict carries logo_url; remote_projects strips it.
     ws_dict = project_ws._project_dict(store.get_project("demo"))

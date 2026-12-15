@@ -49,19 +49,20 @@ with run_scope(trace_dir="./traces"):
         response_format=SUMMARY_SCHEMA,
     )
 # 异步代码：answer = await researcher.arun("Summarize the topic.")</code></pre>
-<p class="note">独立调用 <code translate="no">Agent</code> 会自动复用 <code translate="no">~/.openprogram</code> 已配置的 Provider，且<strong>默认不授予工具</strong>（<code translate="no">tools=[]</code>），除非你显式传入 <code translate="no">tools=[...]</code> 或 <code translate="no">toolset=</code>。普通调用不用手动构造 <code translate="no">Context</code>。</p>
+<p class="note">普通调用不用手动构造 <code translate="no">Context</code>。脚本里的调用用哪些 Provider 和工具、读什么写什么，见<a href="../../capabilities/agentic-programming/embedding-in-your-own-stack.zh.html">用 OpenProgram SDK 开发软件</a>。</p>
 
 <h2 id="primary-options">常用 <code translate="no">Agent</code> 选项</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">选项</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">instructions</code></th><td>该角色的系统指令</td></tr>
-<tr><th scope="row"><code translate="no">tools</code></th><td>普通 Python 函数或 <code translate="no">AgentTool</code> 列表（例如来自 <code translate="no">openprogram.mcp.connect</code>）。<code translate="no">[]</code> 表示不要工具；<code translate="no">None</code> 按宿主默认解析（独立脚本里默认为 0 个工具，除非显式传 <code translate="no">toolset="default"</code> 或 <code translate="no">"full"</code>）。</td></tr>
+<tr><th scope="row"><code translate="no">tools</code></th><td>工具集的名字（<code translate="no">"default"</code>、<code translate="no">"full"</code> 等），或者由已注册工具名、Python 函数和 <code translate="no">AgentTool</code>（例如来自 <code translate="no">openprogram.mcp.connect</code>）组成的列表。<code translate="no">[]</code> 表示不要工具；<code translate="no">None</code> 在脚本里是没有工具，在宿主里是宿主的默认工具集。<code translate="no">ChatAgent</code> 的回合会被保存，所以它的工具只能写名字。</td></tr>
 <tr><th scope="row"><code translate="no">on_stream</code></th><td>在 <code translate="no">Agent(..., on_stream=...)</code> 上配置回调 <code translate="no">fn(event: dict)</code>，实时接收 <code translate="no">{"type": "text", "text": ...}</code> 与工具事件</td></tr>
-<tr><th scope="row"><code translate="no">response_format</code></th><td>传入 <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code>（或 JSON Schema 字典）。默认 <code translate="no">fallback="auto"</code> 在未验证原生结构化输出的 Provider 上会严格抛出 <code translate="no">StructuredOutputUnsupportedError</code>；传入 <code translate="no">fallback="prompt"</code> 可通过提示词 Schema 约束与本地校验重试适配所有 Provider，传入 <code translate="no">fallback="none"</code> 则只允许原生输出。</td></tr>
+<tr><th scope="row"><code translate="no">response_format</code></th><td>传入 <code translate="no">JsonSchemaOutput(name=..., schema=..., fallback=...)</code>（或 JSON Schema 字典）。默认 <code translate="no">fallback="auto"</code> 在未验证原生结构化输出的 Provider 上会严格抛出 <code translate="no">StructuredOutputUnsupportedError</code>；传入 <code translate="no">fallback="prompt"</code> 可通过提示词 Schema 约束与本地校验重试适配所有 Provider，传入 <code translate="no">fallback="none"</code> 则只允许原生输出。也可以传 Pydantic 模型类，回复就是该类的实例。</td></tr>
 <tr><th scope="row"><code translate="no">context</code></th><td>实例级默认 <code translate="no">Context(...)</code>，会与单次调用的 <code translate="no">context=Context(...)</code> 合并</td></tr>
 <tr><th scope="row"><code translate="no">model</code>, <code translate="no">effort</code>, <code translate="no">runtime</code></th><td>模型/思考力度覆盖或显式 <code translate="no">Runtime</code>。工具执行选项见 <a href="runtime.zh.html">Runtime</a></td></tr>
-<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code></th><td>不带工具从 <code translate="no">options: dict[str, str]</code> 中选一个键，返回选中的选项 ID</td></tr>
+<tr><th scope="row"><code translate="no">role.choose(prompt, options)</code>、<code translate="no">await role.achoose(...)</code></th><td>不带工具从 <code translate="no">options: dict[str, str]</code> 中选一个键，返回选中的选项 ID</td></tr>
+<tr><th scope="row"><code translate="no">with cancel_scope(event):</code></th><td><code translate="no">event</code>（<code translate="no">threading.Event</code> 或 <code translate="no">asyncio.Event</code>）被 set 后，里面的调用在下一个检查点停下，抛出 <code translate="no">Cancelled</code>；自己的代码里调用 <code translate="no">check_cancelled()</code></td></tr>
 </tbody>
 </table>
 
@@ -109,7 +110,7 @@ with run_scope(trace_dir="./traces", session_id="research") as scope:
         context=Context({"previous": first}),
     )</code></pre>
 <ul>
-<li><code translate="no">trace_dir</code> 会把会话 DAG 写入对应目录；省略它（或传 <code translate="no">False</code>）则只复用 <code translate="no">Runtime</code>、不落盘。</li>
+<li><code translate="no">trace_dir</code> 会把会话 DAG 写入对应目录。省略时，设置了 <code translate="no">$OPENPROGRAM_TRACE_DIR</code> 就写到那里，否则写进外层作用域的存储，或者只留在内存里；传 <code translate="no">False</code> 只留在内存里。<code translate="no">True</code> 没有指明目录，会被拒绝。</li>
 <li>退出 <code translate="no">run_scope</code> 时会自动关闭由该作用域创建的 <code translate="no">Runtime</code> 和存储句柄。</li>
 </ul>
 
@@ -321,7 +322,7 @@ report = _example_agent.report</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">名称</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">Agent.run_turn(request, *, context=None, on_event=None, cancel_event=None, execution_context=None)</code></th><td>返回 <code translate="no">TurnResult</code>。全新回合之前应用实例配置。<code translate="no">TurnRequest</code> 和 <code translate="no">TurnResult</code> 从 <code translate="no">openprogram</code> 导入。</td></tr>
+<tr><th scope="row"><code translate="no">ChatAgent.run_turn(request, *, context=None, on_event=None, cancel_event=None, execution_context=None)</code></th><td>返回 <code translate="no">TurnResult</code>。全新回合之前应用实例配置。<code translate="no">ChatAgent</code>、<code translate="no">TurnRequest</code> 和 <code translate="no">TurnResult</code> 从 <code translate="no">openprogram.runtime.conversation</code> 导入。<code translate="no">Agent</code> 上的同名方法已弃用，2.0 移除。</td></tr>
 <tr><th scope="row"><code translate="no">arun_turn(request, **options)</code></th><td>同上，异步，支持协作式取消</td></tr>
 <tr><th scope="row"><code translate="no">resume_turn(continuation, **options)</code>, <code translate="no">aresume_turn(...)</code></th><td>复用检查点的请求，不重复准入</td></tr>
 <tr><th scope="row"><code translate="no">Context.for_session(store, session_id, head_id=, blocks=, providers=)</code></th><td>绑定持久 store 和分支。针对其他会话的请求被拒绝。<code translate="no">Context.session_id</code> 暴露图身份。</td></tr>

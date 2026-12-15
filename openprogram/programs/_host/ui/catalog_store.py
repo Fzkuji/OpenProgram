@@ -87,7 +87,7 @@ def write(rows: list[dict]) -> None:
 
 def update(mutate):
     """Run ``mutate`` on the catalog rows under the catalog lock."""
-    from openprogram.state.private_files import _private_file_lock
+    from openprogram.state.files.private import _private_file_lock
     with _lock, _private_file_lock(path(), root=paths.get_state_dir()):
         return mutate(_read())
 

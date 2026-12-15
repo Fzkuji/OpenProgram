@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.host._platform import filesystem
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 
 def _sharing_violation() -> PermissionError:

@@ -25,8 +25,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
+from openprogram.host.errors import OpenProgramError
 
-class UserDeclined(Exception):
+
+class UserDeclined(OpenProgramError):
     """用户主动拒绝回答（runtime.ask 抛出）。
 
     ``reason`` 是用户拒绝时写下的话（"先讨论"），没写则为空。
@@ -37,7 +39,7 @@ class UserDeclined(Exception):
         self.reason = reason
 
 
-class AskTimeout(Exception):
+class AskTimeout(OpenProgramError):
     """等待超时且没有 default（runtime.ask 抛出）。"""
 
 

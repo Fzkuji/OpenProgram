@@ -354,6 +354,7 @@ writer=controller</pre>
 </tbody>
 </table>
 <p class="note"><code translate="no">bin/openprogram versions</code> runs <code translate="no">bootstrap/versions.py</code> on the base's Python before any version starts. A pointer move with <code translate="no">writer</code> launcher, shell or bootstrap is reconciled at the next healthy start: old tip under <code translate="no">undone</code>, <code translate="no">local</code> and <code translate="no">last_good</code> to the running version.</p>
+<p class="note"><code translate="no">versions use</code> to a later build keeps the old <code translate="no">last_good</code> as <code translate="no">previous_good</code>. When <code translate="no">repo</code> lacks the version's commit (built from another checkout), <code translate="no">local</code> stays and only the pointer is updated.</p>
 
 <h2 id="retention">Retention</h2>
 <dl class="pairs">

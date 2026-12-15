@@ -118,7 +118,7 @@ def test_mcp_client_cancellation_stops_cooperative_command(tmp_path: Path) -> No
     server_script = tmp_path / "cancel_mcp_server.py"
     server_script.write_text(
         "import pathlib, time\n"
-        "from openprogram import CancelledError, check_cancelled\n"
+        "from openprogram import Cancelled, check_cancelled\n"
         "from openprogram.interfaces.sdk import App\n"
         "app = App('cancel_mcp')\n"
         "@app.command\n"
@@ -129,7 +129,7 @@ def test_mcp_client_cancellation_stops_cooperative_command(tmp_path: Path) -> No
         "        while True:\n"
         "            check_cancelled()\n"
         "            time.sleep(0.01)\n"
-        "    except CancelledError:\n"
+        "    except Cancelled:\n"
         "        pathlib.Path(marker_path).write_text('cancelled', encoding='utf-8')\n"
         "        raise\n"
         "if __name__ == '__main__':\n"

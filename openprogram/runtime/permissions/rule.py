@@ -536,7 +536,7 @@ def load_merged_rules(session_id: str, *, branch_id: str | None = None):
 
     # 全局层（最低）。配置缺失是常态；读到了内容却解析失败则抛错。
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         cfg = read_config()
     except Exception as exc:
         _log.debug("permission rules: global config unavailable: %s", exc)

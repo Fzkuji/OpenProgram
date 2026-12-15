@@ -67,7 +67,7 @@ def binary_path() -> Optional[str]:
     configured = os.environ.get("OPENPROGRAM_CODEX_BINARY")
     if not configured:
         try:
-            from openprogram.state.config import read_config_value
+            from openprogram.state.user.config import read_config_value
             harnesses = read_config_value("harnesses")
             if isinstance(harnesses, dict) and isinstance(harnesses.get("codex"), dict):
                 configured = harnesses["codex"].get("binary")

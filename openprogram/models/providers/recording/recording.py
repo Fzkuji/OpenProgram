@@ -418,7 +418,7 @@ def resolve_recording_selector(selector: str) -> Path:
 
 def activate_record_replay_from_config() -> str:
     """Install the configured process-wide mode after built-ins register."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.catalog.api_registry import configure_provider_transform
 
     config = user_config.read_config().get("record_replay", {})
@@ -569,7 +569,7 @@ def create_managed_recording(name: str | None = None) -> RecordingInfo:
 
 
 def _update_mode(mode: str, selector: str | None = None) -> dict[str, Any]:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     def mutate(config: dict[str, Any]) -> None:
         setting = config.setdefault("record_replay", {})
@@ -620,7 +620,7 @@ def _managed_root_resolved() -> Path:
 
 
 def _active_managed_id() -> str | None:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     setting = user_config.read_config().get("record_replay", {})
     if setting.get("mode") not in {"record", "replay"}:
@@ -765,7 +765,7 @@ def dispatch_recordings(args: Any) -> int:
     try:
         verb = args.recordings_verb
         if verb == "status":
-            from openprogram.state import config as user_config
+            from openprogram.state.user import config as user_config
             setting = user_config.read_config().get("record_replay", {})
             payload = {"mode": setting.get("mode", "off"), "file": setting.get("file", "")}
             _print_json(payload) if args.json else print(f"mode: {payload['mode']}\nfile: {payload['file'] or '-'}")

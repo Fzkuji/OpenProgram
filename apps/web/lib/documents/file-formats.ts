@@ -1,5 +1,5 @@
 /** Capabilities describe supported operations, never evidence of a valid file. */
-export type FilePreviewKind = "text" | "image" | "layered-image" | "pdf" | "audio" | "video" | "office" | "download";
+export type FilePreviewKind = "text" | "image" | "layered-image" | "pdf" | "audio" | "video" | "office" | "model3d" | "download";
 export type OfficeDocumentFormat = "docx" | "pptx" | "xlsx" | "odt" | "odp" | "ods";
 export interface OfficeCapability { format: OfficeDocumentFormat; editable: boolean; conversionRequired: boolean; }
 const textExtensions = new Set([
@@ -9,7 +9,7 @@ const textExtensions = new Set([
   "html", "htm", "xml", "sql", "log", "tex", "bib", "sty", "cls", "r", "rmd", "vue", "svelte", "astro",
   "php", "lua", "dart", "scala", "ex", "exs", "erl", "clj", "cljs", "hs", "ml", "fs", "zig", "nim",
   "proto", "graphql", "gql", "tf", "hcl", "nix", "env", "diff", "patch", "mmd", "mermaid", "ipynb",
-  "cmake", "gradle", "properties", "awk", "sed", "pl", "pm", "sol", "wgsl", "glsl",
+  "cmake", "gradle", "properties", "awk", "sed", "pl", "pm", "sol", "wgsl", "glsl", "canvas",
 ]);
 const textBasenames = new Set([
   "Dockerfile", "Makefile", "LICENSE", "README", ".gitignore", ".env", ".env.local", ".env.example",
@@ -27,6 +27,8 @@ const knownBinaryExtensions = new Set([
 export const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
 const audioExtensions = new Set(["mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac"]);
 const videoExtensions = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
+/** Kept in step with lib/model3d/model-formats.ts (a test checks it). */
+const modelExtensions = new Set(["glb", "gltf", "obj", "stl", "ply", "fbx", "3mf", "spz", "splat", "ksplat", "sog"]);
 const officeExtensions = new Set(["docx", "pptx", "xlsx", "odt", "odp", "ods"]);
 const legacyOfficeExtensions = new Set(["doc", "ppt", "xls"]);
 export function fileExtension(path: string): string {
@@ -45,6 +47,7 @@ export function fileCapabilities(path: string): { preview: FilePreviewKind; text
   else if (audioExtensions.has(ext)) preview = "audio";
   else if (videoExtensions.has(ext)) preview = "video";
   else if (officeExtensions.has(ext) || legacyOfficeExtensions.has(ext)) preview = "office";
+  else if (modelExtensions.has(ext)) preview = "model3d";
   return { preview, textEditable: preview === "text" };
 }
 
@@ -74,6 +77,11 @@ export function isMermaidPath(path: string): boolean {
 
 export function isLatexPath(path: string): boolean {
   return fileExtension(path) === "tex";
+}
+
+/** A workbench (工作台) is a JSON Canvas file, as Obsidian names them. */
+export function isWorkbenchPath(path: string): boolean {
+  return fileExtension(path) === "canvas";
 }
 
 export function isDiffPath(path: string): boolean {
@@ -121,7 +129,7 @@ export function officeCapability(path: string): OfficeCapability | null {
   return null;
 }
 
-export type RichTextFormat = "markdown" | "tabular" | "json" | "notebook" | "mermaid" | "latex" | "diff" | "html";
+export type RichTextFormat = "markdown" | "tabular" | "json" | "notebook" | "mermaid" | "latex" | "diff" | "html" | "workbench";
 export type VisualEditorKind = "svg" | "raster" | "pdf" | "office";
 
 export interface FileFormatDescriptor {
@@ -154,6 +162,7 @@ export function describeFileFormat(path: string): FileFormatDescriptor {
   else if (isLatexPath(path)) richFormat = "latex";
   else if (isDiffPath(path)) richFormat = "diff";
   else if (ext === "html" || ext === "htm") richFormat = "html";
+  else if (isWorkbenchPath(path)) richFormat = "workbench";
 
   let visualEditor: VisualEditorKind | null = null;
   if (isSvgPath(path)) visualEditor = "svg";

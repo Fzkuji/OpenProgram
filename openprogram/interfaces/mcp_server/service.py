@@ -91,7 +91,7 @@ class _CurrentCancelEvent(Protocol):
 
 
 def _default_config() -> Mapping[str, Any]:
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     return read_config()
 

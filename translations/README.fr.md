@@ -130,12 +130,14 @@ Voir [écrire des workflows](https://openprogram.io/docs/capabilities/workflows/
 
 ## Actualités
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Établis, ressources épinglées et barre d’aperçu partagée, SDK Python unifié avec formats Pydantic, interface plus fluide sur compositeur et précompilation de bytecode, redémarrages sécurisés lors des mises à jour complètes Desktop et traduction en ligne EN/ZH sur iOS.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Maillage P2P sans serveur QUIC/TURN/boîte aveugle, durcissement Windows Desktop & CLI, Postgres RLS et Redis HA d’entreprise, Gemini Live/Veo et GenAI OpenTelemetry + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Maillage P2P multi-ordinateurs sans serveur, exécution spéculative en streaming des outils, tunnelisation de serveurs de dev et proxy de capacités MCP distant sans secret.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Recherche unifiée CommandPalette, éléments épinglés dans la barre latérale, redémarrage immédiat pour les mises à jour intégrées, Auto Research reconstruit sur le SDK et TUI/CLI refondus.
 
 <details>
 <summary>Plus anciennes</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Recherche unifiée CommandPalette, éléments épinglés dans la barre latérale, redémarrage immédiat pour les mises à jour intégrées, Auto Research reconstruit sur le SDK et TUI/CLI refondus.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Mises à jour fiables sur place du shell de l’App, pont d’historique DMG, phases de préparation visibles et résolution unifiée du proxy système macOS/Windows.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — App iOS native basée sur Telegram, recherche de sessions SQLite FTS5, page Permissions unifiée et Tailscale intégré plus résilient.

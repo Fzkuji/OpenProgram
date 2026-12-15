@@ -74,7 +74,13 @@ def test_reused_ids_are_scoped_to_nearest_call_and_orphans_are_not_sent():
 
 def test_reused_cross_model_id_does_not_rewrite_same_model_result():
     history = [call("a", provider="foreign"), result("a"), call("a"), result("a")]
-    projected = transform_messages(history, model(), lambda key, *_: "normalized_" + key)
+
+    # Every call reaches the normalizer; like the adapters' sanitizers, this
+    # one changes only an ID the target cannot take (here, the foreign one's).
+    def normalize(key, _model, source):
+        return "normalized_" + key if source.provider == "foreign" else key
+
+    projected = transform_messages(history, model(), normalize)
     assert projected[0].content[1].id == projected[1].tool_call_id == "normalized_a"
     assert projected[2].content[1].id == projected[3].tool_call_id == "a"
 

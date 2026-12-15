@@ -83,6 +83,7 @@
 <tr><th scope="row">Element</th><td>With <code translate="no">element</code> (a ref, or <code translate="no">role</code> and <code translate="no">name</code>), a function script receives that element as its argument.</td></tr>
 <tr><th scope="row">Forms</th><td>A function script is called; any other script runs as a console runs it, parsed first as an expression, else as statements whose last value is the result, else (with <code translate="no">await</code>) as the body of an async function whose <code translate="no">return</code> is the result, so it runs once; a promise it returns gets 30 s (<code translate="no">SCRIPT_SECONDS</code>).</td></tr>
 <tr><th scope="row">Errors</th><td>A script that throws fails with <code translate="no">script_error</code> and the page's own message.</td></tr>
+<tr><th scope="row">Page navigates under the script</th><td>A redirect, or a "checking your browser" page passing, replaces the document the script ran on. The driver waits for the new document. A script that only reads runs once more there. One that can move or act on the page (location, click, submit, fetch) or that was given an element is not run again: it fails with <code translate="no">script_error</code> naming the page it is now on.</td></tr>
 <tr><th scope="row">Caps</th><td>Scripts are capped at 8000 characters and results at 20,000.</td></tr>
 </tbody>
 </table>

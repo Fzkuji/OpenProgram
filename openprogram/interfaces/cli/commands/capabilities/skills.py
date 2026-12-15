@@ -222,7 +222,7 @@ def _cmd_skills_doctor(override_dirs) -> int:
     source a name cannot repeat: it is the directory path."""
     from pathlib import Path as _Path
 
-    from openprogram.state.frontmatter import parse_frontmatter
+    from openprogram.state.files.frontmatter import parse_frontmatter
     from openprogram.extensions.skills.loader import _source_dirs
 
     if override_dirs:

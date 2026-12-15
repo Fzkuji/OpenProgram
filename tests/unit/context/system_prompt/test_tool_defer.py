@@ -121,7 +121,7 @@ def test_deferred_defaults_appear_in_catalog_line():
 
 def test_default_web_prompt_advertises_deferred_memory_tools(monkeypatch):
     """Ordinary chats can discover memory without paying for its schemas."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
 
     monkeypatch.setattr(user_config, "read_config", lambda: {})
@@ -142,7 +142,7 @@ def test_default_web_prompt_advertises_deferred_memory_tools(monkeypatch):
 
 
 def test_disabled_memory_backend_removes_default_memory_tools(monkeypatch):
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     monkeypatch.setattr(
         user_config, "read_config", lambda: {"memory": {"backend": "none"}},

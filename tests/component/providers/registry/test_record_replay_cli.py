@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from openprogram.state import paths
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 from openprogram.state.settings import _BY_KEY, set_setting
 from openprogram.models.providers.recording.recording import (
     RecordingManagementError,

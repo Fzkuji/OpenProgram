@@ -532,8 +532,12 @@ def _build_output_style(agent: Any) -> str:
 
     ``default`` (and an unknown style name) contributes nothing, so the
     prompt is byte-identical to what it was before styles existed."""
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        # The output style is the profile owner's choice for their chats.
+        return ""
     try:
-        from openprogram.state.output_style import style_text
+        from openprogram.state.user.output_style import style_text
         return style_text().strip()
     except Exception:
         _log.debug("output style unavailable", exc_info=True)
@@ -711,6 +715,12 @@ def _build_verified_facts_block(agent: Any) -> str:
 
 
 def _build_memory(agent: Any) -> str:
+    from openprogram.state.standalone import is_standalone_run
+
+    if is_standalone_run() and getattr(agent, "memory", None) is None:
+        # A script's Agent that names no memory gets none: the profile
+        # owner's personal memory is not the script's to read.
+        return ""
     mem_block = ""
     try:
         from openprogram.state.memory.policy import prompt_for_agent
@@ -912,9 +922,14 @@ def _build_plan_mode(agent: Any) -> str:
 
 def _build_capabilities(agent: Any) -> str:
     """What the agent can reach beyond its loaded tools: skills, the
-    Program recipe, and the deferred tools it can load by name."""
+    Program recipe, and the deferred tools it can load by name.
+
+    A script's run lists only its own tools: the installed skills and
+    Programs are the profile owner's."""
+    from openprogram.state.standalone import is_standalone_run
+    owned = () if is_standalone_run() else (_build_skills(agent), _build_programs(agent))
     parts = [part for part in (
-        _build_skills(agent), _build_programs(agent), _build_deferred_catalog(agent), _build_tool_sections(agent),
+        *owned, _build_deferred_catalog(agent), _build_tool_sections(agent),
     ) if part and part.strip()]
     return "\n\n".join(parts)
 

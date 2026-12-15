@@ -255,6 +255,26 @@ def test_a_move_by_versions_use_is_adopted_at_the_next_healthy_start(layout, lin
     assert undo.reconcile_manual_move(layout, "v2") is None
 
 
+def test_a_version_built_from_another_repository_is_marked_good_and_the_line_stays(layout, line):
+    _, commits = line
+    versions_of(layout, commits, 1, 4)
+    for number, commit in ((5, "b" * 40), (6, "c" * 40)):  # commits this repository does not hold
+        make_version(layout, f"v{number}", commit=commit, extra={"built_at": f"2026-11-{number + 10}T00:00:00Z"})
+    point_at(layout, "v4", last_good="v4", last_good_base=BASE, previous_good="v1", previous_good_base=BASE)
+
+    for version, earlier in (("v5", "v4"), ("v6", "v5")):
+        assert versions_tool.use_version(layout.root, version) == 0
+        moved = undo.reconcile_manual_move(layout, version)
+        assert moved is not None and moved.moved_local is False and moved.undone is None
+        present = pointer.read(layout)
+        assert (present.version, present.last_good) == (version, version)
+        # Stepping up to a newer version leaves the proven one to go back to.
+        assert present.fallback() == (earlier, BASE)
+        assert undo.reconcile_manual_move(layout, version) is None
+    assert local(layout) == commits[3]
+    assert git(layout.repo, "for-each-ref", undo.UNDONE_PREFIX) == ""
+
+
 def test_a_move_on_to_the_same_line_only_marks_the_pointer(layout, line):
     _, commits = line
     versions_of(layout, commits, 4)

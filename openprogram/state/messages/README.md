@@ -1,0 +1,11 @@
+# `openprogram/state/messages/`
+
+> What a stored reply carries: the attachment marker lexicon, reply text, task blocks.
+
+## Files in this directory
+
+- **`attachment_markers.py`** — Chat attachments: the one marker lexicon, read and written in both directions
+- **`reply_text.py`** — A reply's flat text: its text passages, read in order
+- **`task_blocks.py`** — Which task and step each block of a reply belongs to
+
+_Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

@@ -57,7 +57,7 @@
 <tr><th scope="row">3. 权限决策、规则与预设</th><td>唯一 13 步裁决、复合命令 deny/ask 拆段、域名与 MCP 通配符、安全预设、Auto 审查、外发暂扣</td><td><code translate="no">openprogram/runtime/permissions/policy.py</code>、<code translate="no">rule.py</code>、<code translate="no">presets.py</code>（<a href="permission-decision.zh.html">权限判定</a>、<a href="outbound-hold.zh.html">外发暂扣</a>）</td></tr>
 <tr><th scope="row">4. 文件安全、锁定写与回收站</th><td>危险文件与目录检测、Windows 路径绕过识别、只读引用保护、TOCTOU 文件锁写入、每次运行回收站</td><td><code translate="no">openprogram/runtime/permissions/file_safety.py</code>、<code translate="no">approvals/file_state.py</code>（<a href="recoverable-delete.zh.html">可恢复删除</a>）</td></tr>
 <tr><th scope="row">5. OS 进程沙箱</th><td>Seatbelt / bubblewrap 隔离、不可配置保护写路径、凭据环境变量过滤、高危守护进程 socket 屏蔽、域名代理映射与显式提权</td><td><code translate="no">openprogram/host/sandbox/__init__.py</code>、<code translate="no">protected_writes.py</code>（<a href="sandbox-architecture.zh.html">执行身份与沙箱</a>）</td></tr>
-<tr><th scope="row">6. 出站 SSRF、系统访问与依赖</th><td>50 类出站消费者注册表、固定 IP 拨号、macOS TCC 统一注册表、依赖版本边界门禁</td><td><code translate="no">openprogram/host/security/safe_http.py</code>、<code translate="no">openprogram/host/system_access/</code>（<a href="ssrf-protection.zh.html">SSRF 防护</a>、<a href="system-access.zh.html">系统访问</a>、<a href="../../security/dependency-security.zh.html">依赖安全</a>）</td></tr>
+<tr><th scope="row">6. 出站 SSRF、系统访问与依赖</th><td>56 类出站消费者注册表、固定 IP 拨号、macOS TCC 统一注册表、依赖版本边界门禁</td><td><code translate="no">openprogram/host/security/safe_http.py</code>、<code translate="no">openprogram/host/system_access/</code>（<a href="ssrf-protection.zh.html">SSRF 防护</a>、<a href="system-access.zh.html">系统访问</a>、<a href="../../security/dependency-security.zh.html">依赖安全</a>）</td></tr>
 <tr><th scope="row">7. 安全态势与元数据审计</th><td>实时安全态势体检、仅含元数据的安全事件流（<code translate="no">security.permission_denied</code>）、网页端与 CLI 审计日志面板</td><td><code translate="no">openprogram/runtime/permissions/audit.py</code>、<code translate="no">openprogram/runtime/events/registry.py</code></td></tr>
 </tbody>
 </table>
@@ -101,7 +101,7 @@
 <tbody>
 <tr><th scope="row">DeepSeek Harness</th><td>策略围栏（dsh-fs-sandbox / dsh-bash-sandbox），明确承认共享内核下非绝对安全</td><td>威胁模型一致；OpenProgram 额外对沙箱屏蔽 Owner Web 令牌读取，并从控制面禁止 Agent 自改权限规则。</td></tr>
 <tr><th scope="row">Claude Code</th><td>五档模式 + <code translate="no">deny &gt; ask &gt; allow</code> + Seatbelt/bubblewrap + Auto 分类</td><td>决策顺序、复合命令 deny 拆段、domain: 与 MCP 通配符对齐；OpenProgram 额外提供外发暂扣与可恢复删除。</td></tr>
-<tr><th scope="row">OpenAI Codex CLI</th><td>执行策略与审批策略分离、workspace-write 沙箱与提权重试</td><td>设计一脉相承；OpenProgram 补齐了全局/项目混合预设、规则沙盘以及 50 类注册表的出站 SSRF 防护。</td></tr>
+<tr><th scope="row">OpenAI Codex CLI</th><td>执行策略与审批策略分离、workspace-write 沙箱与提权重试</td><td>设计一脉相承；OpenProgram 补齐了全局/项目混合预设、规则沙盘以及 56 类注册表的出站 SSRF 防护。</td></tr>
 <tr><th scope="row">Gemini CLI / CaMeL</th><td>工具审批与控制流/数据流分离理论研究</td><td>OpenProgram 将确定性规则/SSRF 门禁与 OS 进程隔离、实时沙盘测试结合在同一运行时内。</td></tr>
 </tbody>
 </table>
@@ -110,7 +110,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">模块</th><th scope="col">当前状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>认证 Web/WS 控制面、七层权限与身份管线、复合 Shell deny/ask 拆段、<code translate="no">web_fetch</code> 域名规则、MCP/工具通配符、<code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> 预设、设置 &gt; 通用全局安全策略与态势/审计日志界面、带令牌读取与高危守护 socket 屏蔽的 Seatbelt/bubblewrap 沙箱、50 类消费端 SSRF 校验、可恢复删除、Hook 归因名称以及 <code translate="no">security.permission_denied</code> 审计。</td></tr>
+<tr><th scope="row">已实现</th><td>认证 Web/WS 控制面、七层权限与身份管线、复合 Shell deny/ask 拆段、<code translate="no">web_fetch</code> 域名规则、MCP/工具通配符、<code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> 预设、设置 &gt; 通用全局安全策略与态势/审计日志界面、带令牌读取与高危守护 socket 屏蔽的 Seatbelt/bubblewrap 沙箱、56 类消费端 SSRF 校验、可恢复删除、Hook 归因名称以及 <code translate="no">security.permission_denied</code> 审计。</td></tr>
 <tr><th scope="row">未完成 / 平台限制</th><td>Windows 原生 AppContainer 进程沙箱（当前依赖路径安全校验与 WSL2 委托）、Linux bubblewrap 动态深层通配符屏蔽，以及非 macOS 平台的域名代理白名单。</td></tr>
 </tbody>
 </table>

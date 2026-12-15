@@ -82,3 +82,26 @@ def test_the_engine_stops_asking_after_repeated_automatic_failures(failing):
 
     _compact(engine, user_initiated=True)  # the user's /compact still goes
     assert len(calls) == FAILS_MOST + 1
+
+
+def test_a_pre_compact_hook_is_asked_first_and_may_keep_the_history(failing):
+    """Claude Code's PreCompact hooks gate ``context.pre_compact``."""
+    from openprogram.runtime.events import get_event_bus
+
+    engine, calls = failing
+    seen = []
+
+    def gate(event):
+        seen.append(event.payload)
+        return "keep the details" if event.payload["trigger"] == "manual" else None
+
+    unregister = get_event_bus().subscribe_gate("context.pre_compact", gate)
+    try:
+        refused = _compact(engine, user_initiated=True)
+        assert refused.no_op and "keep the details" in refused.error
+        assert calls == []
+        _compact(engine, user_initiated=False)
+        assert calls == [1]
+    finally:
+        unregister()
+    assert [(p["session_id"], p["trigger"]) for p in seen] == [("s1", "manual"), ("s1", "auto")]

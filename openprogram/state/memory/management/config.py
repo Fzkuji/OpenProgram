@@ -13,6 +13,16 @@ class MemoryConfig:
     max_budget_usd: float | None = None
     writer_enabled: bool = True
     writer_trigger_tokens: int = 16_000
+    # When a live conversation is written: ``compaction`` waits until its
+    # context is compacted (the turns are about to leave the model's
+    # view), ``tokens`` writes each time ``writer_trigger_tokens`` gather.
+    # Either way an idle conversation is written after
+    # ``writer_idle_minutes``.
+    writer_trigger: str = "compaction"
+    writer_idle_minutes: int = 360
+    # Whether turns imported from another tool's history (Claude Code,
+    # Codex, ...) are written. Off: only what was said here is.
+    writer_imported_sessions: bool = False
     retrieval_method: str = "bm25"
     retrieval_top_k: int = 5
     # Hybrid recall: how much the embedding ranking counts against BM25,
@@ -28,8 +38,15 @@ class MemoryConfig:
     writer_verify: bool = False
     # Tokens each memory's organizing may spend per local day
     # (budget.py); 0 is no cap.
-    organize_daily_tokens: int = 3_000_000
+    organize_daily_tokens: int = 300_000
     core_inject: bool = True
+
+    @property
+    def write_batch_tokens(self) -> int:
+        """Conversation tokens one writer run is given."""
+        if self.writer_trigger == "compaction":
+            return COMPACTION_BATCH_TOKENS
+        return self.writer_trigger_tokens
 
     def __post_init__(self) -> None:
         if self.core_max_tokens < 0:
@@ -42,6 +59,10 @@ class MemoryConfig:
             raise ValueError("max_budget_usd must be positive")
         if self.writer_trigger_tokens not in {8_000, 16_000, 32_000}:
             raise ValueError("writer_trigger_tokens must be 8000, 16000 or 32000")
+        if self.writer_trigger not in WRITER_TRIGGERS:
+            raise ValueError("writer_trigger must be compaction or tokens")
+        if not 5 <= self.writer_idle_minutes <= 10_080:
+            raise ValueError("writer_idle_minutes must be in 5..10080")
         if self.retrieval_method not in {
             "agent", "bm25", "embedding", "hybrid",
         }:
@@ -50,6 +71,12 @@ class MemoryConfig:
             raise ValueError("retrieval_top_k must be in 1..10")
         if self.hybrid_weighting not in HYBRID_WEIGHTINGS:
             raise ValueError("unsupported hybrid_weighting")
+
+
+WRITER_TRIGGERS = ("compaction", "tokens")
+# A write that waited for compaction has a long backlog; larger batches
+# mean fewer writer runs, each of which pays for the workspace again.
+COMPACTION_BATCH_TOKENS = 32_000
 
 
 # Share of the fused score given to the embedding ranking; BM25 gets the
@@ -99,10 +126,22 @@ def _flag(section: dict[str, Any], key: str, default: bool) -> bool:
     return value if isinstance(value, bool) else default
 
 
+def _positive_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed != parsed or parsed <= 0 or parsed == float("inf"):
+        return None
+    return parsed
+
+
 def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
     """Resolve live Memory settings, tolerating hand-edited invalid config."""
     if config is None:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
 
         config = user_config.read_config()
     if not isinstance(config, dict):
@@ -122,8 +161,12 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
         "agent", "bm25", "embedding", "hybrid",
     }:
         method = "bm25"
+    max_budget_usd = _positive_float(
+        writer.get("max_budget_usd") if "max_budget_usd" in writer else memory.get("max_budget_usd")
+    )
     return MemoryConfig(
         recent_limit=_integer(recent.get("limit"), 50),
+        max_budget_usd=max_budget_usd,
         writer_enabled=(
             writer.get("enabled")
             if isinstance(writer.get("enabled"), bool)
@@ -133,6 +176,14 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
             writer.get("trigger_tokens"), 16_000,
             allowed={8_000, 16_000, 32_000},
         ),
+        writer_trigger=(
+            writer.get("trigger")
+            if writer.get("trigger") in WRITER_TRIGGERS else "compaction"
+        ),
+        writer_idle_minutes=_integer(
+            writer.get("idle_minutes"), 360, minimum=5, maximum=10_080,
+        ),
+        writer_imported_sessions=_flag(writer, "imported_sessions", False),
         retrieval_method=method,
         retrieval_top_k=_integer(
             retrieval.get("top_k"), 5, maximum=10,
@@ -143,7 +194,7 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
         project_writes=_flag(layers, "project_writes", True),
         writer_verify=_flag(writer, "verify", False),
         organize_daily_tokens=_integer(
-            _section(memory, "organize").get("daily_tokens"), 3_000_000,
+            _section(memory, "organize").get("daily_tokens"), 300_000,
             minimum=0, maximum=1_000_000_000,
         ),
         core_inject=(

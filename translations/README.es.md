@@ -130,12 +130,14 @@ Consulta [escribir flujos de trabajo](https://openprogram.io/docs/capabilities/w
 
 ## Novedades
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Mesas de trabajo, recursos fijados y barra de vista previa compartida, Python SDK unificado con formatos Pydantic, UI más rápida mediante compositor y precompilación de bytecode, reinicios más seguros en actualizaciones completas de escritorio y traducción en línea EN/ZH en iOS.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Malla P2P sin servidor QUIC/TURN/buzón ciego, refuerzo en Windows para escritorio y CLI, Postgres RLS y Redis HA empresarial, Gemini Live/Veo y OpenTelemetry GenAI + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Malla P2P multiordenador sin servidor, ejecución especulativa en streaming de herramientas, túneles para servidores de desarrollo y proxy de capacidades MCP remoto sin secretos.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Búsqueda unificada con CommandPalette, elementos fijados en la barra lateral, reinicio inmediato en actualizaciones dentro de la App, Auto Research reconstruido sobre el SDK y TUI/CLI renovados.
 
 <details>
 <summary>Anteriores</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Búsqueda unificada con CommandPalette, elementos fijados en la barra lateral, reinicio inmediato en actualizaciones dentro de la App, Auto Research reconstruido sobre el SDK y TUI/CLI renovados.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Actualizaciones fiables in situ de la shell de la App, puente de historial DMG, fases de preparación visibles y resolución unificada del proxy del sistema en macOS/Windows.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — App nativa para iOS basada en Telegram, búsqueda de sesiones con SQLite FTS5, página unificada de Permisos y Tailscale integrado más resiliente.

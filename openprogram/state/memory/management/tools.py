@@ -67,6 +67,53 @@ MOVE_SCHEMA = {
 }
 
 
+#: The most files one Read, or edits one Edit, takes.
+MAX_BATCH = 20
+
+READ_DESCRIPTION = (
+    "Read UTF-8 text files in the memory workspace. Pass `file_paths` to "
+    "read every file you need in one call (each is returned under a "
+    "`===== path =====` line), or `file_path` for a single file."
+)
+READ_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "file_path": {"type": "string"},
+        "file_paths": {"type": "array", "items": {"type": "string"}},
+    },
+    "additionalProperties": False,
+}
+EDIT_DESCRIPTION = (
+    "Replace exact text in files of the memory workspace. Pass `edits`, a "
+    "list of {file_path, old_string, new_string, replace_all?}, to make "
+    "every change you have decided on in one call, across files; they "
+    "apply in order, and if one does not apply none is saved. Or pass "
+    "file_path, old_string and new_string for a single change."
+)
+_ONE_EDIT = {
+    "file_path": {"type": "string"},
+    "old_string": {"type": "string"},
+    "new_string": {"type": "string"},
+    "replace_all": {"type": "boolean"},
+}
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **_ONE_EDIT,
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": _ONE_EDIT,
+                "required": ["file_path", "old_string", "new_string"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "additionalProperties": False,
+}
+
+
 def management_tools(
     workspace: MemoryWorkspace,
     audit: list[dict[str, Any]],
@@ -141,21 +188,34 @@ def management_tools(
 
     @tool(
         "Read",
-        "Read a UTF-8 text file through OpenProgram's managed workspace boundary.",
-        {
-            "type": "object",
-            "properties": {"file_path": {"type": "string"}},
-            "required": ["file_path"],
-            "additionalProperties": False,
-        },
+        READ_DESCRIPTION,
+        READ_SCHEMA,
     )
     async def read_file(arguments: dict[str, Any]) -> dict[str, Any]:
-        def operation() -> str:
-            path, _ = _path(arguments.get("file_path"))
+        def one(raw: Any) -> str:
+            path, _ = _path(raw)
             if not path.is_file():
                 raise ValueError(f"file does not exist: {path}")
             text = path.read_text(encoding="utf-8", errors="replace")
             return text[:200_000] + ("\n[truncated]" if len(text) > 200_000 else "")
+
+        def operation() -> str:
+            several = arguments.get("file_paths")
+            if several is None:
+                return one(arguments.get("file_path"))
+            if not isinstance(several, list) or not several:
+                raise ValueError("file_paths must be a non-empty list of paths")
+            if len(several) > MAX_BATCH:
+                raise ValueError(f"file_paths holds at most {MAX_BATCH} paths")
+            parts = []
+            for raw in several:
+                # One missing file does not cost the others their read.
+                try:
+                    body = one(raw)
+                except (OSError, ValueError) as exc:
+                    body = f"[not read: {exc}]"
+                parts.append(f"===== {raw} =====\n{body}")
+            return "\n\n".join(parts)
 
         return _result("Read", arguments, operation)
 
@@ -188,38 +248,56 @@ def management_tools(
 
     @tool(
         "Edit",
-        "Replace exact text in a file through OpenProgram's managed workspace boundary.",
-        {
-            "type": "object",
-            "properties": {
-                "file_path": {"type": "string"},
-                "old_string": {"type": "string"},
-                "new_string": {"type": "string"},
-                "replace_all": {"type": "boolean"},
-            },
-            "required": ["file_path", "old_string", "new_string"],
-            "additionalProperties": False,
-        },
+        EDIT_DESCRIPTION,
+        EDIT_SCHEMA,
     )
     async def edit_file(arguments: dict[str, Any]) -> dict[str, Any]:
-        def operation() -> str:
-            path, relative = _path(arguments.get("file_path"), writable=True)
-            old = arguments.get("old_string")
-            new = arguments.get("new_string")
+        def replaced(text: str, edit: dict[str, Any], label: str) -> str:
+            old, new = edit.get("old_string"), edit.get("new_string")
             if not isinstance(old, str) or not isinstance(new, str):
-                raise ValueError("old_string and new_string must be strings")
-            text = path.read_text(encoding="utf-8")
-            count = text.count(old)
+                raise ValueError(f"{label}old_string and new_string must be strings")
+            count = text.count(old) if old else 0
             if count == 0:
-                raise ValueError("old_string was not found")
-            replace_all = bool(arguments.get("replace_all", False))
+                raise ValueError(f"{label}old_string was not found")
+            replace_all = bool(edit.get("replace_all", False))
             if count > 1 and not replace_all:
-                raise ValueError(f"old_string occurs {count} times")
-            path.write_text(
-                text.replace(old, new) if replace_all else text.replace(old, new, 1),
-                encoding="utf-8",
+                raise ValueError(f"{label}old_string occurs {count} times")
+            return text.replace(old, new) if replace_all else text.replace(old, new, 1)
+
+        def operation() -> str:
+            several = arguments.get("edits")
+            if several is None:
+                path, relative = _path(arguments.get("file_path"), writable=True)
+                path.write_text(
+                    replaced(path.read_text(encoding="utf-8"), arguments, ""),
+                    encoding="utf-8",
+                )
+                return _checked(relative, f"Edited {relative.as_posix()}")
+            if not isinstance(several, list) or not several:
+                raise ValueError("edits must be a non-empty list")
+            if len(several) > MAX_BATCH:
+                raise ValueError(f"edits holds at most {MAX_BATCH} edits")
+            # Every edit is worked out first, in order, so a later edit to
+            # a file sees the earlier ones, and one that does not apply
+            # leaves every file as it was.
+            texts: dict[Path, str] = {}
+            names: dict[Path, Path] = {}
+            for number, edit in enumerate(several, 1):
+                if not isinstance(edit, dict):
+                    raise ValueError(f"edit {number}: must be an object")
+                raw = edit.get("file_path") or arguments.get("file_path")
+                path, relative = _path(raw, writable=True)
+                if path not in texts:
+                    texts[path] = path.read_text(encoding="utf-8")
+                    names[path] = relative
+                texts[path] = replaced(texts[path], edit, f"edit {number} ({relative.as_posix()}): ")
+            for path, text in texts.items():
+                path.write_text(text, encoding="utf-8")
+            listed = ", ".join(sorted(name.as_posix() for name in names.values()))
+            return _checked(
+                next(iter(names.values())),
+                f"Applied {len(several)} edits to {listed}",
             )
-            return _checked(relative, f"Edited {relative.as_posix()}")
 
         return _result("Edit", arguments, operation)
 
@@ -414,8 +492,22 @@ TOOLS = [
             "parameters": MOVE_SCHEMA,
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "Read", "description": READ_DESCRIPTION,
+            "parameters": READ_SCHEMA,
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "Edit", "description": EDIT_DESCRIPTION,
+            "parameters": EDIT_SCHEMA,
+        },
+    },
     *[
         {"type": "function", "function": {"name": name}}
-        for name in ("Read", "Write", "Edit", "Delete", "Grep", "Glob")
+        for name in ("Write", "Delete", "Grep", "Glob")
     ],
 ]

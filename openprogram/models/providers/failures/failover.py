@@ -185,7 +185,7 @@ def _fallback_policy() -> tuple[str, list[str]]:
             return "same-provider", []
         return "list", [s.strip() for s in raw.split(",") if s.strip()]
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
 
         block = user_config.read_config().get("model_fallback") or {}
     except Exception:

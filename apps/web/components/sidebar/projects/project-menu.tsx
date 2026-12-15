@@ -24,7 +24,8 @@ import { generateProjectLogo, useProjectLogoCapabilities } from "@/lib/projects/
 const item = itemCls(false) + " " + MENU_ITEM_STATES;
 export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: {
   project: EditableProject;
-  children: (trigger: ReactNode) => ReactNode;
+  /** `open` is whether the menu is open, for the row's own marks. */
+  children: (trigger: ReactNode, open: boolean) => ReactNode;
   onOpen: () => void; onNewSession: () => void; onSaved: (project:EditableProject) => void;
 }) {
   const { text } = useTranslation();
@@ -95,7 +96,7 @@ export function ProjectMenu({project, children, onOpen, onNewSession, onSaved}: 
     <Menu.Root open={open && !menu.native} onOpenChange={menu.onOpenChange}>
       <Menu.Trigger asChild><span aria-hidden="true" style={{position:"fixed",left:menu.point.x,top:menu.point.y,width:0,height:0,pointerEvents:"none"}} /></Menu.Trigger>
       <div onContextMenu={showMenu}>
-        {children(<button data-state={open ? "open" : "closed"} aria-haspopup="menu" aria-expanded={open} data-active={editing || addingSection || operation !== null} type="button" aria-label={text(`Options for ${project.name}`, `${project.name} 的选项`)} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();if(open)menu.close();else showMenu(event);}} className={styles.trigger+" "+sidebarProjectActionClass+" text-text-muted opacity-0 group-hover:opacity-100 focus:opacity-100"}><MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON}/></button>)}
+        {children(<button data-state={open ? "open" : "closed"} aria-haspopup="menu" aria-expanded={open} data-active={editing || addingSection || operation !== null} type="button" aria-label={text(`Options for ${project.name}`, `${project.name} 的选项`)} onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();if(open)menu.close();else showMenu(event);}} className={styles.trigger+" "+sidebarProjectActionClass+" text-text-muted opacity-0 group-hover:opacity-100 focus:opacity-100"}><MoreHorizontal size={SIDEBAR_ROW_ACTION_ICON}/></button>, open)}
       </div>
       <Menu.Portal><Menu.Content side="bottom" align="start" sideOffset={4} onCloseAutoFocus={event=>event.preventDefault()} className={MENU_PANEL+" "+styles.menu+" min-w-[220px]"}>
         <Menu.Item className={item} onSelect={onNewSession}><MenuRow glyph="pen-new-square" label={text("New chat", "新会话")}/></Menu.Item>

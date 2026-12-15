@@ -41,6 +41,12 @@ def held(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(server, "_broadcast", lambda *_a, **_k: None)
+    # The routes authorize the caller first; the owner is the caller here,
+    # and what is tested is how they wait for the conversation.
+    monkeypatch.setattr("openprogram.interfaces.server.rbac.authorize_route_actor",
+                        lambda *_a, **_k: ({"role": "owner", "scopes": ["*"]}, None, None))
+    monkeypatch.setattr("openprogram.interfaces.server.rbac.authorize_session_tenant",
+                        lambda *_a, **_k: (True, None))
     store.create_session(SID, "main", title="held")
     store.append_message(SID, {"id": "u1", "role": "user", "content": "q"})
     store.append_message(SID, {"id": "a1", "role": "assistant", "content": "r",
@@ -257,7 +263,7 @@ def test_a_function_run_waits_for_its_conversation_off_the_loop(held, monkeypatc
 
     async def scenario():
         holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
-        task = asyncio.create_task(endpoint("paper_agent", {"session_id": SID, "kwargs": {}}))
+        task = asyncio.create_task(endpoint("paper_agent", None, {"session_id": SID, "kwargs": {}}))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
         holder.join()
@@ -292,7 +298,7 @@ def test_a_conversation_read_route_waits_off_the_loop(held, monkeypatch, path):
 
     async def scenario():
         holder, _ = _hold(lambda: held.store._session_lock(SID), HOLD_SECONDS)
-        task = asyncio.create_task(endpoint(SID, **kwargs))
+        task = asyncio.create_task(endpoint(SID, request=None, **kwargs))
         stall = await _stall_while(task, HOLD_SECONDS * 0.7)
         waiting = not task.done()
         holder.join()
@@ -497,7 +503,7 @@ def test_every_conversation_route_waits_off_the_loop(held, monkeypatch, name):
 
     monkeypatch.setattr(held.server, "_sessions", {SID: {"id": SID, "head_id": "a1"}})
     call = {
-        "chat_branch": lambda: _route(chat, "/api/chat/branch")({"session_id": SID, "msg_id": "u1"}),
+        "chat_branch": lambda: _route(chat, "/api/chat/branch")(None, {"session_id": SID, "msg_id": "u1"}),
         "export": lambda: _route(export, "/api/sessions/{session_id}/export", "GET")(SID, "md"),
         "rewind_points": lambda: _route(chat_branches, "/api/chat/rewind_points")(
             {"session_id": SID}),

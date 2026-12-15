@@ -7,7 +7,7 @@
 // the system-wide screenshot key are rebuilt with them, and the strokes of
 // the web page actions, matched here while a native page has the keyboard.
 // Until a window has sent them the defaults below stand; they are the
-// table's defaults (openprogram/state/keybinding_actions.json).
+// table's defaults (openprogram/state/user/keybinding_actions.json).
 
 const DEFAULT_ACCELERATORS = Object.freeze({
   "app.newChat": "CmdOrCtrl+N",

@@ -198,16 +198,16 @@ def test_sdk_v2_and_cli_wave8_parity():
     async_client._connected = _fake_connected  # type: ignore[method-assign]
 
     async def _check_async():
-        assert await async_client.list_workflows() == [{"name": "deploy"}]
-        await async_client.run_workflow("deploy", input_data={"env": "staging"})
-        assert await async_client.list_workflow_dlq() == [{"dlq_id": "dlq_1"}]
-        await async_client.replay_workflow_dlq("dlq_1", override_input={"retry": True})
-        await async_client.create_eval_suite("reg", [{"execution_id": "e1"}])
-        assert await async_client.list_eval_suites() == [{"suite_id": "s1"}]
-        await async_client.run_eval("s1")
-        await async_client.get_eval_run("eval_1")
-        await async_client.post_team_message("p1", sender_id="a", body="hello")
-        assert await async_client.list_team_messages("p1") == [{"seq": 1, "body": "hi"}]
+        assert await async_client.workflows.list() == [{"name": "deploy"}]
+        await async_client.workflows.run("deploy", input_data={"env": "staging"})
+        assert await async_client.workflows.dlq.list() == [{"dlq_id": "dlq_1"}]
+        await async_client.workflows.dlq.replay("dlq_1", override_input={"retry": True})
+        await async_client.evals.suites.create("reg", [{"execution_id": "e1"}])
+        assert await async_client.evals.suites.list() == [{"suite_id": "s1"}]
+        await async_client.evals.run("s1")
+        await async_client.evals.runs.get("eval_1")
+        await async_client.team.post("p1", sender_id="a", body="hello")
+        assert await async_client.team.list("p1") == [{"seq": 1, "body": "hi"}]
 
     asyncio.run(_check_async())
     assert any(c[:2] == ("POST", "/api/workflows/deploy/run") for c in calls)

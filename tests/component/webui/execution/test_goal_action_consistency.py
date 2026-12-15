@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def action_goal(tmp_path, monkeypatch):
+def action_goal(tmp_path, monkeypatch, as_owner):
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.interfaces.server.routes.execution import goal as routes
 
@@ -51,7 +51,7 @@ def action_goal(tmp_path, monkeypatch):
     )
     app = FastAPI()
     routes.register(app)
-    return package, TestClient(app)
+    return package, as_owner(app)
 
 
 @pytest.mark.parametrize("action", ["edit", "cancel", "resume"])

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.interfaces.server.routes import chat as chat_routes
 
@@ -12,7 +13,7 @@ from openprogram.interfaces.server.routes import chat as chat_routes
 def _client() -> TestClient:
     app = FastAPI()
     chat_routes.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_quick_entry_targets_lists_projects_and_top_recent_sessions(monkeypatch):

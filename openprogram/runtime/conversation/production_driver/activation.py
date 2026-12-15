@@ -491,8 +491,11 @@ class ActivationOperations:
         self, admission: shared.CanonicalAgentAdmission, *, reason_code: str,
         target: ExecutionStatus = ExecutionStatus.FAILED,
         failure_text: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Finish an admitted turn that could not create a live owner.
+
+        True when this call recorded the failure; False when the record
+        could not be taken (another owner has it, or its lock was held).
 
         Thread/process startup failures happen before ``activate`` can bind a
         handle. This driver-owned path still leases the exact attempt and
@@ -524,5 +527,6 @@ class ActivationOperations:
             # The durable record may already have been handled by another
             # owner or recovery pass. Never replace that state from a
             # transport startup exception.
-            return
+            return False
+        return True
 

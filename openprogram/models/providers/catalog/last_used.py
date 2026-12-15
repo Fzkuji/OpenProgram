@@ -34,7 +34,7 @@ def last_used_in_config(cfg: dict) -> Optional[tuple[str, str]]:
 
 def read_last_used_model() -> Optional[tuple[str, str]]:
     """Return ``(provider, model)`` the user ran last, or ``None``."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     cfg = user_config.read_config()
     pair = last_used_in_config(cfg)
@@ -51,7 +51,7 @@ def record_last_used_model(provider: Optional[str], model: Optional[str]) -> Non
     model = _bare(provider, (model or "").strip()) if provider else ""
     if not provider or not model:
         return
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.settings.storage import _cache_lock
 
     with _cache_lock:
@@ -66,7 +66,7 @@ def record_last_used_model(provider: Optional[str], model: Optional[str]) -> Non
 
 def forget_last_used_model() -> None:
     """Forget the record; new conversations start with no model again."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.settings.storage import _cache_lock
 
     with _cache_lock:
@@ -90,7 +90,7 @@ def _adopt_existing_install() -> Optional[tuple[str, str]]:
         # Unknown is not "nothing used": try again on the next read.
         _log.warning("cannot read the newest conversation's model: %s", exc)
         return None
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.settings.storage import _cache_lock
 
     adopted = False

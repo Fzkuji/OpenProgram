@@ -420,7 +420,7 @@ def test_a_resumed_channel_turn_does_not_resend_what_the_inbound_path_sent(world
 
 
 def test_a_resumed_attempt_sends_the_turns_files(world, monkeypatch):
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
 
     _, posted, _, _ = world
     marker = format_marker("report.pdf", "/tmp/report.pdf", 2048)
@@ -466,7 +466,7 @@ def test_an_app_turn_uploads_only_what_its_send_file_call_recorded(world, tmp_pa
     from openprogram.interfaces.channels.delivery import _transport
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.state import attachments as att
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
 
     db, _, _, _ = world
     _bound_chat(db, "local_files", alias_peer="peer-9")

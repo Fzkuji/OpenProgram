@@ -359,13 +359,13 @@ def test_p1_sdk_integration_against_real_routes():
         async def _run():
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18100")
             sdk._connection = _LiveTCConn()
-            org_res = await sdk.create_org("o_live", "Org Live")
+            org_res = await sdk.orgs.create("o_live", "Org Live")
             assert org_res["org"]["org_id"] == "o_live"
-            ws_res = await sdk.create_workspace("o_live", "w_live", "WS Live")
+            ws_res = await sdk.workspaces.create("o_live", "w_live", "WS Live")
             assert ws_res["workspace"]["workspace_id"] == "w_live"
-            assert any(w["workspace_id"] == "w_live" for w in await sdk.list_workspaces("o_live"))
-            await sdk.set_secret("TOK", "VAL", scope_type="workspace", scope_id="w_live")
-            del_res = await sdk.delete_secret("TOK", scope_type="workspace", scope_id="w_live")
+            assert any(w["workspace_id"] == "w_live" for w in await sdk.workspaces.list("o_live"))
+            await sdk.secrets.set("TOK", "VAL", scope_type="workspace", scope_id="w_live")
+            del_res = await sdk.secrets.delete("TOK", scope_type="workspace", scope_id="w_live")
             assert del_res.get("ok") is True
 
         asyncio.run(_run())

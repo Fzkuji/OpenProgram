@@ -93,19 +93,19 @@ def fit_thinking_budget_and_max_tokens(
     min_budget: int = 1024,
     min_output_headroom: int = 1024,
 ) -> tuple[int, int]:
-    """Ensure ``max_tokens > budget`` during failover without raising when limits shrink.
+    """Fit a thinking budget inside ``max_tokens`` without raising when limits shrink.
 
-    Returns ``(effective_max_tokens, effective_budget)`` where ``effective_budget == 0``
-    signals that thinking should be omitted because the remaining output budget is too small.
+    The output limit was resolved to fit the context window and thinking is
+    spent inside it, so the limit is never raised: a budget it cannot hold
+    shrinks to leave ``min_output_headroom`` for the answer. Returns
+    ``(max_tokens, effective_budget)`` where ``effective_budget == 0`` signals
+    that thinking should be omitted because too little is left to think with.
     """
     eff_max = max(1, int(max_tokens or model_max_tokens or 4096))
     eff_budget = max(0, int(budget or 0))
     if eff_budget <= 0:
         return eff_max, 0
-    model_cap = max(eff_max, int(model_max_tokens or 0), 4096)
     headroom = max(256, int(min_output_headroom))
-    if eff_max <= eff_budget:
-        eff_max = min(model_cap, eff_budget + max(headroom, 4096))
     if eff_max <= eff_budget:
         eff_budget = eff_max - headroom
     if eff_budget < int(min_budget):

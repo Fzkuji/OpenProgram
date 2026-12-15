@@ -551,7 +551,7 @@ def _default_models(now: float, ledger: Any) -> dict[str, str]:
             out.setdefault(row["provider"], row["model_id"])
     with contextlib.suppress(Exception):
         from openprogram.models.providers.catalog.last_used import last_used_in_config
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         pair = last_used_in_config(user_config.read_config())
         if pair:
             out[pair[0]] = pair[1]

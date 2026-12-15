@@ -235,7 +235,7 @@ def _fallback_order() -> list[WebSearchProvider]:
     (``specialized = True``, e.g. arxiv) are skipped unless they are the saved
     default; a pinned ``provider=`` still reaches them."""
     try:
-        from openprogram.state.preferences import read_search_default_provider
+        from openprogram.state.user.preferences import read_search_default_provider
         stored = read_search_default_provider()
     except Exception:
         stored = None

@@ -9,7 +9,7 @@ from openprogram.runtime.agent.scopes.call import (
     traced, auto_trace_module, auto_trace_package,
 )
 from openprogram.runtime.agent.runtime import Runtime
-from openprogram.runtime.agent.invoke import agent, agent_async, llm
+from openprogram.runtime.agent.invoke import agent, agent_async, allm, llm
 from openprogram.runtime.agent.core import Agent
 from openprogram.runtime.agent import decision
 from openprogram.runtime.agent.control_flow import (
@@ -22,6 +22,7 @@ __all__ = [
     "auto_trace_package",
     "Runtime",
     "llm",
+    "allm",
     "agent",
     "agent_async",
     "Agent",

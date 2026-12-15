@@ -285,7 +285,14 @@ export function collectAlwaysLive(
   return always;
 }
 
-export function decideLiveRows(opts: {
+/** A row never measured stands this tall until it paints. On the high side:
+ *  a conversation still filling in above the view should not look shorter
+ *  than it is (history-autoload loads an older page near the top). */
+export const ROW_ESTIMATE_PX = 200;
+/** About the least a row takes, for counting the rows that fill a view. */
+const ROW_MIN_PX = 48;
+
+export type WindowOptions = {
   nodes: WindowNode[];
   heights: ReadonlyMap<string, number>;
   scrollTop: number;
@@ -295,7 +302,53 @@ export function decideLiveRows(opts: {
   overscan?: number;
   recycleMin?: number;
   lead?: number;
-}): Set<string> | null {
+  /** While a conversation opens: how many rows, counted from the end, may
+   *  paint besides the ones on screen (useTranscriptOpening). */
+  tailRows?: number;
+};
+
+/** The rows a conversation shown at its end paints first: from the end,
+ *  enough to fill the view. A row not measured counts as a short one, so
+ *  the view is filled even when they are. */
+export function rowsToFill(
+  nodes: readonly WindowNode[],
+  heights: ReadonlyMap<string, number>,
+  viewH: number,
+): number {
+  let covered = 0;
+  let rows = 0;
+  for (let i = nodes.length - 1; i >= 0 && covered < viewH; i--) {
+    covered += heights.get(nodes[i]!.id) ?? ROW_MIN_PX;
+    rows += 1;
+  }
+  return rows;
+}
+
+/** The rows to mount. Off-screen rows unmount once measured (lists of
+ *  `recycleMin` rows or more); while a conversation opens (`tailRows`),
+ *  only the last rows and the ones on screen paint, and the rest wait as
+ *  placeholders of their height, or ROW_ESTIMATE_PX when never measured. */
+export function decideLiveRows(opts: WindowOptions): Set<string> | null {
+  const live = windowRows(opts);
+  const tail = opts.tailRows;
+  if (tail === undefined || !Number.isFinite(tail)) return live;
+  const opening = new Set<string>(opts.always);
+  const from = Math.max(0, opts.nodes.length - tail);
+  // Rows on screen paint even mid-opening: a view scrolled up never shows
+  // a placeholder. Never-measured rows stand at ROW_ESTIMATE_PX, as drawn.
+  const top = Number.isFinite(opts.scrollTop) ? opts.scrollTop : Infinity;
+  let y = opts.lead ?? LIST_LEAD_PX;
+  opts.nodes.forEach((node, i) => {
+    const h = opts.heights.get(node.id) ?? ROW_ESTIMATE_PX;
+    const onScreen = y + h >= top && y <= top + opts.viewH;
+    y += h;
+    if (live !== null && !live.has(node.id)) return;
+    if (i >= from || onScreen) opening.add(node.id);
+  });
+  return opening;
+}
+
+function windowRows(opts: WindowOptions): Set<string> | null {
   const recycleMin = opts.recycleMin ?? RECYCLE_MIN_ROWS;
   if (opts.listLen < recycleMin) return null;
 

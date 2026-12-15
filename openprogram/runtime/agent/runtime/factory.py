@@ -115,6 +115,9 @@ def create_runtime(provider: str = None, model: str = None, **kwargs):
         authoritative ``provider_id`` attribute (derived from its model
         namespace, or set by the subscription runtime classes).
     """
+    # A model built from the profile makes a script's run the owner's.
+    from openprogram.state.standalone import open_profile
+    open_profile()
     from openprogram.models.auth.provider_policy import UNSUPPORTED_PROVIDERS, API_KEY_REQUIRED
     if provider in UNSUPPORTED_PROVIDERS:
         raise ValueError(API_KEY_REQUIRED)

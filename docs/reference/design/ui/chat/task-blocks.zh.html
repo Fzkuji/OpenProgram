@@ -56,11 +56,11 @@
 <tr><th scope="row">运行中</th><td>展开到名字、用途和步骤；每个步骤一行，工作收起</td></tr>
 <tr><th scope="row">运行中，手动收起</th><td>一行：名字、当前步骤、<span class="nb">3/5</span>、耗时</td></tr>
 <tr><th scope="row">做完</th><td>原地收成一行：名字、结果、步数、改动量、耗时。没有写结果时用确定性的摘要；从不根据文字去猜。</td></tr>
-<tr><th scope="row">停止、失败、中断</th><td>保持展开，带现有的“已停止”“已中断”或失败标签和 <span class="nb">3/5</span>。停在的那一步在节点上显示状态；等待的步骤仍是等待。标签只在块上：回复里它后面的内容不再带一次。耗时算到回复结束；不知道回复何时结束就不显示。</td></tr>
+<tr><th scope="row">停止、失败、中断</th><td>保持展开，直到读者发出新消息，之后像其他结束的块一样收起；展开或收起都带现有的“已停止”“已中断”或失败标签和 <span class="nb">3/5</span>。停在的那一步在节点上显示状态；等待的步骤仍是等待。标签只在块上：回复里它后面的内容不再带一次。耗时算到回复结束；不知道回复何时结束就不显示。</td></tr>
 <tr><th scope="row">等用户处理</th><td>仍是运行中：展开，没有标签。图标和名字不再动，回复继续后恢复。</td></tr>
 <tr><th scope="row">停止后继续</th><td>新回复里一个同名的段，从那里第一次 <code translate="no">task_step</code> 调用开始</td></tr>
 <tr><th scope="row">同一条回复里的第二个任务</th><td>前一个块收起。没做完的写“停在 3/5”，不打勾，它未完成的步骤被放弃。</td></tr>
-<tr><th scope="row">跨多轮的 Goal</th><td>一个任务跨多轮。每条回复只画自己那一段；前几轮完成的步骤是一行“前 5 步已完成”，点它跳过去。</td></tr>
+<tr><th scope="row">跨多轮的 Goal</th><td>一个任务跨多轮。每条回复只画自己那一段；前几轮完成的步骤是一行“前 5 步已完成”，点它跳过去。再次接着做进行中步骤的回复（它的 <code translate="no">task_progress</code> 写的是同一任务、同一步骤）也会开出自己的一段，所以它的工作落在块里，它结束时也能让任务收尾。</td></tr>
 <tr><th scope="row">子 agent</th><td>它现有的那一行在派它的步骤下面。它运行期间块保持展开。它自己的任务块只在它自己的对话里显示。它开的任务只属于那一次运行：同一个 agent 的两次运行不共用任务。</td></tr>
 <tr><th scope="row">重新打开的对话</th><td>归属从保存的调用所在的位置得出，与实时一致</td></tr>
 <tr><th scope="row">保存着待办清单的对话</th><td>一份清单是一个收起的块，名为“待办”，带计数，画在最早有它的那条已加载回复的第一次待办调用处。放不下的清单仍是摘要行里的“updated todos”。不改写任何数据。</td></tr>
@@ -96,6 +96,9 @@
 <tr><th scope="row">参数在组装工具列表时加上</th><td>由一处给发出的每个工具加上，每次请求都一样，缓存的前缀不变。严格模式的提供方收到的是多一个可为空的属性。工具自己的定义和它的加载记录不动。</td></tr>
 <tr><th scope="row">一条回复开头不属于任何任务</th><td>例外是开着的任务所属 Goal 的那一轮：它从第一个块起继续这个任务，它的段从第一次真实调用开始。</td></tr>
 <tr><th scope="row">正常结束会收尾</th><td>只有勾掉它就能结束任务时，才替模型完成进行中的步骤：任务推进过、后面没有等待的步骤、不属于任何 Goal。Goal 的一轮在模型不再调用工具时就结束，所以它的步骤保持进行中，留给下一轮。没有剩下的：任务做完。从未推进且不属于任何 Goal：做完，不勾任何步骤。其余情况任务保持打开，步骤仍是进行中，这一段带到下一轮。</td></tr>
+<tr><th scope="row">下一条回复没碰它</th><td>带到下一轮的任务，如果对话自己的下一条回复正常结束却没有接着做它，就此收尾：它最后一段变成“没做完”，停在已到达的那一步，未完成的步骤被放弃。和 Codex 一样，计划属于在做它的那一轮。Goal 的任务和定时唤醒回合不受影响。</td></tr>
+<tr><th scope="row">已结束的 Goal</th><td>任务只在它的 Goal 仍是这个对话的、且没有结束时才算属于 Goal。Goal 被清除、完成或换掉后，它的任务和其他任务一样按上面的规则收尾。</td></tr>
+<tr><th scope="row">回退会收起任务</th><td>任务跟着对话线走，和 Codex 把计划当作对话记录的一部分一样。回退把一个任务的所有回复都移出对话线时，任务被收起（状态 <code translate="no">rewound</code>）：不算打开，也不算 Goal 的。撤销回退后它原样回来。</td></tr>
 <tr><th scope="row">子 agent 的一次运行自己收尾</th><td>任务按这次运行的回复区分。一次运行没有下一轮：正常结束时还有步骤没做的任务按被顶掉收尾，未完成的步骤被放弃，不勾任何步骤。</td></tr>
 <tr><th scope="row">停止、暂停、失败不收尾</th><td>段仍然写着运行中；由回复自己的状态画成已停止、失败或已中断。这个状态没有第二份副本，不会与回复不一致。</td></tr>
 <tr><th scope="row">被顶掉的任务放弃未完成的步骤</th><td>按正常结束的规则，勾掉进行中的步骤就能结束任务时，先勾掉它。否则 Goal 会一直等没人再勾的步骤。段里保留步骤被顶掉那一刻的样子，Goal 验收仍把放弃的步骤列给验收者。</td></tr>
@@ -195,7 +198,7 @@
 <ul>
 <li><code translate="no">openprogram/programs/tools/planning/todo/</code>（<code translate="no">task_start</code>、<code translate="no">task_step</code>、<code translate="no">task_list</code>、<code translate="no">shared.py</code>、<code translate="no">progress.py</code>）</li>
 <li><code translate="no">openprogram/runtime/agent/loop/streaming.py</code>、<code translate="no">tool_dispatch.py</code></li>
-<li><code translate="no">openprogram/state/task_blocks.py</code></li>
+<li><code translate="no">openprogram/state/messages/task_blocks.py</code></li>
 <li><code translate="no">openprogram/runtime/conversation/turn_runtime/stream_tap.py</code></li>
 <li><code translate="no">apps/web/lib/chat/transcript/task-blocks.ts</code></li>
 <li><code translate="no">apps/web/components/chat/messages/execution/task-block.tsx</code></li>

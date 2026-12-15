@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +31,8 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
 
     params = client._local_parameters()
 
-    assert captured["policy"] is policy
+    # The session's policy, with the server's own folder writable.
+    assert captured["policy"] == replace(policy, writable_roots=(str(tmp_path),))
     assert captured["cwd"] == str(tmp_path)
     assert captured["command"] == "python -m 'server with space'"
     assert params.command == "sandbox-wrapper"
@@ -39,13 +41,41 @@ def test_forced_local_mcp_uses_shared_sandbox_invocation(tmp_path, monkeypatch):
     assert "API_SECRET" not in params.env
 
 
-def test_regular_owner_configured_mcp_keeps_fixed_argv_and_env(monkeypatch):
+def test_regular_owner_configured_mcp_runs_in_the_sandbox(monkeypatch):
+    """An owner's stdio server is sandboxed by default (``sandbox: auto``)."""
+    from openprogram.host import sandbox
+    from openprogram.host.backend import local
+    from openprogram.extensions.mcp.client import MCPClient
+
+    captured = {}
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
+
+    def fake_invocation(command, cwd=None, *, policy=None):
+        captured.update(command=command, policy=policy)
+        return ["sandbox-wrapper", "--", command], False, {"PATH": "/bin"}, True
+
+    monkeypatch.setattr(local, "_invocation", fake_invocation)
+    cfg = MCPServerConfig(
+        name="owner-server",
+        command=["python", "-m", "server"],
+        env={"OWNER_SETTING": "1"},
+    )
+    params = MCPClient(cfg)._local_parameters()
+    assert captured["command"] == "python -m server"
+    assert captured["policy"] == sandbox.SandboxPolicy(network=True)
+    assert params.command == "sandbox-wrapper"
+    assert params.args == ["--", "python -m server"]
+    assert params.env["OWNER_SETTING"] == "1"
+
+
+def test_owner_configured_mcp_with_sandbox_off_keeps_fixed_argv_and_env(monkeypatch):
     from openprogram.extensions.mcp.client import MCPClient
 
     cfg = MCPServerConfig(
         name="owner-server",
         command=["python", "-m", "server"],
         env={"OWNER_SETTING": "1"},
+        sandbox="off",
     )
     params = MCPClient(cfg)._local_parameters()
     assert params.command == "python"

@@ -15,6 +15,7 @@ from openprogram.operations.mesh.p2p_udp import (
     _MAX_RTO_S,
     _MIN_RTO_S,
     _PKT_DATA,
+    _PKT_DATA_BIN,
     _PKT_KEEPALIVE_ACK,
     P2PUDPTransport,
     _DirectPeerRoute,
@@ -137,7 +138,8 @@ def test_wave27a_aimd_sliding_window_pacing_and_selective_loss_recovery(tmp_path
             def _wrapped_send(payload: bytes, addr: tuple[str, int]) -> bool:
                 nonlocal seen_total_chunks, peak_outstanding
                 decoded = _decode_packet(payload)
-                if decoded is not None and decoded[0] == _PKT_DATA:
+                # A peer that advertised cap_bin gets binary data frames, others JSON ones.
+                if decoded is not None and decoded[0] in (_PKT_DATA, _PKT_DATA_BIN):
                     idx = int(decoded[1]["chunk_idx"])
                     seen_total_chunks = max(seen_total_chunks, int(decoded[1]["total_chunks"]))
                     outstanding = sum(1 for k, ev in udp_a._ack_events.items() if not ev.is_set() and k[2] in sent_chunks)

@@ -282,24 +282,24 @@ async def elicitation_callback(context: Any, params: Any) -> Any:  # noqa: ANN00
         loop=loop,
         future=fut,
     )
-    try:
-        from openprogram.runtime.events.bus import get_event_bus, make_event
+    from openprogram.runtime.events import emit_safe
 
-        get_event_bus().publish(
-            make_event(
-                "notification.emit",
-                payload={
-                    "kind": "mcp.elicitation",
-                    "elicitation_id": rec.elicitation_id,
-                    "mode": mode,
-                    "message": message,
-                    "requested_schema": rec.requested_schema,
-                    "url": rec.url,
-                },
-            )
-        )
-    except Exception:
-        _log.debug("failed to publish mcp.elicitation notification", exc_info=True)
+    # Claude Code's Notification hooks hear this; level and title are what
+    # their matchers read.
+    emit_safe(
+        "notification.emit",
+        "system",
+        {
+            "title": "MCP server request",
+            "message": message,
+            "level": "info",
+            "kind": "mcp.elicitation",
+            "elicitation_id": rec.elicitation_id,
+            "mode": mode,
+            "requested_schema": rec.requested_schema,
+            "url": rec.url,
+        },
+    )
 
     raw_timeout = os.environ.get("OPENPROGRAM_MCP_ELICITATION_TIMEOUT_S", str(_DEFAULT_ELICITATION_TIMEOUT_S))
     try:

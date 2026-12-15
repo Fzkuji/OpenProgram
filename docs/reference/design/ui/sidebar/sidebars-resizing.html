@@ -33,24 +33,26 @@
 <tbody>
 <tr><th scope="row">One place</th><td>The left sidebar's New chat chip and link icons</td><td>Laid out against the left edge, which stays put. Each row's box rides the card's moving edge 8px in.</td></tr>
 <tr><th scope="row">Two places</th><td>Both toggles, the right panel's view rows, the left footer's avatar</td><td>Toggles sit 8px in from the moving edge, open and centred in the collapsed card. The right panel's rows are one column riding its moving left edge. The avatar's left padding glides from 16px to 5px, its right from 16px to 27px, so the name keeps one width.</td></tr>
-<tr><th scope="row">Open only</th><td>Wordmark, labels, the Ability refresh action, favourites, the conversation list, the scroll divider, the footer's name and chevron, the right panel's views (Files, Activity, Resources, Detail, Context)</td><td>Laid out at the open width in both states and clipped by the card, so nothing re-wraps. Faded by opacity alone on the width's duration and curve (the footer's name on its own 160ms curve). Inert from a close's settle to an open's settle. Labels and the footer's name stay reachable inside the rows the collapsed rail keeps.</td></tr>
+<tr><th scope="row">Open only</th><td>Wordmark, labels, the Ability refresh action, favourites, the conversation list, the scroll divider, the footer's name and chevron, the right panel's views (Files, Activity, Resources, Detail, Context)</td><td>Laid out at the open width in both states and clipped by the card, so nothing re-wraps. Faded by opacity alone on the width's duration and curve (the footer's name on its own 160ms curve). Out of reach from a close's settle to the opening click. Labels and the footer's name stay reachable inside the rows the collapsed rail keeps.</td></tr>
 </tbody>
 </table>
 
 <details>
 <summary>Why no inherited property changes</summary>
 <p>A move changes no inherited property (<code translate="no">pointer-events</code>, <code translate="no">visibility</code>, <code translate="no">color</code>, custom properties). The browser restyles the whole subtree under such a change, which in the click's frame is the whole conversation list: 1,764 elements for <code translate="no">pointer-events</code>, 1,946 for <code translate="no">visibility</code>, 1 for <code translate="no">opacity</code> (traced).</p>
-<p><code translate="no">use-resizable-rail.ts</code> writes <code translate="no">inert</code> on the outermost open-only parts itself at the settle (the width's <code translate="no">transitionend</code>, or a timer), so that restyle lands after the move. A part that mounts while the rail is at rest collapsed becomes inert with it.</p>
+<p><code translate="no">use-resizable-rail.ts</code> writes <code translate="no">data-rail-hidden</code> on the outermost open-only parts at a close's settle (the width's <code translate="no">transitionend</code>, or a timer) and takes it off in the opening click. It skips their contents (<code translate="no">content-visibility: hidden</code>): no pointer, no focus, out of the accessibility tree.</p>
+<p>No child inherits that, so it costs about 0.5 ms each way; <code translate="no">inert</code> restyled the list's 900 elements and dropped a frame as the rail came to rest (14 ms). A part that mounts while the rail is at rest collapsed is hidden with it.</p>
+<p>A phone's drawer keeps <code translate="no">inert</code>, off again once an open has settled: a finger drags the closed drawer in, so its contents stay drawn.</p>
 </details>
 
 <details>
 <summary>Settled state and first paint</summary>
 <ul>
 <li>The toggle's two glyphs (hide, show) stay mounted and cross-fade.</li>
-<li><code translate="no">data-rail-closed</code> marks a settled close. Only what cannot be seen keys on it: the narrow layout's return to the flow beside a split canvas, the left list's scroll reset, paused running markers in the hidden list.</li>
+<li><code translate="no">data-rail-closed</code> marks a settled close. Only what cannot be seen keys on it: the narrow layout's return to the flow beside a split canvas and the left list's scroll reset.</li>
 <li>A left sidebar closed while scrolled slides its links to the top with the width (one Web Animation on transform) and resets the scroll at the settle in the same frame.</li>
 <li>The right panel's views work only while it is open: Activity, Resources' processes, page pictures and terminal reads pause while collapsed.</li>
-<li>A stored closed left sidebar paints collapsed in the first frame under <code translate="no">html[data-sidebar-closed]</code>, no transition, its open-only parts out of reach by <code translate="no">interactivity: inert</code> until the mounted rail makes them inert.</li>
+<li>A stored closed left sidebar paints collapsed in the first frame under <code translate="no">html[data-sidebar-closed]</code>, no transition, its open-only parts out of reach by <code translate="no">content-visibility: hidden</code> until the mounted rail hides them itself.</li>
 <li>A left sidebar mounted again, as the shell is once the owner sign-in finishes, starts in its settled state instead of open, so a phone never sees its drawer slide shut over the page while the page loads.</li>
 </ul>
 </details>

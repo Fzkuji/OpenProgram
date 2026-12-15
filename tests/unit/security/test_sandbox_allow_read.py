@@ -152,7 +152,7 @@ def test_local_backend_attaches_matched_path_and_rule(monkeypatch):
         sandbox, "_process_policy_override", sandbox._NO_PROCESS_POLICY,
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"sandbox": {"mode": "workspace-write"}},
     )
     monkeypatch.setattr("openprogram.host.sandbox.unavailable_reason", lambda: None)
@@ -207,7 +207,7 @@ def test_network_failure_reads_as_a_sandbox_denial_only_without_network():
 def test_an_escalated_policy_lets_bash_start_anywhere(tmp_path, monkeypatch):
     from openprogram.host.sandbox import escalated_policy, validate_write_path
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"sandbox": {"mode": "workspace-write"}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"sandbox": {"mode": "workspace-write"}})
     outside = tmp_path / "outside"
     outside.mkdir()
     workspace = tmp_path / "workspace"

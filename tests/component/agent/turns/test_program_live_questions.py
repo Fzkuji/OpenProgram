@@ -147,7 +147,7 @@ def test_real_ask_user_publishes_and_continues_same_call(owner):
 
 
 def test_live_question_cancellation_unblocks_original_call(owner):
-    from openprogram.host.cancellation import CancelledError
+    from openprogram.host.cancellation import Cancelled
     from openprogram.runtime.execution.control import RuntimeControlService
     from openprogram.runtime.execution.driver import DriverRegistry
     from openprogram.runtime.execution.waits import DurableWaitStore
@@ -172,7 +172,7 @@ def test_live_question_cancellation_unblocks_original_call(owner):
                     actor={"surface": "test"},
                 )
             )
-            with pytest.raises(CancelledError):
+            with pytest.raises(Cancelled):
                 future.result(timeout=3)
         finally:
             DurableWaitStore(owner[0]).cancel_execution("workflow")

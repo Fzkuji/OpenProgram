@@ -21,6 +21,9 @@ _log = logging.getLogger(__name__)
 #: How often the waiting turn reads the wait's state.
 _POLL_SECONDS = 0.2
 
+#: How often a waiting approval card reads the permission mode chosen now.
+_MODE_CHECK_SECONDS = 1.0
+
 
 @dataclass(frozen=True)
 class LiveOwner:
@@ -62,8 +65,13 @@ def ask_live_approval(
     cancel_event: Optional[threading.Event] = None,
     timeout: Optional[float] = None,
     ended: Optional[Callable[[], bool]] = None,
+    allowed_now: Optional[Callable[[], bool]] = None,
 ) -> LiveDecision:
     """Open an approval wait, show it, and block until it is settled.
+
+    ``allowed_now`` says the permission mode chosen meanwhile allows the call
+    (the person switched to Bypass with the card open): the card is taken
+    back and the answer is ``allow``.
 
     ``publish`` sends the ``question.asked`` frame (the turn's event sink);
     the bus also gets the event, so a channel bound to the conversation
@@ -83,8 +91,27 @@ def ask_live_approval(
         "allowed_scopes": scopes,
         **({"reason": reason} if reason else {}), **({"write_root": write_root} if write_root else {}),
     }
+    granted: list[bool] = []
+    checked_at = [time.monotonic()]
+
+    def gone() -> bool:
+        if ended is not None and ended():
+            return True
+        if allowed_now is not None and time.monotonic() - checked_at[0] >= _MODE_CHECK_SECONDS:
+            checked_at[0] = time.monotonic()
+            try:
+                if allowed_now():
+                    granted.append(True)
+                    return True
+            except Exception:  # noqa: BLE001 - the card stays for the person
+                _log.debug("live approval mode check failed", exc_info=True)
+        return False
+
     status, answer = _live_wait(owner, "approval", request, {"allowed_scopes": scopes},
-                                publish=publish, cancel_event=cancel_event, timeout=timeout, ended=ended)
+                                publish=publish, cancel_event=cancel_event, timeout=timeout,
+                                ended=gone if (ended is not None or allowed_now is not None) else None)
+    if granted and status is WaitStatus.CANCELLED:
+        return LiveDecision("allow", "once")
     if status is WaitStatus.RESOLVED:
         answer = answer if isinstance(answer, Mapping) else {}
         return LiveDecision("allow", str(answer.get("scope") or "once"))

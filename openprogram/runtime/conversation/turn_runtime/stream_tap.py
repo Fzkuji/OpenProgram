@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Callable
 from dataclasses import dataclass
 
 from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_MEDIA_KEY, STORED_RESULT_KEY
-from openprogram.state.reply_text import opening_separator, reply_text
-from openprogram.state import task_blocks
-from openprogram.state.attachment_markers import markers_as_names
+from openprogram.state.messages.reply_text import opening_separator, reply_text
+from openprogram.state.messages import task_blocks
+from openprogram.state.messages.attachment_markers import markers_as_names
 
 if TYPE_CHECKING:
     from openprogram.runtime.conversation.turn_runtime.types import EventCallback
@@ -72,7 +72,7 @@ class StreamTap:
     flush: Callable[[], None]
     blocks: list[dict]
     # What the reply belonged to before its first task call
-    # (``state.task_blocks``): ``{"task", "step"}`` or None.
+    # (``state.messages.task_blocks``): ``{"task", "step"}`` or None.
     initial: dict | None = None
 
     def __call__(self, env: dict) -> None:
@@ -87,7 +87,7 @@ def final_blocks(tap: StreamTap, ordered: list[dict], cancel_event) -> list[dict
     (``turn_tally._keep_stopped_response``). The tap's trace stands in
     when they hold nothing. Either way each block is stamped with the task
     and step it belongs to, from the task calls the tap saw
-    (``state.task_blocks``).
+    (``state.messages.task_blocks``).
     """
     chosen = ordered or tap.blocks
     task_blocks.stamp(chosen, task_blocks.effects_of(tap.blocks), tap.initial)

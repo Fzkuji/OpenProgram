@@ -27,7 +27,7 @@ def _request_sequence(row) -> object:
 
 def window_seconds() -> int:
     """-1 preserves run intent indefinitely; zero is an explicit opt-out."""
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     settings = read_config().get("execution", {})
     if not isinstance(settings, dict):

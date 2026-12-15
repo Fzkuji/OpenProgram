@@ -291,6 +291,10 @@ def test_acknowledge_user_error_is_idempotent_and_broadcasts_by_principal(
     acknowledger_recoveries = _frames(acknowledger, "operation_recovered")
     owner_recoveries = _frames(owner_observer, "operation_recovered")
     assert len(acknowledger_recoveries) == 3
+    # The other windows get the broadcast copy, which the replay buffer stamps
+    # with its sequence number; the acknowledging window's copy is its reply.
+    stamps = [frame.pop("seq") for frame in owner_recoveries]
+    assert stamps == sorted(set(stamps))
     assert owner_recoveries == acknowledger_recoveries
     assert not _frames(other_observer, "operation_recovered")
     acknowledgements = _frames(acknowledger, "user_error_acknowledged")

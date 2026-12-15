@@ -17,7 +17,7 @@ from openprogram.host.sandbox import remote_delete, trash_retention
 @pytest.fixture
 def settings(monkeypatch, tmp_path):
     values: dict = {}
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"execution": values})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"execution": values})
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     return values
 

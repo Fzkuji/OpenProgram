@@ -48,8 +48,11 @@ def test_registry_lists_the_wired_events_with_kinds():
     kinds = {name: spec.kind for name, spec in EVENTS.items()}
     assert kinds["tool.before"] == "gate"
     assert kinds["turn.stop"] == "gate"
+    # Claude Code's SubagentStart and PreCompact hooks subscribe to these.
+    assert kinds["subagent.start"] == "gate"
+    assert kinds["context.pre_compact"] == "gate"
     assert kinds["tool.result"] == "transform"
-    notify_only = set(kinds) - {"tool.before", "turn.stop", "tool.result"}
+    notify_only = set(kinds) - {"tool.before", "turn.stop", "subagent.start", "context.pre_compact", "tool.result"}
     assert all(kinds[n] == "notify" for n in notify_only)
     for spec in EVENTS.values():
         assert isinstance(spec, EventSpec) and spec.payload_doc

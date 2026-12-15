@@ -28,7 +28,7 @@ import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { Card, CardContent } from "@/components/ui/card";
 import { useTranslation, type Locale } from "@/lib/i18n";
-import { parseAttachments } from "@/components/chat/messages/attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { pushPath } from "@/lib/nav/shallow-nav";
@@ -53,7 +53,7 @@ import {
 } from "@/components/animated-icons";
 import { SimpleSelect } from "@/components/ui/select";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
-import { agentName, OPENPROGRAM_HARNESS, SYNCED_SOURCES } from "@/lib/models/harnesses";
+import { agentName, OPENPROGRAM_HARNESS, outsideAgent } from "@/lib/models/harnesses";
 
 type SortKey = "recent" | "oldest" | "title";
 type StatusFilter = "all" | "active" | "archived";
@@ -61,8 +61,7 @@ type StatusFilter = "all" | "active" | "archived";
 /** Where a chat comes from: an outside agent it runs in or whose app it
  *  was synced from (Codex, Claude, DeepSeek Harness), else OpenProgram. */
 function sourceOf(conv: ConvSummary): string {
-  if (conv.harness) return conv.harness;
-  return conv.source && SYNCED_SOURCES.includes(conv.source) ? conv.source : OPENPROGRAM_HARNESS;
+  return outsideAgent(conv) ?? OPENPROGRAM_HARNESS;
 }
 
 type FilterId = "all" | "today" | "past7" | "older";

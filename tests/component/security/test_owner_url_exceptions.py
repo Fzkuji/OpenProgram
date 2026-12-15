@@ -291,7 +291,7 @@ def test_managed_factories_load_owner_policy_without_minting_callsite_authority(
     monkeypatch,
 ):
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {
             "security": {
                 "outbound_url": {
@@ -333,7 +333,7 @@ def test_managed_factories_load_owner_policy_without_minting_callsite_authority(
 
 def test_explicit_test_security_does_not_read_owner_config(monkeypatch):
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: (_ for _ in ()).throw(AssertionError("owner config read")),
     )
 
@@ -344,7 +344,7 @@ def test_explicit_test_security_does_not_read_owner_config(monkeypatch):
 def test_existing_web_config_write_path_requires_owner_authentication(monkeypatch):
     writes = []
     monkeypatch.setattr(
-        "openprogram.state.config.update_config",
+        "openprogram.state.user.config.update_config",
         lambda mutator: writes.append(mutator),
     )
     app = FastAPI()
@@ -378,7 +378,7 @@ def test_existing_web_config_write_path_requires_owner_authentication(monkeypatc
 def test_existing_websocket_setting_path_requires_owner_authentication(monkeypatch):
     writes = []
     monkeypatch.setattr(
-        "openprogram.state.config.update_config",
+        "openprogram.state.user.config.update_config",
         lambda mutator: writes.append(mutator),
     )
     app = FastAPI()

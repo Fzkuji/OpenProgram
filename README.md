@@ -130,12 +130,14 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Workbenches, pinned resources and shared preview toolbar, unified Python SDK with Pydantic formats, faster compositor-driven UI and bytecode warm-up, safer Desktop full-update restarts, and iOS inline thinking translation.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Zero-server P2P QUIC/TURN/mailbox mesh, Windows Desktop & CLI hardening, enterprise Postgres RLS & Redis HA, Gemini Live/Veo, and GenAI OpenTelemetry + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Serverless P2P multi-computer mesh, streaming speculative tool execution, dev-server tunneling, and zero-secret remote MCP capability proxy.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Unified CommandPalette search, pinned sidebar items, instant in-app update restarts, rebuilt Auto Research app, and overhauled TUI/CLI.
 
 <details>
 <summary>Earlier</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Unified CommandPalette search, pinned sidebar items, instant in-app update restarts, rebuilt Auto Research app, and overhauled TUI/CLI.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Reliable in-place App shell updates, DMG history bridging, live update preparation phases, and unified macOS/Windows system proxy resolution.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Native Telegram-based iOS app, SQLite FTS5 session search, unified Permissions settings, and resilient embedded Tailscale.

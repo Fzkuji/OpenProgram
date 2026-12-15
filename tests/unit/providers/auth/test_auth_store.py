@@ -127,8 +127,8 @@ def test_delete_provider_unlinks_a_symlink_without_deleting_its_target(tmp_path:
 def test_delete_provider_does_not_report_success_when_unlink_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from openprogram.state.private_files import PrivateAtomicWriteError
-    from openprogram.state import private_files as io
+    from openprogram.state.files.private import PrivateAtomicWriteError
+    from openprogram.state.files import private as io
 
     store = AuthStore(root=tmp_path)
     store.add_credential(_oauth_cred())

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from openprogram.host.cancellation import CancelledError
+from openprogram.host.cancellation import Cancelled
 from openprogram.models.providers.types import AgentTool, AgentToolResult, AssistantMessage, TextContent, ToolCall
 from openprogram.models.providers.failures.errors import ExecInterrupt
 from openprogram.runtime.agent.loop import _execute_tool_calls
@@ -43,7 +43,7 @@ def _ended_result(stop: BaseException) -> str:
 
 
 def test_a_stopped_call_keeps_its_output_and_says_how_long_it_ran() -> None:
-    text = _ended_result(CancelledError("Execution stopped (cancel.user)"))
+    text = _ended_result(Cancelled("Execution stopped (cancel.user)"))
 
     assert text.startswith("building…\n\nStopped by the user after ")
     assert text.endswith("s.")

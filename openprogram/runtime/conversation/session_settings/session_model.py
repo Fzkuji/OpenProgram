@@ -115,7 +115,7 @@ def write_session_chat_model(
     record, so that record names its Agent from the start; on an existing
     session it would rebind the Agent.
     """
-    from openprogram.runtime.context import Context
+    from openprogram.runtime.context import Context, session_database
     if read_session_chat_model(session_id) not in ((None, None), (provider, model)):
         # Another model reads none of the cache the last one wrote.
         from openprogram.models.usage.prefix_fingerprint import expect_break
@@ -131,7 +131,7 @@ def write_session_chat_model(
     except Exception as exc:
         _log.warning("session pin memory write failed session=%s: %s", session_id, exc)
     try:
-        Context.turn_store(session_id).update_session(
+        session_database.turn_store(session_id).update_session(
             session_id,
             provider_override=provider,
             model_override=model,
@@ -166,8 +166,8 @@ def _read_memory_pin(session_id: str) -> tuple[Optional[str], Optional[str]]:
 
 def _read_db_pin(session_id: str) -> tuple[Optional[str], Optional[str]]:
     try:
-        from openprogram.runtime.context import Context
-        meta = Context.turn_store(session_id).get_session(session_id) or {}
+        from openprogram.runtime.context import session_database
+        meta = session_database.turn_store(session_id).get_session(session_id) or {}
         extra = meta.get("extra_meta") or {}
         if isinstance(extra, str):
             extra = json.loads(extra)

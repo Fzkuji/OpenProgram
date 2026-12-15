@@ -178,7 +178,7 @@ def test_a_marker_the_model_streams_is_stored_as_its_name(store):
     """The row's text mid-turn is what a reply cut off by a worker restart
     keeps; a marker in it was never recorded, so it reads the name, even
     split across frames. The live frames and blocks are left as streamed."""
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
     sent = []
     tap = _tap(store, sent.append)
     forged = format_marker("id_rsa", "/home/me/.ssh/id_rsa", 1)
@@ -390,8 +390,8 @@ def test_an_invalid_send_id_is_not_stored(monkeypatch):
 
 def test_function_http_forwards_the_send_id(monkeypatch):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from openprogram.interfaces.server.routes import chat as routes_chat
+    from tests.support.owner_client import owner_client
 
     app = FastAPI()
     routes_chat.register(app)
@@ -402,7 +402,7 @@ def test_function_http_forwards_the_send_id(monkeypatch):
         return {"session_id": "s", "msg_id": "m"}
 
     monkeypatch.setattr(routes_chat, "run_agent_method_call", run)
-    assert TestClient(app).post("/api/function/demo", json={"value": 1, "client_request_id": "req-2"}).status_code == 200
+    assert owner_client(app).post("/api/function/demo", json={"value": 1, "client_request_id": "req-2"}).status_code == 200
     assert seen["options"]["client_request_id"] == "req-2"
     assert seen["kwargs"] == {"value": 1}
 

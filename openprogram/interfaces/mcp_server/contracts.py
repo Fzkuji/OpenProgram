@@ -96,7 +96,9 @@ _RAW_TOOL_DEFINITIONS: tuple[tuple[str, str, dict[str, Any], dict[str, Any], dic
             },
             ["name"],
         ),
-        {"type": "object"},
+        # No output schema: a Runtime tool answers in its own text, which is often not JSON,
+        # and a declared schema obliges every result to carry structured content.
+        None,
         {"readOnlyHint": False, "idempotentHint": False, "openWorldHint": True},
     ),
 )
@@ -106,7 +108,7 @@ _TOOL_DEFINITIONS = tuple(
         name,
         description,
         json.dumps(schema, separators=(",", ":")),
-        json.dumps(output_schema, separators=(",", ":")),
+        json.dumps(output_schema, separators=(",", ":")) if output_schema is not None else None,
         annotations,
     )
     for name, description, schema, output_schema, annotations in _RAW_TOOL_DEFINITIONS
@@ -122,7 +124,8 @@ _VALIDATORS = MappingProxyType(
 
 for _, _, _schema_json, _out_schema_json, _ in _TOOL_DEFINITIONS:
     Draft202012Validator.check_schema(json.loads(_schema_json))
-    Draft202012Validator.check_schema(json.loads(_out_schema_json))
+    if _out_schema_json is not None:
+        Draft202012Validator.check_schema(json.loads(_out_schema_json))
 
 
 def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
@@ -131,7 +134,7 @@ def get_mcp_tools() -> tuple[mcp_types.Tool, ...]:
             name=name,
             description=description,
             inputSchema=json.loads(schema_json),
-            outputSchema=json.loads(out_schema_json),
+            outputSchema=json.loads(out_schema_json) if out_schema_json is not None else None,
             annotations=mcp_types.ToolAnnotations(**annotations),
         )
         for name, description, schema_json, out_schema_json, annotations in _TOOL_DEFINITIONS

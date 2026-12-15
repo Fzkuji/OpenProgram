@@ -35,10 +35,10 @@ def _job_operation_timeout(declared: float | None) -> float | None:
 
 
 def _finish_interrupted_stream(stream, exc, messages, cancel_event) -> None:
-    from openprogram.host.cancellation import CancelledError, check_cancelled
+    from openprogram.host.cancellation import Cancelled, check_cancelled
     from openprogram.models.providers.failures.errors import ExecInterrupt
 
-    cancelled = isinstance(exc, (CancelledError, asyncio.CancelledError)) or bool(
+    cancelled = isinstance(exc, (Cancelled, asyncio.CancelledError)) or bool(
         cancel_event is not None and cancel_event.is_set()
     )
     if isinstance(exc, ExecInterrupt) and not cancelled:
@@ -51,9 +51,9 @@ def _finish_interrupted_stream(stream, exc, messages, cancel_event) -> None:
         # this event loop has delivered its asynchronously bridged signal.
         try:
             check_cancelled()
-        except CancelledError:
+        except Cancelled:
             cancelled = True
-    if isinstance(exc, (CancelledError, asyncio.CancelledError, ExecInterrupt)) and cancelled:
+    if isinstance(exc, (Cancelled, asyncio.CancelledError, ExecInterrupt)) and cancelled:
         if not stream._result_event.is_set():
             stream.end(messages)
     elif isinstance(exc, ExecInterrupt):

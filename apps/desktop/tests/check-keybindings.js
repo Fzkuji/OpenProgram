@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 const { DEFAULT_ACCELERATORS, createKeybindings, inputMatches } = require(path.join(__dirname, "..", "main", "keybindings.js"));
-const table = require(path.join(__dirname, "..", "..", "..", "openprogram", "state", "keybinding_actions.json"));
+const table = require(path.join(__dirname, "..", "..", "..", "openprogram", "state", "user", "keybinding_actions.json"));
 
 // Every menu action of the table has a default accelerator here.
 const menuIds = table.actions.filter((a) => a.menu).map((a) => a.id).sort();

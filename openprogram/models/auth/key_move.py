@@ -42,7 +42,7 @@ def _eligible(row: dict) -> bool:
 
 
 def _move_way_keys(store) -> None:
-    from openprogram.state.private_files import _private_atomic_update
+    from openprogram.state.files.private import _private_atomic_update
     from .company_keys import COMPANY_MARK, company_for, takes_company_keys
     from .store import FILE_LOCK_TIMEOUT_SECONDS, FILE_NAME
 
@@ -118,7 +118,7 @@ def _stored_values(store) -> set[str]:
 
 
 def _move_config_keys(store) -> None:
-    from openprogram.state.config import read_config, update_config
+    from openprogram.state.user.config import read_config, update_config
     from .services import company_for_env_var
 
     try:
@@ -164,8 +164,8 @@ def _move_config_keys(store) -> None:
 
     update_config(_drop)
     # The copy kept before this write still holds the keys.
-    from openprogram.state.config import get_config_path
-    from openprogram.state.last_good import backup_path
+    from openprogram.state.user.config import get_config_path
+    from openprogram.state.files.last_good import backup_path
     backup_path(get_config_path()).unlink(missing_ok=True)
     _log.info("moved %d key(s) out of config.json", len(done))
 

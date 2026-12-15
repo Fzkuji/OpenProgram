@@ -187,10 +187,36 @@ def test_an_unforced_pass_waits_for_the_thresholds(repo, monkeypatch):
     assert organize_changed(repo, agent=object(), now=now)["status"] == "not_due"
     assert calls == []
 
-    state.local_batches = 5
+    state.local_batches = 20
     store.save(state)
     organize_changed(repo, agent=object(), now=now)
     assert calls and calls[0]["touched"] == ["topics/a.md"]
+
+
+def test_the_nightly_pass_makes_no_model_call_when_no_topic_changed(repo, monkeypatch):
+    from openprogram.state.memory import store, writing
+    from openprogram.state.memory.runtime.state import RuntimeStateStore
+
+    # A file past the split size used to get a pass of its own every night.
+    head = _commit(repo, {"topics/big.md": "x" * 20_000})
+    states = RuntimeStateStore(repo)
+    state = states.load()
+    state.last_organized_commit = head
+    states.save(state)
+    monkeypatch.setattr(store, "ensure", lambda: repo)
+    monkeypatch.setattr("openprogram.state.memory.is_enabled", lambda: True)
+
+    def no_agent(*_a, **_k):
+        raise AssertionError("no model run is due")
+
+    monkeypatch.setattr(writing, "_agent", no_agent)
+    report = writing.reorganize()
+    assert report == {"status": "unchanged", "topics": 1, "organized": 0, "changed_files": []}
+
+    # A Topic changed since: the pass runs again.
+    _commit(repo, {"topics/big.md": "y" * 20_000})
+    with pytest.raises(AssertionError, match="no model run is due"):
+        writing.reorganize()
 
 
 # -- writing ------------------------------------------------------------------
@@ -358,7 +384,7 @@ def test_the_watcher_organizes_only_memories_that_are_due(repo, monkeypatch):
     assert ran == []
 
     state = RuntimeStateStore(repo).load()
-    state.local_batches = 5
+    state.local_batches = 20
     RuntimeStateStore(repo).save(state)
     session_watcher.organize_after_scan()
     assert ran == [repo]

@@ -10,7 +10,7 @@ struct TelegramFile: Equatable {
 }
 
 /// The computer writes a file into a message's text as a marker
-/// (`openprogram/state/attachment_markers.py`):
+/// (`openprogram/state/messages/attachment_markers.py`):
 ///
 ///     [attachment: <name> (<ext>, <N> KB[, <count>]) @json "<path>"[ @previewjson "<path>"]]
 ///

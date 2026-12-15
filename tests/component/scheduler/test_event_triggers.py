@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.support.thread_scope import fake_threads_started_by
+from tests.support.waiting import wait_until
 
 
 @pytest.fixture
@@ -154,14 +155,7 @@ def test_the_tick_checks_a_watch_instead_of_running_the_task(scheduler_env, monk
     started = []
     monkeypatch.setattr(worker, "_spawn", lambda entry, log_dir, event=None: started.append(event) or SimpleNamespace(pid=1))
 
-    class Inline:
-        def __init__(self, target, **_kw):
-            self.target = target
-
-        def start(self):
-            self.target()
-
-    monkeypatch.setattr(worker.threading, "Thread", Inline)
+    monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     state = {}
     for minute in (0, 5, 10):
         worker._tick(state, now=datetime(2026, 10, 31, 9, minute, tzinfo=timezone.utc))
@@ -243,11 +237,11 @@ def test_a_task_remembers_the_conversation_it_was_set_from(scheduler_env):
 
 
 class _Inline:
-    def __init__(self, target, **_kw):
-        self.target = target
+    """The Scheduler's I/O pool, running what it is handed where it is handed,
+    so a test sees a watch check's result when the call returns."""
 
-    def start(self):
-        self.target()
+    def submit(self, fn, *args, **kwargs):
+        fn(*args, **kwargs)
 
 
 def _alive():
@@ -269,7 +263,7 @@ def test_a_change_seen_during_a_run_comes_back_at_the_next_check(scheduler_env, 
     from openprogram.runtime.scheduler import worker
 
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
-    monkeypatch.setattr(worker.threading, "Thread", _Inline)
+    monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter(["one\n", "two\n", "two\n", "two\n"])
     monkeypatch.setattr(worker, "_run_watch", lambda spec: (True, next(outputs)))
     answers = iter([worker.PREVIOUS_RUN_ACTIVE, SimpleNamespace(pid=1)])
@@ -285,7 +279,7 @@ def test_watch_check_failures_count_and_a_working_check_clears_them(scheduler_en
     from openprogram.runtime.scheduler import task_runs
 
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
-    monkeypatch.setattr(worker.threading, "Thread", _Inline)
+    monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(False, "exit 1: no auth"), (True, "one\n"), (False, "exit 1: no auth")])
     monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
     worker._check_watch(watched, "logs")
@@ -301,7 +295,7 @@ def test_a_working_check_takes_back_failed_checks_but_not_failed_runs(scheduler_
     from openprogram.runtime.scheduler import task_runs
 
     watched = _create(scheduler_env, task_type="recurring", prompt="x", cron="*/5 * * * *", watch="gh pr list")
-    monkeypatch.setattr(worker.threading, "Thread", _Inline)
+    monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(True, "one\n"), (False, "exit 1: no auth"), (True, "one\n")])
     monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
     worker._check_watch(watched, "logs")
@@ -331,7 +325,7 @@ def test_a_watch_whose_run_cannot_start_is_one_failed_run(scheduler_env, monkeyp
     from openprogram.runtime.scheduler import task_runs
 
     watched = _create(scheduler_env, task_type="recurring", command="echo hi", cron="*/5 * * * *", watch="gh pr list")
-    monkeypatch.setattr(worker.threading, "Thread", _Inline)
+    monkeypatch.setattr(worker, "_get_sched_io_executor", _Inline)
     outputs = iter([(True, "one\n"), (True, "two\n")])
     monkeypatch.setattr(worker, "_run_watch", lambda spec: next(outputs))
     monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: (["/bin/sh", "-c", command], False, None, False))
@@ -352,9 +346,8 @@ def test_a_command_task_records_how_it_exited(scheduler_env, monkeypatch, script
     task = _create(scheduler_env, task_type="recurring", command=script, cron="@hourly")
     monkeypatch.setattr(worker, "_task_invocation", lambda spec, command: (["/bin/sh", "-c", command], False, None, False))
     worker._spawn(task, str(scheduler_env / "logs"), event=None).wait(timeout=10)
-    for thread in worker.threading.enumerate():
-        if thread.name == f"scheduler-command-{task['id']}":
-            thread.join(10)
+    # The exit is recorded by a thread that waits for the command.
+    assert wait_until(lambda: task_runs.recent(task["id"]))
     [run] = task_runs.recent(task["id"])
     assert (run["status"], run["text"]) == (status, text)
 

@@ -417,6 +417,40 @@ def register(app):
                 return JSONResponse(content={"error": "forbidden"}, status_code=403)
         return await _set_archived(body, False)
 
+    @app.post("/api/sessions/delete")
+    async def post_session_delete(request: Request, body: dict = None):
+        """Permanently delete a session, as the WS ``delete_session`` action does.
+
+        The CLI deletes through here while a Worker runs: a delete in its
+        own process would be written back by this Worker's session index.
+        """
+        from openprogram.interfaces.server.rbac import (
+            authorize_route_actor,
+            authorize_session_tenant,
+        )
+        from openprogram.interfaces.server.websocket_actions.session.lifecycle import (
+            delete_session_now,
+        )
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.session.conversation_work import run_for_conversation
+
+        actor, bound_session, err_code = authorize_route_actor(request, "chat:write")
+        if err_code:
+            return JSONResponse(content={"error": "unauthorized" if err_code == 401 else "forbidden"}, status_code=err_code)
+        sid = str((body or {}).get("session_id") or "")
+        if not sid:
+            return JSONResponse(content={"error": "session_id required"}, status_code=400)
+        ok_sess, _ = await asyncio.to_thread(authorize_session_tenant, actor, sid, "chat:write", bound_session=bound_session)
+        if not ok_sess:
+            return JSONResponse(content={"error": "forbidden"}, status_code=403)
+        if not await run_for_conversation(sid, lambda: default_db().get_session(sid) is not None):
+            return JSONResponse(content={"error": "unknown session"}, status_code=404)
+        try:
+            await delete_session_now(sid)
+        except Exception as exc:  # noqa: BLE001 — the caller is told, the row stays listed
+            return JSONResponse(content={"error": str(exc)}, status_code=500)
+        return JSONResponse(content={"deleted": True, "session_id": sid})
+
     @app.get("/api/sessions/import/candidates")
     async def get_import_candidates(request: Request, agent: str | None = None, since: float | None = None):
         """Claude Code / Codex transcripts on this machine, with import state."""

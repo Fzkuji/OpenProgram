@@ -143,3 +143,27 @@ def test_a_heading_cut_off_from_its_paragraphs_is_not_rendered(tmp_path: Path):
     assert "toolsblock" in block.dropped
     assert "## Tools" not in rendered
     assert "Stable fact number 0." in rendered
+
+
+def test_render_core_block_allows_literal_special_tokens(tmp_path: Path):
+    space = _workspace(tmp_path, limit=2_000)
+    master = space.stage_dir / "topics" / "core.md"
+    master.write_text(
+        "# Core\n\nPrompt literal `<|endoftext|>` and `<|fim_prefix|>` must not crash tokenization. ^tok001\n",
+        encoding="utf-8",
+    )
+
+    block = render_core_block(space.stage_dir, budget_tokens=2_000)
+
+    assert block.tokens > 0
+    assert "<|endoftext|>" in _rendered(space.stage_dir)
+
+
+def test_token_counter_resolve_and_from_identity_allow_special_tokens():
+    from openprogram.state.memory.runtime.tokenization import TokenCounter
+
+    counter = TokenCounter.resolve(requested_model="gpt-4o")
+    text = "literal <|endoftext|> marker"
+    assert counter.count(text) > 0
+    rebuilt = TokenCounter.from_identity(counter.identity)
+    assert rebuilt.count(text) == counter.count(text)

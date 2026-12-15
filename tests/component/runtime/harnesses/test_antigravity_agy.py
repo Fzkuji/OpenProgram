@@ -67,9 +67,10 @@ def agy_cli(tmp_path, monkeypatch):
 
 
 def _request(text="hello", *, msg="m1", model="antigravity-harness/default", mode="bypass", source="web"):
+    # A helper the agent tool starts runs beside its caller's branch, without moving its head.
     return SimpleNamespace(session_id="s1", user_msg_id=msg, user_text=text, model_override=model,
                            permission_mode=mode, thinking_effort=None, attachments=None, branch_id=None,
-                           agent_id="main", source=source)
+                           agent_id="main", source=source, advance_head=source != "agent_spawn")
 
 
 def _run(req, *, history=None, cancel=None, on_event=None):

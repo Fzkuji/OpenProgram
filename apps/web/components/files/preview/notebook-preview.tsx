@@ -1,5 +1,7 @@
 "use client";
 
+import { Eye, EyeOff } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { Markdown } from "@/lib/format-utils/markdown";
@@ -137,7 +139,7 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={previewStyles.subtoolbar}>
+      <PreviewToolbar label={text("Notebook controls", "Notebook 控制")}>
         <span className={previewStyles.meta}>{text(`${cells.length} cells`, `${cells.length} 个单元`)}</span>
         {kernel ? (
           <>
@@ -145,15 +147,10 @@ export function NotebookPreview({ source, fallback }: { source: string; fallback
             <span className={previewStyles.meta}>{kernel}</span>
           </>
         ) : null}
-        <span className="flex-1" />
-        <button
-          type="button"
-          aria-pressed={!showOutputs}
-          onClick={() => setShowOutputs((v) => !v)}
-        >
-          {showOutputs ? text("Hide outputs", "隐藏输出") : text("Show outputs", "显示输出")}
-        </button>
-      </div>
+        <ToolbarSpacer />
+        <ToolbarButton icon={showOutputs ? EyeOff : Eye} label={showOutputs ? text("Hide outputs", "隐藏输出") : text("Show outputs", "显示输出")} showLabel
+          pressed={!showOutputs} onClick={() => setShowOutputs((v) => !v)} />
+      </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
           {cells.map((cell, index) => {

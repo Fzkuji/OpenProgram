@@ -134,6 +134,21 @@
   flex-shrink: 0;
   width: 100%;
 }
+/* A row not drawn yet (off screen, or still to come while its conversation
+   opens, use-transcript-opening.ts) holds its place with faint lines of
+   text where the message's text will be, never a blank gap. Static: there
+   can be hundreds, and an animation on each is a layer each. */
+.msg-slot[data-held] {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0 20px,
+    color-mix(in srgb, var(--bg-tertiary) 70%, transparent) 20px 32px,
+    transparent 32px 40px
+  );
+  background-repeat: no-repeat;
+  background-position: 24px 0;
+  background-size: min(72%, 560px) calc(100% - 16px);
+}
 .msg-slot:not([data-appear]) .message,
 .msg-row:not([data-appear]) .message,
 .msg-slot[data-seen="1"] .message {

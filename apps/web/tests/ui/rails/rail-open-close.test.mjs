@@ -3,8 +3,8 @@
 // Only the shell's width moves, from the click's frame, and `.collapsed`
 // comes and goes in that same render. What only the open rail shows stays
 // mounted at the open width and fades (opacity alone, no inherited
-// property changes on a move), and is inert from a close's settle to an
-// open's settle; what both states show keeps its element.
+// property changes on a move), and is out of reach from a close's settle
+// to the opening click; what both states show keeps its element.
 // `data-rail-closed` marks a close that has settled; nothing visible keys
 // on it.
 import assert from 'node:assert/strict';
@@ -182,54 +182,62 @@ test('a close before the first frame (a stored closed rail on mount) is settled 
   } finally { await act(async () => root.unmount()); host.remove(); frames.length = 0; timers.clear(); }
 });
 
-test('open-only parts become inert at a close\'s settle and reachable at an open\'s settle, never in the click', async () => {
+test('open-only parts are out of reach from a close\'s settle to the opening click, never while a close moves', async () => {
   const view = await mount(createElement(Rail, { open: true }));
   const rail = view.host.querySelector('#rail');
   const outer = rail.querySelector('p');
   const inner = rail.querySelector('span');
   const end = () => act(async () => handles.end({ target: rail, currentTarget: rail, propertyName: 'width' }));
+  const hidden = (el) => el.hasAttribute('data-rail-hidden');
   try {
-    assert.equal(outer.hasAttribute('inert'), false);
+    assert.equal(hidden(outer), false);
     await view.render(createElement(Rail, { open: false }));
-    assert.equal(outer.hasAttribute('inert'), false, 'closing: not inert while the move runs');
+    assert.equal(hidden(outer), false, 'closing: still drawn while it fades');
     await end();
-    assert.equal(outer.getAttribute('inert'), '', 'the close\'s settle makes it inert');
-    assert.equal(inner.hasAttribute('inert'), false, 'an inner part is inert with its outer one');
-    assert.equal(rail.querySelector('b').hasAttribute('inert'), false, 'what both states show stays reachable');
+    assert.equal(hidden(outer), true, 'the close\'s settle hides it');
+    assert.equal(hidden(inner), false, 'an inner part goes with its outer one');
+    assert.equal(hidden(rail.querySelector('b')), false, 'what both states show stays reachable');
+    assert.equal(rail.querySelector('[inert]'), null, 'inert would restyle the whole list');
     await view.render(createElement(Rail, { open: true }));
-    assert.equal(outer.getAttribute('inert'), '', 'opening: still inert while the move runs');
+    assert.equal(hidden(outer), false, 'drawn again from the opening\'s first frame');
     await end();
-    assert.equal(outer.hasAttribute('inert'), false, 'the open\'s settle makes it reachable');
-    // The timers stand in for a width that never reports its end.
+    // The timer stands in for a width that never reports its end.
     await view.render(createElement(Rail, { open: false }));
     await timeout(SETTLE_MS);
-    assert.equal(outer.getAttribute('inert'), '');
+    assert.equal(hidden(outer), true);
     await view.render(createElement(Rail, { open: true }));
-    await frame();
-    assert.equal(outer.getAttribute('inert'), '');
-    await timeout(SETTLE_MS);
-    assert.equal(outer.hasAttribute('inert'), false);
-    // A close reversed before it settles never makes it inert; an open
-    // reversed before it settles leaves it inert.
+    // A close reversed before it settles never hides it.
     await view.render(createElement(Rail, { open: false }));
     await view.render(createElement(Rail, { open: true }));
     await timeout(SETTLE_MS);
-    assert.equal(outer.hasAttribute('inert'), false);
-    await view.render(createElement(Rail, { open: false }));
-    await timeout(SETTLE_MS);
-    await view.render(createElement(Rail, { open: true }));
-    await view.render(createElement(Rail, { open: false }));
-    assert.equal(outer.getAttribute('inert'), '');
-    await timeout(SETTLE_MS);
-    assert.equal(outer.getAttribute('inert'), '');
+    assert.equal(hidden(outer), false);
     assert.equal(timers.size, 0, 'nothing left pending');
   } finally { await view.done(); }
 });
 
-test('a rail mounted closed starts inert', async () => {
+test('a phone\'s closed drawer keeps its contents drawn for the finger: inert, until an open has settled', async () => {
+  const desktop = window.matchMedia;
+  window.matchMedia = () => ({ ...desktop(), matches: true });
+  const view = await mount(createElement(Rail, { open: true }));
+  const outer = view.host.querySelector('#rail p');
+  const state = () => [outer.hasAttribute('inert'), outer.hasAttribute('data-rail-hidden')];
+  try {
+    await view.render(createElement(Rail, { open: false }));
+    assert.deepEqual(state(), [false, false]);
+    await timeout(SETTLE_MS);
+    assert.deepEqual(state(), [true, false]);
+    await view.render(createElement(Rail, { open: true }));
+    assert.deepEqual(state(), [true, false], 'its restyle waits for the move');
+    await timeout(SETTLE_MS);
+    assert.deepEqual(state(), [false, false]);
+    assert.equal(timers.size, 0);
+  } finally { window.matchMedia = desktop; await view.done(); }
+});
+
+test('a rail mounted closed starts out of reach', async () => {
   const view = await mount(createElement(Rail, { open: false }));
   try {
-    assert.equal(view.host.querySelector('#rail p').getAttribute('inert'), '');
+    assert.equal(view.host.querySelector('#rail p').getAttribute('data-rail-hidden'), '');
   } finally { await view.done(); }
 });
 
@@ -258,12 +266,12 @@ test('the left sidebar keeps every element through a close, its settle, an open 
     assert.equal(toggle.getAttribute('aria-label'), 'Show sidebar');
     sameNodes(open, shell(), 'closing');
     const openOnly = ['#convSection', '#favSection', '.rail-wordmark'];
-    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('inert'), false, `${part} is not inert while the close moves`);
-    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('aria-hidden'), false, `${part}: inert alone takes it out of reach`);
+    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('data-rail-hidden'), false, `${part} is drawn while the close moves`);
+    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('aria-hidden'), false, `${part}: data-rail-hidden alone takes it out of reach`);
     await timeout(SETTLE_MS);
     assert.equal(shell().getAttribute('data-rail-closed'), '');
-    for (const part of openOnly) assert.equal(shell().querySelector(part).getAttribute('inert'), '', `${part} is inert at rest collapsed`);
-    assert.equal(shell().querySelector('#navNewChat').hasAttribute('inert'), false, 'the rows stay reachable');
+    for (const part of openOnly) assert.equal(shell().querySelector(part).getAttribute('data-rail-hidden'), '', `${part} is out of reach at rest collapsed`);
+    assert.equal(shell().querySelector('#navNewChat').closest('[data-rail-hidden]'), null, 'the rows stay reachable');
     sameNodes(open, shell(), 'at rest collapsed');
     assert.equal(view.host.querySelector('.sidebar-toggle'), toggle, 'one toggle element in both states');
     assert.equal(shell().querySelector('[class~="hidden"]'), null, 'nothing is display:none-d by a class');
@@ -271,10 +279,10 @@ test('the left sidebar keeps every element through a close, its settle, an open 
     assert.equal(shell().classList.contains('collapsed'), false);
     assert.equal(shell().style.width, '288px', 'opening starts in the click frame');
     assert.equal(shell().hasAttribute('data-rail-holding'), false);
-    for (const part of openOnly) assert.equal(shell().querySelector(part).getAttribute('inert'), '', `${part} stays inert while the open moves`);
+    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('data-rail-hidden'), false, `${part} is drawn while the open moves`);
     sameNodes(open, shell(), 'opening');
     await timeout(SETTLE_MS);
-    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('inert'), false, `${part} is reachable once the open has settled`);
+    for (const part of openOnly) assert.equal(shell().querySelector(part).hasAttribute('data-rail-hidden'), false, `${part} is reachable once the open has settled`);
     // Closing, and opening again before the close has settled.
     await click(toggle);
     await frame();
@@ -391,20 +399,20 @@ test('the right panel keeps its rows, toggle, views and Resources mounted; only 
     await act(async () => useSessionStore.getState().setRightDockOpen(false));
     assert.equal(shell().style.width, '62px');
     assert.equal(shell().classList.contains('collapsed'), true);
-    assert.equal(host.hasAttribute('inert'), false, 'not inert while the close moves');
+    assert.equal(host.hasAttribute('data-rail-hidden'), false, 'drawn while the close moves');
     assert.equal(shell().querySelector('[data-resources]').dataset.active, 'false', 'Resources stops working at the click, stays mounted');
     assert.equal(shell().querySelector('[data-running-active]').dataset.runningActive, 'false');
     sameNodes(open, shell(), 'closing');
     await timeout(SETTLE_MS);
     sameNodes(open, shell(), 'at rest collapsed');
-    assert.equal(host.getAttribute('inert'), '', 'inert at rest collapsed');
-    for (const row of rows) assert.equal(row.closest('[inert]'), null, 'the view buttons stay reachable');
+    assert.equal(host.getAttribute('data-rail-hidden'), '', 'out of reach at rest collapsed');
+    for (const row of rows) assert.equal(row.closest('[data-rail-hidden]'), null, 'the view buttons stay reachable');
     assert.deepEqual([...shell().querySelectorAll('.right-nav-item')], rows, 'the same row elements');
     await act(async () => useSessionStore.getState().setRightDockOpen(true));
     assert.equal(shell().style.width, '288px');
-    assert.equal(host.getAttribute('inert'), '', 'still inert while the open moves');
+    assert.equal(host.hasAttribute('data-rail-hidden'), false, 'drawn while the open moves');
     await timeout(SETTLE_MS);
-    assert.equal(host.hasAttribute('inert'), false, 'reachable once the open has settled');
+    assert.equal(host.hasAttribute('data-rail-hidden'), false, 'reachable once the open has settled');
     assert.equal(shell().querySelector('[data-resources]').dataset.active, 'true');
     await act(async () => useSessionStore.getState().setRightDockOpen(false));
     await act(async () => useSessionStore.getState().setRightDockOpen(true));
@@ -476,8 +484,9 @@ test('a stored closed sidebar paints collapsed in the first frame, with nothing 
   assert.equal(shell.get('transition'), 'none !important');
   const parts = declarations('html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text, .user-menu-footer-info, .user-menu-footer-chevron)');
   assert.deepEqual(Object.fromEntries(parts), { opacity: '0', transition: 'none' });
-  // Out of reach before hydration, as `inert` keeps it after.
-  assert.deepEqual(Object.fromEntries(declarations('html[data-sidebar-closed] #sidebar .rail-open-only')), { interactivity: 'inert' });
+  // Out of reach before hydration, as `data-rail-hidden` keeps it after.
+  assert.deepEqual(Object.fromEntries(declarations('html[data-sidebar-closed] #sidebar .rail-open-only')), { 'content-visibility': 'hidden' });
+  assert.match(readFileSync(join(web, 'app/styles/base/layout.css'), 'utf8'), /\.rail-open-only\[data-rail-hidden\] \{ content-visibility: hidden; \}/);
   const header = declarations('html[data-sidebar-closed] #sidebar .rail-header');
   assert.equal(header.get('padding-right'), declarations('.sidebar.collapsed:not(.right-sidebar) .rail-header').get('padding-right'));
   assert.equal(header.get('transition'), 'none');

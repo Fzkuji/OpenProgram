@@ -29,7 +29,7 @@ def agent_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"sandbox": {"mode": "danger-full-access"}})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"sandbox": {"mode": "danger-full-access"}})
     token = begin_turn("session/one", "turn:two")
     sid_token = set_current_session_id("session/one")
     try:
@@ -513,7 +513,7 @@ def test_execute_code_honors_sandbox_unavailable_refuse(agent_run, monkeypatch):
 
     marker = agent_run / "must-not-exist"
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"sandbox": {"mode": sandbox_settings.MODE_WORKSPACE_WRITE, "unavailable_policy": "refuse"}},
     )
     monkeypatch.setattr(sandbox, "unavailable_reason", lambda: "sandbox binary missing")
@@ -531,9 +531,13 @@ def test_execute_code_honors_sandbox_unavailable_refuse(agent_run, monkeypatch):
 def test_execute_code_routes_interpreter_script_and_cwd_through_local_backend(
     tmp_path, monkeypatch,
 ):
+    import shlex
+
+    from openprogram.host import sandbox
     from openprogram.host.backend.local import LocalBackend
     from openprogram.host.backend.base import RunResult
     from openprogram.programs.tools.code.execute_code import execute
+    from openprogram.state.worktree import context as wt_ctx
 
     seen = {}
 
@@ -542,14 +546,21 @@ def test_execute_code_routes_interpreter_script_and_cwd_through_local_backend(
         return RunResult(0, "ok\n", "")
 
     monkeypatch.setattr(LocalBackend, "run", fake_run)
+    # An explicit cwd must lie in the conversation's workspace (the sandbox is on
+    # by default); the sandbox starts there and the command changes into the cwd.
+    monkeypatch.setattr(wt_ctx, "current_worktree_path", lambda: str(tmp_path))
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: sandbox.SandboxPolicy())
+    monkeypatch.setattr(sandbox, "unavailable_reason", lambda: None)
     result = execute(
         code="print('ok')", cwd=str(tmp_path), python="/opt/custom python",
         timeout=7,
     )
     assert seen["cwd"] == str(tmp_path)
     assert seen["timeout"] == 7
-    assert seen["command"].startswith("'/opt/custom python' ")
-    assert seen["command"].rstrip("'").endswith(".py")
+    change_dir, run_line = seen["command"].splitlines()
+    assert change_dir == f"cd {shlex.quote(str(tmp_path))} || exit"
+    assert run_line.startswith("'/opt/custom python' ")
+    assert run_line.rstrip("'").endswith(".py")
     assert "exit=0" in result
 
 

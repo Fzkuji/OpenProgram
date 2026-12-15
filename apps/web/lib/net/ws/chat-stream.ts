@@ -303,6 +303,14 @@ function handleResponse(d: ChatResponseData | undefined): void {
     }
     clearPendingFirstAck(sid);
     useCenterTabs.getState().markSessionSent(sid, false);
+    // The refused send still holds the running slot it reserved, with no
+    // ids: no running_task_clear can match it, and the queue the text went
+    // back into does not drain while the slot is held. The send no longer
+    // waits for an ack, so ask the server what runs there: its answer names
+    // the turn or reports the session idle, and either releases the queue.
+    void import("@/lib/chat/send/send-queue").then((m) => m.recheckRunState(sid));
+    // A Stop pressed on the refused send has no ack to act on.
+    void import("@/lib/runtime-bridge/state").then(({ runtimeState }) => { delete runtimeState._optimisticStops[sid]; });
     return;
   }
 

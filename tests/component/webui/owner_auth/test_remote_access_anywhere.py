@@ -122,7 +122,7 @@ def test_the_tailnet_name_is_one_dns_label_and_names_the_profile(monkeypatch):
 # -- config ---------------------------------------------------------------------
 
 def test_the_switch_is_kept_in_config(profile):
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     assert ways.anywhere_configured() is False
     ways.set_anywhere_configured(True)

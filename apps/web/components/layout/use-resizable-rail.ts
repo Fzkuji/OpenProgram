@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { usePhoneViewport } from "../../lib/layout/phone.ts";
 
 // Keep in sync with --rail-collapsed-w in app/styles/design/layout.css.
 const COLLAPSED_RAIL_WIDTH = 62;
@@ -36,16 +37,20 @@ const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
 // so its width takes nothing from the centre column.
 const FLOATING_WINDOW_WIDTH = 900;
 
-/** Makes the rail's open-only parts (`.rail-open-only`, outermost ones)
- *  inert or not, on the elements themselves. */
-function setOpenOnlyInert(shell: HTMLElement | null, inert: boolean) {
+/** Puts the rail's open-only parts (`.rail-open-only`, outermost ones) out
+ *  of reach or back, on the elements themselves: `data-rail-hidden` skips
+ *  their contents (styles/base/layout.css). On a phone they are `inert`
+ *  instead: a finger drags the closed drawer in with its contents drawn. */
+function setOpenOnlyHidden(shell: HTMLElement | null, hidden: boolean, phone: boolean) {
   if (!shell) return;
   for (const part of shell.querySelectorAll<HTMLElement>(".rail-open-only")) {
-    // An inner part is inert with its outer one.
+    // An inner part goes with its outer one.
     if (part.parentElement?.closest(".rail-open-only")) continue;
-    if (part.hasAttribute("inert") === inert) continue;
-    if (inert) part.setAttribute("inert", "");
-    else part.removeAttribute("inert");
+    for (const [name, on] of [["data-rail-hidden", hidden && !phone], ["inert", hidden && phone]] as const) {
+      if (part.hasAttribute(name) === on) continue;
+      if (on) part.setAttribute(name, "");
+      else part.removeAttribute(name);
+    }
   }
 }
 
@@ -158,25 +163,20 @@ export function useResizableRail({
     return () => window.cancelAnimationFrame(id);
   }, []);
   if (!open && !closedSettled && !drawn.current) setClosedSettled(true);
-  // What only the open rail shows is unreachable (inert: no pointer, no
-  // focus, out of the accessibility tree) from a close's settle to an
-  // open's settle; while either move runs it is reachable or not as it was
-  // at rest. The hook writes the attribute on the parts directly at the
-  // settle, after the move: inert changes the whole subtree's style, and
-  // in the click's frame it would restyle the whole conversation list
-  // (as `pointer-events` and `visibility` did: 1,764 and 1,946 elements,
-  // traced). Hidden by opacity alone, the parts change no inherited
-  // property on a move (styles/base/layout.css).
+  // What only the open rail shows is unreachable (no pointer, no focus, out
+  // of the accessibility tree) from a close's settle to the next opening
+  // click. The hook writes that on the parts directly. Their contents are
+  // skipped (content-visibility), which no child inherits: about 0.5 ms each
+  // way for the conversation list. `inert` restyled its 900 elements, 14 ms
+  // in the frame after a close and after an open (as `pointer-events` and
+  // `visibility` did, traced). A phone's drawer is `inert` instead, and
+  // until an open has settled, so that restyle lands after the move.
+  // Hidden by opacity alone, the parts change no inherited property on a
+  // move (styles/base/layout.css).
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const inert = useRef(false);
-  const settleInert = useCallback((next: boolean) => {
-    inert.current = next;
-    setOpenOnlyInert(shellRef.current, next);
-  }, []);
-  const settleClose = useCallback(() => {
-    settleInert(true);
-    setClosedSettled(true);
-  }, [settleInert]);
+  const hidden = useRef(false);
+  const phone = usePhoneViewport();
+  const settleClose = useCallback(() => setClosedSettled(true), []);
   useEffect(() => {
     if (open || closedSettled) return;
     // transitionend settles it; the timer covers a rail whose width did
@@ -184,18 +184,23 @@ export function useResizableRail({
     const timer = window.setTimeout(settleClose, SETTLE_FALLBACK_MS);
     return () => window.clearTimeout(timer);
   }, [open, closedSettled, settleClose]);
-  useEffect(() => {
-    if (!open || !inert.current) return;
-    const timer = window.setTimeout(() => settleInert(false), SETTLE_FALLBACK_MS);
-    return () => window.clearTimeout(timer);
-  }, [open, settleInert]);
-  // A closed mount (a stored closed rail) starts inert, and a part that
-  // mounts while the rail is at rest closed (a first favourite) becomes
-  // inert with it.
+  // A closed mount (a stored closed rail) starts hidden, and a part that
+  // mounts while the rail is at rest closed (a first favourite) is hidden
+  // with it. Opening brings them back before its first frame is drawn.
   useLayoutEffect(() => {
-    if (closedSettled && !open) settleInert(true);
-    else if (inert.current) setOpenOnlyInert(shellRef.current, true);
+    if (closedSettled) hidden.current = true;
+    if (!hidden.current) return;
+    if (open && !phone) hidden.current = false;
+    setOpenOnlyHidden(shellRef.current, hidden.current, phone);
   });
+  useEffect(() => {
+    if (!open || !phone || !hidden.current) return;
+    const timer = window.setTimeout(() => {
+      hidden.current = false;
+      setOpenOnlyHidden(shellRef.current, false, phone);
+    }, SETTLE_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, phone]);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [gliding, setGliding] = useState(false);
   const glide = useRef(0);
@@ -322,7 +327,6 @@ export function useResizableRail({
       onTransitionEnd: (event: { target: EventTarget; currentTarget: EventTarget; propertyName: string }) => {
         if (event.target !== event.currentTarget || event.propertyName !== "width") return;
         if (!open) settleClose();
-        else if (inert.current) settleInert(false);
       },
     },
     /** The handle is mounted in both states, at one place among the card's

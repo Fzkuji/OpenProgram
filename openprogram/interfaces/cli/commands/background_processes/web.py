@@ -138,7 +138,7 @@ def _cmd_web(web_port: int | None, open_browser: bool | None) -> None:
 
     if open_browser is None:
         try:
-            from openprogram.state.preferences import read_ui_prefs
+            from openprogram.state.user.preferences import read_ui_prefs
             open_browser = read_ui_prefs()["open_browser"]
         except Exception:
             # Falls back to the default open-browser behaviour.

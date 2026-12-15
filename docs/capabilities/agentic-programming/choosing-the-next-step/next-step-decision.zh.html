@@ -1,7 +1,8 @@
 <title>下一步决策</title>
 <meta name="description" content="给模型一组选项，它的选择直接解析成下一步的结果。">
 <h1>下一步决策</h1>
-<pre translate="no" tabindex="0"><code>from openprogram import Agent, decision
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
+from openprogram.runtime.agent import decision
 
 class ExampleAgent(Agent):
     method_options = {'route_message': {'tool': True}}
@@ -23,7 +24,7 @@ class ExampleAgent(Agent):
         """Read the ticket, look things up, then decide which flow to route to."""
         return agent(
             f"Handle this ticket: {ticket}",
-            toolset="default",          # before: research with tools, run commands
+            tools="default",            # before: research with tools, run commands
             choices={                   # closing: the return must be one of these
                 "refund":    issue_refund,
                 "escalate":  escalate_to_human,

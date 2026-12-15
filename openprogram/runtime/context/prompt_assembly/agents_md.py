@@ -84,8 +84,12 @@ def _chain_dirs(directory: Path) -> list[Path]:
 
 def chain(cwd: Path | None = None) -> list[Path]:
     """Every AGENTS.md that applies at ``cwd``: global first, then root to cwd."""
+    from openprogram.state.standalone import is_standalone_run
     cwd = (cwd or working_dir()).resolve()
-    candidates = [global_path(), *(instructions_in(d) for d in _chain_dirs(cwd))]
+    # The global file is the profile owner's; a script's run reads only
+    # the project's own files.
+    owner = [] if is_standalone_run() else [global_path()]
+    candidates = [*owner, *(instructions_in(d) for d in _chain_dirs(cwd))]
     seen: set[Path] = set()
     found = []
     for path in candidates:

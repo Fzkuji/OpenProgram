@@ -61,7 +61,7 @@ def test_backend_none_disables_every_runtime_surface(monkeypatch, tmp_path):
         "openprogram.state.paths.get_state_dir", lambda: tmp_path / "state",
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"backend": "none"}},
     )
     monkeypatch.setattr(memory, "_backend", None)
@@ -104,7 +104,7 @@ def test_backend_none_rejects_every_cli_memory_verb(
         "openprogram.state.paths.get_state_dir", lambda: tmp_path / "state",
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"backend": "none"}},
     )
     monkeypatch.setattr(sys, "argv", ["openprogram", "memory", *arguments])
@@ -117,3 +117,13 @@ def test_backend_none_rejects_every_cli_memory_verb(
     assert stopped.value.code == 1
     assert "memory is disabled by memory.backend=none" in capsys.readouterr().out
     assert not (tmp_path / "state" / "memory").exists()
+
+
+def test_load_memory_config_reads_max_budget_usd():
+    from openprogram.state.memory.management.config import load_memory_config
+
+    assert load_memory_config({}).max_budget_usd is None
+    assert load_memory_config({"memory": {"max_budget_usd": 1.5}}).max_budget_usd == 1.5
+    assert load_memory_config({"memory": {"max_budget_usd": 2.0, "writer": {"max_budget_usd": 0.75}}}).max_budget_usd == 0.75
+    assert load_memory_config({"memory": {"writer": {"max_budget_usd": -1}}}).max_budget_usd is None
+    assert load_memory_config({"memory": {"writer": {"max_budget_usd": True}}}).max_budget_usd is None

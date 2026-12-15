@@ -12,6 +12,9 @@ from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import AssistantMessage, ToolCall
 from openprogram.models.providers.streams.event_stream import EventStream
 
+# These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
+pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
+
 
 @pytest.mark.parametrize("blocked", [False, True])
 def test_review_precedes_dispatch_and_controls_bash(monkeypatch, blocked):

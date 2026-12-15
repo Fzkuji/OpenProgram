@@ -40,7 +40,7 @@ FIRST_RUN_COMMITS = 20
 #: The most files one organize run is given.
 CHUNK_FILES = 8
 #: Linked files added to a scope, the most linked first.
-MAX_LINKED = 16
+MAX_LINKED = 4
 
 
 def max_turns_for(files: int) -> int:

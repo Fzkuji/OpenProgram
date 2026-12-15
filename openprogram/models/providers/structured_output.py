@@ -1,6 +1,7 @@
 """Strict JSON Schema output normalization and local validation."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import re
@@ -12,6 +13,8 @@ from urllib.parse import unquote, urldefrag, urljoin
 from jsonschema import SchemaError, validators
 from referencing import Registry
 from referencing.exceptions import NoSuchResource, Unresolvable
+
+from openprogram.host.errors import OpenProgramError
 
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -41,6 +44,28 @@ _SAME_INSTANCE_KEYWORDS = frozenset({
 
 @dataclass(frozen=True)
 class JsonSchemaOutput:
+    """What a structured reply must be: a JSON Schema and how to get it.
+
+    ``response_format=`` takes one of these, a bare JSON Schema (a dict), or
+    a Pydantic model class. The reply is parsed and validated against
+    ``schema`` and the call returns the value (an instance of the class, for
+    a Pydantic model).
+
+    Attributes:
+        schema: The JSON Schema the reply must match.
+        name: The schema's name for providers that take one (letters,
+            digits, ``_`` and ``-``; at most 64).
+        description: What the reply is, for providers that take it.
+        strict: Ask the provider to enforce the schema itself where it can.
+        fallback: What to use when the model has no native structured
+            output: ``"auto"``, a hidden submit tool where the provider
+            enforces its arguments; ``"prompt"``, instructions in the prompt;
+            ``"none"``, nothing. The reply is validated here either way; with
+            nothing to use, the call raises ``StructuredOutputUnsupportedError``.
+        max_validation_retries: How many times (0 to 2) the model is asked
+            again after a reply that does not validate.
+    """
+
     schema: dict[str, Any]
     name: str = "response"
     description: str | None = None
@@ -69,31 +94,99 @@ class StructuredOutputPlan:
     submit_tool_name: str | None = None
 
 
-class StructuredOutputError(ValueError):
+class StructuredOutputError(OpenProgramError, ValueError):
+    """A structured call could not return a value that fits its schema.
+
+    ``code`` says which failure (``"invalid_schema"``, ``"validation_failed"``,
+    ...) and ``issues`` lists what was wrong, each a dict with ``code``,
+    ``path`` (a JSON Pointer into the reply) and ``message``. The subclasses,
+    importable from ``openprogram.errors``, tell the failures apart:
+
+    - ``StructuredOutputSchemaError``: the schema itself is not usable;
+    - ``StructuredOutputValidationError``: the reply did not validate, after
+      the retries ``max_validation_retries`` allows;
+    - ``StructuredOutputGenerationError``: the model stopped before a
+      complete value, or declined to give one;
+    - ``StructuredOutputUnsupportedError``: nothing produces structured
+      output for this model under the chosen ``fallback``.
+
+    It is also a ``ValueError``, for code written before it had a base.
+    """
+
     def __init__(self, message: str, *, code: str, issues: list[dict[str, str]] | None = None):
-        super().__init__(message)
-        self.code = code
+        super().__init__(message, code=code)
         self.issues = issues or []
 
 
 class StructuredOutputSchemaError(StructuredOutputError):
-    pass
+    """The schema is not a usable JSON Schema (or not one this provider takes)."""
 
 
 class StructuredOutputValidationError(StructuredOutputError):
-    pass
+    """The reply did not validate against the schema, after every allowed retry."""
 
 
 class StructuredOutputGenerationError(StructuredOutputError):
-    pass
+    """The model stopped before a complete value (``"incomplete"``) or declined to give one (``"refusal"``)."""
 
 
 class StructuredOutputUnsupportedError(StructuredOutputError):
-    pass
+    """No mode produces structured output for this model: it has no native one and
+    ``fallback`` allows none that works (``fallback="prompt"`` always does)."""
 
 
-def normalize_response_format(value: dict[str, Any] | JsonSchemaOutput) -> JsonSchemaOutput:
-    """Copy, normalize, and meta-validate a public response-format value."""
+def output_model(value: Any) -> type | None:
+    """The Pydantic model class ``value`` is, or None.
+
+    A model class is known by its methods (``model_json_schema`` and
+    ``model_validate``), so this module does not import Pydantic.
+    """
+    if (isinstance(value, type) and callable(getattr(value, "model_json_schema", None))
+            and callable(getattr(value, "model_validate", None))):
+        return value
+    return None
+
+
+def model_output(model: type) -> JsonSchemaOutput:
+    """A Pydantic model class as a ``JsonSchemaOutput``: its JSON Schema, named after it."""
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", model.__name__)[:64]
+    return JsonSchemaOutput(schema=model.model_json_schema(),
+                            name=name if _NAME_RE.fullmatch(name) else "response")
+
+
+def output_value(model: type, value: Any) -> Any:
+    """``value``, which already fits the model's JSON Schema, as an instance of ``model``.
+
+    A validator of the model's own, which the JSON Schema cannot express, can
+    still refuse the value: that raises ``StructuredOutputValidationError``.
+    """
+    try:
+        return model.model_validate(value)
+    except Exception as exc:  # pydantic.ValidationError, or a validator's own error
+        issues: list[dict[str, str]] = []
+        with contextlib.suppress(Exception):
+            issues = [
+                {"code": "model_validation",
+                 "path": _bounded_pointer(_pointer(error.get("loc") or ())),
+                 "message": str(error.get("msg", ""))[:500]}
+                for error in exc.errors()[:20]
+            ]
+        raise StructuredOutputValidationError(
+            f"Structured output does not fit {model.__name__}: {exc}",
+            code="validation_failed", issues=issues,
+        ) from exc
+
+
+def normalize_response_format(value: dict[str, Any] | JsonSchemaOutput | type) -> JsonSchemaOutput:
+    """Copy, normalize, and meta-validate a public response-format value.
+
+    ``value`` is a ``JsonSchemaOutput``, a JSON Schema (or a
+    ``{"type": "json_schema", "schema": ...}`` envelope), or a Pydantic model
+    class, which becomes its JSON Schema.
+    """
+    model = output_model(value)
+    if model is not None:
+        value = model_output(model)
     schema_candidate: Any = None
     if isinstance(value, JsonSchemaOutput):
         schema_candidate = value.schema

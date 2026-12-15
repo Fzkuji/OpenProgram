@@ -221,7 +221,7 @@ def _repair_provider():
 def test_repair_prunes_non_enabled_manual_rows_only():
     providers = {"p": _repair_provider()}
     # exercise via a stubbed version marker (< target) so the pass runs
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     _orig = user_config.read_config
     user_config.read_config = lambda: {"spec_migration_version": 0}
     try:
@@ -238,7 +238,7 @@ def test_repair_prunes_non_enabled_manual_rows_only():
 
 def test_repair_is_one_shot_via_version_marker():
     providers = {"p": _repair_provider()}
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     _orig = user_config.read_config
     # marker already at the target version → repair is a no-op
     user_config.read_config = lambda: {"spec_migration_version": st._SPEC_MIGRATION_VERSION}
@@ -270,9 +270,9 @@ def live_cfg(monkeypatch):
         store.clear()
         store.update(copy.deepcopy(cfg.get("providers", cfg)))
 
-    # storage._write_providers_cfg goes through state.config.read_config/write_config,
+    # storage._write_providers_cfg goes through state.user.config.read_config/write_config,
     # then calls enabled_models.reload(); reload() reads via cr.read_providers_config.
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     def _update_root(mutator, **_kwargs):
         root = {"providers": copy.deepcopy(store)}
         mutator(root)
@@ -321,7 +321,7 @@ def test_stale_caller_view_does_not_mis_stamp_the_repair_marker(monkeypatch):
     fresh = {"p": {"enabled": True, "enabled_models": ["keep-a"],
                    "models": [{"id": "keep-a", "name": "Keep A"}]}}
     config = {"spec_migration_version": 0, "providers": fresh}
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     monkeypatch.setattr(user_config, "read_config", lambda: config)
 
     def update(mutator, **_kwargs):
@@ -345,7 +345,7 @@ def test_repair_pass_runs_through_run_once(monkeypatch):
     """End-to-end: _run_spec_migration_once fires the repair, bumps the marker,
     and persists the pruned providers."""
     config = {"spec_migration_version": 0, "providers": {"p": _repair_provider()}}
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     monkeypatch.setattr(user_config, "read_config", lambda: config)
 
     def update(mutator, **_kwargs):
@@ -422,7 +422,7 @@ def test_v3_repair_converts_legacy_modality_cost_row():
             }],
         }
     }
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     _orig = user_config.read_config
     user_config.read_config = lambda: {"spec_migration_version": 0}
     try:

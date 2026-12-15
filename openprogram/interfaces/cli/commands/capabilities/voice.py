@@ -42,7 +42,7 @@ def _cmd_set(
     as_json: bool = False,
 ) -> int:
     from openprogram.interfaces.speech import speech_to_text as stt
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     if engine is None and language is None and model is None:
         return emit_error("Pass at least one of --engine, --language, or --model", as_json=as_json, code=2)

@@ -165,7 +165,14 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
     parsed, local_authority, surface_context, release_surface = (
         _capture_turn_inputs(_s, ws, req, msg_id)
     )
-    user_msg = _build_user_msg(req, msg_id, parsed, local_authority)
+    try:
+        user_msg = _build_user_msg(req, msg_id, parsed, local_authority)
+    except BaseException:
+        # As the steps around it: a failure gives back the surface and the
+        # run reservation, which would otherwise refuse every later send.
+        release_surface(surface_context)
+        _s._release_run_reservation(req.session_id, msg_id)
+        raise
     turn = _admit_turn(
         _s, req, conv, msg_id, run_cfg, effective_permission,
         parsed, local_authority, surface_context, release_surface,
@@ -458,11 +465,13 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
             sandbox_enabled=req.sandbox_flag,
             **({"branch_id": req.side_branch_id} if req.side_branch_id else branch_guard(req.cmd)),
         )
+        # Inside the guard: a failure here would otherwise keep the run
+        # reservation, and every send would be refused until it went stale.
+        effective_permission = permission_from_config(
+            run_cfg, default=project_defaults(session_id).get("permission_mode"))
     except BaseException:
         _s._release_run_reservation(session_id, msg_id)
         raise
-    effective_permission = permission_from_config(
-        run_cfg, default=project_defaults(session_id).get("permission_mode"))
     if req.side_branch_id:
         # The live mirror shows the selected branch; this turn's branch is another.
         if req.tools_flag is not None:

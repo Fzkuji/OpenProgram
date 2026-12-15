@@ -678,16 +678,16 @@ def test_wave17c_selective_pytest_per_file_isolation_quarantine_nan_sdk_fixes_an
     async def _run_sdk():
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=admin_tok, start=False)
         sdk._connection = _ASGINativeConn(admin_tok)  # type: ignore[assignment]
-        fb = await sdk.add_trace_feedback(tr["trace_id"], rating="thumbs_up", score=1.0, comment="great", tags=["verified"])
+        fb = await sdk.traces.add_feedback(tr["trace_id"], rating="thumbs_up", score=1.0, comment="great", tags=["verified"])
         assert fb["feedback"]["rating"] == "thumbs_up"
         sdk_owner = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth_st.token, start=False)
         sdk_owner._connection = _ASGINativeConn(auth_st.token)  # type: ignore[assignment]
-        wp = await sdk_owner.configure_sandbox_warm_pool(profile="default", min_warm=1)
+        wp = await sdk_owner.sandboxes.warm_pool.configure(profile="default", min_warm=1)
         assert wp["config"]["profile_key"] == "default" and wp["config"]["min_warm"] == 1
         drain = _routes_system.get_drain_state()
         drain.begin_drain()
         try:
-            rdy = await sdk.healthz_ready()
+            rdy = await sdk.system.get_readiness()
             assert rdy["status"] == "draining"
         finally:
             drain.reset()

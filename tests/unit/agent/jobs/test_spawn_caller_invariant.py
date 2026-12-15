@@ -67,7 +67,7 @@ def captured_run(monkeypatch):
 def _set_config(monkeypatch, **agent_keys):
     """Pin the ``agent.*`` budget settings state.settings exposes."""
     monkeypatch.setattr(
-        "openprogram.state.config.read_config", lambda: {"agent": dict(agent_keys)},
+        "openprogram.state.user.config.read_config", lambda: {"agent": dict(agent_keys)},
     )
 
 

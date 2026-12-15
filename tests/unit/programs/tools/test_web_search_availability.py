@@ -152,7 +152,7 @@ def test_unpinned_search_falls_through_to_the_next_backend(monkeypatch):
     working = _Backend("working", _hit("working"))
     monkeypatch.setattr(web_search.registry, "available", lambda: [broken, working])
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: "broken"
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: "broken"
     )
 
     text = web_search.execute(query="ctxpress")
@@ -168,7 +168,7 @@ def test_unpinned_search_reports_when_every_backend_fails(monkeypatch):
     b = _Backend("b", ValueError("422"))
     monkeypatch.setattr(web_search.registry, "available", lambda: [a, b])
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: None
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: None
     )
 
     text = web_search.execute(query="ctxpress")
@@ -182,7 +182,7 @@ def test_saved_default_goes_first_then_priority_order(monkeypatch):
     low = _Backend("low", _hit("low"))
     monkeypatch.setattr(web_search.registry, "available", lambda: [high, low])
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: "low"
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: "low"
     )
 
     assert [p.name for p in web_search._fallback_order()] == ["low", "high"]
@@ -214,7 +214,7 @@ def test_every_zero_key_backend_failing_says_how_to_fix_it(monkeypatch):
     ddg = _Backend("duckduckgo", RuntimeError("bot challenge"))
     monkeypatch.setattr(web_search.registry, "available", lambda: [ddg])
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: None
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: None
     )
 
     text = web_search.execute(query="ctxpress")
@@ -233,7 +233,7 @@ def test_failing_key_backend_gets_no_missing_key_hint(monkeypatch):
     ddg = _Backend("duckduckgo", RuntimeError("bot challenge"))
     monkeypatch.setattr(web_search.registry, "available", lambda: [brave, ddg])
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: None
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: None
     )
 
     text = web_search.execute(query="ctxpress")
@@ -260,7 +260,7 @@ def test_unpinned_fallback_skips_arxiv_but_a_pin_reaches_it(monkeypatch):
     monkeypatch.setattr(web_search.registry, "available", lambda: [arxiv, ddg])
     monkeypatch.setattr(web_search.registry, "select", lambda prefer=None: arxiv)
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: None
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: None
     )
 
     assert [p.name for p in web_search._fallback_order()] == ["duckduckgo"]
@@ -270,7 +270,7 @@ def test_unpinned_fallback_skips_arxiv_but_a_pin_reaches_it(monkeypatch):
 
 def test_registered_arxiv_is_not_in_the_real_fallback_order(monkeypatch):
     monkeypatch.setattr(
-        "openprogram.state.preferences.read_search_default_provider", lambda: None
+        "openprogram.state.user.preferences.read_search_default_provider", lambda: None
     )
     assert "arxiv" in [p.name for p in registry.available()]
     assert "arxiv" not in [p.name for p in web_search._fallback_order()]

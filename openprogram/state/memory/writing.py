@@ -1,8 +1,10 @@
 """Turn conversation into memory, once there is enough of it.
 
 Folding turns into topic files costs a model call, so it waits until a
-batch has gathered — roughly sixteen thousand tokens of conversation,
-rather than a call per turn.
+batch has gathered rather than a call per turn. By default a live
+conversation is written when its context is compacted, and an idle one
+after ``memory.writer.idle_minutes``; ``memory.writer.trigger`` at
+``tokens`` writes each time ``memory.writer.trigger_tokens`` gather.
 
 The conversation is read back from the session store rather than
 accumulated in memory. That store is durable and ordered, the nodes
@@ -41,6 +43,25 @@ logger = logging.getLogger(__name__)
 # changing it would orphan every node already marked.
 WRITTEN_NODE_MARKER = "memory_written_scriptorium"
 
+#: ``source`` of a turn imported from another tool's conversation history.
+IMPORTED_SOURCE = "import"
+
+#: Conversations whose context was compacted in this process and that
+#: still owe memory turns: with ``memory.writer.trigger`` at
+#: ``compaction``, each of their following turns writes one batch until
+#: none is left. Lost on restart, where the idle watcher takes over.
+_compacted: set[str] = set()
+
+
+def note_compacted(session_id: str) -> None:
+    """Record that ``session_id`` was compacted: its turns are now due."""
+    if session_id:
+        _compacted.add(session_id)
+
+
+def write_due(session_id: str) -> bool:
+    return session_id in _compacted
+
 
 
 def _agent(
@@ -55,7 +76,7 @@ def _agent(
     falls back to the default Agent's model, then the last used one, when
     that model no longer resolves or cannot be used.
     """
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     from .writer_agent import writer_agent
 
     configured = (((read_config().get("memory") or {}).get("writer") or {})
@@ -108,9 +129,14 @@ def _records(
     """
     from openprogram.state.authority import is_legacy_message, normalize_authority
 
+    imported = load_memory_config().writer_imported_sessions
     rows: list[ChatTurn] = []
     for index, message in enumerate(messages):
         if message.get("role") not in ("user", "assistant"):
+            continue
+        if not imported and message.get("source") == IMPORTED_SOURCE:
+            # Another tool's history, brought in to be read here. Writing
+            # it is a setting (memory.writer.imported_sessions).
             continue
         if is_runtime_turn(message) or not _text_of(message).strip():
             continue
@@ -399,8 +425,13 @@ def _write_workspace(
     *,
     token_threshold: int,
     force: bool = False,
+    due: bool = False,
+    wrote_any: list[bool] | None = None,
 ) -> WriteFailure | None:
     """Fold a session's conversation into memory. Nothing back on success.
+
+    ``due`` (a compacted conversation) makes the per-turn call write one
+    batch however small, and forget the conversation once nothing is left.
 
     Unforced, this is the after-every-turn call: one pass, which writes
     only if the session has crossed the threshold. Having written
@@ -439,7 +470,11 @@ def _write_workspace(
         return None
     store.ensure()
     if not force:
-        write_session(session_id, rows, token_threshold=token_threshold)
+        wrote = write_session(
+            session_id, rows, token_threshold=token_threshold, force=due,
+        )
+        if wrote_any is not None:
+            wrote_any.append(bool(wrote))
         return None
     db, branches = _force_branches(session_id, messages)
     for branch_index, (head, branch_rows) in enumerate(branches):
@@ -480,7 +515,8 @@ def _write_workspace(
     return None
 
 
-def write(session_id: str, messages=None, *, token_threshold: int, force=False):
+def write(session_id: str, messages=None, *, token_threshold: int, force=False,
+          due: bool = False):
     """Restore durable policy separately for each authorized destination."""
     from .policy import current, eligible, from_snapshot, node_policy, scope
     rows = messages if messages is not None else _branch(session_id)
@@ -505,12 +541,23 @@ def write(session_id: str, messages=None, *, token_threshold: int, force=False):
         policies[key] = policy
     if not session_id:
         return _write_workspace(session_id, messages, token_threshold=token_threshold, force=force)
+    if due and not policies:
+        _compacted.discard(session_id)
     from .project_layer import write_target
+    wrote_any: list[bool] = []
     for policy in policies.values():
         with scope(policy), write_target(session_id):
-            left = _write_workspace(session_id, messages, token_threshold=token_threshold, force=force)
+            left = _write_workspace(
+                session_id, messages, token_threshold=token_threshold,
+                force=force, due=due, wrote_any=wrote_any,
+            )
         if left is not None:
             return left
+    # The compaction's pending turns are written once no memory the session
+    # writes to took a batch this turn; one memory running out first leaves
+    # the others their turns.
+    if due and not force and policies and not any(wrote_any):
+        _compacted.discard(session_id)
     return None
 
 
@@ -664,6 +711,22 @@ def reorganize(*, model: str | None = None) -> dict[str, Any]:
     topics = list((root / "topics").rglob("*.md"))
     if not topics:
         return {"status": "empty", "topics": 0, "changed_files": []}
+    from .organizing import changed_topics
+    from .runtime.state import RuntimeStateStore
+
+    state = RuntimeStateStore(root).load()
+    if (
+        state.last_organized_commit
+        and not state.organize_pending
+        and not changed_topics(root, state.last_organized_commit)
+    ):
+        # No Topic changed since the last pass reached this commit. The
+        # filing and oversized-file passes would be handed the same files
+        # as last night and pay for the same answer.
+        return {
+            "status": "unchanged", "topics": len(topics),
+            "organized": 0, "changed_files": [],
+        }
     try:
         with workspace_write_lock(root, timeout_s=5.0):
             agent = _agent(model)

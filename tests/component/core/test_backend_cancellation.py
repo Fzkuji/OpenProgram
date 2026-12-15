@@ -72,7 +72,7 @@ def test_pre_cancelled_execution_never_starts_shell_or_cancels_next_turn(tmp_pat
 def test_uncertain_cancellation_cleanup_does_not_return_a_completion(monkeypatch):
     import subprocess
     import pytest
-    from openprogram.host.cancellation import CancelledError
+    from openprogram.host.cancellation import Cancelled
     from openprogram.host.backend import local
     from openprogram.runtime.conversation.run_control import begin_turn, end_turn
     from openprogram.runtime.execution.run_control import (
@@ -117,7 +117,7 @@ def test_uncertain_cancellation_cleanup_does_not_return_a_completion(monkeypatch
             local, "_invocation", lambda *_a, **_kw: ("unused", True, None, False)
         )
         try:
-            with pytest.raises(CancelledError):
+            with pytest.raises(Cancelled):
                 LocalBackend().run("unused", timeout=2)
         finally:
             end_turn(sid, token)

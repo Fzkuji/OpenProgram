@@ -400,17 +400,37 @@ def _cmd_session_rename(session_id: str, title: str, *, as_json: bool = False) -
 
 
 def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool = False) -> int:
+    """Delete a chat session permanently.
+
+    A running Worker does the delete: its session index lives in memory
+    and would write a row deleted by this process back into the list.
+    Without one the store deletes it here.
+    """
+    from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
     from openprogram.runtime.context.session_database import default_db
 
-    db = default_db()
-    if db.get_session(session_id) is None:
+    try:
+        resolve_backend_endpoint()
+    except OwnerAuthError:
+        worker = False
+    else:
+        worker = True
+    if not worker and default_db().get_session(session_id) is None:
         return emit_error(f"Session {session_id!r} not found", as_json=as_json)
     if not force and _session_has_active_run(session_id):
         return emit_error(
             f"Session {session_id!r} has an active run; pass --force to delete anyway",
             as_json=as_json,
         )
-    db.delete_session(session_id)
+    if worker:
+        from .execution import _worker_request
+        status, payload = _worker_request("POST", "/api/sessions/delete", {"session_id": session_id})
+        if status == 404:
+            return emit_error(f"Session {session_id!r} not found", as_json=as_json)
+        if status != 200:
+            return emit_error(f"Worker refused the delete: {payload}", as_json=as_json)
+    else:
+        default_db().delete_session(session_id)
     if as_json:
         emit_json({"deleted": True, "session_id": session_id})
     else:

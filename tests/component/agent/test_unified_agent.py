@@ -4,7 +4,10 @@ import threading
 
 import pytest
 
+import warnings
+
 from openprogram import Agent, Context
+from openprogram.runtime.conversation import ChatAgent
 from openprogram.runtime.conversation import turn_runtime as D
 from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.state.store import SessionStore
@@ -15,13 +18,14 @@ def test_context_session_and_agent_turn(tmp_path, monkeypatch):
     context = Context.for_session(store, 'one', blocks={'facts': 'value'})
     seen = []
     def execute(req, **kwargs):
-        seen.append((Context.current().session_id, Context.current().resolve_blocks()))
+        from openprogram.runtime.context.content import resolve_blocks
+        seen.append((Context.current().session_id, resolve_blocks(Context.current())))
         kwargs['on_event']({'type': 'sample'})
         return D.TurnResult('done', 'u', 'a')
     monkeypatch.setattr(D, '_process_turn_once', execute)
     events = []
     try:
-        result = Agent(context=context).run_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python'), on_event=events.append)
+        result = ChatAgent(context=context).run_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python'), on_event=events.append)
         assert result.final_text == 'done'
         assert seen == [('one', {'facts': 'value'})]
         assert events == [{'type': 'sample'}]
@@ -31,12 +35,11 @@ def test_context_session_and_agent_turn(tmp_path, monkeypatch):
 
 
 def test_chat_entry_uses_agent_subclass(monkeypatch):
-    from openprogram import ChatAgent
     seen = []
     def run(self, request, **kwargs):
         seen.append(type(self))
         return D.TurnResult('done', 'u', 'a')
-    monkeypatch.setattr(Agent, 'run_turn', run)
+    monkeypatch.setattr(ChatAgent, 'run_turn', run)
     assert D.process_user_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'web')).final_text == 'done'
     assert seen == [ChatAgent]
 
@@ -50,7 +53,7 @@ def test_async_turn_cancellation_signals_worker(monkeypatch):
         return D.TurnResult('', 'u', 'a')
     monkeypatch.setattr(D, '_process_turn_once', execute)
     async def run():
-        task = asyncio.create_task(Agent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python')))
+        task = asyncio.create_task(ChatAgent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python')))
         assert await asyncio.to_thread(entered.wait, 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -74,7 +77,7 @@ def test_async_turn_cancellation_fires_the_stop(monkeypatch):
         return D.TurnResult('', 'u', 'a')
     monkeypatch.setattr(D, '_process_turn_once', execute)
     async def run():
-        task = asyncio.create_task(Agent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python')))
+        task = asyncio.create_task(ChatAgent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python')))
         assert await asyncio.to_thread(entered.wait, 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -104,7 +107,7 @@ def test_async_turn_under_an_anyio_cancel_scope_waits_for_its_worker(monkeypatch
                 scope.cancel()
             async with anyio.create_task_group() as group:
                 group.start_soon(stop_later)
-                await Agent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python'))
+                await ChatAgent().arun_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python'))
         return ended.is_set()
     assert anyio.run(run)
 
@@ -120,7 +123,7 @@ def test_public_agent_runs_real_loop_with_context_and_history(tmp_path, monkeypa
         seen.append(context)
         async for event in make_text_stream_fn(['done'])(model, context, options):
             yield event
-    agent = Agent(context=Context.for_session(store, 'one', blocks={'facts':'explicit-value'}), stream_fn=stream)
+    agent = ChatAgent(context=Context.for_session(store, 'one', blocks={'facts':'explicit-value'}), stream_fn=stream)
     try:
         one = agent.run_turn(agent_turn_request.TurnRequest('one', 'first-message', 'main', 'python'))
         two = agent.run_turn(agent_turn_request.TurnRequest('one', 'second-message', 'main', 'python'))
@@ -139,7 +142,7 @@ def test_public_agent_runs_real_loop_with_context_and_history(tmp_path, monkeypa
 def test_context_session_mismatch_rejected_before_execution(tmp_path):
     store = SessionStore(tmp_path)
     try:
-        agent = Agent(context=Context.for_session(store, 'one'))
+        agent = ChatAgent(context=Context.for_session(store, 'one'))
         with pytest.raises(ValueError, match='same session'):
             agent.run_turn(agent_turn_request.TurnRequest('two', 'hello', 'main', 'python'))
         assert store.get_session('two') is None
@@ -159,9 +162,11 @@ def test_tool_timeout_does_not_cancel_parent():
 
 
 def test_subclass_turn_override_is_not_wrapped_as_nested_function(monkeypatch):
+    from typing import override
     seen = []
-    class Custom(Agent):
+    class Custom(ChatAgent):
         instructions = None
+        @override
         def run_turn(self, request, **options):
             seen.append('override')
             return super().run_turn(request, **options)
@@ -176,7 +181,6 @@ def test_subclass_turn_override_is_not_wrapped_as_nested_function(monkeypatch):
 
 def test_agent_resume_preserves_frozen_request_and_subtype(monkeypatch):
     from types import SimpleNamespace
-    from openprogram import ChatAgent
     request = agent_turn_request.TurnRequest('one', 'hello', 'main', 'python', profile_snapshot={'system_prompt':'frozen'})
     continuation = SimpleNamespace(request=request)
     seen = []
@@ -204,7 +208,7 @@ def test_explicit_context_model_pin_isolated_from_default_store(tmp_path, monkey
     monkeypatch.setattr(D, '_resolve_model', resolve)
     monkeypatch.setattr(D, '_load_agent_profile', lambda _: {'id':'main','tools':{'mode':'none'}})
     try:
-        worker = Agent(context=Context.for_session(explicit,'same'), stream_fn=make_text_stream_fn(['ok']))
+        worker = ChatAgent(context=Context.for_session(explicit,'same'), stream_fn=make_text_stream_fn(['ok']))
         result = worker.run_turn(agent_turn_request.TurnRequest('same','hello','main','python'))
         assert not result.failed, result.error
         assert seen[0] == 'right/explicit-model'
@@ -256,7 +260,6 @@ def test_context_store_is_used_by_shared_session_metadata(tmp_path):
 def test_real_chat_continues_after_tool_timeout(tmp_path, monkeypatch):
     from tests.unit.agent.dispatcher.test_dispatcher_integration import _stub_model
     from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedToolCall, ScriptedText
-    from openprogram import ChatAgent
     class Tools(Agent):
         method_options={'slow':{'tool':True,'timeout':0.01,'register_globally':False}}
         async def slow(self):
@@ -279,3 +282,21 @@ def test_real_chat_continues_after_tool_timeout(tmp_path, monkeypatch):
         assert any(message.role=='toolResult' and message.is_error for message in provider.calls[1].context.messages)
     finally:
         store.close()
+
+
+def test_agent_turn_methods_are_deprecated_and_still_run_the_turn(monkeypatch):
+    monkeypatch.setattr(D, '_process_turn_once', lambda req, **kwargs: D.TurnResult('done', 'u', 'a'))
+    with pytest.warns(DeprecationWarning, match='ChatAgent'):
+        result = Agent().run_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python'))
+    assert result.final_text == 'done'
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert ChatAgent().run_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python')).final_text == 'done'
+
+
+def test_turn_tools_must_be_registered_names():
+    def lookup(topic: str) -> str:
+        """Look up a topic."""
+        return topic
+    with pytest.raises(TypeError, match='registered tool names.*Agent\\(tools=\\[fn\\]\\)'):
+        ChatAgent(tools=[lookup]).run_turn(agent_turn_request.TurnRequest('one', 'hello', 'main', 'python', profile_snapshot={}))

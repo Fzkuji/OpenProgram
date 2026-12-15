@@ -9,14 +9,16 @@
 <tbody>
 <tr><th scope="row"><code translate="no">from openprogram import Agent, Context, App</code></th><td>In-process model calls, explicit context blocks, and single-source CLI + MCP apps</td></tr>
 <tr><th scope="row"><code translate="no">from openprogram import JsonSchemaOutput, StructuredOutputError, LLMError</code></th><td>Validated JSON Schema output and structured transport/validation errors</td></tr>
-<tr><th scope="row"><code translate="no">from openprogram import CancelledError, check_cancelled, run_scope, script_roles</code></th><td>Cooperative cancellation, runtime/trace scoping, and offline role-script tests</td></tr>
-<tr><th scope="row"><code translate="no">from openprogram.mcp import connect, connect_async</code></th><td>Use MCP servers configured in <code translate="no">mcp_servers.json</code> inside standalone scripts</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import Cancelled, check_cancelled, cancel_scope, run_scope, script_roles</code></th><td>Cancellation, runtime/trace scoping, and offline role-script tests</td></tr>
+<tr><th scope="row"><code translate="no">from openprogram import step, workflow, parallel</code></th><td>Steps a durable run records, so it resumes after a restart</td></tr>
+<tr><th scope="row"><code translate="no">import openprogram.errors</code></th><td>Every error type, with the subclasses and <code translate="no">ErrorReason</code>; all derive from <code translate="no">OpenProgramError</code></td></tr>
+<tr><th scope="row"><code translate="no">from openprogram.mcp import connect, connect_async</code></th><td>Tools from MCP servers inside standalone scripts: configured ones, or one given by URL or command</td></tr>
 <tr><th scope="row"><code translate="no">from openprogram.interfaces.sdk import OpenProgram, AsyncOpenProgram</code></th><td>Out-of-process client driving a running OpenProgram Worker</td></tr>
 </tbody>
 </table>
 
 <h2>Core pattern: <code translate="no">Agent</code>, <code translate="no">Context</code>, and <code translate="no">JsonSchemaOutput</code></h2>
-<p>Define reusable roles with <code translate="no">Agent(instructions=..., tools=[...])</code>, pass structured inputs via <code translate="no">Context(...)</code>, and choose branches with <code translate="no">role.choose(...)</code>. Standalone <code translate="no">Agent</code> calls reuse the providers and keys configured under <code translate="no">~/.openprogram</code> automatically and receive <strong>no tools by default</strong> (<code translate="no">tools=[]</code>) unless you pass <code translate="no">tools=[...]</code> or opt into <code translate="no">toolset="default"</code> or <code translate="no">toolset="full"</code>.</p>
+<p>Define reusable roles with <code translate="no">Agent(instructions=..., tools=[...])</code>, pass structured inputs via <code translate="no">Context(...)</code>, and choose branches with <code translate="no">role.choose(...)</code>. Standalone <code translate="no">Agent</code> calls reuse the providers and keys configured under <code translate="no">~/.openprogram</code> automatically and receive <strong>no tools by default</strong> (<code translate="no">tools=[]</code>) unless you pass <code translate="no">tools=[...]</code> or a tool set's name, <code translate="no">tools="default"</code> or <code translate="no">tools="full"</code>. In async code, <code translate="no">await role.arun(...)</code> and <code translate="no">await role.achoose(...)</code>.</p>
 <pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, JsonSchemaOutput
 
 triage = Agent(instructions="Classify support requests concisely.", tools=[])
@@ -47,6 +49,7 @@ if kind == "action":
 <li><code translate="no">fallback="prompt"</code>: falls back to schema-guided prompt instructions plus local JSON Schema validation and retries so your app works across any configured provider.</li>
 <li><code translate="no">fallback="none"</code>: requires native structured output only.</li>
 </ul>
+<p>A Pydantic model class works as <code translate="no">response_format</code> too: the reply comes back as an instance of it.</p>
 
 <h2>Tools, streaming, and standalone permissions</h2>
 <p>Pass plain synchronous or <code translate="no">async</code> Python functions in <code translate="no">tools=[...]</code>. Parameter type annotations and docstrings become JSON Schema automatically. Configure streaming once on the <code translate="no">Agent</code> via <code translate="no">on_stream=</code> so incremental text and tool events stream as they arrive:</p>
@@ -75,10 +78,29 @@ reply = helper("Check ticket T-42")</code></pre>
 <thead class="sr"><tr><th scope="col">Tool source</th><th scope="col">Standalone permission behavior</th></tr></thead>
 <tbody>
 <tr><th scope="row">Caller-supplied Python functions (<code translate="no">tools=[fn]</code>)</th><td>Run directly without interactive approval prompts (explicit <code translate="no">tools_deny</code> still blocks)</td></tr>
-<tr><th scope="row">Built-in and MCP tools (<code translate="no">toolset=...</code> or <code translate="no">connect(...)</code>)</th><td>Go through normal approval; in standalone <code translate="no">auto</code> mode without a classifier, unapproved tools are blocked</td></tr>
+<tr><th scope="row">Built-in and MCP tools (<code translate="no">tools="full"</code> or <code translate="no">connect(...)</code>)</th><td>Go through normal approval; in standalone <code translate="no">auto</code> mode without a classifier, unapproved tools are blocked</td></tr>
 <tr><th scope="row">Trusted MCP tools (<code translate="no">connect(..., allow=[...])</code>)</th><td>Explicitly trusted for that <code translate="no">connect</code> scope with <code translate="no">allow=["server__tool"]</code> or <code translate="no">allow=True</code> (<code translate="no">tools_deny</code> still overrides <code translate="no">allow</code>)</td></tr>
 </tbody>
 </table>
+<p>A server is a name configured in <code translate="no">mcp_servers.json</code>, a URL, a command list, or a dict shaped like an entry of that file. A server given inline is for this connection only: nothing is saved, and its tools are checked for injected instructions instead of being pinned.</p>
+<pre translate="no" tabindex="0"><code>from openprogram import Agent
+from openprogram.mcp import connect
+
+with connect(
+    "github",                                                   # configured in mcp_servers.json
+    "https://mcp.example.com/mcp",                              # a remote server by URL
+    ["npx", "-y", "@modelcontextprotocol/server-memory"],       # a local server by command
+    only=["github__*", "memory__*"],
+) as tools:
+    Agent(tools=tools)("Open an issue for the failing test.")</code></pre>
+
+<h2>What a library call reads and writes</h2>
+<p>A script's call is not one of OpenProgram's conversations. It writes nothing into the profile folder (<code translate="no">~/.openprogram</code>): no conversation, event log, memory or project record. It reads none of what the profile keeps for its owner: memory, the global <code translate="no">AGENTS.md</code>, the output style, extra folders, installed skills and Programs. Its working folder is the one the script runs in.</p>
+<ul>
+<li>On a model you bring (<code translate="no">Runtime(call=...)</code>), the call does not open the profile at all.</li>
+<li>On the profile's models, it reads their providers, keys and settings, as the App does.</li>
+<li>To keep a record of the calls, give <code translate="no">run_scope</code> a folder (below).</li>
+</ul>
 
 <h2>Testing without network calls</h2>
 <p>Verify standalone agents and CLIs offline instead of triggering slow live LLM smoke tests. Use <code translate="no">script_roles</code> to script deterministic replies (and inspect captured prompts), or pass a custom <code translate="no">Runtime(call=...)</code> stub:</p>
@@ -99,7 +121,7 @@ finally:
     rt.close()</code></pre>
 
 <h2>Reuse one runtime and persist traces with <code translate="no">run_scope</code></h2>
-<p>Wrap multi-step workflows in <code translate="no">run_scope</code> to share one <code translate="no">Runtime</code> across calls and optionally persist DAG traces to an explicit directory. When your software needs a full autonomous Worker Agent with built-in file, shell, browser and memory tools, use <code translate="no">OpenProgram</code> from <code translate="no">openprogram.interfaces.sdk</code>.</p>
+<p>Wrap multi-step workflows in <code translate="no">run_scope</code> to share one <code translate="no">Runtime</code> across calls and optionally persist DAG traces to an explicit directory (<code translate="no">trace_dir=False</code> keeps them in memory only). When your software needs a full autonomous Worker Agent with built-in file, shell, browser and memory tools, use <code translate="no">OpenProgram</code> from <code translate="no">openprogram.interfaces.sdk</code>.</p>
 <pre translate="no" tabindex="0"><code>from openprogram import Agent, Context, run_scope
 from openprogram.interfaces.sdk import OpenProgram
 
@@ -132,8 +154,8 @@ with OpenProgram() as client:
 <ul>
 <li><strong>Manual <code translate="no">Runtime</code> lifecycle</strong>: call <code translate="no">rt = create_runtime()</code> (or <code translate="no">Runtime(call=...)</code>) and pass it to <code translate="no">Agent(..., runtime=rt)</code>; close <code translate="no">rt.close()</code> in a <code translate="no">finally</code> block when not using <code translate="no">run_scope</code>.</li>
 <li><strong>Per-call overrides</strong>: pass <code translate="no">model=</code>, <code translate="no">on_stream=</code>, or <code translate="no">tools=</code> on an individual call <code translate="no">agent(prompt, on_stream=...)</code> to override the instance setting for that call only.</li>
-<li><strong>Cooperative cancellation</strong>: import <code translate="no">CancelledError, check_cancelled</code> from <code translate="no">openprogram</code> and call <code translate="no">check_cancelled()</code> inside loops.</li>
-<li><strong>Subclassing <code translate="no">Agent</code> and durable <code translate="no">step</code></strong>: see <a href="../../reference/api/agent.html">Agent and Context API</a> for <code translate="no">method_options</code> and <code translate="no">step()</code>.</li>
+<li><strong>Cancellation</strong>: <code translate="no">with cancel_scope(stop_event):</code> stops the Agent calls inside once the event is set (a <code translate="no">threading.Event</code> or <code translate="no">asyncio.Event</code>); they raise <code translate="no">Cancelled</code>. In a long step of your own, call <code translate="no">check_cancelled()</code> to stop sooner.</li>
+<li><strong>Subclassing <code translate="no">Agent</code> and durable <code translate="no">step</code>, <code translate="no">workflow</code>, <code translate="no">parallel</code></strong>: see <a href="../../reference/api/agent.html">Agent and Context API</a>.</li>
 </ul>
 </details>
 <p class="note">Import and isolation checks: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/component/runtime/test_standalone_embed.py"><code translate="no">test_standalone_embed.py</code></a>.</p>

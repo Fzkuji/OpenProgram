@@ -2,7 +2,7 @@
  * Keyboard shortcuts: the one table and the rules every surface shares.
  *
  * The Web UI, the desktop App and the terminal UI (apps/cli imports this
- * file) read the same action table (openprogram/state/keybinding_actions.json)
+ * file) read the same action table (openprogram/state/user/keybinding_actions.json)
  * and the same file of the person's changes, `<state dir>/keybindings.json`:
  *
  *   { "app.commandPalette": "mod+p", "chat.find": ["mod+f", "ctrl+s"],
@@ -24,7 +24,7 @@
  * Pure: no imports but the table, so Node tests and the terminal UI load it
  * as it is. Design: docs/reference/design/ui/keybindings.html.
  */
-import table from "../../../../openprogram/state/keybinding_actions.json" with { type: "json" };
+import table from "../../../../openprogram/state/user/keybinding_actions.json" with { type: "json" };
 
 export type Surface = "web" | "desktop" | "tui";
 export type Platform = "mac" | "windows" | "linux";

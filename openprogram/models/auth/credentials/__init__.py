@@ -1,7 +1,7 @@
 """Which state files hold secrets, how a backup treats them, and checking them.
 
 The owner-only file I/O they are written through is
-``openprogram.state.private_files``: config, Program directories and
+``openprogram.state.files.private``: config, Program directories and
 machines below the models layer write through it too."""
 
 from .audit import (

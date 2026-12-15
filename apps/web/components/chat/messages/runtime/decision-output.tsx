@@ -78,10 +78,20 @@ function DecisionCards({ sessionId, pendingOnly, anchorId, placed }: {
   ordered.sort((a, b) => displayOrder(a) - displayOrder(b));
   return <>{ordered.filter(decision => {
     const submission = submissions[decision.id];
-    if (pendingOnly) return !isSettled(submission);
+    // Open cards are the requests the server still holds, plus one whose
+    // answer is on its way. A request the server closed (answered elsewhere,
+    // timed out, its run stopped) leaves no card, even when this window's
+    // own answer was never confirmed.
+    if (pendingOnly) {
+      return !isSettled(submission)
+        && (pending.some((p) => p.id === decision.id) || submission?.status === "sending");
+    }
     if (!showsReceipt(decision, submission)) return false;
     const anchor = decision.anchorId ?? submission?.decision.anchorId;
-    return anchorId !== undefined ? anchor === anchorId : !(anchor && placed?.has(anchor));
+    // The end of the list takes only receipts that name no reply. One whose
+    // reply is not drawn (another branch, an older page) waits for it there
+    // instead of sitting under newer messages.
+    return anchorId !== undefined ? anchor === anchorId : !anchor;
   }).map((decision) => (
     <DecisionOutput key={decision.id} decision={decision} submission={submissions[decision.id]} />
   ))}</>;

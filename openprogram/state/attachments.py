@@ -2,7 +2,7 @@
 
 Every file that travels through a chat message is referenced by an
 absolute path in one marker, written and read by
-:mod:`openprogram.state.attachment_markers`.
+:mod:`openprogram.state.messages.attachment_markers`.
 
 The path policy lives here, because "which directories may a chat
 attachment come from" is one question asked in two directions:

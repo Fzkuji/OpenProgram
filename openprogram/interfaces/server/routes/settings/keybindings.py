@@ -6,7 +6,7 @@ Endpoints:
                          view; null removes an entry (back to the default),
                          every entry not named is kept
 
-The file lives in :mod:`openprogram.state.keybindings`; how keys resolve is
+The file lives in :mod:`openprogram.state.user.keybindings`; how keys resolve is
 ``apps/web/lib/keybindings/core.ts``. A change, from here or from another
 process (the terminal UI, an edit by hand), is announced as ``settings``.
 """
@@ -26,7 +26,7 @@ KEYBINDINGS_KEY = "keybindings"
 def watch_keybindings() -> None:
     """Tell the windows each time the file changes."""
     from openprogram.host._platform import changes
-    from openprogram.state.keybindings import keybindings_path
+    from openprogram.state.user.keybindings import keybindings_path
 
     path = keybindings_path()
     # The key tells the windows it is this file, so other settings changes
@@ -40,7 +40,7 @@ def register(app):
     # Plain functions: FastAPI runs them in its thread pool, off the loop.
     @app.get("/api/keybindings")
     def get_keybindings_api():
-        from openprogram.state import keybindings
+        from openprogram.state.user import keybindings
 
         try:
             return JSONResponse(keybindings.view())
@@ -50,7 +50,7 @@ def register(app):
     @app.put("/api/keybindings")
     def put_keybindings_api(body: Any = Body(default=None)):
         from openprogram.host._platform import changes as change_bus
-        from openprogram.state import keybindings
+        from openprogram.state.user import keybindings
 
         changes = body.get("changes") if isinstance(body, dict) else None
         if not isinstance(changes, dict):

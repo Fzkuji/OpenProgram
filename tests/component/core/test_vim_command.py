@@ -35,8 +35,8 @@ def config(monkeypatch: pytest.MonkeyPatch):
     def update(mutator):
         mutator(stored)
 
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: stored)
-    monkeypatch.setattr("openprogram.state.config.update_config", update)
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: stored)
+    monkeypatch.setattr("openprogram.state.user.config.update_config", update)
     monkeypatch.setattr("openprogram.host._platform.changes.signal", lambda topic, *keys: signals.append(topic))
     return stored, signals
 

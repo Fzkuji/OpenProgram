@@ -8,6 +8,7 @@ import fnmatch
 from typing import Any
 
 from openprogram.runtime.permissions import identity, refusal, tool_profiles
+from openprogram.runtime.permissions.modes import auto_review_by_model
 from openprogram.runtime.permissions.refusal import Decision
 
 # A turn request: the conversation package's ``TurnRequest`` or any object
@@ -302,6 +303,8 @@ def _free_code(agent_tool, req, args, *, mode_override: str | None = None) -> st
 
 
 _TAINT_ESCALATED_ALLOW_TOOLS = frozenset({"web_fetch", "send_file", "chat_send", "send_message"})
+#: Of those, the ones that only read: reviewed in Auto. Sending on the person's behalf is asked about.
+_TAINT_REVIEWED_TOOLS = frozenset({"web_fetch"})
 
 
 def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -> Decision:
@@ -321,6 +324,11 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
         from openprogram.runtime.context.prompt_assembly.taint import session_taint
 
         if session_taint(getattr(req, "session_id", None)).suspicious:
+            if name in _TAINT_REVIEWED_TOOLS and auto_review_by_model():
+                # A fetch after suspicious input is reviewed, with the taint in front
+                # of the reviewer, not put to the person: a conversation that reads
+                # the web would otherwise ask about every page after the first.
+                return Decision("auto", "AUTO_CLASSIFY", "mode")
             return _ask_or_nobody(agent_tool, req, args, "TAINT_ESCALATION", "mode")
     if free:
         return _allow("mode", free)
@@ -341,7 +349,23 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
             return _ask_or_nobody(agent_tool, req, args, reason_code, "mode")
         if assessment.fast_allow:
             return _allow("mode", "AUTO_LOW_RISK")
-        return Decision("auto", "AUTO_CLASSIFY", "mode")
+        if auto_review_by_model():
+            return Decision("auto", "AUTO_CLASSIFY", "mode")
+        # Rules alone, no model call. A known-dangerous call asks; an edit asks
+        # when its target is outside the working directories; the rest runs
+        # (Sandbox, when on, still holds it to the workspace and off the network).
+        if (getattr(agent_tool, "_openprogram_mcp_standalone", False)
+                and not getattr(agent_tool, "_openprogram_caller_trusted", False)):
+            # A tool of a server a script opened with ``openprogram.mcp.connect``
+            # that the script did not trust with ``allow=``: the rules cannot judge
+            # what another program's tool does, so it is asked about, and refused
+            # with the ``allow=`` hint where no one can approve it.
+            return _ask_or_nobody(agent_tool, req, args, "AUTO_UNTRUSTED_MCP", "mode")
+        if assessment.tier == "high":
+            return _ask_or_nobody(agent_tool, req, args, "AUTO_HIGH_RISK", "mode")
+        if getattr(agent_tool, "_accept_edits_safe", False) and not identity.path_is_safe(name, args, req):
+            return _ask_or_nobody(agent_tool, req, args, "AUTO_OUTSIDE_WORKSPACE", "mode")
+        return _allow("mode", "AUTO_RULES")
     return _ask_or_nobody(agent_tool, req, args, "MODE_APPROVAL", "mode")
 
 
@@ -525,7 +549,9 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
             ),
             rule=_fw_decision.rule_id,
         )
-    if _fw_decision.action == "ask":
+    if _fw_decision.action == "ask" and _effective_mode != "bypass":
+        # Bypass is the person saying not to be asked: what the firewall only asks
+        # about runs there (and is audited); what it denies is denied in every mode.
         return _ask_or_nobody(
             agent_tool,
             req,

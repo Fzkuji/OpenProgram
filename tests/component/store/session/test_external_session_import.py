@@ -209,9 +209,61 @@ def test_imported_tool_calls_render_as_text_for_the_model(homes, store, tmp_path
     ("<command-name>/review</command-name><command-args>auth</command-args>", "/review auth"),
     ("<local-command-stdout>done</local-command-stdout>", ""),
     ("# AGENTS.md instructions\n\nrules", ""),
+    # What the Claude app adds around a message goes; the words stay.
+    ('<artifact-view-context artifact="a1">\n{"context":{"mode":"canvas"}}\n(The JSON line above …)\n'
+     '<artifact-content-authored-by-others/>\n</artifact-view-context>\n\n就是不用', "就是不用"),
+    ("<side-sessions-event>None of the sessions is working now.</side-sessions-event>", ""),
+    # An element no list names yet, by how hosts name them, where hosts put them.
+    ('<viewer-state-context v="2">{}</viewer-state-context>\nfix it\n<run-finished-event>x</run-finished-event>', "fix it"),
+    ("why does <my-context>a</my-context> render twice?", "why does <my-context>a</my-context> render twice?"),
+    ("<div><b>bold</b></div> is this right", "<div><b>bold</b></div> is this right"),
+    ("why does <my-widget/> render twice?", "why does <my-widget/> render twice?"),
+    ("<date-picker/> does not render, why?", "<date-picker/> does not render, why?"),
+    ("<system-reminder>x</system-reminder>\n<run-state/>\nfix it\n<artifact-content-authored-by-others/>", "fix it"),
+    # Words that are the message keep only their wrapper off.
+    ('<pasted_content id="c1">line</pasted_content id="c1">\n\nwrong account', "line\n\nwrong account"),
+    ('<cross-session-message from="local_1" from-name="Other">\nrun the tests\n</cross-session-message>', "run the tests"),
+    ("<bash-input>ls -la</bash-input><bash-stdout>a.py</bash-stdout><bash-stderr></bash-stderr>", "! ls -la"),
+    ("<bash-input>ls</bash-input><bash-stdout>a.py</bash-stdout>\nwhat is this file", "! ls\n\nwhat is this file"),
+    ("[Artifact comment sent to Claude]\nArtifact: https://x/1\n\nI sent you this comment.\n\n"
+     "=== BEGIN ARTIFACT COMMENT e42 ===\n> first line\n> second\n=== END ARTIFACT COMMENT e42 ===\n\n"
+     '<comment-anchor-context source="index.html">\nLocation: square\n</comment-anchor-context>\n\nAnswer in its thread.',
+     "first line\nsecond"),
 ])
 def test_clean_user_text(raw, expected):
     assert clean_user_text(raw) == expected
+
+
+def test_a_cleaner_message_is_still_the_turn_it_was(tmp_path):
+    """A turn synced before is found again by its fingerprint: what a message shows may
+    lose more of the host's additions, the turn it is known as may not change."""
+    from openprogram.state.store.session.external_import import claude_code
+    from openprogram.state.store.session.external_import.model import text_fingerprint
+    from openprogram.state.store.session.external_import.sanitize import identity_text
+
+    viewed = '<artifact-view-context artifact="a1">\n{"context":{}}\n</artifact-view-context>\n\ndo it'
+    ended = "<side-sessions-event>None of the sessions is working now.</side-sessions-event>"
+    records, parent = [], None
+    for index, text in enumerate([viewed, ended, "plain words"]):
+        user, reply = f"u{index}", f"a{index}"
+        records += [
+            {"type": "user", "uuid": user, "parentUuid": parent, "timestamp": f"2026-10-01T10:00:{index * 2:02d}Z",
+             "message": {"role": "user", "content": text}},
+            {"type": "assistant", "uuid": reply, "parentUuid": user, "timestamp": f"2026-10-01T10:00:{index * 2 + 1:02d}Z",
+             "message": {"role": "assistant", "content": [{"type": "text", "text": f"answer {index}"}]}},
+        ]
+        parent = reply
+    path = tmp_path / "s1.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    turns = claude_code.parse(path).turns
+    assert [t.user_text for t in turns] == ["do it", "[Background sessions finished]", "plain words"]
+    assert [t.reply_text() for t in turns] == ["answer 0", "answer 1", "answer 2"]
+    # Each is known by the text the first cleaner left, as when it was first written.
+    assert identity_text(viewed) == viewed and identity_text(ended) == ended
+    assert [t.fingerprint() for t in turns] == [
+        text_fingerprint(t.timestamp, raw) for t, raw in zip(turns, [viewed, ended, "plain words"])]
+    assert claude_code.summarize(path).title == "do it"
 
 
 def test_unanswered_transcript_is_skipped_until_it_changes(homes, store, tmp_path):

@@ -48,12 +48,18 @@
 <tr><th scope="row"><code translate="no">/goal edit &lt;目标&gt;</code></th><td>保存新版本并暂停</td></tr>
 <tr><th scope="row"><code translate="no">/goal clear</code></th><td>取消 Goal</td></tr>
 <tr><th scope="row"><code translate="no">/goal budget max_tokens=10000 max_elapsed_s=3600 max_cost_usd=2</code></th><td>token、活动秒数和费用上限；0 移除上限</td></tr>
+<tr><th scope="row"><code translate="no">/goal persistent [24h] &lt;目标&gt;</code></th><td>开始一个持续 Goal：在截止时间前自己工作、休息、继续（不写时间是 24 小时，也可以写 <code translate="no">90m</code>、<code translate="no">2d</code>，最长 30 天）</td></tr>
+<tr><th scope="row"><code translate="no">/goal deadline 24h</code>、<code translate="no">/goal deadline off</code></th><td>给当前 Goal 设置按真实时间算的截止时间，或移除它。休息的时间也算在内；到时间后 Goal 以预算耗尽结束</td></tr>
+<tr><th scope="row"><code translate="no">/goal wake</code></th><td>立刻结束休息</td></tr>
+<tr><th scope="row"><code translate="no">/persistent [24h] &lt;目标&gt;</code></th><td>等同于 <code translate="no">/goal persistent</code></td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">用途</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">create_goal</code>、<code translate="no">get_goal</code>、<code translate="no">update_goal</code></th><td>短状态操作，不执行任务</td></tr>
+<tr><th scope="row"><code translate="no">update_goal(status="rest", rest_minutes=N)</code></th><td>用于只能等外部结果的工作（构建、评审、下载）。这一轮结束后 Goal 显示“休息中”：到时间之前不运行轮次，也不消耗模型用量（1 分钟到 24 小时，不会超过截止时间），之后自己继续。你发消息、在 Goal 详情里点“现在继续”，或用 <code translate="no">/goal wake</code> 都会提前结束休息；重启后休息会接着算</td></tr>
+<tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>外部 agent 没有 Goal 工具：每条消息都会带上目标，它在回复的最后一行报告 <code translate="no">GOAL: complete</code>、<code translate="no">GOAL: blocked</code> 或 <code translate="no">GOAL: rest &lt;分钟&gt; &lt;原因&gt;</code>。报告完成后 Goal 暂停等你确认，因为那里跑不了验收轮次。连续两次回复完全相同算作没有进展的一轮</td></tr>
 <tr><th scope="row"><code translate="no">blocked</code> 状态</th><td>同一个已验证阻碍在至少连续三个 Goal 轮次中重现，且没有其他独立工作时才能标记。runtime 强制轮次数，agent 负责确认是同一阻碍。</td></tr>
 </tbody>
 </table>

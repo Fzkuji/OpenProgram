@@ -116,10 +116,18 @@ def test_owner_can_record_a_dev_symlink(tmp_path, monkeypatch):
 
 def test_model_file_policy_leaves_the_source_registry_writable(tmp_path, monkeypatch):
     from openprogram.host import sandbox
+    from openprogram.state.sandbox.settings import MODE_OFF
     import openprogram.state.paths as paths
 
     state = tmp_path / "state"
     monkeypatch.setattr(paths, "get_state_dir", lambda: state)
+    # The sandbox is on by default where a backend exists, and inside it the
+    # whole state folder is never writable (protected_writes). With it off,
+    # no hidden gate is left that singles out the source registry.
+    monkeypatch.setattr(
+        "openprogram.state.user.config.read_config",
+        lambda: {"sandbox": {"mode": MODE_OFF}},
+    )
 
     assert sandbox.validate_write_path(state / "Program-Sources.JSON") is None
 

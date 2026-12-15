@@ -112,7 +112,7 @@ def _active_token() -> "_execution_run_control.CancellationToken | None":
 
 
 def _cancel_hook() -> None:
-    """Pre-invocation hook: raise CancelledError if this turn was stopped.
+    """Pre-invocation hook: raise Cancelled if this turn was stopped.
 
     Registered with Agent method execution hook list, so every Agent method
     entry (and every Runtime.exec call) aborts once the turn is cancelled.
@@ -124,7 +124,7 @@ def _cancel_hook() -> None:
     if token is not None and token.is_cancelled():
         # The reason, not the conversation id: this text can reach the model.
         from openprogram.runtime.execution.run_control.stop_reasons import current_stop_reason
-        raise _cancellation.CancelledError(f"Execution stopped ({current_stop_reason()})")
+        raise _cancellation.Cancelled(f"Execution stopped ({current_stop_reason()})")
 
 
 def check_cancelled() -> None:

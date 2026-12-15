@@ -35,7 +35,6 @@ import urllib.parse
 from pathlib import Path
 from typing import Optional
 
-import httpcore
 import httpx
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.shared.auth import (
@@ -173,7 +172,7 @@ class FileTokenStorage(TokenStorage):
 
     def clear(self) -> bool:
         """Delete the file. Returns True iff something was removed."""
-        from openprogram.state.private_files import _private_unlink
+        from openprogram.state.files.private import _private_unlink
 
         return _private_unlink(self._path, root=self._path.parent.parent)
 
@@ -214,7 +213,7 @@ class FileTokenStorage(TokenStorage):
 
     def _update(self, mutator) -> None:
         from openprogram.state.secrets.envelope import EnvelopeDecryptionError
-        from openprogram.state.private_files import _private_atomic_update
+        from openprogram.state.files.private import _private_atomic_update
         from openprogram.state.paths import get_state_dir
 
         root = get_state_dir()
@@ -233,7 +232,7 @@ class FileTokenStorage(TokenStorage):
         _private_atomic_update(self._path, update, root=root)
 
     def _write(self, data: dict, *, expected_revision: str | None = None):
-        from openprogram.state.private_files import _private_atomic_write
+        from openprogram.state.files.private import _private_atomic_write
         from openprogram.state.paths import get_state_dir
 
         root = get_state_dir()
@@ -476,37 +475,15 @@ def refresh_expiring_mcp_token(
                     form["client_secret"] = csec
 
             if transport is None:
-                from openprogram.host.security.safe_http_network import DecisionNetworkBackend
-                from openprogram.host.security.url_policy import URLTrustClass, evaluate_url, resolve_all
+                # The token endpoint comes from the MCP server's OAuth metadata:
+                # public https on 443 only, no redirects (mcp.oauth.refresh).
+                from openprogram.host.security.safe_http import safe_client
 
-                decision = evaluate_url(
-                    "mcp_oauth_refresh",
-                    "POST",
-                    token_endpoint,
-                    trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
-                    allowed_methods=frozenset({"POST"}),
-                    allowed_schemes=frozenset({"https"}),
-                    allowed_ports=frozenset({443}),
-                    resolver=resolve_all,
-                )
-                encoded = urllib.parse.urlencode(form).encode("utf-8")
-                req_headers = [
-                    (b"content-type", b"application/x-www-form-urlencoded"),
-                    (b"accept", b"application/json"),
-                ]
-                eff_timeout = float(timeout_s)
-                with httpcore.ConnectionPool(network_backend=DecisionNetworkBackend(decision)) as pool:
-                    raw_resp = pool.request(
-                        "POST",
-                        decision.normalized_url,
-                        headers=req_headers,
-                        content=encoded,
-                        extensions={"timeout": {"connect": eff_timeout, "read": eff_timeout, "write": eff_timeout, "pool": eff_timeout}},
-                    )
-                    resp = httpx.Response(
-                        status_code=int(raw_resp.status),
-                        headers=raw_resp.headers,
-                        content=raw_resp.read(),
+                with safe_client("mcp.oauth.refresh", timeout=float(timeout_s)) as client:
+                    resp = client.post(
+                        token_endpoint,
+                        data=form,
+                        headers={"Accept": "application/json"},
                     )
             else:
                 with httpx.Client(

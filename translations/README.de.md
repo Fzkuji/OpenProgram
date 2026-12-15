@@ -130,12 +130,14 @@ Siehe [Workflows schreiben](https://openprogram.io/docs/capabilities/workflows/a
 
 ## Neuigkeiten
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Werkbänke, angeheftete Ressourcen und gemeinsame Vorschau-Symbolleiste, vereinheitlichtes Python-SDK mit Pydantic-Formaten, schnellere Compositor-UI und Bytecode-Vorkompilierung, sicherere Desktop-Vollupdates beim Neustart sowie iOS-Inline-Übersetzung.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Serverloses P2P-QUIC/TURN/Mailbox-Mesh, Windows-Härtung für Desktop & CLI, Enterprise Postgres RLS & Redis HA, Gemini Live/Veo sowie GenAI OpenTelemetry + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Serverloses P2P-Mesh über mehrere Rechner, spekulative Tool-Ausführung im Stream, Dev-Server-Tunneling und Remote-MCP-Proxy ohne Geheimnisse.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Einheitliche CommandPalette-Suche, angeheftete Seitenleisteneinträge, sofortiger Neustart bei App-Updates, auf dem SDK neu aufgebautes Auto Research und überarbeitete TUI/CLI.
 
 <details>
 <summary>Früher</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Einheitliche CommandPalette-Suche, angeheftete Seitenleisteneinträge, sofortiger Neustart bei App-Updates, auf dem SDK neu aufgebautes Auto Research und überarbeitete TUI/CLI.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Zuverlässige In-Place-Updates der App-Shell, DMG-Verlaufsbrücke, sichtbare Vorbereitungsphasen und einheitliche macOS/Windows-Systemproxy-Erkennung.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Native Telegram-basierte iOS-App, SQLite-FTS5-Sitzungssuche, einheitliche Berechtigungsseite und robusteres integriertes Tailscale.

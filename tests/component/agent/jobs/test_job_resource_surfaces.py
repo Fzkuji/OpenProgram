@@ -184,7 +184,7 @@ def test_tui_settings_keep_configured_value_and_add_session_effective_source(
     from openprogram.interfaces.server.websocket_actions import settings as settings_actions
 
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"agent": {"resource_limits": {"max_total_tokens": 100}}},
     )
     monkeypatch.setattr(
@@ -210,11 +210,11 @@ def test_resource_limit_rest_returns_resolved_fields_and_owner_puts_override(
     tmp_path, monkeypatch,
 ) -> None:
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from openprogram.runtime.jobs.resource_governance import ResourceLimits
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.interfaces.server.routes.settings.config import register
+    from tests.support.owner_client import owner_client
 
     db = SessionDB(tmp_path / "sessions")
     db.create_session("session-1", "main")
@@ -226,22 +226,16 @@ def test_resource_limit_rest_returns_resolved_fields_and_owner_puts_override(
             max_total_tokens=100,
         ),
     )
+    # The installation's owner is the one the client signs in as.
     monkeypatch.setattr(
-        "openprogram.runtime.permissions.authority.owner_principal_id", lambda: "owner/id",
+        "openprogram.runtime.permissions.authority.owner_principal_id",
+        lambda: "owner/install/0123456789abcdef",
     )
     monkeypatch.setenv("OPENPROGRAM_JOB_WORKERS", "4")
 
     app = FastAPI()
-    app.state.owner_auth = SimpleNamespace(authority={
-        "speaker_kind": "owner",
-        "speaker_id": "owner/local",
-        "speaker_display": "Owner",
-        "authority_tier": "owner",
-        "interaction": "interactive",
-        "principal_id": "owner/id",
-    })
     register(app)
-    client = TestClient(app)
+    client = owner_client(app)
 
     initial = client.get("/api/sessions/session-1/resource-limits")
     assert initial.status_code == 200

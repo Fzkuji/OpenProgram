@@ -5,7 +5,7 @@
 <p>事实无需提醒就跨对话留存，形式是普通 Markdown，每条都能追溯到来源消息。暂缓的生命周期和重放设计见<a href="entity-memory-proposal.zh.html">实体记忆</a>。</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 256" role="img" aria-label="会话存储在累计约 16K Token 或会话空闲时交给后台写入器。写入器在一个事务里安装带引用的 Markdown Topic 文件。每次写入后从 Topic 重建派生视图。整理在写入累计到一定量后和 03:00 运行，只对改动过的 Topic 合并、拆分、重连链接。模型每个会话读 MEMORY.md，每个回合读检索结果，按需使用记忆工具。">
+<svg class="fig-wide" viewBox="0 0 680 256" role="img" aria-label="会话存储在对话上下文被压缩或会话空闲时交给后台写入器。写入器在一个事务里安装带引用的 Markdown Topic 文件。每次写入后从 Topic 重建派生视图。整理在写入累计到一定量后和 03:00 运行，只对改动过的 Topic 合并、拆分、重连链接。模型每个会话读 MEMORY.md，每个回合读检索结果，按需使用记忆工具。">
   <defs><marker id="mem-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="40">会话存储</text>
   <text class="t-soft" x="0" y="66">每个回合，稳定 ID</text>
@@ -35,7 +35,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>会话存储</strong><small>每个回合，稳定 ID；记忆不留副本</small></li>
-  <li><strong>写入器</strong><small>约 16K Token，或会话空闲</small></li>
+  <li><strong>写入器</strong><small>压缩时，或会话空闲</small></li>
   <li><strong>Topic</strong><small>文件夹跟着含义走，每条都带引用；写入积累后和 03:00 对改动过的 Topic 拆分、合并、修复链接</small></li>
   <li><strong>派生视图</strong><small>核心段、时间线、事件、关系</small></li>
   <li class="flow-end"><strong>模型</strong><small>MEMORY.md 每个会话，检索每个回合，工具按需</small></li>
@@ -150,10 +150,11 @@
 <table class="stack">
 <thead><tr><th scope="col">触发</th><th scope="col">调用</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">一个回合结束</th><td><code translate="no">write()</code></td><td>写入达到 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000、32,000）的最前面若干回合</td></tr>
-<tr><th scope="row">空闲 30 分钟（到空闲时查看，两次最多隔 5 分钟）</th><td><code translate="no">write(force=True)</code></td><td>重复到写完，无论多少；watcher 退出时把会话标记为已处理</td></tr>
+<tr><th scope="row">一个回合结束</th><td><code translate="no">write()</code></td><td><code translate="no">memory.writer.trigger</code> 为 <code translate="no">compaction</code>（默认）时：对话上下文被压缩之前不写，之后每个回合写一批 32,000 Token，直到写完。为 <code translate="no">tokens</code> 时：写入达到 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000、32,000）的最前面若干回合</td></tr>
+<tr><th scope="row">导入的回合</th><td><code translate="no">_records()</code></td><td>从其他工具的历史导入的回合（<code translate="no">source</code> 为 <code translate="no">import</code>）不作为来源，除非打开 <code translate="no">memory.writer.imported_sessions</code>（默认关闭）。30 天里它们约占全部写入的九成。</td></tr>
+<tr><th scope="row">空闲达到 <code translate="no">memory.writer.idle_minutes</code>（默认 360 分钟；到空闲时查看，两次最多隔 5 分钟）</th><td><code translate="no">write(force=True)</code></td><td>重复到写完，无论多少；watcher 退出时把会话标记为已处理</td></tr>
 <tr><th scope="row">每次 watcher 扫描之后</th><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆；见<a href="#why-the-nightly-reorganize-exists">整理</a></td></tr>
-<tr><th scope="row">每天本地 03:00</th><td><code translate="no">reorganize()</code></td><td>归档笔记、拆分超限文件、整理改动过的内容</td></tr>
+<tr><th scope="row">每天本地 03:00</th><td><code translate="no">reorganize()</code></td><td>归档笔记、拆分超限文件、整理改动过的内容。上次整理之后没有 Topic 改动、也没有遗留文件时，返回 <code translate="no">unchanged</code>，不调用模型</td></tr>
 </tbody>
 </table>
 <dl class="pairs">
@@ -224,8 +225,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">何时到期</th><td>距上次整理已有 5 次写入或 40,000 写入 Token，或已过一天且至少有一次写入。空闲 watcher 每次扫描后检查（<code translate="no">scheduler.organize_due_spaces()</code>）；没到期的记忆只读一个状态文件。</td></tr>
-<tr><th scope="row">范围（<code translate="no">organizing.py</code>）</th><td>自 <code translate="no">last_organized_commit</code> 以来改动的 Topic 文件（还没有记录时，取最近 20 个 Topic 提交改动的文件）、上次失败留在 <code translate="no">organize_pending</code> 里的文件，以及与它们互相链接的至多 16 个文件，链接最多的优先</td></tr>
+<tr><th scope="row">何时到期</th><td>距上次整理已有 20 次写入或 300,000 写入 Token，或已过一天且至少有一次写入。空闲 watcher 每次扫描后检查（<code translate="no">scheduler.organize_due_spaces()</code>）；没到期的记忆只读一个状态文件。</td></tr>
+<tr><th scope="row">范围（<code translate="no">organizing.py</code>）</th><td>自 <code translate="no">last_organized_commit</code> 以来改动的 Topic 文件（还没有记录时，取最近 20 个 Topic 提交改动的文件）、上次失败留在 <code translate="no">organize_pending</code> 里的文件，以及与它们互相链接的至多 4 个文件，链接最多的优先</td></tr>
 <tr><th scope="row">没有改动</th><td>不调用模型</td></tr>
 <tr><th scope="row">分块</th><td>每次运行至多 8 个文件，<code translate="no">n</code> 个文件给 <code translate="no">min(8 + 3n, 60)</code> 步；每块一个提交，<code translate="no">memory: organize N topics</code></td></tr>
 <tr><th scope="row">某块失败</th><td>无论怎么结束，都保存计数、到达的提交和没处理到的文件，所以它等下一次触发，不会每次写入都重跑。跑满步数停下的运行保留修改，算作完成。</td></tr>
@@ -406,7 +407,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row"><code translate="no">memory_search</code></th><td>按语义找段落及其聊天链接（<code translate="no">top_k</code> 至多 10，<code translate="no">path_prefix</code>）。<code translate="no">exact</code>：逐行查字面字符串，Agent 检索下的唯一模式。</td></tr>
 <tr><th scope="row"><code translate="no">memory_get</code></th><td>无路径：内容、分层、写入器健康。有路径：文件、章节或带脚注的块。<code translate="no">/s/&lt;session&gt;#&lt;message&gt;</code>：该消息及前后回合。</td></tr>
 <tr><th scope="row"><code translate="no">memory_update</code></th><td>创建、更新、删除或移动记录，<code translate="no">layer</code> 选项目或个人；用于用户要求立刻记住的内容或可见的错误。引用 <code translate="no">sources</code>，否则引用当前用户消息。</td></tr>
-<tr><th scope="row">仅写入器</th><td>暂存副本上的 Read、Write、Edit、Move、Delete、Grep、Glob，别的都没有。没有“保存”工具：记录是写入器的事。</td></tr>
+<tr><th scope="row">仅写入器</th><td>暂存副本上的 Read、Write、Edit、Move、Delete、Grep、Glob，别的都没有。Read 一次可读多个文件（<code translate="no">file_paths</code>），Edit 一次可跨文件做多处修改（<code translate="no">edits</code>，要么全部生效要么都不生效）：每次调用都会重发整个运行的上下文，调用越少越省。没有“保存”工具：记录是写入器的事。</td></tr>
 </tbody>
 </table>
 <p>写入器没有 shell，照 Claude Code 的记忆工具：查看、创建、替换、插入、删除、重命名，只限记忆目录。有 shell 时，迷路的写入器在 <code translate="no">~/Projects</code> 里 grep 自己的报错。</p>
@@ -570,7 +571,7 @@ The Atlas billing service moves to Postgres 17 and deploys to Frankfurt in March
 <tr><th scope="row">每次写入一份步数预算</th><td>一次写入和它的修复、重做轮次共用写入器的步数上限 <code translate="no">MemoryConfig.max_turns</code>（20）。写入本身可用全部；之后每轮用剩下的，至少 3 步；用完就不再开新轮。修复后仍是同一个问题的轮次不再重复。</td></tr>
 <tr><th scope="row">预算用完</th><td>修改仍不通过时抛出 <code translate="no">COMMIT_REJECTED</code>：什么也不安装，回合不打标记，每一轮都记在运行历史里。为什么只给一份：过去每一轮都拿到完整的步数和提示，实测一批两条消息的写入跑了七轮、每轮都到 20 步上限，约 140 步。</td></tr>
 <tr><th scope="row">先提取</th><td>没有值得保留内容的批次只花一次不带工具和工作区的短调用（<code translate="no">call_label</code> 为 <code translate="no">extract</code>，运行历史里阶段为 <code translate="no">extract</code>）；见<a href="#two-phases">两个阶段</a></td></tr>
-<tr><th scope="row">每份记忆的整理上限（<code translate="no">budget.py</code>）</th><td><code translate="no">memory.organize.daily_tokens</code>，默认 3,000,000，0 为关闭；用 <code translate="no">openprogram config set</code> 设置，设置页不显示。每份记忆（个人、每个项目、每个 Agent）各算各的：读它自己的 <code translate="no">agent-history.jsonl</code>，累加本地当天 <code translate="no">organize*</code> 和 <code translate="no">regroup</code> 阶段的输入加输出 Token，失败的运行也记 Token。</td></tr>
+<tr><th scope="row">每份记忆的整理上限（<code translate="no">budget.py</code>）</th><td><code translate="no">memory.organize.daily_tokens</code>，默认 300,000，0 为关闭；用 <code translate="no">openprogram config set</code> 设置，设置页不显示。每份记忆（个人、每个项目、每个 Agent）各算各的：读它自己的 <code translate="no">agent-history.jsonl</code>，累加本地当天 <code translate="no">organize*</code> 和 <code translate="no">regroup</code> 阶段的输入加输出 Token，失败的运行也记 Token。</td></tr>
 <tr><th scope="row">到达上限</th><td>阈值触发的整理返回 <code translate="no">capped</code>，计数不清零；整理到一半用完，剩下的文件留在 <code translate="no">organize_pending</code>，下次排最前；夜间的归类和拆分也在每一步前检查。只停这一份记忆，别的照常。</td></tr>
 <tr><th scope="row">为什么只限整理</th><td>写入每次有一份步数预算、一次一批，量随对话走；停掉写入不省钱，只是推迟。没有边界的是整理：故障时它会一遍遍重跑，出故障的日子测得 55M 到 85M，其中大头是整理。按记忆分开算，一个忙的项目到顶不会拖住其他记忆。正常一天整理用得不到 1M，3M 留足余量。</td></tr>
 <tr><th scope="row">运行历史</th><td>运行目录里的 <code translate="no">agent-history.jsonl</code>：每次运行记 <code translate="no">ts</code>、<code translate="no">stage</code>、<code translate="no">model</code>、<code translate="no">input_tokens</code>、<code translate="no">output_tokens</code>、<code translate="no">steps</code>、<code translate="no">stop_reason</code> 和每次工具调用，提示词截到 4,000 字符；超过 20 MB 移到 <code translate="no">.1</code>。用量事件把阶段记在 <code translate="no">call_label</code> 里。</td></tr>

@@ -323,12 +323,12 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     /// One of the computer's HTTP calls; `body` makes it a POST.
-    func http(_ path: String, body: [String: Any]? = nil, completion: @escaping (Any?) -> Void) {
+    func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
         guard let target = self.target, let url = URL(string: target.origin + path) else {
             completion(nil)
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: 20)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpMethod = "POST"

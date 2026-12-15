@@ -1,31 +1,27 @@
-"""decision — next-step decision making for agentic functions.
+"""decision — let the model pick the next step from a declared set of options.
 
-Lets the LLM decide what an ``Agent method`` does next: it picks one
-option from a declared set, and the framework resolves that pick into the
-next step's result.
+The model picks one option, and the framework resolves the pick into the
+step's result: a picked function runs (with the arguments the model filled
+and the runtime injects) and its return value comes back; a picked value
+comes back as it is. The calling code writes no ``if`` on the pick.
 
-Two entry points, same options and same resolution:
+    from openprogram.runtime.agent import decision
 
-  - ``decision.make(prompt, options)`` — pure decision: the model picks straight
-    away, no work first.
-  - ``runtime.exec(..., choices=options)`` — the model runs a full turn
-    (reasoning, tool calls) and only the *finish* is a decision.
-
-    # inside an Agent method
-    return decision.make("Pick how to handle this message.", {
+    reply = decision.make("Pick how to handle this message.", {
         "analyze":  analyze_sentiment,        # a function
         "fallback": fallback_reply,           # a function
         "done":     "CONVERSATION_OVER",      # a plain value
     })
 
-Resolution leaves no branching for the caller:
+The same options, resolved the same way, have three entry points:
 
-  - the LLM picked a function → the function runs (with parsed +
-    auto-injected args) and its return value is returned
-  - the LLM picked a value    → that value is returned as-is
-
-The decision itself encodes what happens next, so the calling
-``Agent method`` never inspects "which option" or writes an ``if``.
+  - ``decision.make(prompt, options)``: the model picks straight away.
+    Inside an Agent method it uses that method's runtime; elsewhere it opens
+    one for the call, as ``agent()`` does.
+  - ``agent(prompt, choices=options)``: the model works first (reasons,
+    calls tools) and its closing reply is the pick.
+  - ``Agent.choose(prompt, {id: meaning})`` and ``Agent.achoose``: options
+    are IDs with what each means, and the pick is the ID.
 
 Option containers
 -----------------
@@ -44,7 +40,32 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from typing import Any, Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Callable, Iterator
+
+from openprogram.host.errors import OpenProgramError
+
+# Set while a model request's reply must pick an option from a menu.
+_picking: ContextVar[bool] = ContextVar("decision_picking", default=False)
+
+
+@contextmanager
+def picking() -> Iterator[None]:
+    """Mark the model requests made inside as ones whose reply picks an option.
+
+    ``make`` and its re-picks, and ``Runtime.exec(choices=...)``, run inside it.
+    """
+    token = _picking.set(True)
+    try:
+        yield
+    finally:
+        _picking.reset(token)
+
+
+def is_picking() -> bool:
+    """Whether the model request being made now must pick an option."""
+    return _picking.get()
 
 # ---------------------------------------------------------------------------
 # Parameters the runtime auto-injects — never surfaced to the LLM as a
@@ -314,7 +335,7 @@ class _ParseError(Exception):
         super().__init__(message)
 
 
-class DecisionError(ValueError):
+class DecisionError(OpenProgramError, ValueError):
     """Raised when the LLM's reply cannot be resolved to a valid choice
     after all re-pick attempts are exhausted.
 
@@ -604,20 +625,21 @@ def parse_args(
                 break
             remaining = None if deadline is None else max(1e-9, deadline - time.monotonic())
             menu = render_options(registry)
-            last_reply = str(runtime.exec(
-                content=[{"type": "text", "text": (
-                    f"Previous reply:\n{last_reply[:500]}\n\n"
-                    f"Problem: {e.message}\n\n"
-                    f"Options:\n{menu}\n\n"
-                    "Your previous reply failed to parse or validate. Re-pick an "
-                    "option from the list above, fixing the problem described. "
-                    "Reply with valid JSON in the format shown in that option's "
-                    "Call: example line — JSON only, no prose."
-                )}],
-                tools=[],
-                timeout_s=remaining,
-                on_retry=on_retry,
-            ))
+            with picking():
+                last_reply = str(runtime.exec(
+                    content=[{"type": "text", "text": (
+                        f"Previous reply:\n{last_reply[:500]}\n\n"
+                        f"Problem: {e.message}\n\n"
+                        f"Options:\n{menu}\n\n"
+                        "Your previous reply failed to parse or validate. Re-pick an "
+                        "option from the list above, fixing the problem described. "
+                        "Reply with valid JSON in the format shown in that option's "
+                        "Call: example line — JSON only, no prose."
+                    )}],
+                    tools=[],
+                    timeout_s=remaining,
+                    on_retry=on_retry,
+                ))
 
     raise DecisionError(
         f"decision failed after {max_retries + 1} attempt(s). "
@@ -777,7 +799,7 @@ def make(
 
     ``decision.make`` is the *pure-decision* shorthand: the model picks straight
     away. When the model should **do work first** (call tools, reason)
-    and only *finish* with a pick, use ``runtime.exec(..., choices=...)``
+    and only *finish* with a pick, use ``agent(prompt, choices=...)``
     instead — same options, same resolution, but a full turn before the
     decision.
 
@@ -787,7 +809,8 @@ def make(
                   any value; ``{name: (value, "desc")}`` to add a
                   description) or a list of callables / option tuples.
         runtime:  Runtime for the model call. Defaults to the ambient
-                  runtime of the enclosing ``Agent method``.
+                  runtime of the enclosing ``Agent method``; with none,
+                  ``make`` opens one for the call.
         context:  Optional dict for filling ``source="context"`` params
                   of function options.
         max_retries: LLM re-pick attempts on a parse/validate failure.
@@ -796,6 +819,13 @@ def make(
         The resolved next step — a function option's return value, or a
         value option's value.
     """
+    if runtime is None:
+        from openprogram.runtime.agent.scopes.state import _current_runtime
+        if _current_runtime.get(None) is None:
+            from openprogram.runtime.agent.scopes.runtime import runtime_scope
+            with runtime_scope() as owned:
+                return make(prompt, options, runtime=owned, context=context,
+                            max_retries=max_retries)
     runtime = _resolve_runtime(runtime)
     menu, value_table = _normalize_options(options)
     from openprogram.models.providers.http_transport import deadline as _dl
@@ -803,9 +833,10 @@ def make(
     timeout_s = None if remain is None else (remain if remain > 0 else 1e-9)
     import time
     started = time.monotonic()
-    reply = runtime.exec(content=[
-        {"type": "text", "text": f"{prompt}\n\n{render_options(menu)}"},
-    ], tools=[], timeout_s=timeout_s)
+    with picking():
+        reply = runtime.exec(content=[
+            {"type": "text", "text": f"{prompt}\n\n{render_options(menu)}"},
+        ], tools=[], timeout_s=timeout_s)
     next_timeout = (
         None if timeout_s is None
         else max(1e-9, timeout_s - (time.monotonic() - started))

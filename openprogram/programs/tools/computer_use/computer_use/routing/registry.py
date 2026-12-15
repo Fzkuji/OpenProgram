@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterator
 
 from openprogram.host import machines
 from openprogram.host.machines import Machine
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 from .. import errors
 from ..actions import vocabulary

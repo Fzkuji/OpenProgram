@@ -20,7 +20,8 @@ import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { announceReaderSeek, whenAreaScrollSettles } from "@/lib/chat/history/chat-scroll";
 import type { TurnFileSummary } from "@/lib/session-store/types";
 import { Markdown } from "@/lib/format-utils/markdown";
-import { parseAttachments, AttachmentChips } from "../attachments/user-attachments";
+import { AttachmentChips } from "../attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { TurnFilesChips } from "../turn-files/turn-files-chips";
 import {
   shouldRenderTurnFiles,

@@ -34,6 +34,7 @@ import { selectRow, selectViewRows, useSessionStore, type ChatMsg } from "@/lib/
 import { useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
 import { copyText } from "@/lib/clipboard";
+import { copiedParts, rememberCopiedMessage } from "@/lib/chat/clipboard/copied-message";
 import { forkFromMessage, requestRewind } from "@/lib/chat/rewind/rewind-actions";
 import { disabledReason, isRewindable } from "@/lib/chat/rewind/rewind-logic";
 import { useForkDisabled, useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewind-disabled";
@@ -274,13 +275,16 @@ export function MessageActions({
   const forkCause = useForkDisabled(sent ? sessionId : null, msg.id);
 
   function copy() {
-    const text = msg.content || "";
+    // The clipboard takes the text; the message's images and files are
+    // remembered beside it and attached again where that text is pasted.
+    const { text, files } = copiedParts(msg.content || "");
     if (!text) return;
     void copyText(text).then((ok) => {
       if (!ok) {
         showToast(tr("Could not copy the message", "未能复制消息"), { tone: "error" });
         return;
       }
+      rememberCopiedMessage(text, sessionId ?? null, files);
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
     });

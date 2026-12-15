@@ -104,6 +104,9 @@ export interface FileNavigationHistory {
 
 export interface FileTabOptions {
   section?: string;
+  /** Open in a tab of its own instead of taking over the file tab in front
+   *  (a file opened from a workbench must not close the workbench). */
+  beside?: boolean;
   diffSessionId?: string;
   diffMsgId?: string;
   scrollToLine?: number;

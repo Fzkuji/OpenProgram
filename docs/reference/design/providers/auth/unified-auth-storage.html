@@ -57,7 +57,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Write (<code translate="no">state/private_files._atomic_write</code>)</th><td>Keeps the replaced file as <code translate="no">&lt;file&gt;.bak</code> when it is valid JSON (<code translate="no">state/last_good.keep_previous</code>)</td></tr>
+<tr><th scope="row">Write (<code translate="no">state/files/private._atomic_write</code>)</th><td>Keeps the replaced file as <code translate="no">&lt;file&gt;.bak</code> when it is valid JSON (<code translate="no">state/files/last_good.keep_previous</code>)</td></tr>
 <tr><th scope="row">Read of invalid JSON (<code translate="no">last_good.load_json</code>)</th><td>Copies the bytes once to <code translate="no">&lt;file&gt;.bad-&lt;UTC time&gt;-&lt;digest&gt;</code>, answers the valid <code translate="no">.bak</code>, else nothing</td></tr>
 <tr><th scope="row">Users</th><td><code translate="no">read_config</code>, <code translate="no">update_config</code>, the auth store</td></tr>
 <tr><th scope="row">A key removed or replaced</th><td>Its list's <code translate="no">.bak</code> and <code translate="no">.bad-</code> copies are deleted too, so the old key leaves the disk</td></tr>

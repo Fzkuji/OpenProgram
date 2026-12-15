@@ -47,6 +47,13 @@ ALLOWED: dict[tuple[str, str], str] = {
         "a page command the browser rejected, relayed to its caller",
     ("openprogram/extensions/plugins/loader.py", "raise PermissionError(p.error)"):
         "plugin load state recorded on the plugin; refuses no tool call",
+    ("openprogram/extensions/plugins/loader.py", "raise PermissionError(pin_reason)"):
+        "a pinned plugin whose files changed, recorded on the plugin as it loads; refuses no tool call",
+    ("openprogram/runtime/permissions/approvals/quorum.py", "raise PermissionError('cross_workspace_quorum_forbidden')"):
+        "a quorum opened for an approval of another workspace; approvers' bookkeeping, not a tool call",
+    ("openprogram/runtime/permissions/approvals/quorum.py",
+     "raise PermissionError('cross_workspace_wait_resolution_forbidden')"):
+        "an approver's vote resolving a wait of another workspace; the person answering, not a tool call",
 }
 
 _REFUSED_TAG = re.compile(r"\[\w+ refused\]")

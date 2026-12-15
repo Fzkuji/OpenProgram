@@ -223,6 +223,51 @@ if os.environ.get("OPENPROGRAM_TEST_LIVE") != "1":
     except Exception:  # pragma: no cover - httpx always present in practice
         pass
 
+    # A fake-IP proxy (Clash, Surge in TUN mode) answers every DNS query from
+    # 198.18.0.0/15 and recovers the name when a connection reaches it. With
+    # the proxy left out above, such an answer makes every public name look
+    # private to the URL policy and the egress checks, and makes names that
+    # exist nowhere resolve. A test never reaches the network, so a name
+    # answered only from that range resolves as on a machine without such a
+    # proxy: a public stand-in address, or no address for the reserved test
+    # names (RFC 2606, RFC 6761). Each fake address has its own stand-in, at
+    # the same offset in 93.184.0.0/15, so two names never share an address
+    # (a machine named like this computer would otherwise be this computer).
+    import ipaddress as _ipaddress  # noqa: E402
+    import socket as _socket  # noqa: E402
+
+    _FAKE_IP_NETWORK = _ipaddress.ip_network("198.18.0.0/15")
+    _PUBLIC_STAND_INS = _ipaddress.ip_network("93.184.0.0/15")
+    _RESERVED_NAMES = ("example", "invalid", "test")
+
+    def _stand_in(address: str) -> str:
+        offset = int(_ipaddress.ip_address(address)) - int(_FAKE_IP_NETWORK.network_address)
+        return str(_PUBLIC_STAND_INS.network_address + offset)
+
+    _system_getaddrinfo = _socket.getaddrinfo
+
+    def _only_fake_ips(answers) -> bool:
+        try:
+            return bool(answers) and all(
+                _ipaddress.ip_address(answer[4][0]) in _FAKE_IP_NETWORK for answer in answers
+            )
+        except ValueError:
+            return False
+
+    def _getaddrinfo_without_fake_ips(host, port, family=0, type=0, proto=0, flags=0):
+        answers = _system_getaddrinfo(host, port, family, type, proto, flags)
+        if not _only_fake_ips(answers):
+            return answers
+        name = (host.decode("idna") if isinstance(host, bytes) else str(host)).lower().rstrip(".")
+        if name.rsplit(".", 1)[-1] in _RESERVED_NAMES:
+            raise _socket.gaierror(_socket.EAI_NONAME, "nodename nor servname provided, or not known")
+        return [
+            (answer_family, answer_type, answer_proto, canonname, (_stand_in(sockaddr[0]), sockaddr[1]))
+            for answer_family, answer_type, answer_proto, canonname, sockaddr in answers
+        ]
+
+    _socket.getaddrinfo = _getaddrinfo_without_fake_ips
+
 
 # ---------------------------------------------------------------------------
 # State isolation: the suite must never touch the developer's real
@@ -631,3 +676,27 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
         return Path(state) / "executions.db"
 
     monkeypatch.setattr(paths, "get_run_state_path", execution_db_path)
+
+
+@pytest.fixture()
+def as_owner():
+    """Makes a client that reaches ``app`` as the installation's owner.
+
+    The session routes answer only an authenticated caller, so a bare app gets
+    401: the app is put behind the owner middleware, as the server does, and
+    the client sends the owner's token. Helpers that are not fixtures call
+    ``tests.support.owner_client.owner_client`` directly.
+    """
+    from tests.support.owner_client import owner_client
+
+    return owner_client
+
+
+@pytest.fixture()
+def auto_reviews_by_model(monkeypatch):
+    """Auto with ``tools.auto_mode_review`` = ``model``: the calls its rules do not
+    settle go to a model review. The default (``rules``) makes no model call."""
+    from openprogram.runtime.permissions import modes, policy
+
+    monkeypatch.setattr(modes, "auto_review_by_model", lambda: True)
+    monkeypatch.setattr(policy, "auto_review_by_model", lambda: True)

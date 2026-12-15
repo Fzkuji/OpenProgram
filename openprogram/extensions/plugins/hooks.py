@@ -146,7 +146,8 @@ def _matches(hook: CommandHook, event) -> bool:
     elif ev_type == "notification.emit":
         target = str(payload.get("level") or payload.get("title") or "")
     elif ev_type == "context.pre_compact":
-        target = str(payload.get("session_id") or "")
+        # Claude Code's PreCompact matchers name the trigger: manual or auto.
+        target = str(payload.get("trigger") or "")
     else:
         target = str(payload.get("tool") or "")
     try:

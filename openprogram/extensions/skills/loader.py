@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 from typing import Iterable
 
-from openprogram.state import frontmatter as _h
+from openprogram.state.files import frontmatter as _h
 
 
 SOURCES = ("playbook", "remote-cache", "plugin", "user", "project")

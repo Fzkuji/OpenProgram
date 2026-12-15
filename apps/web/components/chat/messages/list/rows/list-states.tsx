@@ -3,7 +3,8 @@
 /** The list's non-message states: the pending-reply indicator, the
  *  loading skeleton. */
 import { ThinkingStatus } from "../../execution/thinking-status";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { notePendingIndicator } from "@/lib/session-store/messages/message-arrivals";
 import { MessageTimestamp } from "../../bubbles/message-actions";
 
 /** Pin `#chatArea` to the bottom as `#chatMessages` grows, unless the
@@ -37,6 +38,12 @@ import { MessageTimestamp } from "../../bubbles/message-actions";
  */
 export function PendingReplyIndicator({ timestamp }: { timestamp?: number }) {
   const [fallbackTimestamp] = useState(() => Date.now());
+  // The reply row that takes this place goes on with the appear animation
+  // from where this one is (message-arrivals.ts), instead of starting over.
+  useLayoutEffect(() => {
+    notePendingIndicator(true);
+    return () => notePendingIndicator(false);
+  }, []);
   return (
     <div className="message assistant pending-standalone">
       <div
@@ -73,6 +80,13 @@ export function OperationStatusIndicator({ label, timestamp }: { label: string; 
       <div className="pending-body" role="status" aria-live="polite">
         <span className="text-text-muted">{label}</span>
         <MessageTimestamp timestamp={timestamp ?? fallbackTimestamp} />
+      </div>
+      {/* The same unseen action row as the reply indicator, so one taking
+          the other's place moves nothing. */}
+      <div className="message-actions-footer" aria-hidden="true">
+        <div className="message-actions">
+          <MessageTimestamp timestamp={timestamp ?? fallbackTimestamp} />
+        </div>
       </div>
     </div>
   );

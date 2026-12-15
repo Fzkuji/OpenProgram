@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +38,7 @@ from typing import Any, Callable, Optional
 from . import _fast_json
 
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
-from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _name_once, _picture_once, _place_once, _project_of, _unwrap_once, _tip, _write_records, thread_records
+from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _name_once, _picture_once, _place_once, _project_of, _retitle, _unwrap_once, _tip, _write_records, thread_records
 from .ledger import locked
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
@@ -509,19 +510,6 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
     return len([i for i in indices if i >= done])
 
 
-def _retitle(store, session_id: str, row: dict, session: ExternalSession) -> bool:
-    """The app's newer title (it names a conversation after its first turn), unless renamed here."""
-    imported = row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {}
-    synced = imported.get("title")
-    if synced is None or not session.title or session.title == synced or row.get("title") != synced:
-        return False
-    # Read again: the sync may have written other fields of it (``placed``) since ``row`` was read.
-    now = (_session_meta(store, session_id) or {}).get("imported_from")
-    imported = now if isinstance(now, dict) else imported
-    store.update_session(session_id, title=session.title, imported_from={**imported, "title": session.title})
-    return True
-
-
 def _session_meta(store, session_id: str) -> Optional[dict[str, Any]]:
     read_meta = getattr(store, "get_session_meta", store.get_session)
     return read_meta(session_id)
@@ -577,7 +565,7 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
     if not found:
         return results
     engine_threads: dict[str, dict[str, str]] = {}
-    unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
+    unwraps, pictures, names, cleans = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     from .app_removals import in_trash
     held = in_trash()
     with locked(ledger_root) as ledger:
@@ -589,6 +577,11 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             session_id = entry.get("session_id")
             row = _session_meta(store, session_id) if session_id else None
             alive = row is not None
+            if entry.get("deleted"):
+                continue
+            if not alive and not entry.get("engine") and _deleted_here(store, session_id):
+                ledger.put(item.agent, item.id, {**entry, "deleted": True})
+                continue
             if _provider(item) and not alive and (not entry or (entry.get("engine") and not session_id and item.agent in FOLLOWED)):
                 # A session an engine started or forked here is that conversation's, not a new one:
                 # turns made in the app later go to it, past those the engine ran.
@@ -613,6 +606,8 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             if alive:
                 placed = _place_once(store, session_id, row, item.cwd)
                 _unwrap_once(store, session_id, unwraps)
+                if item.agent == CLAUDE_CODE:
+                    _clean_once(store, session_id, cleans)
                 _picture_once(store, session_id, entry, item.agent, item.id,
                               lambda item=item: remove_secrets(item.read()), pictures)
                 _name_once(store, session_id, entry, item.agent, item.id,

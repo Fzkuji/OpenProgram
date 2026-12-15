@@ -97,7 +97,7 @@ def test_public_stream_uses_local_endpoint_and_optional_key(local_server, monkey
 
 
 def test_local_manual_limits_and_address_reload(monkeypatch):
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     from openprogram.models.providers.settings import storage
     from openprogram.models.providers.catalog import enabled_models
     config = {'providers': {'ollama': {'enabled': True, 'models': []}}}

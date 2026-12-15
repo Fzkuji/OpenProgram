@@ -48,7 +48,7 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
     openPagePreview: (sessionId, target, automatic = false) => openPreview(sessionId, target, automatic),
     openFileTab: (projectId, path, options) =>
       set((s) => {
-        const { section, ...fileOptions } = options ?? {};
+        const { section, beside, ...fileOptions } = options ?? {};
         const id = fileTabId(projectId, path);
         const opened = focusOrCreate(
           s,
@@ -61,7 +61,7 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
             path,
             ...fileOptions,
           }),
-          s.tabs.filter(tab => tab.id === s.activeId && (tab.kind === "file" || (tab.kind === "builtin" && tab.page === "files"))).map(tab => tab.id),
+          beside ? [] : s.tabs.filter(tab => tab.id === s.activeId && (tab.kind === "file" || (tab.kind === "builtin" && tab.page === "files"))).map(tab => tab.id),
         );
         // Reopening the same path must not keep a stale diff/jump
         // context: overwrite it (undefined options clear it) so the

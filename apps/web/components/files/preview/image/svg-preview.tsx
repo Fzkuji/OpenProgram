@@ -1,5 +1,7 @@
 "use client";
 
+import { Download, ImageDown, Play } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarSeparator, ToolbarSpacer } from "../toolbar/preview-toolbar";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { themeCss } from "@/lib/chat/markdown/visual-frames";
@@ -48,25 +50,16 @@ export function SvgPreview({
   }, [sandboxed, svgSource]);
 
   const sandboxToggle = svgSource ? (
-    <div className="inline-flex shrink-0 items-center gap-0.5">
-      <button
-        type="button"
-        aria-pressed={sandboxed}
-        onClick={() => setSandboxed((value) => !value)}
-      >
-        {sandboxed ? text("Static image", "静态图片") : text("Interactive sandbox", "交互沙箱")}
-      </button>
-      <button
-        type="button"
-        disabled={exporting}
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      <ToolbarButton icon={Play} label={text("Run its scripts", "运行图里的脚本")}
+        tip={sandboxed ? text("Back to the still image", "回到静态图片") : text("Run its scripts in an isolated sandbox", "在隔离沙箱里运行图里的脚本")}
+        pressed={sandboxed} onClick={() => setSandboxed((value) => !value)} />
+      <ToolbarButton icon={ImageDown} label={text("Export PNG", "导出 PNG")} disabled={exporting}
         onClick={() => {
           setExporting(true);
           void exportSvgToPng(svgSource, path).catch(() => undefined).finally(() => setExporting(false));
-        }}
-      >
-        {text("Export PNG", "导出 PNG")}
-      </button>
-    </div>
+        }} />
+    </span>
   ) : null;
 
   if (!sandboxed || !svgSource) {
@@ -75,22 +68,15 @@ export function SvgPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
-        className={previewStyles.subtoolbar}
-        role="toolbar"
-        aria-label={text("SVG sandbox controls", "SVG 沙箱控制")}
-      >
+      <PreviewToolbar label={text("SVG sandbox controls", "SVG 沙箱控制")}>
         {sandboxToggle}
+        <ToolbarSeparator />
         <span className={previewStyles.meta}>
           {text("Running in isolated sandbox (no app access)", "运行在隔离沙箱中（无权访问应用数据）")}
         </span>
-        <span className="flex-1" />
-        {!hideDownload ? (
-          <a href={sourceUrl} download={path.split("/").pop()}>
-            {text("Download original", "下载原文件")}
-          </a>
-        ) : null}
-      </div>
+        <ToolbarSpacer />
+        {!hideDownload ? <ToolbarButton icon={Download} label={text("Download original", "下载原文件")} href={sourceUrl} download={path.split("/").pop()} /> : null}
+      </PreviewToolbar>
       <div className="min-h-0 flex-1 overflow-auto p-4">
         <iframe
           key={svgSource}

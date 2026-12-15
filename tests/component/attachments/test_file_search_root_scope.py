@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from openprogram.state import attachments
-from openprogram.state import attachment_markers as lexicon
+from openprogram.state.messages import attachment_markers as lexicon
 from openprogram.state.store.session.files.session_log import SessionLog
 from openprogram.state.store.session.files.migration import migrate_session
 from openprogram.state.store.session.session_store import SessionStore

@@ -184,6 +184,20 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{session_id, tool, layer, reason_code} — a permission check "
                     "refused a tool call; metadata only, no argument content",
     ),
+    "approval.escalated": EventSpec(
+        kind="notify",
+        payload_doc="{action: 'escalated'|'timed_out', wait_id, execution_id, "
+                    "session_id, ...} — an approval nobody answered moved to "
+                    "its next escalation tier (tool, risk_level, tier, channel, "
+                    "elapsed_seconds) or timed out and was denied (decision)",
+    ),
+    "audit.entry": EventSpec(
+        kind="notify",
+        payload_doc="{seq, event_id, ts, category, action, actor_principal, "
+                    "workspace_id, resource, outcome, metadata, prev_hash, "
+                    "entry_hash, hmac_sig, key_id} — an entry was appended to "
+                    "the audit hash chain; webhook.* actions are not sent",
+    ),
     "agents.listed": EventSpec(
         kind="notify",
         payload_doc="{sessions, branches} — an agent enumerated available "
@@ -205,6 +219,12 @@ EVENTS: dict[str, EventSpec] = {
         kind="notify",
         payload_doc="{job_id, status, error} — a background agent job "
                     "reached a terminal state",
+    ),
+    "subagent.remote.delta": EventSpec(
+        kind="notify",
+        payload_doc="{node_id, session_id, kind, final: bool} — a sub-agent "
+                    "running on another mesh node reported progress; at most "
+                    "one a second, and always its final frame",
     ),
     "sessions.listed": EventSpec(
         kind="notify",
@@ -254,10 +274,32 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "context.pre_compact": EventSpec(
         kind="gate",
-        payload_doc="{session_id: str, tokens: int} — context compaction is about to run",
+        payload_doc="{session_id: str, tokens: int, trigger: 'manual'|'auto'} — "
+                    "context compaction is about to run; a deny reason leaves "
+                    "the history as it is",
     ),
     "notification.emit": EventSpec(
         kind="notify",
         payload_doc="{title: str, message: str, level: str} — structured notification event",
+    ),
+    "workflow.step.started": EventSpec(
+        kind="notify",
+        payload_doc="{execution_id, step_id, step_name} — a durable workflow "
+                    "step began running",
+    ),
+    "workflow.step.completed": EventSpec(
+        kind="notify",
+        payload_doc="{execution_id, step_id, step_name} — a durable workflow "
+                    "step committed its output",
+    ),
+    "workflow.step.failed": EventSpec(
+        kind="notify",
+        payload_doc="{execution_id, step_id, step_name, error} — a durable "
+                    "workflow step failed after its retries",
+    ),
+    "workflow.step.skipped": EventSpec(
+        kind="notify",
+        payload_doc="{execution_id, step_name} — a workflow step's when "
+                    "condition was false, so the step was skipped",
     ),
 }

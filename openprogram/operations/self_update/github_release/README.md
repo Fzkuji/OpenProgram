@@ -11,7 +11,7 @@ Strategy is install-method aware:
   * anything else           → no product update path
 
 ``openprogram upgrade`` (the CLI) calls these helpers; channel names live in
-:mod:`openprogram.state.update_channels`.
+:mod:`openprogram.state.user.update_channels`.
 Nothing in this package applies an update during worker startup.
 
 ## Files in this directory

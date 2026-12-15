@@ -59,7 +59,7 @@ def wifi(tmp_path, monkeypatch):
     cfg.write_text("{}", encoding="utf-8")
     os.chmod(cfg, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: cfg)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: cfg)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: cfg)
     # The test's "local network" is loopback, so the listener is reachable here.
     monkeypatch.setattr("openprogram.host.security.remote_access.lan_address", lambda: "127.0.0.1")
     app = Starlette(routes=[Route("/ping", lambda request: PlainTextResponse("pong"))])
@@ -103,3 +103,14 @@ def test_a_taken_port_turns_nothing_on_and_the_worker_keeps_running(wifi):
         return "still running"
 
     assert asyncio.run(scenario()) == "still running"
+
+
+def test_a_lock_left_held_by_an_ended_loop_does_not_stop_the_next_app():
+    """An app started again in the same process runs on a new event loop."""
+    async def left_held():
+        lock = lan_listener._loop_lock()
+        await lock.acquire()
+        assert lan_listener._loop_lock() is lock
+
+    asyncio.run(left_held())
+    asyncio.run(asyncio.wait_for(lan_listener.stop(None), timeout=5))

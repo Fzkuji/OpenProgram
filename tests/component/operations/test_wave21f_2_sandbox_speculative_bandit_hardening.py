@@ -701,13 +701,13 @@ def test_wave21f_2_sdk_v2_parity_and_postgres_ddl():
     sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=tok)
     sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
     try:
-        assert len(sync_sdk.list_sandbox_checkpoints(sbx["sandbox_id"])) >= 1
-        assert sync_sdk.get_sandbox_image(iid)["image_id"] == iid
-        assert sync_sdk.build_sandbox_image("sdk-img", {"base": "python:3.12-slim"}, workspace_id="ws-sdk")["deduplicated"] is True
-        assert sync_sdk.resume_sandbox(sbx["sandbox_id"], checkpoint_id=ckpt_id)["sandbox"]["sandbox_id"] == sbx["sandbox_id"]
-        assert isinstance(sync_sdk.mesh_compute_leases(), list)
-        assert sync_sdk.mesh_compute_telemetry_push({"cpu_cores": 8})["telemetry"]["cpu_cores"] == 8
-        assert sync_sdk.mesh_relay_register("https://relay2.example.com:8443", region="eu")["relay"]["region"] == "eu"
-        assert len(sync_sdk.mesh_relays()["relays"]) >= 2
+        assert len(sync_sdk.sandboxes.list_checkpoints(sbx["sandbox_id"])) >= 1
+        assert sync_sdk.sandboxes.images.get(iid)["image_id"] == iid
+        assert sync_sdk.sandboxes.images.build("sdk-img", {"base": "python:3.12-slim"}, workspace_id="ws-sdk")["deduplicated"] is True
+        assert sync_sdk.sandboxes.resume(sbx["sandbox_id"], checkpoint_id=ckpt_id)["sandbox"]["sandbox_id"] == sbx["sandbox_id"]
+        assert isinstance(sync_sdk.mesh.compute.list_leases(), list)
+        assert sync_sdk.mesh.compute.push_telemetry({"cpu_cores": 8})["telemetry"]["cpu_cores"] == 8
+        assert sync_sdk.mesh.relays.register("https://relay2.example.com:8443", region="eu")["relay"]["region"] == "eu"
+        assert len(sync_sdk.mesh.relays.list()["relays"]) >= 2
     finally:
         sync_sdk.close()

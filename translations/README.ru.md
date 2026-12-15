@@ -130,12 +130,14 @@ def triage(ticket: str) -> str:
 
 ## Новости
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Верстаки, закреплённые ресурсы и общая панель предпросмотра, единый Python SDK с форматами Pydantic, ускорение интерфейса на композиторе и предкомпиляция байт-кода, надёжный перезапуск при полном обновлении Desktop и встроенный EN/ZH-перевод в iOS.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Бессерверная P2P-сеть QUIC/TURN/слепых почтовых ящиков, укрепление Windows для Desktop и CLI, корпоративные Postgres RLS и Redis HA, Gemini Live/Veo, а также GenAI OpenTelemetry + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — Бессерверная P2P-сеть между компьютерами, потоковое спекулятивное выполнение инструментов, туннелирование dev-серверов и удалённый MCP-прокси без передачи секретов.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Единый поиск CommandPalette, закрепление элементов боковой панели, мгновенный перезапуск обновлений внутри приложения, перестроенный на SDK Auto Research и обновлённые TUI/CLI.
 
 <details>
 <summary>Ранее</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — Единый поиск CommandPalette, закрепление элементов боковой панели, мгновенный перезапуск обновлений внутри приложения, перестроенный на SDK Auto Research и обновлённые TUI/CLI.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — Надёжное обновление оболочки приложения на месте, мост истории DMG, отображение фаз подготовки и единое определение системного прокси в macOS/Windows.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Нативное iOS-приложение на базе Telegram, поиск сессий SQLite FTS5, единый раздел «Разрешения» и более устойчивый встроенный Tailscale.

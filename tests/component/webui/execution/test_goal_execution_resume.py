@@ -12,7 +12,7 @@ from openprogram.runtime.execution.model import ExecutionStatus
 
 
 @pytest.fixture
-def bound_goal(tmp_path, monkeypatch):
+def bound_goal(tmp_path, monkeypatch, as_owner):
     package = importlib.import_module("openprogram.programs.tools.planning.goal")
     from openprogram.interfaces.server.routes.execution import goal as routes
 
@@ -40,7 +40,7 @@ def bound_goal(tmp_path, monkeypatch):
     )
     app = FastAPI()
     routes.register(app)
-    return package, store, execution, TestClient(app)
+    return package, store, execution, as_owner(app)
 
 
 def test_http_resume_rejects_a_previous_execution_that_has_not_stopped(bound_goal):

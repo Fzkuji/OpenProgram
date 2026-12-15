@@ -16,12 +16,16 @@
 /* ===== Running indicator keyframes (sidebar rows) =======================
    Same turbopack workaround as above: keep keyframe names global so the
    ``animation: <name>`` reference resolves correctly. Used by
-   ``.convRunning::before`` below. The animations apply to a
-   pseudo-element so the row's text stays readable through the colored
-   gradient sweep. */
+   ``.convRunningGlow`` below. The animations apply to a layer of their
+   own so the row's text stays readable through the colored gradient
+   sweep.
+   Only transform and opacity move: the compositor runs those alone. The
+   sweep moved background-position, which the main thread has to draw, so
+   while the open conversation ran the page was restyled every frame,
+   every spinner in the sidebar with it (430 ms of each second at 120 Hz
+   with 60 spinners, traced). */
 @keyframes convRunningFlow {
-  0%   { background-position:   0%   50%; }
-  100% { background-position: -200%  50%; }
+  to { transform: translateX(50%); }
 }
 @keyframes convRunningBreathe {
   0%, 100% { opacity: 0.65; }
@@ -45,9 +49,8 @@
   isolation: isolate;
 }
 
-.convRunning::before,
+.convRunningGlow,
 .convFinishing::before {
-  content: "";
   position: absolute;
   inset: 0;
   /* Sit above the row's own background-color (bg-bg-hover) but below
@@ -58,6 +61,11 @@
   z-index: 0;
   pointer-events: none;
   border-radius: inherit;
+}
+.convFinishing::before { content: ""; }
+
+.convRunningFlow,
+.convFinishing::before {
   background-image: linear-gradient(
     100deg,
     color-mix(in srgb, var(--running-glow-blue) 28%, transparent) 0%,
@@ -68,15 +76,39 @@
   );
   background-size: 200% 100%;
   background-repeat: repeat-x;
+}
+
+.convRunningGlow::after,
+.convFinishing::before {
   box-shadow:
     inset 0 0 14px color-mix(in srgb, var(--running-glow-blue) 22%, transparent),
     0 0 6px color-mix(in srgb, var(--running-glow-violet) 20%, transparent);
 }
 
-.convRunning::before {
+/* The running row's layer (conv-item.tsx): it clips, the span inside it
+   carries the gradient, and ::after draws the shadow over that. The
+   gradient repeats every two row widths, so the span, four wide and
+   starting two to the left, moves by exactly one repeat. The two inner
+   layers breathe each on its own: breathing on the clip around a moving
+   span put both back on the main thread at every frame (measured). */
+.convRunningGlow {
+  overflow: hidden;
+}
+.convRunningFlow {
+  position: absolute;
+  inset: 0 auto 0 -200%;
+  width: 400%;
+  background-size: 50% 100%;
   animation:
     convRunningFlow 2.6s linear infinite,
     convRunningBreathe 1.8s ease-in-out infinite;
+}
+.convRunningGlow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  animation: convRunningBreathe 1.8s ease-in-out infinite;
 }
 
 .convFinishing::before {
@@ -84,8 +116,8 @@
 }
 
 /* Unselected running rows keep only the leading three-dot marker.
-   The sweep is reserved for the current conversation. */
-.convRunning:not([aria-current="true"])::before,
+   The sweep is reserved for the current conversation (conv-item.tsx
+   draws the running layer only there). */
 .convFinishing:not([aria-current="true"])::before {
   content: none;
 }

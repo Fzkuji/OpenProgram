@@ -159,7 +159,7 @@ def test_models_dev_warning_omits_exception_message(tmp_path, monkeypatch, caplo
     monkeypatch.setattr(models_dev, "_disk_cache_path", lambda: path)
     monkeypatch.setattr(
         type(path),
-        "read_text",
+        "read_bytes",
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("SECRET_EXCEPTION_MESSAGE")),
     )
 

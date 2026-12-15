@@ -13,7 +13,7 @@
 .hljs-symbol { color: var(--hl-number); }
 .hljs-comment,
 .hljs-quote,
-.hljs-meta { color: var(--hl-comment); font-style: italic; }
+.hljs-meta { color: var(--hl-comment); font-style: normal; }
 .hljs-title,
 .hljs-section,
 .hljs-function .hljs-title,

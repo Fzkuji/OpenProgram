@@ -492,20 +492,25 @@ class ProvidersOperations:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise TimeoutError("structured output model-call deadline expired")
                     from openprogram.host.cancellation import (
-                        CancelledError as _CE,
+                        Cancelled as _CE,
                         check_cancelled,
                     )
                     try:
                         check_cancelled()
                     except _CE:
-                        from openprogram.models.providers.failures.errors import ExecInterrupt
-                        raise ExecInterrupt("cancelled") from None
+                        from openprogram.models.providers.failures.errors import ExecCancelled
+                        raise ExecCancelled("cancelled") from None
                 # A new trailing tool-result round permits the next normal
                 # Agent turn. Credit it once: retries see the same call ids
-                # and must still consume the shared failure allowance.
+                # and must still consume the shared failure allowance. A note
+                # the loop adds after the results (a loop warning, a progress
+                # note) belongs to that round, so it does not hide it.
                 tool_ids = []
                 for message in reversed(messages):
-                    if getattr(message, "role", None) != "toolResult":
+                    role = getattr(message, "role", None)
+                    if not tool_ids and role == "user" and getattr(message, "synthetic_note", False):
+                        continue
+                    if role != "toolResult":
                         break
                     tool_ids.append(message.tool_call_id)
                 round_key = tuple(sorted(tool_ids))
@@ -547,12 +552,13 @@ class ProvidersOperations:
         """Build the per-request context transform that adds context blocks and records them."""
         async def context_transform(messages, cancel_event):
             # Resolve on each provider request, before its budget checks.
-            rendered_blocks = request_context.render_blocks()
+            from openprogram.runtime.context.content import add_to_messages, render_blocks
+            rendered_blocks = render_blocks(request_context)
             named_blocks = [block.model_dump() for block in rendered_blocks]
             if request_doc_text:
                 from openprogram.models.providers.types import TextContent
                 rendered_blocks = [TextContent(text=request_doc_text), *rendered_blocks]
-            result = request_context.add_to_messages(messages, blocks=rendered_blocks)
+            result = add_to_messages(request_context, messages, blocks=rendered_blocks)
             if previous_transform is not None:
                 result = await previous_transform(result, cancel_event)
             # Save the values used by this request, not provider callables.

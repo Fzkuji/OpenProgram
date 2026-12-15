@@ -79,10 +79,13 @@ def _stored(session_id: Optional[str], key: str) -> Optional[EpochRecord]:
     if not session_id:
         return None
     try:
-        from openprogram.runtime.context.model import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.context.prompt_assembly.tool_snapshot_node import latest_recorded_tool_snapshot
 
-        snapshot = latest_recorded_tool_snapshot(Context.turn_store(session_id), session_id) or {}
+        store = session_database.bound_turn_store(session_id)
+        if store is None:
+            return None
+        snapshot = latest_recorded_tool_snapshot(store, session_id) or {}
     except Exception:
         return None
     epoch = snapshot.get("epoch")

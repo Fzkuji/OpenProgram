@@ -1,5 +1,6 @@
 "use client";
 
+import { draggedRows, writeProjectPaths } from "@/lib/files/project-path-drag";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { pierreTreeIcons as icons, pierreTreeCSS as css, fileColumnWidths } from "./pierre-tree-theme";
@@ -412,6 +413,20 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   const sizeProject = props.projectId;
   const external = (event: React.DragEvent) => Boolean(props.onExternalDrop) && carriesFiles(event.dataTransfer);
   return <div ref={host} className={externalTarget !== null ? styles.externalDrop : undefined} style={{ height: "100%", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}
+    // Pierre writes the dragged row's path as text and allows only a move
+    // inside the tree; the project and every dragged row go along too, and
+    // a copy is allowed, so a workbench in the window can take them.
+    onDragStart={event => {
+      const projectId = latest.current.projectId;
+      const dragged = normalize(event.dataTransfer.getData("text/plain"));
+      if (!projectId || !dragged) return;
+      const items = draggedRows(dragged, (props.selectedPaths ?? []).map(normalize))
+        .map(path => metadata.current.get(path)).filter((entry): entry is PierreTreeEntry => Boolean(entry))
+        .map(({ path, type }) => ({ path, type: type === "dir" ? "dir" as const : "file" as const }));
+      if (!items.length) return;
+      writeProjectPaths(event.dataTransfer, { projectId, items });
+      event.dataTransfer.effectAllowed = "copyMove";
+    }}
     onDragEnter={event => { if (!external(event)) return; event.preventDefault(); event.stopPropagation(); setExternalTarget(dropDir(event)); }}
     onDragOver={event => {
       if (!external(event)) return;

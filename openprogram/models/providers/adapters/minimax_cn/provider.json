@@ -5,5 +5,9 @@
    "api": "anthropic-messages",
    "base_url": "https://api.minimaxi.com/anthropic"
   }
+ },
+ "thinking": {
+  "wire_format": "always",
+  "note": "MiniMax always reasons and decides how much itself: budget_tokens, output_config.effort and no thinking field at all give the same thinking (measured on MiniMax-M4 and MiniMax-M3.1-Flash, 2026-12-14). Nothing is sent and the picker offers no levels."
  }
 }

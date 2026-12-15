@@ -93,9 +93,8 @@ def test_cli_parser_exposes_archive_verbs() -> None:
 
 
 @pytest.fixture()
-def client(store, monkeypatch: pytest.MonkeyPatch):
+def client(store, monkeypatch: pytest.MonkeyPatch, as_owner):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.routes import chat as chat_routes
@@ -105,7 +104,7 @@ def client(store, monkeypatch: pytest.MonkeyPatch):
 
     app = FastAPI()
     chat_routes.register(app)
-    return TestClient(app)
+    return as_owner(app)
 
 
 def test_archive_endpoint_hides_the_session(client, store) -> None:

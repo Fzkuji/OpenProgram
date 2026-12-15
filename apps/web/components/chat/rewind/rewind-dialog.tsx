@@ -25,7 +25,7 @@ import {
   type RewindMode,
 } from "@/lib/chat/rewind/rewind-logic";
 import { useRewindStore } from "@/lib/chat/rewind/rewind-store";
-import { parseAttachments } from "../messages/attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 
 export function RewindDialog() {
   const { text } = useTranslation();

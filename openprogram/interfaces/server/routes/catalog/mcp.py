@@ -40,7 +40,7 @@ from openprogram.extensions.mcp.config import (
     parse_entry,
     save_configs_revision,
 )
-from openprogram.state.private_files import PrivateAtomicWriteError
+from openprogram.state.files.private import PrivateAtomicWriteError
 
 
 async def add_server(*args, **kwargs):

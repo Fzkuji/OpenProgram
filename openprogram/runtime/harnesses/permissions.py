@@ -185,8 +185,106 @@ def evaluate_harness_permission(
     if mode == "auto":
         if is_read_only_acp_call(tool, kind):
             return "allow", "SAFE_READ"
-        return "ask", "MODE_APPROVAL"
+        return _auto_verdict(req, norm, args)
     return "ask", "MODE_APPROVAL"
+
+
+def _auto_verdict(req: Any, norm: str, args: dict[str, Any]) -> tuple[str, str]:
+    """Auto mode for an outside agent's call, by the risk tiers OpenProgram's own
+    calls go by: the person is asked only about what is destructive, or what
+    follows suspicious outside input, or what is high-risk (sudo, a recursive
+    delete, a forced push). With ``tools.auto_mode_review`` = ``model`` a high-risk
+    call is reviewed first and asked about only when the review does not pass it."""
+    from openprogram.runtime.context.prompt_assembly.taint import session_taint
+    from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
+
+    session_id = getattr(req, "session_id", None)
+    try:
+        assessment = assess_tool_risk(norm, args, taint=session_taint(session_id))
+    except Exception:  # noqa: BLE001 - what cannot be assessed is asked about
+        return "ask", "MODE_APPROVAL"
+    if assessment.escalation == "ask":
+        return "ask", "TAINT_ESCALATION" if assessment.tainted else "AUTO_HIGH_RISK"
+    if assessment.tier != "high":
+        return "allow", "AUTO_LOW_RISK"
+    from openprogram.runtime.permissions.modes import auto_review_by_model
+    if auto_review_by_model() and _reviewed_safe(norm, args, session_id):
+        return "allow", "AUTO_CLASSIFIER_ALLOW"
+    return "ask", "AUTO_HIGH_RISK"
+
+
+def _reviewed_safe(norm: str, args: dict[str, Any], session_id: Any) -> bool:
+    """Whether the Auto review passes a high-risk call. It runs on a thread of
+    its own (the engine's thread may hold a running loop); no answer is a no."""
+    import asyncio
+    import threading
+
+    passed: list[bool] = []
+
+    def run() -> None:
+        try:
+            from openprogram.runtime.permissions.auto_mode.classifier import auto_classify_tool
+            result = asyncio.run(auto_classify_tool(norm, args, session_id=session_id))
+            passed.append(not result.blocked)
+        except Exception:  # noqa: BLE001
+            passed.append(False)
+
+    worker = threading.Thread(target=run, name="harness-auto-review", daemon=True)
+    worker.start()
+    worker.join(_REVIEW_SECONDS)
+    return bool(passed and passed[0])
+
+
+#: How long a high-risk call waits for its review before the person is asked.
+_REVIEW_SECONDS = 40.0
+
+#: Modes in which an agent that asks anyway (its own mode did not take, or the
+#: mode was changed while it ran) is answered here instead of by the person.
+_ANSWERED_HERE = frozenset({"auto", "bypass"})
+
+
+def current_request(req: Any) -> Any:
+    """``req`` with the permission mode and rules chosen now: a mode changed
+    while the turn runs decides the agent's next request."""
+    try:
+        from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
+        return current_permission_request(req)
+    except Exception:  # noqa: BLE001 - the turn's own mode still decides
+        return req
+
+
+def live_verdict(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
+                 kind: str = "") -> tuple[str, str]:
+    """What to answer an agent that has its own permission modes (Claude Code,
+    Codex) when it asks: ``allow`` or ``deny`` without a card, or ``ask``.
+
+    Such an agent decides by itself what to ask about, so outside Auto and
+    Bypass the person is asked as before. In Auto and Bypass the mode chosen
+    here decides: the agent asks when its own mode did not take (Claude Code
+    without its auto mode asks about every call) or was changed mid-turn.
+    """
+    current = current_request(req)
+    verdict, reason = evaluate_harness_permission(current, tool=tool, arguments=arguments, kind=kind)
+    if reason == "RULE_DENY":
+        return "deny", reason
+    mode = str(getattr(current, "permission_mode", None) or global_default_permission())
+    if verdict == "allow" and (mode in _ANSWERED_HERE or reason == "RULE_ALLOW"):
+        return "allow", reason
+    return "ask", reason
+
+
+def allowed_now(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
+                kind: str = ""):
+    """For a card that is waiting: whether a mode chosen since allows the call
+    (Bypass, or a rule). Auto is not asked again: it already sent the card."""
+    def check() -> bool:
+        current = current_request(req)
+        mode = str(getattr(current, "permission_mode", None) or global_default_permission())
+        if mode != "bypass":
+            return False
+        verdict, _ = evaluate_harness_permission(current, tool=tool, arguments=arguments, kind=kind)
+        return verdict == "allow"
+    return check
 
 
 def has_deny_rules(req: Any) -> bool:
@@ -207,7 +305,10 @@ def plan_mode_prefix(req: Any) -> str:
 
 
 __all__ = [
+    "allowed_now",
+    "current_request",
     "evaluate_harness_permission",
+    "live_verdict",
     "has_deny_rules",
     "is_edit_acp_call",
     "is_read_only_acp_call",

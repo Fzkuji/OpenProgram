@@ -33,24 +33,25 @@
 <tbody>
 <tr><th scope="row">一个位置</th><td>左侧栏的新建对话按钮和链接图标</td><td>贴着不动的左边缘布局。每行的盒子跟着卡片移动的边缘，内缩 8px。</td></tr>
 <tr><th scope="row">两个位置</th><td>两个开关、右侧面板的视图行、左下角头像</td><td>开关在展开时距移动边缘 8px，折叠时在卡片内居中。右侧面板的行始终一列，跟着移动的左边缘。头像左内边距从 16px 滑到 5px，右内边距从 16px 到 27px，名称宽度不变。</td></tr>
-<tr><th scope="row">仅展开时</th><td>字标、文字标签、能力刷新按钮、收藏、对话列表、滚动分隔线、页脚名称和箭头、右侧面板的视图（文件、活动、资源、详情、上下文）</td><td>两种状态都按展开宽度布局并被卡片裁切，不会重新换行。只靠透明度淡入淡出，时长和曲线与宽度相同（页脚名称用自己的 160ms 曲线）。从关闭结束到打开结束期间为 inert。文字标签和页脚名称在折叠侧栏保留的行里仍可访问。</td></tr>
+<tr><th scope="row">仅展开时</th><td>字标、文字标签、能力刷新按钮、收藏、对话列表、滚动分隔线、页脚名称和箭头、右侧面板的视图（文件、活动、资源、详情、上下文）</td><td>两种状态都按展开宽度布局并被卡片裁切，不会重新换行。只靠透明度淡入淡出，时长和曲线与宽度相同（页脚名称用自己的 160ms 曲线）。从关闭结束到下一次点击打开期间不可达。文字标签和页脚名称在折叠侧栏保留的行里仍可访问。</td></tr>
 </tbody>
 </table>
 
 <details>
 <summary>为什么不改继承属性</summary>
 <p>移动时不改任何继承属性（<code translate="no">pointer-events</code>、<code translate="no">visibility</code>、<code translate="no">color</code>、自定义属性）。这类变化会让浏览器重算整个子树的样式，在点击那一帧就是整个对话列表：<code translate="no">pointer-events</code> 1,764 个元素，<code translate="no">visibility</code> 1,946 个，<code translate="no">opacity</code> 1 个（实测）。</p>
-<p><code translate="no">use-resizable-rail.ts</code> 在结束时（宽度的 <code translate="no">transitionend</code> 或定时器）自己给最外层的仅展开部件写 <code translate="no">inert</code>，让重算发生在移动之后。侧栏静止折叠时才挂载的部件随之变为 inert。</p>
+<p><code translate="no">use-resizable-rail.ts</code> 在关闭结束时（宽度的 <code translate="no">transitionend</code> 或定时器）给最外层的仅展开部件写 <code translate="no">data-rail-hidden</code>，点击打开的那一帧去掉。它跳过部件的内容（<code translate="no">content-visibility: hidden</code>）：点不到、聚焦不到，也不在无障碍树里。子元素不继承它，每次约 0.5 毫秒；<code translate="no">inert</code> 会重算列表的 900 个元素，在侧栏停下时掉一帧（14 毫秒）。侧栏静止折叠时才挂载的部件随之隐藏。</p>
+<p>手机上的抽屉仍用 <code translate="no">inert</code>，打开结束后才去掉：手指能把关着的抽屉拖出来，所以内容要一直画着。</p>
 </details>
 
 <details>
 <summary>关闭结束状态和首帧</summary>
 <ul>
 <li>开关的两个图形（隐藏、显示）始终挂载并交叉淡入淡出。</li>
-<li><code translate="no">data-rail-closed</code> 表示关闭已结束。只有看不见的东西依赖它：窄布局回到分栏画布旁的文档流、左侧列表重置滚动、暂停隐藏列表里的运行标记。</li>
+<li><code translate="no">data-rail-closed</code> 表示关闭已结束。只有看不见的东西依赖它：窄布局回到分栏画布旁的文档流、左侧列表重置滚动。</li>
 <li>左侧栏滚动时关闭，链接随宽度滑到顶部（一个 transform 的 Web Animation），结束时在同一帧重置滚动。</li>
 <li>右侧面板的视图只在打开时工作：折叠期间暂停活动、资源的进程、页面截图和终端读取。</li>
-<li>已保存为关闭的左侧栏在首帧按 <code translate="no">html[data-sidebar-closed]</code> 画成折叠，没有过渡，仅展开部件靠 <code translate="no">interactivity: inert</code> 不可达，直到侧栏挂载后把它们设为 inert。</li>
+<li>已保存为关闭的左侧栏在首帧按 <code translate="no">html[data-sidebar-closed]</code> 画成折叠，没有过渡，仅展开部件靠 <code translate="no">content-visibility: hidden</code> 不可达，直到侧栏挂载后自己隐藏它们。</li>
 <li>再次挂载的左侧栏（所有者登录完成后外壳会再挂载一次）直接以稳定状态开始，不从打开开始，所以手机上加载页面时不会看到抽屉盖在页面上再滑走。</li>
 </ul>
 </details>

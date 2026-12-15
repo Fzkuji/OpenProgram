@@ -101,7 +101,7 @@ class ConfigReloader:
             elif self._reader is not None:
                 new_cfg = copy.deepcopy(dict(self._reader() or {}))
             else:
-                from openprogram.state.config import read_config
+                from openprogram.state.user.config import read_config
 
                 new_cfg = copy.deepcopy(dict(read_config() or {}))
             with self._lock:
@@ -214,7 +214,7 @@ def _apply_sandbox_policy(_cfg: dict[str, Any], changed: tuple[str, ...]) -> Non
     if not _section_changed(changed, "sandbox"):
         return
     from openprogram.host import sandbox as sandbox_mod
-    from openprogram.state.config import clear_config_cache
+    from openprogram.state.user.config import clear_config_cache
 
     clear_config_cache()
     bwrap_probe = getattr(sandbox_mod, "_bwrap_unavailable_reason", None)

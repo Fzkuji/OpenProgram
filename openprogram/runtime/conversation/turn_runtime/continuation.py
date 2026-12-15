@@ -6,7 +6,7 @@ from typing import Mapping
 from openprogram.runtime.conversation.event_parsing import (
     shorten as _shorten,
 )
-from openprogram.state.reply_text import ReplyText
+from openprogram.state.messages.reply_text import ReplyText
 from openprogram.runtime import program_host
 
 

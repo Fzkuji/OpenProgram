@@ -9,7 +9,7 @@ import json
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 
 class _FakeDB:
@@ -40,7 +40,7 @@ def client(monkeypatch):
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import tree as _tree
     _tree.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 def test_context_endpoint_returns_breakdown(client):

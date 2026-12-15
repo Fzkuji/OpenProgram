@@ -9,6 +9,9 @@ import pytest
 def _decided(decision):
     return decision.outcome, decision.code
 
+# These cases cover Auto with a model review (``tools.auto_mode_review`` = ``model``).
+pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
+
 
 @pytest.fixture
 def decide(monkeypatch):

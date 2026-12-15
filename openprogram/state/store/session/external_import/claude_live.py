@@ -36,6 +36,7 @@ from . import _fast_json
 from . import claude_code
 from .claude_code import INTERRUPTED, _Fold, _active_chain, _is_user_turn_record, _title_from, _user_message, tool_name
 from .model import Activity, ExternalSession, Turn
+from .sanitize import identity_text
 
 #: How many sessions are followed at once; the one read longest ago is let go first.
 FOLLOWED = 12
@@ -70,7 +71,9 @@ class _Tail:
                         answered = True
             if not _is_user_turn_record(record):
                 return
-            text = _user_message(content)[0]
+            # By the text a turn is known by, as the parser decides it (``_Fold``): a message
+            # that was the host's alone still starts a turn.
+            text = _user_message(content, identity_text)[0]
             if text.startswith(INTERRUPTED):
                 self.done, self.tools = True, {}
             elif text and not answered:

@@ -124,7 +124,7 @@ def attached_paths(tool_calls: list[dict] | None, session_id: str | None) -> lis
 
 def markers_for(entries: list[dict]) -> str:
     """The entries as attachment markers, one per line ("" when empty)."""
-    from openprogram.state.attachment_markers import format_marker
+    from openprogram.state.messages.attachment_markers import format_marker
     return "\n".join(
         format_marker(e["name"], e["path"], int(e.get("size") or 0))
         for e in entries
@@ -140,7 +140,7 @@ def with_attachments(final_text: str, tool_calls: list[dict] | None,
     ones in ``final_text`` whose file the turn did not record become the
     file's name as plain text: what turns into a file card (and opens in
     the preview) is what the turn recorded, nothing the reply says."""
-    from openprogram.state.attachment_markers import find_markers, markers_as_names
+    from openprogram.state.messages.attachment_markers import find_markers, markers_as_names
     recorded = [*outbound_files(tool_calls, session_id), *(produced or [])]
     final_text = markers_as_names(final_text or "", [e["path"] for e in recorded])
     sent = {path for _name, _meta, path in find_markers(final_text)}
@@ -267,7 +267,7 @@ def _clean(raw: str, *, link: bool = False) -> str | None:
 
 def _reply_candidates(text: str) -> list[str]:
     """Paths named in the reply: link targets, code spans, bare tokens."""
-    from openprogram.state.attachment_markers import strip_markers
+    from openprogram.state.messages.attachment_markers import strip_markers
     text = strip_markers(text or "")
     found: list[str] = []
     found += [c for m in _LINK_RE.finditer(text) if (c := _clean(m.group(1), link=True))]

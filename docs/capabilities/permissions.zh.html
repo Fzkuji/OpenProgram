@@ -18,7 +18,13 @@
 <tr><th scope="row">选择</th><td>Web、App：输入框底部。终端：<code translate="no">/permissions</code>；<code translate="no">Shift+Tab</code> 按此顺序循环四个模式。</td></tr>
 <tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Auto。每一轮都用它，有人看着与否都一样。</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。</td></tr>
-<tr><th scope="row">Auto</th><td>审查无法进行时拒绝该调用。</td></tr>
+<tr><th scope="row">网页或文件里有疑似注入的措辞</th><td>模型会在内容前看到一条提示。权限不变，除非打开 <code translate="no">security.injection_keywords_escalate</code>：这时对话算作读到过可疑内容，下面两行才适用。读到的内容里有密钥、外部文字被原样带进对外调用，这两种情况始终处理。</td></tr>
+<tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
+<tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
+<tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：读取、普通命令和编辑直接运行；破坏性或有风险的命令（sudo、递归删除、强制推送）问你。绕过权限：不询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、硬重置、把网上内容直接交给 shell 执行）、工作目录外的编辑、破坏性的外部服务工具会问你。</td></tr>
+<tr><th scope="row">带模型审查的 Auto</th><td>上表展示的是把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 的情况：规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
+<tr><th scope="row">授权一直没回答</th><td>五分钟后按拒绝处理，卡片收回。之后再提交的回答不起作用，并会提示。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
 <tr><th scope="row">接受编辑</th><td>旧模式。保存为它的对话继续使用，只在它是当前模式时作为第五行出现。</td></tr>

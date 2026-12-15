@@ -4,6 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import styles from "../files-panel.module.css";
 import previewStyles from "./preview.module.css";
+import { Check, Copy, WrapText } from "lucide-react";
+import { platformKeys } from "@/lib/shortcut-keys";
+import { FindBar, PreviewToolbar, SearchToggle, ToolbarButton, ToolbarSpacer } from "./toolbar/preview-toolbar";
 
 /** Read-only code/text viewer with line numbers, lazy syntax highlighting,
  *  word-wrap toggle, copy button, and Cmd/Ctrl+F search. */
@@ -11,6 +14,7 @@ export function NumberedCode({ content, path }: { content: string; path?: string
   const { text } = useTranslation();
   const [wordWrap, setWordWrap] = useState(false);
   const [query, setQuery] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [highlighted, setHighlighted] = useState<{ key: string; lines: string[] | null; lang: string | null } | null>(null);
   const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -73,48 +77,27 @@ export function NumberedCode({ content, path }: { content: string; path?: string
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
           event.preventDefault();
+          setFindOpen(true);
           searchInputRef.current?.focus();
           searchInputRef.current?.select();
         }
       }}
     >
-      <div className={`${previewStyles.controls} flex`}>
-        <div className={`${previewStyles.subtoolbar} w-full`}>
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={query}
-            onChange={(event) => { setQuery(event.target.value); setMatchCursor(0); }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") { event.preventDefault(); jumpToMatch(event.shiftKey ? -1 : 1); }
-            }}
-            placeholder={text("Find in file…", "在文件中查找…")}
-            aria-label={text("Find in code", "在代码中查找")}
-            className="w-36"
-          />
-          {query.trim() ? (
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <span className={previewStyles.meta}>
-                {matches.length ? `${(matchCursor % matches.length) + 1} / ${matches.length}` : "0 / 0"}
-              </span>
-              <button type="button" disabled={!matches.length} onClick={() => jumpToMatch(-1)}>↑</button>
-              <button type="button" disabled={!matches.length} onClick={() => jumpToMatch(1)}>↓</button>
-            </div>
-          ) : null}
-          <span className="flex-1" />
-          {langLabel ? <span className={previewStyles.meta}>{langLabel}</span> : null}
-          <span className={previewStyles.meta}>{text(`${lines.length} lines`, `${lines.length} 行`)}</span>
-          <span className={previewStyles.sep} aria-hidden="true" />
-          <div className="inline-flex shrink-0 items-center gap-0.5">
-            <button type="button" aria-pressed={wordWrap} onClick={() => setWordWrap((v) => !v)}>
-              {text("Wrap", "自动换行")}
-            </button>
-            <button type="button" onClick={copySource}>
-              {copied ? text("Copied", "已复制") : text("Copy", "复制")}
-            </button>
-          </div>
-        </div>
-      </div>
+      <PreviewToolbar label={text("Code controls", "代码控制")}>
+        {langLabel ? <span className={previewStyles.meta}>{langLabel}</span> : null}
+        <span className={previewStyles.meta}>{text(`${lines.length} lines`, `${lines.length} 行`)}</span>
+        <ToolbarSpacer />
+        <SearchToggle open={findOpen} keys={platformKeys("⌘F")} onToggle={() => { setFindOpen(!findOpen); if (findOpen) setQuery(""); }} />
+        <ToolbarButton icon={WrapText} label={text("Wrap lines", "自动换行")} pressed={wordWrap} onClick={() => setWordWrap((v) => !v)} />
+        <ToolbarButton icon={copied ? Check : Copy} label={copied ? text("Copied", "已复制") : text("Copy", "复制")} onClick={copySource} />
+      </PreviewToolbar>
+      {findOpen ? (
+        <FindBar inputRef={searchInputRef} value={query} placeholder={text("Find in file", "在文件中查找")}
+          count={{ current: matches.length ? (matchCursor % matches.length) + 1 : 0, total: matches.length }}
+          onChange={(value) => { setQuery(value); setMatchCursor(0); }}
+          onNext={() => jumpToMatch(1)} onPrevious={() => jumpToMatch(-1)}
+          onClose={() => { setFindOpen(false); setQuery(""); }} />
+      ) : null}
       <div className="min-h-0 flex-1 overflow-auto p-[12px_14px]">
         <pre className={`${styles.code} ${wordWrap ? styles.codeWrap : ""}`}>
           {lines.map((line, index) => (

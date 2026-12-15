@@ -283,7 +283,7 @@ class S3ObjectStore:
                 import boto3  # type: ignore[import-not-found]
             except ImportError as exc:
                 raise RuntimeError(
-                    "S3ObjectStore requires boto3 (pip install 'openprogram[storage]')"
+                    "S3ObjectStore requires the optional 'boto3' package"
                 ) from exc
             kwargs: dict[str, Any] = {}
             if self.endpoint_url:

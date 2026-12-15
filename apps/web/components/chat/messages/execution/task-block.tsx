@@ -32,6 +32,7 @@ import { revealTask } from "@/lib/chat/transcript/use-row-tasks";
 import { CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
 import { Collapse } from "./execution-strip";
 import type { ToolGroupSummary } from "./tool-group-summary";
+import { ShimmerText } from "./shimmer-text";
 
 type Text = (en: string, zh: string) => string;
 
@@ -130,7 +131,7 @@ function TaskStepRow({ rowId, taskId, step, items, drawn, active, current, rende
         <span className="tb-step-ico"><StepGlyph state={state} active={active} /></span>
         <span className="sr-only">{stepStateLabel(state, text)}: </span>
         <span className="tb-step-title">{step.subject}</span>
-        <span className={"tb-step-note" + (state === "run" && note ? " tl-label-shimmer" : "")}>{note}</span>
+        {state === "run" && note ? <ShimmerText className="tb-step-note" text={note} /> : <span className="tb-step-note">{note}</span>}
         <DiffBadge summary={summary} />
         {hasWork ? <ChevronRight className="tb-step-chev" size={14} aria-hidden="true" /> : null}
       </div>
@@ -161,7 +162,7 @@ function stateLabel(drawn: DrawnState, text: Text): string {
   }
 }
 
-export function TaskBlock({ rowId, part, drawn, active = true, endedAt, last, agentsRunning = false, earlierAnchor, renderItem, summarize, livePhrase, status, tail }: {
+export function TaskBlock({ rowId, part, drawn, active = true, endedAt, last, agentsRunning = false, answered = false, earlierAnchor, renderItem, summarize, livePhrase, status, tail }: {
   /** The reply the block is drawn under: the key of the reader's choices. */
   rowId: string;
   part: TaskPart;
@@ -176,6 +177,8 @@ export function TaskBlock({ rowId, part, drawn, active = true, endedAt, last, ag
   last: boolean;
   /** A sub-agent started from this block is still running. */
   agentsRunning?: boolean;
+  /** The reader has sent a newer message since this reply. */
+  answered?: boolean;
   /** The loaded reply holding this task's previous segment. */
   earlierAnchor?: string;
   /** One piece of work: an existing step row, or text said during the step. */
@@ -193,7 +196,7 @@ export function TaskBlock({ rowId, part, drawn, active = true, endedAt, last, ag
   const segment = part.segment;
   const legacy = segment.legacy;
   const [chosen, setChosen] = useTaskOpen(rowId, taskOpenKey(segment.taskId));
-  const open = chosen ?? autoOpen(drawn, last, agentsRunning, legacy);
+  const open = chosen ?? autoOpen(drawn, last, agentsRunning, legacy, answered);
   const running = drawn === "running";
   const moving = running && active;
   const now = useSeconds(running && segment.startedAt > 0, segment.startedAt);
@@ -268,7 +271,8 @@ export function TaskBlock({ rowId, part, drawn, active = true, endedAt, last, ag
         <span className="sr-only">{stateLabel(drawn, text)}: </span>
         {moving && codeRain
           ? <CodeRainText className="tb-name" text={title} />
-          : <span className={"tb-name" + (moving ? " tl-label-shimmer" : "")}>{title}</span>}
+          : moving ? <ShimmerText className="tb-name" text={title} />
+          : <span className="tb-name">{title}</span>}
         {out ? <span className="tb-out">— {out}</span> : null}
         {showCurrent && currentStep ? <span className="tb-cur">· {currentStep.subject}</span> : null}
         {status}

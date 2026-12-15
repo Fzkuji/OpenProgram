@@ -19,10 +19,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import errno
 import logging
 import os
 import secrets
 import shlex
+import shutil
 import sys
 import threading
 import time
@@ -113,8 +115,25 @@ def _is_session_expired(exc: BaseException) -> bool:
     return any(h.lower() in text for h in _SESSION_EXPIRED_HINTS)
 
 
+def _leaf_exception(exc: BaseException) -> BaseException:
+    """The failure an exception group stands for.
+
+    The stdio sandbox and the transports run in a TaskGroup, which wraps the
+    one error it saw (a command that does not exist raises FileNotFoundError)
+    in ``ExceptionGroup: unhandled errors in a TaskGroup``; the person needs
+    the error inside.
+    """
+    for _ in range(16):
+        if not isinstance(exc, BaseExceptionGroup) or not exc.exceptions:
+            break
+        inner = [e for e in exc.exceptions if not isinstance(e, asyncio.CancelledError)]
+        exc = (inner or list(exc.exceptions))[0]
+    return exc
+
+
 def _supervisor_error(config: MCPServerConfig, exc: BaseException) -> str:
     """Render supervisor failures without exposing remote-controlled details."""
+    exc = _leaf_exception(exc)
     if config.type == LOCAL:
         return f"{type(exc).__name__}: {exc}"
     try:
@@ -257,6 +276,45 @@ async def _list_roots_callback(context):  # noqa: ANN001 — SDK type
             for e in entries
         ],
     )
+
+
+#: Package runners and the variable that moves their download cache. In the
+#: sandbox the home directory is read-only, so ``npx -y pkg`` could not write
+#: ~/.npm and the server never started; it gets a cache of its own in the
+#: state directory instead, the one place it may write besides its folder.
+_RUNNER_CACHE_VARS = {
+    "npx": ("npm", "npm_config_cache"), "npm": ("npm", "npm_config_cache"),
+    "pnpm": ("npm", "npm_config_cache"), "uvx": ("uv", "UV_CACHE_DIR"),
+    "uv": ("uv", "UV_CACHE_DIR"), "bunx": ("bun", "BUN_INSTALL_CACHE_DIR"),
+}
+
+
+def _package_runner_cache(cmd: list[str]) -> dict[str, str]:
+    """The cache variable and directory for a server started by a package
+    runner, made if missing; empty for any other command."""
+    if not cmd:
+        return {}
+    found = _RUNNER_CACHE_VARS.get(os.path.basename(str(cmd[0])))
+    if found is None:
+        return {}
+    try:
+        from openprogram.state.paths import get_state_dir
+        cache = get_state_dir() / "mcp" / "cache" / found[0]
+        cache.mkdir(parents=True, exist_ok=True)
+    except Exception:  # noqa: BLE001 - the server starts with the default cache
+        _log.debug("no package cache for the MCP server", exc_info=True)
+        return {}
+    return {found[1]: str(cache)}
+
+
+#: Variables an MCP server started without the sandbox keeps beyond the
+#: sandbox's own allowlist, as the other unsandboxed children do.
+_UNSANDBOXED_PASS_ENV = (
+    "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+)
 
 
 class MCPClient:
@@ -816,6 +874,13 @@ class MCPClient:
                 self._ready.set()
                 return
             except Exception as exc:  # noqa: BLE001
+                # Judge the error a TaskGroup wrapped, not the group around it.
+                exc = _leaf_exception(exc)
+                if _REAUTH_ERRORS and isinstance(exc, _REAUTH_ERRORS):
+                    self.error = "mcp_reauthentication_required"
+                    self.error_kind = "needs_reauth"
+                    self._ready.set()
+                    return
                 if (self._ready.is_set() and self._session is not None) or self._session_generation > 0:
                     ever_healthy = True
                 self._session = None
@@ -992,10 +1057,32 @@ class MCPClient:
             and not (block_proxy_keys and str(k) in _PROXY_ENV_KEYS)
         }
 
+    def _require_executable(self, cmd: list[str]) -> None:
+        """Fail as an unsandboxed launch does when the server's command is missing.
+
+        Under the sandbox a server starts through ``/bin/bash -c``, where a missing
+        command only closes the connection (``McpError: Connection closed``). The
+        supervisor treats FileNotFoundError as a configuration error that retrying
+        cannot fix, and the person reads which command was not found.
+        """
+        exe = str(cmd[0]) if cmd else ""
+        if os.sep in exe or (os.altsep and os.altsep in exe):
+            path = exe if os.path.isabs(exe) else os.path.join(self.sandbox_cwd or os.getcwd(), exe)
+            found = os.path.isfile(path) and os.access(path, os.X_OK)
+        else:
+            search = (self.config.env or {}).get("PATH") or os.environ.get("PATH")
+            found = bool(exe) and shutil.which(exe, path=search) is not None
+        if not found:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), exe)
+
     def _unsandboxed_local_parameters(self, sandbox_mod: Any) -> StdioServerParameters:
         cmd = self.config.command
         self._last_local_used_proxy = False
-        safe_base_env = sandbox_mod.child_env(sandbox_mod.SandboxPolicy(), dict(os.environ))
+        # Outside the sandbox the server runs as an ordinary program: it keeps
+        # what Windows needs to start a process and the user's proxy, and
+        # still loses anything whose name reads as a credential.
+        policy = sandbox_mod.SandboxPolicy(pass_env=_UNSANDBOXED_PASS_ENV)
+        safe_base_env = sandbox_mod.child_env(policy, dict(os.environ))
         safe_cfg_env = self._filter_config_env(self.config.env)
         return StdioServerParameters(
             command=cmd[0],
@@ -1015,6 +1102,7 @@ class MCPClient:
         from openprogram.host.sandbox.network_policy import parse_domains
 
         cmd = self.config.command
+        self._require_executable(cmd)
         eff_mode = SANDBOX_REQUIRED if self.force_sandbox else (self.config.sandbox or SANDBOX_AUTO)
         if eff_mode == SANDBOX_OFF and not self.config.network_domains:
             params = self._unsandboxed_local_parameters(sandbox)
@@ -1033,6 +1121,10 @@ class MCPClient:
         extra_roots = list(self.config.writable_roots)
         if self.sandbox_cwd and self.sandbox_cwd not in extra_roots:
             extra_roots.append(self.sandbox_cwd)
+        runner_env = _package_runner_cache(cmd)
+        for cache in runner_env.values():
+            if cache not in extra_roots:
+                extra_roots.append(cache)
 
         try:
             reason = sandbox.unavailable_reason()
@@ -1097,7 +1189,11 @@ class MCPClient:
                 self.config.env,
                 block_proxy_keys=bool(proxy_env),
             )
-            merged_env = {**(env or {}), **safe_config_env, **proxy_env}
+            if self.force_sandbox:
+                # A one-shot test gets only the variables the session's policy
+                # lets any sandboxed child have: no credentials from the form.
+                safe_config_env = sandbox.child_env(policy, safe_config_env)
+            merged_env = {**(env or {}), **runner_env, **safe_config_env, **proxy_env}
             params = StdioServerParameters(
                 command=args[0],
                 args=args[1:],

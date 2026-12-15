@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 ROUTES = ("context", "tokens", "branches/tokens", "context-range", "dag")
 
@@ -36,7 +36,7 @@ def client(tmp_path, monkeypatch):
     from openprogram.interfaces.server.routes.files import tree
 
     tree.register(app)
-    return TestClient(app)
+    return owner_client(app)
 
 
 @pytest.mark.parametrize("route", ROUTES)

@@ -788,6 +788,8 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
     "docs-researcher": {
         "976815592e3e5221a138991fa2ce031fdc185f2bf36939b448bb0e27645c9be9": "en",
         "0571f6a3cb4f72dde2214cb08e58cf15a6d6ac5ca1325b9b1409efe8defd299e": "zh",
+        "896ca97c8ff108f7a1d908e1a44f1fe950e1a2b732e3f595fa93b3b1a299dcf2": "en",
+        "62d9b7ac88a5cd9920e4dc712bc782ee4eb8ab929bbdee89cafa1b3a965668a7": "zh",
     },
 }
 

@@ -154,7 +154,7 @@ def test_record_activation_uses_one_sink_for_every_api(
     register_api_provider("second-api", second)
     monkeypatch.setattr("openprogram.state.paths.get_recordings_dir", lambda: tmp_path)
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"record_replay": {"mode": "record", "file": "calls"}},
     )
 
@@ -175,7 +175,7 @@ def test_replay_activation_uses_one_provider_for_every_api(
     register_api_provider("first-api", Provider("first"))
     register_api_provider("second-api", Provider("second"))
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"record_replay": {"mode": "replay", "file": str(recording)}},
     )
 
@@ -197,7 +197,7 @@ def test_invalid_startup_config_keeps_import_alive_and_blocks_live_provider(
     register_api_provider(api, Provider("live"))
     missing = tmp_path / "missing.jsonl"
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"record_replay": {"mode": "replay", "file": str(missing)}},
     )
     caplog.set_level(logging.ERROR, logger="openprogram.models.providers")
@@ -241,7 +241,7 @@ def test_invalid_startup_config_replaces_an_existing_transform_with_fail_closed(
     configure_provider_transform(transform)
     register_api_provider("existing-api", Provider("existing"))
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {
             "record_replay": {
                 "mode": "replay",

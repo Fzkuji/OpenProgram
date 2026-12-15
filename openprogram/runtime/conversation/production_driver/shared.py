@@ -730,10 +730,10 @@ class CanonicalAgentAdapter:
         reason_code: str,
         target: ExecutionStatus = ExecutionStatus.FAILED,
         failure_text: str | None = None,
-    ) -> None:
-        self.driver.fail_admission(
+    ) -> bool:
+        return bool(self.driver.fail_admission(
             admission, reason_code=reason_code, target=target, failure_text=failure_text,
-        )
+        ))
 
 
 __all__ = [

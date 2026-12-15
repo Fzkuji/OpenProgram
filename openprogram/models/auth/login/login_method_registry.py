@@ -470,7 +470,7 @@ def _own_placement() -> dict[str, str]:
     the company it belongs to, the person's correction of :func:`_place`
     (the entry's own id: a company of its own)."""
     try:
-        from openprogram.state.config import read_config_value
+        from openprogram.state.user.config import read_config_value
         found = read_config_value("provider_companies")
     except Exception:
         return {}

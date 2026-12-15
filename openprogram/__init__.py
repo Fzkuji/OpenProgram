@@ -1,22 +1,32 @@
-"""Public entries for configured Agents, task-local Context, and unified Apps.
+"""Public entries: configured Agents, task-local Context, Apps and the remote client.
 
 Imports are lazy. Importing ``openprogram`` does not create a Runtime, session,
 provider, tool registration, or user interface, and does not import ``mcp``,
-``httpx``, ``argparse``, or ``openprogram.interfaces.sdk.app``.
+``httpx`` or ``argparse``.
 
-Exports are grouped by role:
+Exports, by role (the groups of ``__all__``):
 
-- **Primary**: ``Agent``, ``Context``, ``App``, ``JsonSchemaOutput``,
-  ``StructuredOutputError``, ``LLMError``, ``CancelledError``,
-  ``check_cancelled``, ``run_scope``
+- **Agents**: ``Agent``, ``Context``, ``agent``, ``agent_async``, ``run_scope``,
+  ``Runtime``, ``create_runtime``
+- **Software as tools**: ``App``
+- **Results and errors**: ``JsonSchemaOutput``, ``OpenProgramError`` (the
+  base of every error type the SDK defines), ``StructuredOutputError``,
+  ``LLMError``, ``Cancelled``, ``check_cancelled``, ``cancel_scope``
+- **Durable steps**: ``step``, ``workflow``, ``parallel``
 - **Testing**: ``script_roles``
-- **Advanced**: ``Runtime``, ``create_runtime``, ``agent``, ``agent_async``,
-  ``decision``, ``step``
-- **Host / Internal**: ``ChatAgent``, ``Session``, ``TurnRequest``, ``TurnResult``
+- **Remote client** (drives a running Worker): ``OpenProgram``,
+  ``AsyncOpenProgram``, ``AsyncSession``, ``SDKMiddleware``
 
-See ``openprogram.mcp`` (``connect``, ``connect_async``) for configured MCP
-servers in standalone scripts, and ``openprogram.interfaces.sdk.OpenProgram``
-for driving a running Worker.
+``openprogram.mcp`` (``connect``, ``connect_async``) gives a standalone script
+the tools of an MCP server, and ``openprogram.errors`` has every error type,
+the subclasses and ``ErrorReason`` included. A host that runs conversation turns imports
+``ChatAgent``, ``TurnRequest`` and ``TurnResult`` from
+``openprogram.runtime.conversation``.
+
+Names exported here in 1.x and moved since (``ChatAgent``, ``Session``,
+``TurnRequest``, ``TurnResult``, ``decision``, ``CancelledError``) still
+resolve, with a ``DeprecationWarning`` that says where they live now; they go
+in 2.0.
 
 This package is also the composition root of the layers (see
 ``tests/contracts/repository/test_layer_order.py``): every layer below
@@ -28,65 +38,83 @@ of the layers below them here too (``host.lower_layers``,
 """
 
 __all__ = [
-    # Primary
+    # Agents
     "Agent",
     "Context",
+    "agent",
+    "agent_async",
+    "run_scope",
+    "Runtime",
+    "create_runtime",
+    # Software as tools
     "App",
+    # Results and errors
+    "JsonSchemaOutput",
+    "OpenProgramError",
+    "StructuredOutputError",
+    "LLMError",
+    "Cancelled",
+    "check_cancelled",
+    "cancel_scope",
+    # Durable steps
+    "step",
+    "workflow",
+    "parallel",
+    # Testing
+    "script_roles",
+    # Remote client
     "OpenProgram",
     "AsyncOpenProgram",
     "AsyncSession",
     "SDKMiddleware",
-    "JsonSchemaOutput",
-    "StructuredOutputError",
-    "LLMError",
-    "CancelledError",
-    "check_cancelled",
-    "run_scope",
-    # Testing
-    "script_roles",
-    # Advanced
-    "Runtime",
-    "create_runtime",
-    "agent",
-    "agent_async",
-    "decision",
-    "step",
-    # Host / Internal
-    "ChatAgent",
-    "Session",
-    "TurnRequest",
-    "TurnResult",
 ]
 
 _LAZY = {
-    # Primary
+    # Agents
     "Agent": ("openprogram.runtime.agent.core", "Agent"),
     "Context": ("openprogram.runtime.context", "Context"),
-    "App": ("openprogram.interfaces.sdk.app", "App"),
-    "JsonSchemaOutput": ("openprogram.models.providers.structured_output", "JsonSchemaOutput"),
-    "StructuredOutputError": ("openprogram.models.providers.structured_output", "StructuredOutputError"),
-    "LLMError": ("openprogram.models.providers.failures.errors", "LLMError"),
-    "CancelledError": ("openprogram.host.cancellation", "CancelledError"),
-    "check_cancelled": ("openprogram.host.cancellation", "check_cancelled"),
-    "run_scope": ("openprogram.runtime.agent.scopes.runtime", "run_scope"),
-    # Testing
-    "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
-    # Advanced
-    "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
-    "create_runtime": ("openprogram.runtime.agent.runtime.factory", "create_runtime"),
     "agent": ("openprogram.runtime.agent.invoke", "agent"),
     "agent_async": ("openprogram.runtime.agent.invoke", "agent_async"),
-    "decision": ("openprogram.runtime.agent.decision", None),
+    "run_scope": ("openprogram.runtime.agent.scopes.runtime", "run_scope"),
+    "Runtime": ("openprogram.runtime.agent.runtime", "Runtime"),
+    "create_runtime": ("openprogram.runtime.agent.runtime.factory", "create_runtime"),
+    # Software as tools
+    "App": ("openprogram.interfaces.app", "App"),
+    # Results and errors
+    "JsonSchemaOutput": ("openprogram.models.providers.structured_output", "JsonSchemaOutput"),
+    "OpenProgramError": ("openprogram.host.errors", "OpenProgramError"),
+    "StructuredOutputError": ("openprogram.models.providers.structured_output", "StructuredOutputError"),
+    "LLMError": ("openprogram.models.providers.failures.errors", "LLMError"),
+    "Cancelled": ("openprogram.host.cancellation", "Cancelled"),
+    "check_cancelled": ("openprogram.host.cancellation", "check_cancelled"),
+    "cancel_scope": ("openprogram.host.cancellation", "cancel_scope"),
+    # Durable steps
     "step": ("openprogram.runtime.agent.durable_steps", "step"),
-    # Host / Internal
-    "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent"),
+    "workflow": ("openprogram.runtime.agent.durable_steps", "workflow"),
+    "parallel": ("openprogram.runtime.agent.durable_steps", "parallel"),
+    # Testing
+    "script_roles": ("openprogram.runtime.agent.testing", "script_roles"),
+    # Remote client
     "OpenProgram": ("openprogram.interfaces.sdk", "OpenProgram"),
     "AsyncOpenProgram": ("openprogram.interfaces.sdk", "AsyncOpenProgram"),
     "AsyncSession": ("openprogram.interfaces.sdk", "AsyncSession"),
     "SDKMiddleware": ("openprogram.interfaces.sdk", "SDKMiddleware"),
-    "Session": ("openprogram.state.follow_up_session", "Session"),
-    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest"),
-    "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult"),
+}
+
+# 1.x exports that moved: name -> (module, attribute or None for the module, new import).
+_MOVED = {
+    "ChatAgent": ("openprogram.runtime.conversation.chat", "ChatAgent",
+                  "from openprogram.runtime.conversation import ChatAgent"),
+    "TurnRequest": ("openprogram.runtime.agent.turns.request", "TurnRequest",
+                    "from openprogram.runtime.conversation import TurnRequest"),
+    "TurnResult": ("openprogram.runtime.conversation.turn_runtime.types", "TurnResult",
+                   "from openprogram.runtime.conversation import TurnResult"),
+    "Session": ("openprogram.state.follow_up_session", "Session",
+                "from openprogram.state.follow_up_session import Session"),
+    "decision": ("openprogram.runtime.agent.decision", None,
+                 "from openprogram.runtime.agent import decision"),
+    "CancelledError": ("openprogram.host.cancellation", "Cancelled",
+                       "from openprogram import Cancelled"),
 }
 
 
@@ -118,16 +146,28 @@ _install_layers()
 
 
 def __getattr__(name):
-    target = _LAZY.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     import importlib
-    module_path, attr = target
-    module = importlib.import_module(module_path)
-    value = module if attr is None else getattr(module, attr)
-    globals()[name] = value  # cache: later lookups skip __getattr__
-    return value
+    target = _LAZY.get(name)
+    if target is not None:
+        module_path, attr = target
+        value = getattr(importlib.import_module(module_path), attr)
+        globals()[name] = value  # cache: later lookups skip __getattr__
+        return value
+    moved = _MOVED.get(name)
+    if moved is not None:
+        import sys
+        import warnings
+        module_path, attr, new_import = moved
+        # ``from openprogram import X`` looks X up twice, first from the import
+        # system's own hasattr; warn once, at the importing line.
+        if sys._getframe(1).f_globals.get("__name__") != "importlib._bootstrap":
+            warnings.warn(
+                f"openprogram.{name} is deprecated and goes in 2.0; use: {new_import}",
+                DeprecationWarning, stacklevel=2)
+        module = importlib.import_module(module_path)
+        return module if attr is None else getattr(module, attr)  # not cached: each use warns
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
-    return sorted(list(globals()) + __all__)
+    return sorted(set(globals()) | set(__all__))

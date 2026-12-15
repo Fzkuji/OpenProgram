@@ -346,7 +346,7 @@ def test_run_once_keeps_tick_fail_fast(scheduler_env, monkeypatch):
 
     monkeypatch.setattr(worker, "_load_state", lambda: {})
 
-    def fail(_state):
+    def fail(_state, **_kwargs):
         raise RuntimeError("once failed")
 
     monkeypatch.setattr(worker, "_tick", fail)

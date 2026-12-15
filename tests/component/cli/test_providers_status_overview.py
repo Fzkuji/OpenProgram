@@ -166,6 +166,7 @@ def test_a_running_worker_answers_so_the_cli_prints_what_the_page_shows(monkeypa
 
     class _Response:
         status = 200
+        headers = {"Content-Type": "application/json"}
 
         def __init__(self, body):
             self.body = body

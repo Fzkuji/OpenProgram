@@ -1,5 +1,7 @@
 "use client";
 
+import { BookOpen, Code } from "lucide-react";
+import { PreviewToolbar, ToolbarChoice, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { Markdown } from "@/lib/format-utils/markdown";
@@ -39,20 +41,11 @@ export function LatexPreview({
     return (
       <div className="flex h-full min-h-0 flex-col">
         {showModeToggle ? (
-          <div className={previewStyles.subtoolbar}>
-            {renderedMd ? (
-              <div className="inline-flex shrink-0 items-center gap-0.5">
-                <button type="button" aria-pressed={false} onClick={() => setShowSource(false)}>
-                  {text("Rendered", "排版预览")}
-                </button>
-                <button type="button" aria-pressed={true} onClick={() => setShowSource(true)}>
-                  {text("Source", "源码")}
-                </button>
-              </div>
-            ) : null}
-            <span className="flex-1" />
+          <PreviewToolbar label={text("LaTeX controls", "LaTeX 控制")}>
+            {renderedMd ? <LatexModes source onChange={setShowSource} /> : null}
+            <ToolbarSpacer />
             <span className={previewStyles.meta}>LaTeX</span>
-          </div>
+          </PreviewToolbar>
         ) : null}
         <div className="min-h-0 flex-1 overflow-auto">{fallback}</div>
       </div>
@@ -67,14 +60,7 @@ export function LatexPreview({
         onSelect={navigate}
         extraLeft={
           showModeToggle ? (
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              <button type="button" aria-pressed={true} onClick={() => setShowSource(false)}>
-                {text("Rendered", "排版预览")}
-              </button>
-              <button type="button" aria-pressed={false} onClick={() => setShowSource(true)}>
-                {text("Source", "源码")}
-              </button>
-            </div>
+            <LatexModes source={false} onChange={setShowSource} />
           ) : undefined
         }
         extraRight={<span className={previewStyles.meta}>LaTeX</span>}
@@ -89,3 +75,11 @@ export function LatexPreview({
 }
 
 export default LatexPreview;
+
+function LatexModes({ source, onChange }: { source: boolean; onChange: (source: boolean) => void }) {
+  const { text } = useTranslation();
+  return (
+    <ToolbarChoice showLabels label={text("View", "视图")} value={source ? "source" : "rendered"} onChange={(value) => onChange(value === "source")}
+      options={[{ value: "rendered", label: text("Rendered", "排版预览"), icon: BookOpen }, { value: "source", label: text("Source", "源码"), icon: Code }]} />
+  );
+}

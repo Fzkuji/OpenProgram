@@ -243,6 +243,9 @@
 <thead><tr><th scope="col">Transition</th><th scope="col">User sees</th><th scope="col">Execution</th></tr></thead>
 <tbody>
 <tr><th scope="row">Running → restart → recovering or queued</th><td>No Resume click; obstacles show reason, action and Retry. Resume is for user-paused work.</td><td>One turn per work item; no blind resend</td></tr>
+<tr><th scope="row"><code translate="no">active</code> → resting → <code translate="no">active</code></th><td>"Resting · continues in 12m", the reason, and Continue now</td><td><code translate="no">update_goal(status="rest")</code> stores <code translate="no">rest</code> on the Goal; no turn is admitted until it is over, a restart re-arms the wake, a message of the person ends it</td></tr>
+<tr><th scope="row">Deadline passed</th><td>Budget exhausted, reason deadline</td><td><code translate="no">deadline_at</code> is wall-clock time, rests included; checked where the other budgets are</td></tr>
+<tr><th scope="row">Turn in an outside agent</th><td>As any Goal turn; complete shows as paused for the person to check</td><td>The last line of the reply (<code translate="no">GOAL: complete|blocked|rest</code>) stands in for <code translate="no">update_goal</code>; a reply repeated word for word is the idle turn</td></tr>
 <tr><th scope="row">Steps 5/5 → verifying</th><td>"5/5 · Verifying", not "Complete"</td><td>"Goal completed" only after acceptance</td></tr>
 <tr><th scope="row"><code translate="no">active</code> → Pause</th><td>Automatic continuation stops; "still stopping" shown separately</td><td>Blocks admission, cancels current run, undoes nothing</td></tr>
 <tr><th scope="row">Unfinished → End → <code translate="no">cancelled</code></th><td>"Goal ended", with leftover processes or unknowns</td><td>Needs no reconciliation; old runs trigger nothing</td></tr>

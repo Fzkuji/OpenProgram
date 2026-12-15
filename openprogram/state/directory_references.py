@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 CONFIG_KEY = "references"
 # A name is one path segment: what follows ``@`` up to the first ``/``.
@@ -66,7 +66,12 @@ class Reference:
 
 def list_references() -> list[Reference]:
     """Every registered reference, by name. Cheap: the config is parsed only
-    when its bytes changed, so a turn may call this each time."""
+    when its bytes changed, so a turn may call this each time.
+
+    A script's run has none: the folders are the profile owner's."""
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        return []
     entries = user_config.read_config_value(CONFIG_KEY)
     if not isinstance(entries, dict):
         return []

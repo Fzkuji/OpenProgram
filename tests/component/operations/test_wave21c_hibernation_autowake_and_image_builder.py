@@ -394,22 +394,22 @@ def test_wave21c_live_fork_execution_security_sdk_v2_and_postgres_ddl(tmp_path: 
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
             sdk._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
 
-            img_res = await sdk.build_sandbox_image("sdk-env", {"pip_packages": ["httpx"]})
+            img_res = await sdk.sandboxes.images.build("sdk-env", {"pip_packages": ["httpx"]})
             iid = img_res["image"]["image_id"]
-            imgs = await sdk.list_sandbox_images()
+            imgs = await sdk.sandboxes.images.list()
             assert any(i["image_id"] == iid for i in imgs)
 
-            hib_res = await sdk.hibernate_sandbox(
+            hib_res = await sdk.sandboxes.hibernate(
                 scoped_box["sandbox_id"],
                 execution_id=baseline.execution_id,
                 step_index=1,
                 env_state={"LIVE_VAR": "from-ckpt"},
             )
             cp_id = hib_res["checkpoint"]["checkpoint_id"]
-            res_wake = await sdk.resume_sandbox(scoped_box["sandbox_id"])
+            res_wake = await sdk.sandboxes.resume(scoped_box["sandbox_id"])
             assert res_wake["woke"] is True
 
-            fork_res = await sdk.fork_live_sandbox(scoped_box["sandbox_id"], checkpoint_id=cp_id)
+            fork_res = await sdk.sandboxes.fork_live(scoped_box["sandbox_id"], checkpoint_id=cp_id)
             assert fork_res["sandbox"]["metadata"]["forked_from_checkpoint_id"] == cp_id
             return iid, cp_id
 
@@ -441,8 +441,8 @@ def test_wave21c_live_fork_execution_security_sdk_v2_and_postgres_ddl(tmp_path: 
         sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
         try:
-            assert any(i["image_id"] == iid for i in sync_sdk.list_sandbox_images())
-            del_res = sync_sdk.delete_sandbox_image(iid)
+            assert any(i["image_id"] == iid for i in sync_sdk.sandboxes.images.list())
+            del_res = sync_sdk.sandboxes.images.delete(iid)
             assert del_res["deleted"] is True
             assert get_sandbox_image_store().get_image(iid) is None
         finally:

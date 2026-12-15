@@ -195,7 +195,14 @@ async def load_mcp_servers() -> None:
                     async with boot_sem:
                         if _lifecycle_gen != start_gen or cfg.name in _clients:
                             return
-                        await _spawn_and_register(cfg)
+                        # Management may delete, disable or replace a server while it
+                        # waits its turn: boot what the owner's configuration says now,
+                        # never the startup snapshot over it.
+                        latest = next((c for c in load_configs(include_disabled=True)
+                                       if c.name == cfg.name), None)
+                        if latest is None:
+                            return
+                        await _spawn_and_register(latest)
                         if _lifecycle_gen != start_gen and cfg.name in _clients:
                             await _stop_and_unregister(cfg.name)
 

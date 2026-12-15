@@ -1,0 +1,326 @@
+.root {
+  --wb-color-1: var(--accent-red);
+  --wb-color-2: color-mix(in srgb, var(--accent-red) 50%, var(--accent-yellow));
+  --wb-color-3: var(--accent-yellow);
+  --wb-color-4: var(--accent-green);
+  --wb-color-5: var(--accent-cyan);
+  --wb-color-6: var(--accent-purple);
+  --wb-accent: var(--accent-orange);
+  --wb-edge-color: var(--text-muted);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  overflow: hidden;
+  background: var(--bg-secondary);
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  cursor: default;
+}
+.root[data-busy] { cursor: grabbing; }
+.root[data-busy] iframe { pointer-events: none; }
+
+.grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 45%, transparent) 1px, transparent 1.2px);
+}
+
+.world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+
+.edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.edge {
+  fill: none;
+  stroke: var(--wb-edge-color);
+  stroke-width: 2;
+}
+.edge[data-selected] { stroke: var(--wb-accent); stroke-width: 3; }
+.edgeHit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.edgeDraft {
+  fill: none;
+  stroke: var(--wb-accent);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+.edgeLabel {
+  fill: var(--text-secondary);
+  font-size: var(--fs-sm);
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--bg-secondary);
+  stroke-width: 4px;
+}
+
+.card,
+.note,
+.group {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+/* A card is its content alone; a light ring on hover, the accent ring,
+   title bar and handles once selected. */
+.card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  overflow: visible;
+}
+.card:hover:not([data-selected]),
+.note:hover:not([data-selected]) { outline: 1px solid color-mix(in srgb, var(--text-muted) 45%, transparent); outline-offset: 2px; }
+.card[data-colored]:not([data-selected]) { outline: 2px solid var(--wb-node-color); outline-offset: 2px; }
+.card[data-selected],
+.note[data-selected] {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 2px;
+}
+
+.cardHeader {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  cursor: grab;
+  min-width: 0;
+  visibility: hidden;
+}
+.card[data-selected] .cardHeader,
+.card[data-live] .cardHeader { visibility: visible; }
+.cardKind {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.cardTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-bright);
+}
+.cardBody {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  user-select: text;
+  background: var(--bg-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-muted) 12%, transparent);
+}
+/* A picture is shown as it is: no panel behind it, no ring around it. */
+.cardBody:has(> [data-picture]) { background: transparent; box-shadow: none; }
+.cardBody > * { flex: 1; min-height: 0; }
+/* A preview's own controls show only while its card is in use. */
+.card:not([data-live]) .cardBody :global([role="toolbar"]) { display: none; }
+
+.shield {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+}
+
+.note {
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--wb-color-3) 14%, var(--bg-primary));
+}
+.note[data-colored] { background: color-mix(in srgb, var(--wb-node-color) 16%, var(--bg-primary)); }
+.noteText {
+  position: absolute;
+  inset: 0;
+  padding: 12px 14px;
+  overflow: hidden;
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.plain { white-space: pre-wrap; }
+.noteText :global(p) { margin: 0 0 0.5em; }
+.noteText :global(h1),
+.noteText :global(h2),
+.noteText :global(h3) { margin: 0 0 0.4em; font-size: 1.15em; }
+.placeholder { color: var(--text-muted); }
+.noteEditor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 12px 14px;
+  resize: none;
+  border: 0;
+  outline: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-bright);
+  font-family: var(--font-mono);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  user-select: text;
+}
+
+.group {
+  border-radius: var(--radius-xl);
+  border: 1.5px dashed color-mix(in srgb, var(--text-muted) 60%, transparent);
+  background: color-mix(in srgb, var(--text-muted) 5%, transparent);
+  pointer-events: none;
+}
+.group[data-colored] {
+  border-color: var(--wb-node-color);
+  background: color-mix(in srgb, var(--wb-node-color) 7%, transparent);
+}
+.group[data-selected] { border: 2px solid var(--wb-accent); }
+.groupInput {
+  width: 16em;
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  user-select: text;
+}
+.inputPanel {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: 0;
+  width: 360px;
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-popover);
+  border: 1px solid var(--border-popover);
+  box-shadow: var(--shadow-popover);
+  white-space: normal;
+}
+.inputPanel input {
+  flex: 1;
+  min-width: 0;
+  height: var(--ui-button-h-sm);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  outline: none;
+  background: var(--bg-input);
+  color: var(--text-bright);
+  font-size: var(--fs-sm);
+  user-select: text;
+}
+.panelButton {
+  height: var(--ui-button-h-sm);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  color: var(--text-bright);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.panelButton:hover:not(:disabled) { background: var(--bg-tertiary); }
+.panelButton:disabled { opacity: 0.45; cursor: default; }
+.groupLabel {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  margin-bottom: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-base);
+  zoom: var(--wb-unzoom, 1);
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  pointer-events: auto;
+  cursor: grab;
+}
+.group .handle,
+.group .connector { pointer-events: auto; }
+
+.handle {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: var(--radius-xs);
+  background: var(--bg-primary);
+  border: 1.5px solid var(--wb-accent);
+  z-index: 2;
+}
+.connector {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  opacity: 0.7;
+  cursor: crosshair;
+  z-index: 2;
+}
+.connector:hover { opacity: 1; }
+
+/* The board's controls are the graph view's rails and selection bar
+   (global .dag-* classes). They stay out of the way until the pointer is
+   over the board. */
+.root [data-quiet] { transition: opacity var(--motion-fast); }
+.root:not(:hover):not(:focus-within) [data-quiet] { opacity: 0; pointer-events: none; }
+.root :global(.dag-tool-rail), .root :global(.dag-select-bar) { z-index: 5; }
+.swatch {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-light);
+  background: transparent;
+  cursor: pointer;
+}
+
+.emptyHint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 420px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  pointer-events: none;
+}

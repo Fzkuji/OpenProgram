@@ -376,7 +376,7 @@ def test_wave21d_rest_security_sse_promote_sdk_v2_and_postgres_ddl():
         async def _verify_async_sdk() -> tuple[str, str]:
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
             sdk._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
-            res = await sdk.run_speculative_search(
+            res = await sdk.executions.speculative.run(
                 "Implement binary search",
                 strategy="best_of_n",
                 n_branches=3,
@@ -384,12 +384,12 @@ def test_wave21d_rest_security_sse_promote_sdk_v2_and_postgres_ddl():
             )
             sid = res["run"]["search_id"]
             assert res["run"]["winning_branch_id"] is not None
-            runs = await sdk.list_speculative_searches()
+            runs = await sdk.executions.speculative.list()
             assert any(r["search_id"] == sid for r in runs)
-            got = await sdk.get_speculative_search(sid)
+            got = await sdk.executions.speculative.get(sid)
             assert len(got["branches"]) == 3
             win_b = got["run"]["winning_branch_id"]
-            prom = await sdk.promote_speculative_branch(sid, win_b)
+            prom = await sdk.executions.speculative.promote(sid, win_b)
             assert prom["branch"]["status"] == "promoted"
             return sid, win_b
 
@@ -411,8 +411,8 @@ def test_wave21d_rest_security_sse_promote_sdk_v2_and_postgres_ddl():
         sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
         try:
-            assert any(r["search_id"] == sid for r in sync_sdk.list_speculative_searches())
-            can = sync_sdk.cancel_speculative_search(sid)
+            assert any(r["search_id"] == sid for r in sync_sdk.executions.speculative.list())
+            can = sync_sdk.executions.speculative.cancel(sid)
             assert can["run"]["status"] == "cancelled"
         finally:
             sync_sdk.close()

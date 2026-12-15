@@ -565,6 +565,18 @@ def _conversation_model(session: dict) -> str | None:
         except ValueError:
             meta = {}
     provider, model = meta.get("provider_override"), meta.get("model_override")
+    from openprogram.runtime.harness_link import is_harness_provider
+    if provider and is_harness_provider(provider):
+        # The conversation runs in an outside agent (Codex, Claude Code). A check-in stays on
+        # OpenProgram's own loop, which has no such model: it takes the model the conversation
+        # had before it moved there, else the one a new conversation of its Agent starts on.
+        kept = meta.get("harness_return") if isinstance(meta.get("harness_return"), dict) else {}
+        provider, model = kept.get("provider_override"), kept.get("model_override")
+        if not (provider and model) or is_harness_provider(provider):
+            from openprogram.runtime.conversation.session_settings.session_model import new_session_chat_model
+            provider, model = new_session_chat_model(session.get("agent_id"))
+        if not (provider and model) or is_harness_provider(provider):
+            return None
     if provider and model:
         return f"{provider}/{model}"
     return model or None
@@ -1237,7 +1249,7 @@ def report(session_id: str, title: str, body: str, links: Any = None,
 
 def _body_with_files(text: str) -> str:
     """``text`` cut to fit a report, its attachment markers kept whole at the end."""
-    from openprogram.state.attachment_markers import find_markers, strip_markers
+    from openprogram.state.messages.attachment_markers import find_markers, strip_markers
 
     markers = "\n".join(dict.fromkeys(whole for whole, _name, _path in find_markers(text)))
     if not markers:

@@ -33,7 +33,7 @@ def cfg_path(tmp_path, monkeypatch):
     p.write_text("{}", encoding="utf-8")
     os.chmod(p, 0o600)
     monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: p)
-    monkeypatch.setattr("openprogram.state.config.get_config_path", lambda: p)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: p)
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(machines, "_remove_instances_later", lambda machine_id: None)
     status.forget()
@@ -284,7 +284,7 @@ def _served(monkeypatch, rules=None):
     ran: list[tuple[dict, str]] = []
     monkeypatch.setattr(tool, "run", lambda call, session: ran.append((call, session)) or ToolReturn(
         text="ran here", images=[PNG]))
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"tools": {"permission_rules": rules or {}}})
     return ran
 

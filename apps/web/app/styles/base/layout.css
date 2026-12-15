@@ -149,16 +149,17 @@
      the footer's name): laid out at the open width in both states against
      the edge that stays put, clipped by the card, and faded (below), so
      it never re-wraps; collapsed, it is invisible by opacity alone, and
-     from a close's settle to an open's settle it is inert (no pointer,
-     no focus, out of the accessibility tree), an attribute the hook
-     writes on the parts directly.
+     from a close's settle to the next opening click it is out of reach
+     (no pointer, no focus, out of the accessibility tree):
+     `data-rail-hidden`, which the hook writes on the parts directly.
    A move changes no inherited property of a part (`pointer-events`,
    `visibility`, `color`, a custom property): the browser restyles the
    whole subtree under a part whose inherited property changes, the
    conversation list's 1,800 to 1,900 elements in the click's frame
    (traced). Opacity, padding and transforms change only the element
-   itself. At the settle come `data-rail-closed`, which only what cannot
-   be seen keys on, and `inert`, whose restyle lands after the move.
+   itself, and so does `content-visibility`. At a close's settle come
+   `data-rail-closed`, which only what cannot be seen keys on, and
+   `data-rail-hidden`.
    A rule keyed on the rail's state (`.collapsed`, `data-rail-closed`,
    `html[data-sidebar-closed]`) names its target by a class, an id or an
    attribute of the target itself, never only `*` or a pseudo-class like
@@ -184,7 +185,8 @@
   transition: opacity var(--rail-move-duration) var(--rail-move-easing);
 }
 /* Opacity only: the card clips what lies beyond it, the rows clip their
-   labels, and `inert` (written at the settle) takes the rest out of reach. */
+   labels, and `data-rail-hidden` (written at the settle) takes the rest out
+   of reach. */
 .rail-shell.collapsed :is(.rail-open-only, .rail-row > .sidebar-nav-label, .rail-row > .sidebar-nav-text) {
   opacity: 0;
 }
@@ -247,11 +249,9 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   flex: none;
   width: calc(var(--rail-open-card-w) - 2 * 8px - 2 * 1px - var(--rail-row-pad-l) - 8px - 16px - 12px);
 }
-/* At rest collapsed, running markers in the hidden list stop. */
-.rail-shell[data-rail-closed] .rail-open-only :is(.convRunning, .convFinishing)::before,
-.rail-shell[data-rail-closed] .rail-open-only .animate-spin {
-  animation-play-state: paused;
-}
+/* At rest collapsed, what only the open rail shows is out of reach and
+   costs nothing: its contents are skipped, animations in it included. */
+.rail-open-only[data-rail-hidden] { content-visibility: hidden; }
 .rail-resize-handle {
   position: absolute;
   inset-block: 0;

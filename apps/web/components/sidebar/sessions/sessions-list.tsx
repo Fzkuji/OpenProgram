@@ -26,6 +26,7 @@
  */
 
 import { copyText } from "@/lib/clipboard";
+import { holdOrder } from "./held-order";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useAppRouter } from "@/lib/nav/use-app-router";
@@ -45,12 +46,15 @@ import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/cha
 import { RecentsFilter } from "./recents-filter";
 import { SectionHeader } from "./section-header";
 import styles from "../sidebar.module.css";
+import { ListSkeleton } from "./list-skeleton";
 import { ProjectMenu, ProjectSectionHeading } from "../projects/project-menu";
 import type { EditableProject } from "../projects/project-editor";
 import { useProjectDrag } from "./use-project-drag";
 import { useChatDrag } from "./use-chat-drag";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { pushPath } from "@/lib/nav/shallow-nav";
+import { afterNextPaint } from "@/lib/nav/after-paint";
+import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
@@ -68,7 +72,7 @@ import { ArchiveStaleDialog } from "./archive-stale-dialog";
 import { activitySections, unreadIds, type ActivityState } from "./activity";
 import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
 import { formatRelativeTime } from "@/lib/format-utils/format";
-import { SYNCED_SOURCES } from "@/lib/models/harnesses";
+import { outsideAgent } from "@/lib/models/harnesses";
 
 interface SidebarProject extends EditableProject {
   id: string;
@@ -148,7 +152,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const conversations = useSessionStore((s) => s.conversations, recentsConversationsEqual);
   const upsertConversation = useSessionStore((s) => s.upsertConversation);
   const clearConversations = useSessionStore((s) => s.clearConversations);
-  const currentId = useCurrentSessionId();
+  // Until the server's list has come, an empty list is loading, not empty.
+  const listed = useSessionStore((s) => s.sessionsListed);
+  const storeCurrentId = useCurrentSessionId();
+  // The row a click picked is lit in the click's own frame. The conversation
+  // becomes current a frame later when this client holds it, else once its
+  // route commits; the pick stands only until the current one changes.
+  const [pick, setPick] = useState<{ id: string; over: string | null } | null>(null);
+  const currentId = pick && pick.over === storeCurrentId ? pick.id : storeCurrentId;
   const lastId = useSessionStore((s) => s.lastSessionId);
   const anchorId = currentId || lastId;
   const runningTasks = useSessionStore((s) => s.runningTasks, runningIdSetEqual);
@@ -359,7 +370,23 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   }
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
+  /** The opening a click waits on: at most one, the newest click's. */
+  const pendingOpen = useRef<(() => void) | null>(null);
+  useEffect(() => () => pendingOpen.current?.(), []);
+
+  /** Light the row at once and open its conversation once that is on
+   *  screen: opening draws the conversation, and in the click's render the
+   *  row lit only after all of it was drawn (lib/nav/after-paint.ts). */
   function switchTo(id: string, title: string, newTab = false) {
+    if (id !== storeCurrentId) setPick({ id, over: storeCurrentId });
+    pendingOpen.current?.();
+    pendingOpen.current = afterNextPaint(() => {
+      pendingOpen.current = null;
+      openFromList(id, title, newTab);
+    });
+  }
+
+  function openFromList(id: string, title: string, newTab: boolean) {
     // Navigate the active session tab before the route guard. From a web
     // or file tab this creates a session tab even if the route is unchanged.
     // A chat whose turn is still running keeps its tab: the clicked chat
@@ -368,11 +395,14 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     const active = tabs.tabs.find((tab) => tab.id === tabs.activeId);
     const activeRunning = active?.kind === "session" && !!active.sessionId
       && !active.navigationRoute && !!useSessionStore.getState().runningTasks[active.sessionId];
+    // A conversation this client holds draws now; any other is asked for
+    // now, not once the route has committed.
+    preloadSession(id);
     tabs.openSessionTab(id, title, { newTab: newTab || activeRunning });
     // Read at the click, not subscribed to: the list draws nothing from the
     // route, so a navigation elsewhere (Settings, another page) must not
     // render it again.
-    if (id === currentId && window.location.pathname === "/s/" + id) return;
+    if (id === useSessionStore.getState().currentSessionId && window.location.pathname === "/s/" + id) return;
     pushPath("/s/" + id);
   }
 
@@ -500,7 +530,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return Array.from(s).sort((a, b) => a.localeCompare(b));
   }, [convArr]);
 
-  const visible = useMemo(() => {
+  const sortedVisible = useMemo(() => {
     // Read the clock here: the memo keys on the minute, not on every render.
     const nowTs = Date.now() / 1000;
     let arr = convArr;
@@ -509,9 +539,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     else if (view.status === "archived") arr = arr.filter((c) => !!c.archived);
     // Source filter (OpenProgram / External agents / Channels).
     if (view.source === "openprogram") {
-      arr = arr.filter((c) => !c.channel && !c.harness && !(c.source && SYNCED_SOURCES.includes(c.source)));
+      arr = arr.filter((c) => !c.channel && !outsideAgent(c));
     } else if (view.source === "external") {
-      arr = arr.filter((c) => !!c.harness || !!(c.source && SYNCED_SOURCES.includes(c.source)));
+      arr = arr.filter((c) => !!outsideAgent(c));
     } else if (view.source === "channel") {
       arr = arr.filter((c) => !!c.channel);
     }
@@ -544,6 +574,33 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     // placedAt reads only projectMode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [convArr, projectMode, view.status, view.source, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute]);
+
+  // While the pointer is over the list the rows hold still (held-order.ts).
+  // What the user changes themself (sort, filters, pins) re-sorts at once.
+  const [pointerOver, setPointerOver] = useState(false);
+  useEffect(() => {
+    const list = document.getElementById("convList");
+    if (!list) return;
+    const enter = () => setPointerOver(true);
+    const leave = () => setPointerOver(false);
+    list.addEventListener("pointerenter", enter);
+    list.addEventListener("pointerleave", leave);
+    return () => {
+      list.removeEventListener("pointerenter", enter);
+      list.removeEventListener("pointerleave", leave);
+    };
+  }, []);
+  const heldRef = useRef<{ key: string; ids: string[] } | null>(null);
+  const holdKey = [view.sort, view.sortDirection, view.status, view.source, view.lastActivity, view.project,
+    sortedVisible.filter((c) => c.pinned).map((c) => c.id).join(",")].join("|");
+  const visible = useMemo(() => {
+    const held = heldRef.current;
+    if (!pointerOver || !held || held.key !== holdKey) {
+      heldRef.current = pointerOver ? { key: holdKey, ids: sortedVisible.map((c) => c.id) } : null;
+      return sortedVisible;
+    }
+    return holdOrder(held.ids, sortedVisible);
+  }, [sortedVisible, pointerOver, holdKey]);
 
   const isOldBucketKey = (key: string) => key.startsWith("b-") || key.startsWith("c-");
   const [closedDefaultOldBuckets, setClosedDefaultOldBuckets] = useState<string[]>([]);
@@ -947,7 +1004,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
           <ActivityMenu unread={toMarkRead.length} onMarkAllRead={() => markAllRead(toMarkRead)} />
         </span>}
       />
-      {activityList.length === 0 ? (
+      {activityList.length === 0 && !listed ? <ListSkeleton /> : activityList.length === 0 ? (
         <div className="px-[8px] py-[6px] text-fs-xs text-text-muted">
           {text("Nothing needs you", "没有要处理的对话")}
         </div>
@@ -1018,8 +1075,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
                       onOpen={()=>{router.push(`/projects?project=${encodeURIComponent(g.key)}`);}}
                       onNewSession={()=>newSessionInProject(g.key)}
                       onSaved={updated=>setProjects(items=>items.map(item=>item.id===updated.id?{...item,...updated}:item))}>
-                    {menuTrigger=><ProjectGroupHeader
+                    {(menuTrigger, menuOpen)=><ProjectGroupHeader
                       menuTrigger={menuTrigger}
+                      menuOpen={menuOpen}
                       icon={project.icon}
                       logoUrl={project.logo_url}
                       dragProps={shiftedBy(headerProps(g.key), chatHeaderOffset(g.key))}
@@ -1053,6 +1111,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
                         <motion.div
                           key="kids"
                           className={`${styles.projectKids} flex flex-col gap-px`}
+                          data-has-more={!filtering && (totalRemaining > 0 || cap > PROJECT_PREVIEW) ? "" : undefined}
                           initial={{ height: 0, opacity: 0, overflow: "hidden" }}
                           animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
                           exit={{ height: 0, opacity: 0, overflow: "hidden" }}
@@ -1115,7 +1174,16 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     </>
   ) : (
     <>
-      {isEmpty ? (
+      {isEmpty && !listed ? (
+        // Still loading: the actions where they will be, placeholder rows
+        // where the conversations will be.
+        <>
+          <div className="flex h-[24px] items-center justify-end px-[8px]">
+            {listActions}
+          </div>
+          <ListSkeleton />
+        </>
+      ) : isEmpty ? (
         // Empty list: render the "Recents" slot as a plain section header
         // that reads "No conversations yet" — identical font / size /
         // indent to the real Recents bucket headers, with the filter

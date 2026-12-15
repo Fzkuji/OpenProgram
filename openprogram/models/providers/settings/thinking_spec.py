@@ -48,6 +48,12 @@ _OPENAI_COMPAT_FALLBACK: dict[str, Any] = {
 }
 
 
+#: ``wire_format`` of a provider whose models always reason and decide how much
+#: themselves (MiniMax): whatever is sent changes nothing, so nothing is sent
+#: and the picker offers no levels, even where a model row stored some.
+THINKS_ON_ITS_OWN = "always"
+
+
 @lru_cache(maxsize=None)
 def get_thinking_spec(provider_id: str) -> dict[str, Any]:
     """Load thinking.json for a provider.
@@ -68,7 +74,17 @@ def get_thinking_spec(provider_id: str) -> dict[str, Any]:
         spec = provider_json_block(dir_name, "thinking")
         if spec is not None:
             return spec
+    # A token-plan provider (``minimax-cn-coding-plan``) has no directory of
+    # its own and speaks its region sibling's wire, as its endpoints do
+    # (catalog.metadata.resolved_endpoints).
+    if resolved.endswith("-coding-plan"):
+        return get_thinking_spec(resolved[: -len("-coding-plan")])
     return _OPENAI_COMPAT_FALLBACK
+
+
+def thinks_on_its_own(provider_id: str) -> bool:
+    """Whether the provider's models reason by themselves, with no effort to choose."""
+    return get_thinking_spec(provider_id).get("wire_format") == THINKS_ON_ITS_OWN
 
 
 _GEMINI_3_FLASH_LEVELS = ("minimal", "low", "medium", "high")
@@ -110,7 +126,7 @@ def translate_reasoning(
 
     spec = get_thinking_spec(provider_id)
     wire = spec.get("wire_format")
-    if not wire or wire == "none":
+    if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return None
 
     # ``off`` is never a strength: it has a wire value only where the
@@ -176,7 +192,7 @@ def off_wire_value(provider_id: str, model_id: str, api: str | None = None) -> A
     if spec.get("_fallback") and api:
         spec = get_thinking_spec(api)
     wire = spec.get("wire_format")
-    if not wire or wire == "none":
+    if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return None
     return _off_value(spec, model_id)
 
@@ -234,7 +250,7 @@ def derive_thinking_levels(
 
     spec = get_thinking_spec(provider_id)
     wire = spec.get("wire_format")
-    if not wire or wire == "none":
+    if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return []
 
     # Model override narrows the levels (empty map = no effort control)
@@ -277,6 +293,8 @@ def derive_thinking_fields(
     Primary source: thinking.json via the spec helpers above. Falls back to
     the old hardcoded logic only if thinking.json yields nothing.
     """
+    if thinks_on_its_own(provider_id):
+        return [], None, None
     levels = derive_thinking_levels(provider_id, model_id, reasoning)
     if levels:
         return levels, get_default_effort(provider_id), get_model_variant(provider_id, model_id)
@@ -303,11 +321,18 @@ def apply_thinking_fields(models: dict) -> None:
 
     Respects existing thinking_levels: if a model already declared exact
     levels (e.g. DeepSeek only 4), don't overwrite them with auto-generated
-    defaults.
+    defaults. A provider that thinks on its own clears them: rows saved before
+    it said so still carry the levels it was once given.
     """
     from ..catalog.models import supports_xhigh
 
     for key, model in list(models.items()):
+        if thinks_on_its_own(model.provider or ""):
+            if getattr(model, "thinking_levels", None) or getattr(model, "default_thinking_level", None):
+                models[key] = model.model_copy(update={
+                    "thinking_levels": [], "default_thinking_level": None, "thinking_variant": None,
+                })
+            continue
         if getattr(model, "thinking_levels", None):
             continue  # already declared exact levels
         levels, default, variant = derive_thinking_fields(

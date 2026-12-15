@@ -296,8 +296,8 @@ def execute_continuation(
 
     req = continuation.request
     on_event = on_event or _noop
-    from openprogram.runtime.context import Context
-    db = Context.turn_store(req.session_id)
+    from openprogram.runtime.context import session_database
+    db = session_database.turn_store(req.session_id)
     session = db.get_session(req.session_id)
     if session is None:
         raise RuntimeError("continuation session is missing")
@@ -679,8 +679,8 @@ def _run_turn_once(
     # Lazy imports — dispatcher is imported by webui at startup; the
     # agent_loop chain pulls in providers + httpx + many heavy deps
     # we don't want to load until first use.
-    from openprogram.runtime.context import Context
-    db = Context.turn_store(req.session_id)
+    from openprogram.runtime.context import session_database
+    db = session_database.turn_store(req.session_id)
     from openprogram.runtime.conversation.turn_runtime.turn_writer import (
         TurnWriter, mark_session_finished,
     )

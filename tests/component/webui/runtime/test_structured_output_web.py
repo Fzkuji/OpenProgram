@@ -4,7 +4,7 @@ import asyncio
 import json
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 from tests.support.thread_scope import fake_threads_started_by
@@ -143,7 +143,7 @@ def test_function_http_preflights_schema_and_keeps_async_ack(monkeypatch):
         return {"session_id": "s1", "msg_id": "m1"}
 
     monkeypatch.setattr(routes_chat, "run_agent_method_call", run)
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/demo",
         json={"kwargs": {"value": 1}, "response_format": SCHEMA},
     )
@@ -165,7 +165,7 @@ def test_function_http_rejects_invalid_schema_before_dispatch(monkeypatch):
         "run_agent_method_call",
         lambda *args, **kwargs: calls.append((args, kwargs)),
     )
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/demo",
         json={"response_format": {"type": "not-a-json-schema-type"}},
     )
@@ -195,7 +195,7 @@ def test_function_http_forwards_pending_project_before_dispatch(monkeypatch):
         return {"session_id": "s1", "msg_id": "m1"}
 
     monkeypatch.setattr(routes_chat, "run_agent_method_call", run)
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/auto_workflow",
         json={"kwargs": {"task": "research"}, "project_id": "project-1"},
     )
@@ -216,7 +216,7 @@ def test_function_http_forwards_exact_origin_page(monkeypatch):
         return {"session_id": "s1", "msg_id": "m1"}
 
     monkeypatch.setattr(routes_chat, "run_agent_method_call", run)
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/gui_agent",
         json={
             "kwargs": {"task": "inspect"},
@@ -250,7 +250,7 @@ def test_function_http_keeps_legacy_top_level_surface_argument(monkeypatch):
         return {"session_id": "s1", "msg_id": "m1"}
 
     monkeypatch.setattr(routes_chat, "run_agent_method_call", run)
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/gui_agent",
         json={"task": "inspect", "surface": "browser"},
     )
@@ -271,7 +271,7 @@ def test_function_http_rejects_surface_from_another_window(monkeypatch):
         "run_agent_method_call",
         lambda *args, **kwargs: calls.append((args, kwargs)),
     )
-    response = TestClient(app).post(
+    response = owner_client(app).post(
         "/api/function/gui_agent",
         json={
             "kwargs": {"task": "inspect"},

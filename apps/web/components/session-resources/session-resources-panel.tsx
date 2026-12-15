@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AppWindow, Box, ExternalLink, Globe, Monitor, PictureInPicture2, Server, TerminalSquare, X } from "lucide-react";
+import { AppWindow, Box, ExternalLink, FileText, Globe, LayoutDashboard, Monitor, PictureInPicture2, Server, TerminalSquare, X } from "lucide-react";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
 import { applicationRows, type ApplicationRow } from "@/components/applications/application-rows";
 import { ExportDialog, exportable } from "@/components/applications/export-dialog";
@@ -21,6 +21,7 @@ import {
   resourceIsOperating,
   resourceSessionId,
   previewResource,
+  recoverSessionResources,
   sessionResourceRows,
   terminalResourceRows,
   backgroundTerminalRows,
@@ -39,6 +40,9 @@ import { BackgroundTerminalView, loadXterm, TerminalResourceView } from "./termi
 import { useManagedProcesses } from "@/lib/execution/use-managed-processes";
 import { stopProcess } from "@/lib/net/execution/process-client";
 import { ApplicationResourceView } from "./application-resource";
+import { AddResourceMenu } from "./add-resource-menu";
+import { pinnedResourceUrl } from "@/lib/chat/resources/pinned-resources";
+import { jsonFetch } from "@/lib/net/fetch-client";
 import { useResourceSelection } from "@/lib/framework/resource-selection";
 import { pruneWebResourceThumbnails, refreshWebResourceThumbnail, useWebResourceThumbnails, watchWebResourceThumbnails } from "@/lib/browser/web-tab/web-resource-thumbnails";
 import styles from "./session-resources.module.css";
@@ -137,6 +141,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   const names: Record<string, string> = {
     application: text("Application", "应用"), terminal: text("Terminal", "终端"), web: text("Webpage", "网页"),
     desktop: text("Desktop", "桌面"), machine: text("Device", "设备"),
+    workbench: text("Workbench", "工作台"), file: text("File", "文件"),
   };
   const viewedBranch = backend.currentBranchId;
   const pref = sessionId ? getPreviewPreference(sessionId, viewedBranch) : null;
@@ -145,7 +150,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   const groups = groupSessionResources(rows, viewedBranch, sessionId ? DEFAULT_GROUPS : []).filter(group => group.rows.length > 0).map(group => ({
     ...group, title: names[group.key] || text("Other resources", "其他资源"),
   }));
-  const icons = { terminal: TerminalSquare, web: Globe, desktop: Monitor, machine: Server };
+  const icons = { terminal: TerminalSquare, web: Globe, desktop: Monitor, machine: Server, workbench: LayoutDashboard, file: FileText };
   const thumbnails = useWebResourceThumbnails(s => s.shots);
   // A web row shows its page as it was after the Agent's last operation:
   // a settled operation takes a new picture, one still in flight keeps the
@@ -241,9 +246,10 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
           : text("Could not confirm the page status. Check the connection and try again.", "无法确认页面状态，请检查连接后重试。")
         : text("Waiting for Agent to pause before closing the page…", "正在暂停 Agent，完成后关闭页面…")}
     </p>}
+    {sessionId && loaded && groups.length > 0 && <div className="-mb-1 flex justify-end pt-1"><AddResourceMenu sessionId={sessionId} /></div>}
     <div className={`${styles.list} flex-1 overflow-y-auto min-h-0`}>
       {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择会话以查看其资源。")}</p>}
-      {sessionId && loaded && groups.length === 0 && <p className={styles.empty}>{text("No pages, applications or terminals in this conversation.", "这个会话还没有网页、应用或终端。")}</p>}
+      {sessionId && loaded && groups.length === 0 && <AddResourceMenu sessionId={sessionId} variant="empty" />}
       {groups.map(group => {
         const open = loaded && collapsed[group.key] !== true;
         const toggleGroup = () => {
@@ -271,7 +277,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
           const operating = resourceIsOperating(row);
           const title = resourceDisplayTitle(row, tab);
           const thumbnail = tab ? thumbnails[tab.id] : undefined;
-          const subtitle = [
+          const subtitle = row.source === "pinned" ? row.target : [
             row.source === "process" ? text("Background terminal", "后台终端") : names[row.kind] || row.kind,
             operating ? text("Operating", "操作中") : statusName(row),
             row.agentName === "main" ? text("Main agent", "主 Agent") : row.agentName,
@@ -283,7 +289,9 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
               aria-pressed={pref?.targetId === row.id && !pref.hidden}
               onClick={() => {
                 if (!sessionId) return;
-                if (row.kind === "web" || row.source === "browser") {
+                if (row.source === "pinned") {
+                  if (row.projectId) useCenterTabs.getState().openFileTab(row.projectId, row.target);
+                } else if (row.kind === "web" || row.source === "browser") {
                   setSelected(null);
                   previewResource(sessionId, viewedBranch, row.id);
                   bindPreview(sessionId, row, false);
@@ -311,6 +319,12 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
                 <AppWindow size={14} aria-hidden="true" />
               </Button>
             )}
+            {row.source === "pinned" && sessionId && <Button type="button" variant="ghost" size="icon-xs"
+              aria-label={`${text("Remove from Resources", "从资源中移除")}: ${title}`}
+              title={text("Remove from Resources (the file stays)", "从资源中移除（文件保留）")} onClick={() => {
+                void jsonFetch(pinnedResourceUrl(sessionId, row.sourceId), { method: "DELETE" })
+                  .then(() => recoverSessionResources(sessionId)).catch(() => undefined);
+              }}><X size={14} /></Button>}
             {tab && <Button type="button" variant="ghost" size="icon-xs"
               aria-label={`${text("Preview in conversation", "在会话中预览")}: ${title}`}
               title={text("Preview in conversation", "在会话中预览")} onClick={() => {

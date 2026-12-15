@@ -345,12 +345,13 @@ def propagate_child_taint_to_parent(
         has_secret = contains_secret_material(sample)
         if patterns or has_secret:
             fps = extract_taint_fingerprints(sample, source=source_label, origin=cid or pid)
+            trust, tier = _trust_of(patterns, has_secret)
             rec = TaintRecord(
                 source_tool=source_label,
-                trust="suspicious" if patterns else "secret",
+                trust=trust,
                 patterns=patterns,
                 origin=cid or pid,
-                tier="suspicious_injection" if patterns else "secret_bearing",
+                tier=tier,
                 secret_bearing=has_secret,
                 fingerprints=fps,
             )
@@ -358,6 +359,36 @@ def propagate_child_taint_to_parent(
     if cid and cid != pid:
         return inherit_session_taint(cid, pid, workspace_id=workspace_id, org_id=org_id)
     return session_taint(pid)
+
+
+def keywords_escalate() -> bool:
+    """Whether text that matches the injection heuristics marks the conversation
+    suspicious, which the permission layers act on (``security.injection_keywords_escalate``).
+
+    Off unless turned on. The heuristics are words (``you are now``, ``new
+    instructions:``, ``exfiltration``) that ordinary pages about models and agents
+    are full of, so a conversation that reads the web was marked for good after a
+    few pages. A match still puts the notice in front of the result
+    (``injection.format_untrusted_warning``) and is kept on the record, where the
+    Auto review reads it. What is acted on without it: secret material, external
+    text that flows word for word into an outbound call, Sandbox, and the Auto
+    review of the call itself (Claude Code gates the action with a model and Codex
+    with its sandbox and network policy; neither acts on keywords).
+    """
+    try:
+        from openprogram.state.settings import setting_value
+        return setting_value("security.injection_keywords_escalate") is True
+    except Exception:  # noqa: BLE001 - settings unreadable: the default
+        return False
+
+
+def _trust_of(patterns: tuple, has_secret: bool) -> tuple[TrustLevel, TaintTier]:
+    """How far content is trusted, by what was found in it."""
+    if patterns and keywords_escalate():
+        return "suspicious", "suspicious_injection"
+    if has_secret:
+        return "secret", "secret_bearing"
+    return "untrusted", "untrusted_external"
 
 
 def _looks_like_sensitive_origin(origin: str) -> bool:
@@ -386,11 +417,11 @@ def inspect_tool_output(
         (scan_sample and contains_secret_material(scan_sample))
         or (origin and _looks_like_sensitive_origin(origin) and bool(scan_sample.strip()))
     )
-    if not patterns and not is_external and not has_secret:
-        return None
+    if not is_external and not has_secret and not (patterns and keywords_escalate()):
+        return None  # the workspace's own files, with nothing found that is acted on
 
     fps = extract_taint_fingerprints(scan_sample, source=name_str, origin=origin)
-    if patterns:
+    if patterns and keywords_escalate():
         return TaintRecord(
             source_tool=name_str,
             trust="suspicious",
@@ -413,7 +444,7 @@ def inspect_tool_output(
     return TaintRecord(
         source_tool=name_str,
         trust="untrusted",
-        patterns=(),
+        patterns=patterns,
         origin=origin,
         tier="untrusted_external",
         secret_bearing=False,
@@ -442,15 +473,7 @@ def record_skill_taint(
     sample = str(content or "")[:_MAX_SCAN_CHARS]
     patterns = tuple(detect_injection_patterns(sample)[:8]) if sample else ()
     has_secret = bool(sample and contains_secret_material(sample))
-    if patterns:
-        trust: TrustLevel = "suspicious"
-        tier: TaintTier = "suspicious_injection"
-    elif has_secret:
-        trust = "secret"
-        tier = "secret_bearing"
-    else:
-        trust = "untrusted"
-        tier = "untrusted_external"
+    trust, tier = _trust_of(patterns, has_secret)
     fps = extract_taint_fingerprints(sample, source="Skill", origin=f"{clean_src}:{skill_name}")
     rec = TaintRecord(
         source_tool="Skill",

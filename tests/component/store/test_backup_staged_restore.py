@@ -320,7 +320,7 @@ backup.restore_archive(archive, state)
     writer_script = """
 import sys
 from pathlib import Path
-from openprogram.state.config import write_config
+from openprogram.state.user.config import write_config
 attempted = Path(sys.argv[1])
 attempted.write_text('attempted')
 write_config({'generation': 'concurrent'})
@@ -416,7 +416,7 @@ backup.recover_interrupted_restore(state)
     writer_script = """
 import sys
 from pathlib import Path
-from openprogram.state.config import write_config
+from openprogram.state.user.config import write_config
 attempted = Path(sys.argv[1])
 attempted.write_text('attempted')
 write_config({'generation': 'concurrent'})

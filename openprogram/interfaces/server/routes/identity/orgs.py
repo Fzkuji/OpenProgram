@@ -92,7 +92,10 @@ def _is_scoped(actor: dict[str, Any] | None) -> bool:
         return False
     if actor.get("speaker_kind") in SCOPED_SPEAKER_KINDS:
         return True
-    scopes = actor.get("scopes") or ()
+    scopes = actor.get("scopes")
+    if scopes is None:
+        # The owner carries no scope list; anyone else without one stays limited.
+        return actor.get("authority_tier") != "owner"
     return "*" not in scopes
 
 

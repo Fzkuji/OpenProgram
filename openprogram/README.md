@@ -7,7 +7,9 @@ Web, Ink TUI, and Electron clients live under `apps/` and depend on this core.
 
 ## Package map
 
-The top level holds only these packages plus `__init__.py` and `__main__.py`.
+The top level holds only these packages plus `__init__.py`, `__main__.py` and
+two public modules, `mcp.py` (MCP tools for a script) and `errors.py` (every
+error type the SDK defines).
 Programs sit at the top level. Everything else is grouped by what it is
 for; each group is a plain package with no code of its own.
 

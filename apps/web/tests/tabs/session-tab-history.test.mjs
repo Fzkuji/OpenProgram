@@ -648,3 +648,14 @@ test("opening the shown conversation before its title is known keeps the tab's t
   state().openSessionTab("A", "Alpha renamed");
   assert.equal(active().title, "Alpha renamed");
 });
+
+test("a file opened beside the file tab in front leaves that tab open", () => {
+  reset(); state().openFileTab("p", "plans/board.canvas"); const board = active().id;
+  state().openFileTab("p", "src/a.ts");
+  assert.equal(state().tabs.some(tab => tab.id === board), false, "by default the next file takes over the file tab in front");
+  reset(); state().openFileTab("p", "plans/board.canvas"); const kept = active().id;
+  state().openFileTab("p", "src/a.ts", { beside: true });
+  assert.equal(state().tabs.some(tab => tab.id === kept), true);
+  assert.equal(active().path, "src/a.ts");
+  assert.equal("beside" in active(), false, "the option is not stored on the tab");
+});

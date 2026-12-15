@@ -144,20 +144,8 @@ def _is_valid_cimd_redirect_uri(uri: Any) -> bool:
 async def resolve_client_id_metadata_document(client_id_url: str) -> dict[str, Any] | None:
     """Fetch and validate an MCP 2025-11-25 Client ID Metadata Document (CIMD) over HTTPS."""
     import time
-    import httpcore
-    import httpx
-    from openprogram.host.security.safe_http_network import AsyncDecisionNetworkBackend
+    from openprogram.host.security.safe_http import proxy_resolves, safe_async_client
     from openprogram.host.security.url_policy import URLPolicyError, URLTrustClass, evaluate_url
-
-    class _PinnedCIMDTransport(httpx.AsyncHTTPTransport):
-        def __init__(self, decision: Any) -> None:
-            self._pool = httpcore.AsyncConnectionPool(
-                ssl_context=httpx.create_ssl_context(verify=True, trust_env=False),
-                network_backend=AsyncDecisionNetworkBackend(decision),
-                http1=True,
-                max_connections=4,
-                max_keepalive_connections=2,
-            )
 
     clean = str(client_id_url or "").strip()
     if not clean.startswith("https://") or len(clean) > 2048:
@@ -166,24 +154,25 @@ async def resolve_client_id_metadata_document(client_id_url: str) -> dict[str, A
     cached = _CIMD_CACHE.get(clean)
     if cached is not None and (now - cached[0]) < 300.0:
         return dict(cached[1])
-    try:
-        decision = await asyncio.to_thread(
-            evaluate_url,
+    def check() -> Any:
+        # The fetch goes through the managed client: decide as it will.
+        return evaluate_url(
             "mcp.oauth21.cimd",
             "GET",
             clean,
             trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
             allowed_schemes=frozenset({"https"}),
             allowed_methods=frozenset({"GET"}),
+            proxy_resolves=proxy_resolves("mcp.oauth21.cimd", clean),
         )
+
+    try:
+        decision = await asyncio.to_thread(check)
     except URLPolicyError as exc:
         raise OAuth21Error("invalid_client", f"CIMD client_id blocked by URL policy: {exc}") from exc
     try:
-        async with httpx.AsyncClient(
-            transport=_PinnedCIMDTransport(decision),
-            timeout=5.0,
-            follow_redirects=False,
-        ) as client:
+        # Any OAuth client names this URL: public https only, no redirects.
+        async with safe_async_client("mcp.oauth21.cimd", timeout=5.0) as client:
             resp = await client.get(decision.normalized_url, headers={"Accept": "application/json"})
             if resp.status_code != 200 or len(resp.content) > _MAX_OAUTH_BODY_BYTES:
                 raise OAuth21Error("invalid_client", "failed fetching valid CIMD metadata document")

@@ -370,7 +370,7 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
             return
         event = data.get("event")
         if isinstance(event, dict) and event.get("type") == "text":
-            from openprogram.state.reply_text import stream_text
+            from openprogram.state.messages.reply_text import stream_text
             stream.delta(run, "text", stream_text(event))
         elif isinstance(event, dict) and event.get("type") == "thinking":
             stream.delta(run, "reasoning", str(event.get("text") or ""))

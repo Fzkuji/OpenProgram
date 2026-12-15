@@ -71,6 +71,9 @@ const { createRoot } = await import("react-dom/client");
 const { setNavigate } = await import("../../lib/nav/navigate.ts");
 const { completeTabRouteNavigation } = await import("../../lib/tabs/navigation/route.ts");
 const { useTabLifecycle } = await import("../../components/center-tabs/tab-actions/use-tab-lifecycle.ts");
+const { afterNextPaint } = await import("../../lib/nav/after-paint.ts");
+/** A tab click switches once the frame that lights the tab is painted. */
+const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 const { useCenterTabs } = await import("../../lib/tabs/center-tabs-store.ts");
 const { readCenterTabsPayload, persistedState } = await import("../../lib/tabs/center-tabs-persistence.ts");
 const { useSessionStore } = await import("../../lib/session-store/index.ts");
@@ -103,7 +106,7 @@ function Receiver() {
   const pathname = globalThis.reopenRouteHook();
   useLayoutEffect(() => { completeTabRouteNavigation(pathname); }, [pathname]);
   const activeId = useCenterTabs((s) => s.activeId);
-  lifecycle = useTabLifecycle({ activeId, cancelDrag: noop, setFocusedTabId: noop,
+  lifecycle = useTabLifecycle({ activeId, cancelDrag: noop, setFocusedTabId: noop, showActive: noop,
     freezeWidthsForMouseClose: noop, releaseFrozenWidths: noop });
   useWS();
   return createElement("div", {}, ...lifecycle.tabs.map((tab) => createElement("button", {
@@ -197,7 +200,7 @@ test("manual tab selection before loading cancels relocation and late ACK", asyn
   await setup([other, original], original.id);
   await mounted(async (host, root, socket) => {
     await act(async () => useSessionStore.getState().setCurrentConv("origin"));
-    await act(async () => host.querySelector('[data-tab="s:other"]').click());
+    await act(async () => { host.querySelector('[data-tab="s:other"]').click(); await painted(); });
     assert.equal(window.location.pathname, "/s/other");
     assert.equal(recovery.state().status, "manual_navigation");
     await act(async () => { transcript(socket); await Promise.all(ackTasks); });
@@ -386,7 +389,7 @@ for (const path of managementPaths) test(`current tab stays on its current page 
   await mounted(async () => {
     await act(async () => { useCenterTabs.getState().recordRouteNavigation(path); navigate(path); });
     const before = structuredClone(useCenterTabs.getState().tabs);
-    await act(async () => lifecycle.onTabClick(useCenterTabs.getState().tabs.find(tab => tab.id === other.id)));
+    await act(async () => { lifecycle.onTabClick(useCenterTabs.getState().tabs.find(tab => tab.id === other.id)); await painted(); });
     assert.equal(window.location.pathname, path);
     assert.equal(useCenterTabs.getState().navigationRoute, path);
     assert.deepEqual(useCenterTabs.getState().tabs, before);
@@ -402,7 +405,7 @@ for (const entry of ["click", "activate"]) test(`retained Agents page restores t
   await setup([agents, original], original.id, "detached");
   await mounted(async () => {
     if (entry === "activate") await act(async () => useCenterTabs.getState().setActive(agents.id));
-    else await act(async () => lifecycle.onTabClick(useCenterTabs.getState().tabs.find(tab => tab.id === agents.id)));
+    else await act(async () => { lifecycle.onTabClick(useCenterTabs.getState().tabs.find(tab => tab.id === agents.id)); await painted(); });
     assert.equal(window.location.pathname, "/agents");
     assert.equal(useCenterTabs.getState().navigationRoute, "/agents");
   });
@@ -416,9 +419,9 @@ test("late provider route commit cannot override switching back to the chat tab"
    const requests = [];
    setNavigate(path => requests.push(path));
    const before = structuredClone(useCenterTabs.getState().tabs.find(t => t.id === other.id));
-   await act(async () => lifecycle.onTabClick(useCenterTabs.getState().tabs.find(t => t.id === provider.id)));
+   await act(async () => { lifecycle.onTabClick(useCenterTabs.getState().tabs.find(t => t.id === provider.id)); await painted(); });
    assert.deepEqual(requests, ["/settings/providers"]);
-   await act(async () => lifecycle.onTabClick(useCenterTabs.getState().tabs.find(t => t.id === other.id)));
+   await act(async () => { lifecycle.onTabClick(useCenterTabs.getState().tabs.find(t => t.id === other.id)); await painted(); });
    await act(async () => routerNavigate(requests[0]));
    assert.equal(window.location.pathname, "/s/other");
    assert.equal(useCenterTabs.getState().activeId, other.id);

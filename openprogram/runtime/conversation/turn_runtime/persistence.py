@@ -229,7 +229,7 @@ def persist_assistant_message(
                         # Running when the turn was stopped.
                         tool_block["outcome"] = "cancelled"
                     for _key in ("task", "step", "task_effect"):
-                        # The task and step the call belongs to (state/task_blocks.py).
+                        # The task and step the call belongs to (state/messages/task_blocks.py).
                         if _key in blk:
                             tool_block[_key] = blk[_key]
                     blocks.append(tool_block)
@@ -237,7 +237,7 @@ def persist_assistant_message(
                     # The model wrote this text; a marker in it is not a
                     # file the turn attached (those ride the content, see
                     # send_file.with_attachments), so it reads as the name.
-                    from openprogram.state.attachment_markers import markers_as_names
+                    from openprogram.state.messages.attachment_markers import markers_as_names
                     blocks.append({**blk, "text": markers_as_names(blk["text"])})
                 else:
                     blocks.append(dict(blk))

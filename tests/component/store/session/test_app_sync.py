@@ -645,3 +645,62 @@ def test_app_sync_incremental_redaction_skips_prior_turns_on_append(apps, store,
     assert "[secret removed]" in branch[-1]["content"]
     assert "supersecret999" not in branch[-1]["content"]
 
+
+
+def test_a_conversation_synced_with_the_apps_additions_is_shown_as_typed(apps, store, tmp_path, monkeypatch) -> None:
+    """Messages synced while they kept what the Claude app adds around them lose it, their
+    title too, and stay the turns they were: the app's next turn follows, with no branch."""
+    from openprogram.state.store.session.external_import import claude_code, codex_sync
+    from openprogram.state.store.session.external_import.sanitize import identity_text
+
+    viewed = '<artifact-view-context artifact="a1">\n{"context":{}}\n</artifact-view-context>\n\ndo it'
+    ended = "<side-sessions-event>None of the sessions is working now.</side-sessions-event>"
+    path = apps.claude_home / "projects" / "-work-repo" / "term-1.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(texts):
+        records, parent = [], None
+        for index, text in enumerate(texts):
+            user, reply = f"u{index}", f"a{index}"
+            records += [_cc(user, parent, "user", text, index * 2),
+                        _cc(reply, user, "assistant", [{"type": "text", "text": f"answer {index}"}], index * 2 + 1)]
+            parent = reply
+        for record in records:
+            record.update(entrypoint="cli", sessionId="term-1")
+        path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    # As a sync read it before: the first cleaner alone, and no mark of this repair.
+    write([viewed, ended])
+    os.utime(path, (1000, 1000))
+    with monkeypatch.context() as before:
+        before.setattr(claude_code._user_message, "__defaults__", (identity_text,))
+        before.setattr(claude_code, "shown_user_text", lambda text: "")
+        marks = {k: v for k, v in codex_sync.REPAIRED.items() if k != "cleaned"}
+        before.setattr(app_sync, "REPAIRED", marks)
+        [created] = _sync(apps, store, tmp_path)
+    session_id = created["session_id"]
+    assert _texts(store, session_id) == [viewed, "answer 0", ended, "answer 1"]
+    assert store.get_session(session_id)["title"].startswith("<artifact-view-context")
+
+    write([viewed, ended, "and then"])
+    os.utime(path, (3000, 3000))
+    [result] = _sync(apps, store, tmp_path)
+    assert (result["status"], result["turns_added"]) == ("appended", 1)
+    assert _texts(store, session_id) == ["do it", "answer 0", "[Background sessions finished]", "answer 1",
+                                         "and then", "answer 2"]
+    row = store.get_session(session_id)
+    assert row["title"] == "do it" and row["imported_from"]["cleaned"] is True
+    assert sum(1 for m in store.get_messages(session_id) if m["role"] == "user" and m.get("content")) == 3
+
+
+def test_a_conversation_deleted_here_is_not_synced_in_again(apps, store, tmp_path) -> None:
+    """Its app still has it: deleted here by the person, it stays deleted, new turns and all."""
+    apps.claude("cli-1", 1)
+    [created] = _sync(apps, store, tmp_path)
+    assert created["status"] == "created"
+    store.delete_session(created["session_id"])
+
+    apps.claude("cli-1", 2, activity=2000)
+    assert _sync(apps, store, tmp_path) == []
+    assert _sync(apps, store, tmp_path) == []
+    assert store.list_sessions() == []

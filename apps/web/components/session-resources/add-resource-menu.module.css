@@ -1,0 +1,74 @@
+:is(.option, .stepHead)[data-tone="orange"] { --tone: var(--accent-orange); }
+:is(.option, .stepHead)[data-tone="cyan"] { --tone: var(--accent-cyan); }
+:is(.option, .stepHead)[data-tone="green"] { --tone: var(--accent-green); }
+
+/* The compact trigger once the panel lists something. */
+.pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: var(--ui-button-h-xs); padding: 0 10px 0 8px;
+  border: 1px solid var(--border-light); border-radius: var(--radius-full);
+  background: var(--bg-secondary); color: var(--text-secondary);
+  font-size: var(--fs-xs); font-weight: 500; cursor: pointer;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.pill:hover, .pill[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); border-color: color-mix(in srgb, var(--text-muted) 40%, var(--border-light)); }
+.pill:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+
+/* One choice: a tinted icon tile, a title and a line under it. */
+.option {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 8px; border: 0; border-radius: var(--radius-md);
+  background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; font: inherit;
+  transition: background .12s ease;
+}
+.option:hover:not(:disabled), .option:focus-visible { background: var(--bg-hover); outline: none; }
+.option:hover:not(:disabled) .tile { background: color-mix(in srgb, var(--tone) 24%, transparent); }
+.option:disabled { cursor: default; }
+.option:disabled .tile { filter: grayscale(1); opacity: .5; }
+.option:disabled strong { color: var(--text-muted); }
+.option strong, .option small, .result strong, .result small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.option strong { font-size: var(--fs-sm); font-weight: 500; }
+.option small { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 1px; }
+
+.tile {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 32px; height: 32px; border-radius: var(--radius-md);
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 28%, transparent);
+  transition: background .12s ease;
+}
+.tileSmall { width: 24px; height: 24px; border-radius: var(--radius-sm); }
+.stepTitle { font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
+
+.field {
+  height: var(--ui-button-h-sm); padding: 0 10px;
+  border: 1px solid var(--border-light); border-radius: var(--radius-md);
+  background: var(--bg-input); color: var(--text-muted);
+}
+.field:focus-within { border-color: color-mix(in srgb, var(--text-primary) 45%, var(--border-light)); color: var(--text-secondary); }
+.field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; color: var(--text-bright); font-size: var(--fs-sm); }
+
+.result {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; font: inherit; min-width: 0;
+}
+.result:hover:not(:disabled), .result:focus-visible { background: var(--bg-hover); color: var(--text-primary); outline: none; }
+.result > svg { flex-shrink: 0; }
+.result strong { font-size: var(--fs-sm); font-weight: 500; color: var(--text-primary); }
+.result small { font-size: var(--fs-xs); color: var(--text-muted); }
+
+.hint { margin: 0; font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+.error { margin: 0; font-size: var(--fs-xs); color: var(--status-error); }
+
+/* The panel before anything is listed: the choices themselves. */
+.empty {
+  margin: 4px 0; padding: 14px 10px 10px;
+  border: 1px dashed var(--border-light); border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--bg-secondary) 60%, transparent);
+}
+.emptyTitle { margin: 0 0 2px; padding: 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
+.emptyText { margin: 0; padding: 0 6px; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-muted); }
+
+.stepHead { color: var(--text-primary); }

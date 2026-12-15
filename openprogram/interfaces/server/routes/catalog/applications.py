@@ -357,12 +357,12 @@ def register(app):
 
     @app.get("/api/application-runs/{run_id}")
     async def run(run_id: str, after: int = 0):
-        async def apply():
+        def _load():
             info = service.describe(run_id)
             with state.connect() as db:
                 rows = db.execute("SELECT sequence,payload FROM events WHERE run_id=? AND sequence>? ORDER BY sequence LIMIT 200", (run_id, after)).fetchall()
             return {**info, "events": [{"sequence": r[0], **json.loads(r[1])} for r in rows]}
-        return await guarded(apply)
+        return await guarded(lambda: asyncio.to_thread(_load))
 
     @app.post("/api/application-runs/{run_id}/cancel")
     async def cancel(run_id: str):

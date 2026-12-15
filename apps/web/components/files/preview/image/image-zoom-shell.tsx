@@ -3,9 +3,10 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "@/lib/i18n";
 import previewStyles from "../preview.module.css";
+import { Download, Grid2x2, RotateCw } from "lucide-react";
+import { MoreMenu, PreviewToolbar, ToolbarButton, ToolbarSeparator, ToolbarSpacer, ZoomMenu } from "../toolbar/preview-toolbar";
 
 export type ImageBgMode = "auto" | "grid" | "light" | "dark";
-const BG_CYCLE: ImageBgMode[] = ["auto", "grid", "light", "dark"];
 
 export interface ImageZoomState {
   fit: boolean;
@@ -47,13 +48,6 @@ export function ImageZoomShell({
   };
 
   const rotateNext = () => setRotation((value) => (value + 90) % 360);
-  const cycleBg = () => setBgMode((cur) => BG_CYCLE[(BG_CYCLE.indexOf(cur) + 1) % BG_CYCLE.length]);
-
-  const bgLabel =
-    bgMode === "auto" ? text("Grid", "透明底")
-      : bgMode === "grid" ? text("Bg: Grid", "背景：棋盘格")
-        : bgMode === "light" ? text("Bg: Light", "背景：浅色")
-          : text("Bg: Dark", "背景：深色");
 
   const bgStyle =
     bgMode === "grid"
@@ -70,70 +64,28 @@ export function ImageZoomShell({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
-        className={previewStyles.subtoolbar}
-        role="toolbar"
-        aria-label={text("Image preview controls", "图片预览控制")}
-      >
-        <div className="inline-flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            aria-label={text("Zoom out", "缩小")}
-            onClick={() => stepZoom(-0.25)}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            aria-label={fit ? text("Actual size (100%)", "原始尺寸 (100%)") : text("Fit to window", "适应窗口")}
-            data-tip={fit ? text("Click for 100%", "点击切换到 100%") : text("Click to fit", "点击适应窗口")}
-            onClick={() => {
-              if (fit) zoomTo(1);
-              else setFit(true);
-            }}
-          >
-            {fit ? text("Fit", "适应") : `${Math.round(scale * 100)}%`}
-          </button>
-          <button
-            type="button"
-            aria-label={text("Zoom in", "放大")}
-            onClick={() => stepZoom(0.25)}
-          >
-            +
-          </button>
-        </div>
-        <span className={previewStyles.sep} aria-hidden="true" />
-        <button
-          type="button"
-          aria-pressed={rotation !== 0}
-          aria-label={text("Rotate 90 degrees", "顺时针旋转 90°")}
-          data-tip={text("Rotate 90° (R)", "顺时针旋转 90° (R)")}
-          onClick={rotateNext}
-        >
-          {rotation ? `${rotation}°` : text("Rotate", "旋转")}
-        </button>
-        <button
-          type="button"
-          aria-pressed={bgMode !== "auto"}
-          data-tip={text("Cycle canvas background", "切换画布背景（棋盘格/浅色/深色）")}
-          onClick={cycleBg}
-        >
-          {bgLabel}
-        </button>
-        {extraToolbar ? (
-          <>
-            <span className={previewStyles.sep} aria-hidden="true" />
-            {extraToolbar}
-          </>
-        ) : null}
-        <span className="flex-1" />
+      <PreviewToolbar label={text("Image preview controls", "图片预览控制")}>
+        <ZoomMenu percent={Math.round(scale * 100)} readout={fit ? text("Fit", "适应") : undefined}
+          onStep={(direction) => stepZoom(direction * 0.25)}
+          onPick={(value) => { if (value === "fit") setFit(true); else zoomTo(Number(value)); }}
+          choices={[
+            { value: "fit", label: text("Fit to window", "适应窗口"), checked: fit },
+            ...[25, 50, 100, 200, 400].map((value, index) => ({ value: String(value / 100), label: `${value}%`, separated: index === 0, checked: !fit && Math.round(scale * 100) === value })),
+          ]} />
+        <ToolbarSeparator />
+        <ToolbarButton icon={RotateCw} label={rotation ? text(`Rotate 90° · now ${rotation}°`, `顺时针旋转 90° · 当前 ${rotation}°`) : text("Rotate 90°", "顺时针旋转 90°")}
+          pressed={rotation !== 0} keys="R" onClick={rotateNext} />
+        {extraToolbar ? <><ToolbarSeparator />{extraToolbar}</> : null}
+        <ToolbarSpacer />
         {meta ? <span className={previewStyles.meta}>{meta}</span> : null}
-        {downloadUrl ? (
-          <a href={downloadUrl} download={downloadName}>
-            {text("Download original", "下载原文件")}
-          </a>
-        ) : null}
-      </div>
+        <MoreMenu items={[
+          { key: "bg-auto", label: text("Background: as the image", "背景：跟随图片"), icon: Grid2x2, checked: bgMode === "auto", onSelect: () => setBgMode("auto") },
+          { key: "bg-grid", label: text("Background: grid", "背景：棋盘格"), checked: bgMode === "grid", onSelect: () => setBgMode("grid") },
+          { key: "bg-light", label: text("Background: light", "背景：浅色"), checked: bgMode === "light", onSelect: () => setBgMode("light") },
+          { key: "bg-dark", label: text("Background: dark", "背景：深色"), checked: bgMode === "dark", onSelect: () => setBgMode("dark") },
+          downloadUrl ? { key: "download", label: text("Download original", "下载原文件"), icon: Download, href: downloadUrl, download: downloadName, separated: true } : null,
+        ]} />
+      </PreviewToolbar>
       <div
         ref={viewportRef}
         tabIndex={0}

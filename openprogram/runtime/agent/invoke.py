@@ -1,10 +1,39 @@
-"""Agent: tool loop = repeatedly call llm + execute tools until done."""
+"""agent() and agent_async(): one call of the model's tool loop, sync or awaited.
+
+Both take the same options (one signature, written twice so each is a plain
+function an IDE and a type checker can read) and run the same preparation:
+explicit values first, then the enclosing Agent's configuration, then the
+defaults. ``llm`` and ``allm`` make a single model request without tools.
+"""
 from __future__ import annotations
 
-from typing import Any
+import warnings
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any
 
 from openprogram.models.providers.structured_output import JsonSchemaOutput
+
+# The loop's rounds when neither the call nor its Agent sets max_iterations.
+DEFAULT_MAX_ITERATIONS = 20
+
+# 1.x tool options; ``tools`` and ``tools_deny`` say the same.
+_DEPRECATED_TOOL_OPTIONS = {
+    "toolset": "name the toolset in tools=, e.g. tools=\"full\"",
+    "tools_allow": "list the tools in tools=[...], or leave some out with tools_deny=[...]",
+    "tools_source": "a channel's tool policy is the host's; leave it to the host",
+}
+# Set while an Agent calls agent(): the Agent already warned where it was configured.
+_deprecations_reported: ContextVar[bool] = ContextVar("_deprecations_reported", default=False)
+
+
+def warn_deprecated_tool_options(options: dict, *, caller: str, stacklevel: int) -> None:
+    """Warn once per deprecated tool option ``options`` sets, at the caller's line."""
+    for name, advice in _DEPRECATED_TOOL_OPTIONS.items():
+        if options.get(name) is not None:
+            warnings.warn(f"{caller}({name}=...) is deprecated and goes in 2.0: {advice}.",
+                          DeprecationWarning, stacklevel=stacklevel + 1)
 
 
 def agent(
@@ -12,131 +41,198 @@ def agent(
     *,
     model: str | None = None,
     effort: str | None = None,
-    tools: list[Any] | None = None,
+    instructions: str | None = None,
+    context=None,
+    tools: list[Any] | str | None = None,
     tools_deny: list[str] | None = None,
+    tool_choice: Any = None,
+    parallel_tool_calls: bool | None = None,
+    web_search: bool | None = None,
     response_format: dict[str, Any] | JsonSchemaOutput | None = None,
     choices: Any = None,
+    return_raw: bool = False,
     max_iterations: int | None = None,
     stop_after_tool_round: bool = False,
     timeout_s: float | None = None,
-    tool_choice: Any = None,
-    parallel_tool_calls: bool | None = None,
-    execution_kind: str = "agent",
     runtime=None,
-    return_raw: bool = False,
+    execution_kind: str = "agent",
+    on_stream=None,
+    stream_fn=None,
+    on_retry=None,
     toolset: str | None = None,
     tools_allow: list[str] | None = None,
-    instructions: str | None = None,
-    context=None,
     tools_source: str | None = None,
-    on_retry=None,
-    web_search: bool | None = None,
-    stream_fn=None,
-    on_stream=None,
 ) -> Any:
-    """Run a tool loop: model calls tools, sees results, continues until done.
+    """Run the model's tool loop on ``prompt``: it calls tools, reads their results, and replies.
+
+    Every option left as None comes from the enclosing Agent (inside one of
+    its methods or calls), then from the defaults.
 
     Args:
-        prompt: Initial prompt (string or content blocks)
-        model: Model override (empty = use session default)
-        effort: Reasoning effort override
-        tools: Tool names to provide (None = all available tools)
-        response_format: JSON Schema or JsonSchemaOutput contract (None = return text)
+        prompt: The request: a string, or a list of content blocks
+            (``{"type": "text", "text": ...}``, ``{"type": "image", "path": ...}``, ...).
+        model: The model, as ``"provider/model"`` or a model ID; None is the
+            configured default.
+        effort: Reasoning effort, for models that take one (``"low"``,
+            ``"medium"``, ``"high"``, ...).
+        instructions: System instructions for this call.
+        context: A ``Context`` merged over the enclosing one: named content
+            and the history this call sees.
+        tools: The tools the model may call. A list of Python functions,
+            ``AgentTool`` objects (``openprogram.mcp.connect`` returns them) or
+            registered tool names; ``[]`` for none; a toolset's name
+            (``"default"``, ``"full"``) for that set; None for the host's
+            default (none in a standalone script).
+        tools_deny: Tool names to leave out of whatever ``tools`` selects.
+        tool_choice: ``"auto"`` (default), ``"none"``, ``"required"``, or one
+            tool's name to call.
+        parallel_tool_calls: Whether the model may call several tools in one round.
+        web_search: Turn on the provider's own web search, where it has one.
+        response_format: A JSON Schema (dict), a ``JsonSchemaOutput`` or a
+            Pydantic model class: the reply is parsed and validated, and the
+            value is returned (an instance of the class, for a model).
         choices: Next-step options; the model works first, then its closing
-            reply picks one, which is resolved (a picked function runs)
-        tools_deny: Tool names that must remain unavailable for this turn
-        execution_kind: Runtime execution label for this tool loop
-        max_iterations: Max tool loop rounds
-        stop_after_tool_round: Return after one completed tool round to a caller-owned loop
-        timeout_s: Timeout in seconds
+            reply picks one, which is resolved (a picked function runs, a
+            picked value is returned). Same forms as ``decision.make``.
+        return_raw: Return the runtime's raw result dict instead of the text.
+        max_iterations: The most tool rounds (default 20).
+        stop_after_tool_round: Return after one tool round, for a caller
+            that runs the loop itself.
+        timeout_s: Wall-clock limit for the whole call, in seconds.
+        runtime: The ``Runtime`` to run on; None uses the enclosing one or opens one.
+        execution_kind: The label the call's node gets in the session graph.
+        on_stream: ``fn(event: dict)`` for each streamed event
+            (``{"type": "text", "text": ...}``, tool events, ...).
+        stream_fn: Replace the provider stream (tests and custom transports).
+        on_retry: ``fn(info)`` when a model request is retried.
+        toolset: Deprecated; ``tools="name"``.
+        tools_allow: Deprecated; ``tools=[...]`` or ``tools_deny=[...]``.
+        tools_source: Deprecated; the host's channel tool policy.
 
     Returns:
-        Final text, the validated JSON value when response_format is set, or
-        the resolved pick when choices is set
+        The reply's text; the validated value when ``response_format`` is set;
+        the resolved pick when ``choices`` is set; the raw result with
+        ``return_raw``.
     """
+    options = dict(locals())
+    prompt = options.pop("prompt")
     from openprogram.runtime.agent.scopes.agent import agent_request_scope
     from openprogram.runtime.agent.scopes.runtime import execution_scope
 
-    with agent_request_scope() as link, _entry_context(instructions, context), execution_scope(runtime=runtime) as active:
-        result = _execute_agent(active, prompt, model=model, effort=effort, tools=tools,
-            tools_deny=tools_deny, response_format=response_format, choices=choices,
-            max_iterations=max_iterations, timeout_s=timeout_s,
-            **({"stop_after_tool_round": True} if stop_after_tool_round else {}),
-            tool_choice=tool_choice, parallel_tool_calls=parallel_tool_calls,
-            execution_kind=execution_kind, return_raw=return_raw, toolset=toolset, tools_allow=tools_allow,
-            tools_source=tools_source, on_retry=on_retry, web_search=web_search,
-            stream_fn=stream_fn, on_stream=on_stream)
+    call = _AgentCall.prepare(prompt, options, caller="agent")
+    with agent_request_scope() as link, _entry_context(call.instructions, call.context), \
+            execution_scope(runtime=call.runtime) as active:
+        result = call.reply(active.exec(**call.exec_options()))
         if link is not None:
             link.output = result
         return result
 
 
-def _execute_agent(runtime, prompt, **options):
-    model = options.pop("model")
-    effort = options.pop("effort")
-    from openprogram.runtime.agent.runtime.shared import _current_agent_options
-    response_format = options.pop("response_format")
-    if response_format is None:
-        response_format = _current_agent_options.get().get("response_format")
-    return_raw = options.pop("return_raw")
-    choices = options.pop("choices", None)
-    if isinstance(prompt, str):
-        content = [{"type": "text", "text": prompt}]
-    elif isinstance(prompt, list):
-        content = prompt
-    else:
-        raise TypeError("agent() prompt must be a string or a list of content blocks")
+async def agent_async(
+    prompt: str | list[dict],
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+    instructions: str | None = None,
+    context=None,
+    tools: list[Any] | str | None = None,
+    tools_deny: list[str] | None = None,
+    tool_choice: Any = None,
+    parallel_tool_calls: bool | None = None,
+    web_search: bool | None = None,
+    response_format: dict[str, Any] | JsonSchemaOutput | None = None,
+    choices: Any = None,
+    return_raw: bool = False,
+    max_iterations: int | None = None,
+    stop_after_tool_round: bool = False,
+    timeout_s: float | None = None,
+    runtime=None,
+    execution_kind: str = "agent",
+    on_stream=None,
+    stream_fn=None,
+    on_retry=None,
+    toolset: str | None = None,
+    tools_allow: list[str] | None = None,
+    tools_source: str | None = None,
+) -> Any:
+    """The awaitable ``agent()``: the same options, defaults and result.
 
-    exec_options = dict(options, content=content, model=model, effort=effort)
-    if response_format is not None:
-        exec_options["response_format"] = response_format
-    if choices is not None:
-        exec_options["choices"] = choices
-    required = {"content", "model", "tools", "max_iterations", "timeout_s", "effort", "execution_kind"}
-    defaults = _current_agent_options.get()
-    for key in ("model", "tools", "max_iterations", "effort"):
-        if exec_options.get(key) is None:
-            exec_options[key] = defaults.get(key)
-    if exec_options.get("max_iterations") is None:
-        exec_options["max_iterations"] = 20
-    exec_options = {key: value for key, value in exec_options.items() if value is not None or key in required}
-    result = runtime.exec(**exec_options)
-
-    if response_format is not None or choices is not None:
-        return result
-    if return_raw:
-        return result
-
-    # Preserve the legacy text result contract for unstructured calls.
-    if isinstance(result, dict) and "text" in result:
-        return result["text"]
-    return str(result)
-
-
-async def agent_async(prompt: str | list[dict], **options) -> Any:
-    """Run the agent tool loop asynchronously with the same options as agent()."""
+    Cancelling the awaiting task cancels the model request.
+    """
+    options = dict(locals())
+    prompt = options.pop("prompt")
     from openprogram.runtime.agent.scopes.agent import agent_request_scope
     from openprogram.runtime.agent.scopes.runtime import execution_scope
-    runtime = options.pop("runtime", None)
-    instructions = options.pop("instructions", None)
-    context = options.pop("context", None)
-    from openprogram.runtime.agent.runtime.shared import _current_agent_options
-    defaults = _current_agent_options.get()
-    for key in ("model", "tools", "max_iterations", "effort", "response_format"):
-        if options.get(key) is None and defaults.get(key) is not None:
-            options[key] = defaults.get(key)
-    response_format = options.get("response_format")
-    return_raw = options.pop("return_raw", False)
-    content = [{"type": "text", "text": prompt}] if isinstance(prompt, str) else prompt
-    if not isinstance(content, list):
-        raise TypeError("agent_async() prompt must be a string or a list of content blocks")
-    with agent_request_scope() as link, _entry_context(instructions, context), execution_scope(runtime=runtime) as active:
-        result = await active.async_exec(content=content, **options)
+
+    call = _AgentCall.prepare(prompt, options, caller="agent_async")
+    with agent_request_scope() as link, _entry_context(call.instructions, call.context), \
+            execution_scope(runtime=call.runtime) as active:
+        result = call.reply(await active.async_exec(**call.exec_options()))
         if link is not None:
             link.output = result
-    if response_format is not None or return_raw or options.get("choices") is not None:
-        return result
-    return result["text"] if isinstance(result, dict) and "text" in result else str(result)
+    return result
+
+
+@dataclass
+class _AgentCall:
+    """One agent() call, its options read once for the sync and the awaited path."""
+
+    caller: str
+    content: list[dict]
+    options: dict[str, Any]
+    runtime: Any
+    instructions: str | None
+    context: Any
+    return_raw: bool
+    structured: bool = False
+
+    @classmethod
+    def prepare(cls, prompt, options: dict[str, Any], *, caller: str) -> _AgentCall:
+        if _deprecations_reported.get():
+            # Once: an agent() a tool runs inside this call warns for itself.
+            _deprecations_reported.set(False)
+        else:
+            warn_deprecated_tool_options(options, caller=caller, stacklevel=3)
+        if isinstance(prompt, str):
+            content = [{"type": "text", "text": prompt}]
+        elif isinstance(prompt, list):
+            content = prompt
+        else:
+            raise TypeError(f"{caller}() prompt must be a string or a list of content blocks")
+        return cls(caller=caller, content=content, options=options,
+                   runtime=options.pop("runtime"), instructions=options.pop("instructions"),
+                   context=options.pop("context"), return_raw=options.pop("return_raw"))
+
+    def exec_options(self) -> dict[str, Any]:
+        """The Runtime.exec options, read in the call's scope (the enclosing Agent's defaults)."""
+        from openprogram.runtime.agent.runtime.shared import _current_agent_options
+        options = dict(self.options)
+        defaults = _current_agent_options.get()
+        for key in ("model", "tools", "max_iterations", "effort", "response_format"):
+            if options.get(key) is None:
+                options[key] = defaults.get(key)
+        if options["max_iterations"] is None:
+            options["max_iterations"] = DEFAULT_MAX_ITERATIONS
+        tools = options["tools"]
+        if isinstance(tools, str):
+            if options.get("toolset") not in (None, tools):
+                raise TypeError(f"{self.caller}(): tools={tools!r} and toolset={options['toolset']!r} "
+                                "name two toolsets")
+            options["toolset"], options["tools"] = tools, None
+        self.structured = options.get("response_format") is not None or options.get("choices") is not None
+        keep = {"model", "tools", "max_iterations", "timeout_s", "effort", "execution_kind"}
+        options = {key: value for key, value in options.items() if value is not None or key in keep}
+        if not options.get("stop_after_tool_round"):
+            options.pop("stop_after_tool_round", None)
+        return dict(options, content=self.content)
+
+    def reply(self, result: Any) -> Any:
+        """What the call returns: the value of a structured call, else the reply's text."""
+        if self.structured or self.return_raw:
+            return result
+        if isinstance(result, dict) and "text" in result:
+            return result["text"]
+        return str(result)
 
 
 @contextmanager
@@ -160,14 +256,14 @@ def _entry_context(instructions, context):
 def llm(
     prompt: str | list[dict],
     *,
-    model: str = "",
-    effort: str = "",
+    model: str | None = None,
+    effort: str | None = None,
     response_format: Any = None,
     choices: Any = None,
     web_search: bool = False,
     timeout_s: float | None = None,
 ) -> str | dict:
-    """Make one model request through the current or an owned execution scope."""
+    """Make one model request, without tools, through the current or an owned execution scope."""
     from openprogram.runtime.agent.scopes.state import _current_runtime
 
     runtime = _current_runtime.get(None)
@@ -175,16 +271,39 @@ def llm(
         from openprogram.runtime.agent.scopes.runtime import runtime_scope
 
         with runtime_scope():
-            return llm(
-                prompt,
-                model=model,
-                effort=effort,
-                response_format=response_format,
-                choices=choices,
-                web_search=web_search,
-                timeout_s=timeout_s,
-            )
+            return llm(prompt, model=model, effort=effort, response_format=response_format,
+                       choices=choices, web_search=web_search, timeout_s=timeout_s)
+    return runtime.exec(**_llm_options(prompt, model=model, effort=effort,
+                                       response_format=response_format, choices=choices,
+                                       web_search=web_search, timeout_s=timeout_s))
 
+
+async def allm(
+    prompt: str | list[dict],
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+    response_format: Any = None,
+    choices: Any = None,
+    web_search: bool = False,
+    timeout_s: float | None = None,
+) -> str | dict:
+    """The awaitable ``llm()``."""
+    from openprogram.runtime.agent.scopes.state import _current_runtime
+
+    runtime = _current_runtime.get(None)
+    if runtime is None:
+        from openprogram.runtime.agent.scopes.runtime import runtime_scope
+
+        with runtime_scope():
+            return await allm(prompt, model=model, effort=effort, response_format=response_format,
+                              choices=choices, web_search=web_search, timeout_s=timeout_s)
+    return await runtime.async_exec(**_llm_options(prompt, model=model, effort=effort,
+                                                   response_format=response_format, choices=choices,
+                                                   web_search=web_search, timeout_s=timeout_s))
+
+
+def _llm_options(prompt, *, model, effort, response_format, choices, web_search, timeout_s) -> dict:
     if isinstance(prompt, str):
         content = [{"type": "text", "text": prompt}]
     elif isinstance(prompt, list):
@@ -195,20 +314,12 @@ def llm(
     if response_format is not None:
         from openprogram.models.providers.structured_output import normalize_response_format
 
-        response_format = normalize_response_format(response_format)
-        iterations += response_format.max_validation_retries
-    return runtime.exec(
-        content=content,
-        response_format=response_format,
-        model=model or None,
-        tools=[],
-        max_iterations=iterations,
-        choices=choices,
-        timeout_s=timeout_s,
-        web_search=web_search,
-        effort=effort or None,
-        execution_kind="llm",
-    )
+        # exec normalizes it again (a Pydantic class stays a class, so the
+        # call returns an instance); here it only gives the retry count.
+        iterations += normalize_response_format(response_format).max_validation_retries
+    return dict(content=content, response_format=response_format, model=model or None, tools=[],
+                max_iterations=iterations, choices=choices, timeout_s=timeout_s,
+                web_search=web_search, effort=effort or None, execution_kind="llm")
 
 
-__all__ = ["agent", "agent_async", "llm"]
+__all__ = ["DEFAULT_MAX_ITERATIONS", "agent", "agent_async", "allm", "llm"]

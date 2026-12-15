@@ -90,7 +90,41 @@ def _changed(candidate: Candidate, entry: dict[str, Any]) -> bool:
     return seen is None or candidate.updated_at > float(seen) + 0.5
 
 
+def _engine_owners(store) -> dict[tuple[str, str], str]:
+    """(Agent, its session id) → the conversation here an engine ran that session in.
+
+    Such a transcript is that conversation already: the sync follows it, and
+    imported by hand it would be the same conversation a second time.
+    """
+    from . import app_sync, codex_sync
+    owners: dict[tuple[str, str], str] = {}
+    try:
+        for thread, session_id in app_sync._engine_threads(store, CLAUDE_CODE).items():
+            owners[(CLAUDE_CODE, thread)] = session_id
+        for thread, session_id in codex_sync._sessions_by_thread(store).items():
+            owners[(CODEX, thread)] = session_id
+    except Exception:  # noqa: BLE001 - listed as the ledger alone knows them
+        _log.debug("engine threads not read", exc_info=True)
+    return owners
+
+
+def _entry(ledger, owners: dict[tuple[str, str], str], candidate: Candidate) -> Optional[dict[str, Any]]:
+    """The ledger's entry for ``candidate``; for a session an engine ran here that the
+    ledger does not know yet, an entry naming its conversation."""
+    entry = ledger.get(candidate.agent, candidate.source_id)
+    owner = owners.get((candidate.agent, candidate.source_id))
+    if owner and not (entry and entry.get("session_id")):
+        return {**(entry or {}), "engine": True, "session_id": owner}
+    return entry
+
+
 def _state(candidate: Candidate, entry: Optional[dict[str, Any]], store) -> str:
+    if entry and entry.get("engine"):
+        # An engine's session here: in its conversation already, kept up by the sync. One
+        # with no conversation is a fork's copy of turns that are here.
+        if not entry.get("session_id"):
+            return "empty"
+        return "imported" if store.get_session(entry["session_id"]) is not None else "new"
     if entry and entry.get("empty"):
         return "new" if _changed(candidate, entry) else "empty"
     if not entry or store.get_session(entry.get("session_id") or "") is None:
@@ -116,12 +150,13 @@ def list_candidates(
     roots = _homes(homes)
     from .ledger import Ledger
     ledger = Ledger(ledger_root).load()
+    owners = _engine_owners(store)
     rows = []
     for agent in agents:
         for candidate in _summaries(agent, roots[agent], ledger_root):
             if since is not None and candidate.updated_at < since:
                 continue
-            entry = ledger.get(agent, candidate.source_id)
+            entry = _entry(ledger, owners, candidate)
             row = candidate.to_dict()
             row["agent_label"] = AGENT_LABELS[agent]
             row["state"] = _state(candidate, entry, store)
@@ -202,7 +237,7 @@ def _create(store, session: ExternalSession, agent_id: str) -> str:
             "cwd": session.cwd,
             "imported_at": time.time(),
             # Written as typed, with its pictures: a sync has nothing to repair in it.
-            "unwrapped": True, "pictured": True,
+            "unwrapped": True, "pictured": True, "cleaned": True,
         },
     }
     project_id = _project_for(session.cwd)
@@ -270,9 +305,10 @@ def _turns_added(plan: _Plan, entry: Optional[dict[str, Any]]) -> int:
     return len(plan.session.turns) - done_before
 
 
-def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str) -> dict[str, Any]:
+def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str,
+                owners: Optional[dict[tuple[str, str], str]] = None) -> dict[str, Any]:
     result = _result(candidate)
-    entry = ledger.get(candidate.agent, candidate.source_id)
+    entry = _entry(ledger, owners or {}, candidate)
     plan = _plan(store, candidate, home, entry)
     session = plan.session
     if session is None and plan.status == "unchanged":
@@ -302,7 +338,12 @@ def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str) -
         store.update_session(session_id, updated_at=session.updated_at or time.time())
         store.commit_turn(session_id, f"import from {AGENT_LABELS[session.agent]}")
 
+    # What the sync keeps about a conversation it follows (its engine link, where its
+    # file was read to) stays with the entry when the same conversation is written again.
+    kept = {} if status == "created" else {
+        k: v for k, v in (entry or {}).items() if k not in ("empty", "deleted")}
     ledger.put(candidate.agent, candidate.source_id, {
+        **kept,
         "session_id": session_id,
         "path": str(candidate.path),
         "turns": len(session.turns),
@@ -347,9 +388,10 @@ def plan_imports(
     store = store or _default_store()
     roots = _homes(homes)
     ledger = Ledger(ledger_root).load()
+    owners = _engine_owners(store)
     rows: list[dict[str, Any]] = []
     for candidate in _selected(agents, roots, ledger_root, paths, since):
-        entry = ledger.get(candidate.agent, candidate.source_id)
+        entry = _entry(ledger, owners, candidate)
         result = _result(candidate)
         try:
             plan = _plan(store, candidate, roots[candidate.agent], entry)
@@ -385,10 +427,11 @@ def import_transcripts(
     roots = _homes(homes)
     agent_id = agent_id or _default_agent_id()
     results: list[dict[str, Any]] = []
+    owners = _engine_owners(store)
     with locked(ledger_root) as ledger:
         for candidate in _selected(agents, roots, ledger_root, paths, since):
             try:
-                results.append(_import_one(store, candidate, roots[candidate.agent], ledger, agent_id))
+                results.append(_import_one(store, candidate, roots[candidate.agent], ledger, agent_id, owners))
             except Exception as exc:  # noqa: BLE001 — one bad transcript must not stop the rest
                 _log.warning("import of %s failed", candidate.path, exc_info=True)
                 results.append({**_result(candidate), "status": "failed", "error": str(exc)})

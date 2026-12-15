@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
 
-from openprogram.state.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
+from openprogram.state.user.update_channels import CHANNELS, CONFIG_KEY, DEFAULT_CHANNEL
 
 _log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def resolve_channel(name: Optional[str] = None) -> tuple[str, str, str]:
 
 def _configured_channel() -> str:
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         value = ((read_config().get("update") or {}).get("channel"))
     except Exception:
         return DEFAULT_CHANNEL

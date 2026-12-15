@@ -389,7 +389,7 @@ def real_agent_chat(tmp_path, monkeypatch):
             register_api_provider(api_name, previous_provider)
 
 
-def _chat(harness):
+def _chat(harness, *, permission_mode="bypass"):
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat
 
     ws = _WebSocket()
@@ -399,7 +399,7 @@ def _chat(harness):
             {
                 "text": "continue safely",
                 "session_id": harness.session_id,
-                "permission_mode": "bypass",
+                "permission_mode": permission_mode,
             },
         )
     )

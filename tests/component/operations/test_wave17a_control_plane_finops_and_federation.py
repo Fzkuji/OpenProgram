@@ -633,7 +633,8 @@ def test_wave17a_api_key_grace_rotation_security_and_expiry_bounds():
 
 
 def test_wave17a_oidc_saml_scim_groups_federation_and_abac_enforcement():
-    # 1) Create SCIM user + group in OrgHierarchyStore
+    # 1) Create SCIM user + group in OrgHierarchyStore, in the org the tokens below name
+    # (each org has its own SCIM directory)
     oh = get_org_hierarchy_store()
     oh.create_org("org-fed", name="Fed Org")
     oh.create_workspace("ws-fed", org_id="org-fed", name="WS Fed")
@@ -643,8 +644,11 @@ def test_wave17a_oidc_saml_scim_groups_federation_and_abac_enforcement():
         display_name="Alice",
         email="alice@acme.test",
         external_id="alice-sub",
+        org_id="org-fed",
     )
-    oh.create_scim_group("platform-sre", display_name="Platform SRE", role="admin", member_ids=[scim_u.user_id])
+    oh.create_scim_group(
+        "platform-sre", display_name="Platform SRE", role="admin", member_ids=[scim_u.user_id], org_id="org-fed"
+    )
 
     # 2) OIDC RS256 JWT merges token groups + SCIM groups into authority["groups"]
     priv, jwks = _generate_rsa_jwk("kid-fed")

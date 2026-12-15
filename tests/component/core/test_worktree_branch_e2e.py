@@ -48,7 +48,7 @@ def state(tmp_path, monkeypatch):
         monkeypatch.setattr(target, lambda: home)
     # The branch a lookup is for comes from the test, never a real store.
     monkeypatch.setattr("openprogram.state.worktree.store.current_branch_for", lambda _sid: None)
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     monkeypatch.setattr(sandbox, "_process_policy_override", sandbox._NO_PROCESS_POLICY)
     _reset_manager_for_tests()
     yield home

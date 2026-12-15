@@ -189,8 +189,10 @@ def prefetch_knowledge_graph_context(
     max_chars: int = 2400,
 ) -> str:
     """Query active BiTemporalKnowledgeGraph facts for ``latest_user_text`` with strict isolation."""
+    from openprogram.state.standalone import is_standalone_run
     query = _strip_injected_blocks(str(latest_user_text or ""))
-    if not query or not has_initialized_knowledge_graph():
+    # The knowledge graph is the profile owner's memory, not a script's.
+    if not query or is_standalone_run() or not has_initialized_knowledge_graph():
         return ""
     if _memory_policy() is not None and not _memory_allowed(write=False):
         return ""
@@ -389,7 +391,8 @@ def extract_and_persist_turn_knowledge(
 ) -> list[str]:
     """Extract grounded declarative facts from a completed turn into BiTemporalKnowledgeGraph."""
     del tool_results
-    if not _kg_write_allowed(config):
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run() or not _kg_write_allowed(config):
         return []
     meta = getattr(config, "metadata", None)
     m: Mapping[str, Any] = meta if isinstance(meta, Mapping) else {}

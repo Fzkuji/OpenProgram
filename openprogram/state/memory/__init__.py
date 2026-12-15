@@ -52,7 +52,7 @@ class _DisabledMemoryBackend(MemoryBackend):
 
 
 def is_enabled() -> bool:
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     return ((read_config().get("memory") or {}).get("backend") != "none")
 

@@ -14,7 +14,6 @@ and a loop-guard header (`X-OpenProgram-Remote-Hop: 1`).
 """
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import logging
@@ -22,6 +21,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
+import anyio
 import httpx
 from starlette.responses import JSONResponse, Response
 
@@ -43,6 +43,7 @@ _LOCAL_ONLY_PATHS = frozenset(
         "/api/sessions/import/candidates",
         "/api/sessions/archive",
         "/api/sessions/unarchive",
+        "/api/sessions/delete",
         "/api/computer-use/call",
     }
 )
@@ -51,7 +52,7 @@ _LOCAL_ONLY_PREFIXES = (
     "/api/devices/",
     "/api/remote-access",
 )
-_IGNORED_SESSION_SEGMENTS = frozenset({"archive", "unarchive", "import"})
+_IGNORED_SESSION_SEGMENTS = frozenset({"archive", "unarchive", "delete", "import"})
 
 _SESSION_PATH_RE = re.compile(r"^/api/sessions?/([^/]+)(/.*)?$")
 _PROJECT_ENCODED_RE = re.compile(r"^/api/projects/([^/]+)(/.*)?$")
@@ -228,7 +229,7 @@ async def forward_http_request(
 
     machine = get_machine(machine_id)
     if machine is None or not machine.enabled or not is_paired(machine):
-        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+        if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
             return await mesh_bridge.proxy_http_via_mesh(
                 machine_id,
                 method,
@@ -247,7 +248,7 @@ async def forward_http_request(
     if known and known in routes:
         routes = [known] + [route for route in routes if route != known]
     if not routes or not token:
-        if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+        if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
             return await mesh_bridge.proxy_http_via_mesh(
                 machine_id,
                 method,
@@ -307,7 +308,7 @@ async def forward_http_request(
             headers=resp_headers,
         )
 
-    if await asyncio.to_thread(mesh_bridge.is_mesh_peer, machine_id):
+    if await anyio.to_thread.run_sync(mesh_bridge.is_mesh_peer, machine_id):
         return await mesh_bridge.proxy_http_via_mesh(
             machine_id,
             method,

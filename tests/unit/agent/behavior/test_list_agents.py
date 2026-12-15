@@ -54,7 +54,8 @@ def test_list_agents_lists_both_sessions(two_sessions):
     out = list_agents(scope="all")
     assert "p1" in out and "p2" in out
     assert "first" in out and "second" in out
-    assert "[main]" in out and "[research]" in out
+    # Each session line names its agent and the harness it runs on.
+    assert "[main | openprogram]" in out and "[research | openprogram]" in out
 
 
 def test_list_agents_marks_current_session(two_sessions):

@@ -4,7 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "katex/dist/katex.min.css";
 import { Providers } from "./providers";
 import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/prefs/appearance/theme-bootstrap";
-import { geistMonoLatin, googleSansLatin, interLatin, monoLatin } from "./fonts";
+import { googleSansCodeLatin, googleSansLatin, interLatin, monoLatin } from "./fonts";
 
 // Fonts are bundled, never fetched from Google: Inter's Latin face comes
 // through next/font/local (app/fonts.ts, preloaded) and the remaining
@@ -44,7 +44,7 @@ export default function RootLayout({
   // script below reads the font cookie and sets --font-sans before
   // first paint, so the chosen font still shows without a flash.
   return (
-    <html lang="en" className={`${googleSansLatin.variable} ${interLatin.variable} ${geistMonoLatin.variable} ${monoLatin.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${googleSansLatin.variable} ${googleSansCodeLatin.variable} ${interLatin.variable} ${monoLatin.variable}`} suppressHydrationWarning>
       <head>
         {/*
           Apply persisted theme + language before React hydrates so the
@@ -82,15 +82,22 @@ export default function RootLayout({
                 };
                 var cm = document.cookie.match(/(?:^|;\\s*)agentic_font=([^;]+)/);
                 var cookieFont = cm && cm[1];
-                var f = cookieFont || localStorage.getItem('agentic_font') || 'system';
-                if (localStorage.getItem('agentic_font_schema') !== '3') {
-                  if (!cookieFont || cookieFont === 'inter' || cookieFont === 'google-sans') {
+                var storedFont = localStorage.getItem('agentic_font');
+                var f = cookieFont || storedFont || 'system';
+                if (localStorage.getItem('agentic_font_schema') !== '6') {
+                  if (!cookieFont || cookieFont === 'google-sans' || cookieFont === 'inter') {
                     f = 'system';
                     document.cookie = 'agentic_font=system; path=/; max-age=31536000; samesite=lax';
+                    if (storedFont === 'google-sans' || storedFont === 'inter') {
+                      localStorage.setItem('agentic_font', 'system');
+                    }
                   }
-                  localStorage.setItem('agentic_font_schema', '3');
+                  localStorage.setItem('agentic_font_schema', '6');
                 }
-                if (FONTS[f]) document.documentElement.style.setProperty('--font-sans', FONTS[f]);
+                if (FONTS[f]) {
+                  document.documentElement.style.setProperty('--font-sans', FONTS[f]);
+                  document.documentElement.setAttribute('data-font', f);
+                }
                 // Migrate/heal: if the cookie is missing (legacy user with
                 // only localStorage, or first load after this change), write
                 // it now so the NEXT SSR paint is already correct. This runs
@@ -99,10 +106,22 @@ export default function RootLayout({
                 if (!cookieFont && FONTS[f]) {
                   document.cookie = 'agentic_font=' + f + '; path=/; max-age=31536000; samesite=lax';
                 }
-                if (/(?:^|;\\s*)agentic_tabular_nums=on(?:;|$)/.test(document.cookie)) {
+                var tnm = document.cookie.match(/(?:^|;\\s*)agentic_tabular_nums=([^;]+)/);
+                var cookieTn = tnm && tnm[1];
+                var tn = cookieTn || localStorage.getItem('agentic_tabular_nums') || 'off';
+                if (!cookieTn && tn !== 'off') {
+                  document.cookie = 'agentic_tabular_nums=' + tn + '; path=/; max-age=31536000; samesite=lax';
+                }
+                if (tn === 'on') {
                   document.documentElement.setAttribute('data-tabular-nums', 'on');
                 }
-                if (/(?:^|;\\s*)agentic_chat_width=full(?:;|$)/.test(document.cookie)) {
+                var cwm = document.cookie.match(/(?:^|;\\s*)agentic_chat_width=([^;]+)/);
+                var cookieCw = cwm && cwm[1];
+                var cw = cookieCw || localStorage.getItem('agentic_chat_width') || 'narrow';
+                if (!cookieCw && cw !== 'narrow') {
+                  document.cookie = 'agentic_chat_width=' + cw + '; path=/; max-age=31536000; samesite=lax';
+                }
+                if (cw === 'full') {
                   document.documentElement.setAttribute('data-chat-width', 'full');
                 }
 

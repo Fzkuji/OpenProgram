@@ -38,6 +38,9 @@ window.innerHeight = 800;
 const { createElement: h } = await import("react");
 const { CenterTabStrip } = await import("../../../components/center-tabs/strip/center-tab-strip.tsx");
 const { useCenterTabs } = await import("../../../lib/tabs/center-tabs-store.ts");
+const { afterNextPaint } = await import("../../../lib/nav/after-paint.ts");
+/** Activating a tab switches to it once the frame that lights it is painted. */
+const painted = () => new Promise((resolve) => afterNextPaint(resolve));
 const { dragCoordinator } = await import("../../../lib/tabs/transfer/tab-drag-coordinator.ts");
 
 const web = (id) => ({ id: `w:${id}`, kind: "web", title: id.toUpperCase(), url: `https://${id}.test/` });
@@ -361,6 +364,7 @@ describe("keyboard roving focus", () => {
   test("Enter activates the focused tab", async () => {
     await mount({ tabs: [web("a"), web("b")], activeId: "w:a" });
     await fire(tabTarget("w:b"), "keydown", { key: "Enter" });
+    await view.act(painted);
     assert.equal(useCenterTabs.getState().activeId, "w:b");
   });
 });

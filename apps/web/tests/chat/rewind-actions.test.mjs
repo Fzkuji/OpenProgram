@@ -15,7 +15,7 @@ installLoader({ stubs: {
   "@/lib/runtime-bridge/session/session-load": "export const sendRuntimeCommand=p=>{globalThis.__rewind.sent.push(p);return true;};",
   "@/lib/chat/copy-conversation": "export const copyConversation=async()=>null;",
   // [[name@path]] stands for an attachment marker and <rec/> for a recording.
-  "@/components/chat/messages/attachments/user-attachments": `export const parseAttachments=(t,raw)=>{
+  "@/lib/chat/transcript/message-attachments": `export const parseAttachments=(t,raw)=>{
     const attachments=[];const recordings=[];
     let text=(t||'').replace(/<rec\\/>/g,m=>{recordings.push({id:'r',...(raw?{raw:m}:{})});return '';});
     text=text.replace(/\\[\\[(.*?)@(.*?)\\]\\]/g,(m,filename,path)=>{attachments.push({filename,path,...(raw?{raw:m}:{})});return '';});

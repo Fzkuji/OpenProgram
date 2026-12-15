@@ -373,7 +373,7 @@ def test_an_agent_name_reaches_its_one_conversation(two_sessions, monkeypatch):
 
 def test_the_hourly_send_window_survives_a_worker_restart(two_sessions, monkeypatch):
     from openprogram.runtime.jobs import chain_budgets as depth
-    monkeypatch.setattr(depth, "max_sends_per_hour", lambda: 1)
+    monkeypatch.setattr(depth, "max_sends_per_hour", lambda *, agent_id=None: 1)
     _capture_async(monkeypatch)
     assert _send_message_impl("one", to="t1:b1").startswith("[delivered]")
     # A new Worker: nothing in memory, the window is read from the session.

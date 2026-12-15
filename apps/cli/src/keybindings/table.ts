@@ -2,7 +2,7 @@
  * The terminal UI's keyboard actions and how a terminal key press is read.
  *
  * The actions, their ids and default keys are the one table every surface
- * shares (openprogram/state/keybinding_actions.json, read through the Web's
+ * shares (openprogram/state/user/keybinding_actions.json, read through the Web's
  * apps/web/lib/keybindings/core.ts, which esbuild bundles in as it does the
  * Vim state machine); this file adds only the terminal's key names. In a
  * terminal `mod` is Ctrl and `cmd` is the Super key (it arrives only over the

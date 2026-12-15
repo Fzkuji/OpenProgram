@@ -96,6 +96,24 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
     run = op.run_program("research", {"topic": "agent sandboxes"})
     print(run.result().output)</code></pre>
 <p>It runs as the Programs page runs it: a code node in a conversation, in its own process on the Worker.</p>
+<h2 id="resources">Everything else the Worker does</h2>
+<p>Besides conversations, the client reaches every other resource of the Worker, grouped by what it acts on: <code translate="no">op.executions</code>, <code translate="no">op.workflows</code>, <code translate="no">op.sandboxes</code>, <code translate="no">op.mesh</code>, <code translate="no">op.api_keys</code>, <code translate="no">op.system</code> and the rest (<code translate="no">openprogram.interfaces.sdk.resources.NAMESPACES</code> lists them). Each method is named for what it does, verb first.</p>
+<pre translate="no" tabindex="0"><code>with OpenProgram() as op:
+    run = op.executions.start("research", {"topic": "agent sandboxes"})
+    done = op.executions.wait(run["execution_id"], timeout_s=600)
+    for event in op.workflows.runs.stream(run_id):      # server-sent events
+        print(event)
+    op.workflows.runs.signal(run_id, "approve", payload={"by": "me"})
+    print(op.system.get_readiness())</code></pre>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Option</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">OpenProgram(socket=False)</code></th><td>HTTP only: no live socket is opened, for a script that only calls the namespaces</td></tr>
+<tr><th scope="row">The 1.x flat names (<code translate="no">op.create_sandbox(...)</code>, …)</th><td>Still work, warn once each, and go in 2.0; the warning names the new call</td></tr>
+<tr><th scope="row"><code translate="no">RunClient</code>, <code translate="no">AsyncRunClient</code></th><td>Deprecated: use <code translate="no">OpenProgram(socket=False)</code> and <code translate="no">op.executions</code></td></tr>
+<tr><th scope="row"><code translate="no">SDKMiddleware.on_event</code></th><td>Returns the event to pass it on (or nothing, to keep it as it is); returns <code translate="no">SDKMiddleware.DROP</code> to drop it</td></tr>
+</tbody></table>
+<p>The blocking client's namespaces are generated from the asynchronous ones, so the two have the same calls.</p>
 <h2 id="errors">Errors</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Error</th><th scope="col">When</th></tr></thead>

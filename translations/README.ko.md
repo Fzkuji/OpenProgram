@@ -130,12 +130,14 @@ def triage(ticket: str) -> str:
 
 ## 소식
 
+- **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — 워크벤치·고정 리소스·공통 미리보기 툴바, Pydantic 형식과 통합 오류를 지원하는 Python SDK, 컴포지터 애니메이션 및 바이트코드 사전 컴파일 가속, 안전한 데스크톱 전체 업데이트 재시작, iOS 인라인 사고 번역 토글.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — 무서버 P2P QUIC/TURN/메일박스 메시, Windows 데스크톱 및 CLI 안정화, 엔터프라이즈 Postgres RLS 및 Redis HA, Gemini Live/Veo, GenAI OpenTelemetry + RunClient SDK.
 - **2026-12-10 · [v1.12.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.12.0)** — 서버리스 P2P 멀티 컴퓨터 메시, 스트리밍 추측 도구 실행, 개발 서버 터널링 및 무비밀 원격 MCP 기능 프록시.
-- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 통합 CommandPalette 검색, 사이드바 고정 항목, 즉시 적용되는 앱 내 업데이트 재시작, SDK 기반 Auto Research 재구성 및 전면 개편된 TUI/CLI.
 
 <details>
 <summary>이전 소식</summary>
+
+- **2026-12-09 · [v1.11.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.11.0)** — 통합 CommandPalette 검색, 사이드바 고정 항목, 즉시 적용되는 앱 내 업데이트 재시작, SDK 기반 Auto Research 재구성 및 전면 개편된 TUI/CLI.
 
 - **2026-12-06 · [v1.10.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.10.0)** — 안정적인 인플레이스 앱 셸 업데이트, DMG 기록 브리지, 업데이트 준비 단계 표시 및 통합 macOS/Windows 시스템 프록시 처리.
 - **2026-12-06 · [v1.9.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.9.0)** — Telegram 기반 네이티브 iOS 앱, SQLite FTS5 세션 검색, 통합 권한 설정 페이지 및 안정화된 내장 Tailscale.

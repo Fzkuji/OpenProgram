@@ -30,7 +30,8 @@
 
 <h2 id="entry-point-one">纯决策：decision.make</h2>
 
-<pre translate="no" tabindex="0">from openprogram import Agent, decision
+<pre translate="no" tabindex="0">from openprogram import Agent
+from openprogram.runtime.agent import decision
 
 class ExampleAgent(Agent):
     method_options = {"route_message": {"tool": True}}
@@ -54,7 +55,7 @@ class ExampleAgent(Agent):
     def handle_ticket(self, ticket: str) -&gt; dict:
         return agent(
             f"处理这个工单： {ticket}",
-            toolset="default",        # 做事：工具和推理
+            tools="default",          # 做事：工具和推理
             choices={                 # 收尾：必须选一项
                 "refund":   issue_refund,
                 "escalate": escalate_to_human,

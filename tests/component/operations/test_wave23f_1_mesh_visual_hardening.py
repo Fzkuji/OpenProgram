@@ -459,8 +459,8 @@ def test_wave23f1_p0_6_p1_12_16_cdp_allowlist_ssrf_xdotool_and_remote_tools(tmp_
             del rel_path, max_bytes
             return {"content": "hello", "truncated": True}
 
-        def grep_files(self, pattern: str, rel_path: str = "") -> list[dict[str, Any]]:
-            del pattern, rel_path
+        def grep_files(self, pattern: str, rel_path: str = "", **options: Any) -> list[dict[str, Any]]:
+            del pattern, rel_path, options
             return [{"path": "../../etc/passwd", "line": 1, "text": "root"}, {"path": "ok.py", "line": 2, "text": "hit"}]
 
     set_mesh_backend_factory(lambda _tgt: _TruncBackend())  # type: ignore[arg-type]
@@ -468,10 +468,15 @@ def test_wave23f1_p0_6_p1_12_16_cdp_allowlist_ssrf_xdotool_and_remote_tools(tmp_
     grep_out = mesh_grep("hit", "mesh://peer_b/proj")
     assert "ok.py" in grep_out and "/etc/passwd" not in grep_out
 
+    # A refusal is the standard one, which the tool executor turns into the denied result.
+    from openprogram.runtime.permissions.refusal import Refused
+
     set_mesh_uri_auth_context({"authority_tier": "subagent", "speaker_kind": "subagent"})
-    assert "mesh_uri_unauthorized" in mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
+    with pytest.raises(Refused, match="mesh_uri_unauthorized"):
+        mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
     set_mesh_uri_auth_context({"authority_tier": "owner", "speaker_kind": "owner", "taint_tier": "untrusted_external"})
-    assert "mesh_uri_blocked_by_taint" in mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
+    with pytest.raises(Refused, match="mesh_uri_blocked_by_taint"):
+        mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
 
     # DLP active check in scrub_visual_text even when blocked -> "[DLP BLOCKED]"
     get_dlp_engine().set_policy(

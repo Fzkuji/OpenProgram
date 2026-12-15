@@ -5,15 +5,14 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { PDFViewer, EventBus, PDFLinkService } from "pdfjs-dist/web/pdf_viewer.mjs";
 import type { DocumentController } from "@/lib/files/document/document-controller";
 import { useTranslation } from "@/lib/i18n";
-import { SimpleSelect } from "@/components/ui/select";
 import { readPreviewBytes } from "@/lib/documents/read-preview-bytes";
 import { normalizePdfCopy } from "@/lib/documents/pdf-copy";
 import { bindPdfEditor } from "@/lib/documents/pdf-editor";
 import styles from "./pdf-preview.module.css";
 import { cn } from "@/lib/utils";
-import { CAPSULE_GROOVE, CAPSULE_OPTION, CHOSEN_OPTION } from "@/components/ui/capsule";
-import { SlidingThumb } from "@/components/ui/sliding-thumb";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Contrast, Download, GalleryVertical, Highlighter, ListTree, ImagePlus, MousePointer2, PanelLeft, PenLine, Redo2, Save, Type, Undo2, WrapText } from "lucide-react";
+import { FindBar, MoreMenu, type MoreItem, PageStepper, PreviewToolbar, SearchToggle, ToolbarButton, ToolbarChoice, ToolbarSeparator, ToolbarSpacer, ZoomMenu, useToolbarFits } from "./toolbar/preview-toolbar";
+import { platformKeys } from "@/lib/shortcut-keys";
 
 const ROOT = "/document-assets/pdfjs/";
 type Outline = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>;
@@ -39,6 +38,9 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
   const cleanCopyRef = useRef(cleanCopy); cleanCopyRef.current = cleanCopy;
   const [mode, setMode] = useState(0);
   const [inverted, setInverted] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  /** The query the last search ran for: its match count shows while the field still holds it. */
+  const [searchedFor, setSearchedFor] = useState("");
 
   useEffect(() => {
     const abort = new AbortController();
@@ -107,6 +109,7 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
   function zoom(value: string) { if (runtime.current) runtime.current.viewer.currentScaleValue = value; }
   function search(previous = false) {
     activeSearch.current = Boolean(query.trim());
+    setSearchedFor(query.trim());
     runtime.current?.bus.dispatch("find", { source: host.current, type: "again", query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
   }
   function annotate(value: number) {
@@ -116,36 +119,106 @@ export default function PdfPreview({ sourceUrl, path, controller, saveStatus, hi
   function renderOutline(items: NonNullable<Outline>) {
     return <ul>{items.map((item, index) => <li key={index}><button type="button" disabled={!item.dest} onClick={() => { if (item.dest) void runtime.current?.links.goToDestination(item.dest); }}>{item.title}</button>{item.items.length > 0 && renderOutline(item.items)}</li>)}</ul>;
   }
-  return <div data-pdf-reader className={styles.reader} style={{ height: "100%", minHeight: 320, display: "flex", flexDirection: "column" }}>
+  return <div data-pdf-reader className={styles.reader} style={{ height: "100%", minHeight: 320, display: "flex", flexDirection: "column" }}
+    onKeyDown={(event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") { event.preventDefault(); setFindOpen(true); }
+      // Escape closes the find bar from the pages too (a search moves the focus there).
+      else if (event.key === "Escape" && findOpen && !event.defaultPrevented) { setFindOpen(false); setQuery(""); setSearchedFor(""); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }
+    }}>
     <link rel="stylesheet" href={ROOT + "pdf_viewer.css"} />
-    <div className={styles.toolbar} role="toolbar" aria-label={text("PDF controls", "PDF 控制")}>
-      <button type="button" aria-label={text("Toggle sidebar", "切换侧栏")} aria-pressed={sidebar} onClick={() => setSidebar(!sidebar)}>☷</button>
-      <button type="button" disabled={!ready || page <= 1} aria-label={text("Previous page", "上一页")} onClick={() => go(page - 1)}>‹</button>
-      <span aria-live="polite">{page} / {total}</span>
-      <button type="button" disabled={!ready || page >= total} aria-label={text("Next page", "下一页")} onClick={() => go(page + 1)}>›</button>
-      <input className="w-[48px]" aria-label={text("Go to page", "跳转页码")} type="number" min={1} max={total} defaultValue={page} key={page} onKeyDown={event => { if (event.key === "Enter") go(Number(event.currentTarget.value)); }} />
-      <button type="button" disabled={!ready} aria-label={text("Zoom out", "缩小")} onClick={() => zoom(String(Math.max(0.25, scale / 100 - 0.25)))}>−</button>
-      <SimpleSelect size="sm" aria-label={text("Zoom", "缩放")} value="current" disabled={!ready} onValueChange={zoom} options={[{ value: "current", label: `${scale}%` }, { value: "page-width", label: text("Fit width", "适合宽度") }, { value: "page-fit", label: text("Fit page", "适合页面") }, ...[50, 75, 100, 125, 150, 200].map(value => ({ value: String(value / 100), label: `${value}%` }))]} />
-      <button type="button" disabled={!ready} aria-label={text("Zoom in", "放大")} onClick={() => zoom(String(Math.min(4, scale / 100 + 0.25)))}>+</button>
-      {controller && <><span className={styles.divider} /><div className={CAPSULE_GROOVE} role="group" aria-label={text("Annotation mode", "批注模式")}><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 0} onClick={() => annotate(0)}>{text("Read", "阅读")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 9} onClick={() => annotate(9)}>{text("Highlight", "高亮")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 3} onClick={() => annotate(3)}>{text("Text note", "文字批注")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 15} onClick={() => annotate(15)}>{text("Draw", "手绘")}</button><button type="button" className={CAPSULE_OPTION} disabled={!ready} aria-pressed={mode === 13} onClick={() => annotate(13)}>{text("Stamp", "图片批注")}</button><SlidingThumb selector={CHOSEN_OPTION} /></div><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "undo" })}>{text("Undo", "撤销")}</button><button type="button" disabled={!ready} onClick={() => runtime.current?.bus.dispatch("editingaction", { name: "redo" })}>{text("Redo", "重做")}</button><button type="button" disabled={!ready} onClick={() => void controller.flush().catch(() => undefined)}>{text("Save", "保存")}</button></>}
-      <button type="button" aria-pressed={inverted} onClick={() => setInverted((value) => !value)}>{text("Invert", "反色")}</button>
-      <form onSubmit={event => { event.preventDefault(); search(); }} className={`${styles.search} ml-auto flex shrink-0 items-center gap-1`}>
-        <input aria-label={text("Search PDF", "搜索 PDF")} placeholder={text("Search", "搜索")} value={query} onChange={event => { setQuery(event.target.value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }} />
-        <button type="submit" disabled={!ready || !query.trim()}>{text("Find", "查找")}</button>
-        <button type="button" disabled={!ready || !query.trim()} aria-label={text("Previous match", "上一个匹配")} onClick={() => search(true)}>↑</button>
-        <span aria-label={text("Search results", "搜索结果")}>{matches.current} / {matches.total}</span>
-      </form>
-      {!hideDownload && <a href={sourceUrl} download={path.split("/").pop()} aria-label={text("Download original PDF", "下载原始 PDF")}>↓</a>}
-    </div>
+    <PreviewToolbar label={text("PDF controls", "PDF 控制")}>
+      <PdfToolbarBody ready={ready} page={page} total={total} scale={scale} sidebar={sidebar} onSidebar={() => setSidebar(!sidebar)}
+        onGo={go} onZoom={zoom} mode={mode} onMode={annotate} editable={Boolean(controller)} saveStatus={controller ? saveStatus : undefined}
+        onEdit={(name) => runtime.current?.bus.dispatch("editingaction", { name })} onSave={() => void controller?.flush().catch(() => undefined)}
+        findOpen={findOpen} onFind={() => setFindOpen(!findOpen)} inverted={inverted} onInvert={() => setInverted((value) => !value)}
+        cleanCopy={cleanCopy} onCleanCopy={() => setCleanCopy((value) => !value)}
+        download={hideDownload ? undefined : { href: sourceUrl, name: path.split("/").pop() ?? "document.pdf" }} />
+    </PreviewToolbar>
+    {findOpen && <FindBar value={query} disabled={!ready} placeholder={text("Find in PDF", "在 PDF 中查找")}
+      count={searchedFor && searchedFor === query.trim() ? matches : null}
+      onChange={(value) => { setQuery(value); activeSearch.current = false; setMatches({ current: 0, total: 0 }); runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); }}
+      onNext={() => search()} onPrevious={() => search(true)}
+      onClose={() => { setFindOpen(false); setQuery(""); setSearchedFor(""); activeSearch.current = false; runtime.current?.bus.dispatch("find", { query: "", type: "", highlightAll: true }); host.current?.focus(); }} />}
     {error && <div role="alert">{error} <a href={sourceUrl} download={path.split("/").pop()}>{text("Download original", "下载原文件")}</a></div>}
     <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
-      {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className={cn(CAPSULE_GROOVE, "mb-2 w-full")} role="group" aria-label={text("Navigation view", "导航视图")}><button type="button" className={cn(CAPSULE_OPTION, "flex-1")} aria-pressed={sidebarMode === "pages"} onClick={() => setSidebarMode("pages")}>{text("Pages", "页面")}</button><button type="button" className={cn(CAPSULE_OPTION, "flex-1")} aria-pressed={sidebarMode === "outline"} onClick={() => setSidebarMode("outline")}>{text("Outline", "目录")}</button><SlidingThumb selector={CHOSEN_OPTION} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}
+      {sidebar && <aside className={styles.sidebar} aria-label={text("PDF navigation", "PDF 导航")}><div className="mb-2 flex"><ToolbarChoice label={text("Navigation view", "导航视图")} value={sidebarMode} onChange={setSidebarMode} showLabels options={[{ value: "pages", label: text("Pages", "页面"), icon: GalleryVertical }, { value: "outline", label: text("Outline", "目录"), icon: ListTree }]} /></div>{sidebarMode === "outline" ? (outline?.length ? renderOutline(outline) : outline ? <p>{text("No outline", "没有目录")}</p> : null) : Array.from({ length: total }, (_, index) => <Thumbnail key={index} pdf={runtime.current?.pdf} page={index + 1} selected={page === index + 1} onClick={() => go(index + 1)} />)}</aside>}
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
         <div ref={host} className={`${styles.viewport} ${inverted ? styles.inverted : ""}`} style={{ position: "absolute", inset: 0, overflow: "auto" }} tabIndex={0} aria-label={text("PDF pages", "PDF 页面")}><div ref={pages} className="pdfViewer" /></div>
+        {mode !== 0 && <p role="status" className={cn(styles.hint, "pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2")}>{mode === 9 ? text("Select text to highlight", "选中文字添加高亮") : mode === 15 ? text("Draw freehand ink on a page", "在页面上手绘涂鸦") : mode === 13 ? text("Click a page to add an image stamp", "点击页面插入图片批注") : text("Click a page to add a text note", "点击页面添加文字批注")}</p>}
       </div>
     </div>
-    <div className={styles.options}>{controller && <span role="status">{saveStatus === "idle" ? text("Saved", "已保存") : saveStatus === "saving" ? text("Saving…", "保存中…") : saveStatus === "dirty" ? text("Unsaved changes", "有未保存的修改") : saveStatus === "error" || saveStatus === "conflict" ? text("Save failed", "保存失败") : ""}</span>}<label><Checkbox checked={cleanCopy} onCheckedChange={checked => setCleanCopy(checked === true)} />{text("Remove line breaks when copying", "复制时清除排版换行")}</label>{mode !== 0 && <span>{mode === 9 ? text("Select text to highlight", "选中文字添加高亮") : mode === 15 ? text("Draw freehand ink on a page", "在页面上手绘涂鸦") : mode === 13 ? text("Click a page to add an image stamp", "点击页面插入图片批注") : text("Click a page to add a text note", "点击页面添加文字批注")}</span>}</div>
   </div>;
+}
+
+const MODES = [
+  { value: 0, en: "Read", zh: "阅读", icon: MousePointer2 },
+  { value: 9, en: "Highlight", zh: "高亮", icon: Highlighter },
+  { value: 3, en: "Text note", zh: "文字批注", icon: Type },
+  { value: 15, en: "Draw", zh: "手绘", icon: PenLine },
+  { value: 13, en: "Image stamp", zh: "图片批注", icon: ImagePlus },
+];
+
+/** The PDF toolbar's contents, by width: page and zoom always; the
+ *  annotation modes as icons from 560px and named from 900px; undo and
+ *  redo from 640px; the save state from 760px. The rest, and whatever
+ *  is out of room, is in the More menu. */
+function PdfToolbarBody(props: {
+  ready: boolean; page: number; total: number; scale: number;
+  sidebar: boolean; onSidebar(): void; onGo(page: number): void; onZoom(value: string): void;
+  mode: number; onMode(mode: number): void; editable: boolean; saveStatus?: string;
+  onEdit(name: "undo" | "redo"): void; onSave(): void;
+  findOpen: boolean; onFind(): void; inverted: boolean; onInvert(): void; cleanCopy: boolean; onCleanCopy(): void;
+  download?: { href: string; name: string };
+}) {
+  const { text } = useTranslation();
+  const modesShown = useToolbarFits(560);
+  const modesNamed = useToolbarFits(900);
+  const historyShown = useToolbarFits(640);
+  const statusShown = useToolbarFits(760);
+  const zoomSteps = useToolbarFits(400);
+  const { ready, scale } = props;
+  const status = props.saveStatus === "idle" ? text("Saved", "已保存") : props.saveStatus === "saving" ? text("Saving…", "保存中…")
+    : props.saveStatus === "dirty" ? text("Unsaved changes", "有未保存的修改")
+      : props.saveStatus === "error" || props.saveStatus === "conflict" ? text("Save failed", "保存失败") : "";
+  return <>
+    <ToolbarButton icon={PanelLeft} label={text("Pages and outline", "页面和目录")} pressed={props.sidebar} onClick={props.onSidebar} />
+    <ToolbarSeparator />
+    <PageStepper page={props.page} total={props.total} disabled={!ready} onGo={(value) => { if (Number.isFinite(value)) props.onGo(value); }} />
+    <ToolbarSeparator />
+    <ZoomMenu percent={scale} disabled={!ready} compact={!zoomSteps}
+      onStep={(direction) => props.onZoom(String(direction > 0 ? Math.min(4, scale / 100 + 0.25) : Math.max(0.25, scale / 100 - 0.25)))}
+      onPick={props.onZoom}
+      choices={[
+        { value: "page-width", label: text("Fit width", "适合宽度") },
+        { value: "page-fit", label: text("Fit page", "适合页面") },
+        ...[50, 75, 100, 125, 150, 200].map((value, index) => ({ value: String(value / 100), label: `${value}%`, separated: index === 0 })),
+      ]} />
+    {props.editable && modesShown && <>
+      <ToolbarSeparator />
+      <ToolbarChoice label={text("Annotation mode", "批注模式")} value={props.mode} disabled={!ready} showLabels={modesNamed}
+        onChange={props.onMode} options={MODES.map((mode) => ({ value: mode.value, label: text(mode.en, mode.zh), icon: mode.icon }))} />
+    </>}
+    {props.editable && historyShown && <>
+      <ToolbarButton icon={Undo2} label={text("Undo", "撤销")} keys={platformKeys("⌘Z")} disabled={!ready} onClick={() => props.onEdit("undo")} />
+      <ToolbarButton icon={Redo2} label={text("Redo", "重做")} keys={platformKeys("⇧⌘Z")} disabled={!ready} onClick={() => props.onEdit("redo")} />
+    </>}
+    <ToolbarSpacer />
+    {props.editable && statusShown && status && <span role="status" className="shrink-0 whitespace-nowrap px-1 text-text-muted">{status}</span>}
+    <SearchToggle open={props.findOpen} onToggle={props.onFind} keys={platformKeys("⌘F")} />
+    <MoreMenu items={([
+      props.editable && !modesShown && MODES.map((mode) => ({ key: `mode-${mode.value}`, label: text(mode.en, mode.zh), icon: mode.icon,
+        checked: props.mode === mode.value, disabled: !ready, onSelect: () => props.onMode(mode.value) })),
+      props.editable && !historyShown && [
+        { key: "undo", label: text("Undo", "撤销"), icon: Undo2, disabled: !ready, onSelect: () => props.onEdit("undo"), separated: !modesShown },
+        { key: "redo", label: text("Redo", "重做"), icon: Redo2, disabled: !ready, onSelect: () => props.onEdit("redo") },
+      ],
+      props.editable && [{ key: "save", label: statusShown || !status ? text("Save now", "立即保存") : `${text("Save now", "立即保存")} · ${status}`,
+        icon: Save, disabled: !ready, onSelect: props.onSave, separated: true }],
+      [{ key: "invert", label: text("Dark pages", "反色阅读"), icon: Contrast, checked: props.inverted, onSelect: props.onInvert, separated: !props.editable }],
+      [{ key: "clean-copy", label: text("Copy without line breaks", "复制时去掉排版换行"), icon: WrapText, checked: props.cleanCopy, onSelect: props.onCleanCopy }],
+      props.download && [{ key: "download", label: text("Download PDF", "下载 PDF"), icon: Download, href: props.download.href, download: props.download.name, separated: true }],
+    ] as (MoreItem[] | false | undefined)[]).flatMap((group) => group || [])} />
+  </>;
 }
 
 function Thumbnail({ pdf, page, selected, onClick }: { pdf?: PDFDocumentProxy; page: number; selected: boolean; onClick(): void }) {

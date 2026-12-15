@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.state import attachments as att
-from openprogram.state import attachment_markers as lexicon
+from openprogram.state.messages import attachment_markers as lexicon
 from openprogram.state.store.session.files.session_log import SessionLog
 
 

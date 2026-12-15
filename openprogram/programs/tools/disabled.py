@@ -2,13 +2,13 @@
 
 The tool registry (``openprogram.programs.agent_tools``) and the file-tree
 route read this. The answer combines the user config
-(``openprogram.state.config``) with the names of the tool bundles that
+(``openprogram.state.user.config``) with the names of the tool bundles that
 register the tools, so it lives with them.
 """
 
 from __future__ import annotations
 
-from openprogram.state import config as user_config
+from openprogram.state.user import config as user_config
 
 
 def read_disabled_tools() -> set[str]:

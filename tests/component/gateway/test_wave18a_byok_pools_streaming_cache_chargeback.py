@@ -886,7 +886,7 @@ def test_wave18a_provider_pools_rest_api_ssrf_rbac_and_sdk_parity():
         sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=tok_ws_a, start=False)
         sdk._connection = _ASGINativeConn(tok_ws_a)  # type: ignore[assignment]
 
-        created = await sdk.create_provider_pool_deployment(
+        created = await sdk.provider_pools.add_deployment(
             scope_type="workspace",
             scope_id="ws-a",
             provider="openai",
@@ -903,26 +903,26 @@ def test_wave18a_provider_pools_rest_api_ssrf_rbac_and_sdk_parity():
         assert "sk-byok-super-secret" not in json.dumps(created)
         assert created["deployment"]["weight"] == 250
 
-        listed = await sdk.list_provider_pools()
+        listed = await sdk.provider_pools.list()
         assert listed["ok"] is True
         assert len(listed["deployments"]) == 1
         assert "sk-byok-super-secret" not in json.dumps(listed)
 
-        probed = await sdk.test_provider_pool_deployment("dep-sdk-1")
+        probed = await sdk.provider_pools.test_deployment("dep-sdk-1")
         assert probed["ok"] is True
         assert probed["secret_readable"] is True
         assert probed["url_valid"] is True
 
-        updated = await sdk.update_provider_pool_deployment("dep-sdk-1", weight=400, rpm_limit=300)
+        updated = await sdk.provider_pools.update_deployment("dep-sdk-1", weight=400, rpm_limit=300)
         assert updated["deployment"]["weight"] == 400
 
-        pol = await sdk.set_provider_pool_policy("workspace", "ws-a", "openai", byok_only=True)
+        pol = await sdk.provider_pools.set_policy("workspace", "ws-a", "openai", byok_only=True)
         assert pol["policy"]["byok_only"] is True
 
-        cb = await sdk.get_usage_chargeback(group_by="workspace")
+        cb = await sdk.usage.get_chargeback(group_by="workspace")
         assert cb["ok"] is True
 
-        deleted = await sdk.delete_provider_pool_deployment("dep-sdk-1", delete_secret=True)
+        deleted = await sdk.provider_pools.delete_deployment("dep-sdk-1", delete_secret=True)
         assert deleted["ok"] is True
 
     asyncio.run(_run_async_sdk())

@@ -202,7 +202,7 @@ def store(tmp_path, monkeypatch):
 
     store = SessionStore(tmp_path / "sessions")
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
-    monkeypatch.setattr("openprogram.runtime.context.model.Context.turn_store", staticmethod(lambda _sid: store))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.turn_store", lambda _sid: store)
     store.create_session("c", "main")
     prev = None
     for i in range(6):

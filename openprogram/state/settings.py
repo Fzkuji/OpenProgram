@@ -30,7 +30,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.state import config as user_config, preferences
+from openprogram.state.user import config as user_config, preferences
 from openprogram.state.sandbox import settings as sandbox_settings
 from openprogram.state.facts import setting_rules
 from openprogram.state.facts import model as model_facts
@@ -125,7 +125,7 @@ def _output_styles() -> list[str]:
     """Every discovered output style, ``default`` first. Best-effort: a
     broken discovery degrades to just ``default``."""
     try:
-        from openprogram.state.output_style import DEFAULT_STYLE, list_styles
+        from openprogram.state.user.output_style import DEFAULT_STYLE, list_styles
         names = sorted(n for n in list_styles() if n != DEFAULT_STYLE)
         return [DEFAULT_STYLE] + names
     except Exception:
@@ -134,7 +134,7 @@ def _output_styles() -> list[str]:
 
 def _update_channels() -> list[str]:
     """The channel names ``update.channel`` may take."""
-    from openprogram.state.update_channels import CHANNELS
+    from openprogram.state.user.update_channels import CHANNELS
     return sorted(CHANNELS)
 
 
@@ -221,6 +221,12 @@ def _validate_positive_decimal_optional(v: Any) -> Optional[str]:
 def _validate_memory_writer_trigger(v: Any) -> Optional[str]:
     if v not in {8_000, 16_000, 32_000}:
         return "must be one of 8000, 16000, 32000"
+    return None
+
+
+def _validate_memory_idle_minutes(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, int) or not 5 <= v <= 10_080:
+        return "must be a whole number of minutes from 5 to 10080 (7 days)"
     return None
 
 
@@ -583,10 +589,47 @@ SETTINGS: list[SettingSpec] = [
         help="Conversation tokens accumulated before a background write.",
     ),
     SettingSpec(
+        key="memory.writer.trigger", path=("memory", "writer", "trigger"),
+        group="Memory", label="Write trigger", widget="enum",
+        label_zh="写入时机",
+        apply=APPLY_LIVE, default="compaction",
+        choices=lambda: ["compaction", "tokens"],
+        help_zh="进行中的对话何时写入记忆。compaction：等到对话上下文被压缩时再写；"
+                "tokens：每积累到“写入频率”的量就写一次。无论哪种，对话闲置超过“闲置多久后写入”也会写。",
+        help="When a conversation in progress is written. compaction waits "
+             "until its context is compacted; tokens writes each time the "
+             "Write frequency amount gathers. A conversation left idle is "
+             "written after the idle delay either way.",
+    ),
+    SettingSpec(
+        key="memory.writer.idle_minutes",
+        path=("memory", "writer", "idle_minutes"),
+        group="Memory", label="Idle delay before writing", widget="number",
+        label_zh="闲置多久后写入",
+        help_zh="对话无人操作多少分钟后，把还没写入记忆的部分写进去。",
+        apply=APPLY_LIVE, default=360,
+        validate=_validate_memory_idle_minutes,
+        help="Minutes a conversation stays untouched before what it still "
+             "owes Memory is written.",
+    ),
+    SettingSpec(
+        key="memory.writer.imported_sessions",
+        path=("memory", "writer", "imported_sessions"),
+        group="Memory", label="Write imported conversations", widget="toggle",
+        label_zh="写入导入的对话",
+        help_zh="是否把从其他工具（Claude Code、Codex、Cursor 等）导入的对话内容也写入记忆。"
+                "关闭时只写在 OpenProgram 里说的话；导入的对话仍可作为对话阅读和搜索。",
+        apply=APPLY_LIVE, default=False,
+        help="Also write the turns imported from other tools' histories "
+             "(Claude Code, Codex, Cursor and others). Off, only what was "
+             "said in OpenProgram is written; imported conversations stay "
+             "readable and searchable as conversations.",
+    ),
+    SettingSpec(
         key="memory.organize.daily_tokens",
         path=("memory", "organize", "daily_tokens"),
         group="Memory", label="Daily organizing cap", widget="number",
-        apply=APPLY_LIVE, default=3_000_000,
+        apply=APPLY_LIVE, default=300_000,
         validate=_validate_memory_daily_tokens,
         help="Tokens each memory (personal, each project's, each Agent's) "
              "may spend organizing per day. Once one reaches it, its "
@@ -828,6 +871,33 @@ SETTINGS: list[SettingSpec] = [
                 "不支持归档的 CLI 和编辑器仅保留本地归档）。",
     ),
     SettingSpec(
+        key="harnesses.sync_sessions", path=("harnesses", "sync_sessions"),
+        group="Harnesses", label="Sync conversations from other apps", widget="toggle",
+        apply=APPLY_LIVE, default=True,
+        label_zh="同步其他应用里的对话",
+        help="Follow the conversations of Claude Code, Codex, Antigravity, Cursor, Hermes and DeepSeek "
+             "Harness on this machine and show them here as they are written. Off: nothing new comes in "
+             "and nothing here is archived after its app; conversations already synced stay, and "
+             "`openprogram sessions import` still imports by hand.",
+        help_zh="跟随本机 Claude Code、Codex、Antigravity、Cursor、Hermes、DeepSeek Harness 里的对话，"
+                "并在这里实时显示。关闭后不再同步新内容，也不再跟随这些应用归档；已同步的对话保留，"
+                "仍可用 `openprogram sessions import` 手动导入。",
+    ),
+    SettingSpec(
+        key="security.injection_keywords_escalate", path=("security", "injection_keywords_escalate"),
+        group="Security", label="Treat injection-like wording as suspicious", widget="toggle",
+        apply=APPLY_LIVE, default=False,
+        label_zh="把疑似注入的措辞当作可疑内容",
+        help="Off: a page or file whose text matches the prompt-injection wording list (\"you are now\", "
+             "\"new instructions:\", \"exfiltration\") gets a notice in front of it for the model, and "
+             "nothing else. On: the conversation is also marked suspicious from then on, and later "
+             "network calls and sends are reviewed or asked about. Secrets leaving, and external text "
+             "copied into an outbound call, are acted on either way.",
+        help_zh="关闭：网页或文件里的文字命中提示注入词表（“you are now”“new instructions:”“exfiltration”）时，"
+                "只在内容前加一条给模型看的提示。开启：对话从此还会被标记为可疑，之后的联网调用和发送会被审查或询问。"
+                "密钥外泄、外部文字被原样带进对外调用，这两种情况不受此开关影响，始终处理。",
+    ),
+    SettingSpec(
         key="privacy.redact_requests", path=("privacy", "redact_requests"),
         group="Models", label="Redact secrets in requests", widget="toggle",
         apply=APPLY_LIVE, default=False,
@@ -978,6 +1048,20 @@ SETTINGS: list[SettingSpec] = [
         default="auto", choices=lambda: ["auto", "bypass", "ask", "plan"],
         help="Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.",
         help_zh="当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。",
+    ),
+    SettingSpec(
+        key="tools.auto_mode_review", path=("tools", "auto_mode_review"),
+        group="Security", label="How Auto decides", widget="enum", apply=APPLY_LIVE,
+        label_zh="Auto 模式如何判定",
+        default="rules", choices=lambda: ["rules", "model"],
+        help="rules: fixed rules, no model call. Reads, edits inside the working directories and ordinary "
+             "commands run; a known-dangerous command (sudo, recursive delete, forced push, hard reset), "
+             "an edit outside the working directories, a destructive connected-service tool and a "
+             "send on your behalf ask you. model: the calls the rules do not settle are reviewed by "
+             "the conversation's model first, which costs a model call each.",
+        help_zh="rules：按固定规则判定，不调用模型。读取、工作目录内的编辑和普通命令直接运行；已知危险的命令"
+                "（sudo、递归删除、强制推送、硬重置）、工作目录外的编辑、破坏性的外部服务工具和代你发送会问你。"
+                "model：规则定不下来的调用先交给对话所用的模型审查，每次多一次模型调用。",
     ),
     SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",

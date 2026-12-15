@@ -135,7 +135,12 @@ def convert_to_llm(messages: list[Any]) -> list[dict[str, Any]]:
 
         elif role in ("user", "assistant", "toolResult"):
             if hasattr(m, "model_dump"):
-                result.append(m.model_dump())
+                dumped = m.model_dump()
+                # A dump leaves ``synthetic_note`` out, and the request is
+                # rebuilt from these dicts: keep the loop's own notes marked.
+                if getattr(m, "synthetic_note", False):
+                    dumped["synthetic_note"] = True
+                result.append(dumped)
             elif hasattr(m, "__dict__"):
                 result.append(dict(m.__dict__))
             else:

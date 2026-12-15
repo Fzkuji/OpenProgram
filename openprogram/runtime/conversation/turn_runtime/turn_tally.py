@@ -13,7 +13,7 @@ from openprogram.runtime.conversation.turn_runtime.continuation import (
     _ordered_block_from_content,
     _seed_continuation_cards,
 )
-from openprogram.state.reply_text import ReplyText
+from openprogram.state.messages.reply_text import ReplyText
 
 _log = logging.getLogger(__name__)
 

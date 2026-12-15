@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 
 class _FakeDB:
@@ -26,14 +25,14 @@ class _FakeDB:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, as_owner):
     import openprogram.runtime.context.session_database as _sdb
     monkeypatch.setattr(_sdb, "default_db", lambda: _FakeDB())
 
     app = FastAPI()
     from openprogram.interfaces.server.routes.files import export as _export
     _export.register(app)
-    return TestClient(app)
+    return as_owner(app)
 
 
 def test_markdown_is_the_default_format(client):

@@ -103,6 +103,16 @@ def _turn_notes(request: Any, view: Any) -> list[tuple[str, str, dict]]:
     return notes
 
 
+def _outside_notes(request: Any) -> str:
+    from openprogram.programs.tools.planning.goal import chat as goal_chat
+
+    try:
+        return goal_chat.outside_note(request.session_id, getattr(request, "branch_id", None))
+    except Exception:  # noqa: BLE001 - a Goal store that cannot be read sends no note
+        _log.warning("goal note not built for %s", request.session_id, exc_info=True)
+        return ""
+
+
 def _turn_finished(executions: Any, execution: Any) -> None:
     # A busy or unavailable Goal is retried until the notice lands.
     from openprogram.programs.tools.planning.goal import chat
@@ -210,6 +220,7 @@ def register() -> None:
     turn_hooks.register("verification_turn", OWNER, _Verification())
     turn_hooks.register("turn_prompt", OWNER, _turn_prompt)
     turn_hooks.register("turn_notes", OWNER, _turn_notes)
+    turn_hooks.register("outside_notes", OWNER, _outside_notes)
     turn_hooks.register("turn_finished", OWNER, _turn_finished)
     turn_hooks.register("execution_terminal", OWNER, _execution_terminal)
     turn_hooks.register("session_owner", OWNER, _session_owner)

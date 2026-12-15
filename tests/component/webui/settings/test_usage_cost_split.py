@@ -5,7 +5,7 @@ import time
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
@@ -28,7 +28,7 @@ def client(tmp_path, monkeypatch):
     app = FastAPI()
     from openprogram.interfaces.server.routes.settings import usage
     usage.register(app)
-    yield TestClient(app)
+    yield owner_client(app)
     ledger.close()
 
 

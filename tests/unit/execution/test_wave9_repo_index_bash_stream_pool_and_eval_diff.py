@@ -408,17 +408,17 @@ def test_wave9_sdk_and_cli_parity(monkeypatch, capsys):
     monkeypatch.setattr(sdk, "_connected", _fake_connected)
 
     async def _run_sdk():
-        await sdk.create_api_key("ci-key", role="developer", workspace_id="ws_1")
-        await sdk.list_api_keys(workspace_id="ws_1")
-        await sdk.revoke_api_key("key_1")
-        await sdk.verify_audit_chain()
-        await sdk.usage_workspaces(since=10.0)
-        await sdk.export_usage(fmt="csv")
-        await sdk.create_webhook("https://example.com/hook", event_types=["turn.completed"])
-        await sdk.create_trigger("gh-trigger", workflow_name="wf1", source="github", event_type="push")
-        await sdk.reload_config()
-        await sdk.diff_eval_runs("run_1", "run_2")
-        await sdk.run_eval_matrix("suite_1", [{"name": "v1"}], version=2)
+        await sdk.api_keys.create("ci-key", role="developer", workspace_id="ws_1")
+        await sdk.api_keys.list(workspace_id="ws_1")
+        await sdk.api_keys.revoke("key_1")
+        await sdk.audit.verify_chain()
+        await sdk.usage.list_workspaces(since=10.0)
+        await sdk.usage.export(fmt="csv")
+        await sdk.webhooks.create("https://example.com/hook", event_types=["turn.completed"])
+        await sdk.triggers.create("gh-trigger", workflow_name="wf1", source="github", event_type="push")
+        await sdk.system.reload_config()
+        await sdk.evals.runs.diff("run_1", "run_2")
+        await sdk.evals.suites.run_matrix("suite_1", [{"name": "v1"}], version=2)
 
     asyncio.run(_run_sdk())
     paths = [(m, p) for m, p, _ in calls]

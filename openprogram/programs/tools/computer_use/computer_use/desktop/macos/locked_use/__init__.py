@@ -75,7 +75,7 @@ def enabled() -> bool:
     if sys.platform != "darwin":
         return False
     try:
-        from openprogram.state.config import read_config
+        from openprogram.state.user.config import read_config
         return (read_config().get("computer_use") or {}).get("locked_use") is True
     except Exception:
         return False

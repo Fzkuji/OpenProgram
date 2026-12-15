@@ -109,9 +109,18 @@ def _make_3node_mesh(tmp_path: Path):
     return a, b, c, blocked_edges, offline_urls
 
 
+@pytest.fixture
+def _dlp_policy_removed():
+    """The policy is kept on disk and in the engine: neither is left to later tests."""
+    yield
+    get_dlp_engine().delete_policy(workspace_id="default")
+    reset_dlp_engine()
+
+
 def test_wave19d_mesh_fs_exec_handoff_daemon_and_sdk_e2e(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    _dlp_policy_removed: None,
 ) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(tmp_path))
@@ -368,12 +377,12 @@ def test_wave19d_mesh_fs_exec_handoff_daemon_and_sdk_e2e(
 
             sdk = AsyncOpenProgram(url=node_a.url, token="dummy")
             monkeypatch.setattr(sdk, "_connected", lambda: asyncio.sleep(0, result=_ASGIAdapter(cli_a, node_a.owner_hdr)))
-            sdk_stat = await sdk.mesh_node_file_op(id_b, "stat", project_id="proj-shared", path="src/app.py")
+            sdk_stat = await sdk.mesh.nodes.file_op(id_b, "stat", project_id="proj-shared", path="src/app.py")
             assert sdk_stat["exists"] is True
-            sdk_exec = await sdk.mesh_node_exec(id_b, project_id="proj-shared", command=[sys.executable, "-c", "print('sdk_exec')"])
+            sdk_exec = await sdk.mesh.nodes.exec(id_b, project_id="proj-shared", command=[sys.executable, "-c", "print('sdk_exec')"])
             assert "sdk_exec" in sdk_exec["job"]["stdout"]
-            assert (await sdk.mesh_get_exec_job(id_b, sdk_exec["job"]["job_id"]))["job_id"] == sdk_exec["job"]["job_id"]
-            handoffs = await sdk.mesh_list_handoffs(session_id="sess-handoff")
+            assert (await sdk.mesh.nodes.get_exec_job(id_b, sdk_exec["job"]["job_id"]))["job_id"] == sdk_exec["job"]["job_id"]
+            handoffs = await sdk.mesh.handoffs.list(session_id="sess-handoff")
             assert len(handoffs) >= 1 and handoffs[0]["to_node_id"] == id_b
             assert id_c != id_a
 

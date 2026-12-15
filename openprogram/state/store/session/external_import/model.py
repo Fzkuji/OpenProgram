@@ -33,14 +33,20 @@ AGENT_LABELS = {CLAUDE_CODE: "Claude Code", CODEX: "Codex", DEEPSEEK_HARNESS: "D
 @dataclass
 class Activity:
     """What a conversation being answered in its app is doing now: ``thinking`` (the model
-    is working) or ``tool`` (``tool`` names the one running), since when its turn began."""
+    is working), ``tool`` (``tool`` names the one running), or ``waiting`` (waiting on
+    background commands/timers listed in ``tasks``), since when its turn began."""
     state: str
     tool: Optional[str] = None
     since: Optional[float] = None
+    tasks: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"state": self.state, **({"tool": self.tool} if self.tool else {}),
-                **({"since": self.since} if self.since else {})}
+        return {
+            "state": self.state,
+            **({"tool": self.tool} if self.tool else {}),
+            **({"since": self.since} if self.since else {}),
+            **({"tasks": list(self.tasks)} if self.tasks else {}),
+        }
 
 
 @dataclass
@@ -51,6 +57,12 @@ class ToolBlock:
     result: Optional[str] = None
     is_error: bool = False
     timestamp: Optional[float] = None
+
+
+def text_fingerprint(timestamp: Optional[float], text: str) -> str:
+    """What a turn sent at ``timestamp`` with ``text`` is known by."""
+    key = f"{timestamp or 0:.3f}\0{text}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass
@@ -103,8 +115,7 @@ class Turn:
         """Stable identity of this turn, for detecting a grown source."""
         if self.source_fingerprint:
             return self.source_fingerprint
-        key = f"{self.timestamp or 0:.3f}\0{self.user_text}"
-        return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        return text_fingerprint(self.timestamp, self.user_text)
 
 
 @dataclass

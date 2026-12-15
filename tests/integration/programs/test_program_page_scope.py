@@ -101,6 +101,7 @@ def test_new_owner_page_scope_survives_old_interrupted_effect(tmp_path):
     data = _probe(tmp_path, 'old_recovery')
     assert data['listed_error'] is False, data
     assert 'Owned Page' in data['listed_text'], data
-    assert data['action_policy'] == ['auto', 'AUTO_CLASSIFY'], data
+    # Auto decides by its fixed rules (tools.auto_mode_review = rules, the default): the call runs.
+    assert data['action_policy'] == ['allow', 'AUTO_RULES'], data
     assert data['child_mode'] == data['inner_mode'] == 'auto'
     assert data['remaining_bindings'] == 0

@@ -17,7 +17,7 @@ from openprogram.runtime.conversation.turn_runtime.stream_tap import (
     make_stream_tap,
     utf16_length,
 )
-from openprogram.state.reply_text import reply_text
+from openprogram.state.messages.reply_text import reply_text
 from openprogram.state.store.session.session_store import SessionStore
 
 
@@ -56,7 +56,7 @@ def test_auth_store_company_keys_cached_and_invalidated_and_delete_cleans_all_ma
     store = AuthStore(root=tmp_path, carry_over=False)
     store.add_company_key("openai", "sk-company-1", label="k1")
 
-    import openprogram.state.private_files as pf
+    from openprogram.state.files import private as pf
     read_calls = {"n": 0}
     orig_read = pf._read_private_bytes
 

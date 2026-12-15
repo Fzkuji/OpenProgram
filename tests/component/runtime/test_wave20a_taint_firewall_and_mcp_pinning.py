@@ -50,6 +50,14 @@ from openprogram.state.safeguards.mcp_supply_chain import (
 from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
 
 
+@pytest.fixture(autouse=True)
+def _keywords_mark_suspicious(monkeypatch):
+    """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
+    from openprogram.runtime.context.prompt_assembly import taint as _taint
+
+    monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
+
+
 def _auth_state() -> OwnerAuthState:
     return OwnerAuthState.from_raw_token(
         bytes(range(32)),

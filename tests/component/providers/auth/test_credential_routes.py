@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests.support.owner_client import owner_client
 
 from openprogram.models.auth import selection
 from openprogram.models.auth.credential_provider import CredentialProvider, set_credential_provider_for_testing
@@ -38,7 +39,7 @@ def client(tmp_path, monkeypatch, request):
     set_credential_provider_for_testing(CredentialProvider(store=store))
     selection.forget_bindings()
     monkeypatch.setattr(credentials, "validate_credential", lambda *a, **k: _result(cr.VALID))
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     monkeypatch.setattr(user_config, "get_config_path", lambda: tmp_path / "config.json")
     # A checked key reads its balance and lists its models; never over the network here.
     from openprogram.models.listing import key_check
@@ -53,7 +54,7 @@ def client(tmp_path, monkeypatch, request):
     app.include_router(router)
     provider_credentials.register(app)
     provider_login.register(app)
-    with TestClient(app) as c:
+    with owner_client(app) as c:
         yield c, store
 
     set_store_for_testing(None)

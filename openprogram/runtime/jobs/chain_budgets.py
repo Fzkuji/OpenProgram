@@ -108,7 +108,7 @@ def config_limit(key: str, default: int) -> int:
     """``agent.<key>`` from config.json, falling back to ``default``.
     0 means "no limit" and is honoured as written."""
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         v = (user_config.read_config().get("agent") or {}).get(key)
         return max(0, int(v)) if v not in (None, "") else default
     except Exception:
@@ -118,7 +118,7 @@ def config_limit(key: str, default: int) -> int:
 def _explicit_config_limit(key: str) -> int | None:
     """Return ``agent.<key>`` when explicitly set in config.json, else None."""
     try:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
         v = (user_config.read_config().get("agent") or {}).get(key)
         return max(0, int(v)) if v not in (None, "") else None
     except Exception:

@@ -183,6 +183,8 @@ def test_mcp_cli_sends_bearer_only_to_the_verified_endpoint(monkeypatch):
 
     class Response:
         status = 200
+        # The client reads the type to tell JSON from streamed text.
+        headers = {"Content-Type": "application/json"}
 
         def __enter__(self):
             return self

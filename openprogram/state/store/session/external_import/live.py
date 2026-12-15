@@ -310,6 +310,20 @@ async def _watch(roots: list[Path], wake: asyncio.Event, stop: asyncio.Event) ->
             await bridge
 
 
+#: How often the loop reads the setting again while the sync is turned off.
+PAUSED_SECONDS = 5.0
+
+
+def sync_enabled() -> bool:
+    """Settings → Harnesses → Sync conversations from other apps (on unless turned off)."""
+    try:
+        from openprogram.state.user.config import read_config_value
+        stored = read_config_value("harnesses")
+        return not (isinstance(stored, dict) and stored.get("sync_sessions") is False)
+    except Exception:  # noqa: BLE001 - settings unreadable: the sync goes on as before
+        return True
+
+
 async def run(stop: asyncio.Event, notify: Callable[[], None],
               on_activity: Callable[[dict[str, dict]], None] = lambda _: None,
               follower: Optional[Follower] = None,
@@ -342,6 +356,17 @@ async def run(stop: asyncio.Event, notify: Callable[[], None],
                         break
                     except asyncio.TimeoutError:
                         pass
+            if not sync_enabled():
+                # Turned off in Settings: nothing is read until it is turned on again.
+                if watcher is not None:
+                    watcher.cancel()
+                    watcher, roots = None, []
+                last_full = 0.0
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=PAUSED_SECONDS)
+                    break
+                except asyncio.TimeoutError:
+                    continue
             now = time.monotonic()
             everything = now - last_full >= RECONCILE_SECONDS
             if everything:

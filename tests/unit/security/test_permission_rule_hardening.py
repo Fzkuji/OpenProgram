@@ -105,7 +105,7 @@ def _isolate_optional_layers(monkeypatch):
         "openprogram.runtime.conversation.session_settings.session_config.load_session_run_config",
         lambda _sid: SessionRunConfig(),
     )
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
 
 
 def test_load_merged_rules_raises_on_malformed_project_rules(

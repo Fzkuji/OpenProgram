@@ -17,7 +17,7 @@ _log = logging.getLogger(__name__)
 # The cancellation primitive lives below the runtime (the host collects
 # commands with it too). Agent method code and installed Program packages
 # keep importing these two names from the call state they run in.
-from openprogram.host.cancellation import CancelledError, check_cancelled  # noqa: E402,F401 -- public call-state names
+from openprogram.host.cancellation import Cancelled, check_cancelled  # noqa: E402,F401 -- public call-state names
 
 # Runtime shared across the call chain via ContextVar.
 # Entry-point functions auto-create a runtime; child functions inherit it.
@@ -90,7 +90,7 @@ _RUNTIME_PARAMS = {"runtime", "exec_runtime", "review_runtime"}
 
 
 # Pre-invocation hooks — called at the top of every Agent method wrapper
-# BEFORE the user function runs. Any hook can raise (typically CancelledError)
+# BEFORE the user function runs. Any hook can raise (typically Cancelled)
 # to abort the call; the exception propagates to the caller unchanged.
 _pre_invocation_hooks: list[Callable] = []
 
@@ -99,7 +99,7 @@ def add_pre_invocation_hook(hook: Callable) -> None:
     """Register a hook called at the top of every Agent method invocation.
 
     The hook takes no arguments. It may raise to abort the call (e.g. a
-    webui stop button raising CancelledError).
+    webui stop button raising Cancelled).
     """
     if hook not in _pre_invocation_hooks:
         _pre_invocation_hooks.append(hook)
@@ -114,7 +114,7 @@ def remove_pre_invocation_hook(hook: Callable) -> None:
 
 
 def _run_pre_invocation_hooks() -> None:
-    """Run all registered hooks. Exceptions (including CancelledError) propagate."""
+    """Run all registered hooks. Exceptions (including Cancelled) propagate."""
     for hook in list(_pre_invocation_hooks):
         hook()
 

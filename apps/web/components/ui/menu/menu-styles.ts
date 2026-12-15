@@ -135,8 +135,9 @@ export function itemCls(active: boolean, danger = false): string {
     // 的槽），不再左移——图标和文字一样留官方的 6px 行内边距。
     "menu-row flex min-h-(--ui-button-h-sm) shrink-0 cursor-pointer items-center gap-1.5 rounded-md " +
     "px-1.5 py-1 text-fs-base transition-colors duration-75 " +
-    "[&>svg:first-child]:size-4 [&>:first-child:has(>svg:only-child)>svg]:size-4 " +
-    "[&>:first-child:has(>:only-child>svg:only-child)>*>svg]:size-4 ";
+    // 同样的匹配不用 :has() 写：:has() 让每次页面改动都多一轮样式重算。
+    "[&>svg:first-child]:size-4 [&>:first-child>svg:only-child]:size-4 " +
+    "[&>:first-child>:only-child>svg:only-child]:size-4 ";
   if (danger) {
     return (
       base +

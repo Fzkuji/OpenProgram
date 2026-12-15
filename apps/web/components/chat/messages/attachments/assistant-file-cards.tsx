@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { FilePathContextMenu, type FileMenuProject } from "@/components/files/file-path-menu";
 import { MediaPlayer } from "@/components/files/preview/media-player";
-import type { ParsedAttachment } from "./user-attachments";
+import type { ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
 import { ArchiveSummary, HtmlThumbnail, OfficeFirstPage, PdfFirstPage, TextHead, type PreviewInfo } from "./file-card-previews";
 import styles from "./assistant-file-cards.module.css";
 

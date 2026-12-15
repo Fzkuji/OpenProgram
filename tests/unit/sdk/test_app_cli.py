@@ -7,7 +7,7 @@ from typing import Any, Literal, Optional, Union
 
 import pytest
 
-from openprogram import App, CancelledError, check_cancelled
+from openprogram import App, Cancelled, check_cancelled
 from openprogram.host.cancellation import set_cancellation_check
 from openprogram.interfaces.sdk import App as LegacyApp
 from openprogram.runtime.agent.tool_schema import callable_to_tool_spec
@@ -261,7 +261,7 @@ def test_cooperative_cancellation_returns_130() -> None:
         return "done"
 
     def _cancel_immediately() -> None:
-        raise CancelledError("stopped")
+        raise Cancelled("stopped")
 
     out = io.StringIO()
     err = io.StringIO()
@@ -297,7 +297,7 @@ def test_top_level_app_alias_and_lazy_import() -> None:
 
     assert App is LegacyApp
     assert "App" in openprogram.__all__
-    assert openprogram._LAZY["App"] == ("openprogram.interfaces.sdk.app", "App")
+    assert openprogram._LAZY["App"] == ("openprogram.interfaces.app", "App")
 
 
 def test_human_render_callback_and_list_of_dicts_table() -> None:

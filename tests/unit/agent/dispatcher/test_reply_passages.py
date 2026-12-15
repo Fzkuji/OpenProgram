@@ -31,7 +31,7 @@ from openprogram.programs._host.runtime import function
 from openprogram.runtime.agent.turns import request as agent_turn_request
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.runtime.conversation import turn_runtime as D
-from openprogram.state.reply_text import ReplyText, reply_text, stream_text
+from openprogram.state.messages.reply_text import ReplyText, reply_text, stream_text
 
 
 def _model() -> Model:

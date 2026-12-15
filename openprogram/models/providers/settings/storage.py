@@ -3,7 +3,7 @@
 All reads and writes against ``~/.openprogram/config.json``'s ``providers``
 sub-tree, plus the small helpers that resolve per-provider API keys and
 base URLs from the same store. Config IO delegates to the canonical
-reader/writer in ``openprogram.state.config`` (one read policy, one 0o600 write
+reader/writer in ``openprogram.state.user.config`` (one read policy, one 0o600 write
 path); the raw migration-free section read lives in ``config_read`` —
 the registry loader uses that one so a reload never re-enters the spec
 migration below.
@@ -47,7 +47,7 @@ _cache_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 
 def _read_providers_cfg() -> dict[str, dict[str, Any]]:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     providers = user_config.read_config().get("providers", {})
     # Migrate legacy configs from ANY reader, not just the settings UI:
     #   * why any-reader — a headless agent user with a legacy config never
@@ -63,7 +63,7 @@ def _read_providers_cfg() -> dict[str, dict[str, Any]]:
 
 
 def _write_providers_cfg(providers_cfg: dict[str, dict[str, Any]]) -> None:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     user_config.update_config(lambda cfg: cfg.__setitem__("providers", providers_cfg))
     # Every mutation of ``providers.<p>.models`` (toggle enable/disable, custom-
     # model add/remove, fetch replace, migration backfill) routes through here.
@@ -78,7 +78,7 @@ def _write_providers_cfg(providers_cfg: dict[str, dict[str, Any]]) -> None:
 
 def _update_providers_cfg(mutator: Callable[[dict[str, Any]], Any]) -> Any:
     """Mutate the current providers subtree inside config.json's shared lock."""
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     result: Any = None
 
@@ -207,7 +207,7 @@ def _run_spec_migration_once(providers: dict[str, dict[str, Any]]) -> None:
         _spec_migration_done = True
     if not (changed or repaired):
         return
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
 
     persisted: dict[str, dict[str, Any]] = {}
 
@@ -234,7 +234,7 @@ def _run_spec_migration_once(providers: dict[str, dict[str, Any]]) -> None:
 
 
 def _spec_migration_version() -> int:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     try:
         return int(user_config.read_config().get("spec_migration_version", 0) or 0)
     except Exception:
@@ -242,7 +242,7 @@ def _spec_migration_version() -> int:
 
 
 def _bump_spec_migration_version() -> None:
-    from openprogram.state import config as user_config
+    from openprogram.state.user import config as user_config
     user_config.update_config(
         lambda cfg: cfg.__setitem__("spec_migration_version", _SPEC_MIGRATION_VERSION)
     )
@@ -647,7 +647,7 @@ def delete_custom_provider(provider_id: str) -> dict[str, Any]:
     """
     pid = (provider_id or "").strip().lower()
     with _cache_lock:
-        from openprogram.state import config as user_config
+        from openprogram.state.user import config as user_config
 
         result: dict[str, Any] = {}
 

@@ -3,7 +3,7 @@
 // Pure helpers and types for the sessions list: title/label formatting,
 // placeholder detection, the LegacyConv shape, wsSend.
 
-import { parseAttachments } from "@/components/chat/messages/attachments/user-attachments";
+import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 
 export function wsSend(payload: unknown): boolean {
@@ -30,6 +30,8 @@ export interface LegacyConv {
   /** The app a synced conversation came from (`codex`, `claude-code`,
    *  `deepseek-harness`); OpenProgram's own have none. */
   source?: string | null;
+  /** The outside agent it was brought in from, synced or imported by hand. */
+  origin?: string | null;
   account_id?: string | null;
   preview?: string | null;
   pinned?: boolean;

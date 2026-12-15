@@ -1,5 +1,7 @@
 "use client";
 
+import { ListTree } from "lucide-react";
+import { PreviewToolbar, ToolbarButton, ToolbarSeparator, ToolbarSpacer } from "./toolbar/preview-toolbar";
 import { useState, type ReactNode } from "react";
 import { sectionKey } from "@/lib/format-utils/obsidian-document";
 import { useTranslation } from "@/lib/i18n";
@@ -66,27 +68,21 @@ export function DocumentOutlineBar({
 
   return (
     <div className={`${previewStyles.controls} flex flex-col`}>
-      <div className={previewStyles.subtoolbar}>
+      <PreviewToolbar label={text("Document controls", "文档控制")}>
         {extraLeft}
-        {extraLeft && showOutline ? <span className={previewStyles.sep} aria-hidden="true" /> : null}
+        {extraLeft && showOutline ? <ToolbarSeparator /> : null}
         {showOutline ? (
-          <button
-            type="button"
-            aria-expanded={outlineOpen}
-            aria-pressed={outlineOpen}
-            onClick={() => setOutlineOpen((v) => !v)}
-          >
-            {text("Outline", "大纲")} ({headings.length})
-          </button>
+          <ToolbarButton icon={ListTree} label={`${text("Outline", "大纲")} (${headings.length})`} showLabel
+            pressed={outlineOpen} onClick={() => setOutlineOpen((v) => !v)} />
         ) : null}
-        <span className="flex-1" />
+        <ToolbarSpacer />
         {readMinutes !== undefined && showOutline ? (
           <span className={previewStyles.meta}>
             {text(`~${readMinutes} min read`, `约 ${readMinutes} 分钟阅读`)}
           </span>
         ) : null}
         {extraRight}
-      </div>
+      </PreviewToolbar>
       {showOutline && outlineOpen ? (
         <nav
           className="max-h-52 overflow-auto border-b border-(--border-subtle) bg-(--bg-secondary) px-3 py-2"

@@ -47,6 +47,7 @@ from openprogram.state.audit_chain import reset_audit_chain_store
 from openprogram.state.backend_adapter import LocalSQLiteStateAdapter
 from openprogram.state.mesh_state import (
     ALL_PEER_PERMISSIONS,
+    DEFAULT_PEER_PERMISSIONS,
     MeshStateStore,
     reset_mesh_state_store,
 )
@@ -154,10 +155,14 @@ def test_wave23b_live_cdp_browser_driver_and_security_guards(monkeypatch: pytest
 
     recorded: list[tuple[str, dict[str, Any]]] = []
     cookies_state = [{"name": "sid", "value": "cookie_val_1"}]
+    # The page the browser shows: the driver reads location.href back, and exports
+    # only that page's cookies.
+    page = {"url": "https://example.org/login"}
 
     def _cdp_transport(method: str, params: dict[str, Any]) -> dict[str, Any]:
         recorded.append((method, dict(params)))
         if method == "Page.navigate":
+            page["url"] = str(params.get("url") or page["url"])
             return {"frameId": "frame-1"}
         if method == "Page.captureScreenshot":
             return {"data": base64.b64encode(_PNG_1X1).decode("ascii")}
@@ -190,6 +195,8 @@ def test_wave23b_live_cdp_browser_driver_and_security_guards(monkeypatch: pytest
                 cookies_state.append({"name": c["name"], "value": c["value"]})
             return {}
         if method == "Runtime.evaluate":
+            if params.get("expression") == "location.href":
+                return {"result": {"type": "string", "value": page["url"]}}
             return {"result": {"type": "string", "value": "eval_ok"}}
         return {}
 
@@ -328,6 +335,9 @@ def test_wave23b_cross_mesh_remote_visual_dispatch_http_and_e2ee_relay(tmp_path:
     asyncio.run(_pair())
     nid_a = st_a.get_identity().node_id
     nid_b = st_b.get_identity().node_id
+    # Joining records only the default permissions for the remote; A's owner
+    # allows visual sessions on B explicitly.
+    st_a.update_peer_permissions(nid_b, [*DEFAULT_PEER_PERMISSIONS, "visual_control"])
 
     # 1. HTTP RemoteMeshVisualDriver via VisualSessionManager
     mgr_a = VisualSessionManager(

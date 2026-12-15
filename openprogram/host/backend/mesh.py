@@ -12,17 +12,19 @@ import secrets
 import shlex
 import threading
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import quote, urlsplit
 import uuid
-
-import httpx
 
 from openprogram.host.backend.base import Backend, RunResult, running_on
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
 from openprogram.state.trace_context import current_traceparent
+
+if TYPE_CHECKING:
+    # Loaded on a mesh request: the Programs load this module and must not load an HTTP client.
+    import httpx
 
 _MAX_MESH_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB response cap
 _METADATA_NETS = (
@@ -324,6 +326,8 @@ class MeshExecutionBackend(Backend):
         is_idempotent = upper_method in {"GET", "HEAD", "OPTIONS"}
 
         def _try_http(route: str) -> tuple[int, dict[str, Any]]:
+            import httpx
+
             class _BorrowedTransport(httpx.BaseTransport):
                 def __init__(self, inner: httpx.BaseTransport) -> None:
                     self._inner = inner

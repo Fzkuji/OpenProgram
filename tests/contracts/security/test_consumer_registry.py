@@ -64,6 +64,12 @@ EXPECTED_CONSUMERS = {
     "webui.model_listing.configured",
     "runtime.local_probe",
     "computer_use.osworld",
+    "a2a.remote_agent",
+    "a2a.push_notification",
+    "mcp.oauth.refresh",
+    "mcp.oauth21.cimd",
+    "runtime.webhooks.outbound",
+    "forge.api",
 }
 
 EXPECTED_FIXED_ORIGINS = {

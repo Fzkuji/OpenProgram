@@ -11,16 +11,14 @@ import os
 from pathlib import Path
 import secrets
 import socket
-import ssl
 import threading
 import time
 from typing import Any, Callable
 import uuid
 
-import httpcore
 import httpx
 
-from openprogram.host.security.safe_http_network import DecisionNetworkBackend
+from openprogram.host.security.safe_http import proxy_resolves, safe_client
 from openprogram.host.security.url_policy import (
     URLPolicyError,
     URLTrustClass,
@@ -116,6 +114,8 @@ def validate_webhook_url(url: str, *, allow_private_urls: bool = False) -> str:
             trust_class=trust,
             allowed_methods=frozenset({"POST"}),
             resolver=(lambda host, port: ["127.0.0.1"]) if allow_private_urls else resolve_all,
+            # Delivery goes through the managed client: decide as it will.
+            proxy_resolves=not allow_private_urls and proxy_resolves("runtime.webhooks.outbound", url),
         )
     except URLPolicyError as exc:
         raise ValueError(f"webhook url rejected ({exc}): {url}") from exc
@@ -482,21 +482,15 @@ def _default_post(
                 url,
                 trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
                 allowed_schemes=frozenset({"http", "https"}),
+                allowed_methods=frozenset({"POST"}),
+                proxy_resolves=proxy_resolves("runtime.webhooks.outbound", url),
             )
-            hdrs = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
-            timeout_ext = {"connect": timeout_s, "read": timeout_s, "write": timeout_s, "pool": timeout_s}
-            with httpcore.ConnectionPool(
-                network_backend=DecisionNetworkBackend(decision),
-                ssl_context=ssl.create_default_context(),
-            ) as pool:
-                resp = pool.request(
-                    "POST",
-                    decision.normalized_url.encode("utf-8"),
-                    headers=hdrs,
-                    content=body,
-                    extensions={"timeout": timeout_ext},
-                )
-                code = int(resp.status)
+            # A webhooks:write caller chose this URL: the managed client dials only
+            # public addresses, checked again per request, and follows no redirect.
+            # Only the status is read.
+            with safe_client("runtime.webhooks.outbound", timeout=timeout_s) as client:
+                with client.stream("POST", decision.normalized_url, headers=headers, content=body) as resp:
+                    code = int(resp.status_code)
     except Exception as exc:
         return 0, f"{type(exc).__name__}: {exc}"
     if 300 <= code < 400:

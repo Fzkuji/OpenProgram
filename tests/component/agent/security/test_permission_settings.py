@@ -213,7 +213,7 @@ def test_antigravity_external_permission_preset_in_set_permission(permissions, m
 
 
 def test_config_cache_and_session_extra_fields(tmp_path, monkeypatch):
-    from openprogram.state import config as cfg_mod
+    from openprogram.state.user import config as cfg_mod
     from openprogram.state.store.session.session_store import SessionStore
 
     cfg_path = tmp_path / "config.json"

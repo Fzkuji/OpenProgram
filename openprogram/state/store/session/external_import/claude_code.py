@@ -37,12 +37,15 @@ from typing import Any, Iterator, Optional
 
 from . import _fast_json
 
-from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn
-from .sanitize import clean_user_text, is_command
+from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn, text_fingerprint
+from .sanitize import clean_user_text, identity_text, is_command, shown_user_text
 from .timeparse import fallback_title, last_message_time, parse_timestamp
 
 _TITLE_MARKER = re.compile(rb'"(?:custom-title|ai-title|summary|relocated)"')
 _CHUNK = 8 << 20
+#: Raised when what a message shows changes (``sanitize.clean_user_text``): a scan kept
+#: from before holds a first message read the old way, and is made again.
+_CLEANER = 2
 
 
 def default_home() -> Path:
@@ -224,9 +227,11 @@ def summarize(path: Path, scan: Optional[dict[str, Any]] = None) -> Optional[Can
     try:
         stat = path.stat()
         if (scan.get("inode") != stat.st_ino
-                or int(scan.get("offset") or 0) > stat.st_size):
+                or int(scan.get("offset") or 0) > stat.st_size
+                or scan.get("cleaner") != _CLEANER):
             scan.clear()
-            scan.update(inode=stat.st_ino, offset=0, titles={}, cwd=None, first_user="")
+            scan.update(inode=stat.st_ino, offset=0, titles={}, cwd=None, first_user="",
+                        cleaner=_CLEANER)
         offset = int(scan["offset"])
         with open(path, "rb") as fh:
             fh.seek(offset)
@@ -279,11 +284,12 @@ def _user_text(content: Any) -> str:
     return _user_message(content)[0]
 
 
-def _user_message(content: Any) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
+def _user_message(content: Any, clean=clean_user_text) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
     """(The typed text of a user record, with ``[image]`` where a picture sat;
-    the pictures: base64 bytes, mime type and that placeholder)."""
+    the pictures: base64 bytes, mime type and that placeholder). ``clean`` takes
+    the host's additions out of each piece of text."""
     if isinstance(content, str):
-        return clean_user_text(content), []
+        return clean(content), []
     if not isinstance(content, list):
         return "", []
     parts: list[str] = []
@@ -292,7 +298,7 @@ def _user_message(content: Any) -> tuple[str, list[tuple[str, str, Optional[str]
         if not isinstance(block, dict):
             continue
         if block.get("type") == "text":
-            cleaned = clean_user_text(block.get("text") or "")
+            cleaned = clean(block.get("text") or "")
             if cleaned:
                 parts.append(cleaned)
         elif block.get("type") == "image":
@@ -386,16 +392,23 @@ class _Fold:
                         if tool is not None:
                             tool.result = _result_text(block.get("content"))
                             tool.is_error = bool(block.get("is_error"))
-            text, images = _user_message(content)
-            if text.startswith(INTERRUPTED):
+            # Whether the record is a turn, and which, goes by the text the first cleaner
+            # left (``identity_text``): a turn synced before is found again by it, however
+            # much more of the host's additions is taken out of what the message shows.
+            known, images = _user_message(content, identity_text)
+            if known.startswith(INTERRUPTED):
                 # Claude Code's note that a Stop ended the turn: not a message of the person's.
                 if turn is not None and ts:
                     turn.ended_at = ts
                 return
-            if text:
+            if known:
                 raw = content if isinstance(content, str) else ""
+                # A message that was the host's alone began the reply after it: it keeps
+                # its place, shown as a short note of what it was.
+                text = _user_message(content)[0] or shown_user_text(known) or known
                 turn = Turn(user_text=text, timestamp=ts, ended_at=ts,
-                            command=is_command(raw), images=images)
+                            command=is_command(raw), images=images,
+                            source_fingerprint=None if text == known else text_fingerprint(ts, known))
                 # Known by its message until an answer comes (an engine sends that uuid itself).
                 turn.turn_id = str(record.get("uuid") or "") or None
                 self.pending.clear()

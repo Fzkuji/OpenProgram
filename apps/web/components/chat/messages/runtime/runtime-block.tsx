@@ -353,7 +353,7 @@ export function RuntimeBlock({
   );
 
   const body = tree ? (
-    <TreeStep node={tree} defaultKidsOpen sessionId={sessionId || undefined} />
+    <TreeStep node={tree} defaultKidsOpen sessionId={sessionId || undefined} ended={!running} />
   ) : (
     <StepRow
       icon="function"

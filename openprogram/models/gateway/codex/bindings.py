@@ -1,7 +1,7 @@
 """Upgrade a shared native Codex gateway connection to independent App and CLI settings."""
 from __future__ import annotations
 
-from openprogram.state.config import update_config
+from openprogram.state.user.config import update_config
 
 from .. import stash
 from ..agent_accounts import KEY

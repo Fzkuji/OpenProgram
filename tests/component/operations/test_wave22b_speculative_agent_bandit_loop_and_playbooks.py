@@ -580,7 +580,7 @@ def test_wave22b_speculative_solve_tool_playbooks_api_sdk_parity_and_postgres_dd
 
             sdk = AsyncOpenProgram(url="http://127.0.0.1:18100", token=auth.token)
             sdk._connected = lambda: asyncio.sleep(0, result=_JsonConn())  # type: ignore[method-assign]
-            s_res = await sdk.run_speculative_agent_search(
+            s_res = await sdk.executions.speculative.run_agent(
                 "Implement thread-safe LRU cache",
                 n_branches=2,
                 candidate_models=["m-fast", "m-pro"],
@@ -589,23 +589,23 @@ def test_wave22b_speculative_solve_tool_playbooks_api_sdk_parity_and_postgres_dd
             )
             sid = s_res["run"]["search_id"]
             assert s_res["run"]["status"] == "completed"
-            distilled = await sdk.distill_playbook(search_id=sid)
+            distilled = await sdk.playbooks.distill(search_id=sid)
             pb_id = distilled["playbook"]["playbook_id"]
-            got = await sdk.get_playbook(pb_id)
+            got = await sdk.playbooks.get(pb_id)
             assert got["playbook"]["playbook_id"] == pb_id
             assert "# " in got["skill_markdown"]
-            prom = await sdk.promote_playbook(
+            prom = await sdk.playbooks.promote(
                 pb_id,
                 baseline_passed=[False] * 8 + [True] * 2,
                 candidate_passed=[True] * 10,
                 require_improvement=True,
             )
             assert prom["promoted"] is True
-            exe = await sdk.record_playbook_execution(pb_id, outcome="success", score=0.98, cost_usd=0.01, latency_ms=120.0)
+            exe = await sdk.playbooks.record_execution(pb_id, outcome="success", score=0.98, cost_usd=0.01, latency_ms=120.0)
             assert exe["execution"]["outcome"] == "success"
-            tel = await sdk.playbook_telemetry(pb_id)
+            tel = await sdk.playbooks.get_telemetry(pb_id)
             assert tel["success_count"] == 1
-            hits = await sdk.list_playbooks(status="promoted", query="LRU cache")
+            hits = await sdk.playbooks.list(status="promoted", query="LRU cache")
             assert any(h["playbook_id"] == pb_id for h in hits)
             return pb_id
 
@@ -637,10 +637,10 @@ def test_wave22b_speculative_solve_tool_playbooks_api_sdk_parity_and_postgres_dd
         sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth.token)
         sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_SyncJsonConn())  # type: ignore[method-assign]
         try:
-            assert any(p["playbook_id"] == pb_id for p in sync_sdk.list_playbooks(status="promoted"))
-            tel_sync = sync_sdk.playbook_telemetry(pb_id)
+            assert any(p["playbook_id"] == pb_id for p in sync_sdk.playbooks.list(status="promoted"))
+            tel_sync = sync_sdk.playbooks.get_telemetry(pb_id)
             assert tel_sync["playbook_id"] == pb_id
-            del_res = sync_sdk.delete_playbook(pb_id)
+            del_res = sync_sdk.playbooks.delete(pb_id)
             assert del_res["deleted"] is True
         finally:
             sync_sdk.close()

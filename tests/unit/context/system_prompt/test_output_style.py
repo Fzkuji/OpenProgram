@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from openprogram.state import output_style as os_mod
+from openprogram.state.user import output_style as os_mod
 from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
 
 
@@ -74,19 +74,19 @@ def test_empty_file_is_not_registered(tmp_path):
 
 
 def test_active_style_defaults_when_unset():
-    with patch("openprogram.state.config.read_config", return_value={}):
+    with patch("openprogram.state.user.config.read_config", return_value={}):
         assert os_mod.get_active_style() == "default"
 
 
 def test_active_style_reads_config():
     cfg = {"agent": {"output_style": "concise"}}
-    with patch("openprogram.state.config.read_config", return_value=cfg):
+    with patch("openprogram.state.user.config.read_config", return_value=cfg):
         assert os_mod.get_active_style() == "concise"
 
 
 def test_blank_config_value_falls_back_to_default():
     cfg = {"agent": {"output_style": "  "}}
-    with patch("openprogram.state.config.read_config", return_value=cfg):
+    with patch("openprogram.state.user.config.read_config", return_value=cfg):
         assert os_mod.get_active_style() == "default"
 
 

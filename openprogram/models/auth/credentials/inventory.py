@@ -35,7 +35,7 @@ SECRET_INVENTORY = (
         "config_api_keys",
         "config.json",
         ("api_keys",),
-        "openprogram.state.config.write_config",
+        "openprogram.state.user.config.write_config",
         "persistent",
         "redact_default",
         "clear_field",

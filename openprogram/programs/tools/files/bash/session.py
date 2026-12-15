@@ -121,7 +121,7 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
     stopped with it, as a foreground command would be; a session the agent
     already left in the background keeps running.
     """
-    from openprogram.host.cancellation import CancelledError, check_cancelled, on_cancel
+    from openprogram.host.cancellation import Cancelled, check_cancelled, on_cancel
 
     buffer = HeadTailBuffer()
     dropped = 0
@@ -157,7 +157,7 @@ def collect(store: ProcessStore, process_id: str, yield_ms: int, started: float,
             while True:
                 try:
                     check_cancelled()
-                except CancelledError:
+                except Cancelled:
                     if not stop_on_cancel:
                         raise
                     control(store, process_id, "stop")

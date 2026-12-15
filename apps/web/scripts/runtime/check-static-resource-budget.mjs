@@ -21,6 +21,14 @@ const ON_DEMAND_CHUNKS = [
     signature: /sporeCompaction/,
     budget: 460 * 1024,
   },
+  {
+    // @sparkjsdev/spark, the Gaussian-splat renderer: one prebuilt module
+    // with its WebAssembly decoder inlined as base64 (about 2.4 MB of its
+    // 2.7 MB), imported only when a model preview opens a splat file.
+    name: "@sparkjsdev/spark",
+    signature: /SparkRenderer/,
+    budget: 960 * 1024,
+  },
 ];
 const GZIP_MINIMUM_SIZE = 500;
 

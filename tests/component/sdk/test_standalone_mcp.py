@@ -689,3 +689,41 @@ def test_build_remote_tool_does_not_register_globally() -> None:
         _meta={"ui": {"visibility": ["app"]}},
     )
     assert build_remote_tool(fake_client, app_only) is None
+
+
+def test_connect_takes_a_server_given_inline_without_any_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A command list, a dict or a URL names a server for this connection only."""
+    from openprogram.extensions.mcp import config
+    from openprogram.extensions.mcp.standalone import _normalize_servers
+    from openprogram.mcp import connect
+
+    home = _setup_clean_home(monkeypatch, tmp_path)
+    pid_file = tmp_path / "inline_mcp.pid"
+    wrapper = _pid_wrapper_script(tmp_path, pid_file)
+
+    with connect([sys.executable, str(wrapper)], only="*search_papers") as tools:
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert [tool.name.split("__", 1)[1] for tool in tools] == ["search_papers"]
+    assert _wait_pid_exited(pid), f"inline stdio subprocess {pid} leaked on exit"
+    # Nothing was configured, recorded or pinned for it.
+    assert not (home / ".openprogram").exists()
+
+    local, remote, named, configured = _normalize_servers((
+        {"command": "npx", "args": ["-y", "server-memory"], "env": {"A": "1"}},
+        "https://mcp.example.com/mcp",
+        {"name": "docs", "url": "https://docs.example.com/sse", "type": "sse"},
+        "github",
+    ))
+    assert (local.type, local.command, local.env, local.name) == (
+        config.LOCAL, ["npx", "-y", "server-memory"], {"A": "1"}, "npx")
+    assert (remote.type, remote.url, remote.name) == (config.HTTP, "https://mcp.example.com/mcp",
+                                                     "mcp-example-com")
+    assert (named.type, named.name) == (config.SSE, "docs")
+    assert configured == "github"
+    with pytest.raises(ValueError, match="command list"):
+        _normalize_servers((42,))
+    with pytest.raises(ValueError, match="non-empty command"):
+        _normalize_servers(({"command": []},))

@@ -136,7 +136,7 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
     detail = row.get("error_detail")
     error_detail = detail if detail is not None else (row.get("content") if failed else None)
     if failed and (not detail or row.get("content") == detail):
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         content = reply_text(blocks)
     else:
         content = row.get("content") or ""

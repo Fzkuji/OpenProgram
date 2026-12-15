@@ -446,8 +446,11 @@ def _exec_system_prompt(inline: str, tools: Optional[list]) -> str:
     try:
         from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
         from openprogram.runtime.agent.engine_link import default_agent_profile
+        from openprogram.state.standalone import is_standalone_run
 
-        profile = dict(default_agent_profile())
+        # A script's Agent is not the host's main Agent: it takes none of
+        # that Agent's saved settings.
+        profile = {"id": "main"} if is_standalone_run() else dict(default_agent_profile())
         if inline:
             profile["system_prompt"] = inline
         else:
@@ -657,20 +660,21 @@ async def _invoke_adapted_executor(
     is the wrong calling convention. Plain Python callable tools disable that
     fallback so signature/argument mismatches raise ``TypeError`` directly.
     """
+    from openprogram.runtime.agent.tool_schema import cancel_parameter
+
     kwargs = dict(args or {})
     extra = {}
     sig = None
     try:
         sig = inspect.signature(_exec)
-        params = sig.parameters
     except (TypeError, ValueError):
-        params = {}
-    if "signal" in params:
-        extra["signal"] = signal
-        kwargs["signal"] = signal
-    elif "cancel" in params:
-        extra["cancel"] = signal
-        kwargs["cancel"] = signal
+        pass
+    # The parameter annotated as the cancel event, or an unannotated one named
+    # signal or cancel: ``signal: str`` is the model's argument, not replaced.
+    cancel_name = cancel_parameter(_exec) if sig is not None else None
+    if cancel_name is not None:
+        extra[cancel_name] = signal
+        kwargs[cancel_name] = signal
 
     use_kwargs = True
     if sig is not None:
@@ -683,14 +687,12 @@ async def _invoke_adapted_executor(
             try:
                 sig.bind(**kwargs)
             except TypeError as exc:
-                from openprogram.runtime.agent.tool_schema import _CALLABLE_EXCLUDED_PARAMS
-
                 fn_name = getattr(_exec, "__name__", repr(_exec))
                 public_sig = sig.replace(
                     parameters=[
                         p
                         for k, p in sig.parameters.items()
-                        if k not in _CALLABLE_EXCLUDED_PARAMS
+                        if k != cancel_name
                     ]
                 )
                 raise TypeError(

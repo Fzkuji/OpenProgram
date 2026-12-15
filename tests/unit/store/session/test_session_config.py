@@ -50,7 +50,7 @@ def test_skill_allowed_tools_round_trip(tmp_db: SessionDB) -> None:
 
 
 def test_permission_from_config_defaults_to_auto(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     empty = SessionRunConfig()
     assert permission_from_config(empty) == "auto"
     assert permission_from_config(empty, default=None) == "auto"
@@ -139,6 +139,12 @@ def _set_sandbox_payload(monkeypatch, tmp_db, cmd):
 
 
 def test_set_sandbox_false_persists_on_existing_session(tmp_db, monkeypatch) -> None:
+    from openprogram.host import sandbox
+    from openprogram.state.sandbox.settings import MODE_OFF
+
+    # The product default turns the sandbox on where a backend exists; this
+    # installation configured it off.
+    monkeypatch.setattr(sandbox, "_config_section", lambda: {"mode": MODE_OFF})
     tmp_db.create_session("s1", "main")
     sent, frames = _set_sandbox_payload(
         monkeypatch, tmp_db, {"session_id": "s1", "sandbox_enabled": False},

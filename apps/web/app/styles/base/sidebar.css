@@ -51,11 +51,11 @@ html[data-sidebar-closed] #sidebar :is(.rail-open-only, .rail-row > .sidebar-nav
   opacity: 0;
   transition: none;
 }
-/* Out of reach before hydration, as `inert` keeps them once the sidebar
-   has mounted (use-resizable-rail.ts). This is the first paint, not a
+/* Out of reach before hydration, as `data-rail-hidden` keeps them once the
+   sidebar has mounted (use-resizable-rail.ts). This is the first paint, not a
    move. */
 html[data-sidebar-closed] #sidebar .rail-open-only {
-  interactivity: inert;
+  content-visibility: hidden;
 }
 html[data-sidebar-closed] #sidebar .rail-header {
   padding-right: calc((var(--rail-collapsed-w) - 4 * var(--spacing) - var(--ui-list-h)) / 2);

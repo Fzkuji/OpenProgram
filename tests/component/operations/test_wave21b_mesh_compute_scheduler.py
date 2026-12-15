@@ -564,9 +564,9 @@ def test_wave21b_rest_security_and_sdk_v2_parity(tmp_path: Path):
         sync_sdk = OpenProgram(url="http://127.0.0.1:18100", token=auth_state.token)
         sync_sdk._client._connected = lambda: asyncio.sleep(0, result=_Conn())  # type: ignore[method-assign]
         try:
-            assert len(sync_sdk.mesh_compute_inventory()) >= 4
-            sdec = sync_sdk.mesh_compute_schedule({"os": "darwin", "required_tools": ["xcode"]}, reserve=False)
+            assert len(sync_sdk.mesh.compute.get_inventory()) >= 4
+            sdec = sync_sdk.mesh.compute.schedule({"os": "darwin", "required_tools": ["xcode"]}, reserve=False)
             assert sdec["decision"]["node_id"] == nodes["studio"]
-            assert any(n["node_id"] == nodes["gpu"] for n in sync_sdk.mesh_inference_nodes())
+            assert any(n["node_id"] == nodes["gpu"] for n in sync_sdk.mesh.inference.list_nodes())
         finally:
             sync_sdk.close()

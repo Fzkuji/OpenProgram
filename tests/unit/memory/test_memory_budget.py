@@ -50,11 +50,11 @@ def test_each_memory_has_its_own_budget(tmp_path):
     assert now < budget.next_day(now) <= now + 86400
 
 
-def test_zero_turns_the_cap_off_and_the_default_is_three_million(tmp_path):
+def test_zero_turns_the_cap_off_and_the_default_is_three_hundred_thousand(tmp_path):
     now = time.time()
     _history(tmp_path, (now - 60, "organize", 50_000_000))
     assert not budget.organize_capped(tmp_path, now=now, config=_cap(0))
-    assert budget.daily_limit({}) == budget.DEFAULT_DAILY_TOKENS == 3_000_000
+    assert budget.daily_limit({}) == budget.DEFAULT_DAILY_TOKENS == 300_000
     assert budget.organize_capped(tmp_path, now=now, config={})
     assert not budget.organize_capped(tmp_path / "none", now=now, config={})
 

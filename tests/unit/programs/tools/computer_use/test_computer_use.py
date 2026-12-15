@@ -413,7 +413,7 @@ def test_opening_a_site_in_the_built_in_browser_asks_nothing_and_an_upload_does(
 def test_refused_apps_are_refused_before_launch_whether_or_not_running(monkeypatch, launch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as macos
     from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"computer_use": {"refused_apps": ["com.apple.Passwords"]}})
     computer = macos.MacComputer()
     launched = []
@@ -506,9 +506,9 @@ def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_s
 def test_password_fields_are_refused_only_when_the_owner_turns_that_on(monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import refuse_password_field
     from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     refuse_password_field("typing")
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"computer_use": {"refuse_password_fields": True}})
     with pytest.raises(Refused, match="computer_use.refuse_password_fields"):
         refuse_password_field("typing")
@@ -714,7 +714,7 @@ def test_the_mention_menu_lists_running_regular_apps_but_not_refused_ones(monkey
     apps = [_App("Notes", "com.apple.Notes", 11), _App("Calculator", "com.apple.calculator", 12),
             _App("Passwords", "com.apple.Passwords", 13), _App("Dock helper", "com.apple.dock.extra", 14, policy=1),
             _App("Me", "com.example.me", os.getpid())]
-    monkeypatch.setattr("openprogram.state.config.read_config",
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
                         lambda: {"computer_use": {"refused_apps": ["com.apple.Passwords"]}})
     monkeypatch.setattr(mac_frameworks, "_appkit", lambda: _AppKit)
     monkeypatch.setattr(mac_processes, "running_applications", lambda appkit: apps)

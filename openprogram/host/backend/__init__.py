@@ -152,16 +152,16 @@ def _docker_backend(machine, session_id: str | None) -> Backend:
     common_kw = dict(
         network=bool(conn.get("network", True)),
         hardened=bool(conn.get("hardened", False)),
-        memory_mb=conn.get("memory_mb"),
-        cpus=conn.get("cpus"),
+        memory_mb=conn.get("memory_mb", None),
+        cpus=conn.get("cpus", None),
         read_only=bool(conn.get("read_only", False)),
-        tmpfs_mb=conn.get("tmpfs_mb"),
-        allowed_domains=conn.get("allowed_domains"),
+        tmpfs_mb=conn.get("tmpfs_mb", None),
+        allowed_domains=conn.get("allowed_domains", None),
         publish_ports=ports,
-        egress_proxy_url=conn.get("egress_proxy_url"),
-        workspace_id=conn.get("workspace_id"),
-        org_id=conn.get("org_id"),
-        project_id=conn.get("project_id"),
+        egress_proxy_url=conn.get("egress_proxy_url", None),
+        workspace_id=conn.get("workspace_id", None),
+        org_id=conn.get("org_id", None),
+        project_id=conn.get("project_id", None),
         use_warm_pool=bool(conn.get("use_warm_pool", False)),
     )
     if not session_id:
@@ -186,9 +186,9 @@ def _remote_sandbox_backend(machine, session_id: str | None) -> Backend:
         machine_id=str(getattr(machine, "id", None) or "remote_sandbox"),
         timeout_s=float(conn.get("timeout_s") or 30.0),
         allow_private=bool(conn.get("allow_private", False)),
-        workspace_id=conn.get("workspace_id"),
-        org_id=conn.get("org_id"),
-        project_id=conn.get("project_id"),
+        workspace_id=conn.get("workspace_id", None),
+        org_id=conn.get("org_id", None),
+        project_id=conn.get("project_id", None),
         inject_vault_secrets=bool(conn.get("inject_vault_secrets", True)),
     )
 

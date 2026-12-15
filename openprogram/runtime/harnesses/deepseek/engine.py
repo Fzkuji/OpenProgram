@@ -360,12 +360,12 @@ class DshTurn:
             return None
 
     def _prompt_text(self, note: Optional[str], *, strip_images: bool = False) -> str:
-        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         raw_text = format_for_outside(self.req.user_text or "", strip_images=strip_images)
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        text = render_outside_input(self.req, raw_text)
+        text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         return f"{note}\n\n{text}" if note else text
 
     def _prompt(self, server: AppServer, note: Optional[str]) -> list[dict]:
@@ -479,7 +479,7 @@ class DshTurn:
                 self._remember_seen(seen=False, holds=getattr(self.req, "user_msg_id", None))
             if marked:
                 handoff.leave_running(marked)
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _remember_seen(self, *, seen: bool = True, holds: Optional[str] = None) -> None:
@@ -577,9 +577,12 @@ class DshTurn:
         tool = str(call.get("title") or card.get("tool") or "tool")
         arguments = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else _loads(card.get("input"))
         kind = str(call.get("kind") or "")
-        from openprogram.runtime.harnesses.permissions import evaluate_harness_permission
+        from openprogram.runtime.harnesses.permissions import (
+            allowed_now, current_request, evaluate_harness_permission,
+        )
+        # The mode chosen now: one changed while the turn runs decides this request.
         verdict, _reason = evaluate_harness_permission(
-            self.req, tool=tool, arguments=arguments, kind=kind,
+            current_request(self.req), tool=tool, arguments=arguments, kind=kind,
         )
         if verdict == "allow":
             self.server.respond(message["id"], allow)
@@ -597,6 +600,7 @@ class DshTurn:
             allowed_scopes=("once",), risk_level="high" if kind == "execute" else "medium",
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
+            allowed_now=allowed_now(self.req, tool=tool, arguments=arguments, kind=kind),
         )
         if decision.allowed:
             self.server.respond(message["id"], allow)

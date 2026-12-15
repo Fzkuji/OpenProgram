@@ -10,7 +10,7 @@ def owner_open() -> bool:
     from openprogram.runtime.permissions.authority import owner_principal_id
     from openprogram.runtime.permissions.identity import check_in
     from openprogram.state.authority import normalize_authority
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
 
     request = get_turn_request()
     if request is None or check_in(request):

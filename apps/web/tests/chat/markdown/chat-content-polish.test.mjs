@@ -77,20 +77,34 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
 
   const colorCss = readWeb("app/styles/design/color.css");
 
-  assert.match(colorCss, /--md-code-ink:\s*light-dark\(/);
-  assert.match(colorCss, /--md-code-bg:\s*light-dark\(/);
-  assert.match(colorCss, /--md-link:\s*light-dark\(/);
+  assert.match(colorCss, /--md-code-ink:\s*light-dark\(#2457b8,\s*#8ab4f8\);/);
+  assert.match(colorCss, /--md-code-bg:\s*light-dark\(rgba\(37,\s*99,\s*235,\s*0\.025\),\s*rgba\(100,\s*158,\s*255,\s*0\.14\)\);/);
+  assert.match(colorCss, /--md-link:\s*light-dark\(#2457b8,\s*#8ab4f8\);/);
+  assert.match(colorCss, /--md-quote-border:\s*light-dark\(rgba\(37,\s*99,\s*235,\s*0\.42\),\s*rgba\(138,\s*180,\s*248,\s*0\.45\)\);/);
+  assert.match(colorCss, /--hl-comment:\s*light-dark\(#4a7c59,\s*#6a9955\);/);
 
   assert.match(fontStacks, /export const DEFAULT_FONT:\s*FontKey\s*=\s*"system";/);
-  assert.match(typeCss, /--font-sans:[^;]*-apple-system/);
-  assert.match(typeCss, /--font-sans:[^;]*'PingFang SC'/);
-  assert.match(typeCss, /--font-mono:[^;]*'Geist Mono Variable'/);
-  assert.match(tailwindCss, /--font-sans:[^;]*-apple-system/);
-  assert.match(tailwindCss, /--font-sans:[^;]*"PingFang SC"/);
-  assert.match(tailwindCss, /--font-mono:[^;]*"Geist Mono Variable"/);
+  assert.match(typeCss, /--font-sans:\s*-apple-system,[^;]*'PingFang SC'/);
+  assert.match(typeCss, /--font-mono:[^;]*'Google Sans Code/);
+  assert.match(tailwindCss, /--font-sans:\s*-apple-system,[^;]*"PingFang SC"/);
+  assert.match(tailwindCss, /--font-mono:[^;]*"Google Sans Code/);
+  assert.match(bubbles, /font-feature-settings:\s*"zero" 0;/);
   assert.match(documentCss, /html\[data-tabular-nums="on"\]/);
   assert.doesNotMatch(documentCss, /html:not\(\[data-tabular-nums="off"\]\)/);
   assert.match(documentCss, /font-optical-sizing:\s*auto;/);
+  assert.doesNotMatch(documentCss, /"wdth"\s*92/);
+  assert.match(typeCss, /--fw-chat:\s*430;/);
+  assert.match(bubbles, /:is\(html\[data-font="system"\],\s*html:not\(\[data-font\]\)\)\s*\.message\.assistant \.message-content\s*\{\s*font-weight:\s*var\(--fw-chat\);\s*\}/);
+  assert.match(bubbles, /html\[data-font="google-sans"\]\s*\.message\.assistant \.message-content\s*\{[^}]*font-variation-settings:\s*"ROND" 0,\s*"slnt" 0,\s*"wdth" 92;/s);
+
+  const headingRule = bubbles.match(/\.message-content :is\(h1, h2, h3, h4, h5, h6\)\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(headingRule, /font-weight:\s*600;/);
+  assert.match(bubbles, /\.message-content h1\s*\{[^}]*font-size:\s*var\(--fs-title\);/s);
+  assert.match(bubbles, /\.message-content h2\s*\{[^}]*font-size:\s*var\(--fs-md\);/s);
+  assert.match(bubbles, /\.message-content :is\(h3, h4\)\s*\{[^}]*font-size:\s*var\(--fs-chat\);/s);
+
+  const quoteRule = bubbles.match(/\.message-content blockquote\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(quoteRule, /border-left:\s*3px solid var\(--md-quote-border\);/);
 
   const userRowRule = bubbles.match(/\.message\.user\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(userRowRule, /align-items:\s*flex-end;/);
@@ -99,18 +113,22 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   assert.match(userCardRule, /width:\s*fit-content;/);
   assert.match(userCardRule, /max-width:\s*75%;/);
 
+  const assistantRule = bubbles.match(/\.message\.assistant\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(assistantRule, /--reply-gap:\s*14px;/);
   assert.match(
     bubbles,
-    /\.message\.assistant \.message-content\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--text-bright\)\s*78%,\s*var\(--text-primary\)\);[^}]*line-height:\s*1\.6;/s,
+    /\.message\.assistant \.message-content\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--text-bright\)\s*78%,\s*var\(--text-primary\)\);[^}]*line-height:\s*1\.5;/s,
   );
-  assert.match(bubbles, /\.message-content ul ul\s*\{\s*list-style:\s*disc;\s*\}/);
+  const listRule = bubbles.match(/\.message-content ul,\s*\.message-content ol\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(listRule, /padding-left:\s*20px;/);
+  assert.match(bubbles, /\.message-content ul ul\s*\{\s*list-style-type:\s*disc;\s*\}/);
   assert.match(bubbles, /\.message-content a\[href\][^{]*\{\s*[^}]*color:\s*var\(--md-link\);[^}]*text-decoration-color:\s*transparent;/s);
   assert.match(bubbles, /\.message-content \.md-rendered\s*\{\s*display:\s*grid;/);
 
   const codeCardRule = bubbles.match(/\.md-rendered \.md-code\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(codeCardRule, /border-radius:\s*var\(--radius-xl\);/);
+  assert.match(codeCardRule, /border-radius:\s*var\(--radius-lg\);/);
   const codePreRule = bubbles.match(/\.md-rendered \.md-code pre\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(codePreRule, /font-size:\s*var\(--fs-xs\);/);
+  assert.match(codePreRule, /font-size:\s*var\(--fs-chat\);/);
   assert.match(codePreRule, /white-space:\s*pre;/);
   assert.match(codePreRule, /word-break:\s*normal;/);
   assert.match(bubbles, /\.md-rendered \.md-code\[data-wrap="true"\] pre\s*\{[^}]*white-space:\s*pre-wrap;/s);
@@ -118,14 +136,19 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   const tableRule = bubbles.match(/\.message-content \.md-table\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(tableRule, /overflow-x:\s*auto;/);
   const tableElRule = bubbles.match(/\.message-content table\s*\{([^}]*)\}/)?.[1] ?? "";
-  assert.match(tableElRule, /font-size:\s*var\(--fs-xs\);/);
+  assert.match(tableElRule, /font-size:\s*var\(--fs-chat\);/);
+  const tableCodeRule = bubbles.match(/\.message-content :is\(th, td\) code\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(tableCodeRule, /overflow-wrap:\s*normal;/);
+  assert.doesNotMatch(tableCodeRule, /(?:background|box-shadow|color):/);
 
   const inlineCodeRule = bubbles.match(/\.message-content code\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.doesNotMatch(inlineCodeRule, /--accent-red/);
+  assert.match(inlineCodeRule, /font-family:\s*inherit;/);
   assert.match(inlineCodeRule, /color:\s*var\(--md-code-ink\);/);
   assert.match(inlineCodeRule, /background:\s*var\(--md-code-bg\);/);
   assert.match(inlineCodeRule, /border:\s*0;/);
-  assert.match(inlineCodeRule, /font-size:\s*0\.875em;/);
+  assert.match(inlineCodeRule, /border-radius:\s*var\(--radius-xs\);/);
+  assert.match(inlineCodeRule, /font-size:\s*1em;/);
 
   const toggleRule = execution.match(/\.tl-toggle\s*\{([^}]*)\}/)?.[1] ?? "";
   assert.match(toggleRule, /font-size:\s*var\(--fs-chat\);/);
@@ -150,7 +173,9 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
 
   assert.doesNotMatch(fileLinks, /var\(--accent\)/);
   assert.match(fileLinks, /text-decoration-color:\s*transparent;/);
+  assert.match(fileLinks, /a\.md-file-link code\s*\{\s*color:\s*var\(--md-link\);\s*background:\s*transparent;/);
   assert.match(syntax, /\.hljs-name,\s*\.hljs-tag\b/);
+  assert.match(syntax, /\.hljs-comment,\s*\.hljs-quote,\s*\.hljs-meta\s*\{\s*color:\s*var\(--hl-comment\);\s*font-style:\s*normal;/);
 
   for (const theme of ["light", "beige-light", "custom-light", "vivid-light"]) {
     const css = readWeb(`app/styles/themes/${theme}.css`);

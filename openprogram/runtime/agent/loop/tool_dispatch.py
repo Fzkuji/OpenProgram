@@ -649,7 +649,7 @@ def _take_call_arguments(tools: Any, tool: Any, args: Any) -> Any:
 def _apply_call_arguments(tools: Any, tool: Any, call: ToolCall, occurrence_id: str) -> tuple[dict | None, str]:
     """Apply the carried arguments a call has (the task tools'
     ``task_progress``). Returns the effect for its card
-    (``state.task_blocks``) and a note the model reads in the result when
+    (``state.messages.task_blocks``) and a note the model reads in the result when
     one was not applied. Each is applied once per ``occurrence_id``, not
     per call id: some providers give the calls of every response the same
     ids (Gemini's ``call_<index>_<name>``)."""

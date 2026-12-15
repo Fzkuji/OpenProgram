@@ -11,7 +11,7 @@ from openprogram.runtime.conversation.turn_runtime.continuation import (
     _seed_continuation_cards,
 )
 from openprogram.runtime.agent.turns.request import TurnRequest
-from openprogram.state.reply_text import ReplyText, reply_text
+from openprogram.state.messages.reply_text import ReplyText, reply_text
 from openprogram.models.providers.types import AgentTool, AgentToolResult
 from openprogram.models.providers.types import (
     AssistantMessage,

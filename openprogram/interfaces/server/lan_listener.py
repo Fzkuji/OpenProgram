@@ -24,18 +24,30 @@ _app: Any = None
 _server: Any = None
 _task: Optional[asyncio.Task] = None
 _origin: str = ""
-_lock = asyncio.Lock()
+_lock: Optional[asyncio.Lock] = None
+_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _loop_lock() -> asyncio.Lock:
+    """The lock for the running event loop. An asyncio lock belongs to one
+    loop; an app started again in the same process runs on a new one, and a
+    lock its old loop left held would refuse every later start and stop."""
+    global _lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _lock is None or _lock_loop is not loop:
+        _lock, _lock_loop = asyncio.Lock(), loop
+    return _lock
 
 
 def configured() -> bool:
     """Whether Same Wi-Fi is switched on in the config."""
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     web = read_config().get("web") or {}
     return bool(isinstance(web, dict) and web.get("lan"))
 
 
 def remember(on: bool) -> None:
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def mutate(cfg: dict) -> None:
         web = cfg.get("web") if isinstance(cfg.get("web"), dict) else {}
@@ -62,11 +74,12 @@ async def _stop_locked(auth) -> None:
     global _server, _task, _origin
     if _server is not None:
         _server.should_exit = True
-    if _task is not None:
+    if _task is not None and _task.get_loop() is asyncio.get_running_loop():
         try:
             await asyncio.wait_for(asyncio.shield(_task), timeout=3)
         except Exception:
             _task.cancel()
+    # A task of a loop that has ended is gone with it: nothing is left to wait for.
     if _origin and auth is not None:
         auth.allow_origins(removed=[_origin])
     _server, _task, _origin = None, None, ""
@@ -83,7 +96,7 @@ async def apply(auth, app: Any = None) -> str:
         _app = app
     from openprogram.host.security import remote_access as ways
     want = configured()
-    async with _lock:
+    async with _loop_lock():
         address = await asyncio.to_thread(ways.lan_address) if want else None
         wanted_origin = f"http://{address}:{auth.port}" if address else ""
         if origin() and origin() == wanted_origin:
@@ -113,7 +126,7 @@ async def apply(auth, app: Any = None) -> str:
 
 
 async def stop(auth) -> None:
-    async with _lock:
+    async with _loop_lock():
         await _stop_locked(auth)
 
 

@@ -447,4 +447,5 @@ if test -n "$tag"; then
   "$python" -B "$updates_tool" release-page --tag "$tag"
   publish_site
   printf 'released %s as %s\n' "$short_main" "$tag"
+  printf 'X release post draft: .venv/bin/python scripts/publishing/draft_x_release_post.py %s --intent-url\n' "$tag"
 fi

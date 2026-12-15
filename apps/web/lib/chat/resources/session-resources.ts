@@ -31,8 +31,10 @@ export type SessionResource = {
   title: string;
   target: string;
   status: string;
-  source: "web" | "usage" | "browser" | "terminal" | "application" | "process";
+  source: "web" | "usage" | "browser" | "terminal" | "application" | "process" | "pinned";
   sourceId: string;
+  /** A pinned workbench or file: the project its path is in. */
+  projectId?: string;
   terminalGeneration?: string;
   applicationId?: string;
   applicationInstanceId?: string;
@@ -54,6 +56,7 @@ export type SessionResource = {
 };
 
 export type BackendResource = {
+  project_id?: string;
   application_id?: string;
   application_instance_id?: string;
   application_digest?: string;
@@ -285,6 +288,12 @@ export function normalizeBackendResource(item: BackendResource, scopeSessionId: 
     applicationId: item.application_id, applicationInstanceId: item.application_instance_id,
     applicationDigest: item.application_digest,
   };
+  // A workbench or file the person added to the conversation by hand.
+  if (item.source === "pinned") return {
+    id: `pinned:${item.id}`, sourceId: item.id, source: "pinned", kind: item.kind,
+    sessionId: item.session_id, scopeSessionId, conversationSessionId: scopeSessionId,
+    title: item.title, target: item.target, status: item.status, projectId: item.project_id,
+  };
   if (item.source !== "usage") return null;
   return {
     id: `${item.source}:${item.id}`,
@@ -392,7 +401,7 @@ export function resourceIsUnavailable(row: SessionResource): boolean {
 /** Panel order. A row's kind comes from what reported it: ``web`` for a Page,
  *  ``desktop`` for what a call operates on this computer, ``machine`` for
  *  what it operates on another machine. */
-const RESOURCE_KIND_ORDER = ["web", "desktop", "machine", "terminal", "application", "other"];
+const RESOURCE_KIND_ORDER = ["workbench", "web", "file", "desktop", "machine", "terminal", "application", "other"];
 
 /** The backend projects one Page once per branch that used it; the list shows
  *  the Page once, preferring the viewed branch's row, then the newest. */
@@ -684,13 +693,16 @@ export function completeResourceSnapshot(sessionId: string, result: { ok: boolea
   });
 }
 
-export function sessionResourceView(sessionId: string | null): {
+export type ResourceViewState = Pick<BrowserResourceState, "rows" | "snapshotComplete" | "snapshotFailed" | "connected" | "viewedBranch">;
+
+/** A conversation's resources as the store holds them. A component passes
+ *  the slices it subscribed to, so a memoizing compiler sees what it reads. */
+export function sessionResourceView(sessionId: string | null, state: ResourceViewState = useBrowserResourceStore.getState()): {
   rows: SessionResource[];
   loaded: boolean;
   unavailable: boolean;
   currentBranchId: string | null;
 } {
-  const state = useBrowserResourceStore.getState();
   if (!sessionId) {
     return {
       rows: [],

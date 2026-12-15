@@ -58,6 +58,11 @@ MOMENTS: dict[str, str] = {
         "system prompt of a turn that does not own its conversation (a "
         "background check-in)."
     ),
+    "outside_notes": (
+        "(request) -> text or ''. A note sent with the message of a turn that "
+        "runs in an outside agent (Claude Code, Codex), which gets none of the "
+        "notes or tools of OpenProgram's own loop."
+    ),
     "turn_notes": (
         "(request, view) -> [(note id, text, fields)]. Notes sent beside the "
         "message of the conversation's own turn, decided from what its "
@@ -95,6 +100,13 @@ MOMENTS: dict[str, str] = {
     "execution_released": (
         "(session_id, execution_id) -> None. Whatever a run kept is "
         "released, however it ended; a failing handler is logged and the "
+        "next one still runs."
+    ),
+    # ── the conversation moved ─────────────────────────────────────────
+    "conversation_moved": (
+        "(session_id) -> None. The selected line of the conversation moved "
+        "without a turn (a rewind, or its undo or redo); what follows the "
+        "line is put in step with it. A failing handler is logged and the "
         "next one still runs."
     ),
     # ── a worker restart ───────────────────────────────────────────────
@@ -142,6 +154,17 @@ SINGLE = frozenset({
 
 _handlers: dict[str, dict[str, Any]] = {moment: {} for moment in MOMENTS}
 _lock = RLock()
+
+
+def conversation_moved(session_id: str) -> None:
+    """Tell what follows a conversation's line that the line moved."""
+    import logging
+    for handler in handlers("conversation_moved"):
+        try:
+            handler(session_id)
+        except Exception:  # noqa: BLE001 - the move itself is committed
+            logging.getLogger(__name__).warning(
+                "conversation_moved handler failed for %s", session_id, exc_info=True)
 
 
 def register(moment: str, owner: str, handler: Any) -> None:

@@ -42,13 +42,13 @@ def _available(agent_id: str) -> bool:
 
 
 def _backup(desktop_id: str) -> dict[str, Any] | None:
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     value = ((read_config().get("harnesses") or {}).get(desktop_id) or {}).get("follow_cli_backup")
     return value if isinstance(value, dict) and value.get("source") in {"native", "openprogram"} else None
 
 
 def _save_backup(desktop_id: str, value: dict[str, Any] | None) -> None:
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
 
     def update(cfg: dict) -> None:
         harnesses = cfg.setdefault("harnesses", {})

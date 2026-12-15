@@ -643,7 +643,10 @@ export function renderSessionMessages(conv: LegacyConv): void {
   }
   const chatContainer = document.getElementById("chatMessages");
   if (chatContainer) {
-    const isRunning = conv.status === "running" || conv.run_active;
+    // The store's run state, which already refused a stale snapshot: a load
+    // built while the turn ran, arriving after it ended, must not leave Edit
+    // and Retry disabled.
+    const isRunning = Boolean(conv.id && useSessionStore.getState().runningTasks[String(conv.id)]);
     chatContainer.setAttribute("data-run-active", isRunning ? "true" : "false");
   }
 

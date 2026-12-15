@@ -26,7 +26,7 @@ def _normalize_rules_dict(raw: dict | None) -> dict[str, list[str]]:
 
 
 def _global_rules() -> dict[str, list[str]]:
-    from openprogram.state.config import read_config
+    from openprogram.state.user.config import read_config
     cfg = read_config() or {}
     tools_cfg = cfg.get("tools") if isinstance(cfg, dict) else None
     raw = tools_cfg.get("permission_rules") if isinstance(tools_cfg, dict) else None
@@ -34,7 +34,7 @@ def _global_rules() -> dict[str, list[str]]:
 
 
 def _save_global_rules(rules: dict[str, list[str]]) -> dict[str, list[str]]:
-    from openprogram.state.config import update_config
+    from openprogram.state.user.config import update_config
     clean = _normalize_rules_dict(rules)
 
     def _mutate(cfg: dict) -> None:

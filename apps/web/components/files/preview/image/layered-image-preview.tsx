@@ -1,12 +1,12 @@
 "use client";
 
+import { PageStepper } from "../toolbar/preview-toolbar";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 
 import { PreviewReadError, readPreviewBytes } from "@/lib/documents/read-preview-bytes";
 import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 import { ImageZoomShell } from "./image-zoom-shell";
-import previewStyles from "../preview.module.css";
 
 const MAX_PIXELS = 16_000_000;
 
@@ -191,11 +191,7 @@ export function LayeredImagePreview({ sourceUrl, path, hideDownload = false }: {
       : text(`TIFF page ${pageIndex + 1}`, `TIFF 第 ${pageIndex + 1} 页`);
 
   const extraToolbar = data.tiff && data.pageCount > 1 ? (
-    <span className="inline-flex shrink-0 items-center gap-0.5">
-      <button type="button" disabled={pageIndex <= 0} aria-label={text("Previous page", "上一页")} onClick={() => switchPage(pageIndex - 1)}>‹</button>
-      <span className={previewStyles.meta}>{pageIndex + 1} / {data.pageCount}</span>
-      <button type="button" disabled={pageIndex >= data.pageCount - 1} aria-label={text("Next page", "下一页")} onClick={() => switchPage(pageIndex + 1)}>›</button>
-    </span>
+    <PageStepper page={pageIndex + 1} total={data.pageCount} onGo={(page) => { if (Number.isFinite(page)) switchPage(Math.min(data.pageCount, Math.max(1, page)) - 1); }} />
   ) : null;
 
   return (

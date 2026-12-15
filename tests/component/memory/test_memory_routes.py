@@ -773,7 +773,7 @@ def test_backend_none_rejects_every_web_memory_route(
         "openprogram.state.paths.get_state_dir", lambda: tmp_path / "state",
     )
     monkeypatch.setattr(
-        "openprogram.state.config.read_config",
+        "openprogram.state.user.config.read_config",
         lambda: {"memory": {"backend": "none"}},
     )
 

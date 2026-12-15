@@ -32,10 +32,12 @@ import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib
 
 import { useTranslation } from "@/lib/i18n";
 import { runtimeState } from "@/lib/runtime-bridge/state";
-import { RECYCLE_MIN_ROWS, collectAlwaysLive, decideLiveRows, heightsFor, noteChatWidth, type WindowNode } from "@/lib/chat/history/message-window";
+import { RECYCLE_MIN_ROWS, collectAlwaysLive, decideLiveRows, heightsFor, type WindowNode } from "@/lib/chat/history/message-window";
+import { useTranscriptOpening } from "./use-transcript-opening";
 
 import { DecisionOutputs } from "../runtime/decision-output";
 import { SystemAccessWaits } from "../runtime/system-access-waits";
+import { AppWaitingStatus } from "../execution/app-waiting-status";
 import { MessageRail } from "../navigation/message-rail";
 import { ConversationFind } from "../navigation/conversation-find";
 import { AgentBranchBanner } from "../cards/agent-branch-banner";
@@ -119,12 +121,10 @@ export const MessageList = memo(function MessageList({
   );
   const {view, notifyMeasured} = useMessageViewport(chatKey, ids.length, paintRows);
   const windowNodes: WindowNode[] = ids.map((id) => ({ kind: "row", id }));
-  if (paintRows && chatKey && typeof document !== "undefined") {
-    const areaW = document.getElementById("chatArea")?.clientWidth ?? 0;
-    if (areaW > 0) noteChatWidth(chatKey, areaW);
-  }
-  const liveSet = paintRows && chatKey
-    ? decideLiveRows({
+  // The column's width is noted by useMessageViewport's observer: reading
+  // it here, in render, laid the page out on every render of the list.
+  const windowOpts = paintRows && chatKey
+    ? {
         nodes: windowNodes,
         heights: heightsFor(chatKey),
         scrollTop: view.top,
@@ -133,8 +133,12 @@ export const MessageList = memo(function MessageList({
         always: alwaysLive,
         listLen: ids.length,
         recycleMin: RECYCLE_MIN_ROWS,
-      })
+      }
     : null;
+  // A conversation just shown paints its latest screen first and the rows
+  // above over the next frames (useTranscriptOpening).
+  const tailRows = useTranscriptOpening(chatKey, windowOpts);
+  const liveSet = windowOpts ? decideLiveRows({ ...windowOpts, tailRows }) : null;
   const [jumpShown, setJumpShown] = useState(false);
   const [jumpLeaving, setJumpLeaving] = useState(false);
   useEffect(() => {
@@ -281,6 +285,7 @@ export const MessageList = memo(function MessageList({
       {paintRows ? <DecisionOutputs key={`decisions-${sessionId}`} sessionId={sessionId} placed={placedDecisionAnchors} /> : null}
       {paintRows && botView && heldRows[ids[ids.length - 1]]?.role === "assistant" ? <div className="bot-end-room" aria-hidden /> : null}
       {paintRows ? <SystemAccessWaits key={sessionId} sessionId={sessionId} /> : null}
+      {paintRows && sessionId && !operationText && !showPending ? <AppWaitingStatus key={`waiting-${sessionId}`} sessionId={sessionId} /> : null}
       {paintRows && jumpShown && jumpHost
         ? createPortal(
             <div className={[

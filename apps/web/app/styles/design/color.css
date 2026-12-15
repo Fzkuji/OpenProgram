@@ -250,13 +250,16 @@
   --lane-16: #6fae6f;  /* sage */
   --lane-17: #d05fa0;  /* rose */
 
-  /* Inline code & link blues inside chat replies: cool periwinkle-blue
-     inline code on a translucent navy-tinted pill, paired with a distinct
-     brighter sky-cyan blue for clickable links and file links so replies
-     never read as monochrome across dark or light themes. */
+  /* Inline code & link blues inside chat replies: calm cobalt blue ink for
+     both inline code (faint near-white wash in light mode) and clickable
+     links/file paths so replies read cohesively without monochrome flat ink. */
   --md-code-ink: light-dark(#2457b8, #8ab4f8);
-  --md-code-bg: light-dark(rgba(37, 99, 235, 0.08), rgba(100, 158, 255, 0.14));
-  --md-link: light-dark(#0969da, #4db8ff);
+  --md-code-bg: light-dark(rgba(37, 99, 235, 0.025), rgba(100, 158, 255, 0.14));
+  --md-link: light-dark(#2457b8, #8ab4f8);
+  --md-quote-border: light-dark(rgba(37, 99, 235, 0.42), rgba(138, 180, 248, 0.45));
+  --md-code-card-surface: light-dark(#f7f8fa, #12141b);
+  --md-code-head-surface: light-dark(#eef1f5, #181b24);
+  --md-code-card-border: light-dark(rgba(15, 23, 42, 0.10), rgba(255, 255, 255, 0.10));
 
   /* Code highlighting in messages (chat/messages/bubbles.css, highlight.js
      classes): restrained, low-saturation IDE palette per scheme so code
@@ -264,7 +267,7 @@
   --hl-keyword: light-dark(#7c3aed, #c4b5fd);
   --hl-string: light-dark(#1f6f43, #86efac);
   --hl-number: light-dark(#b45309, #fcd34d);
-  --hl-comment: light-dark(#71717a, #7c8594);
+  --hl-comment: light-dark(#4a7c59, #6a9955);
   --hl-title: light-dark(#1d4ed8, #93c5fd);
   --hl-type: light-dark(#0f766e, #5eead4);
   --hl-attr: light-dark(#0369a1, #7dd3fc);

@@ -32,7 +32,7 @@ class _Ledger:
 @pytest.fixture
 def config(monkeypatch):
     values: dict = {}
-    monkeypatch.setattr("openprogram.state.config.read_config", lambda: {"agent": values})
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"agent": values})
     return values
 
 
@@ -416,7 +416,7 @@ def test_a_forked_helper_sends_the_prompt_its_caller_recorded(monkeypatch):
         return caller_prompt
 
     monkeypatch.setattr("openprogram.runtime.context.prompt_assembly.system_prompt_node.latest_recorded_prompt", recorded)
-    monkeypatch.setattr("openprogram.runtime.context.Context.turn_store", staticmethod(lambda sid: object()))
+    monkeypatch.setattr("openprogram.runtime.context.session_database.turn_store", lambda sid: object())
     req = SimpleNamespace(session_id="p1", branch_from="a1")
 
     tokens = [depth.set_helper_turn(True), depth.set_forked_turn(True)]

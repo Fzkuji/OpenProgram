@@ -181,6 +181,11 @@ def _devices_text() -> str:
     return devices_text()
 
 
+def _persistent_command(session_ctx: dict, raw_args: str) -> dict:
+    """``/persistent [24h] <objective>``: ``/goal persistent`` under its own name."""
+    return _goal_command(session_ctx, f"persistent {raw_args or ''}".strip())
+
+
 def _goal_command(session_ctx: dict, raw_args: str):
     from openprogram.programs.tools.planning.goal import goal_builtin_handler
 
@@ -210,7 +215,15 @@ def _register_runtime_moments() -> None:
         description=(
             "run the Goal Workflow with current session context "
             "(or inspect/clear its state)"),
-        argument_hint="[prompt | clear]",
+        argument_hint="[prompt | persistent [24h] prompt | deadline 24h|off | wake | clear]",
+    )
+    commands.register_shared_builtin(
+        "persistent",
+        handler=_persistent_command,
+        description=(
+            "start a persistent Goal: it works, rests and continues by itself "
+            "until its deadline (24 hours unless a time is given)"),
+        argument_hint="[24h] prompt",
     )
     import openprogram.extensions  # noqa: F401 -- fills the runtime's ports for skills and commands
 

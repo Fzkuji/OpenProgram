@@ -75,6 +75,25 @@ export interface GoalState {
   last_reason?: string;
   recoverable?: boolean;
   pause_reason?: string;
+  /** A persistent Goal's wall-clock end (epoch seconds); rests count toward it. */
+  deadline_at?: number | null;
+  persistent?: boolean;
+  /** The rest the Goal is taking (phase `resting`): no turn runs until `until`. */
+  rest?: { since?: number; until?: number; reason?: string } | null;
+}
+
+/** The clock, read again every 20 s while `ticking`: a rest's and a deadline's time left. */
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!ticking) return;
+    const tick = () => setNow(Date.now() / 1000);
+    // Read at once too: the value kept from the mount may be minutes old.
+    const first = setTimeout(tick, 0);
+    const timer = setInterval(tick, 20_000);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, [ticking]);
+  return now;
 }
 
 const terminalStatuses = new Set(["achieved", "impossible", "cancelled", "cleared"]);
@@ -106,6 +125,9 @@ function stopReason(goal: GoalState, zh: boolean): string {
   const raw = goal.last_reason ?? "";
   const t = (en: string, cn: string) => (zh ? cn : en);
   if (goal.status === "active") return raw;
+  if (goal.status === "budget_exhausted" && raw === "deadline") {
+    return t("The Goal's deadline passed. Give it a new deadline, or remove it, to continue.", "已到 Goal 的截止时间。设置新的截止时间或移除后可以继续。");
+  }
   switch (goal.pause_reason) {
     case "user": return t("Paused by you.", "你暂停了此 Goal。");
     case "conversation_archived": return t("The conversation was archived. Unarchiving it continues the Goal.", "对话已归档。取消归档后 Goal 会继续。");
@@ -185,6 +207,7 @@ function useGoalDraft<T>(source: T, revision: number) {
 
 function statusLabel(status: string | undefined, zh: boolean, phase?: string) {
   if (status === "active" && phase === "verifying") return zh ? "验收中" : "Verifying";
+  if (status === "active" && phase === "resting") return zh ? "休息中" : "Resting";
   const labels: Record<string, [string, string]> = {
     refining: ["Refining", "完善中"], active: ["Active", "进行中"],
     running: ["Running", "执行中"], evaluating: ["Evaluating", "判定中"],
@@ -305,6 +328,14 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
     ? hasElapsed ? text(`Goal achieved in ${elapsedLabel}`, `目标已达成，用时 ${elapsedLabel}`) : text("Goal achieved", "目标已达成")
     : `${text("Goal", "目标")} · ${statusLabel(goal.status, zh, goal.phase)}`;
   const terminal = terminalStatuses.has(goal.status || "");
+  // A rest and a deadline count down by the clock, not by Goal updates.
+  const resting = goal.status === "active" && goal.phase === "resting" && typeof goal.rest?.until === "number";
+  const hasDeadline = typeof goal.deadline_at === "number" && goal.deadline_at > 0;
+  const now = useNow(!historical && !terminal && (resting || hasDeadline));
+  const restLeft = resting ? Math.max(0, goal.rest!.until! - now) : 0;
+  const deadlineLeft = hasDeadline ? Math.max(0, goal.deadline_at! - now) : 0;
+  const restLabel = resting
+    ? text(`Resting · continues in ${formatElapsed(restLeft)}`, `休息中 · ${formatElapsed(restLeft, text)}后继续`) : "";
   const budget = goal.budget ?? {};
   const reason = stopReason(goal, zh);
   const unsaved = draft.dirty;
@@ -391,7 +422,7 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
         aria-label={blockAt ? chipHint : text("Open Goal details", "打开 Goal 详情")}
       >
         <SolarIcon name="target" size={16} fit="fill" className="workdir-icon" />
-        <span className="badge-short">Goal · {stopPending ? text("Stop not confirmed", "停止未确认") : currentStep || statusLabel(goal.status, zh, goal.phase)}{progress ? ` · ${progress}` : null}</span>
+        <span className="badge-short">Goal · {stopPending ? text("Stop not confirmed", "停止未确认") : restLabel || currentStep || statusLabel(goal.status, zh, goal.phase)}{progress ? ` · ${progress}` : null}</span>
       </button></HoverTip> : null}
       <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (!value) setConfirmCancel(false); }}>
         <DialogContent className={styles.dialog} aria-busy={busy} onCloseAutoFocus={(event) => {
@@ -435,7 +466,24 @@ export function GoalDetails({ sessionId, goal, historical = false }: { sessionId
             <div><span>{text("Active time", "执行时间")}</span><strong>{goal.usage?.active_time_known === false
               ? text(`At least ${formatElapsed(goal.usage.active_elapsed_s)}; interrupted interval unknown`, `至少 ${formatElapsed(goal.usage.active_elapsed_s, text)}；中断时段未知`)
               : formatElapsed(goal.usage?.active_elapsed_s, text)}{limitSuffix(budget.max_elapsed_s, (seconds) => formatElapsed(seconds, text))}</strong></div>
+            {hasDeadline ? <div><span>{text("Deadline", "截止时间")}</span><strong>{deadlineLeft > 0
+              ? text(`${formatElapsed(deadlineLeft)} left`, `还剩 ${formatElapsed(deadlineLeft, text)}`) : text("Passed", "已到")}</strong></div> : null}
           </div>
+
+          {resting ? <div role="status" className={styles.reason}>
+            <p>{text(`Resting: no turn runs and no model is used. It continues by itself in ${formatElapsed(restLeft)}.`,
+              `休息中：不运行轮次，也不消耗模型用量，${formatElapsed(restLeft, text)}后自动继续。`)}
+              {goal.rest?.reason ? <><br />{text("Waiting for", "在等")}: {goal.rest.reason}</> : null}</p>
+            {!historical ? <Button variant="elevated" disabled={busy} onClick={() => void mutate("wake")}>{text("Continue now", "现在继续")}</Button> : null}
+          </div> : null}
+          {!historical && !terminal ? <div className={styles.reason}>
+            <p>{hasDeadline
+              ? text("Persistent: it works, rests and continues by itself until the deadline.", "持续模式：在截止时间前自己工作、休息、继续。")
+              : text("Give the Goal a deadline to let it keep working by itself, resting while it waits.", "设置截止时间后，Goal 会一直自己工作，等待时休息。")}</p>
+            <Button variant="elevated" disabled={busy} onClick={() => void mutate("deadline", { seconds: 24 * 3600 })}>
+              {hasDeadline ? text("Reset to 24 hours", "重设为 24 小时") : text("Run for 24 hours", "持续 24 小时")}</Button>
+            {hasDeadline ? <Button variant="ghost" disabled={busy} onClick={() => void mutate("deadline", { seconds: null })}>{text("Remove deadline", "移除截止时间")}</Button> : null}
+          </div> : null}
 
 
           {goal.usage?.accounting_pending ? <p role="status">{text("Usage from the interrupted run has not been reconciled. Unknown is not zero; session totals must not be treated as Goal costs.", "中断执行的用量尚未核对。未知不代表零，不能把整个会话的费用当作此 Goal 费用。")}</p> : null}

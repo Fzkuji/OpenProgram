@@ -249,6 +249,39 @@ def load_program_modules(programs_dir: str | None = None) -> None:
     if standalone:
         return
 
+    # A script's run (openprogram.state.standalone) loads none of what the
+    # profile's owner installed or switched on: that reads and maintains the
+    # profile. It loads on the first registry lookup outside such a run.
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run() and programs_dir is None:
+        _defer_owner_programs()
+        return
+    _load_owner_programs(programs_dir)
+
+
+_owner_programs_lock = threading.Lock()
+
+
+def _defer_owner_programs() -> None:
+    from openprogram.programs._host import runtime
+    runtime.before_lookup(ensure_owner_programs)
+
+
+def ensure_owner_programs() -> None:
+    """Load the owner's Programs that a script's run left out, unless inside one now."""
+    from openprogram.state.standalone import is_standalone_run
+    if is_standalone_run():
+        return
+    from openprogram.programs._host import runtime
+    with _owner_programs_lock:
+        if not runtime.before_lookup_pending(ensure_owner_programs):
+            return
+        runtime.before_lookup(None)
+        _load_owner_programs(None)
+
+
+def _load_owner_programs(programs_dir: str | None) -> None:
+    """The built-in applications, the user's packages and the harnesses."""
     # 1b. Built-in applications: plain packages under programs/applications/.
     try:
         names = builtin_application_names()

@@ -199,7 +199,7 @@ def _text(message: dict) -> str:
 
 
 def _line(message: dict) -> str:
-    from openprogram.state.attachment_markers import format_for_outside
+    from openprogram.state.messages.attachment_markers import format_for_outside
     role = str(message.get("role") or "")
     text = _text(message)
     if role == "user":
@@ -245,6 +245,25 @@ def handoff_text(messages: list[dict]) -> str:
     return ("This conversation continues in OpenProgram. These turns happened without you; "
             "read them as context, then answer the new message.\n\n"
             "<conversation_so_far>\n" + body + "\n</conversation_so_far>")
+
+
+def outside_notes(req: Any) -> str:
+    """What Programs tell an outside agent beside this turn's message (an active
+    Goal and how to report on it: the agent has none of OpenProgram's tools), or ''."""
+    if getattr(req, "advance_head", True) is False:
+        return ""  # a helper beside the conversation is not the Goal's turn
+    try:
+        from openprogram.runtime.conversation import turn_hooks
+        found = [str(handler(req) or "").strip() for handler in turn_hooks.handlers("outside_notes")]
+    except Exception:  # noqa: BLE001 - the message goes without the notes
+        return ""
+    return "\n\n".join(note for note in found if note)
+
+
+def with_outside_notes(req: Any, text: str) -> str:
+    """``text`` (the turn's message as the agent gets it) followed by :func:`outside_notes`."""
+    notes = outside_notes(req)
+    return f"{text}\n\n{notes}" if notes else text
 
 
 def read_records(db: Any, session_id: str, provider: str) -> dict:

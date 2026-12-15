@@ -60,7 +60,7 @@
 
 <h2 id="reply-text">回复的文字</h2>
 
-<p>一条回复是一串块：文字、推理、工具调用、steer 消息。聊天界面画的是块。存下来的 <code translate="no">content</code>、<code translate="no">TurnResult.final_text</code>、<code translate="no">--print</code>、渠道消息、搜索结果、标题和复制出来的消息读的是一个字符串，只由 <code translate="no">state/reply_text.py</code> 里的 <code translate="no">reply_text</code> 生成。</p>
+<p>一条回复是一串块：文字、推理、工具调用、steer 消息。聊天界面画的是块。存下来的 <code translate="no">content</code>、<code translate="no">TurnResult.final_text</code>、<code translate="no">--print</code>、渠道消息、搜索结果、标题和复制出来的消息读的是一个字符串，只由 <code translate="no">state/messages/reply_text.py</code> 里的 <code translate="no">reply_text</code> 生成。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">两个文字块之间</th><th scope="col">文字里</th></tr></thead>

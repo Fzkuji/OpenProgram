@@ -1,5 +1,12 @@
 import { DEFAULT_VISUAL_EFFECTS, VISUAL_EFFECTS_LIMITS, VISUAL_EFFECTS_STORAGE_KEY } from "./visual-effects-config";
 import {
+  DEFAULT_FONT,
+  FONT_COOKIE,
+  TABULAR_NUMS_COOKIE,
+  CHAT_WIDTH_COOKIE,
+  FONT_STACKS,
+} from "./font-stacks";
+import {
   LEGACY_THEME_PREFERENCES,
   THEME_MODES,
   THEME_STYLES,
@@ -104,11 +111,13 @@ function applyAccentOverride() {
     root.removeProperty('--accent-orange');
     root.removeProperty('--accent-fill');
     root.removeProperty('--accent-orange-hover');
+    root.removeProperty('--md-link');
     return accent;
   }
   root.setProperty('--accent-orange', accent);
   root.setProperty('--accent-fill', accent);
   root.setProperty('--accent-orange-hover', deriveAccentHover(accent));
+  root.setProperty('--md-link', accent);
   return accent;
 }
 function applyTabrowColor() {
@@ -180,8 +189,49 @@ function applyThemePreference(source) {
   } catch (_) {}
   traceTheme(source, previousTheme);
 }
+var CODE_RAIN_KEY = 'openprogram.welcome.codeRain';
+var GRADIENT_KEY = 'openprogram.theme.gradient';
+var BOOTSTRAP_FONTS = ${JSON.stringify(FONT_STACKS)};
+var BOOTSTRAP_DEFAULT_FONT = ${JSON.stringify(DEFAULT_FONT)};
+var BOOTSTRAP_FONT_KEY = ${JSON.stringify(FONT_COOKIE)};
+var BOOTSTRAP_TABULAR_KEY = ${JSON.stringify(TABULAR_NUMS_COOKIE)};
+var BOOTSTRAP_WIDTH_KEY = ${JSON.stringify(CHAT_WIDTH_COOKIE)};
+function setPrefCookie(name, value) {
+  try {
+    if (typeof document.cookie === 'string') {
+      document.cookie = name + '=' + value + '; path=/; max-age=31536000; samesite=lax';
+    }
+  } catch (_) {}
+}
+function applyBackdropPreference() {
+  var enabled = themeStorageGet(CODE_RAIN_KEY) === 'on';
+  var gradient = !enabled && themeStorageGet(GRADIENT_KEY) === 'on';
+  document.documentElement.setAttribute('data-code-rain', enabled ? 'on' : 'off');
+  document.documentElement.setAttribute('data-backdrop', gradient ? 'gradient' : 'standard');
+}
+function applyFontFromStorage() {
+  var raw = themeStorageGet(BOOTSTRAP_FONT_KEY) || BOOTSTRAP_DEFAULT_FONT;
+  var fontKey = Object.prototype.hasOwnProperty.call(BOOTSTRAP_FONTS, raw) ? raw : BOOTSTRAP_DEFAULT_FONT;
+  document.documentElement.style.setProperty('--font-sans', BOOTSTRAP_FONTS[fontKey]);
+  document.documentElement.setAttribute('data-font', fontKey);
+  setPrefCookie(BOOTSTRAP_FONT_KEY, fontKey);
+}
+var ATTR_TABULAR = 'data-tabular' + '-nums';
+function applyTabularFromStorage() {
+  var on = themeStorageGet(BOOTSTRAP_TABULAR_KEY) === 'on';
+  if (on) document.documentElement.setAttribute(ATTR_TABULAR, 'on');
+  else document.documentElement.removeAttribute(ATTR_TABULAR);
+  setPrefCookie(BOOTSTRAP_TABULAR_KEY, on ? 'on' : 'off');
+}
+function applyWidthFromStorage() {
+  var width = themeStorageGet(BOOTSTRAP_WIDTH_KEY) === 'full' ? 'full' : 'narrow';
+  if (width === 'full') document.documentElement.setAttribute('data-chat-width', 'full');
+  else document.documentElement.removeAttribute('data-chat-width');
+  setPrefCookie(BOOTSTRAP_WIDTH_KEY, width);
+}
 applyThemePreference('bootstrap');
 applyVisualEffectsPreference();
+applyBackdropPreference();
 if (window.openprogramDesktop?.theme?.trace) {
   new MutationObserver(function (records) {
     var change = records.find(function (r) {
@@ -199,8 +249,13 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', fol
 try { window.openprogramDesktop?.theme?.onSystemChange?.(followSystem); } catch (_) {}
 window.addEventListener('storage', function (event) {
   if (event.key === EFFECTS_KEY || event.key === null) applyVisualEffectsPreference();
+  if (event.key === CODE_RAIN_KEY || event.key === GRADIENT_KEY || event.key === null) applyBackdropPreference();
+  if (event.key === BOOTSTRAP_FONT_KEY || event.key === null) applyFontFromStorage();
+  if (event.key === BOOTSTRAP_TABULAR_KEY || event.key === null) applyTabularFromStorage();
+  if (event.key === BOOTSTRAP_WIDTH_KEY || event.key === null) applyWidthFromStorage();
   if (
-    event.key === 'agentic_theme_style'
+    event.key === null
+    || event.key === 'agentic_theme_style'
     || event.key === 'agentic_theme_mode'
     || event.key === 'agentic_theme_accent'
     || event.key === 'agentic_tabrow_color'

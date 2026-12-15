@@ -477,7 +477,7 @@ class APIKeyStore:
     def _save(self) -> None:
         if self._is_db:
             return
-        from openprogram.state.private_files import _private_atomic_write
+        from openprogram.state.files.private import _private_atomic_write
 
         payload = json.dumps(
             {"version": 1, "keys": [asdict(k) for k in self._keys.values()]},

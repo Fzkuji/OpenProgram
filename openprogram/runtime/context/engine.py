@@ -49,6 +49,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from openprogram.runtime.context import session_database
+from openprogram.runtime.context.content import select_history
 from openprogram.runtime.context.model import Context
 from openprogram.runtime.context.token_accounting.budget import BudgetAllocator, default_allocator
 from openprogram.runtime.context.compaction.persistence import Persister, covered_chain_ids, default_persister
@@ -161,6 +163,25 @@ def _model_name(model: Any) -> str:
     model_id = getattr(model, "id", None) or (str(model) if model else "")
     provider = getattr(model, "provider", None)
     return f"{provider}/{model_id}" if provider and model_id else model_id
+
+
+async def _pre_compact_gate(session_id: str, tokens: int, user_initiated: bool) -> str | None:
+    """Ask the ``context.pre_compact`` gates (Claude Code's PreCompact hooks)
+    whether this compaction may run; the deny reason, or None to go ahead.
+    The gates may run commands, so they are asked off the event loop."""
+    from openprogram.runtime.events import get_event_bus, make_event
+
+    event = make_event(
+        "context.pre_compact",
+        "system",
+        {"session_id": session_id, "tokens": tokens,
+         "trigger": "manual" if user_initiated else "auto"},
+        metadata={"session": session_id},
+    )
+    outcome = await asyncio.to_thread(get_event_bus().emit_gate, event, 15.0)
+    if outcome.allowed:
+        return None
+    return "Compaction refused by a hook: " + ("; ".join(outcome.reasons) or "no reason given")
 
 
 def _compaction_audience() -> str:
@@ -614,6 +635,11 @@ class DefaultContextEngine(ContextEngine):
         )
 
         # 事件层 tap（懒 import 防循环）。emit_safe 自己吞异常，无需再包一层。
+        if result.ok:
+            # The summarised turns leave the model's view: memory writes
+            # them from the next turn on (memory.writer.trigger).
+            from openprogram.state.memory.writing import note_compacted
+            note_compacted(session_id)
         from openprogram.runtime.events import emit_safe
         emit_safe("context.compacted", "system",
                   {"ok": result.ok,
@@ -645,7 +671,7 @@ class DefaultContextEngine(ContextEngine):
         ``reactive``) on the node; it defaults from ``user_initiated``.
         """
         started = time.time()
-        db = Context.turn_store(session_id)
+        db = session_database.turn_store(session_id)
         # §4 step 1: compaction consumes the RENDERED view — active
         # summary first, then the kept turns — so a re-compaction eats
         # "previous summary + more turns" instead of re-summarising raw
@@ -682,6 +708,14 @@ class DefaultContextEngine(ContextEngine):
             return self._finish_compaction(
                 on_event, session_id=session_id, user_initiated=user_initiated,
                 result=self._compact_no_op(tokens_before, started, reason, held, held=True),
+                trigger=trigger,
+            )
+
+        denied = await _pre_compact_gate(session_id, tokens_before, user_initiated)
+        if denied is not None:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(tokens_before, started, reason, denied),
                 trigger=trigger,
             )
 
@@ -858,7 +892,7 @@ class DefaultContextEngine(ContextEngine):
         )
         from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
-        db = Context.turn_store(session_id)
+        db = session_database.turn_store(session_id)
         graph = SessionNodeWriter(db, session_id).load()
         head_id = self._resolve_dag_head(
             db, graph, session_id=session_id, history=history,
@@ -872,7 +906,7 @@ class DefaultContextEngine(ContextEngine):
 
         active_context = Context.current()
         if active_context is not None:
-            read_ids = active_context.select_history(graph, read_ids)
+            read_ids = select_history(active_context, graph, read_ids)
 
         # Drop abandoned empty assistant turns while preserving tool-owning or attach nodes.
         read_ids = prune_abandoned_turns(graph, read_ids)
@@ -999,7 +1033,7 @@ def resolve_engine_for(agent: Any) -> ContextEngine:
     requested = getattr(agent, "context_engine", None)
     if not requested:
         try:
-            from openprogram.state.config import read_config
+            from openprogram.state.user.config import read_config
             requested = (read_config().get("context") or {}).get("engine")
         except Exception:
             requested = None

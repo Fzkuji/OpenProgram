@@ -114,7 +114,7 @@ async def _run_loop_with_recovery(
     # Keep this import at function scope.  Repetitive-output recovery can
     # raise the same cancellation boundary as structured recovery; importing
     # it only in a later branch makes that path an UnboundLocalError.
-    from openprogram.models.providers.failures.errors import ExecInterrupt
+    from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
 
     first_turn = True
     pending_messages: list[AgentMessage] = []
@@ -174,12 +174,12 @@ async def _run_loop_with_recovery(
         if not isinstance(error, StructuredOutputValidationError) and not incomplete:
             return False
         if cancel_event is not None and cancel_event.is_set():
-            from openprogram.models.providers.failures.errors import ExecInterrupt
+            from openprogram.models.providers.failures.errors import ExecCancelled
             from openprogram.models.providers.failures.recovery import current_recovery
             state = current_recovery.get()
             if state is not None:
                 state.mark_cancelled()
-            raise ExecInterrupt("cancelled")
+            raise ExecCancelled("cancelled")
         if structured_attempt > config.response_format.max_validation_retries:
             return False
         if iteration_cap is not None and inner_iterations >= iteration_cap:
@@ -240,7 +240,7 @@ async def _run_loop_with_recovery(
         overflow_compactions += 1
         replaced = await config.compact_turn(list(current_context.messages), "reactive")
         if cancel_event is not None and cancel_event.is_set():
-            raise ExecInterrupt("cancelled")
+            raise ExecCancelled("cancelled")
         if replaced is None:
             return False
         current_context.messages = replaced
@@ -383,7 +383,7 @@ async def _run_loop_with_recovery(
                 if cancel_event is not None and cancel_event.is_set():
                     if state is not None:
                         state.mark_cancelled()
-                    raise ExecInterrupt("cancelled")
+                    raise ExecCancelled("cancelled")
                 if not reserve_recovery(error.code):
                     if state is not None:
                         state.mark_paused()
@@ -491,7 +491,7 @@ async def _run_loop_with_recovery(
                 )
 
                 if message.stop_reason == "aborted":
-                    from openprogram.models.providers.failures.errors import ExecInterrupt
+                    from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
                     raise ExecInterrupt("aborted")
                 if message.stop_reason == "error" and message.error_message:
                     reason = message.error_message.lower()

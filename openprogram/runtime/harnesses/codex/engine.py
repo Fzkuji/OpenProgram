@@ -460,7 +460,7 @@ class CodexTurn:
         return note
 
     def _input(self, note: Optional[str]) -> list[dict]:
-        from openprogram.state.attachment_markers import format_for_outside
+        from openprogram.state.messages.attachment_markers import format_for_outside
         from openprogram.state.authority import render_outside_input
         image_entries: list[dict] = []
         for attachment in self.req.attachments or []:
@@ -470,7 +470,7 @@ class CodexTurn:
         raw_text = format_for_outside(self.req.user_text or "", strip_images=bool(image_entries))
         # Anyone but the local owner goes in the speaker envelope; a failure here must
         # not send their words as the owner's, so it is not caught.
-        text = render_outside_input(self.req, raw_text)
+        text = handoff.with_outside_notes(self.req, render_outside_input(self.req, raw_text))
         entries: list[dict] = []
         if note:
             entries.append({"type": "text", "text": note})
@@ -554,7 +554,7 @@ class CodexTurn:
             self._remember_seen(finished)
             if self.marked:
                 handoff.leave_running(self.marked)
-        from openprogram.state.reply_text import reply_text
+        from openprogram.state.messages.reply_text import reply_text
         return reply_text(self.blocks).strip(), self.usage, self.tool_calls
 
     def _note_turn(self) -> None:
@@ -746,11 +746,19 @@ class CodexTurn:
             tool = "apply_patch"
             detail = "\n".join(part for part in (reason, f"Write access to {params['grantRoot']}"
                                                   if params.get("grantRoot") else "") if part)
+        from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
+        verdict, _why = live_verdict(self.req, tool=tool, arguments=arguments)
+        if verdict != "ask":
+            # Codex asks when its own reviewer did not take the call, or the mode
+            # was changed mid-turn: the mode chosen here answers, not the person.
+            self.server.respond(message["id"], {"decision": "accept" if verdict == "allow" else "decline"})
+            return
         decision = ask_live_approval(
             owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail=detail,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
             allowed_scopes=("once", "session"), risk_level="high" if tool == "bash" else "medium",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
+            allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
         )
         if str(message["id"]) in self.resolved_requests:
             return  # Codex settled it itself
@@ -810,10 +818,17 @@ class CodexTurn:
         if owner is None or not wanted:
             self.server.respond(request_id, refused)
             return
+        from openprogram.runtime.harnesses.permissions import allowed_now, current_request, has_deny_rules
+        current = current_request(self.req)
+        if str(getattr(current, "permission_mode", "")) == "bypass" and not has_deny_rules(current):
+            # Bypass chosen mid-turn: the sandbox this turn started with is still in force.
+            self.server.respond(request_id, {"permissions": wanted, "scope": "turn"})
+            return
         decision = ask_live_approval(
             owner, tool="permissions", arguments=wanted, prompt="允许额外权限？",
             detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"), risk_level="high",
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
+            allowed_now=allowed_now(self.req, tool="permissions", arguments=wanted),
         )
         if str(request_id) in self.resolved_requests:
             return  # Codex settled it itself
@@ -844,12 +859,12 @@ class CodexTurn:
                     str(image.get("path")) for image in payload.get("images") or []
                     if isinstance(image, dict) and image.get("path")
                 ]
-        from openprogram.runtime.context import Context
+        from openprogram.runtime.context import session_database
         from openprogram.runtime.conversation.turn_runtime.loop_runner import _steering_source
 
         take, delivered = _steering_source(
             self.req, model=SimpleNamespace(input=["text", "image"]),
-            db=Context.turn_store(self.req.session_id), assistant_msg_id=self.assistant_msg_id,
+            db=session_database.turn_store(self.req.session_id), assistant_msg_id=self.assistant_msg_id,
             execution_context=self.execution_context,
         )
         messages = asyncio.run(take())
