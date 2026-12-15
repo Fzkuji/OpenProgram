@@ -46,15 +46,25 @@
 - 日常提交只进 `dev`。禁止在 `main` 上提交（`pre-commit` 会拒绝），禁止把 `main` 合进 `dev`，两边历史本来就不同。
 - **每天同步一次代码**：当天 `dev` 有新提交时运行 `scripts/publishing/publish-github.sh -m "今天的改动摘要"`（不带 `--tag`），把 `dev` 的文件树压成一个提交接到 `main` 上，在 `refs/publish/last` 记下来源，推送 `main`，再把这次的代码层传到 `updates` 发行版、更新 `latest.json`（选了 Preview 通道的 App 会收到）。不触发任何 GitHub Action，正式版用户收不到提醒，不用问。先加 `--dry-run` 看提交说明和要上传的东西；`--no-push` 只更新本地 `main`。依赖或外壳变了而 `updates` 上还没有对应的运行时层时，脚本会拒绝上传并给出补层的命令。
 - **用户只在发 Release 时收到更新**：只有用户说要发版时才加 `--tag`。版本号和发布说明先提交，`--dry-run` 能看到检查结果。
-  - **小版本** `vX.Y.Z`（Z>0）或 `vX.Y.Z.W`：只发代码，不跑构建。脚本推送 `main` 和标签，上传代码层，签好 `channel.json`，再建好 Release 页面，用户的 App 一小时内提示更新。依赖或 App 外壳变了会被拒绝，这种改动要发功能版本。
-  - **功能版本** `vX.Y.0`：要跑 Release 工作流，构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签、启动工作流，并在本机后台留一个 `scripts/release/announce-when-built.sh`：工作流完成后它自动通知用户（`channel.json`），App 一小时内提示更新，之后没有要手动运行的命令。工作流有平台失败时，重跑那次运行即可，已发布的 Release 只补上缺的文件。
-  - **先预览再发功能版本**：新功能全部进上一线的最后一个小版本（如 1.6.x）作为预览，构建和打包问题都在那一版解决；功能版本只改版本号、README 和发布说明，直接发。
+  - **小版本** `vX.Y.Z`（Z>0）或四段热修 `vX.Y.Z.W`：
+    - **纯代码发布（默认）**：`release-version.py set X.Y.Z`（或 `X.Y.Z.W`），不跑构建。脚本推送 `main` 和标签，上传代码层，签好 `channel.json`，再建好 Release 页面，用户的 App 一小时内提示更新。依赖或 App 外壳未变时使用。
+    - **完整构建小版本（`--full`）**：依赖、运行时或 App 外壳有改动但不足以升中版本（`vX.(Y+1).0`）时，对三段版本号运行 `release-version.py set X.Y.Z --full`（把桌面包和安装脚本默认版本一起移到 `X.Y.Z`；四段 `vX.Y.Z.W` 不支持 `--full`）。`publish-github.sh --tag vX.Y.Z` 会自动识别桌面包版本号并跑 Release 工作流（与 `vX.Y.0` 相同），构建新安装包与运行时/外壳层，并在后台由 `scripts/release/announce-when-built.sh` 在完成后自动通知用户。
+  - **功能版本** `vX.Y.0`：留给较大的功能里程碑，自动跑 Release 工作流（无需 `--full`），构建新安装包、五个平台的运行时层和 App 外壳层。不演练，`--dry-run` 看过后直接运行 `publish-github.sh -m "…" --tag vX.Y.0`，脚本推送 `main` 和标签、启动工作流，并在本机后台留一个 `scripts/release/announce-when-built.sh`：工作流完成后它自动通知用户（`channel.json`），App 一小时内提示更新，之后没有要手动运行的命令。工作流有平台失败时，重跑那次运行即可，已发布的 Release 只补上缺的文件。
+  - **先预览再发功能版本**：大版本的新功能可先发到上一线的小版本作为预览，构建和打包问题都在那之前解决；功能版本只改版本号、README 和发布说明，直接发。
 - **网站**：每次发版（小版本和功能版本）脚本都会启动 `docs-pages.yml` 更新网站，不带标签的同步不更新。改版本号时 `website/index.html` 里的版本号和发版链接要一起改，否则同步会被拒绝。
 - **发布说明**（`.github/release-notes/vX.Y.Z.md`）：标题下面先写 1–8 条编号短句（`1. …`），App 的更新面板只显示这几条，不放大段文字；下面的分节给 GitHub Release 页面，每条一两句。
-- **X 发版帖**：每次正式发版（`publish-github.sh --tag vX.Y.Z`，功能版本 `vX.Y.0` 等 Release 工作流和 `announce-when-built.sh` 完成后）确认 GitHub Release 页面可访问后，在 X 发一条三段式纯英文版本公告（无 emoji、无 `#hashtag`、无竖排列表）：第一段写版本号与真实 git 提交/天数和外部贡献者统计，第二段用 `Highlights: ...` 逗号串联 4–6 项要点，第三段写 `Full changelog and downloads for OpenProgram vX.Y.Z:` 并紧接 Release 链接以自动生成 GitHub 预览卡片。运行 `.venv/bin/python scripts/publishing/draft_x_release_post.py vX.Y.Z --intent-url` 生成草稿（若中间有未发布的作废标签，加 `--since <上一已发布标签>`），确认后由用户确认或通过浏览器在 X 发布。
+- **X 发版帖**：每次正式发版（`publish-github.sh --tag vX.Y.Z`，功能版本 `vX.Y.0` 或 `--full` 小版本等 Release 工作流和 `announce-when-built.sh` 完成后）确认 GitHub Release 页面可访问后，在 X 发一条三段式版本公告（无 emoji、无 `#hashtag`、无竖排列表；支持纯英文或中英文双语，附带生成的发版宣传短视频 `promo/openprogram-release-vX.Y.Z-x.mp4`）：第一段写版本号与真实 git 提交/天数和外部贡献者统计，第二段用 `Highlights: ...`（及中文要点）串联 4–6 项要点，第三段写 `Full changelog and downloads for OpenProgram vX.Y.Z:` 并紧接 Release 链接以自动生成 GitHub 预览卡片。运行 `.venv/bin/python scripts/publishing/draft_x_release_post.py vX.Y.Z --intent-url` 生成草稿（若中间有未发布的作废标签，加 `--since <上一已发布标签>`），经用户确认后优先通过已登录的 macOS Chrome（`chrome-devtools` MCP）发布。
+- **发版宣传短视频**：每次正式发版（`vX.Y.Z` / `vX.Y.0`）同步准备一条 15–30s 1080p H.264 宣传短视频，输出至 `promo/openprogram-release-vX.Y.Z-x.mp4`（已通过 `.git/info/exclude` 忽略），沿用 OpenProgram 视觉规范，采用**居中大画幅产品界面展示（禁止左右对半分排版）+ 顶部精简中英字幕**的节奏结构（版本号片头 → 3–4 个核心新功能真实交互画面与动效展示 → GitHub Release 与下载引导片尾）。运行 `.venv/bin/python scripts/publishing/render_release_video.py vX.Y.Z`（优先用 `--capture-workbench <dir>` 从本地 Dev 示例项目录制真实交互帧，或 `--capture-dev` / `--plan <storyboard.json>` 自定义分镜与镜头缩放），并用 `read_file` 人工核对生成的 3x2 关键帧预览图 `promo/openprogram-release-vX.Y.Z-preview.jpg` 无误后再附带发布。
 - **AI / 大模型宣传总结**：每次正式发版（无论是否同步发 X 帖）都要附带一份面向宣传的 **AI / 大模型与 Agent 新功能总结**，仅基于上一已发布版本到本版本的真实 git 提交提炼（不编造指标或未落地功能），按模型与推理控制、Agent 运行时与 SDK、工具/MCP/工作流、面向用户的 AI 能力分组，方便直接用于 X、公众号、知乎或发布文案。
 - 禁止手动 `git push`；`.git/hooks/pre-push` 只放行脚本推送的 `main` 和指向它的标签，其他分支一律拒绝。不要从本地分支向 GitHub 开 PR。
 - worktree 分支合入 `dev` 或放弃后删除，想留着的放到 `refs/archive/`。
+
+## Web UI 组件复用
+
+- 在 `apps/web/` 改动或新增界面前，先查看 `apps/web/components/ui/`，并阅读 `docs/reference/design/ui/visual-system/component-methodology.html`（配合 `surface-system.html` 与 `design-tokens.html`）。
+- 严格按顺序选型：复用现有共享原语 → 就地扩展共享原语 → 从 shadcn `radix-nova` 安装并统一 token 后接入 `apps/web/components/ui/` → 确无合适交互模型时再在 `apps/web/components/ui/` 自研，并在被第二个功能复用时沉淀回共享库。
+- 业务功能代码禁止直接导入 `@radix-ui/*`，禁止手写原生 `<select>`、自绘遮罩层、按钮或菜单行样式，禁止引入第二套通用 UI 组件库。
+- 改动 Web UI 后运行 `npm --prefix apps/web run check` 及相关单测，不得绕过 design-tokens、`radix-nova`、menu-rows 或 secondary-rail 守卫。
 
 ## 文档管理规则
 

@@ -1116,9 +1116,24 @@ def missing_access_error(tool_name: str, args: dict | None, found: set[str] | No
         return None
     required = set(state['required_capabilities'])
     rows = [row for row in state['capabilities'] if row.get('id') in required]
-    return ('PERMISSION_MISSING: macOS has not granted OpenProgram '
-            + ', '.join(str(row['label']) for row in rows) + '. '
-            + ' '.join(str(row['instruction']) for row in rows))
+    ungranted = [row for row in rows if row.get('status') != 'granted']
+    restart_only = [
+        row for row in rows
+        if row.get('status') == 'granted' and row.get('restart_required')
+    ]
+    parts: list[str] = []
+    if ungranted:
+        parts.append(
+            'macOS has not granted OpenProgram '
+            + ', '.join(str(row['label']) for row in ungranted) + '. '
+            + ' '.join(str(row['instruction']) for row in ungranted)
+        )
+    if restart_only:
+        parts.append(' '.join(
+            str(row.get('detail') or f"Restart OpenProgram to apply {row['label']} permission.")
+            for row in restart_only
+        ))
+    return 'PERMISSION_MISSING: ' + ' '.join(parts)
 
 
 def _desktop_access_manifest(tool_name, args, capabilities, required):

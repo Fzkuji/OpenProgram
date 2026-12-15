@@ -23,8 +23,17 @@ export function measureWebTabBounds(
  *  nearest clipping ancestor with a rounded bottom whose left, right and
  *  bottom edges are the page's own. The native view escapes that clip, so
  *  the App paints the outside of its arc above the view. */
-export function measureWebTabCorners(element: Element): DesktopWebTabCorners | null {
-  const rect = element.getBoundingClientRect();
+export function measureWebTabCorners(
+  element: Element,
+  measuredBounds?: WebTabBounds,
+): DesktopWebTabCorners | null {
+  const rect = measuredBounds
+    ? {
+        left: measuredBounds.x,
+        right: measuredBounds.x + measuredBounds.width,
+        bottom: measuredBounds.y + measuredBounds.height,
+      }
+    : element.getBoundingClientRect();
   for (let node = element.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node);
     const radius = parseFloat(style.borderBottomLeftRadius);

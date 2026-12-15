@@ -381,6 +381,18 @@ static void close_inherited_handles(void) {
     free(snapshot);
 }
 
+static int shift_key_held(void) {
+    typedef SHORT (WINAPI *GetKeyStateFn)(int);
+    HMODULE user32 = LoadLibraryW(L"user32.dll");
+    GetKeyStateFn query;
+    int held;
+    if (!user32) return 0;
+    query = (GetKeyStateFn)(void (*)(void))GetProcAddress(user32, "GetAsyncKeyState");
+    held = query ? ((query(0x10 /* VK_SHIFT */) & 0x8000) != 0) : 0;
+    FreeLibrary(user32);
+    return held;
+}
+
 static int spawn_wait(char *const arguments[]) {
     wchar_t command[32768];
     size_t used = 0;
@@ -610,6 +622,18 @@ static int for_each_entry(const char *path, EntryVisitor visit, void *context) {
     }
     closedir(directory);
     return result;
+}
+
+static int shift_key_held(void) {
+    typedef SHORT (WINAPI *GetKeyStateFn)(int);
+    HMODULE user32 = LoadLibraryW(L"user32.dll");
+    GetKeyStateFn query;
+    int held;
+    if (!user32) return 0;
+    query = (GetKeyStateFn)(void (*)(void))GetProcAddress(user32, "GetAsyncKeyState");
+    held = query ? ((query(0x10 /* VK_SHIFT */) & 0x8000) != 0) : 0;
+    FreeLibrary(user32);
+    return held;
 }
 
 static int spawn_wait(char *const arguments[]) {
@@ -1342,6 +1366,9 @@ int main(int argc, char **argv) {
     }
     argc = wide_count;
     argv = wide_arguments;
+    if (argc == 2 && strcmp(argv[1], "--shift-held") == 0) {
+        return shift_key_held() ? 7 : 0;
+    }
     close_inherited_handles();
 #endif
     if (argc >= 3 && strcmp(argv[1], "--root") == 0) {

@@ -59,7 +59,16 @@ installLoader({
   },
 });
 const window = installDom();
-globalThis.MutationObserver = window.MutationObserver ?? class { observe() {} disconnect() {} };
+const mutationObservers = [];
+globalThis.MutationObserver = class {
+  constructor(callback) {
+    this.callback = callback;
+    this.targets = [];
+    mutationObservers.push(this);
+  }
+  observe(target) { this.targets.push(target); }
+  disconnect() { this.targets = []; }
+};
 globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
 
 const { createElement } = await import("react");
@@ -86,6 +95,7 @@ function bridge() {
 beforeEach(() => {
   globalThis.__bounds = [];
   globalThis.__measured = BIG;
+  mutationObservers.length = 0;
   motion.setCanvasDragFlag(false);
   motion.setCanvasAnimating(false);
 });
@@ -116,5 +126,38 @@ test("an animated layout change freezes the bounds the same way", async () => {
   assert.equal(registered().length, before);
   await view.act(async () => { motion.setCanvasAnimating(false); await flush(); });
   assert.ok(registered().length > before, "bounds are published again once the animation ends");
+  await view.unmount();
+});
+
+test("unrelated body mutations are ignored while occluder changes coalesce to one frame", async () => {
+  const view = await render(createElement(DesktopWebTabPane, { suspended: false, bridge: bridge(), tabId: "w:c", url: "https://c.test/", menuOwnerId: "pane-c" }));
+  const bodyObserver = mutationObservers.find((observer) => observer.targets.includes(document.body));
+  assert.ok(bodyObserver, "body mutation observer is registered");
+  const initialCount = globalThis.__bounds.length;
+
+  const unrelated = document.createElement("div");
+  document.body.appendChild(unrelated);
+  await view.act(async () => {
+    bodyObserver.callback([
+      { type: "childList", target: document.body, addedNodes: [unrelated], removedNodes: [], attributeName: null },
+      { type: "attributes", target: unrelated, addedNodes: [], removedNodes: [], attributeName: "data-hover" },
+    ]);
+    await flush();
+  });
+  assert.equal(globalThis.__bounds.length, initialCount, "unrelated chat/UI DOM churn must not re-measure bounds");
+  unrelated.remove();
+
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.appendChild(dialog);
+  await view.act(async () => {
+    bodyObserver.callback([
+      { type: "childList", target: document.body, addedNodes: [dialog], removedNodes: [], attributeName: null },
+      { type: "attributes", target: dialog, addedNodes: [], removedNodes: [], attributeName: "role" },
+    ]);
+    await flush();
+  });
+  assert.equal(globalThis.__bounds.length, initialCount + 1, "occluder burst coalesces to one rAF measurement");
+  dialog.remove();
   await view.unmount();
 });

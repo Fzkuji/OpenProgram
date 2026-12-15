@@ -959,8 +959,28 @@ async function checkLoader() {
   assert.equal(shiftHeld("darwin", () => ({ stdout: `${1 << 17}\n` })), true);
   assert.equal(shiftHeld("darwin", () => ({ stdout: "0\n" })), false);
   assert.equal(shiftHeld("darwin", () => ({ stdout: "" })), false, "not being able to tell means no");
-  assert.equal(shiftHeld("win32", () => ({ status: 7 })), true);
-  assert.equal(shiftHeld("win32", () => ({ status: 0 })), false);
+  {
+    const seedDirectory = path.join(path.sep, "openprogram-win-seed");
+    const winCalls = [];
+    const runner = (command, args, opts) => {
+      winCalls.push({ command, args, opts });
+      return { status: 7 };
+    };
+    assert.equal(shiftHeld("win32", runner, { seedDirectory, existsSync: () => true }), true);
+    assert.equal(winCalls.length, 1);
+    assert.equal(winCalls[0].command, path.join(seedDirectory, "openprogram-launcher.exe"));
+    assert.deepEqual(winCalls[0].args, ["--shift-held"]);
+    assert.equal(winCalls[0].opts.windowsHide, true);
+    assert.ok(winCalls[0].opts.timeout <= 300, "native Windows Shift check uses a tight timeout");
+    assert.equal(shiftHeld("win32", () => ({ status: 0 }), { seedDirectory, existsSync: () => true }), false);
+    assert.equal(shiftHeld("win32", () => { throw new Error("missing launcher must not run"); }, {
+      seedDirectory, existsSync: () => false,
+    }), false);
+    assert.equal(shiftHeld("win32", () => { throw new Error("missing seedDirectory must not run"); }), false);
+    const loaderSource = fs.readFileSync(require.resolve("../shell/loader"), "utf8");
+    assert.doesNotMatch(loaderSource, /powershell\.exe|System\.Windows\.Forms/i,
+      "Windows cold start must never spawn PowerShell + WinForms to check Shift");
+  }
   assert.equal(shiftHeld("linux", () => { throw new Error("unused"); }), false);
 
   const moduleRoot = temporaryDirectory("thin-asar-");

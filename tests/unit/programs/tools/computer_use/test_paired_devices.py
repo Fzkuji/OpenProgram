@@ -98,6 +98,14 @@ def test_the_whole_call_goes_over_the_credential_and_the_answer_comes_back_heade
     assert status.state_of(machines.get_machine("studio"), refresh=False)["state"] == status.CONNECTED
 
 
+def test_top_level_tab_is_forwarded_to_paired_device(studio, monkeypatch):
+    peer = _Peer(monkeypatch, _ok("closed there"))
+    result = tool.run({"device": "Studio", "type": "browser", "tab": "t1", "action": "close_tab"}, "conv")
+    [sent] = peer.requests
+    assert sent["json"] == {"type": "browser", "tab": "t1", "action": "close_tab"}
+    assert not result.is_error
+
+
 def test_the_next_address_is_tried_when_one_cannot_be_reached(studio, monkeypatch):
     peer = _Peer(monkeypatch, httpx.ConnectError("away from home"), _ok())
     result = tool.run({"device": "studio", "type": "window", "app": "Safari", "action": "list_windows"}, "conv")

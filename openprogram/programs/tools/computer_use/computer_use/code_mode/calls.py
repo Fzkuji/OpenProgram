@@ -52,9 +52,9 @@ class _Cu:
     def __dir__(self):
         return sorted([*self._docs, "use"])
 
-    async def use(self, type, app="", title="", device="", display=""):
+    async def use(self, type, app="", title="", tab="", device="", display=""):
         # Another target for the rest of this call, when it is already approved: its own cu.
-        arguments = {"type": type, "app": app, "title": title, "device": device, "display": display}
+        arguments = {"type": type, "app": app, "title": title, "tab": tab, "device": device, "display": display}
         value = (await ui.call(self._handle, "use", {k: v for k, v in arguments.items() if v}))["value"]
         return _Cu(*value["json_data"]["binding"])
 
@@ -424,7 +424,7 @@ def run(code: str, provider: Provider, subject: dict, session: str, *, timeout: 
 
     def opener(arguments: dict, observation, context) -> ToolReturn:
         from .. import tool as tool_module
-        named = {key: arguments.get(key) for key in ("device", "type", "app", "display", "title")}
+        named = {key: arguments.get(key) for key in ("device", "type", "app", "display", "title", "tab")}
         try:
             other, other_subject = tool_module.code_target(named, session)
             if other.target == provider.target:

@@ -423,3 +423,86 @@ def test_wave26c_on_demand_p2p_session_history_hydration(tmp_path: Path, monkeyp
             await _teardown_pair(ctx)
 
     asyncio.run(_run())
+
+
+def test_wave26c_mesh_chat_reads_text_and_emits_chat_ack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    async def _run():
+        st_a = MeshStateStore(db_path=tmp_path / "m_chat_a.db")
+        nid_a = st_a.update_identity(display_name="Phone-Host", mesh_id="m_chat").node_id
+        st_a.upsert_peer(
+            node_id="peer-remote-1",
+            mesh_id="m_chat",
+            display_name="Remote-WS",
+            routes=(),
+            permissions=tuple(ALL_PEER_PERMISSIONS),
+            status="online",
+        )
+        coord_a = MeshCoordinator(store=st_a)
+        monkeypatch.setattr(_ms, "_DEFAULT_STORE", st_a)
+        monkeypatch.setattr(
+            "openprogram.operations.mesh.coordinator.get_mesh_coordinator",
+            lambda: coord_a,
+        )
+
+        captured: list[dict[str, Any]] = []
+
+        class _FakeBroker:
+            async def dispatch_streaming_turn(
+                self,
+                coord,
+                *,
+                session_id: str,
+                content: str,
+                target_node_id: str,
+                project_id: str | None = None,
+                client_msg_id: str | None = None,
+                force_takeover: bool = False,
+                on_frame=None,
+            ) -> None:
+                captured.append({
+                    "session_id": session_id,
+                    "content": content,
+                    "target_node_id": target_node_id,
+                    "project_id": project_id,
+                    "origin": nid_a,
+                })
+                assert on_frame is not None
+                await on_frame({"frame_type": "start", "stream_id": "s1", "seq": 1, "payload": {}})
+                await on_frame({"frame_type": "delta", "stream_id": "s1", "seq": 2, "payload": {"text": "ok"}})
+                await on_frame({"frame_type": "done", "stream_id": "s1", "seq": 3, "payload": {"reply_text": "ok"}})
+
+        monkeypatch.setattr(
+            "openprogram.operations.mesh.turn_stream.get_mesh_turn_stream_broker",
+            lambda: _FakeBroker(),
+        )
+
+        sent_frames: list[dict[str, Any]] = []
+
+        class _FakePage:
+            async def send_text(self, text: str) -> None:
+                sent_frames.append(json.loads(text))
+
+        handled = await forward_ws_action_via_mesh(
+            _FakePage(),
+            "peer-remote-1",
+            {
+                "action": "chat",
+                "text": "hello remote",
+                "session_id": "local_test_sess",
+                "project_id": "proj-1",
+                "client_request_id": "req-ios-1",
+            },
+        )
+        assert handled is True
+        assert captured[0]["content"] == "hello remote"
+        ack = next((f for f in sent_frames if f.get("type") == "chat_ack"), None)
+        assert ack is not None
+        assert ack["data"]["client_request_id"] == "req-ios-1"
+        assert ack["data"]["session_id"] == "local_test_sess"
+        assert ack["data"]["text"] == "hello remote"
+        assert any(
+            f.get("type") == "chat_response" and f.get("data", {}).get("type") == "result"
+            for f in sent_frames
+        )
+
+    asyncio.run(_run())

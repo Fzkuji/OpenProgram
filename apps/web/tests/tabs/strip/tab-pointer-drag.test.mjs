@@ -393,5 +393,35 @@ describe("cancelling", () => {
       assert.equal(status(), "Tab move cancelled");
       assert.deepEqual(tabIds(), ["w:a", "w:b", "w:c", "w:d"]);
     });
+
+    if (name !== "Escape") {
+      test(`an unstarted press cancelled by ${name} ${name === "window blur" ? "does not swallow" : "suppresses"} the follow-up click`, async () => {
+        desktop();
+        await mount();
+        await press("w:b", 150, 20);
+        await view.act(async () => cancel());
+        await view.act(flush);
+        assert.equal(entry("w:b").hasAttribute("data-pointer-pressed"), false);
+        assert.equal(dragCoordinator.current(), null);
+        await view.act(async () => entry("w:b").click());
+        await view.act(painted);
+        assert.equal(
+          useCenterTabs.getState().activeId,
+          name === "window blur" ? "w:b" : "w:a",
+        );
+      });
+
+      test(`a started drag cancelled by ${name} still suppresses the follow-up click`, async () => {
+        desktop();
+        await mount();
+        await press("w:b", 150, 20);
+        await move(150 + DRAG_START_THRESHOLD_PX, 20);
+        await view.act(async () => cancel());
+        await view.act(flush);
+        await view.act(async () => entry("w:b").click());
+        await view.act(painted);
+        assert.equal(useCenterTabs.getState().activeId, "w:a");
+      });
+    }
   }
 });

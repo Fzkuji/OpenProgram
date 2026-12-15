@@ -15,18 +15,21 @@
 # for its base; when the base changed, the run is refused until the Release
 # workflow uploaded them (dispatched with -f runtime_layers_only=true), and
 # running this again then publishes it. Only a release notifies anyone:
-#   vX.Y.0           a feature release: main and the tag are pushed and the
+#   vX.Y.0           a feature release (always builds installers)
+#   vX.Y.Z (Z > 0)   with `release-version.py set X.Y.Z --full` (desktop version == X.Y.Z):
+#                    an installer patch release (builds installers + layers, same as vX.Y.0).
+#                    For any installer release, main and the tag are pushed and the
 #                    Release workflow is dispatched; it builds the installers,
 #                    the runtime layers and the release page. Once it
 #                    finished, scripts/release/announce-when-built.sh, left
 #                    running in the background, announces it in channel.json
 #                    and every install offers it; nothing is run by hand.
-#   vX.Y.Z (Z > 0), vX.Y.Z.W
+#   vX.Y.Z (Z > 0, code-only default) or vX.Y.Z.W:
 #                    a code-only release: no workflow; the run also signs
 #                    channel.json, then publish-updates.py release-page creates
 #                    the page with the notes. One whose runtime or shell inputs
-#                    changed needs a feature release and is refused before
-#                    anything moves.
+#                    changed needs an installer release (`--full` or vX.(Y+1).0)
+#                    and is refused before anything moves.
 # Every release also dispatches the website workflow (docs-pages.yml), so the
 # site at project_site.SITE_URL shows the released tree. A sync without a tag
 # leaves the site as it is.
@@ -36,10 +39,10 @@
 #   -m         what this sync brings; required when the source differs from main
 #   --source   commit to squash (default: dev)
 #   --tag      release main: needs the version places
-#              (scripts/release/release-version.py) and the notes; a feature
+#              (scripts/release/release-version.py) and the notes; an installer
 #              release also needs the pinned Office archive on GitHub
 #   --office-archive
-#              a feature release's local copy of the pinned Office archive:
+#              an installer release's local copy of the pinned Office archive:
 #              checked against its pin, and put on the tag's draft release
 #              when neither the newest release nor that draft has it
 #   --no-push  add the sync to local main only
@@ -69,15 +72,6 @@ done
 
 if test -n "$office_archive" && test -z "$tag"; then
   printf -- '--office-archive is for a release, so it needs --tag\n' >&2
-  exit 2
-fi
-# vX.Y.0 builds installers in Actions; any other release is code only.
-feature_release=0
-if printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.0$'; then
-  feature_release=1
-fi
-if test -n "$office_archive" && test "$feature_release" -eq 0; then
-  printf -- '--office-archive is for a feature release (vX.Y.0); %s builds no installers\n' "$tag" >&2
   exit 2
 fi
 if test -n "$tag" && test "$push" -eq 0 && test "$dry_run" -eq 0; then
@@ -132,6 +126,32 @@ if ! test -x "$python"; then
   exit 1
 fi
 
+# vX.Y.0 always builds installers; a 3-part vX.Y.Z (Z > 0) builds installers
+# when apps/desktop/package.json at source_commit matches X.Y.Z (--full).
+builds_installers=0
+if test -n "$tag"; then
+  if printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.0$'; then
+    builds_installers=1
+  elif printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+    desktop_ver="$("$python" -B -c '
+import json, subprocess, sys
+raw = subprocess.run(
+    ["git", "show", f"{sys.argv[1]}:apps/desktop/package.json"],
+    capture_output=True, text=True,
+)
+if raw.returncode == 0:
+    print(json.loads(raw.stdout).get("version", ""))
+' "$source_commit" 2>/dev/null || true)"
+    if test "$desktop_ver" = "${tag#v}"; then
+      builds_installers=1
+    fi
+  fi
+fi
+if test -n "$office_archive" && test "$builds_installers" -eq 0; then
+  printf -- '--office-archive is for an installer release (vX.Y.0 or vX.Y.Z with --full); %s builds no installers\n' "$tag" >&2
+  exit 2
+fi
+
 if test -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" && test -x "${python:-}"; then
   while IFS= read -r _proxy_line; do
     test -n "$_proxy_line" && export "$_proxy_line"
@@ -144,7 +164,7 @@ for key, value in http_proxy.subprocess_proxy_env().items():
 fi
 
 # A release is refused here, before anything has moved, when a version place,
-# the notes or (for a feature release) the Office archive is wrong.
+# the notes or (for an installer release) the Office archive is wrong.
 check_tag() {
   if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
     printf 'a release tag looks like v1.2.3 or v1.2.3.4, not %s\n' "$tag" >&2
@@ -196,14 +216,14 @@ ensure_office_released() {
 
 if test -n "$tag"; then
   check_tag
-  if test "$feature_release" -eq 1; then
+  if test "$builds_installers" -eq 1; then
     check_office_local
   fi
 fi
 
 # What the update publisher would put on the `updates` release. A code-only
 # release it refuses (exit 3: runtime or shell inputs changed) stops here,
-# before anything has moved. A feature release's new base has no runtime
+# before anything has moved. An installer release's new base has no runtime
 # layers until its Release workflow built them, so a refusal is expected and
 # only shown; any other failure stops it. For a plain sync it is shown only.
 updates_tool="$repo_root/scripts/release/publish-updates.py"
@@ -213,7 +233,7 @@ updates_plan() {
   if test -z "$tag" || test "$status" -eq 0; then
     return 0
   fi
-  if test "$feature_release" -eq 1 && test "$status" -eq 3; then
+  if test "$builds_installers" -eq 1 && test "$status" -eq 3; then
     printf 'the Release workflow of %s builds the runtime layers its update needs; announce it once that finished\n' "$tag"
     return 0
   fi
@@ -273,7 +293,7 @@ check_docs() {
 
 if test -n "$main_head" && test "$(git rev-parse "$source_commit^{tree}")" = "$(git rev-parse "$main_head^{tree}")"; then
   printf 'main already holds this tree; nothing to sync\n'
-  if test -n "$tag" && test "$feature_release" -eq 1 && test "$dry_run" -eq 0; then
+  if test -n "$tag" && test "$builds_installers" -eq 1 && test "$dry_run" -eq 0; then
     ensure_office_released
   fi
 else
@@ -329,7 +349,7 @@ else
     exit 0
   fi
 
-  if test -n "$tag" && test "$feature_release" -eq 1; then
+  if test -n "$tag" && test "$builds_installers" -eq 1; then
     ensure_office_released
   fi
 
@@ -392,10 +412,10 @@ publish_site() {
   printf 'dispatched the website workflow for %s\n' "$tag"
 }
 
-# A feature release is announced only after its Release workflow published
+# An installer release is announced only after its Release workflow published
 # the installers and every platform's runtime layer: tag and dispatch here,
 # announce later.
-if test "$feature_release" -eq 1; then
+if test "$builds_installers" -eq 1; then
   git tag "$tag" "$main_head"
   OPENPROGRAM_GITHUB_PUBLISH=1 git push origin "refs/tags/$tag:refs/tags/$tag"
   before="$(gh run list -R Fzkuji/OpenProgram -w release.yml -L 1 --json databaseId --jq '.[0].databaseId // 0')"

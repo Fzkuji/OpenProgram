@@ -684,7 +684,7 @@ def main() -> None:
                 name = found.module if found else dep.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
                 if (name in taken or name in provided) and name != module and name not in dependencies:
                     dependencies.append(name)
-        if kind == "objc":
+        if kind == "objc" and not path.startswith("Shims/"):
             # SwiftPM refuses a header folder where `<module>.h` has folders
             # beside it; there the module is the whole folder, said outright.
             public = os.path.join(kit, path, includes[0] if includes else ".")
@@ -707,6 +707,9 @@ def main() -> None:
                 with open(os.path.join(public, "module.modulemap"), "w") as handle:
                     handle.write(f"module {module} {{\n    umbrella header \"{umbrella}\"\n    export *\n}}\n")
         copts = as_list(attrs.get("copts"))
+        frameworks = as_list(attrs.get("sdk_frameworks")) + as_list(attrs.get("weak_sdk_frameworks"))
+        if module == "OpusBinding" and path.startswith("Shims/") and "AVFoundation" not in frameworks:
+            frameworks.append("AVFoundation")
         modules.append({
             "name": module,
             "path": path,
@@ -714,7 +717,7 @@ def main() -> None:
             "dependencies": sorted(dependencies),
             "defines": [c[2:].replace('\\"', '"') for c in copts if c.startswith("-D")] + as_list(attrs.get("defines")),
             "includes": includes,
-            "frameworks": as_list(attrs.get("sdk_frameworks")) + as_list(attrs.get("weak_sdk_frameworks")),
+            "frameworks": frameworks,
             "libraries": [re.sub(r"^lib", "", l) for l in as_list(attrs.get("sdk_dylibs"))],
             "flags": [c for c in copts if c == "-fno-objc-arc" or c.startswith("-std=")],
             "swiftFlags": ["-swift-version", "6"] if "-swift-version" in copts and copts[copts.index("-swift-version") + 1] == "6" else [],

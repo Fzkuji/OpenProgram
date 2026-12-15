@@ -29,6 +29,7 @@ function createStartupTiming({
   writeFile = (file, text) => fs.promises.writeFile(file, text),
   readFile = (file) => fs.promises.readFile(file, "utf8"),
   clock = () => new Date().toISOString(),
+  platform = process.platform,
 } = {}) {
   const marks = new Map();
   let reported = false;
@@ -57,7 +58,7 @@ function createStartupTiming({
       const saved = JSON.parse(await readFile(file));
       if (Array.isArray(saved)) runs = saved.slice(-(KEEP - 1));
     } catch { /* first run or unreadable */ }
-    runs.push({ time: clock(), steps });
+    runs.push({ time: clock(), platform, steps });
     try {
       await writeFile(file, JSON.stringify(runs));
     } catch { /* diagnostics never interrupt the App */ }

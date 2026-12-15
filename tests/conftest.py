@@ -117,6 +117,19 @@ def _no_system_settings_guide(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_tcc_screen_recording_leak(monkeypatch):
+    """No test inherits the host terminal's macOS Screen Recording TCC token
+    or leaks process-global permission restart flags into later tests."""
+    from openprogram.host import system_access
+
+    real = system_access._in_process_screen_recording_granted
+    monkeypatch.setattr(system_access, "_in_process_screen_recording_granted", lambda: None)
+    monkeypatch.setattr(system_access, "_PROCESS_PERMISSION_RESTART_NEEDED", False)
+    monkeypatch.setattr(system_access, "_WORKER_RESTART_SCHEDULED", False)
+    yield real
+
+
+@pytest.fixture(autouse=True)
 def _no_browser_of_its_own(monkeypatch):
     """A test's turn has the browser only when the test gives it an App window, on a
     machine with a browser installed as on one without; yields the real check."""

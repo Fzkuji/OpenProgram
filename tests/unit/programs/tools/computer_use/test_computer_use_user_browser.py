@@ -333,7 +333,9 @@ def test_a_number_or_an_unknown_id_answers_with_the_open_tabs(connect):
 def test_close_tab_closes_only_a_tab_the_call_names(connect):
     chrome, fake = connect()
     result = _run(chrome, [("close_tab", {})])
-    assert result.is_error and result.text.startswith("BAD_ARGUMENT: close_tab closes only a tab the call names")
+    assert result.is_error and result.text.startswith(
+        "BAD_ARGUMENT: close_tab closes only a tab the call names: pass tab (or top-level title)"
+    )
     assert result.json_data == {"action_dispatched": False}
     assert fake.acts() == []
 

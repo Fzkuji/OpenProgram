@@ -9,6 +9,8 @@
 // desktop shell every call is a no-op.
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { translateText } from "@/lib/i18n";
+import { useAppActivity } from "@/lib/chat/run/app-activity";
+import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useSessionStore } from "@/lib/session-store";
 import { displayTitle } from "@/components/sidebar/sessions/helpers";
 
@@ -133,21 +135,32 @@ export function reportExecutionStatus(executionId: string, sessionId: string, st
 export function startAttentionBridge(openSession: (sessionId: string) => void): () => void {
   const attention = desktopBridge()?.attention;
   if (!attention) return () => {};
-  let busy = Object.keys(useSessionStore.getState().runningTasks).length > 0;
+  const computeBusy = () =>
+    Object.keys(useSessionStore.getState().runningTasks).length > 0
+    || Object.keys(sessionsWithBranchRun(useOtherBranchRuns.getState().runs)).length > 0
+    || Object.keys(useAppActivity.getState().bySession).length > 0;
+  let busy = computeBusy();
   watchRunningTasks(useSessionStore.getState().runningTasks);
   attention.reportBusy(busy);
-  const unsubscribeStore = useSessionStore.subscribe((state) => {
-    watchRunningTasks(state.runningTasks);
-    const next = Object.keys(state.runningTasks).length > 0;
+  const syncBusy = () => {
+    const next = computeBusy();
     if (next === busy) return;
     busy = next;
     attention.reportBusy(busy);
+  };
+  const unsubscribeStore = useSessionStore.subscribe((state) => {
+    watchRunningTasks(state.runningTasks);
+    syncBusy();
   });
+  const unsubscribeBranches = useOtherBranchRuns.subscribe(syncBusy);
+  const unsubscribeAppActivity = useAppActivity.subscribe(syncBusy);
   const unsubscribeOpen = attention.onOpenSession((sessionId) => {
     if (typeof sessionId === "string" && sessionId) openSession(sessionId);
   });
   return () => {
     unsubscribeStore();
+    unsubscribeBranches();
+    unsubscribeAppActivity();
     unsubscribeOpen();
     attention.reportBusy(false);
   };

@@ -4,10 +4,17 @@ const assert = require("node:assert/strict");
 const { cornerBounds, cornerPage, cornerSpec, createWebCorners } = require("../../main/windows/web-corners");
 
 class FakeView {
-  constructor() { this.visible = true; this.bounds = null; this.loaded = []; this.webContents = { loadURL: (url) => { this.loaded.push(url); return Promise.resolve(); }, close() {} }; }
+  constructor() {
+    this.visible = true;
+    this.bounds = null;
+    this.loaded = [];
+    this.boundsCalls = 0;
+    this.visibleCalls = 0;
+    this.webContents = { loadURL: (url) => { this.loaded.push(url); return Promise.resolve(); }, close() {} };
+  }
   setBackgroundColor() {}
-  setVisible(value) { this.visible = value; }
-  setBounds(value) { this.bounds = value; }
+  setVisible(value) { this.visible = value; this.visibleCalls += 1; }
+  setBounds(value) { this.bounds = value; this.boundsCalls += 1; }
 }
 function contentView() {
   const children = [];
@@ -54,7 +61,21 @@ assert.equal(left.view.loaded.length, 1);
 syncWebCorners(ctx, [{ record: ctx.views.get("b"), bounds: { x: 0, y: 40, width: 800, height: 600 }, corners }]);
 assert.equal(order(), "a,overlay,b,L,R");
 
-// Pages without corners (a PiP, an inset pane) hide the masks.
+// Pages without corners (a PiP, an inset pane) hide the masks once without spamming setVisible.
 syncWebCorners(ctx, item(null));
 assert.equal(left.view.visible || right.view.visible, false);
+const boundsCallsBefore = [left.view.boundsCalls, right.view.boundsCalls];
+const visibleCallsBefore = [left.view.visibleCalls, right.view.visibleCalls];
+syncWebCorners(ctx, item(null));
+assert.deepEqual([left.view.visibleCalls, right.view.visibleCalls], visibleCallsBefore,
+  "repeated empty sync does not re-call setVisible");
+
+// Re-syncing identical bounds/corners avoids redundant native setBounds/setVisible IPC.
+syncWebCorners(ctx, item(corners));
+const steadyBoundsCalls = [left.view.boundsCalls, right.view.boundsCalls];
+const steadyVisibleCalls = [left.view.visibleCalls, right.view.visibleCalls];
+syncWebCorners(ctx, item(corners));
+assert.deepEqual([left.view.boundsCalls, right.view.boundsCalls], steadyBoundsCalls);
+assert.deepEqual([left.view.visibleCalls, right.view.visibleCalls], steadyVisibleCalls);
+assert.ok(boundsCallsBefore[0] >= 1);
 console.log("web corners ok");

@@ -400,6 +400,24 @@ def test_a_release_tag_says_whether_it_builds_installers(tag, feature):
     assert publish.feature_release(tag) is feature
 
 
+def test_installer_release_reads_desktop_version_for_patch_tags(tmp_path, monkeypatch):
+    pkg_version = "1.2.0"
+
+    def fake_show(_repo, _commit, path):
+        if path == "apps/desktop/package.json":
+            return json.dumps({"name": "openprogram-desktop", "version": pkg_version}).encode("utf-8")
+        return None
+
+    monkeypatch.setattr(publish, "show", fake_show)
+    assert publish.installer_release(tmp_path, COMMIT, "v1.2.0") is True
+    assert publish.installer_release(tmp_path, COMMIT, "v1.2.1") is False
+    assert publish.installer_release(tmp_path, COMMIT, "v1.2.0.1") is False
+
+    pkg_version = "1.2.1"
+    assert publish.installer_release(tmp_path, COMMIT, "v1.2.1") is True
+    assert publish.installer_release(tmp_path, COMMIT, "v1.2.1.1") is False
+
+
 def test_unreferenced_packs_are_those_nothing_may_still_read():
     def pointer(sequence, packs):
         data, signature = _pointer(sequence, packs={name: {"bytes": 100, "sha256": "0" * 64} for name in packs},

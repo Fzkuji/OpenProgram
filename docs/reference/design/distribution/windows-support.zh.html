@@ -10,7 +10,7 @@
 <tr><th scope="row">W2</th><td>发布归档、PowerShell 和命令提示符安装器、Windows <code translate="no">doctor</code> 检查。不依赖证书，也是智能应用控制拒绝 App 安装包时的路径</td></tr>
 <tr><th scope="row">W3</th><td>带更新的 Electron Desktop。有证书时签名。否则发布 <code translate="no">-unsigned.exe</code> 安装包，并事先告诉用户它的限制：SmartScreen 需要<strong>更多信息 → 仍要运行</strong>，智能应用控制没有单个应用的例外</td></tr>
 <tr><th scope="row">W4</th><td>可选的 WSL2 和 bubblewrap 隔离。原生 CLI 从不依赖 WSL</td></tr>
-<tr><th scope="row">薄壳</th><td>外壳、seed、<code translate="no">openprogram-launcher.exe</code>、Shift 检查、<code translate="no">install-release.ps1</code> 的 seed 分支</td></tr>
+<tr><th scope="row">薄壳</th><td>外壳、seed、<code translate="no">openprogram-launcher.exe</code>（同时通过 <code translate="no">GetAsyncKeyState</code> 原生处理 <code translate="no">--shift-held</code>，冷启动不经过 PowerShell）、<code translate="no">install-release.ps1</code> 的 seed 分支</td></tr>
 <tr><th scope="row">本地刷新</th><td>带补偿回滚的原生发布</td></tr>
 </tbody>
 </table>
@@ -96,14 +96,15 @@
 <tr><th scope="row">证书</th><td><code translate="no">WINDOWS_CSC_LINK</code> 是 PFX，可以是 base64 或 HTTPS 链接；<code translate="no">WINDOWS_CSC_KEY_PASSWORD</code> 是它的密码。两者都有时这一项改为签名构建。公共证书机构把代码签名密钥放在硬件或云服务里，可导出的 PFX 很少见；用云签名服务需要另写签名步骤</td></tr>
 <tr><th scope="row">未签名安装包的提示</th><td>浏览器可能提示该文件不常被下载。运行时出现<strong>Windows 已保护你的电脑</strong>，发布者未知；点<strong>更多信息 → 仍要运行</strong>继续，不会要求管理员权限。智能应用控制会直接阻止，无法放行。用新证书签名的文件在积累信誉前也可能遇到同样的警告</td></tr>
 <tr><th scope="row">运行</th><td>封存版本位于 <code translate="no">%USERPROFILE%\.openprogram\runtime</code>，首次启动时在进度页后从 seed 解包。seed 里的链接，文件夹变成 junction，文件变成第二个名字，因为符号链接需要特权。终端：Windows PowerShell，否则 <code translate="no">COMSPEC</code>，经 <code translate="no">node-pty</code> ConPTY。从常规路径导入浏览器</td></tr>
-<tr><th scope="row">Worker 进程</th><td>App 通过 <code translate="no">openprogram-launcher.exe</code> 以分离方式启动 Worker。没有控制台的 launcher 启动 Python 时不开控制台窗口，并把自己的输出句柄交给它，所以 Worker 写入 <code translate="no">worker.log</code>；从终端运行时共用该终端。参数从宽字符命令行按 UTF-8 读取</td></tr>
+<tr><th scope="row">Worker 进程</th><td>App 启动先走单次连接健康探测（<code translate="no">startup-probe.js</code>；<code translate="no">worker.pid</code> 无存活进程时最多 1 次、250 ms），再通过 <code translate="no">openprogram-launcher.exe</code> 以分离方式启动 Worker。没有控制台的 launcher 启动 Python 时不开控制台窗口，并把自己的输出句柄交给它，所以 Worker 写入 <code translate="no">worker.log</code>；从终端运行时共用该终端。参数从宽字符命令行按 UTF-8 读取。依赖库字节码以空闲优先级在后台编译</td></tr>
+<tr><th scope="row">标题栏与焦点</th><td><code translate="no">titleBarOverlay</code> 通过 <code translate="no">window:sync-chrome</code> 跟随窗口缩放，<code translate="no">.tabsFlow</code> 保持连续 <code translate="no">no-drag</code> 命中区域，禁用与原生 DWM 边框重叠的 DOM 缩放边缘条，隐藏曾聚焦的 <code translate="no">WebContentsView</code> 时把焦点归还主窗口</td></tr>
 <tr><th scope="row">继承的句柄</th><td>Node 启动 launcher 时打开了句柄继承，所以它先关掉除标准句柄以外所有继承来的句柄。否则 App 的 DevTools 监听 socket 会在 Worker 的整个生命里一直开着，重新打开的 App 拿不到这个端口</td></tr>
 <tr><th scope="row">从终端安装种子</th><td>Windows 的 <code translate="no">tar.exe</code> 按 ANSI 代码页读参数，所以安装程序在目标目录里运行它，只给它一条到压缩包的 ASCII 相对路径；profile 文件夹含代码页之外的字符（英文 Windows 上的中文用户名）也能正常解包，装好后留在 PATH 上的 <code translate="no">openprogram</code> 命令在这样的文件夹里、任何控制台代码页下都能运行。<code translate="no">tar.exe</code> 按 <code translate="no">System32</code> 路径调用</td></tr>
 <tr><th scope="row">安装钩子</th><td>全新安装在安装前不运行 PowerShell。覆盖一个有 <code translate="no">OpenProgram.exe</code> 和 <code translate="no">resources\app.asar</code> 的安装时，先停掉其下的进程，只有它们一直不退才中止安装。每个钩子把脚本文本交给 <code translate="no">powershell.exe -Command</code>，路径放在环境变量里：执行策略只管脚本文件，而组策略设的执行策略 <code translate="no">-ExecutionPolicy Bypass</code> 也绕不过。发布门禁在只允许签名脚本的组策略下安装</td></tr>
 <tr><th scope="row">卸载</th><td>卸载 App 时先请 Worker 停止，再移除它的登录任务；升级和重装两样都不做。状态文件夹原样保留：对话、设置和版本库。Worker 停不下来也不阻止卸载，原地运行的卸载程序自身不在被结束的进程之内</td></tr>
 <tr><th scope="row">应用标识</th><td>外壳在打开任何窗口前设置应用 ID <code translate="no">ai.openprogram.desktop</code>，即安装器写在开始菜单快捷方式上的那个。通知、任务栏按钮及其固定项都归属这个 ID</td></tr>
-<tr><th scope="row">更新器</th><td>通过 <code translate="no">openprogram upgrade --json</code> 接收封存版本。只有 App 不能从 <code translate="no">shell-windows-x86_64</code> 层取更新的外壳时，才提供文件 <code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code> 或 <code translate="no">-unsigned.exe</code>。运行中 App 自身的签名决定更新线：只有未签名构建的 App 才接受 NotSigned，并且要先通过大小和 SHA-256；已签名的 App 要求 Valid 且发布者相同。失败时删除候选。可见的用户交接：<a href="automatic-updates.zh.html">自动更新</a></td></tr>
-<tr><th scope="row">CI</th><td>x64 和 arm64 安装依赖和原生 PTY，运行 Desktop 契约和 Web 测试</td></tr>
+<tr><th scope="row">更新器</th><td>通过 <code translate="no">openprogram upgrade --json</code> 接收封存版本。只有 App 不能从 <code translate="no">shell-windows-x86_64</code> 层取更新的外壳时，才提供文件 <code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code> 或 <code translate="no">-unsigned.exe</code>。运行中 App 自身的签名决定更新线：只有未签名构建的 App 才接受 NotSigned，并且要先通过大小和 SHA-256；已签名的 App 要求 Valid 且发布者相同，且校验在后台异步执行以防阻塞主窗口。失败时删除候选。可见的用户交接：<a href="automatic-updates.zh.html">自动更新</a></td></tr>
+<tr><th scope="row">CI</th><td>x64 和 arm64 安装依赖和原生 PTY，运行 Desktop 契约（含 <code translate="no">check:desktop-perf</code> 与启动探测检查）和 Web 测试</td></tr>
 </tbody>
 </table>
 <details>

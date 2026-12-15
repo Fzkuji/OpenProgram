@@ -103,6 +103,30 @@ def test_browser_actions_reach_the_tab_driver_and_read_as_text(listed):
     assert result.text.splitlines()[:3] == ["clicked e2", "tab t2 · A · https://a.test/", "changes:"]
 
 
+def test_browser_close_tab_accepts_title_or_tab_at_top_level_and_in_args(listed):
+    driver = _Driver(
+        {"ok": True, "tab": "tiir3", "done": "closed"},
+        {"ok": True, "tab": "tiir3", "done": "closed"},
+        {"ok": True, "tab": "tiir3", "done": "closed"},
+    )
+    listed(_browser(driver))
+    assert not entry.computer_use(type="browser", action="close_tab", args={"title": "tiir3"}).is_error
+    assert not entry.run({"type": "browser", "tab": "tiir3", "action": "close_tab"}, cu_context._session_id()).is_error
+    assert not entry.computer_use(type="browser", title="tiir3", action="close_tab", args={"title": "tiir3"}).is_error
+    assert driver.runs == [
+        ("close_tab", {"tab": "tiir3"}, cu_context._session_id()),
+        ("close_tab", {"tab": "tiir3"}, cu_context._session_id()),
+        ("close_tab", {"tab": "tiir3"}, cu_context._session_id()),
+    ]
+
+
+def test_tab_top_level_argument_is_refused_outside_browser(listed):
+    listed(FakeProvider("window"), FakeProvider("screen"))
+    for kind, extra in (("window", {"app": "Notes"}), ("screen", {})):
+        result = entry.computer_use(type=kind, tab="t1", **extra)
+        assert result.is_error and result.text.startswith("BAD_ARGUMENT:") and "not tab" in result.text
+
+
 def test_browser_steps_stop_at_the_first_failure(listed):
     driver = _Driver({"ok": True, "done": "typed"}, {"ok": False, "reason_code": "element_gone", "error": "gone"},
                      {"ok": True})

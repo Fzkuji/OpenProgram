@@ -38,13 +38,15 @@ EVERYTHING = {
 
 
 def _latest_notes() -> tuple[str, Path]:
-    """The latest feature release (vX.Y.0): only those run the build and
-    offer installers; a code-only release ships no installer of its own."""
-    versions = sorted(
+    """The latest installer release: vX.Y.0 or a --full vX.Y.Z matching apps/desktop/package.json."""
+    versions = [
         tuple(int(part) for part in path.stem[1:].split("."))
         for path in NOTES.glob("v*.md") if re.fullmatch(r"v\d+\.\d+\.0", path.stem)
-    )
-    version = ".".join(str(part) for part in versions[-1])
+    ]
+    desktop = json.loads((ROOT / "apps/desktop/package.json").read_text(encoding="utf-8"))["version"]
+    if re.fullmatch(r"\d+\.\d+\.\d+", desktop) and (NOTES / f"v{desktop}.md").is_file():
+        versions.append(tuple(int(part) for part in desktop.split(".")))
+    version = ".".join(str(part) for part in sorted(versions)[-1])
     return version, NOTES / f"v{version}.md"
 
 

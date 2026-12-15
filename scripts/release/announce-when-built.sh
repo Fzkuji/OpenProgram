@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Announce a feature release by itself once its Release workflow finished.
+# Announce an installer release by itself once its Release workflow finished.
 #
-# publish-github.sh --tag vX.Y.0 starts this in the background right after it
+# publish-github.sh --tag vX.Y.Z starts this in the background right after it
 # dispatched the Release workflow, so nobody runs anything after a release:
-# when the run completes, publish-updates.py announce vX.Y.0 publishes it in
+# when the run completes, publish-updates.py announce vX.Y.Z publishes it in
 # channel.json and every installed App shows NEW within the hour. A run that
 # completed without everything announce needs (a platform failed) is refused;
 # this keeps waiting and tries again once the same run was re-run. Checks the
 # run every five minutes, for two days at most; a macOS notification says
 # how it ended, and the log is ~/.openprogram-release/announce-<tag>.log.
 #
-# Usage: scripts/release/announce-when-built.sh vX.Y.0 <run id>
+# Usage: scripts/release/announce-when-built.sh vX.Y.Z <run id>
 set -uo pipefail
 # Do not freeze a transient shell proxy across a multi-day background wait;
 # each poll resolves live OS proxy settings via http_proxy.subprocess_proxy_env().
 unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy
 
-tag="${1:?usage: announce-when-built.sh vX.Y.0 <run id>}"
-run="${2:?usage: announce-when-built.sh vX.Y.0 <run id>}"
+tag="${1:?usage: announce-when-built.sh vX.Y.Z <run id>}"
+run="${2:?usage: announce-when-built.sh vX.Y.Z <run id>}"
 repository="Fzkuji/OpenProgram"
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 python="${OPENPROGRAM_DOCS_PYTHON:-$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python}"

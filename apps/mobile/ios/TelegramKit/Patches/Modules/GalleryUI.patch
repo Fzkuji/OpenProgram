@@ -1,0 +1,27 @@
+Allow WebP, HEIC, and HEIF image documents to preview inside the native
+gallery viewer as well as JPEG and PNG.
+
+--- a/Sources/GalleryController.swift
++++ b/Sources/GalleryController.swift
+@@ -166,7 +166,10 @@ func selectedMediaForMessage(message: Message, mediaSubject: GalleryMediaSubj
+ private let internalExtensions = Set<String>([
+     "jpg",
+     "png",
+-    "jpeg"
++    "jpeg",
++    "webp",
++    "heic",
++    "heif"
+ ])
+ 
+ private let internalNotSupportedExtensions = Set<String>([
+@@ -180,7 +183,9 @@ private let internalMimePrefixes: [String] = [
+     "image/jpeg",
+     "image/jpg",
+     "image/png",
++    "image/webp",
+     "image/heic",
++    "image/heif",
+     "image/jxl"
+ ]
+ 

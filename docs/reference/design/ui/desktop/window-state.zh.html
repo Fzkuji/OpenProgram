@@ -83,9 +83,9 @@
 <thead class="sr"><tr><th scope="col">区域</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">40px 标签行</th><td><code translate="no">-webkit-app-region: drag</code>，空白处可拖窗口</td></tr>
-<tr><th scope="row">上、左、右边缘</th><td>5px <code translate="no">no-drag</code> 条（<code translate="no">.desktop-resize-edge</code>），含四角，供原生缩放</td></tr>
+<tr><th scope="row">上、左、右边缘</th><td>macOS 上使用 5px <code translate="no">no-drag</code> 条（<code translate="no">.desktop-resize-edge</code>）供原生缩放；<code translate="no">.desktop-windows</code> 下隐藏，由原生 DWM 边框负责缩放</td></tr>
 <tr><th scope="row">macOS 红绿灯</th><td><code translate="no">trafficLightPosition</code> 居中于标签行：缩放为 1 时 <code translate="no">{{x:13,y:12}}</code></td></tr>
-<tr><th scope="row">标签页</th><td>距顶 6px；边条不盖住标签、红绿灯、<code translate="no">+</code> 和主菜单</td></tr>
+<tr><th scope="row">标签页</th><td>距顶 6px；<code translate="no">.tabsFlow</code> 全域保持 <code translate="no">-webkit-app-region: no-drag</code>，边条不盖住标签、红绿灯、<code translate="no">+</code> 和主菜单</td></tr>
 </tbody>
 </table>
 

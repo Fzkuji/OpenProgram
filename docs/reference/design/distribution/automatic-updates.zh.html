@@ -1,7 +1,7 @@
 <title>自动更新</title>
 <meta name="description" content="OpenProgram 如何把更新发布成按内容寻址的层，已安装的 App 如何发现、下载、构建并切换到它。">
 <h1>自动更新</h1>
-<p>用户只安装一次，用最新 <code translate="no">vX.Y.0</code> 的安装包。之后的每次更新都在 App 内到达：检查到新版本时侧栏标志旁显示 <strong>New</strong>；点<strong>下载更新</strong>只下载变了的文件，构建并试运行新版本；点<strong>重启以更新</strong>就切换过去。</p>
+<p>用户只安装一次，用最近一次带安装包发布（<code translate="no">vX.Y.0</code> 或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code>）的安装包。之后的每次更新都在 App 内到达：检查到新版本时侧栏标志旁显示 <strong>New</strong>；点<strong>下载更新</strong>只下载变了的文件，构建并试运行新版本；点<strong>重启以更新</strong>就切换过去。</p>
 <p>只有 GitHub Release 会到达正式版通道的 App；<code translate="no">main</code> 的每日同步只到达 Preview 通道。</p>
 
 <figure>
@@ -50,7 +50,7 @@
 <tr><th scope="row"><code translate="no">latest.json</code></th><td>每次发布，包括每日同步。选了 Preview 通道的 App 读它，更新程序在设置 <code translate="no">OPENPROGRAM_UPDATE_POINTER=latest</code> 时读它</td></tr>
 <tr><th scope="row"><code translate="no">pack-&lt;12 hex&gt;.pack</code></th><td>对象首尾相接，没有文件头，以自身 sha256 的前缀命名。发布后永不改变</td></tr>
 <tr><th scope="row"><code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code></th><td>Release 工作流构建并连同包一起上传的运行时层，等待引用它的那次发布</td></tr>
-<tr><th scope="row"><code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code></th><td>App 外壳层的同类文件，由所属 vX.Y.0 的 Release 工作流上传</td></tr>
+<tr><th scope="row"><code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code></th><td>App 外壳层的同类文件，由所属带安装包发布的 Release 工作流上传</td></tr>
 </tbody>
 </table>
 <details>
@@ -82,7 +82,7 @@
 <ul>
 <li>不带扩展属性：macOS 包的签名在 Mach-O 文件、<code translate="no">_CodeSignature</code> 和装订的票据里，都是普通文件。客户端校验前会清掉所有扩展属性。</li>
 <li>deb 继续用安装包：它装在只有 root 能写的 <code translate="no">/opt</code> 下。</li>
-<li>外壳只随功能版本变化，而功能版本总带着新提交。客户端仍按外壳层本身比较，所以当时不能替换自己、先取了代码的 App，之后也会取到外壳。</li>
+<li>外壳只随带安装包发布（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）变化，而这种发布总带着新提交。客户端仍按外壳层本身比较，所以当时不能替换自己、先取了代码的 App，之后也会取到外壳。</li>
 </ul>
 <p class="note">base id 是 <code translate="no">uv.lock</code>、pyproject 依赖、<code translate="no">product-runtime.json</code> 和 <code translate="no">apps/tailnet</code> 的 Git tree id 的哈希；提交里没有这个目录时不计入它。</p>
 
@@ -154,7 +154,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">publish-updates.py plan</code></th><td>说明发布某个提交会做什么；被拒绝时退出码为 3。<code translate="no">publish-github.sh</code> 在推送前运行它</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py run</code></th><td>发布 <code translate="no">latest.json</code>；带 <code translate="no">--release vX.Y.Z</code> 时同时发布 <code translate="no">channel.json</code></td></tr>
-<tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.0</code></th><td>在 <code translate="no">channel.json</code> 中宣布功能版本。vX.Y.0 的 GitHub Release 发布、所有运行时层都在、Release 发布的每个能替换自己的 App（从它的 <code translate="no">release-manifest.json</code> 读）都有该版本的外壳层且既能容纳新代码也能容纳之前宣布的代码之前，一律拒绝。没有外壳层的平台（例如 AppImage 构建失败）继续用安装包</td></tr>
+<tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.Z</code></th><td>在 <code translate="no">channel.json</code> 中宣布带安装包发布。对应标签的 GitHub Release 发布、所有运行时层都在、Release 发布的每个能替换自己的 App（从它的 <code translate="no">release-manifest.json</code> 读）都有该版本的外壳层且既能容纳新代码也能容纳之前宣布的代码之前，一律拒绝。没有外壳层的平台（例如 AppImage 构建失败）继续用安装包</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-runtime-layer</code></th><td>Release 工作流按平台执行的步骤：从 base 构建运行时层，上传它的包和 <code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code>。不移动指针，不需要密钥</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-shell-layer</code></th><td>Release 工作流对每个已签名的 macOS App、Windows App 和每个 AppImage（带 <code translate="no">--seed</code>，说明它的 Python 版本线）执行的步骤：用用户安装到的那个 App 构建外壳层，上传它的包和 <code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code>。带 <code translate="no">--no-upload</code>（演练时）只构建</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py build-runtime-layer</code></th><td>在本机把现有的 base 目录做成运行时层，随下一次 run 发布</td></tr>
@@ -169,8 +169,8 @@
 <thead class="sr"><tr><th scope="col">发布</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row">每日同步<span class="arg">不带 <code translate="no">--tag</code></span></th><td>只移动 <code translate="no">latest.json</code>。只有选了 Preview 的 App 看得到</td></tr>
-<tr><th scope="row">功能版本<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-github.sh</code> 留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 自动运行 <code translate="no">publish-updates.py announce vX.Y.0</code> 宣布，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
-<tr><th scope="row">只含代码的版本<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>不跑工作流。发布端更新 <code translate="no">channel.json</code>，推送标签（不触发任何东西），并创建带说明的 Release 页面，不标为 latest，链接 X.Y.0 的安装包。运行时或外壳输入变了就拒绝：<code translate="no">this needs a feature release vX.Y.0 (runtime/shell changed)</code></td></tr>
+<tr><th scope="row">带安装包发布<span class="arg"><code translate="no">--tag vX.Y.0</code>，或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code></span></th><td><code translate="no">publish-github.sh</code> 推送 <code translate="no">main</code> 和标签，只派发 Release 工作流。工作流构建安装包、全部运行时层和全部外壳层。然后由 <code translate="no">publish-github.sh</code> 留在后台的 <code translate="no">scripts/release/announce-when-built.sh</code> 自动运行 <code translate="no">publish-updates.py announce vX.Y.Z</code> 宣布，所以 <code translate="no">channel.json</code> 最后才动。只有这一种可以改变运行时或外壳</td></tr>
+<tr><th scope="row">只含代码的版本<span class="arg"><code translate="no">--tag vX.Y.Z</code>、<code translate="no">vX.Y.Z.W</code></span></th><td>不跑工作流。发布端更新 <code translate="no">channel.json</code>，推送标签（不触发任何东西），并创建带说明的 Release 页面，不标为 latest，链接最近一次带安装包的发行版。运行时或外壳输入变了就拒绝：<code translate="no">this needs an installer release (--full) or vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">release.yml</code> 只由 <code translate="no">workflow_dispatch</code> 启动。带 <code translate="no">runtime_layers_only</code> 时只构建并上传运行时层。</p>
@@ -203,7 +203,7 @@
 <tr><th scope="row">签名的静态指针</th><td>和 Claude Code 的签名清单、magpie 的签名校验和列表一样：一个小文件决定信任什么，序号防止重放</td></tr>
 <tr><th scope="row">用下载地址，不用 API</th><td>GitHub REST API 未认证时每小时 60 次，按 IP 共享。发行版下载没有这个限制，并且支持 HTTP Range</td></tr>
 <tr><th scope="row">代码在本机构建，运行时在 CI 构建</th><td>GitHub 上的活动只有每天一次推送和几次上传；CI 完整构建一个发行版约一小时，所以只在运行时变化时才跑 CI。每个平台的运行时要在那个平台上构建</td></tr>
-<tr><th scope="row">拒绝，而不是降级</th><td>新的运行时或外壳需要只有功能版本才带的原生文件；拒绝能让每个安装都停在能运行的版本上</td></tr>
+<tr><th scope="row">拒绝，而不是降级</th><td>新的运行时或外壳需要只有带安装包发布才带的原生文件；拒绝能让每个安装都停在能运行的版本上</td></tr>
 <tr><th scope="row">App 更新放在外壳里</th><td>外壳不随版本替换。和 Chrome 的更新器（Omaha、Keystone）独立于浏览器本身一样，版本里的更新程序坏了，这条路不受影响</td></tr>
 <tr><th scope="row">由新代码切换和并入</th><td>修好的更新逻辑当场作用在带来它的那次更新上，而不是再下一次；1.6.3 的“does not answer”正是旧版本自己的检查拦住了修好它的更新</td></tr>
 <tr><th scope="row">绝不下载整个 App</th><td>没有哪个常规 App 更新时让用户重新下载整个 App。兜底读的是和其他更新相同的层，只花改动的部分：重签名的 1.5.1 App 实测 21 MB</td></tr>
@@ -290,7 +290,7 @@
 <tr><th scope="row">已是最新</th><td>版本相同或更低。不提供稳定版降级</td></tr>
 <tr><th scope="row">有更新</th><td>版本、日期、纯文本说明摘要。完整说明只打开固定的 GitHub Release 页</td></tr>
 <tr><th scope="row">下载中</th><td>字节数和百分比，最快 250 ms 发布一次，保证有最终状态</td></tr>
-<tr><th scope="row">已就绪</th><td>已下载、校验并准备好，由 <code translate="no">readyVersion</code> 标明。设置页显示<strong>重启以更新</strong>；侧栏标志旁显示 <strong>New</strong>，菜单里有同样的操作和更新说明；App 菜单（Windows 和 Linux 上是 File）增加 <strong>Restart to Update to X</strong>。有任务在运行时菜单会说明，因为新 App 会重启 worker。之后再检查到同一版本仍保持就绪</td></tr>
+<tr><th scope="row">已就绪</th><td>已准备好，由 <code translate="no">readyVersion</code> 标明并用 <code translate="no">requiresRestart</code> 标明是否需要重启 Electron。仅 Python 或 Web 改动时提供<strong>立即更新</strong>（忙碌时提供<strong>任务结束后更新</strong>）；<code translate="no">desktop</code> 或外壳改动时提供<strong>重启以更新</strong>与菜单项 <strong>Restart to Update to X</strong>。排队等待空闲时侧栏显示 <strong>Wait</strong>。</td></tr>
 <tr><th scope="row">可重试错误</th><td>保留已验证的 release metadata，重试不需要重新检查。<code translate="no">errorKind</code> 为 <code translate="no">rate-limited</code>、<code translate="no">network</code> 或 <code translate="no">failed</code></td></tr>
 <tr><th scope="row">未发布</th><td>有更新的版本，但没有这台电脑的文件。当前 App 继续可用</td></tr>
 </tbody>
@@ -298,7 +298,8 @@
 <p class="note">普通 Web 显示 CLI 指令。</p>
 
 <h2>调度</h2>
-<p>自动检查负责发现；在能替换自己的 App 上还会下载并准备新版本，上次退出前已发现的版本在启动时继续准备。用户重启之前什么都不安装。手动检查总是刷新。开发模式不自动检查。</p>
+<p>自动检查负责发现更新；开启<strong>空闲时自动更新</strong>（<code translate="no">autoApplyWhenIdle</code>）或选择<strong>任务结束后更新</strong>（<code translate="no">installWhenIdle</code>）时，可原地替换的 App 会自动下载并准备新版本。</p>
+<p>排队的更新会在所有窗口报告无活跃任务 3 秒后，确认 <code translate="no">/api/diagnostics</code> 的 <code translate="no">active_work.running</code> 为 false 时自动应用。当 <code translate="no">desktop</code> 未改动且无暂存外壳时，worker 原地热切而不重启 Electron。开发模式不自动检查。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">下次检查</th></tr></thead>
 <tbody>
@@ -309,7 +310,7 @@
 </table>
 <details>
 <summary><code translate="no">update-state.json</code></summary>
-<p>Schema 1。保存 <code translate="no">automaticChecks</code>、<code translate="no">lastAttemptAt</code>、<code translate="no">lastSuccessAt</code> 和最新已校验的发行版元数据。用临时文件加重命名写入；POSIX 设置权限，Windows 继承用户目录 ACL。</p>
+<p>Schema 1。保存 <code translate="no">automaticChecks</code>、<code translate="no">autoApplyWhenIdle</code>、<code translate="no">lastAttemptAt</code>、<code translate="no">lastSuccessAt</code> 和最新已校验的发行版元数据。用临时文件加重命名写入；POSIX 设置权限，Windows 继承用户目录 ACL。</p>
 <p>无效 JSON、未知 schema、未来时间戳、版本或架构不符、发行版缺失，都会规范化后重写。写入失败不得留下隐藏的内存设置变更。</p>
 </details>
 
@@ -319,7 +320,7 @@
 <tbody>
 <tr><th scope="row">GitHub 响应</th><td>不可信。HTTPS、固定主机、最多 5 次重定向且每跳校验、大小上限、30 秒请求超时、60 秒下载空闲超时。要求 <code translate="no">draft === false</code>、<code translate="no">prerelease === false</code>、tag 为 <code translate="no">vX.Y.Z</code>、资产名和 manifest 基名唯一、GitHub 大小等于 manifest 字节数。</td></tr>
 <tr><th scope="row">网络路径</th><td>走 Chromium 网络栈，因此使用系统代理。API 返回 403、429、5xx 或无响应时，改用 <code translate="no">releases/latest</code> 重定向加 <code translate="no">release-manifest.json</code>。仍失败时，用可选的 <code translate="no">update-source.json</code>，只有带内置密钥的 Ed25519 签名才生效</td></tr>
-<tr><th scope="row">渲染进程 IPC</th><td>只暴露状态、检查、布尔设置、下载、打开发行版、订阅。不接受 URL、路径、哈希、仓库或命令。公开状态去掉资产名、URL 和 SHA-256。关窗口不中止任何操作</td></tr>
+<tr><th scope="row">渲染进程 IPC</th><td>只暴露状态、检查、布尔设置（<code translate="no">automaticChecks</code>、<code translate="no">autoApplyWhenIdle</code>）、通道选择、下载、安装、空闲排队（<code translate="no">installWhenIdle</code>、<code translate="no">cancelScheduledInstall</code>）、打开发行版、订阅。不接受 URL、路径、哈希、仓库或命令。公开状态去掉资产名、URL 和 SHA-256。关窗口不中止任何操作</td></tr>
 <tr><th scope="row">下载文件</th><td>随机排他临时文件，处理短写，任何不符都删除。CLI 在新版本目录校验并拒绝归档路径穿越。启动器失败保留旧 <code translate="no">current</code></td></tr>
 <tr><th scope="row">新的 App 外壳</th><td>它的文件在指针签名覆盖的层里按哈希命名。拼好的 App 还要先通过平台自己的检查才放进暂存：macOS 上 <code translate="no">codesign --verify --deep --strict</code> 和运行中 App 的团队，Windows 上与运行中 App 主体相同的 Authenticode。调换脚本只用 <code translate="no">staged.json</code> 里、位于 App 自己的 <code translate="no">.&lt;App 名&gt;.update/staged/</code> 下的路径</td></tr>
 <tr><th scope="row">已签名的 Windows 线</th><td>已签名的 App 只接受 Authenticode 签名有效、且发布者与自己相同的安装器：同一张证书，或续期后主体名相同。发布者取自 App 自身的文件。读取失败、超时或 App 的签名已损坏时，比较前会再读一次；仍然读不到发布者，就拒绝该安装器</td></tr>

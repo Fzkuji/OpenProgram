@@ -262,6 +262,9 @@ extension TelegramServer {
         self.on("messages.getSuggestedDialogFilters") { _ in
             .value(TelegramResponse.data([TLObjectBacked]()))
         }
+        self.on("messages.getTranscriptionModels") { _ in
+            .value(TelegramResponse.data([TLObjectBacked]()))
+        }
         self.on("messages.getDefaultHistoryTTL") { _ in
             value(Api.DefaultHistoryTTL.defaultHistoryTTL(.init(period: 0)))
         }

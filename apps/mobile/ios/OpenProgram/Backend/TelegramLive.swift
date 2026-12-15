@@ -233,18 +233,34 @@ extension TelegramServer {
                 }
             }
             var openingUpdates: [Api.Update] = []
-            if resolvedChat == nil, case let .forum(project) = named {
+            if resolvedChat == nil {
                 let firstLine = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first ?? ""
                 let autoTitle = firstLine.isEmpty ? "New Chat" : String(firstLine.prefix(48))
-                let created = world.create(in: project, title: autoTitle, untitled: true)
-                if let place = world.place(created, .forum) {
-                    created[keyPath: TelegramWorld.Side.forum.told][place.topic] = ""
-                    let opening = world.opening(of: created, .forum)
-                    let pts = world.nextPts(channel: place.sequence)
-                    let update: Api.Update = .updateNewChannelMessage(.init(message: opening, pts: pts, ptsCount: 1))
-                    world.record(update, channel: place.sequence, pts: pts)
-                    openingUpdates.append(update)
-                    resolvedChat = created
+                switch named {
+                case let .forum(project):
+                    let created = world.create(in: project, title: autoTitle, untitled: true)
+                    if let place = world.place(created, .forum) {
+                        created[keyPath: TelegramWorld.Side.forum.told][place.topic] = ""
+                        let opening = world.opening(of: created, .forum)
+                        let pts = world.nextPts(channel: place.sequence)
+                        let update: Api.Update = .updateNewChannelMessage(.init(message: opening, pts: pts, ptsCount: 1))
+                        world.record(update, channel: place.sequence, pts: pts)
+                        openingUpdates.append(update)
+                        resolvedChat = created
+                    }
+                case let .agent(agent):
+                    if let project = world.defaultProject {
+                        let created = world.create(in: project, title: autoTitle, agent: agent, untitled: true)
+                        if let place = world.place(created, .agent) {
+                            created[keyPath: TelegramWorld.Side.agent.told][place.topic] = ""
+                            let opening = world.opening(of: created, .agent)
+                            let pts = world.nextPts(channel: place.sequence)
+                            let update: Api.Update = .updateNewMessage(.init(message: opening, pts: pts, ptsCount: 1))
+                            world.record(update, channel: place.sequence, pts: pts)
+                            openingUpdates.append(update)
+                            resolvedChat = created
+                        }
+                    }
                 }
             }
             guard let chat = resolvedChat else {

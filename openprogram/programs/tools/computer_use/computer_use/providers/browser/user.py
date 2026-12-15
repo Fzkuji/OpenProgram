@@ -279,7 +279,7 @@ class UserBrowser(Provider):
             return self._answer(result, opened, "opened", seen=(self._agent(call), True))
         if action == "close_tab":
             if row is None:
-                raise errors.BadArgument("close_tab closes only a tab the call names: pass title, an id from list_tabs.")
+                raise errors.BadArgument("close_tab closes only a tab the call names: pass tab (or top-level title), an id from list_tabs.")
             result = session.run("close_tab", {"index": row["index"]})
             self._raise(result, action)
             with _guard:
@@ -315,7 +315,7 @@ class UserBrowser(Provider):
                 row = next((item for item in rows if item["id"] == mine), None)
                 if row is None:
                     raise errors.BadArgument(f"tab {mine}, the one you used last here, is no longer open or lost "
-                                             f"its id when the extension reconnected; pass title. "
+                                             f"its id when the extension reconnected; pass tab (or top-level title). "
                                              f"{self._open_tabs(rows)}")
             else:
                 row = next((item for item in rows if item.get("current")), None)
@@ -339,7 +339,7 @@ class UserBrowser(Provider):
                                          f"{self._open_tabs(rows)}")
         if row is None:
             what = "a number" if named.lstrip("-").isdigit() else "not an open tab"
-            raise errors.BadArgument(f"tab {named!r} is {what}: title is an id from list_tabs or a tab's title. "
+            raise errors.BadArgument(f"tab {named!r} is {what}: tab/title is an id from list_tabs or a tab's title. "
                                      f"{self._open_tabs(rows)}")
         return row
 

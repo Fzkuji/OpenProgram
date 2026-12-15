@@ -1,6 +1,6 @@
 <title>性能体系</title>
 <meta name="description" content="为什么 App 每开发几周就变慢、快路径遵守的规则，以及让违反规则的改动失败的关卡：确定性计数、两种数据规模的场景、只减不增的 lint、日常使用中的日志。">
-<meta name="covers" content="apps/web/next.config.mjs apps/web/eslint.config.mjs apps/web/package.json scripts/testing/affected_tests.py apps/web/scripts/runtime/check-static-resource-budget.mjs apps/web/scripts/lint/plugin.mjs apps/web/scripts/lint/ratchet.mjs apps/web/lib/storage/local-storage.ts scripts/checks/async_blocking.py apps/web/lib/performance/frame-watch.ts apps/web/scripts/runtime/move-source-maps.mjs openprogram/operations/diagnostics/performance_log.py openprogram/operations/diagnostics/performance_report.py openprogram/interfaces/server/server_runtime/loop_lag.py openprogram/interfaces/server/server_runtime/slow_replies.py scripts/testing/perf/__main__.py scripts/testing/perf/scenarios.py scripts/testing/perf/budgets.py apps/web/tests/perf/perf-budgets.json scripts/local-instances/refresh-dev-instance.sh">
+<meta name="covers" content="apps/web/next.config.mjs apps/web/eslint.config.mjs apps/web/package.json scripts/testing/affected_tests.py apps/web/scripts/runtime/check-static-resource-budget.mjs apps/web/scripts/lint/plugin.mjs apps/web/scripts/lint/ratchet.mjs apps/web/lib/storage/local-storage.ts scripts/checks/async_blocking.py apps/web/lib/performance/frame-watch.ts apps/web/scripts/runtime/move-source-maps.mjs openprogram/operations/diagnostics/performance_log.py openprogram/operations/diagnostics/performance_report.py openprogram/interfaces/server/server_runtime/loop_lag.py openprogram/interfaces/server/server_runtime/slow_replies.py scripts/testing/perf/__main__.py scripts/testing/perf/scenarios.py scripts/testing/perf/budgets.py apps/web/tests/perf/perf-budgets.json scripts/local-instances/refresh-dev-instance.sh apps/desktop/shell/loader.js apps/desktop/main/worker/startup-probe.js apps/desktop/main/windows/window-chrome.js apps/desktop/main/windows/view-layout.js apps/desktop/main/windows/web-corners.js apps/desktop/main/self-update/windows-signature.js apps/desktop/tests/check-desktop-performance-contracts.js">
 <h1>性能体系</h1>
 
 <p>App 一直是开发几周就变慢、重构、再变慢。查到的每一项开销都是在许多组件里重复的小习惯，而加进来时什么都不会失败。这一页定下快路径遵守的规则，以及让违反规则的改动失败的关卡。</p>
@@ -80,10 +80,11 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>
 <tbody>
 <tr><th scope="row">首帧</th><td>窗口创建时就带上系统外观（<code translate="no">--openprogram-system-dark</code>），preload 不用来回问就能回答；页面重新加载后异步再确认一次。拖动标签时由页面自己生成转移令牌。</td></tr>
-<tr><th scope="row">主进程</th><td><code translate="no">web auth-url</code>（约一秒的 Python）、<code translate="no">ps</code>、文件夹列表、浏览器导入和浏览历史都异步进行。首个窗口之前的小文件读取和要 fsync 的标签转移记录保持同步。</td></tr>
+<tr><th scope="row">主进程</th><td><code translate="no">web auth-url</code>（约一秒的 Python）、<code translate="no">ps</code>、文件夹列表、浏览器导入、Windows Authenticode 签名校验（<code translate="no">verifyWindowsAuthenticodeAsync</code>）和浏览历史都异步进行。首个窗口之前的小文件读取和要 fsync 的标签转移记录保持同步。</td></tr>
 <tr><th scope="row">加载</th><td>浏览器导入和 Windows 签名检查在第一次用到时才加载。</td></tr>
-<tr><th scope="row">网页</th><td>一个窗口最多同时运行八个网页，与它能显示的数量相同。超出时最久没用的空闲网页休眠，再显示时带着原来的地址、图标和滚动位置醒来。桌面端检查打开三十个标签并数运行中的网页。</td></tr>
-<tr><th scope="row">启动</th><td>每次启动在本地记下从进程启动到首帧的各步耗时，存在 <code translate="no">startup-timings.json</code>（最近二十次）。</td></tr>
+<tr><th scope="row">网页</th><td>一个窗口最多同时运行八个网页，与它能显示的数量相同。超出时最久没用的空闲网页休眠，再显示时带着原来的地址、图标和滚动位置醒来。<code translate="no">DesktopWebTabPane</code> 只对遮挡层相关变更过滤并在 <code translate="no">requestAnimationFrame</code> 合并测量，<code translate="no">bridge-state.ts</code> 结构化对比圆角参数，<code translate="no">web-corners.js</code> 去重未变化的坐标与显隐提交。桌面端检查打开三十个标签并数运行中的网页。</td></tr>
+<tr><th scope="row">启动</th><td>Windows 通过 <code translate="no">openprogram-launcher.exe --shift-held</code> 原生检测 Shift 键（绝不启动 <code translate="no">powershell.exe</code>），用 <code translate="no">startup-probe.js</code> 单次连接探测本地端口（<code translate="no">worker.pid</code> 无存活进程时最多 1 次、250 ms），在空闲优先级编译 Python 字节码，并在启动稳定后分批预热延迟面板与路由。每次启动记录各步耗时及平台，存在 <code translate="no">startup-timings.json</code>（最近二十次）。</td></tr>
+<tr><th scope="row">标签命中与 GPU</th><td>桌面端 <code translate="no">.tabsFlow</code> 整体保持 <code translate="no">-webkit-app-region: no-drag</code> 防止边距与缝隙被当作窗口拖拽区吞掉点击；Windows 端隐藏多余的 DOM 缩放边缘层，按 <code translate="no">titlebar-area-width</code> 预留右侧窗口按钮区，并随缩放比例同步调整 <code translate="no">titleBarOverlay</code> 高度；未达到拖拽阈值的 <code translate="no">window.blur</code> 不抑制随后的点击；隐藏曾聚焦的 <code translate="no">WebContentsView</code> 时将焦点交还主窗口；按下状态的标签不触发 <code translate="no">backdrop-filter</code> 重绘；概览缩略图只在页面隐藏或切换后空闲 15 秒采集，不在每次 <code translate="no">document.body</code> 变更或窗口失焦时回读 GPU。</td></tr>
 </tbody>
 </table>
 
@@ -98,6 +99,7 @@
 <tr><th scope="row">包体预算</th><td>首屏 JavaScript 或某个路由的代码块超过大小。</td><td>开发版部署，和场景一起</td></tr>
 <tr><th scope="row">Worker 预算</th><td>每个请求的昂贵操作次数（目录测试已经在数凭据枚举次数）。</td><td><code translate="no">affected_tests</code></td></tr>
 <tr><th scope="row">覆盖</th><td><code translate="no">apps/web/app/(shell)</code> 下有路由没有场景。</td><td><code translate="no">affected_tests</code></td></tr>
+<tr><th scope="row">桌面端与 Windows 不变量</th><td><code translate="no">apps/desktop/tests/check-desktop-performance-contracts.js</code>（<code translate="no">check:desktop-perf</code>）：禁止启动期调用 PowerShell、要求单次连接探测、Windows <code translate="no">titleBarOverlay</code> 缩放同步、标签流连续 <code translate="no">no-drag</code>、保留失焦未拖动的点击、禁止按下态 <code translate="no">backdrop-filter</code>，以及禁止观察 <code translate="no">document.body</code> 变更或失焦采集 GPU 缩略图。</td><td><code translate="no">desktop</code> 与 <code translate="no">windows-desktop</code> CI 任务</td></tr>
 </tbody>
 </table>
 

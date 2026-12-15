@@ -43,7 +43,7 @@ const overlaySurface = surfaceArgument
 
 // Chromium emits resize for application zoom as well as window resizing.
 // Notify only; native coordinates and current zoom remain owned by main.
-if (process.platform === "darwin" && !overlaySurface && typeof window !== "undefined") {
+if ((process.platform === "darwin" || process.platform === "win32") && !overlaySurface && typeof window !== "undefined") {
   const syncWindowChrome = () => ipcRenderer.send("window:sync-chrome");
   window.addEventListener("resize", syncWindowChrome);
 }
@@ -316,6 +316,10 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
       ipcRenderer.invoke("updates:set-automatic-checks", Boolean(enabled)),
     download: () => ipcRenderer.invoke("updates:download"),
     install: () => ipcRenderer.invoke("updates:install"),
+    installWhenIdle: () => ipcRenderer.invoke("updates:install-when-idle"),
+    cancelScheduledInstall: () => ipcRenderer.invoke("updates:cancel-scheduled-install"),
+    setAutoApplyWhenIdle: (enabled) =>
+      ipcRenderer.invoke("updates:set-auto-apply-when-idle", Boolean(enabled)),
     openRelease: () => ipcRenderer.invoke("updates:open-release"),
     onState: (cb) => subscribe("updates:state")(cb),
   },

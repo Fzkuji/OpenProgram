@@ -10,8 +10,7 @@
      guard let peer = peer ?? transaction.getPeer(peerId) else {
          return false
      }
--    
-+
+ 
      if let group = peer as? TelegramGroup {
          if group.flags.contains(.deactivated) {
              return true

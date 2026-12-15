@@ -108,6 +108,8 @@ final class TelegramWorld {
         var id: String
         /// Begun on the phone and not sent to yet: the computer does not have it.
         var local = false
+        /// Waiting for `set_session_project` + `projects_list` to confirm its project binding.
+        var projectBindPending = false
         var title: String
         var preview: String
         var updated: Int32
@@ -791,12 +793,18 @@ final class TelegramWorld {
                 continue
             }
             var named = owner[id]
-            if named == nil, let held = self.chats[id]?.project, channels[held] != nil {
-                let itemProjName = item["project"] as? String
-                if itemProjName == nil || names[held] == itemProjName {
-                    // The list of chats is ahead of the list of projects for a
-                    // chat begun a moment ago: keep its held project.
-                    named = held
+            let heldChat = self.chats[id]
+            if let heldChat {
+                if let named, named == heldChat.project {
+                    heldChat.projectBindPending = false
+                } else if named == nil, channels[heldChat.project] != nil {
+                    let itemProjName = item["project"] as? String
+                    if heldChat.projectBindPending || heldChat.live != nil || self.hasInFlightSend(for: heldChat)
+                        || itemProjName == nil || itemProjName!.isEmpty || names[heldChat.project] == itemProjName {
+                        // The list of chats is ahead of the list of projects for a
+                        // chat begun a moment ago: keep its held project.
+                        named = heldChat.project
+                    }
                 }
             }
             guard let project = named ?? defaultProject, let channel = channels[project] else {
@@ -1486,6 +1494,7 @@ final class TelegramWorld {
             return
         }
         chat.local = false
+        chat.projectBindPending = true
         if session != chat.id {
             self.chats[chat.id] = nil
             self.identity.rename(in: chat.channel, chat: chat.id, to: session)

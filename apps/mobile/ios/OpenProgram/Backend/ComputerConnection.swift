@@ -322,6 +322,47 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }.resume()
     }
 
+    /// Downloads a project file's raw bytes via `/files/raw` (e.g. for native image preview).
+    func rawFile(projectId: String, path: String, completion: @escaping (Result<Data, Error>) -> Void) {
+        guard let target = self.target, var components = URLComponents(string: target.origin + "/files/raw") else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "ComputerConnection", code: -1, userInfo: [NSLocalizedDescriptionKey: "Not connected"])))
+            }
+            return
+        }
+        components.queryItems = [
+            URLQueryItem(name: "project_id", value: projectId),
+            URLQueryItem(name: "path", value: path),
+        ]
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "ComputerConnection", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid URL"])))
+            }
+            return
+        }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue("Bearer \(target.token)", forHTTPHeaderField: "Authorization")
+        ComputerStore.session.dataTask(with: request) { data, response, error in
+            if let error {
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+                return
+            }
+            guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode), let data else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? -3
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "ComputerConnection", code: code, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"])))
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                completion(.success(data))
+            }
+        }.resume()
+    }
+
     /// One of the computer's HTTP calls; `body` makes it a POST.
     func http(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20, completion: @escaping (Any?) -> Void) {
         guard let target = self.target, let url = URL(string: target.origin + path) else {

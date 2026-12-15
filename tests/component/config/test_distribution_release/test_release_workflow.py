@@ -903,11 +903,47 @@ def test_a_refused_daily_update_names_the_runtime_layers_workflow(publishing, mo
     assert _git(origin, "rev-parse", "refs/heads/main").returncode == 0
 
 
-def test_office_archive_is_only_for_a_feature_release(publishing, tmp_path: Path) -> None:
+def test_office_archive_is_only_for_an_installer_release(publishing, tmp_path: Path) -> None:
     repository, _ = publishing
     _code_only(repository, "1.2.1")
     result = _publish(repository, "-m", "Fix", "--tag", "v1.2.1", "--dry-run", "--office-archive", str(tmp_path / "x.zip"))
-    assert result.returncode == 2 and "for a feature release (vX.Y.0)" in result.stderr
+    assert result.returncode == 2 and "for an installer release" in result.stderr
+
+
+@pytest.mark.parametrize("plan_exit", ["0", "3"])
+def test_a_full_patch_release_dispatches_the_build_and_leaves_the_announcement(
+    publishing, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan_exit: str,
+) -> None:
+    """When installer places move to 1.2.1 (--full), v1.2.1 behaves like a full installer build."""
+    repository, origin = publishing
+    _version_places(repository, "1.2.1")
+    _file(repository / ".github/release-notes/v1.2.1.md", "# OpenProgram 1.2.1 Release Notes\n\n1. Shell fix.\n")
+    _git(repository, "add", ".", check=True)
+    _git(repository, "commit", "--quiet", "-m", "Full patch 1.2.1", check=True)
+    archive = tmp_path / "copy" / OFFICE_NAME
+    _file(archive)
+    archive.write_bytes(OFFICE_BYTES)
+    dry = _publish(repository, "-m", "Patch", "--tag", "v1.2.1", "--dry-run", "--office-archive", str(archive))
+    assert dry.returncode == 0, dry.stderr
+    assert f"Office archive: {archive} is the pinned {OFFICE_NAME}" in dry.stdout
+
+    monkeypatch.setenv("UPDATES_PLAN_EXIT", plan_exit)
+    source = _git(repository, "rev-parse", "dev").stdout.strip()
+    result = _publish(repository, "-m", "Patch", "--tag", "v1.2.1")
+    assert result.returncode == 0, result.stderr
+    assert "when run 101 finished, v1.2.1 is announced by itself" in result.stdout
+    assert _git(origin, "rev-parse", "refs/tags/v1.2.1^{commit}").stdout.strip() == _git(
+        repository, "rev-parse", "refs/heads/main"
+    ).stdout.strip()
+    assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.1"] * 2
+    waiter = repository / "scripts/release/announce-calls.log"
+    for _ in range(100):
+        if waiter.exists():
+            break
+        time.sleep(0.05)
+    assert waiter.read_text().split() == ["v1.2.1", "101"]
+    gh = (tmp_path / "gh.log").read_text()
+    assert "workflow run release.yml -R Fzkuji/OpenProgram --ref main -f tag=v1.2.1" in gh
 
 
 def test_a_daily_sync_pushes_dev_to_main_without_a_tag(publishing) -> None:

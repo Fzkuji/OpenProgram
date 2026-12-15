@@ -69,11 +69,12 @@ html[data-canvas-fullscreen] .desktop-tab-row {
   transition-duration: 0.4s;
 }
 .desktop-windows .desktop-tab-row {
-  /* Three 46px Windows caption buttons overlay the right side. Keep tab,
-     new-tab and app-menu hit targets out from under minimize/maximize/close.
-     Unlike macOS, Windows has no traffic-light inset on the left. */
+  /* Three 46px Windows caption buttons overlay the right side (and scale with
+     DPI/caption metrics). Keep tab, new-tab and app-menu hit targets out from
+     under minimize/maximize/close. Unlike macOS, Windows has no traffic-light inset on the left. */
   padding-left: 0;
   padding-right: 138px;
+  padding-right: max(138px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 138px))));
 }
 .desktop-tab-row > *:not(.desktop-resize-edge) { flex: 1; min-width: 0; }
 /* 5px no-drag inset on the window's top/left/right edges (and corners)
@@ -89,6 +90,9 @@ html.is-desktop .desktop-resize-edge {
 html.is-desktop .desktop-resize-n { top: 0; left: 0; right: 0; height: 5px; }
 html.is-desktop .desktop-resize-w { top: 0; left: 0; bottom: 0; width: 5px; }
 html.is-desktop .desktop-resize-e { top: 0; right: 0; bottom: 0; width: 5px; }
+/* Windows titleBarOverlay supplies native DWM resize borders; keeping extra
+   5px DOM strips over the top of the tab strip only clips tab click targets. */
+.desktop-windows .desktop-resize-edge { display: none; }
 /* Inside the desktop-frame column, .app fills the height left over
    under the tab row instead of forcing its own 100vh. */
 html.is-desktop .app { height: auto; flex: 1 1 auto; min-height: 0; }

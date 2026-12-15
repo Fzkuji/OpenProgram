@@ -697,10 +697,34 @@ def test_announced_releases_and_quiet_publishes_use_their_own_pointers(world, mo
 
 def test_a_code_only_release_refuses_a_runtime_or_shell_change(world):
     world.publish(release="v9.9.9")
-    with pytest.raises(publish.Refused, match=r"feature release v9\.9\.0 \(shell changed"):
+    with pytest.raises(publish.Refused, match=r"release-version\.py set 9\.9\.10 --full.*shell changed"):
         world.publish({"pyproject.toml": (world.source / "pyproject.toml").read_text().replace("9.9.9", "9.9.10"),
                        "apps/desktop/shell/compat.json": '{"shell_compat": 2, "min": 1, "max": 2}\n'},
                       release="v9.9.10")
+
+
+def test_a_full_patch_release_accepts_a_shell_change_with_shell_layers(world, tmp_path):
+    world.publish(release="v9.9.9")
+    files = {
+        "pyproject.toml": (world.source / "pyproject.toml").read_text().replace("9.9.9", "9.9.10"),
+        "apps/desktop/package.json": json.dumps({"name": "openprogram-desktop", "version": "9.9.10"}) + "\n",
+        "apps/desktop/shell/compat.json": '{"shell_compat": 2, "min": 1, "max": 2}\n',
+    }
+    with pytest.raises(publish.Refused, match=r"has no shell layer of 9\.9\.10"):
+        world.publish(files, release="v9.9.10")
+    built = publish.build_shell_layer(
+        fake_app(tmp_path / "built", "9.9.10"), platform=PLATFORM, version="9.9.10",
+        compat={"shell_compat": 2, "min": 1, "max": 2}, packs=world.served, live=world.live(), level=3,
+    )
+    (world.served / built.record).write_text(built.encode())
+    pub = world.publish(
+        {"openprogram/module.py": "number = 99\n"},
+        release="v9.9.10",
+        shell_platforms={PLATFORM},
+    )
+    assert pub.sequence == 2
+    layers = channels.read(world.transport(), trusted_keys=TRUSTED).layers
+    assert f"shell-{PLATFORM}" in layers
 
 
 def test_changed_runtime_inputs_need_a_runtime_layer_which_installs_reuse(world, tmp_path):

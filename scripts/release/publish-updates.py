@@ -4,8 +4,8 @@
     plan                 say what publishing a commit would do; exit 3 when it is refused
     run                  build the code layer, upload its pack, then the signed pointers
                          (latest.json always; channel.json too with --release vX.Y.Z)
-    announce vX.Y.0      after the Release workflow finished: publish the tag's commit
-                         as the feature release (its installers, runtime and shell layers exist)
+    announce vX.Y.Z      after the Release workflow finished: publish the tag's commit
+                         as an installer release (its installers, runtime and shell layers exist)
     release-page         create the GitHub Release page of a code-only release (one API call)
     build-runtime-layer  turn a base directory into a runtime layer, to publish with the next run
     upload-runtime-layer the Release workflow's step: build a runtime layer from a base and
@@ -17,7 +17,7 @@
                          the release signing key
 
 ``scripts/publishing/publish-github.sh`` runs ``plan`` before it pushes and
-``run`` after; for a feature release it only pushes and starts the Release
+``run`` after; for an installer release it only pushes and starts the Release
 workflow, and ``announce`` follows once that finished. The code layer's
 frontend is built in a version store of the
 publisher's own (``$OPENPROGRAM_UPDATES_HOME/store``, default
@@ -63,7 +63,7 @@ PUBLISH_ACCOUNT = "FuzzyKuji"
 RELEASE_TITLE = "In-app updates"
 RELEASE_BODY = (
     "What installed OpenProgram apps update from: signed pointers (channel.json, latest.json) and content "
-    "packs, read by the apps themselves. This is not a release to download; installers are on the vX.Y.0 releases."
+    "packs, read by the apps themselves. This is not a release to download; installers are on the installer releases."
 )
 EXIT_REFUSED = 3
 _RELEASE_HOME = Path.home() / ".openprogram-release"
@@ -361,12 +361,12 @@ def _decision(
     active_transport = transport or _transport()
     live = _live(active_transport)
     return commit, live, publish.decide(ROOT, commit, live, _state(), release=options.release, transport=active_transport,
-                                          shell_platforms=_released_shell_platforms(options.release)), active_transport
+                                          shell_platforms=_released_shell_platforms(commit, options.release)), active_transport
 
 
-def _released_shell_platforms(release: str | None) -> set[str] | None:
-    """For a feature release: the platforms it published an App for that replaces itself, from its own manifest."""
-    if not release or not publish.feature_release(release):
+def _released_shell_platforms(commit: str, release: str | None) -> set[str] | None:
+    """For an installer release: the platforms it published an App for that replaces itself, from its own manifest."""
+    if not release or not publish.installer_release(ROOT, commit, release):
         return None
     data = channels.HttpTransport(f"https://github.com/{OWNER}/{REPO}/releases/download/{release}").small(
         "release-manifest.json")
@@ -379,8 +379,8 @@ def _plan(options: argparse.Namespace) -> int:
     commit, live, decision, _transport = _decision(options)
     what = f"release {options.release}" if options.release else "latest.json only (no one is notified)"
     if options.release:
-        what += " (feature release: announced once the Release workflow built installers and runtime layers)" \
-            if publish.feature_release(options.release) else " (code-only: no workflow runs)"
+        what += " (installer release: announced once the Release workflow built installers and runtime layers)" \
+            if publish.installer_release(ROOT, commit, options.release) else " (code-only: no workflow runs)"
     if options.release:
         app_notes(_notes(options.release))
     print(f"updates: would publish {what}, sequence {live.sequence + 1}\n  {decision.describe()}")
@@ -392,7 +392,8 @@ def _plan(options: argparse.Namespace) -> int:
 
 def _run(options: argparse.Namespace) -> int:
     github = GitHub()
-    if options.release and publish.feature_release(options.release) and not github.published_release(options.release):
+    commit = _commit(options.commit)
+    if options.release and publish.installer_release(ROOT, commit, options.release) and not github.published_release(options.release):
         print(f"refused: {options.release} is announced only after the Release workflow published its installers; "
               "run this again when it finished", file=sys.stderr)
         return EXIT_REFUSED
@@ -434,7 +435,8 @@ def _run(options: argparse.Namespace) -> int:
 
 
 def _announce(options: argparse.Namespace) -> int:
-    if not publish.feature_release(options.tag):
+    commit = _commit(f"refs/tags/{options.tag}")
+    if not publish.installer_release(ROOT, commit, options.tag):
         raise Failed(f"{options.tag} is code-only; publish-github.sh --tag {options.tag} publishes it")
     options.commit, options.release = f"refs/tags/{options.tag}", options.tag
     return _run(options)
@@ -442,12 +444,14 @@ def _announce(options: argparse.Namespace) -> int:
 
 def _release_page(options: argparse.Namespace) -> int:
     tag = options.tag
-    if publish.feature_release(tag):
-        raise Failed(f"{tag} is a feature release; the Release workflow makes its page with the installers")
+    commit = _commit(f"refs/tags/{tag}")
+    if publish.installer_release(ROOT, commit, tag):
+        raise Failed(f"{tag} is an installer release; the Release workflow makes its page with the installers")
     parts = tag[1:].split(".")
-    installers = f"https://github.com/{OWNER}/{REPO}/releases/tag/v{parts[0]}.{parts[1]}.0"
+    installer_ver = publish.desktop_version(ROOT, commit) or f"{parts[0]}.{parts[1]}.0"
+    installers = f"https://github.com/{OWNER}/{REPO}/releases/tag/v{installer_ver}"
     body = (f"{_notes(tag)}\n\n---\nInstalled apps offer this release as an update. "
-            f"New installs: the installers are on [v{parts[0]}.{parts[1]}.0]({installers}), which then updates in the app.")
+            f"New installs: the installers are on [v{installer_ver}]({installers}), which then updates in the app.")
     github = GitHub()
     github.api("-X", "POST", f"repos/{OWNER}/{REPO}/releases", "-f", f"tag_name={tag}",
                "-f", f"name=OpenProgram {tag[1:]} Release", "-f", f"body={body}", "-f", "make_latest=false")
@@ -562,7 +566,7 @@ def main() -> int:
         command.add_argument("--release", metavar="vX.Y.Z", help="also announce it in channel.json")
         command.set_defaults(run=run)
     announce = commands.add_parser("announce")
-    announce.add_argument("tag", metavar="vX.Y.0")
+    announce.add_argument("tag", metavar="vX.Y.Z")
     announce.set_defaults(run=_announce)
     page = commands.add_parser("release-page")
     page.add_argument("--tag", required=True)

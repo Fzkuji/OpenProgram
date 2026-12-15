@@ -362,17 +362,36 @@ async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any
     if action in {"chat", "send_message"}:
         if "send_messages" not in peer.permissions:
             return False
-        content = str(cmd.get("content") or cmd.get("message") or "")
+        content = str(cmd.get("text") or cmd.get("content") or cmd.get("message") or "")
         project_id = str(cmd.get("project_id") or "").strip() or None
         client_msg_id = str(cmd.get("client_msg_id") or cmd.get("message_id") or "").strip() or None
+        client_req_id = str(cmd.get("client_request_id") or "").strip() or None
         force_takeover = bool(cmd.get("force_takeover", False))
         sent_error = False
+        ack_sent = False
+        is_chat_surface = action == "chat" or client_req_id is not None
+
+        async def _maybe_send_ack() -> None:
+            nonlocal ack_sent
+            if ack_sent or not is_chat_surface:
+                return
+            ack_sent = True
+            ack_data: dict[str, Any] = {
+                "session_id": sid,
+                "text": content,
+                "machine_id": node_id,
+            }
+            if client_req_id:
+                ack_data["client_request_id"] = client_req_id
+            await _send_ws({"type": "chat_ack", "data": ack_data})
 
         async def _on_frame(frame: dict[str, Any]) -> None:
             nonlocal sent_error
             ftype = str(frame.get("frame_type") or "delta")
             if ftype == "error":
                 sent_error = True
+            else:
+                await _maybe_send_ack()
             fpayload = dict(frame.get("payload") or {})
             ws_msg: dict[str, Any] = {
                 "type": f"mesh_stream_{ftype}" if ftype in {"start", "thinking", "tool_start", "tool_end", "diff", "wait"} else (
@@ -396,6 +415,46 @@ async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any
             elif ftype == "error":
                 ws_msg["error"] = fpayload.get("error") or "remote_stream_error"
             await _send_ws(ws_msg)
+            if is_chat_surface:
+                if ftype == "delta" and fpayload.get("text"):
+                    await _send_ws({
+                        "type": "chat_response",
+                        "data": {
+                            "type": "stream_event",
+                            "session_id": sid,
+                            "machine_id": node_id,
+                            "event": {"type": "text", "text": fpayload["text"]},
+                        },
+                    })
+                elif ftype == "thinking" and fpayload.get("text"):
+                    await _send_ws({
+                        "type": "chat_response",
+                        "data": {
+                            "type": "stream_event",
+                            "session_id": sid,
+                            "machine_id": node_id,
+                            "event": {"type": "thinking", "text": fpayload["text"]},
+                        },
+                    })
+                elif ftype == "done":
+                    await _send_ws({
+                        "type": "chat_response",
+                        "data": {
+                            "type": "result",
+                            "session_id": sid,
+                            "machine_id": node_id,
+                        },
+                    })
+                elif ftype == "error":
+                    err_data: dict[str, Any] = {
+                        "type": "error",
+                        "session_id": sid,
+                        "machine_id": node_id,
+                        "content": fpayload.get("error") or "remote_stream_error",
+                    }
+                    if client_req_id:
+                        err_data["client_request_id"] = client_req_id
+                    await _send_ws({"type": "chat_response", "data": err_data})
 
         try:
             await get_mesh_turn_stream_broker().dispatch_streaming_turn(
@@ -412,15 +471,26 @@ async def forward_ws_action_via_mesh(page: Any, node_id: str, cmd: dict[str, Any
         except Exception as exc:
             _log.debug("mesh WS live turn forward to %s failed: %s", node_id, exc, exc_info=True)
             if not sent_error:
+                err_text = str(exc) or exc.__class__.__name__
                 await _send_ws({
                     "type": "error",
                     "frame_type": "error",
                     "session_id": sid,
                     "machine_id": node_id,
-                    "error": str(exc) or exc.__class__.__name__,
-                    "data": {"error": str(exc) or exc.__class__.__name__},
+                    "error": err_text,
+                    "data": {"error": err_text},
                     **({"request_id": req_id} if req_id is not None else {}),
                 })
+                if is_chat_surface:
+                    err_data = {
+                        "type": "error",
+                        "session_id": sid,
+                        "machine_id": node_id,
+                        "content": err_text,
+                    }
+                    if client_req_id:
+                        err_data["client_request_id"] = client_req_id
+                    await _send_ws({"type": "chat_response", "data": err_data})
             return True
 
     if action in {"get_history", "load_session"}:

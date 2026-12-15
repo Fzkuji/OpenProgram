@@ -112,59 +112,64 @@ export function CanvasOverview() {
     return () => { window.removeEventListener("wheel", wheel); window.clearTimeout(timer); offWebPinch?.(); };
   }, []);
 
-  // A window on screen is pictured once it settles (after a switch or a
-  // layout change), when the App loses focus or hides, and after its
-  // content changed: 5s after it stops changing, at most every 30s while it
-  // keeps changing, never while someone is using it. So its card (saved
-  // across restarts) looks like it did when it was last seen, and nothing
-  // is pictured again while nothing changes.
+  // Capture window snapshots only on explicit hides, before overview/drag
+  // open, or after a quiet idle window following a tab/layout change — never
+  // on every DOM mutation or focus transition (which stalls Windows GPU
+  // readbacks during tab switches).
   useEffect(() => {
-    let timer: number | undefined, idle: number | undefined, lastInput = 0, due = 0;
-    const arm = (wait: number) => { window.clearTimeout(idle); idle = window.setTimeout(settled, wait); };
-    const settled = () => {
-      const quiet = Date.now() - lastInput;
-      if (quiet < 5000) { arm(5000 - quiet); return; }
-      due = 0;
-      if (document.visibilityState === "visible" && !canvasPanesMoving()) void captureVisiblePanes([], 260, { background: true });
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
     };
-    const changed = () => {
-      const at = Date.now();
-      if (!due) due = at + 30000;
-      arm(Math.max(0, Math.min(5000, due - at)));
-    };
-    const input = () => { lastInput = Date.now(); changed(); };
-    // Content that changes by itself (a reply streaming in) counts too.
-    const content = new MutationObserver(records => {
-      if (records.some(record => (record.target instanceof Element ? record.target : record.target.parentElement)?.closest("[data-canvas-root]"))) changed();
-    });
-    content.observe(document.body, { childList: true, characterData: true, subtree: true });
-    const hidden = () => { if (document.visibilityState === "hidden") now(); };
-    const later = () => {
+    let timer: number | undefined;
+    let idleId: number | undefined;
+    const clearScheduled = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => { if (!canvasPanesMoving()) void captureVisiblePanes([], 260, { background: true }); }, 900);
+      timer = undefined;
+      if (idleId !== undefined && typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleId);
+        idleId = undefined;
+      }
     };
-    const now = () => { if (!canvasPanesMoving()) void captureVisiblePanes([], 260, { background: true }); };
+    const captureNow = () => {
+      if (!canvasPanesMoving()) void captureVisiblePanes([], 260, { background: true });
+    };
+    const scheduleIdleCapture = () => {
+      clearScheduled();
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (document.visibilityState !== "visible" || useCanvasOverview.getState().mode) return;
+        if (typeof win.requestIdleCallback === "function") {
+          idleId = win.requestIdleCallback(() => {
+            idleId = undefined;
+            if (document.visibilityState === "visible" && !useCanvasOverview.getState().mode) captureNow();
+          }, { timeout: 2000 });
+        } else {
+          captureNow();
+        }
+      }, 15_000);
+    };
+    const hidden = () => {
+      if (document.visibilityState === "hidden") captureNow();
+    };
     void restoreSnapshots();
-    later();
+    scheduleIdleCapture();
     const off = useCenterTabs.subscribe((s, prev) => {
-      if (s.activeId !== prev.activeId || s.groups !== prev.groups) later();
+      if (s.activeId !== prev.activeId || s.groups !== prev.groups) scheduleIdleCapture();
       if (s.tabs !== prev.tabs) pruneSnapshots(new Set(s.tabs.map(tab => tab.id)));
     });
     // Pictures in another theme would flash against the live window.
-    const look = new MutationObserver(() => { forgetSnapshots(); later(); });
+    const look = new MutationObserver(() => {
+      forgetSnapshots();
+      scheduleIdleCapture();
+    });
     look.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode"] });
-    window.addEventListener("blur", now);
     document.addEventListener("visibilitychange", hidden);
-    window.addEventListener("pointerdown", input, true);
-    window.addEventListener("keydown", input, true);
-    window.addEventListener("wheel", input, { capture: true, passive: true });
     return () => {
-      off(); look.disconnect(); content.disconnect(); window.clearTimeout(timer); window.clearTimeout(idle);
-      window.removeEventListener("blur", now);
+      off();
+      look.disconnect();
+      clearScheduled();
       document.removeEventListener("visibilitychange", hidden);
-      window.removeEventListener("pointerdown", input, true);
-      window.removeEventListener("keydown", input, true);
-      window.removeEventListener("wheel", input, true);
     };
   }, []);
 

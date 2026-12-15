@@ -346,6 +346,24 @@ def test_required_access_state_waits_when_screen_recording_restart_required(monk
     assert state['required_capabilities'] == ['screen_recording']
 
 
+def test_missing_access_error_reports_restart_required_without_false_ungranted_claim(monkeypatch):
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(system_access, '_in_process_screen_recording_granted', lambda: False)
+    monkeypatch.setattr(system_access, '_native_probe', lambda: {
+        'identity': {'executable': sys.executable},
+        'capabilities': {
+            'screen_recording': {'status': 'granted', 'detail': 'fresh'},
+            'accessibility': {'status': 'granted', 'detail': 'fresh'},
+        },
+    })
+    call = {'type': 'window', 'action': 'click', 'args': {'app': 'Notes', 'element': 1}}
+    text = system_access.missing_access_error('computer_use', call, set())
+    assert text is not None
+    assert text.startswith('PERMISSION_MISSING:')
+    assert 'restarting' in text
+    assert 'has not granted OpenProgram Screen recording' not in text
+
+
 def test_windows_privacy_status_and_setup_rows(monkeypatch):
     monkeypatch.setattr(system_access.platform, 'system', lambda: 'Windows')
     monkeypatch.setattr(system_access, '_windows_desktop_status', lambda: (

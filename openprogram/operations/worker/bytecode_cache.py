@@ -83,6 +83,15 @@ def command(root: Path, executable: str | None = None) -> list[str]:
             "-x", EXCLUDE, str(root)]
 
 
+def _windows_creationflags() -> int:
+    # Yield background bytecode compilation and its Defender writes so cold
+    # Windows startup stays responsive for UI and worker request threads.
+    return (
+        getattr(subprocess, "IDLE_PRIORITY_CLASS", 0x00000040)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+
+
 def _lower_priority(process: subprocess.Popen) -> None:
     if os.name == "nt":
         return  # set at creation
@@ -105,10 +114,7 @@ def compile_once(state_dir: Path, *, run=subprocess.Popen, dont_write: bool | No
         "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
     }
     if os.name == "nt":
-        options["creationflags"] = (
-            getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
+        options["creationflags"] = _windows_creationflags()
     try:
         process = run(command(root), **options)
     except OSError:

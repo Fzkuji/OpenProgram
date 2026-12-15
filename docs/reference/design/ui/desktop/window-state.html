@@ -83,9 +83,9 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">40px tab row</th><td><code translate="no">-webkit-app-region: drag</code>, so empty space moves the window</td></tr>
-<tr><th scope="row">Top, left and right edges</th><td>5px <code translate="no">no-drag</code> strips (<code translate="no">.desktop-resize-edge</code>), corners included, for native resize</td></tr>
+<tr><th scope="row">Top, left and right edges</th><td>5px <code translate="no">no-drag</code> strips (<code translate="no">.desktop-resize-edge</code>) on macOS for native resize; hidden on <code translate="no">.desktop-windows</code> where native DWM borders handle resizing</td></tr>
 <tr><th scope="row">macOS traffic lights</th><td><code translate="no">trafficLightPosition</code> centers them on the row: <code translate="no">{{x:13,y:12}}</code> at zoom 1</td></tr>
-<tr><th scope="row">Tabs</th><td>6px below the top; the strips do not cover them, the lights, <code translate="no">+</code> or the main menu</td></tr>
+<tr><th scope="row">Tabs</th><td>6px below the top; continuous <code translate="no">-webkit-app-region: no-drag</code> across <code translate="no">.tabsFlow</code>, and edge strips never cover tabs, lights, <code translate="no">+</code>, or the main menu</td></tr>
 </tbody>
 </table>
 

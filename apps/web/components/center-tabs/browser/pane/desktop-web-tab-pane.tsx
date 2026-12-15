@@ -198,7 +198,10 @@ export function DesktopWebTabPane({
     // Freezing swaps the native view for a snapshot. Keep the live view on
     // screen until the snapshot exists (or briefly times out), so a drag or
     // a narrow pane never flashes an empty "paused" card first.
+    const OCCLUDER_SELECTOR =
+      '[role="dialog"], [role="menu"], [role="listbox"], [data-native-view-occluder="true"]';
     let disposed = false, capturing = false, hidden = false;
+    let occluders: Element[] = [];
     const hide = () => {
       if (disposed || hidden || !capturing) return;
       hidden = true;
@@ -224,18 +227,14 @@ export function DesktopWebTabPane({
       }
       capturing = false;
       if (hidden) { hidden = false; setFrozen(false); }
-      const occluded = isWebTabOccluded(
-        bounds,
-        document.querySelectorAll(
-          '[role="dialog"], [role="menu"], [role="listbox"], [data-native-view-occluder="true"]',
-        ),
-      );
+      occluders = Array.from(document.querySelectorAll(OCCLUDER_SELECTOR));
+      const occluded = isWebTabOccluded(bounds, occluders);
       if (occluded || bounds.width <= 0 || bounds.height <= 0) {
         removeVisibleWebTabBounds(bridge, tabId);
         setWebTabReady(tabId, false);
         return;
       }
-      registerVisibleWebTabBounds(bridge, tabId, bounds, measureWebTabCorners(el));
+      registerVisibleWebTabBounds(bridge, tabId, bounds, measureWebTabCorners(el, bounds));
       setWebTabReady(tabId, true);
     };
     // While an animation moves the pane (picking a window in the overview
@@ -244,6 +243,7 @@ export function DesktopWebTabPane({
     // else would report the final position and the native view would stay
     // where the animation was mid-way.
     let followFrame = 0;
+    let reportFrame = 0;
     const moving = () => isMovedByAnimation(el, document.getAnimations?.() ?? []);
     const follow = () => {
       followFrame = 0;
@@ -251,27 +251,64 @@ export function DesktopWebTabPane({
       if (moving()) followFrame = window.requestAnimationFrame(follow);
     };
     const reportAndFollow = () => {
+      if (reportFrame) {
+        window.cancelAnimationFrame(reportFrame);
+        reportFrame = 0;
+      }
       report();
       if (!followFrame && moving()) followFrame = window.requestAnimationFrame(follow);
     };
+    const scheduleReport = () => {
+      if (reportFrame || disposed) return;
+      reportFrame = window.requestAnimationFrame(() => {
+        reportFrame = 0;
+        if (!disposed) reportAndFollow();
+      });
+    };
     reportAndFollow();
-    const ro = new ResizeObserver(reportAndFollow);
+    const ro = new ResizeObserver(scheduleReport);
     ro.observe(el);
-    const mo = new MutationObserver(reportAndFollow);
+    // Filter document.body mutations so chat streaming, spinners, or tooltips
+    // never force getBoundingClientRect/querySelectorAll/getComputedStyle per mutation;
+    // coalesce valid geometry/occluder updates onto a single animation frame.
+    const holdsOccluder = (node: Node) =>
+      node.nodeType === 1
+      && ((node as Element).matches?.(OCCLUDER_SELECTOR)
+        || Boolean((node as Element).querySelector?.(OCCLUDER_SELECTOR)));
+    const affects = (record: MutationRecord) => {
+      const target = record.target;
+      if ((target as SVGElement).ownerSVGElement) return false;
+      if (record.type === "attributes" && target.nodeType === 1 && target.contains(el)) return true;
+      if (record.type === "childList") {
+        return Array.from(record.addedNodes).some(holdsOccluder)
+          || Array.from(record.removedNodes).some(holdsOccluder);
+      }
+      if (record.attributeName === "role" || record.attributeName === "data-native-view-occluder") return true;
+      return occluders.some((occluder) => occluder.contains(target) || (target.nodeType === 1 && target.contains(occluder)));
+    };
+    const mo = new MutationObserver((records) => {
+      if (records.some(affects)) scheduleReport();
+    });
     mo.observe(document.body, { subtree: true, childList: true, attributes: true });
     // A theme switch recolours the card edge the page's corners are painted to match.
-    mo.observe(document.documentElement, { attributes: true });
+    const themeMo = new MutationObserver(scheduleReport);
+    themeMo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-theme-mode", "class", "style"],
+    });
     const offCanvasDrag = onCanvasMotionChange(reportAndFollow);
     window.addEventListener("resize", reportAndFollow);
-    window.addEventListener("scroll", reportAndFollow, true);
+    window.addEventListener("scroll", scheduleReport, true);
     return () => {
       disposed = true;
+      if (reportFrame) window.cancelAnimationFrame(reportFrame);
       if (followFrame) window.cancelAnimationFrame(followFrame);
       offCanvasDrag();
       ro.disconnect();
       mo.disconnect();
+      themeMo.disconnect();
       window.removeEventListener("resize", reportAndFollow);
-      window.removeEventListener("scroll", reportAndFollow, true);
+      window.removeEventListener("scroll", scheduleReport, true);
       removeVisibleWebTabBounds(bridge, tabId);
     };
   }, [bridge, tabId, suspended]);

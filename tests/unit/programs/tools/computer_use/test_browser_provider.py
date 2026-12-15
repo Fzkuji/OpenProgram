@@ -143,7 +143,7 @@ def test_a_text_only_caller_gets_no_screenshot():
 def test_close_tab_closes_only_a_tab_the_call_names():
     driver = FakeDriver()
     result = _run(_browser(driver), [("close_tab", {})])
-    assert result.text.startswith("BAD_ARGUMENT: close_tab closes only a tab the call names")
+    assert result.text.startswith("BAD_ARGUMENT: close_tab closes only a tab the call names: pass tab (or top-level title)")
     assert driver.runs == []
     assert not _run(_browser(driver), [("close_tab", {})], {"tab": "tab1"}).is_error
 
@@ -212,7 +212,7 @@ def test_the_guide_has_one_line_per_action_in_the_vocabulary():
     assert sorted(named) == sorted({*vocabulary.CORE, *family.extras})
     for line in re.findall(r"^- (\w+\([^)]*\))", GUIDE.read_text(), flags=re.M):
         action, arguments = line[:-1].split("(", 1)
-        known = set(family.arguments(action)) | {"element", "x", "y", "to_x", "to_y", "to_element"}
+        known = set(family.arguments(action)) | set(family.shared) | {"element", "x", "y", "to_x", "to_y", "to_element"}
         for argument in re.split(r",\s*|\s\|\s", re.sub(r"=[^,\s]*|\?", "", arguments)):
             assert argument in known, (action, argument)
 

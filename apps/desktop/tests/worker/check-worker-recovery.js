@@ -182,10 +182,10 @@ assert.equal(
   assert.equal(matching.workerVersionChecked, true);
 
   const source = require("node:fs").readFileSync(require.resolve("../../main.js"), "utf8");
-  assert.match(source, /if \(await restartWorkerFromOtherVersion\(authenticated\)\) return errorPageUrl\(\);/,
+  assert.match(source, /if \(await restartWorkerFromOtherVersion\(authenticated, probed\.health\)\) return errorPageUrl\(\);/,
     "the first window waits while the other version's worker is replaced");
   assert.match(source, /spawnWorker\("restart"\);\n  return true;/);
-  assert.match(source, /await probe\(HEALTH_URL, 1000\) && await workerVersionSettled\(\)/,
+  assert.match(source, /probed\.healthy && await workerVersionSettled\(\)/,
     "the old worker's health answer does not count while it is being replaced");
   assert.match(source, /INSTANCE\.development \|\| !app\.isPackaged \|\| process\.env\.OPENPROGRAM_DESKTOP_URL/,
     "development instances and a pointed-at server are left alone");

@@ -81,6 +81,25 @@ def test_a_code_only_release_moves_only_the_code_places(tmp_path: Path, release_
     assert "apps/desktop/package.json says 9.8.0" in wrong
 
 
+def test_full_patch_release_moves_every_place_and_catches_half_bumped_installers(
+    tmp_path: Path, release_version,
+) -> None:
+    root = _copy(tmp_path, release_version)
+    release_version["set_version"]("9.8.0", root)
+    moved = release_version["set_version"]("9.8.1", root, full=True)
+    assert len(moved) == len(release_version["PLACES"])
+    assert set(release_version["versions"](release_version["_from_tree"](root)).values()) == {"9.8.1"}
+    assert release_version["mismatches"]("9.8.1", release_version["_from_tree"](root)) == []
+    with pytest.raises(SystemExit, match="--full requires a 3-part version"):
+        release_version["set_version"]("9.8.1.1", root, full=True)
+    # Half-bumped installer places (e.g. desktop moved to 9.8.2 while scripts stayed at 9.8.1) fail.
+    release_version["set_version"]("9.8.2", root)
+    pkg = root / "apps/desktop/package.json"
+    pkg.write_text(pkg.read_text(encoding="utf-8").replace('"9.8.1"', '"9.8.2"', 1), encoding="utf-8")
+    wrong = release_version["mismatches"]("9.8.2", release_version["_from_tree"](root))
+    assert any(item.startswith("installer places disagree (") for item in wrong)
+
+
 def test_set_changes_nothing_when_a_place_is_missing(tmp_path: Path, release_version) -> None:
     root = _copy(tmp_path, release_version)
     (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")

@@ -51,7 +51,7 @@ thread flow and UI. Nothing else differs from Telegram's files.
                          if let message = messages.first {
                              switch message {
                              case let .message(_, _, _, _, _, replyToMessageId, _, _, _, _):
-@@ -9077,7 +9077,7 @@
+@@ -9077,15 +9077,17 @@
          var defaultReplyMessageSubject: EngineMessageReplySubject?
          switch self.chatLocation {
          case .peer:
@@ -60,7 +60,22 @@ thread flow and UI. Nothing else differs from Telegram's files.
                  defaultThreadId = EngineMessage.newTopicThreadId
              }
          case let .replyThread(replyThreadMessage):
-@@ -9427,7 +9427,7 @@
+-            let isMonoforum = (self.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel)?.isMonoForum ?? false
+-            let defaults = chatReplyThreadSendDefaults(replyThreadMessage: replyThreadMessage, isMonoforum: isMonoforum, accountPeerId: self.context.account.peerId)
+-            defaultSubChatThreadId = defaults.threadId
+-            if let replyToMessageId = defaults.replyToMessageId {
+-                defaultReplyMessageSubject = EngineMessageReplySubject(messageId: replyToMessageId, quote: nil, innerSubject: nil)
++            if replyThreadMessage.threadId != EngineMessage.newTopicThreadId {
++                let isMonoforum = (self.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel)?.isMonoForum ?? false
++                let defaults = chatReplyThreadSendDefaults(replyThreadMessage: replyThreadMessage, isMonoforum: isMonoforum, accountPeerId: self.context.account.peerId)
++                defaultSubChatThreadId = defaults.threadId
++                if let replyToMessageId = defaults.replyToMessageId {
++                    defaultReplyMessageSubject = EngineMessageReplySubject(messageId: replyToMessageId, quote: nil, innerSubject: nil)
++                }
+             }
+         case .customChatContents:
+             break
+@@ -9427,7 +9429,7 @@
                  
                  var targetThreadId: Int64?
                  var clearMainThreadForward = false
@@ -201,3 +216,48 @@ thread flow and UI. Nothing else differs from Telegram's files.
              rootTabController.selectedIndex = index
              return
          }
+--- a/Sources/OpenUrl.swift
++++ b/Sources/OpenUrl.swift
+@@ -17,6 +17,8 @@ import UrlWhitelist
+ import OpenUserGeneratedUrl
+ import DebugSettingsUI
+ import MessageWidget
++import SettingsUI
++import UndoUI
+ 
+ public struct ParsedSecureIdUrl {
+     public let peerId: EnginePeer.Id
+@@ -251,6 +253,33 @@ private func handleInternetUrl(
+     }
+     
+     if isInternetUrl {
++        if OpenProgramDeviceHooks.isPairingLink?(parsedUrl.absoluteString) == true {
++            let link = parsedUrl.absoluteString
++            let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
++            OpenProgramDeviceHooks.pairLink?(link) { result in
++                DispatchQueue.main.async {
++                    let content: UndoOverlayContent
++                    switch result {
++                    case let .success(name):
++                        content = .succeed(text: zh ? "已绑定 \(name)" : "Paired with \(name)", timeout: nil, customUndoText: nil)
++                    case let .failure(error):
++                        content = .info(title: nil, text: error.localizedDescription, timeout: 4.0, customUndoText: nil)
++                    }
++                    let overlay = UndoOverlayController(
++                        presentationData: presentationData,
++                        content: content,
++                        elevatedLayout: false,
++                        action: { _ in return false }
++                    )
++                    if let topController = navigationController?.topViewController as? ViewController {
++                        topController.present(overlay, in: .window(.root))
++                    } else {
++                        context.sharedContext.applicationBindings.getWindowHost()?.present(overlay, on: .root, blockInteraction: false, completion: {})
++                    }
++                }
++            }
++            return
++        }
+         if let host = parsedUrl.host, telegramMeHosts.contains(host) {
+             handleInternalUrl(parsedUrl.absoluteString)
+         } else {

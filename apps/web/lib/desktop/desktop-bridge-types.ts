@@ -279,6 +279,10 @@ export interface DesktopUpdateState {
     | "ready" | "installing" | "not-published" | "error";
   currentVersion: string;
   automaticChecks: boolean;
+  /** Download updates and apply them automatically once running tasks finish. Older shells lack it. */
+  autoApplyWhenIdle?: boolean;
+  /** True when an update is queued to install as soon as all running tasks finish. Older shells lack it. */
+  scheduledInstall?: boolean;
   /** Stable takes releases; Preview takes every publish. Older shells lack it. */
   updateChannel?: "stable" | "preview";
   checkedAt: number | null;
@@ -291,6 +295,8 @@ export interface DesktopUpdateState {
   errorActivity?: "check" | "download" | "update" | "install" | null;
   /** The version downloaded, checked and waiting for a restart to install; null otherwise. Older shells lack it. */
   readyVersion?: string | null;
+  /** Whether applying the prepared update requires relaunching the desktop shell. Older shells lack it. */
+  requiresRestart?: boolean;
   /** Whether this App downloads the update and installs it on restart, instead of opening an installer. */
   installsInPlace?: boolean;
 }
@@ -320,10 +326,16 @@ export interface DesktopUpdateApi {
   check(): Promise<DesktopUpdateState | null>;
   setAutomaticChecks(enabled: boolean): Promise<DesktopUpdateState | null>;
   /** Older shells lack it. */
+  setAutoApplyWhenIdle?(enabled: boolean): Promise<DesktopUpdateState | null>;
+  /** Older shells lack it. */
   setChannel?(channel: "stable" | "preview"): Promise<DesktopUpdateState | null>;
   download(): Promise<DesktopUpdateState | null>;
   /** Quit, swap in the prepared version and start it. Older shells lack it. */
   install?(): Promise<DesktopUpdateState | null>;
+  /** Queue the update to download/apply as soon as running tasks finish. Older shells lack it. */
+  installWhenIdle?(): Promise<DesktopUpdateState | null>;
+  /** Cancel a pending installWhenIdle schedule. Older shells lack it. */
+  cancelScheduledInstall?(): Promise<DesktopUpdateState | null>;
   openRelease(): Promise<void>;
   onState(cb: (state: DesktopUpdateState) => void): () => void;
 }

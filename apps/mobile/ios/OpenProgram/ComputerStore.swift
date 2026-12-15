@@ -89,7 +89,7 @@ enum PairingError: LocalizedError {
         case .notALink:
             return String(localized: "This is not an OpenProgram pairing code. On the computer open Settings → Devices → Add device.")
         case .unreachable:
-            return String(localized: "Can't reach the computer. Check that the phone and the computer are online, then scan again.")
+            return String(localized: "Can't reach the computer. Check that both devices are on the same Wi-Fi and port 18100 isn't blocked by Windows Firewall, or enable Anywhere on the computer.")
         case .refused:
             return String(localized: "This code has expired or was already used. Show a new one on the computer.")
         }
@@ -134,10 +134,16 @@ final class ComputerStore: ObservableObject {
     /// Pair with the computer a pairing link names: `<origin>/#pair=<code>&via=<origin>…`.
     func pair(link: String) async throws {
         let (addresses, code) = try Self.parse(link: link)
+        var candidates = Self.ordered(addresses)
+        if addresses.count > 1, let reachable = await Self.probeReachable(addresses) {
+            candidates = [reachable] + candidates.filter { $0 != reachable }
+        }
         var lastError: Error = PairingError.unreachable
-        for origin in Self.ordered(addresses) {
+        for (index, origin) in candidates.enumerated() {
+            let hasFallback = index < candidates.count - 1
+            let timeout: TimeInterval = (hasFallback && Self.isLocal(origin)) ? 6 : 15
             do {
-                let paired = try await Self.redeem(code: code, at: origin)
+                let paired = try await Self.redeem(code: code, at: origin, timeout: timeout)
                 let computer = Computer(id: paired.deviceID, name: paired.name, addresses: addresses)
                 Keychain.set(paired.token, for: computer.id)
                 computers.removeAll { $0.id == computer.id }
@@ -153,7 +159,46 @@ final class ComputerStore: ObservableObject {
         throw lastError
     }
 
-    static func parse(link: String) throws -> (addresses: [String], code: String) {
+    /// Probes every pairing route in parallel with a short timeout and picks the first reachable one (preferring LAN if it answers within 300ms).
+    private static func probeReachable(_ addresses: [String]) async -> String? {
+        return await withTaskGroup(of: String?.self) { group in
+            for origin in addresses {
+                group.addTask {
+                    guard let url = URL(string: origin + "/api/auth/session") else { return nil }
+                    var request = URLRequest(url: url, timeoutInterval: 4)
+                    request.httpMethod = "GET"
+                    guard let (_, response) = try? await session.data(for: request),
+                          let http = response as? HTTPURLResponse,
+                          http.statusCode == 200 || http.statusCode == 401 else {
+                        return nil
+                    }
+                    return origin
+                }
+            }
+            var remote: String?
+            while let hit = await group.next() {
+                guard let hit else { continue }
+                if hit.isEmpty {
+                    group.cancelAll()
+                    return remote
+                }
+                if isLocal(hit) {
+                    group.cancelAll()
+                    return hit
+                }
+                if remote == nil {
+                    remote = hit
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        return ""
+                    }
+                }
+            }
+            return remote
+        }
+    }
+
+    nonisolated static func parse(link: String) throws -> (addresses: [String], code: String) {
         guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
               let first = origin(of: url),
               let fragment = url.fragment else { throw PairingError.notALink }
@@ -172,7 +217,7 @@ final class ComputerStore: ObservableObject {
         return (addresses, code)
     }
 
-    private static func origin(of url: URL) -> String? {
+    nonisolated private static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
@@ -180,8 +225,8 @@ final class ComputerStore: ObservableObject {
 
     private struct Paired { let deviceID: String; let token: String; let name: String }
 
-    private static func redeem(code: String, at origin: String) async throws -> Paired {
-        var request = URLRequest(url: URL(string: origin + "/api/auth/pair")!, timeoutInterval: 15)
+    private static func redeem(code: String, at origin: String, timeout: TimeInterval = 15) async throws -> Paired {
+        var request = URLRequest(url: URL(string: origin + "/api/auth/pair")!, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // No Origin: the computer answers a native client with the credential, not a cookie.

@@ -62,7 +62,7 @@ RECHECK_AFTER = 10.0
 #: How long a cancelled call still waits for the other computer's answer.
 CANCEL_SECONDS = 10.0
 # What a call sends; ``device`` never: the other computer operates itself.
-_CALL_KEYS = ("type", "app", "display", "title", "action", "args", "actions", "code", "timeout")
+_CALL_KEYS = ("type", "app", "display", "title", "tab", "action", "args", "actions", "code", "timeout")
 _LISTING_ONLY = frozenset({"list_apps", "list_windows", "list_displays", "list_tabs", "guide"})
 
 _LINES = {

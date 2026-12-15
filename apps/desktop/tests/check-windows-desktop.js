@@ -10,7 +10,11 @@ const {
   resolveTerminalCommand,
   waitForTerminalPid,
 } = require("../main/terminal/terminal-command");
-const { readWindowsUpdateLine, verifyWindowsAuthenticode } = require("../main/self-update/windows-signature");
+const {
+  readWindowsUpdateLine,
+  verifyWindowsAuthenticode,
+  verifyWindowsAuthenticodeAsync,
+} = require("../main/self-update/windows-signature");
 const {
   browserWindowChromeOptions,
   applyNativeTitleBarChrome,
@@ -275,6 +279,48 @@ async function checkUpdateLine() {
     execFileImpl: async () => { throw new Error("PowerShell is blocked"); },
   })).signed, true, "an unreadable signature takes the stricter line");
   assert.equal(await readWindowsUpdateLine("/tmp/OpenProgram", { platform: "linux" }), null);
+
+  // Async verification mirrors sync behavior without blocking the Electron main loop.
+  const asyncValid = await verifyWindowsAuthenticodeAsync("C:\\Downloads\\OpenProgram.exe", {
+    platform: "win32",
+    existsSync: () => true,
+    execFileImpl: async () => ({
+      stdout: JSON.stringify({ status: "Valid", subject: "CN=OpenProgram", thumbprint: "e".repeat(40) }),
+    }),
+    line: signedLine,
+  });
+  assert.deepEqual(asyncValid, { subject: "CN=OpenProgram", thumbprint: "E".repeat(40) });
+  assert.equal((await verifyWindowsAuthenticodeAsync("C:\\Downloads\\OpenProgram.exe", {
+    platform: "win32",
+    existsSync: () => true,
+    execFileImpl: async () => ({ stdout: JSON.stringify({ status: "NotSigned" }) }),
+    line: unsignedLine,
+  })).unsigned, true);
+  await assert.rejects(
+    () => verifyWindowsAuthenticodeAsync("C:\\Downloads\\OpenProgram.exe", {
+      platform: "win32",
+      existsSync: () => true,
+      execFileImpl: async (_command, _args, options) => ({
+        stdout: JSON.stringify(
+          options.env.OPENPROGRAM_SIGNATURE_PATH === "C:\\Downloads\\OpenProgram.exe"
+            ? { status: "Valid", subject: "CN=Someone Else", thumbprint: "f".repeat(40) }
+            : ours,
+        ),
+      }),
+      line: unknownLine,
+      executable: "C:\\App\\OpenProgram.exe",
+    }),
+    /different publisher/,
+  );
+  await assert.rejects(
+    () => verifyWindowsAuthenticodeAsync("C:\\Downloads\\Missing.exe", {
+      platform: "win32",
+      existsSync: () => false,
+    }),
+    /installer is missing/,
+  );
+  assert.equal(await verifyWindowsAuthenticodeAsync("/tmp/OpenProgram.dmg", { platform: "darwin" }), null);
+  assert.match(mainSource, /verifyWindowsAuthenticodeAsync\(/);
 }
 
 // The real powershell.exe, which the checks above stand in for.
@@ -300,6 +346,7 @@ async function checkLiveSignatures() {
     assert.equal(line.signed, true);
     assert.match(line.subject, /Microsoft/);
     assert.match(verifyWindowsAuthenticode(signed).subject, /Microsoft/);
+    assert.match((await verifyWindowsAuthenticodeAsync(signed)).subject, /Microsoft/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

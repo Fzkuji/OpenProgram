@@ -105,3 +105,9 @@ def test_the_command_writes_bytecode_and_uses_one_core(tmp_path):
     assert command[:4] == ["python", "-I", "-m", "compileall"]
     assert command[command.index("-j") + 1] == "1"
     assert command[-1] == str(tmp_path)
+
+
+def test_windows_creationflags_use_idle_priority():
+    flags = bytecode_cache._windows_creationflags()
+    expected_idle = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0x00000040)
+    assert flags & expected_idle == expected_idle

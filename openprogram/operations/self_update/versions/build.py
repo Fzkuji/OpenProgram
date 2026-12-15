@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -212,11 +213,38 @@ def check_space(layout: Layout, *, new_base: bool) -> None:
         )
 
 
+def _git_commit(worktree: Path, ref: str) -> str | None:
+    """Resolve *ref* to a commit object in *worktree*, or ``None`` if absent."""
+    completed = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if completed.returncode != 0:
+        return None
+    resolved = completed.stdout.strip()
+    return resolved or None
+
+
+_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _resolve_parent_commit(worktree: Path, parent_commit: str | None) -> str | None:
+    """Resolve *parent_commit* in *worktree*, bridging official seed refs when present."""
+    if not parent_commit:
+        return None
+    if _COMMIT_SHA.fullmatch(parent_commit):
+        bridged = _git_commit(worktree, f"refs/openprogram/official/{parent_commit}")
+        if bridged is not None:
+            return bridged
+    return _git_commit(worktree, parent_commit)
+
+
 def changed_paths(worktree: Path, parent_commit: str | None, commit: str) -> list[str] | None:
     """Paths between the parent and the commit; ``None`` when there is no parent."""
-    if parent_commit is None:
+    resolved_parent = _resolve_parent_commit(worktree, parent_commit)
+    if resolved_parent is None:
         return None
-    output = str(_git(["diff", "--name-only", "--no-renames", "-z", f"{parent_commit}..{commit}"], worktree))
+    output = str(_git(["diff", "--name-only", "--no-renames", "-z", f"{resolved_parent}..{commit}"], worktree))
     return [path for path in output.split("\0") if path]
 
 
@@ -515,7 +543,8 @@ def _settle_venv(venv: Path, staging: Path, final: Path) -> None:
 
 def _manifest_notes(worktree: Path, parent_commit: str | None, commit: str) -> dict:
     summary = str(_git(["log", "-1", "--format=%s", commit], worktree)).strip()
-    revisions = f"{parent_commit}..{commit}" if parent_commit else f"{commit}^!" if _has_parent(worktree, commit) else commit
+    resolved_parent = _resolve_parent_commit(worktree, parent_commit)
+    revisions = f"{resolved_parent}..{commit}" if resolved_parent else f"{commit}^!" if _has_parent(worktree, commit) else commit
     trailers = str(_git(
         ["log", f"--format=%(trailers:key={DESTRUCTIVE_TRAILER},valueonly)", revisions], worktree,
     )).split()
@@ -583,10 +612,11 @@ def _build(
 ) -> BuildResult:
     parent = store.read_manifest(layout, request.parent) if request.parent else None
     parent_commit = str(parent["commit"]) if parent else None
+    diff_parent = _resolve_parent_commit(worktree, parent_commit)
     final_base = layout.base(base_id)
     new_base = not final_base.is_dir()
     check_space(layout, new_base=new_base)
-    changed = changed_paths(worktree, parent_commit, request.commit)
+    changed = changed_paths(worktree, diff_parent, request.commit)
     components = components_of(changed)
     environment = _base_environment(layout)
 
@@ -658,7 +688,7 @@ def _build(
         "components": list(components),
         "parent": request.parent,
         "number": int((parent or {}).get("number") or 0) + 1,
-        **_manifest_notes(worktree, parent_commit, request.commit),
+        **_manifest_notes(worktree, diff_parent, request.commit),
         **({"official": request.official} if request.official else {}),
     })
     differences = store.changed_files(sealed, base_id)

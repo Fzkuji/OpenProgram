@@ -3,7 +3,7 @@
 <h1>Publishing source to GitHub</h1>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="Three rows. dev takes every commit made with git commit, in the main checkout or a worktree, and feeds the development instance on port 18200. About once a day, scripts/publishing/publish-github.sh -m squashes the current dev tree into one commit on main and points latest.json at it, which notifies nobody. main has its own history, one commit per sync, and is the only line GitHub carries; pushing it starts no workflow. Now and then a sync is a release with --tag: channel.json announces it to every install and it gets a GitHub Release. A vX.Y.0 release also dispatches the Release workflow, which builds the signed installers; a vX.Y.Z or vX.Y.Z.W release is code only. The stable App on port 18100 updates to each release from inside the App. No dev commit is an ancestor of main and the lines never merge.">
+<svg class="fig-wide" viewBox="0 0 680 372" role="img" aria-label="Three rows. dev takes every commit made with git commit, in the main checkout or a worktree, and feeds the development instance on port 18200. About once a day, scripts/publishing/publish-github.sh -m squashes the current dev tree into one commit on main and points latest.json at it, which notifies nobody. main has its own history, one commit per sync, and is the only line GitHub carries; pushing it starts no workflow. Now and then a sync is a release with --tag: channel.json announces it to every install and it gets a GitHub Release. A vX.Y.0 release or a 3-part vX.Y.Z release prepared with --full also dispatches the Release workflow, which builds the signed installers; a default vX.Y.Z or vX.Y.Z.W release is code only. The stable App on port 18100 updates to each release from inside the App. No dev commit is an ancestor of main and the lines never merge.">
   <defs>
     <marker id="p-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker>
   </defs>
@@ -31,7 +31,7 @@
   <text class="t-soft mid" x="372" y="252">channel.json and a release page</text>
 
   <text class="t-big" x="0" y="304">Release</text>
-  <text class="t-soft" x="0" y="328">X.Y.0 adds signed installers</text>
+  <text class="t-soft" x="0" y="328">X.Y.0 or --full adds installers</text>
   <text class="t-soft" x="0" y="348">Stable App, 18100, updates in-app</text>
   <line class="ln" x1="300" y1="298" x2="680" y2="298"/>
   <circle class="gate" cx="512" cy="298" r="6"/>
@@ -42,7 +42,7 @@
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh -m</code>, about once a day</li>
   <li><strong translate="no">main</strong><small>One squashed commit per sync, its own history</small><small>GitHub; <code translate="no">latest.json</code> follows it, nobody is told</small></li>
   <li class="via"><code translate="no">scripts/publishing/publish-github.sh --tag vX.Y.Z</code>, now and then</li>
-  <li class="flow-end"><strong>Release</strong><small><code translate="no">channel.json</code> and a GitHub Release; X.Y.0 adds installers built by the Release workflow</small><small>Stable App, port 18100, updates to it in-app</small></li>
+  <li class="flow-end"><strong>Release</strong><small><code translate="no">channel.json</code> and a GitHub Release; X.Y.0 or <code translate="no">--full</code> adds installers built by the Release workflow</small><small>Stable App, port 18100, updates to it in-app</small></li>
 </ol>
 </figure>
 
@@ -64,15 +64,15 @@
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Sync<span class="arg"><code translate="no">publish-github.sh -m "summary"</code></span></th><td>About once a day, when <code translate="no">dev</code> has new commits. GitHub gets the day's source and <code translate="no">latest.json</code> points at it, for development and testing installs. Nobody is notified; no workflow runs. When the runtime inputs changed, it is refused until the Release workflow uploaded every platform's runtime layer (<code translate="no">gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f runtime_layers_only=true</code>), and a rerun then goes through</td></tr>
-<tr><th scope="row">Feature release<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">main</code> and the tag are pushed and the Release workflow is dispatched; it builds the installers, every platform's runtime layer, every App's shell layer and the GitHub Release. App shell changes ride on these feature releases only. <code translate="no">scripts/release/announce-when-built.sh</code>, left running by the script, runs <code translate="no">publish-updates.py announce vX.Y.0</code> once the run finished, which signs <code translate="no">channel.json</code> for every install. It waits while a runtime or shell layer is missing; a re-run adds only the files the published Release lacks</td></tr>
-<tr><th scope="row">Code-only release<span class="arg"><code translate="no">--tag vX.Y.Z</code>, <code translate="no">vX.Y.Z.W</code></span></th><td>The same, without a workflow: <code translate="no">publish-updates.py release-page</code> creates the GitHub Release with the notes in one call. It is not marked latest, so the Latest badge stays on the X.Y.0 release that holds the installers, which its notes link. Refused before anything moves when the runtime or shell inputs changed: that needs a feature release</td></tr>
+<tr><th scope="row">Installer release<span class="arg"><code translate="no">--tag vX.Y.0</code>, or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code></span></th><td><code translate="no">main</code> and the tag are pushed and the Release workflow builds installers, runtime layers, shell layers and the GitHub Release. Use <code translate="no">vX.Y.0</code> for milestones, or <code translate="no">--full</code> when a patch changes dependencies or shell. <code translate="no">announce-when-built.sh</code> runs <code translate="no">publish-updates.py announce vX.Y.Z</code> once finished; a re-run adds any missing files</td></tr>
+<tr><th scope="row">Code-only release<span class="arg"><code translate="no">--tag vX.Y.Z</code>, <code translate="no">vX.Y.Z.W</code></span></th><td>The same, without a workflow: <code translate="no">publish-updates.py release-page</code> creates the GitHub Release with the notes in one call. It is not marked latest, so the Latest badge stays on the latest installer release, which its notes link. Refused before anything moves when the runtime or shell inputs changed: that needs <code translate="no">release-version.py set X.Y.Z --full</code> or <code translate="no">vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
 <p>Pushing <code translate="no">main</code> or a tag starts nothing, so a sync costs no Actions time and a code-only release only the website's two-minute build:</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Workflow</th><th scope="col">Starts on</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">release.yml</code></th><td>Only by hand with <code translate="no">tag</code>, which <code translate="no">publish-github.sh --tag vX.Y.0</code> does; <code translate="no">rehearse</code> builds and checks everything without publishing</td></tr>
+<tr><th scope="row"><code translate="no">release.yml</code></th><td>Only by hand with <code translate="no">tag</code>, which <code translate="no">publish-github.sh --tag vX.Y.Z</code> does for installer releases (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>); <code translate="no">rehearse</code> builds and checks everything without publishing</td></tr>
 <tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>Dispatched by <code translate="no">publish-github.sh --tag</code> for every release, so the site shows the released tree; otherwise by hand</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>, <code translate="no">contributors-readme.yml</code>, <code translate="no">linux-release-smoke.yml</code>, <code translate="no">windows-install-smoke.yml</code></th><td>Only by hand (<code translate="no">workflow_dispatch</code>)</td></tr>
 </tbody>
@@ -99,7 +99,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row"><code translate="no">--dry-run</code></th><td>Show the message, the checks and <code translate="no">publish-updates.py plan</code>, change nothing</td></tr>
 <tr><th scope="row"><code translate="no">--no-push</code></th><td>Stop after step 7</td></tr>
 <tr><th scope="row"><code translate="no">--tag vX.Y.Z[.W]</code></th><td>Steps 9 and 10; cannot be combined with <code translate="no">--no-push</code></td></tr>
-<tr><th scope="row"><code translate="no">--office-archive &lt;file&gt;</code></th><td>With <code translate="no">--tag vX.Y.0</code>: the local copy of the <a href="#office-archive">Office archive</a>, checked against its pin and put on the tag's draft release when GitHub has none</td></tr>
+<tr><th scope="row"><code translate="no">--office-archive &lt;file&gt;</code></th><td>With an installer release (<code translate="no">--tag vX.Y.0</code> or <code translate="no">--full</code>): the local copy of the <a href="#office-archive">Office archive</a>, checked against its pin and put on the tag's draft release when GitHub has none</td></tr>
 </tbody>
 </table>
 
@@ -112,7 +112,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <li>Write the message: the summary, the number of local commits since the previous sync, and a <code translate="no">Local-Source:</code> trailer.</li>
 <li>Create the commit with <code translate="no">git commit-tree</code>: the source's tree, the previous <code translate="no">main</code> as only parent (none for the first sync), author and committer the <a href="#publishing-identity">publishing identity</a>. Move <code translate="no">main</code> and record the source in <code translate="no">refs/publish/last</code>, where the next sync starts counting.</li>
 <li>Push <code translate="no">main</code> after checking GitHub's <code translate="no">main</code> is an earlier point of local <code translate="no">main</code>, so the push only fast-forwards. Refuse when any commit being uploaded has another author or committer, or its message names a retired account.</li>
-<li>Upload the code layer: <code translate="no">publish-updates.py run --commit &lt;main&gt;</code>, with <code translate="no">--release</code> on a code-only tag, never on vX.Y.0. A call with nothing to sync still does this, so a failed upload heals.</li>
+<li>Upload the code layer: <code translate="no">publish-updates.py run --commit &lt;main&gt;</code>, with <code translate="no">--release</code> on a code-only tag, never on an installer release. A call with nothing to sync still does this, so a failed upload heals.</li>
 <li>With <code translate="no">--tag</code>, tag the pushed commit, push the tag and dispatch <code translate="no">docs-pages.yml</code>; the release then goes on as <a href="#sync-and-release">its row</a> says.</li>
 </ol>
 
@@ -122,8 +122,8 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <tr><th scope="row">Tag</th><td>It already exists, here or on GitHub, or it is not <code translate="no">vX.Y.Z</code> or <code translate="no">vX.Y.Z.W</code></td></tr>
 <tr><th scope="row"><a href="#version-places">Version places</a></th><td>One disagrees on the source; each is named</td></tr>
 <tr><th scope="row">Release notes</th><td>The source has no <code translate="no">.github/release-notes/vX.Y.Z.md</code> starting with <code translate="no"># OpenProgram X.Y.Z Release Notes</code>, followed by 1 to 8 numbered points (<code translate="no">1. …</code>), the only part the App shows</td></tr>
-<tr><th scope="row">Update plan</th><td><code translate="no">publish-updates.py plan --release</code> refuses (exit 3), such as a code-only version whose runtime or shell inputs changed. For vX.Y.0 a refusal for missing runtime layers is only shown, since its workflow builds them</td></tr>
-<tr><th scope="row"><a href="#office-archive">Office archive</a>, vX.Y.0</th><td>A given <code translate="no">--office-archive</code> is not the pinned one, or, on a real run, no file is given and neither the newest release nor the tag's draft has it (asked with <code translate="no">gh</code>). A given file seeds the draft</td></tr>
+<tr><th scope="row">Update plan</th><td><code translate="no">publish-updates.py plan --release</code> refuses (exit 3), such as a code-only version whose runtime or shell inputs changed. For an installer release (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>) a refusal for missing runtime layers is only shown, since its workflow builds them</td></tr>
+<tr><th scope="row"><a href="#office-archive">Office archive</a>, installer release</th><td>A given <code translate="no">--office-archive</code> is not the pinned one, or, on a real run, no file is given and neither the newest release nor the tag's draft has it (asked with <code translate="no">gh</code>). A given file seeds the draft</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">--dry-run</code> runs these checks without the question to GitHub, says whether a local archive was given and matches, and shows the release.</p>
@@ -132,13 +132,13 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <p>A version is <code translate="no">X.Y.Z</code> or <code translate="no">X.Y.Z.W</code>, written in six places:</p>
 <ul>
 <li><code translate="no">pyproject.toml</code> and <code translate="no">uv.lock</code>, the code's own, take every version.</li>
-<li>The installer places, the rest, move only with a feature release X.Y.0. Under a code-only version they keep the 3-part version of the last installer build in the same X.Y series.</li>
+<li>The installer places, the rest, move with every feature release <code translate="no">X.Y.0</code>, or with a 3-part patch <code translate="no">X.Y.Z</code> when <code translate="no">--full</code> is passed. Under a code-only version they keep the 3-part version of the last installer build in the same <code translate="no">X.Y</code> series and must all agree with each other.</li>
 </ul>
-<p><code translate="no">python scripts/release/release-version.py set VERSION</code> writes its places, or none when one cannot be found; <code translate="no">check vVERSION</code> names each that disagrees, and is what step 10 runs on the source commit.</p>
+<p><code translate="no">python scripts/release/release-version.py set VERSION [--full]</code> writes its places, or none when one cannot be found; <code translate="no">check vVERSION</code> names each that disagrees, and is what step 10 runs on the source commit.</p>
 <table class="stack fixed">
 <thead><tr><th scope="col">Place</th><th scope="col">What stops a release that missed it</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">pyproject.toml</code>, <code translate="no">apps/desktop/package.json</code></th><td><code translate="no">verify-release-version.py --tag</code> in every build job, which also refuses a tag whose places do not all agree, so the workflow builds only a feature release</td></tr>
+<tr><th scope="row"><code translate="no">pyproject.toml</code>, <code translate="no">apps/desktop/package.json</code></th><td><code translate="no">verify-release-version.py --tag</code> in every build job, which also refuses a tag whose places do not all agree, so the workflow builds only a full release (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>)</td></tr>
 <tr><th scope="row"><code translate="no">scripts/release/install-release.sh</code> and <code translate="no">.ps1</code> default version</th><td>The same check</td></tr>
 <tr><th scope="row"><code translate="no">uv.lock</code>, its <code translate="no">openprogram</code> entry</th><td><code translate="no">uv run --locked</code> and <code translate="no">uv sync --locked</code> in the wheel, runtime and Windows contract steps</td></tr>
 <tr><th scope="row"><code translate="no">package-lock.json</code>, its <code translate="no">apps/desktop</code> entry</th><td>Nothing in the build; kept with the others so the tree never names two versions</td></tr>
@@ -201,8 +201,8 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 
 <h2 id="what-a-release-builds">What a release builds</h2>
 <p>Every platform leg is independent. A code-only release builds nothing here.</p>
-<p>A feature release is tagged straight after a <code translate="no">--dry-run</code>: <code translate="no">publish-github.sh -m "…" --tag vX.Y.0</code> pushes <code translate="no">main</code> and the tag and starts the Release workflow. <code translate="no">rehearse=true</code> stays available to build and check everything without publishing, but a release does not wait for it.</p>
-<p><code translate="no">gh workflow run windows-install-smoke.yml -f tag=vX.Y.0 -f run_id=&lt;run&gt;</code> installs a run's Windows files on a Windows runner when a Windows change needs it.</p>
+<p>An installer release (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code> <code translate="no">vX.Y.Z</code>) is tagged straight after a <code translate="no">--dry-run</code>: <code translate="no">publish-github.sh -m "…" --tag vX.Y.Z</code> pushes <code translate="no">main</code> and the tag and starts the Release workflow. <code translate="no">rehearse=true</code> stays available to build and check everything without publishing, but a release does not wait for it.</p>
+<p><code translate="no">gh workflow run windows-install-smoke.yml -f tag=vX.Y.Z -f run_id=&lt;run&gt;</code> installs a run's Windows files on a Windows runner when a Windows change needs it.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
@@ -245,11 +245,11 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <p>macOS stays on the full App, and command-line installs on the complete runtime, until those two switches are turned on: Apps and command lines from v1.0.0 need the existing DMG names, runtime archives and <code translate="no">release-manifest.json</code>, and a seed install needs a released network fetcher.</p>
 
 <h2 id="office-archive">The Office archive</h2>
-<p>The optional Office editor installs from one zip, about 699 MiB, whose name, size and SHA-256 are pinned in <code translate="no">openprogram/programs/applications/office_editor/install.py</code>; the download limit for <code translate="no">office.assets</code> in <code translate="no">safe_http.py</code> is the same size. Every feature release from 1.3.0 uploads it once; 1.0.0 to 1.2.0 and code-only releases carry none.</p>
+<p>The optional Office editor installs from one zip, about 699 MiB, whose name, size and SHA-256 are pinned in <code translate="no">openprogram/programs/applications/office_editor/install.py</code>; the download limit for <code translate="no">office.assets</code> in <code translate="no">safe_http.py</code> is the same size. Every installer release from 1.3.0 uploads it once; 1.0.0 to 1.2.0 and code-only releases carry none.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Where the App looks</th><td>Its own version's release, then <code translate="no">releases/latest/download/</code>, which serves a code-only version or a build with no release of its own while the pin is unchanged: the latest release is the X.Y.0 one. Both copies are held to the pinned size and SHA-256</td></tr>
+<tr><th scope="row">Where the App looks</th><td>Its own version's release, then <code translate="no">releases/latest/download/</code>, which serves a code-only version or a build with no release of its own while the pin is unchanged: the latest release is the latest installer build. Both copies are held to the pinned size and SHA-256</td></tr>
 <tr><th scope="row">Why not only the newest release</th><td>A fixed name on the newest release breaks every installed version the day a release changes the pack; a copy in each release keeps each version installable for as long as its release exists</td></tr>
 <tr><th scope="row">No release has it</th><td>The install answers <code translate="no">office_release_missing</code>: a version before 1.3.0 is told to update to 1.3.0 or newer, any other to update to the newest version. A retry is not offered as the fix</td></tr>
 <tr><th scope="row">Where a release gets it</th><td>It cannot be rebuilt in CI: the licensed fonts and the pinned editor build are the owner's inputs (<a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/release/office/README.md">Office README</a>). The <code translate="no">office</code> job downloads the newest published release's copy, or else the one on the tag's draft release, and checks its bytes</td></tr>
@@ -285,7 +285,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <dl class="commands">
 <dt>Commit</dt><dd>to <code translate="no">dev</code> as often as the work needs; deploy as in <a href="dev-instance.html#deploying-to-the-development-instance">Deploying to the development instance</a></dd>
 <dt>Sync</dt><dd>about once a day when <code translate="no">dev</code> has new commits, without <code translate="no">--tag</code>; it updates <code translate="no">latest.json</code> only</dd>
-<dt>Release</dt><dd>when a version is ready: bump it with <code translate="no">release-version.py set</code>, write its notes, then <code translate="no">--tag vX.Y.Z</code>. vX.Y.0 when installers must be rebuilt, otherwise a code-only vX.Y.Z or vX.Y.Z.W</dd>
+<dt>Release</dt><dd>when a version is ready: bump it with <code translate="no">release-version.py set [--full]</code>, write its notes, then <code translate="no">--tag vX.Y.Z</code>. <code translate="no">vX.Y.0</code> or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code> when installers must be rebuilt, otherwise a code-only <code translate="no">vX.Y.Z</code> or <code translate="no">vX.Y.Z.W</code></dd>
 <dt>Never</dt><dd class="struck">commit on <code translate="no">main</code></dd>
 <dt>Never</dt><dd class="struck"><code translate="no">git push</code> <code translate="no">main</code> by hand</dd>
 <dt>Never</dt><dd class="struck">merge <code translate="no">main</code> into <code translate="no">dev</code></dd>
@@ -297,7 +297,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td><code translate="no">scripts/publishing/publish-github.sh</code> with dry run, <code translate="no">--no-push</code>, <code translate="no">--tag</code> for feature and code-only releases, credential scan, retired-account scan, publishing-identity check, <code translate="no">scripts.checks.repo_doctor --publish-gate</code>, and <code translate="no">refs/publish/last</code>; both guards; every workflow started only by hand; the rules in <code translate="no">AGENTS.md</code>; the Release workflow's independent legs; the Office archive in every release and the App's download from its own release</td></tr>
+<tr><th scope="row">Implemented</th><td><code translate="no">scripts/publishing/publish-github.sh</code> with dry run, <code translate="no">--no-push</code>, <code translate="no">--tag</code> for installer (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>) and code-only releases, credential scan, retired-account scan, publishing-identity check, <code translate="no">scripts.checks.repo_doctor --publish-gate</code>, and <code translate="no">refs/publish/last</code>; both guards; every workflow started only by hand; the rules in <code translate="no">AGENTS.md</code>; the Release workflow's independent legs; the Office archive in every installer release and the App's download from its own release</td></tr>
 <tr><th scope="row">Switch-over</th><td>The stable App on this machine is still a local build. It becomes the official Release when the next release is installed from its DMG; installing an older release over data written by newer local builds is avoided, so the switch waits for that release.</td></tr>
 <tr><th scope="row">Not yet run</th><td>A complete Release run. The one run so far, for v1.1.0, published the macOS and Linux Apps and every command-line runtime; the Windows installer was built and left out. The 1.2.0 rehearsal ran once: the publish job's check named the three Apps that did not pass (both macOS legs at signing, Windows at its App smoke). The Windows install smoke workflow has not run</td></tr>
 <tr><th scope="row">Waiting for 1.3.0</th><td>No release carries the Office archive yet. The pinned file, <code translate="no">OfficeAssets-d15d12b-dc31dd9d-24d2d8e1.zip</code>, is <a href="#rebuilding-the-office-archive">packed</a> from the installed pack and kept on the owner's machine at <code translate="no">~/OpenProgram-release/office/</code>; 1.3.0 is tagged with <code translate="no">--office-archive</code> pointing at it</td></tr>

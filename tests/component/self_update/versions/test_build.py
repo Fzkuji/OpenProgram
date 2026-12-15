@@ -816,3 +816,49 @@ def test_the_build_has_its_own_windows_profile_folders(layout, tmp_path, monkeyp
     for name in ("LOCALAPPDATA", "APPDATA"):
         folder = Path(environment[name])
         assert folder.is_dir() and folder.is_relative_to(home)
+
+
+def test_changed_paths_returns_none_when_parent_commit_is_missing(repo):
+    head = git(repo, "rev-parse", "HEAD")
+    missing = "0" * 40
+    assert builder.changed_paths(repo, missing, head) is None
+
+
+def test_changed_paths_resolves_official_bridged_parent_ref(repo):
+    first = git(repo, "rev-parse", "HEAD")
+    second = commit_change(repo, "openprogram/module.py", "number = 2\n", "bump number")
+    missing = "a" * 40
+    git(repo, "update-ref", f"refs/openprogram/official/{missing}", first)
+    assert builder.changed_paths(repo, missing, second) == ["openprogram/module.py"]
+
+
+def test_build_succeeds_when_parent_commit_is_absent_from_repo(layout, repo, log, tmp_path):
+    first = build(layout, repo, update="u1")
+    commit_change(repo, "openprogram/module.py", "number = 2\n", "next commit")
+
+    # Simulate an active version built elsewhere whose commit does not exist in repo.
+    manifest_file = first.path / store.VERSION_FILE
+    manifest = store.read_manifest(layout, first.version)
+    missing = "24aa984b85001771e9506fb85f81a44439749c34"
+    manifest["commit"] = missing
+    manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    frontend = tmp_path / "official-frontend"
+    (frontend / "tui").mkdir(parents=True)
+    (frontend / "index.html").write_text("official\n", encoding="utf-8")
+    (frontend / "tui" / "index.cjs").write_text("tui\n", encoding="utf-8")
+
+    head = git(repo, "rev-parse", "HEAD")
+    upgraded = builder.build_version(
+        layout,
+        builder.BuildRequest(
+            "u2", head, worktree=repo, parent=first.version,
+            frontend_dir=frontend, built_by="official update",
+        ),
+    )
+    upgraded_manifest = store.read_manifest(layout, upgraded.version)
+    assert upgraded_manifest["parent"] == first.version
+    assert upgraded_manifest["components"] == list(builder.COMPONENTS)
+    assert not upgraded.frontend_rebuilt
+    site = paths.site_packages(upgraded.path, upgraded.base)
+    assert (paths.frontend_bundle(site) / "index.html").read_text(encoding="utf-8") == "official\n"

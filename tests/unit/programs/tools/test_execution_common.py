@@ -65,3 +65,29 @@ def test_full_result_paths_are_exclusive_safe_and_keep_legacy_files(tmp_path):
     assert all(path.parent == tmp_path for path in paths)
     assert [path.read_text() for path in paths] == ["0", "1", "2"]
     assert legacy.read_text() == "legacy"
+
+
+def test_function_tool_returns_bad_argument_on_unknown_parameters() -> None:
+    from openprogram.programs._host.runtime import function
+
+    @function(name="_test_unknown_param_guard", register_globally=False)
+    def sample_tool(path: str, limit: int = 10) -> str:
+        """Read sample path."""
+        return f"{path}:{limit}"
+
+    result = _run(sample_tool.execute("c1", {"pach": "a.txt", "timeout": 5}, None, None))
+    assert result.is_error is True
+    text = result.content[0].text
+    assert 'BAD_ARGUMENT: tool "_test_unknown_param_guard" does not take' in text
+    assert "Unknown parameter 'pach' — did you mean 'path'?" in text
+    assert "Unknown parameter 'timeout'." in text
+    assert "Allowed parameters: path, limit" in text
+
+    @function(name="_test_varkw_passthrough", register_globally=False)
+    def varkw_tool(path: str, **extra) -> str:
+        """Accept extra kwargs."""
+        return f"{path}:{sorted(extra)}"
+
+    ok = _run(varkw_tool.execute("c2", {"path": "a.txt", "custom": 1}, None, None))
+    assert ok.is_error is False
+    assert ok.content[0].text == "a.txt:['custom']"

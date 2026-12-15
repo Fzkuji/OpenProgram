@@ -24,23 +24,22 @@ const START_TIMEOUT_MS = 30_000;
 const RELAUNCH_POLL_MS = 1000;
 
 /** Whether Shift is held right now. A failure to tell means no. */
-function shiftHeld(platform = process.platform, run = spawnSync) {
-  const options = { encoding: "utf8", timeout: 1500, windowsHide: true };
+function shiftHeld(platform = process.platform, run = spawnSync, { seedDirectory, existsSync = fs.existsSync } = {}) {
   if (platform === "darwin") {
     const result = run("/usr/bin/osascript", [
       "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); String($.NSEvent.modifierFlags)',
-    ], options);
-    const flags = Number.parseInt(String(result.stdout || "").trim(), 10);
+    ], { encoding: "utf8", timeout: 1500, windowsHide: true });
+    const flags = Number.parseInt(String(result?.stdout || "").trim(), 10);
     return Number.isInteger(flags) && (flags & (1 << 17)) !== 0;
   }
   if (platform === "win32") {
-    const system = process.env.SystemRoot || "C:\\Windows";
-    const result = run(path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
-      "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-      "Add-Type -AssemblyName System.Windows.Forms; " +
-        "if ([System.Windows.Forms.Control]::ModifierKeys -band [System.Windows.Forms.Keys]::Shift) { exit 7 }",
-    ], options);
-    return result.status === 7;
+    // Query Shift natively from the bundled seed launcher (which always matches
+    // this shell build and is never file-locked by an older running worker),
+    // so cold launches never spawn PowerShell or fall through on old launchers.
+    const launcher = seedDirectory ? path.join(seedDirectory, "openprogram-launcher.exe") : "";
+    if (!launcher || !existsSync(launcher)) return false;
+    const result = run(launcher, ["--shift-held"], { timeout: 250, stdio: "ignore", windowsHide: true });
+    return result?.status === 7;
   }
   return false;
 }
@@ -313,7 +312,7 @@ function runShell(
     return { ...choice, phase: "setup" };
   }
   store.refreshIdentity(root, seedDirectory, shellVersion);
-  if (isShiftHeld() || process.argv.includes(store.RECOVERY_ARGUMENT)) {
+  if (isShiftHeld(platform, spawnSync, { seedDirectory }) || process.argv.includes(store.RECOVERY_ARGUMENT)) {
     void showOnly("shift");
     return { ...choice, phase: "shift" };
   }

@@ -54,6 +54,19 @@ def test_main_reads_its_arguments_from_the_wide_command_line():
     assert replaced < main.index('strcmp(argv[1], "--root")'), "--root is read before the arguments are replaced"
 
 
+def test_shift_held_uses_native_get_async_key_state_before_pointer_or_seal():
+    text = SOURCE.read_text(encoding="utf-8")
+    helper = _windows_function("shift_key_held")
+    assert "user32.dll" in helper
+    assert "GetAsyncKeyState" in helper
+    assert "0x10" in helper
+    assert "0x8000" in helper
+    main = text[text.index("int main(int argc, char **argv)"):]
+    shift_pos = main.index('strcmp(argv[1], "--shift-held")')
+    assert main.index("argv = wide_arguments;") < shift_pos < main.index("load_or_repair_pointer")
+    assert "shift_key_held() ? 7 : 0" in main
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(shutil.which("zig") is None, reason="needs zig to cross-compile for Windows")
 @pytest.mark.parametrize("target", ["x86_64-windows-gnu", "aarch64-windows-gnu"])

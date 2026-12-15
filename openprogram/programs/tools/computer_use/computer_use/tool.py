@@ -81,10 +81,10 @@ DESCRIPTION = "\n".join([
     '- type="screen": a whole display, by pixels; it moves the user\'s pointer. Takes display only, never app '
     "or title.",
     "  display: a display id (digits) from list_displays; left out, the main display.",
-    '- type="browser": web pages. Takes app and title, never display.',
+    '- type="browser": web pages. Takes app and title (or tab), never display.',
     "  app: left out for OpenProgram's built-in browser, or the user's own browser with their sign-ins, only when "
     f"the user names it or the task needs their sign-in: exactly one of {_BROWSER_VALUES}.",
-    "  title: a tab id from list_tabs, or the tab's title.",
+    "  title / tab: a tab id from list_tabs, or the tab's title.",
     "<devices> lists what can be operated now; anything else is refused.",
     "When another tool does the task directly (an MCP server or plugin for the application, a command, a file "
     "the task can read or write), use it: it is faster and surer than the windows. Use computer_use for what "
@@ -177,7 +177,7 @@ def _text(value: Any) -> str:
 
 
 # What each type takes besides device; the rest is refused before anything runs.
-_TAKES = {"window": ("app", "title"), "screen": ("display",), "browser": ("app", "title")}
+_TAKES = {"window": ("app", "title"), "screen": ("display",), "browser": ("app", "title", "tab")}
 
 
 def _check_combination(call: dict) -> None:
@@ -186,9 +186,12 @@ def _check_combination(call: dict) -> None:
     takes = _TAKES.get(kind)
     if takes is None:
         return
-    extra = [name for name in ("app", "display", "title") if name not in takes and _text(call.get(name))]
+    extra = [name for name in ("app", "display", "title", "tab") if name not in takes and _text(call.get(name))]
     if extra:
-        raise errors.BadArgument(f'type="{kind}" takes {" and ".join(takes)}, not {" or ".join(extra)}; '
+        takes_text = (takes[0] if len(takes) == 1 else
+                      f"{takes[0]} and {takes[1]}" if len(takes) == 2 else
+                      f"{', '.join(takes[:-1])} and {takes[-1]}")
+        raise errors.BadArgument(f'type="{kind}" takes {takes_text}, not {" or ".join(extra)}; '
                                  "leave " + " and ".join(extra) + " out.")
     if kind == "browser" and _text(call.get("app")) and registry.browser_name(call.get("app")) not in (
             "", *registry.BROWSER_APPS):
@@ -366,13 +369,14 @@ def computer_use(
     timeout: float = 60,
 ) -> ToolReturn:
     """Operate application windows, a whole screen or web pages: device, type and app say where the call lands."""
-    return run({"device": device, "type": type, "app": app, "display": display, "title": title or tab, "action": action,
-                "args": args, "actions": actions, "code": code, "timeout": timeout}, context._session_id())
+    return run({"device": device, "type": type, "app": app, "display": display, "title": title, "tab": tab,
+                "action": action, "args": args, "actions": actions, "code": code, "timeout": timeout},
+               context._session_id())
 
 
 def run(call: dict, session: str) -> ToolReturn:
     """One call, as the tool takes it, for ``session``: the conversation, or a paired device that sent it."""
-    named = {key: call.get(key) for key in ("device", "type", "app", "display", "title", "args")}
+    named = {key: call.get(key) for key in ("device", "type", "app", "display", "title", "tab", "args")}
     action, actions, code = call.get("action") or "", call.get("actions"), call.get("code") or ""
     timeout = call.get("timeout") or 60
     try:

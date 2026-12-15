@@ -140,29 +140,23 @@ const WARM_ROUTES = [
   "/plugins",
 ];
 
-/** Fetch every tab pane's chunk ahead of its first use (the same modules
- *  the `dynamic` loaders above name, so webpack serves them from the same
- *  chunks), so opening a tab later shows the pane at once instead of an
- *  empty frame while its chunk downloads and parses. */
-function preloadDeferredPanes(): void {
-  const chunks = [
-    import("./center-tabs/pages/builtin-tab-pane"),
-    import("./center-tabs/browser/browser-home-page"),
-    import("./center-tabs/window/window-tab-pane"),
-    import("./center-tabs/pages/agent-terminal-tab"),
-    import("./center-tabs/pages/application-tab-pane"),
-    import("./center-tabs/files/persistent-file-panes"),
-    import("./center-tabs/files/file-tab-pane"),
-    import("./center-tabs/review/review-tab-pane"),
-    import("./center-tabs/files/files-page"),
-    import("./center-tabs/pages/new-tab-page"),
-    import("./center-tabs/pages/terminal-page"),
-    import("./center-tabs/browser/web-tab-pane"),
-  ];
-  for (const chunk of chunks) {
-    chunk.catch((error: unknown) => console.warn("[app-shell] pane chunk preload failed", error));
-  }
-}
+/** Fetch every tab pane's chunk in small idle batches after startup settles
+ *  so deferred pane bundles warm without saturating HTTP/1.1's 6-connection
+ *  pool or blocking interactive tab switches. */
+const DEFERRED_PANE_IMPORTS: Array<() => Promise<unknown>> = [
+  () => import("./center-tabs/pages/builtin-tab-pane"),
+  () => import("./center-tabs/browser/browser-home-page"),
+  () => import("./center-tabs/window/window-tab-pane"),
+  () => import("./center-tabs/pages/agent-terminal-tab"),
+  () => import("./center-tabs/pages/application-tab-pane"),
+  () => import("./center-tabs/files/persistent-file-panes"),
+  () => import("./center-tabs/files/file-tab-pane"),
+  () => import("./center-tabs/review/review-tab-pane"),
+  () => import("./center-tabs/files/files-page"),
+  () => import("./center-tabs/pages/new-tab-page"),
+  () => import("./center-tabs/pages/terminal-page"),
+  () => import("./center-tabs/browser/web-tab-pane"),
+];
 
 // Heavy overlay / secondary surfaces load in separate chunks so first shell
 // paint stays focused on core chat & navigation.
@@ -275,19 +269,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     openSession(sessionId);
   }, []);
 
-  // Background warm-up. Wait until the first live sessions_list arrives
-  // (or a short fallback timeout on non-chat routes) so route prefetches and
-  // deferred pane chunks never compete with first-paint JS or WS/sidebar data
-  // over HTTP/1.1's 6-connection limit.
+  // Background warm-up. Wait until startup settles, then pace pane chunks and
+  // route prefetches in small idle batches so they never compete with
+  // interactive clicks, tab switches, or HTTP/1.1's 6-connection limit.
   useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const idleIds = new Set<number>();
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        if (!cancelled) fn();
+      }, ms);
+      timers.add(id);
+    };
+    const scheduleIdle = (fn: () => void, timeout = 1000) => {
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(() => {
+          idleIds.delete(id);
+          if (!cancelled) fn();
+        }, { timeout });
+        idleIds.add(id);
+        return;
+      }
+      fn();
+    };
     const isProd = process.env.NODE_ENV === "production";
-    const batchSize = isProd ? 4 : 1;
-    const spacing = isProd ? 50 : 800;
-    function warmNext(i: number) {
+    const paneSpacing = isProd ? 150 : 800;
+    const routeBatchSize = isProd ? 2 : 1;
+    const routeSpacing = isProd ? 200 : 800;
+
+    function warmPaneBatch(index: number) {
+      if (cancelled || index >= DEFERRED_PANE_IMPORTS.length) return;
+      const end = Math.min(index + 2, DEFERRED_PANE_IMPORTS.length);
+      for (let idx = index; idx < end; idx += 1) {
+        DEFERRED_PANE_IMPORTS[idx]()
+          .catch((error: unknown) => console.warn("[app-shell] pane chunk preload failed", error));
+      }
+      if (end < DEFERRED_PANE_IMPORTS.length) {
+        scheduleTimer(() => scheduleIdle(() => warmPaneBatch(end)), paneSpacing);
+      }
+    }
+
+    function warmRouteBatch(i: number) {
       if (cancelled) return;
-      if (i === 0) preloadDeferredPanes();
       let sent = 0;
       while (i < WARM_ROUTES.length) {
         const route = WARM_ROUTES[i];
@@ -299,33 +328,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           console.warn("[app-shell] route prefetch failed", route, error);
         }
         sent += 1;
-        if (sent >= batchSize && i < WARM_ROUTES.length) {
+        if (sent >= routeBatchSize && i < WARM_ROUTES.length) {
           const next = i;
-          timer = setTimeout(() => warmNext(next), spacing);
+          scheduleTimer(() => scheduleIdle(() => warmRouteBatch(next)), routeSpacing);
           return;
         }
       }
     }
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    let idleId: number | null = null;
+
     const cancelWait = onStartupReady(() => {
       if (cancelled) return;
-      if (typeof win.requestIdleCallback === "function") {
-        idleId = win.requestIdleCallback(() => warmNext(0), { timeout: 500 });
-      } else {
-        timer = setTimeout(() => warmNext(0), 50);
-      }
+      scheduleTimer(() => scheduleIdle(() => warmPaneBatch(0)), 600);
+      scheduleTimer(() => scheduleIdle(() => warmRouteBatch(0)), 1200);
     });
     return () => {
       cancelled = true;
       cancelWait();
-      if (timer) clearTimeout(timer);
-      if (idleId != null && typeof win.cancelIdleCallback === "function") {
-        win.cancelIdleCallback(idleId);
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+      if (typeof win.cancelIdleCallback === "function") {
+        for (const id of idleIds) win.cancelIdleCallback(id);
       }
+      idleIds.clear();
     };
   // Once per shell mount. Pathname is read from the ref so a route
   // change does not restart the queue; the slot still skips whatever

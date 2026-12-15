@@ -32,6 +32,7 @@ const {
   ownerAuthTokenFromStartUrl,
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
+const { hasLiveWorkerPid, probeLocalHealth, startupProbePlan } = require("./main/worker/startup-probe");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
@@ -51,7 +52,13 @@ const {
   parseUpgradeOutcome,
 } = require("./main/self-update/update-service");
 const { startUpdateDownloadBridge } = require("./main/self-update/download-bridge");
-const { readRunningBuild, versionRelease } = require("./main/self-update/running-build");
+const {
+  clearRunningBuildCache,
+  inspectVersionSwitch,
+  pointedVersion,
+  readRunningBuild,
+  versionRelease,
+} = require("./main/self-update/running-build");
 const { shellSwap } = require("./main/self-update/app-replace");
 const { DesktopAttentionService } = require("./main/windows/attention-service");
 const {
@@ -210,13 +217,25 @@ const UPDATE_INITIAL_DELAY_MS = 30_000;
 const UPDATE_CHECK_INTERVAL_MS = 3600_000;
 
 let desktopUpdates = null;
+let desktopAttention = null;
 
 let menuReadyVersion = null;
+let menuRequiresRestart = true;
+let menuScheduledInstall = false;
 
 function broadcastUpdateState(state) {
-  // The menu offers the restart while a prepared version waits.
-  if ((state.readyVersion || null) !== menuReadyVersion) {
-    menuReadyVersion = state.readyVersion || null;
+  // The menu offers the update action while a prepared version waits.
+  const nextVersion = state.readyVersion || null;
+  const nextRequiresRestart = state.requiresRestart !== false;
+  const nextScheduledInstall = Boolean(state.scheduledInstall);
+  if (
+    nextVersion !== menuReadyVersion
+    || nextRequiresRestart !== menuRequiresRestart
+    || nextScheduledInstall !== menuScheduledInstall
+  ) {
+    menuReadyVersion = nextVersion;
+    menuRequiresRestart = nextRequiresRestart;
+    menuScheduledInstall = nextScheduledInstall;
     if (app.isReady()) buildMenu();
   }
   for (const win of BrowserWindow.getAllWindows()) {
@@ -241,10 +260,11 @@ function startAutomaticUpdateChecks() {
   }, UPDATE_INITIAL_DELAY_MS);
 }
 
-/** The release this App runs: a sealed version's own, otherwise the App's. */
+/** The release this App runs: the pointed sealed version's own, otherwise the App's. */
 function runningReleaseVersion() {
   if (!shellContext?.versionId) return app.getVersion();
-  return versionRelease(shellContext.runtimeRoot, shellContext.versionId)
+  const activeId = pointedVersion(shellContext.runtimeRoot) || shellContext.versionId;
+  return versionRelease(shellContext.runtimeRoot, activeId)
     || shellContext.runningRelease?.()
     || app.getVersion();
 }
@@ -477,6 +497,12 @@ function initializeDesktopUpdates() {
     readRunningBuild: versionStore
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)
       : null,
+    inspectVersionSwitch: versionStore
+      ? (versionId) => inspectVersionSwitch(shellContext.runtimeRoot, shellContext.versionId, versionId)
+      : null,
+    onHotSwitch: versionStore ? handleHotSwitch : null,
+    isBusy: () => Boolean(desktopAttention?.isBusy()),
+    checkWorkerIdle,
     shellSwap: versionStore ? desktopShellSwap(appImage) : null,
     // The App shell's own full update, which needs nothing from this version (shell/full-update.js).
     fullUpdate: shellContext?.fullUpdate || null,
@@ -488,7 +514,7 @@ function initializeDesktopUpdates() {
       });
       return result.canceled ? null : result.filePath;
     },
-    verifyArtifact: async (filePath) => windowsSignature().verifyWindowsAuthenticode(filePath, {
+    verifyArtifact: async (filePath) => windowsSignature().verifyWindowsAuthenticodeAsync(filePath, {
       line: process.platform === "win32" ? await readLine() : null,
     }),
     openPath: async (filePath) => {
@@ -510,9 +536,83 @@ function registerOwnerAuthIpc() {
     } catch (_error) {
       return null;
     }
-    const startUrl = await resolveWorkerStartUrl();
+    const startUrl = await resolveWorkerStartUrl({ fresh: true });
     return startUrl ? ownerAuthTokenFromStartUrl(startUrl) : null;
   });
+}
+
+function fetchDiagnosticsWithAuth(token) {
+  return new Promise((resolve) => {
+    const request = http.get(
+      new URL("/api/diagnostics", START_URL).toString(),
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Origin: UI_ORIGIN,
+        },
+        timeout: 3_000,
+      },
+      (response) => {
+        if (typeof response?.on !== "function") {
+          response?.resume?.();
+          resolve({ status: response?.statusCode || 0, data: null });
+          return;
+        }
+        let body = "";
+        if (typeof response.setEncoding === "function") response.setEncoding("utf8");
+        response.on("data", (chunk) => { body += chunk; });
+        response.on("end", () => {
+          try {
+            resolve({
+              status: response.statusCode || 0,
+              data: response.statusCode === 200 ? JSON.parse(body) : null,
+            });
+          } catch {
+            resolve({ status: response.statusCode || 0, data: null });
+          }
+        });
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("error", () => resolve({ status: 0, data: null }));
+  });
+}
+
+async function checkWorkerIdle() {
+  let startUrl = await resolveWorkerStartUrl();
+  let token = startUrl ? ownerAuthTokenFromStartUrl(startUrl) : null;
+  if (!token) return false;
+  let result = await fetchDiagnosticsWithAuth(token);
+  if (result.status === 401) {
+    startUrl = await resolveWorkerStartUrl({ fresh: true });
+    token = startUrl ? ownerAuthTokenFromStartUrl(startUrl) : null;
+    if (!token) return false;
+    result = await fetchDiagnosticsWithAuth(token);
+  }
+  if (result.status !== 200 || !result.data || typeof result.data !== "object") return false;
+  const activeWork = result.data.active_work;
+  if (activeWork && typeof activeWork.running === "boolean") {
+    return !activeWork.running;
+  }
+  return true;
+}
+
+async function handleHotSwitch({ reloadWeb }) {
+  cachedWorkerStartUrl = null;
+  clearRunningBuildCache();
+  if (!reloadWeb) return;
+  await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
+  for (const ctx of windows.values()) {
+    if (!ctx || ctx.win.isDestroyed()) continue;
+    const currentUrl = ctx.win.webContents.getURL?.() || "";
+    try {
+      const parsed = new URL(currentUrl);
+      if (parsed.origin !== UI_ORIGIN) continue;
+      ctx.win.webContents.reloadIgnoringCache();
+    } catch {
+      /* ignore non-HTTP or error pages */
+    }
+  }
 }
 
 function ensureDesktopUpdates() {
@@ -544,6 +644,18 @@ function registerUpdateIpc() {
   ipcMain.handle("updates:install", (event) => {
     if (!contextForSender(event)) return null;
     return ensureDesktopUpdates()?.install() || null;
+  });
+  ipcMain.handle("updates:install-when-idle", (event) => {
+    if (!contextForSender(event)) return null;
+    return ensureDesktopUpdates()?.installWhenIdle() || null;
+  });
+  ipcMain.handle("updates:cancel-scheduled-install", (event) => {
+    if (!contextForSender(event)) return null;
+    return ensureDesktopUpdates()?.cancelScheduledInstall() || null;
+  });
+  ipcMain.handle("updates:set-auto-apply-when-idle", (event, enabled) => {
+    if (!contextForSender(event)) return null;
+    return ensureDesktopUpdates()?.setAutoApplyWhenIdle(enabled) || null;
   });
   ipcMain.handle("updates:open-release", (event) => {
     if (!contextForSender(event)) return null;
@@ -583,6 +695,7 @@ function registerAttentionIpc() {
     notificationsSupported: () => Notification.isSupported(),
     powerSaveBlocker,
     isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
+    onBusyChange: (busy) => { desktopUpdates?.notifyBusyChanged(busy); },
     openSession: (senderId, sessionId) => {
       const win = BrowserWindow.getAllWindows().find((candidate) =>
         !candidate.isDestroyed() && candidate.webContents.id === senderId,
@@ -599,6 +712,7 @@ function registerAttentionIpc() {
       }
     },
   });
+  desktopAttention = attention;
   const tracked = new Set();
   const track = (sender) => {
     if (tracked.has(sender.id)) return;
@@ -917,7 +1031,8 @@ let portHeldBy = null;
 let workerStartUrlTask = null;
 let cachedWorkerStartUrl = null;
 const WORKER_START_URL_CACHE_MS = 10_000;
-function resolveWorkerStartUrl() {
+function resolveWorkerStartUrl({ fresh = false } = {}) {
+  if (fresh) cachedWorkerStartUrl = null;
   if (cachedWorkerStartUrl && Date.now() - cachedWorkerStartUrl.at < WORKER_START_URL_CACHE_MS) {
     return Promise.resolve(cachedWorkerStartUrl.url);
   }
@@ -1087,15 +1202,18 @@ async function restartWorkerForPermission(authenticatedUrl) {
 async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
   let workerWasReachable = false;
-  for (let i = 0; i < 3; i++) {
-    const health = await readLocalJson(HEALTH_URL, {}, 1000);
-    const healthy = health !== null;
-    if (!healthy && !await webPort.portListening(WEB_PORT)) continue;
+  const plan = startupProbePlan({
+    platform: process.platform,
+    workerPidAlive: hasLiveWorkerPid(stateDirForEnv()),
+  });
+  for (let i = 0; i < plan.attempts; i++) {
+    const probed = await probeLocalHealth(HEALTH_URL, plan.timeoutMs);
+    if (!probed.listening) continue;
     const authenticated = await resolveWorkerStartUrl();
     if (authenticated) {
       workerWasReachable = true;
       recoveryCoordinator.workerSpawned = false;
-      if (await restartWorkerFromOtherVersion(authenticated, health)) return errorPageUrl();
+      if (await restartWorkerFromOtherVersion(authenticated, probed.health)) return errorPageUrl();
       if (await restartWorkerForPermission(authenticated)) return errorPageUrl();
       return authenticated;
     }
@@ -1105,7 +1223,7 @@ async function resolveStartUrl() {
       if (webPort.portIsFixed(WEB_PORT_CHOICE)) return errorPageUrl("port");
       break;
     }
-    if (healthy) {
+    if (probed.healthy) {
       workerWasReachable = true;
       recoveryCoordinator.workerSpawned = false;
     }
@@ -1148,8 +1266,10 @@ async function runWindowRecoveryProbe(ctx) {
   const state = ctx.recovery;
   if (ctx.win.isDestroyed() || !beginRecoveryProbe(state, Date.now())) return;
   if (followMovedWebPort()) return;
-  const healthy = await probe(HEALTH_URL, 1000) && await workerVersionSettled();
-  const listening = healthy || await webPort.portListening(WEB_PORT);
+  const probeTimeoutMs = process.platform === "win32" ? 450 : 1000;
+  const probed = await probeLocalHealth(HEALTH_URL, probeTimeoutMs);
+  const healthy = probed.healthy && await workerVersionSettled();
+  const listening = probed.listening;
   // A port nobody listens on any more is no longer held by anyone.
   if (!listening) portHeldBy = null;
   const authenticated = listening ? await resolveWorkerStartUrl() : null;
@@ -2352,11 +2472,23 @@ function goBackMenuItem() {
   return { label: "Go back to a previous version", click: () => void shellContext.openRecovery("menu") };
 }
 
-/** "Restart to Update" while a downloaded version waits for a restart. */
+/** Update menu entries while a downloaded version waits. */
 function restartToUpdateItems() {
   if (!menuReadyVersion) return [];
+  if (menuScheduledInstall) {
+    return [
+      {
+        label: `Cancel Scheduled Update to ${menuReadyVersion}`,
+        click: () => { void desktopUpdates?.cancelScheduledInstall(); },
+      },
+      {
+        label: menuRequiresRestart ? `Restart to Update to ${menuReadyVersion}` : `Update to ${menuReadyVersion} Now`,
+        click: () => { void desktopUpdates?.install().catch(() => {}); },
+      },
+    ];
+  }
   return [{
-    label: `Restart to Update to ${menuReadyVersion}`,
+    label: menuRequiresRestart ? `Restart to Update to ${menuReadyVersion}` : `Update to ${menuReadyVersion}`,
     click: () => { void desktopUpdates?.install().catch(() => {}); },
   }];
 }

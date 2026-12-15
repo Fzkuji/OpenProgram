@@ -49,10 +49,14 @@ export function UpdateBadge() {
   if (readyVersion && !install) return null;
   const installing = state?.status === "installing";
   const downloading = state?.status === "downloading";
+  const requiresRestart = state?.requiresRestart !== false;
+  const scheduledInstall = Boolean(state?.scheduledInstall);
   const progressView = downloading ? describeUpdateProgress(state?.progress, text) : null;
   const installPhaseLabel = installing && state?.progress
     ? describeUpdateProgress(state.progress, text).label
-    : text("Restarting to update…", "正在重启以更新…");
+    : requiresRestart
+      ? text("Restarting to update…", "正在重启以更新…")
+      : text("Applying update…", "正在应用更新…");
   const errorMessage = state?.status === "error"
     ? formatUpdateError(state.error, state, text)
     : null;
@@ -60,7 +64,9 @@ export function UpdateBadge() {
     ? `${progressView.percent}%`
     : installing
       ? "…"
-      : "New";
+      : scheduledInstall
+        ? "Wait"
+        : "New";
   return (
     <DM.Root open={open} onOpenChange={setOpen} modal={false}>
       <DM.Trigger asChild>
@@ -72,18 +78,20 @@ export function UpdateBadge() {
           variant="accent"
           className={
             "ml-1.5 h-4 px-1.5 py-0 text-fs-2xs leading-none font-semibold uppercase tracking-[0.05em] cursor-pointer pointer-events-auto"
-            + (installing || progressView?.indeterminate ? " animate-pulse" : "")
+            + (installing || scheduledInstall || progressView?.indeterminate ? " animate-pulse" : "")
           }
         >
           <button
             type="button"
             aria-label={installing
               ? installPhaseLabel
-              : readyVersion
-                ? text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)
-                : progressView
-                  ? progressView.label
-                  : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
+              : scheduledInstall
+                ? text("Update queued until tasks finish", "已安排空闲后自动更新")
+                : readyVersion
+                  ? text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)
+                  : progressView
+                    ? progressView.label
+                    : text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}
           >
             {badgeText}
           </button>
@@ -98,27 +106,70 @@ export function UpdateBadge() {
                   ? text(`Updating to ${version}…`, `正在更新至 ${version}…`)
                   : text(`OpenProgram ${version} is ready`, `OpenProgram ${version} 已就绪`)}
               </div>
-              <p className={MENU_NOTE + (!installing && running ? " " + MENU_NOTE_ERROR : "")}>
+              <p className={MENU_NOTE + (!installing && running && !scheduledInstall && !updates.installWhenIdle ? " " + MENU_NOTE_ERROR : "")}>
                 {installing
                   ? installPhaseLabel
-                  : running
+                  : scheduledInstall
                     ? text(
-                      "Downloaded and checked. A task is running now; restarting stops it.",
-                      "已下载并校验。现在有任务在运行，重启会中断它。",
+                      "Waiting for running tasks to finish. Will update automatically once idle.",
+                      "等待运行中的任务结束，空闲后将自动更新。",
                     )
-                    : text(
-                      "Downloaded and checked. Restarting switches OpenProgram to it.",
-                      "已下载并校验，重启后就换成新版本。",
-                    )}
+                    : running && updates.installWhenIdle
+                      ? text(
+                        "A task is running now. Queue the update to apply automatically once it finishes.",
+                        "现在有任务在运行，可安排在任务结束后自动更新。",
+                      )
+                      : running
+                        ? text(
+                          "Downloaded and checked. A task is running now; restarting stops it.",
+                          "已下载并校验。现在有任务在运行，重启会中断它。",
+                        )
+                        : !requiresRestart
+                          ? text(
+                            "Downloaded and checked. Applies in place without restarting the app.",
+                            "已下载并校验，可无感应用，无需重启窗口。",
+                          )
+                          : text(
+                            "Downloaded and checked. Restarting switches OpenProgram to it.",
+                            "已下载并校验，重启后就换成新版本。",
+                          )}
               </p>
+              {scheduledInstall && updates.cancelScheduledInstall && (
+                <DM.Item
+                  className={itemCls(false) + " " + MENU_ITEM_STATES}
+                  disabled={installing}
+                  onSelect={(event) => { event.preventDefault(); void updates.cancelScheduledInstall!(); }}
+                >
+                  <MenuRow
+                    glyph="close-circle"
+                    label={text("Cancel auto-update", "取消自动更新")}
+                  />
+                </DM.Item>
+              )}
+              {!scheduledInstall && running && updates.installWhenIdle && (
+                <DM.Item
+                  className={itemCls(false) + " " + MENU_ITEM_STATES}
+                  disabled={installing}
+                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
+                >
+                  <MenuRow
+                    glyph="clock-circle"
+                    label={text("Update when idle", "任务结束后更新")}
+                  />
+                </DM.Item>
+              )}
               <DM.Item
                 className={itemCls(false) + " " + MENU_ITEM_STATES}
                 disabled={installing}
                 onSelect={() => { void install(); }}
               >
                 <MenuRow
-                  glyph="restart"
-                  label={installing ? text("Restarting…", "正在重启…") : text("Restart to update", "重启以更新")}
+                  glyph={requiresRestart ? "restart" : "refresh"}
+                  label={installing
+                    ? (requiresRestart ? text("Restarting…", "正在重启…") : text("Updating…", "正在更新…"))
+                    : (scheduledInstall || (running && updates.installWhenIdle))
+                      ? (requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新"))
+                      : (requiresRestart ? text("Restart to update", "重启以更新") : text("Update now", "立即更新"))}
                 />
               </DM.Item>
             </>
@@ -148,12 +199,50 @@ export function UpdateBadge() {
                   />
                 </div>
               </div>
+              {scheduledInstall && updates.cancelScheduledInstall ? (
+                <>
+                  <p className={MENU_NOTE}>
+                    {text("Will apply automatically once running tasks finish.", "下载完成且任务空闲后自动更新。")}
+                  </p>
+                  <DM.Item
+                    className={itemCls(false) + " " + MENU_ITEM_STATES}
+                    onSelect={(event) => { event.preventDefault(); void updates.cancelScheduledInstall!(); }}
+                  >
+                    <MenuRow
+                      glyph="close-circle"
+                      label={text("Cancel auto-update", "取消自动更新")}
+                    />
+                  </DM.Item>
+                </>
+              ) : running && updates.installWhenIdle ? (
+                <DM.Item
+                  className={itemCls(false) + " " + MENU_ITEM_STATES}
+                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
+                >
+                  <MenuRow
+                    glyph="clock-circle"
+                    label={text("Update when idle", "下载完并在空闲后更新")}
+                  />
+                </DM.Item>
+              ) : null}
             </>
           ) : (
             <>
               <div className={GROUP_LABEL}>{text(`OpenProgram ${version} is available`, `OpenProgram ${version} 可以更新`)}</div>
               {errorMessage && (
                 <p className={MENU_NOTE + " " + MENU_NOTE_ERROR}>{errorMessage}</p>
+              )}
+              {running && state?.installsInPlace && updates.installWhenIdle && (
+                <DM.Item
+                  className={itemCls(false) + " " + MENU_ITEM_STATES}
+                  disabled={downloading}
+                  onSelect={(event) => { event.preventDefault(); void updates.installWhenIdle!(); }}
+                >
+                  <MenuRow
+                    glyph="clock-circle"
+                    label={text("Download & update when idle", "下载并在空闲后更新")}
+                  />
+                </DM.Item>
               )}
               <DM.Item
                 className={itemCls(false) + " " + MENU_ITEM_STATES}

@@ -156,7 +156,7 @@ def main() -> int:
         errors.append(f"tag {args.tag} != {expected_tag}")
     if args.tag and args.tag != f"v{desktop_version}":
         errors.append(
-            f"installers are built for a feature release (vX.Y.0) whose every "
+            f"installers are built for a full release (vX.Y.Z) whose every "
             f"version place agrees; {args.tag} is a code-only release"
         )
     expected_default = (

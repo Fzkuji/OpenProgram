@@ -76,8 +76,12 @@ function createViewLayout({
       });
     }
 
+    let hidFocusedView = false;
     for (const record of ctx.views.values()) {
       if (record.ownerId === ctx.id && !desired.has(record.id)) {
+        if (ctx.visibleViewIds.has(record.id) && record.view.webContents?.isFocused?.()) {
+          hidFocusedView = true;
+        }
         record.view.setVisible(false);
       }
     }
@@ -88,6 +92,11 @@ function createViewLayout({
     }
     ctx.visibleViewIds = new Set(desired.keys());
     syncWebCorners(ctx, [...desired.values()]);
+    if (hidFocusedView && ctx.win.isFocused?.() && !ctx.win.webContents?.isDestroyed?.()) {
+      // Returning focus to the host shell prevents Windows WebContentsView
+      // switches from leaving keyboard/click focus stranded in the hidden view.
+      ctx.win.webContents?.focus?.();
+    }
     return true;
   }
 

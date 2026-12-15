@@ -62,6 +62,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import copy
+import difflib
 import inspect
 import threading
 import traceback
@@ -667,6 +668,12 @@ def function(
         parameters or _build_parameters_schema(fn))
     null_defaults = _null_defaults(fn, sig)
     is_async_fn = inspect.iscoroutinefunction(fn)
+    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    accepted_params = frozenset(
+        k for k, p in sig.parameters.items()
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    )
+    allowed_schema_params = list((actual_parameters.get("properties") or {}).keys())
     # The cancel event goes to the parameter annotated as one, or an
     # unannotated ``cancel`` or ``signal``; ``cancel: bool`` is an argument.
     cancel_param = cancel_parameter(fn, names=("cancel", "signal"))
@@ -691,6 +698,25 @@ def function(
             # cleanup is centralized in the wrapper's finally block.
             return value
         passable_kwargs = dict(args)
+        if not accepts_varkw:
+            unknown_keys = [k for k in passable_kwargs if k not in accepted_params]
+            if unknown_keys:
+                hints = []
+                for key in unknown_keys[:5]:
+                    matches = difflib.get_close_matches(str(key), allowed_schema_params, n=2, cutoff=0.6)
+                    if matches:
+                        suggested = ", ".join(repr(m) for m in matches)
+                        hints.append(f"Unknown parameter {key!r} — did you mean {suggested}?")
+                    else:
+                        hints.append(f"Unknown parameter {key!r}.")
+                if allowed_schema_params:
+                    hints.append(f"Allowed parameters: {', '.join(allowed_schema_params[:20])}")
+                return _clear_tool_call(AgentToolResult(
+                    content=[TextContent(text=f'BAD_ARGUMENT: tool "{actual_name}" does not take '
+                                              f'{", ".join(repr(k) for k in unknown_keys)}.\n'
+                                              + "\n".join(hints))],
+                    is_error=True,
+                ))
         # The schema lets null mean "not given" for every optional parameter;
         # one whose type has no None takes its default instead.
         for key, default in null_defaults.items():

@@ -300,3 +300,15 @@ def test_code_is_approved_as_the_action_call_with_its_subject(targets):
     assert tool.rule_key({"type": "window", "app": "Numbers", "code": "pass"}) == \
         tool.rule_key({"type": "window", "app": "Numbers"}) == \
         tool.rule_key({"type": "window", "args": {"app": "Numbers"}, "code": "pass"})
+
+
+def test_code_mode_browser_supports_close_tab_with_title_and_use_with_tab(monkeypatch, interpreter):
+    browser = FakeProvider("browser", extras=("list_tabs", "close_tab"), authority="browser.control",
+                           approval=lambda subject, steps: None)
+    app = FakeProvider("window", extras=("list_apps",), approval=lambda subject, steps: None)
+    install_machines(monkeypatch, [local()], {"local": [app, browser]})
+    monkeypatch.setattr(code_mode, "_allowed_now", lambda other, named: True)
+    result = _run("window", "other = await cu.use(type='browser', tab='tiir3')\nawait other.close_tab(title='tiir3')",
+                  app="Numbers")
+    assert not result.is_error
+    assert browser.calls == [("act", {"tab": "tiir3"}, [("close_tab", {})])]

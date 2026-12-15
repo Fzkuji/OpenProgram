@@ -31,6 +31,7 @@ Actions
 - select_text(element, text, prefix?, suffix?, selection_type=text|cursor_before|cursor_after): select text inside a field, or put the cursor before or after it.
 - perform_secondary_action(element, action_name): one of the actions the element's line lists.
 - open_file(path): open a document (an absolute path on the target's machine) in app, where the target has it.
-- start_audio_recording(max_duration=60): record the sound app plays (only that application; the user still hears it), up to 300 seconds; act meanwhile. stop_audio_recording(transcribe=true) stops, saves a WAV and returns its path and, when a speech engine is set up in Settings > Voice, a transcript; a model that accepts audio input also receives the recording itself.
+- start_audio_recording(max_duration=60): record the sound app plays (only that application; the user still hears it), up to 300 seconds; act meanwhile.
+- stop_audio_recording(transcribe=true): stops the recording, saves a WAV and returns its path and, when a speech engine is set up in Settings > Voice, a transcript; a model that accepts audio input also receives the recording itself.
 
 OpenProgram's own windows are refused outside Bypass permissions mode. The owner can refuse more applications (`computer_use.refused_apps`) and typing into password fields (`computer_use.refuse_password_fields`).

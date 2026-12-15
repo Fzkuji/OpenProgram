@@ -295,6 +295,24 @@ def test_a_carried_over_subject_name_is_rewritten():
     assert subject == {"tab": "t3"}
 
 
+def test_title_is_rewritten_to_the_familys_subject_argument():
+    assert check_step(BROWSER, "close_tab", {"title": "tiir3"}) == ("close_tab", {"tab": "tiir3"})
+    steps, subject = check(BROWSER, [("close_tab", {"title": "tiir3"})], {})
+    assert steps == [("close_tab", {})] and subject == {"tab": "tiir3"}
+    # Echoing the same tab id at top level and in args succeeds; conflicting values are refused.
+    steps, subject = check(BROWSER, [("close_tab", {"title": "tiir3"})], {"tab": "tiir3"})
+    assert steps == [("close_tab", {})] and subject == {"tab": "tiir3"}
+    with pytest.raises(errors.BadArgument, match="close_tab does not take title"):
+        check(BROWSER, [("close_tab", {"title": "other"})], {"tab": "tiir3"})
+    # Window steps accept title as window_id (digits) or window (text), while screen still refuses title.
+    assert check_step(APP, "show_window", {"title": "42"}) == ("show_window", {"window_id": 42})
+    assert check_step(APP, "get_state", {"title": "Main"}) == ("get_state", {"window": "Main"})
+    with pytest.raises(errors.BadArgument, match="does not take title"):
+        check_step(APP, "get_state", {"title": "Other", "window": "Main"})
+    with pytest.raises(errors.BadArgument, match="does not take title"):
+        check_step(SCREEN, "click", {"x": 1, "y": 2, "title": "Nope"})
+
+
 def test_args_shared_by_several_steps_hold_only_the_subject():
     with pytest.raises(errors.BadArgument, match="move element into the steps"):
         check(APP, [("click", {}), ("click", {})], {"app": "Notes", "element": 1})

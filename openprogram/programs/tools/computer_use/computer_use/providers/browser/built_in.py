@@ -177,7 +177,7 @@ class BuiltInBrowser(Provider):
     def _one(self, action: str, args: dict, call: Call) -> tuple[str, list[bytes], Any, bool]:
         """One step through the tab driver: its text, images and data, and whether it failed without a code."""
         if action == "close_tab" and not str(args.get("tab") or "").strip():
-            raise errors.BadArgument("close_tab closes only a tab the call names: pass title, an id from list_tabs.")
+            raise errors.BadArgument("close_tab closes only a tab the call names: pass tab (or top-level title), an id from list_tabs.")
         result = self.browser.tabs.driver().run(action, args, call.conversation, agent=call.agent)
         images = result.pop("_images", [])
         if result.get("ok") is False:

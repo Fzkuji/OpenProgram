@@ -194,7 +194,7 @@ let package = Package(
 // The modules copied by Telegram's own BUILD files
 // (apps/mobile/scripts/vendor_telegram_modules.py), as Modules.json lists
 // them. The line under this one is that file's digest, written by the script.
-// Modules.json e1031b3a35040ef2
+// Modules.json d403a4af55cfdbdb
 struct CopiedModule: Decodable {
     let name: String
     let path: String

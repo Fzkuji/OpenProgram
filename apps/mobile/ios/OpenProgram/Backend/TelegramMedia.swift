@@ -108,14 +108,20 @@ struct TelegramFileFacts: Codable {
         if self.video == true && self.width > 0 && self.height > 0 {
             return .video
         }
-        if TelegramFileFacts.isVoice(type: self.type, name: name) {
+        if self.waveform != nil || TelegramFileFacts.isVoice(type: self.type, name: name) {
             return .voice
         }
         return .file
     }
 
     static func isVoice(type: String, name: String) -> Bool {
-        return type == "audio/ogg" || type == "audio/opus" || ["ogg", "oga", "opus"].contains((name as NSString).pathExtension.lowercased())
+        let lowerName = name.lowercased()
+        let ext = (lowerName as NSString).pathExtension
+        if type == "audio/ogg" || type == "audio/opus" || ["ogg", "oga", "opus"].contains(ext) {
+            return true
+        }
+        let isRecordedAudio = type == "audio/mp4" || type == "audio/x-m4a" || type == "audio/wav" || type == "audio/x-wav" || ext == "m4a" || ext == "wav"
+        return isRecordedAudio && (lowerName.hasPrefix("voice") || lowerName.hasPrefix("audio_"))
     }
 
     /// A picture's size in pixels as it is shown, from as much of the file as is here.
@@ -149,6 +155,78 @@ struct TelegramFileFacts: Codable {
             end = found.lowerBound
         }
         return nil
+    }
+
+    /// Reads duration from an ISO BMFF (M4A/MP4) `mvhd` atom.
+    static func mp4Seconds(in data: Data) -> Int32? {
+        func u32(_ offset: Int) -> UInt32 {
+            guard offset >= 0, offset + 4 <= data.count else { return 0 }
+            return (UInt32(data[offset]) << 24) | (UInt32(data[offset + 1]) << 16) | (UInt32(data[offset + 2]) << 8) | UInt32(data[offset + 3])
+        }
+        func u64(_ offset: Int) -> UInt64 {
+            guard offset >= 0, offset + 8 <= data.count else { return 0 }
+            return (UInt64(u32(offset)) << 32) | UInt64(u32(offset + 4))
+        }
+        guard let mvhd = data.range(of: Data("mvhd".utf8)), mvhd.lowerBound >= 4 else {
+            return nil
+        }
+        let boxStart = mvhd.lowerBound - 4
+        let version = boxStart + 8 < data.count ? data[boxStart + 8] : 255
+        if version == 0, boxStart + 28 <= data.count {
+            let timescale = u32(boxStart + 20)
+            let duration = u32(boxStart + 24)
+            if timescale > 0 {
+                return Int32(clamping: (duration + timescale / 2) / timescale)
+            }
+        } else if version == 1, boxStart + 40 <= data.count {
+            let timescale = u32(boxStart + 28)
+            let duration = u64(boxStart + 32)
+            if timescale > 0 {
+                return Int32(clamping: (duration + UInt64(timescale / 2)) / UInt64(timescale))
+            }
+        }
+        return nil
+    }
+
+    /// Reads duration from a RIFF/WAVE header chunk (`fmt ` + `data`).
+    static func wavSeconds(in data: Data) -> Int32? {
+        guard data.count >= 44,
+              data.starts(with: Data("RIFF".utf8)),
+              data.subdata(in: 8 ..< 12) == Data("WAVE".utf8) else {
+            return nil
+        }
+        func le32(_ offset: Int) -> UInt32 {
+            guard offset >= 0, offset + 4 <= data.count else { return 0 }
+            return UInt32(data[offset])
+                | (UInt32(data[offset + 1]) << 8)
+                | (UInt32(data[offset + 2]) << 16)
+                | (UInt32(data[offset + 3]) << 24)
+        }
+        var offset = 12
+        var byteRate: UInt32 = 0
+        var dataSize: UInt32 = 0
+        while offset + 8 <= data.count {
+            let chunkSize = Int(le32(offset + 4))
+            let payloadStart = offset + 8
+            if data.subdata(in: offset ..< (offset + 4)) == Data("fmt ".utf8), payloadStart + 12 <= data.count {
+                byteRate = le32(payloadStart + 8)
+            } else if data.subdata(in: offset ..< (offset + 4)) == Data("data".utf8) {
+                dataSize = le32(offset + 4)
+            }
+            if byteRate > 0 && dataSize > 0 {
+                return Int32(clamping: (dataSize + byteRate / 2) / byteRate)
+            }
+            let step = 8 + chunkSize + (chunkSize & 1)
+            if step <= 8 {
+                break
+            }
+            offset += step
+        }
+        return nil
+    }
+
+    static func audioSeconds(in data: Data) -> Int32? {
+        return self.oggSeconds(in: data) ?? self.mp4Seconds(in: data) ?? self.wavSeconds(in: data)
     }
 
     static func type(named name: String) -> String {
@@ -416,11 +494,14 @@ final class TelegramFiles {
                 }
             } else if TelegramFileFacts.isVoice(type: type, name: file.name) {
                 if found.total <= Int64(found.data.count) {
-                    facts.seconds = TelegramFileFacts.oggSeconds(in: found.data)
+                    facts.seconds = TelegramFileFacts.audioSeconds(in: found.data)
+                    done(facts)
+                } else if let seconds = TelegramFileFacts.audioSeconds(in: found.data) {
+                    facts.seconds = seconds
                     done(facts)
                 } else {
                     connection.bytes(of: file.path, session: session, offset: found.total - Int64(head), limit: head) { tail in
-                        facts.seconds = tail.flatMap { TelegramFileFacts.oggSeconds(in: $0.data) }
+                        facts.seconds = tail.flatMap { TelegramFileFacts.audioSeconds(in: $0.data) }
                         done(facts)
                     }
                 }
@@ -565,6 +646,23 @@ final class TelegramFiles {
                     (facts.width, facts.height) = (value.w, value.h)
                 default:
                     break
+                }
+            }
+            if voice {
+                if file.data.count >= 8, file.data.subdata(in: 4 ..< 8) == Data("ftyp".utf8) {
+                    facts.type = "audio/mp4"
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    if name.isEmpty || ext.isEmpty || ["ogg", "oga", "opus"].contains(ext) {
+                        let base = (name as NSString).deletingPathExtension
+                        name = (base.isEmpty ? "voice" : base) + ".m4a"
+                    }
+                } else if file.data.count >= 4, file.data.starts(with: Data("RIFF".utf8)) {
+                    facts.type = "audio/wav"
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    if name.isEmpty || ext.isEmpty || ["ogg", "oga", "opus"].contains(ext) {
+                        let base = (name as NSString).deletingPathExtension
+                        name = (base.isEmpty ? "voice" : base) + ".wav"
+                    }
                 }
             }
             if facts.type.hasPrefix("image/") && facts.width == 0, let size = TelegramFileFacts.dimensions(of: file.data) {

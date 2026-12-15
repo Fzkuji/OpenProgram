@@ -283,3 +283,59 @@ test("when desktop bridge returns null (development build), shows dev deploy not
   assert.equal(button(view.container, "Check now"), undefined);
   await view.unmount();
 });
+
+test("in-place hot update offers Update now without Restart to update", async () => {
+  const bridge = installBridge(updateState({
+    status: "ready",
+    readyVersion: "1.5.0",
+    requiresRestart: false,
+    installsInPlace: true,
+    release: { status: "available", latestVersion: "1.5.0", publishedAt: "", releaseNotes: "" },
+  }), { install: async () => { bridge.calls.push("install"); return null; } });
+  const view = await mount();
+  assert.equal(status(view.container).textContent, "OpenProgram 1.5.0 is ready to apply.");
+  assert.equal(button(view.container, "Restart to update"), undefined);
+  await view.act(async () => { button(view.container, "Update now").click(); await flush(); });
+  assert.deepEqual(bridge.calls, ["install"]);
+  await view.unmount();
+});
+
+test("scheduled idle update shows waiting status and Cancel button", async () => {
+  const bridge = installBridge(updateState({
+    status: "ready",
+    readyVersion: "1.5.0",
+    requiresRestart: false,
+    scheduledInstall: true,
+    installsInPlace: true,
+    release: { status: "available", latestVersion: "1.5.0", publishedAt: "", releaseNotes: "" },
+  }), {
+    install: async () => { bridge.calls.push("install"); return null; },
+    cancelScheduledInstall: async () => { bridge.calls.push("cancel"); return null; },
+  });
+  const view = await mount();
+  assert.equal(status(view.container).textContent, "Waiting for running tasks to finish…");
+  await view.act(async () => {
+    button(view.container, "Cancel").click();
+    await flush();
+  });
+  assert.deepEqual(bridge.calls, ["cancel"]);
+  await view.unmount();
+});
+
+test("auto-update when idle toggle invokes setAutoApplyWhenIdle", async () => {
+  const bridge = installBridge(updateState({ autoApplyWhenIdle: false }), {
+    setAutoApplyWhenIdle: async (enabled) => {
+      bridge.calls.push(["autoApply", enabled]);
+      return updateState({ autoApplyWhenIdle: enabled });
+    },
+  });
+  const view = await mount();
+  const toggle = view.container.querySelector("#auto-apply-when-idle");
+  assert.ok(toggle);
+  await view.act(async () => {
+    toggle.click();
+    await flush();
+  });
+  assert.deepEqual(bridge.calls, [["autoApply", true]]);
+  await view.unmount();
+});

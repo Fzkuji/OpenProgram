@@ -461,6 +461,28 @@ def register(app):
             info["otel"] = {"trace_context_active": current_traceparent() is not None}
         except Exception:  # noqa: BLE001
             info["otel"] = {"trace_context_active": False}
+        try:
+            from openprogram.runtime.conversation.run_control import active_turn_count
+            from openprogram.runtime.execution.store import default_store as execution_store
+            from openprogram.runtime.jobs.resource_governance import ResourceGovernor
+            from openprogram.models.usage.ledger import default_ledger
+
+            active_turns = int(active_turn_count())
+            active_executions = sum(
+                1
+                for item in execution_store().list_nonterminal()
+                if item.current_attempt_id is not None
+                or item.status.value in {"running", "pausing", "cancelling"}
+            )
+            live_jobs = bool(ResourceGovernor(default_ledger).has_live_jobs())
+            info["active_work"] = {
+                "running": bool(active_turns or active_executions or live_jobs),
+                "turns": active_turns,
+                "executions": active_executions,
+                "live_jobs": live_jobs,
+            }
+        except Exception:  # noqa: BLE001
+            info["active_work"] = {"running": False, "turns": 0, "executions": 0, "live_jobs": False}
         return JSONResponse(content=info)
 
     @app.get("/api/system/workers")

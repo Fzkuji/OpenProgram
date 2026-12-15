@@ -1,7 +1,7 @@
 <title>Automatic updates</title>
 <meta name="description" content="How OpenProgram publishes updates as content-addressed layers, and how an installed App finds, fetches, builds and switches to them.">
 <h1>Automatic updates</h1>
-<p>A person installs OpenProgram once, from the installer of the latest <code translate="no">vX.Y.0</code>. Every later update arrives inside the App: a check shows <strong>New</strong> beside the sidebar wordmark; <strong>Download update</strong> downloads only the files that changed, builds and tries the new version; <strong>Restart to update</strong> switches to it.</p>
+<p>A person installs OpenProgram once, from the installer of the latest installer release (<code translate="no">vX.Y.0</code> or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code>). Every later update arrives inside the App: a check shows <strong>New</strong> beside the sidebar wordmark; <strong>Download update</strong> downloads only the files that changed, builds and tries the new version; <strong>Restart to update</strong> switches to it.</p>
 <p>Only a GitHub Release reaches Apps on the Stable channel; the daily sync of <code translate="no">main</code> reaches only the Preview channel.</p>
 
 <figure>
@@ -50,7 +50,7 @@
 <tr><th scope="row"><code translate="no">latest.json</code></th><td>Every publish, daily syncs included. Read by an App on the Preview channel, and by the updater with <code translate="no">OPENPROGRAM_UPDATE_POINTER=latest</code></td></tr>
 <tr><th scope="row"><code translate="no">pack-&lt;12 hex&gt;.pack</code></th><td>Objects back to back, no header, named by the start of its own sha256. Never changed once published</td></tr>
 <tr><th scope="row"><code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code></th><td>A runtime layer the Release workflow built and uploaded with its pack, waiting for the publish that names it</td></tr>
-<tr><th scope="row"><code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code></th><td>The same for an App shell layer, uploaded by the Release workflow of the vX.Y.0 it belongs to</td></tr>
+<tr><th scope="row"><code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code></th><td>The same for an App shell layer, uploaded by the Release workflow of the installer release it belongs to</td></tr>
 </tbody>
 </table>
 <details>
@@ -82,7 +82,7 @@
 <ul>
 <li>No extended attributes: a macOS bundle's signature lives in its Mach-O files, <code translate="no">_CodeSignature</code> and the stapled ticket, all ordinary files. The client clears any attribute before checking.</li>
 <li>A deb keeps its installer: it sits under <code translate="no">/opt</code>, which only root writes.</li>
-<li>The shell changes only with a feature release, which always carries a new commit too. The client still compares the shell layer itself, so an App that took the code when it could not replace itself takes the shell later.</li>
+<li>The shell changes only with an installer release (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>), which always carries a new commit too. The client still compares the shell layer itself, so an App that took the code when it could not replace itself takes the shell later.</li>
 </ul>
 <p class="note">The base id hashes <code translate="no">uv.lock</code>, the pyproject dependencies, <code translate="no">product-runtime.json</code> and the Git tree id of <code translate="no">apps/tailnet</code>, left out when the commit has no such tree.</p>
 
@@ -154,7 +154,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">publish-updates.py plan</code></th><td>Says what publishing a commit would do; exit 3 when refused. <code translate="no">publish-github.sh</code> runs it before pushing</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py run</code></th><td>Publishes <code translate="no">latest.json</code>; with <code translate="no">--release vX.Y.Z</code> also <code translate="no">channel.json</code></td></tr>
-<tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.0</code></th><td>Announces a feature release in <code translate="no">channel.json</code>. Refused until the vX.Y.0 GitHub Release is published, every runtime layer exists, and a shell layer of that version exists for every App the Release published that replaces itself (read from its <code translate="no">release-manifest.json</code>) and hosts both the new code and the code announced before it. A platform without one, such as a failed AppImage, keeps the installer</td></tr>
+<tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.Z</code></th><td>Announces an installer release in <code translate="no">channel.json</code>. Refused until that GitHub Release is published, every runtime layer exists, and a shell layer of that version exists for every App the Release published that replaces itself (read from its <code translate="no">release-manifest.json</code>) and hosts both the new code and the code announced before it. A platform without one, such as a failed AppImage, keeps the installer</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-runtime-layer</code></th><td>The Release workflow's step, per platform: builds a runtime layer from a base and uploads its pack and <code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code>. Moves no pointer and needs no key</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-shell-layer</code></th><td>The Release workflow's step for each signed macOS App, the Windows App and each AppImage (with <code translate="no">--seed</code>, which names its Python line): builds the shell layer from the App as users install it and uploads its pack and <code translate="no">shell-&lt;platform&gt;-&lt;version&gt;.json</code>. With <code translate="no">--no-upload</code>, as in a rehearsal, it only builds</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py build-runtime-layer</code></th><td>Turns an existing base directory into a runtime layer here, published with the next run</td></tr>
@@ -169,8 +169,8 @@
 <thead class="sr"><tr><th scope="col">Publish</th><th scope="col">Effect</th></tr></thead>
 <tbody>
 <tr><th scope="row">Daily sync<span class="arg">no <code translate="no">--tag</code></span></th><td>Moves <code translate="no">latest.json</code> only. Only Apps on Preview see it</td></tr>
-<tr><th scope="row">Feature release<span class="arg"><code translate="no">--tag vX.Y.0</code></span></th><td><code translate="no">publish-github.sh</code> pushes <code translate="no">main</code> and the tag and dispatches the Release workflow only . The workflow builds the installers, every runtime layer and every shell layer. Then <code translate="no">scripts/release/announce-when-built.sh</code>, left running by <code translate="no">publish-github.sh</code>, runs <code translate="no">publish-updates.py announce vX.Y.0</code> by itself, so <code translate="no">channel.json</code> moves last. The only kind that may change the runtime or the shell</td></tr>
-<tr><th scope="row">Code-only release<span class="arg"><code translate="no">--tag vX.Y.Z</code>, <code translate="no">vX.Y.Z.W</code></span></th><td>No workflow. The publisher updates <code translate="no">channel.json</code>, pushes the tag, which triggers nothing, and creates the Release page with the notes, not marked latest, linking the X.Y.0 installers. Refused when runtime or shell inputs changed: <code translate="no">this needs a feature release vX.Y.0 (runtime/shell changed)</code></td></tr>
+<tr><th scope="row">Installer release<span class="arg"><code translate="no">--tag vX.Y.0</code>, or <code translate="no">vX.Y.Z</code> with <code translate="no">--full</code></span></th><td><code translate="no">publish-github.sh</code> pushes <code translate="no">main</code> and the tag and dispatches the Release workflow only. The workflow builds the installers, every runtime layer and every shell layer. Then <code translate="no">scripts/release/announce-when-built.sh</code>, left running by <code translate="no">publish-github.sh</code>, runs <code translate="no">publish-updates.py announce vX.Y.Z</code> by itself, so <code translate="no">channel.json</code> moves last. The only kind that may change the runtime or the shell</td></tr>
+<tr><th scope="row">Code-only release<span class="arg"><code translate="no">--tag vX.Y.Z</code>, <code translate="no">vX.Y.Z.W</code></span></th><td>No workflow. The publisher updates <code translate="no">channel.json</code>, pushes the tag, which triggers nothing, and creates the Release page with the notes, not marked latest, linking the latest installers. Refused when runtime or shell inputs changed: <code translate="no">this needs an installer release (--full) or vX.(Y+1).0</code></td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">release.yml</code> runs only by <code translate="no">workflow_dispatch</code>. With <code translate="no">runtime_layers_only</code> it builds and uploads just the runtime layers.</p>
@@ -203,7 +203,7 @@
 <tr><th scope="row">A signed static pointer</th><td>As Claude Code's signed manifest and magpie's signed checksum list: one small file decides what is trusted, and the sequence stops a replay</td></tr>
 <tr><th scope="row">Download URL, not the API</th><td>GitHub's REST API allows 60 unauthenticated requests an hour, shared per IP. Release downloads have no such limit and honour HTTP Range</td></tr>
 <tr><th scope="row">Code built locally, runtimes in CI</th><td>GitHub activity stays at the daily push and a few uploads; a full CI release build takes about an hour, so CI runs only when a runtime changes. Each platform's runtime needs that platform to build it</td></tr>
-<tr><th scope="row">Refuse, not degrade</th><td>A new runtime or shell needs native files only a feature release carries; refusing keeps every install on something it can run</td></tr>
+<tr><th scope="row">Refuse, not degrade</th><td>A new runtime or shell needs native files only an installer release carries; refusing keeps every install on something it can run</td></tr>
 <tr><th scope="row">The App update lives in the shell</th><td>The shell is not replaced with a version. Like Chrome's updater (Omaha, Keystone), which stands apart from the browser it updates, it keeps working when a version's updater does not</td></tr>
 <tr><th scope="row">New code switches and adopts</th><td>A fix to updating applies to the very update that brings it, not the one after; 1.6.3's "does not answer" was the old version's own check stopping the update that fixed it</td></tr>
 <tr><th scope="row">Never the whole App</th><td>No regular App asks its users to download it again for an update. The fallback reads the same layers as every other update, so it costs what changed: a re-signed 1.5.1 App measured 21 MB</td></tr>
@@ -291,7 +291,7 @@
 <tr><th scope="row">Up to date</th><td>Same or lower version. Stable downgrades are not offered</td></tr>
 <tr><th scope="row">Update available</th><td>Version, date, plain-text notes summary. Full notes open only the fixed GitHub Release page</td></tr>
 <tr><th scope="row">Downloading</th><td>Bytes and percent, published at most every 250 ms, with a guaranteed final state</td></tr>
-<tr><th scope="row">Ready</th><td>Downloaded, checked and prepared; <code translate="no">readyVersion</code> names it. Settings shows <strong>Restart to update</strong>, the sidebar shows <strong>New</strong> beside the wordmark with the same action and the release page, and the App menu (File on Windows and Linux) gets <strong>Restart to Update to X</strong>. The menu says when a task is running, since the new App restarts the worker. A later check of the same release keeps it ready</td></tr>
+<tr><th scope="row">Ready</th><td>Prepared; <code translate="no">readyVersion</code> names it and <code translate="no">requiresRestart</code> marks whether Electron must relaunch. Python or Web-only updates offer <strong>Update now</strong> (or <strong>Update when idle</strong> while busy); <code translate="no">desktop</code> or shell updates offer <strong>Restart to update</strong> and <strong>Restart to Update to X</strong> in the menu. Queued updates show <strong>Wait</strong> until idle.</td></tr>
 <tr><th scope="row">Retryable error</th><td>Keeps verified release metadata, so retry needs no new check. <code translate="no">errorKind</code> is <code translate="no">rate-limited</code>, <code translate="no">network</code> or <code translate="no">failed</code></td></tr>
 <tr><th scope="row">Not published</th><td>A newer release exists with no file for this computer. The current App keeps working</td></tr>
 </tbody>
@@ -299,7 +299,8 @@
 <p class="note">Plain Web shows the CLI instruction instead.</p>
 
 <h2>Scheduling</h2>
-<p>Automatic checks discover; on an App that can replace itself they also download and prepare the release, at start too for one found before the last quit. Nothing is installed until the user restarts. Manual checks always refresh. Development mode does not check automatically.</p>
+<p>Automatic checks discover updates; when <strong>Automatically update when idle</strong> (<code translate="no">autoApplyWhenIdle</code>) is on or the user selects <strong>Update when idle</strong> (<code translate="no">installWhenIdle</code>), an App that can replace itself downloads and prepares the release automatically.</p>
+<p>A queued update applies once open windows report no running tasks for 3 s and <code translate="no">/api/diagnostics</code> reports <code translate="no">active_work.running</code> false. When <code translate="no">desktop</code> is unchanged and no shell swap is staged, the worker switches in place without relaunching Electron. Development mode does not check automatically.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">Next check</th></tr></thead>
 <tbody>
@@ -310,7 +311,7 @@
 </table>
 <details>
 <summary><code translate="no">update-state.json</code></summary>
-<p>Schema 1. Holds <code translate="no">automaticChecks</code>, <code translate="no">lastAttemptAt</code>, <code translate="no">lastSuccessAt</code> and the latest verified release metadata. Written with a temporary file and rename; POSIX sets the mode, Windows inherits the user-directory ACL.</p>
+<p>Schema 1. Holds <code translate="no">automaticChecks</code>, <code translate="no">autoApplyWhenIdle</code>, <code translate="no">lastAttemptAt</code>, <code translate="no">lastSuccessAt</code> and the latest verified release metadata. Written with a temporary file and rename; POSIX sets the mode, Windows inherits the user-directory ACL.</p>
 <p>Invalid JSON, unknown schemas, future timestamps, version or architecture mismatches and missing releases are normalized and rewritten. A write failure must not leave hidden in-memory setting changes.</p>
 </details>
 
@@ -320,7 +321,7 @@
 <tbody>
 <tr><th scope="row">GitHub responses</th><td>Untrusted. HTTPS, fixed hosts, at most 5 redirects validated per hop, size limit, 30 s request timeout, 60 s download idle timeout. Requires <code translate="no">draft === false</code>, <code translate="no">prerelease === false</code>, tag <code translate="no">vX.Y.Z</code>, unique asset names and manifest basenames, GitHub size equal to manifest bytes.</td></tr>
 <tr><th scope="row">Network path</th><td>Chromium's network stack, so the system proxy applies. On API 403, 429, 5xx or no answer: the <code translate="no">releases/latest</code> redirect plus <code translate="no">release-manifest.json</code>. If that fails too, an optional <code translate="no">update-source.json</code>, only with an Ed25519 signature from a built-in key</td></tr>
-<tr><th scope="row">Renderer IPC</th><td>Exposes only state, check, boolean settings, download, open release, subscribe. Accepts no URL, path, hash, repository or command. Public state strips asset name, URL and SHA-256. Closing a window aborts nothing</td></tr>
+<tr><th scope="row">Renderer IPC</th><td>Exposes only state, check, boolean settings (<code translate="no">automaticChecks</code>, <code translate="no">autoApplyWhenIdle</code>), channel selection, download, install, idle-scheduling (<code translate="no">installWhenIdle</code>, <code translate="no">cancelScheduledInstall</code>), open release, subscribe. Accepts no URL, path, hash, repository or command. Public state strips asset name, URL and SHA-256. Closing a window aborts nothing</td></tr>
 <tr><th scope="row">Downloaded files</th><td>Random exclusive temporary files, short writes handled, deleted on any mismatch. CLI verifies in a new version directory and rejects archive path traversal. A launcher failure keeps the old <code translate="no">current</code></td></tr>
 <tr><th scope="row">New App shell</th><td>Its files are named by hash in a layer the pointer's signature covers. The assembled App must also pass the platform's own check before it is staged: on macOS <code translate="no">codesign --verify --deep --strict</code> and the running App's team, on Windows Authenticode from the running App's subject. The swap script takes a path only from <code translate="no">staged.json</code>, inside the App's own <code translate="no">.&lt;App name&gt;.update/staged/</code></td></tr>
 <tr><th scope="row">Signed Windows line</th><td>A signed App accepts only an installer with a valid Authenticode signature from its own publisher: the same certificate, or the same subject after a renewal. The publisher comes from the App's own file. If that read failed or timed out, or the App's signature is damaged, it is read again before the comparison; with no publisher known, the installer is refused</td></tr>

@@ -388,10 +388,12 @@ export function useTabPointerDrag({
 
   /** Detach the engine from the DOM (listeners, capture)
    *  and slide the element home. Returns whether a drag had started. */
-  function teardownPointerDrag(): boolean {
+  function teardownPointerDrag(suppressUnstartedClick = false): boolean {
     const drag = pointerDragRef.current;
     if (!drag) return false;
-    suppressedClickRef.current = activationTabId(drag.subject);
+    if (drag.started || suppressUnstartedClick) {
+      suppressedClickRef.current = activationTabId(drag.subject);
+    }
     pointerDragRef.current = null;
     drag.teardown();
     restorePointerDragElement(drag.element, true);
@@ -401,10 +403,8 @@ export function useTabPointerDrag({
   /** Escape / pointercancel / window blur: return-home animation plus
    *  full coordinator + token + marker cleanup. Drop-to-place, so there is no
    *  mid-drag window to dispose — the tab simply slides home. */
-  function cancelPointerDrag() {
-    const pressed = pointerDragRef.current;
-    if (pressed) suppressedClickRef.current = activationTabId(pressed.subject);
-    const started = teardownPointerDrag();
+  function cancelPointerDrag(suppressUnstartedClick = false) {
+    const started = teardownPointerDrag(suppressUnstartedClick);
     cancelDrag(started);
   }
 
@@ -437,7 +437,8 @@ export function useTabPointerDrag({
     const pointerId = event.pointerId;
     const move = (nativeEvent: PointerEvent) => onPointerDragMove(nativeEvent);
     const up = (nativeEvent: PointerEvent) => onPointerDragUp(nativeEvent);
-    const cancel = () => cancelPointerDrag();
+    const cancelPointer = () => cancelPointerDrag(true);
+    const cancelBlur = () => cancelPointerDrag(false);
     pointerDragRef.current = {
       subject: prepared.subject,
       selfIds: new Set(prepared.subject.tabIds),
@@ -468,8 +469,8 @@ export function useTabPointerDrag({
         setResourceTarget(null);
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
-        window.removeEventListener("pointercancel", cancel);
-        window.removeEventListener("blur", cancel);
+        window.removeEventListener("pointercancel", cancelPointer);
+        window.removeEventListener("blur", cancelBlur);
         try {
           element.releasePointerCapture(pointerId);
         } catch {
@@ -479,8 +480,8 @@ export function useTabPointerDrag({
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    window.addEventListener("blur", cancel);
+    window.addEventListener("pointercancel", cancelPointer);
+    window.addEventListener("blur", cancelBlur);
   }
 
   function onPointerDragMove(e: PointerEvent) {
@@ -530,7 +531,7 @@ export function useTabPointerDrag({
       drag.element.setAttribute("data-pointer-drag", "true");
       // Registered so a release the page never saw (over the window-drag
       // strip or a native view) still ends this drag on the next move.
-      setCanvasDragging(true, { cancel: cancelPointerDrag, release: onPointerDragUp });
+      setCanvasDragging(true, { cancel: () => cancelPointerDrag(false), release: onPointerDragUp });
       // The dragged tab's own pane is pictured too: its small window shows
       // it. An overview already open (its button, or a pinch) takes the drag.
       const inOverview = overviewOpen();

@@ -164,11 +164,25 @@ function checkUrgentShowsWhileFocused() {
   assert.equal(h.shown.length, 1);
 }
 
+function checkBusyTransitions() {
+  const events = [];
+  const h = harness({ onBusyChange: (busy) => events.push(busy) });
+  assert.equal(h.service.isBusy(), false);
+  h.service.reportBusy(1, true);
+  h.service.reportBusy(2, true);
+  h.service.reportBusy(1, false);
+  h.service.reportBusy(2, false);
+  h.service.reportBusy(2, false);
+  assert.deepEqual(events, [true, false], "onBusyChange fires only on aggregate false<->true transitions");
+  assert.equal(h.service.isBusy(), false);
+}
+
 checkDefaultsAndPersistence();
 checkOneNotificationPerKey();
 checkFocusedAppStaysQuiet();
 checkDisabledAndMalformed();
 checkKeepAwake();
+checkBusyTransitions();
 checkSounds();
 checkUrgentShowsWhileFocused();
 console.log("attention service checks passed");

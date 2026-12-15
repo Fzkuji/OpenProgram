@@ -101,8 +101,112 @@ extension TelegramServer {
                 reply(value(Api.messages.DiscussionMessage.discussionMessage(.init(flags: bits(0, 1, 2), messages: [world.opening(of: chat, side)], maxId: top, readInboxMaxId: chat.unread ? topic : top, readOutboxMaxId: written, unreadCount: chat.unread ? 1 : 0, chats: world.forums(named), users: world.users))))
             }
         }
-        // Search in a chat, over the turns read so far. Nothing is pinned,
-        // and no photo, file or link is kept apart, so a search by kind is empty.
+        func matchesFilter(_ entry: TelegramWorld.Entry, filter: Api.MessagesFilter?, query: String) -> Bool {
+            guard case let .message(msgData) = entry.message else {
+                return false
+            }
+            if !query.isEmpty {
+                var textMatched = entry.text.localizedCaseInsensitiveContains(query) || msgData.message.localizedCaseInsensitiveContains(query)
+                if !textMatched, let media = msgData.media, case let .messageMediaDocument(docMedia) = media, let doc = docMedia.document, case let .document(docData) = doc {
+                    for attr in docData.attributes {
+                        if case let .documentAttributeFilename(fn) = attr, fn.fileName.localizedCaseInsensitiveContains(query) {
+                            textMatched = true
+                            break
+                        }
+                    }
+                }
+                if !textMatched {
+                    return false
+                }
+            }
+            guard let filter else {
+                return !query.isEmpty
+            }
+            let media = msgData.media
+            func documentInfo() -> (mimeType: String, attributes: [Api.DocumentAttribute])? {
+                guard let media, case let .messageMediaDocument(docMedia) = media, let doc = docMedia.document, case let .document(docData) = doc else {
+                    return nil
+                }
+                return (docData.mimeType, docData.attributes)
+            }
+            switch filter {
+            case .inputMessagesFilterEmpty:
+                return !query.isEmpty
+            case .inputMessagesFilterPhotoVideo:
+                if let media, case .messageMediaPhoto = media {
+                    return true
+                }
+                if let doc = documentInfo() {
+                    if doc.mimeType.hasPrefix("image/") || doc.mimeType.hasPrefix("video/") {
+                        return true
+                    }
+                    return doc.attributes.contains(where: { if case .documentAttributeVideo = $0 { return true }; return false })
+                }
+                return false
+            case .inputMessagesFilterPhotos:
+                if let media, case .messageMediaPhoto = media {
+                    return true
+                }
+                if let doc = documentInfo(), doc.mimeType.hasPrefix("image/") {
+                    return true
+                }
+                return false
+            case .inputMessagesFilterVideo:
+                if let doc = documentInfo() {
+                    return doc.mimeType.hasPrefix("video/") || doc.attributes.contains(where: { if case .documentAttributeVideo = $0 { return true }; return false })
+                }
+                return false
+            case .inputMessagesFilterDocument:
+                guard let doc = documentInfo() else {
+                    return false
+                }
+                let isVoice = doc.attributes.contains(where: {
+                    if case let .documentAttributeAudio(audio) = $0 {
+                        return (audio.flags & (1 << 10)) != 0
+                    }
+                    return false
+                })
+                let isVideo = doc.attributes.contains(where: {
+                    if case .documentAttributeVideo = $0 { return true }
+                    return false
+                })
+                return !isVoice && !isVideo
+            case .inputMessagesFilterVoice, .inputMessagesFilterRoundVoice:
+                guard let doc = documentInfo() else {
+                    return false
+                }
+                return doc.attributes.contains(where: {
+                    if case let .documentAttributeAudio(audio) = $0 {
+                        return (audio.flags & (1 << 10)) != 0
+                    }
+                    return false
+                })
+            case .inputMessagesFilterMusic:
+                guard let doc = documentInfo() else {
+                    return false
+                }
+                return doc.attributes.contains(where: {
+                    if case let .documentAttributeAudio(audio) = $0 {
+                        return (audio.flags & (1 << 10)) == 0
+                    }
+                    return false
+                })
+            case .inputMessagesFilterGif:
+                if let doc = documentInfo() {
+                    return doc.attributes.contains(where: {
+                        if case .documentAttributeAnimated = $0 { return true }
+                        return false
+                    }) || doc.mimeType == "image/gif"
+                }
+                return false
+            case .inputMessagesFilterUrl:
+                return msgData.message.contains("http://") || msgData.message.contains("https://")
+            default:
+                return false
+            }
+        }
+
+        // Search in a chat, over the turns read so far.
         self.on("messages.search") { request, reply in
             world.whenReady {
                 guard let named = world.named(request["peer"]) else {
@@ -110,29 +214,30 @@ extension TelegramServer {
                     return
                 }
                 let side = named.side
-                var found: [TelegramWorld.Entry] = []
                 let query = request.string("q")
-                var plain = false
-                if let filter = request["filter"] as? Api.MessagesFilter, case .inputMessagesFilterEmpty = filter {
-                    plain = true
-                }
-                if plain && !query.isEmpty {
-                    let topic = request["top_msg_id"] as? Int32
+                let filter = request["filter"] as? Api.MessagesFilter
+                let topic = request["top_msg_id"] as? Int32
+
+                func runSearch() {
+                    var found: [TelegramWorld.Entry] = []
                     for chat in world.chats(named) where chat.total != nil && chat.shown.contains(side) {
                         let own = side == .forum ? chat.topic : chat.direct
                         if topic == nil || own == topic {
-                            found += world.messages(of: chat, side).filter { $0.id != own && $0.text.localizedCaseInsensitiveContains(query) }
+                            found += world.messages(of: chat, side).filter { $0.id != own && matchesFilter($0, filter: filter, query: query) }
                         }
                     }
                     found.sort(by: { $0.id > $1.id })
-                    let offsetId = request.int32("offset_id")
-                    if offsetId != 0 {
-                        found.removeAll(where: { $0.id >= offsetId })
-                    }
+                    let slice = cut(found, request)
+                    reply(value(world.page(named, count: found.count, messages: slice.entries.map(\.message), topics: [])))
                 }
-                let count = found.count
-                found = Array(found.prefix(Int(max(1, request.int32("limit")))))
-                reply(value(world.page(named, count: count, messages: found.map(\.message), topics: [])))
+
+                if let topic, let targetChat = world.chat(named, topic: topic), targetChat.total == nil || !targetChat.shown.contains(side) {
+                    world.read(targetChat, side) { _ in
+                        runSearch()
+                    }
+                } else {
+                    runSearch()
+                }
             }
         }
         self.on("messages.getScheduledHistory") { _ in

@@ -14,10 +14,11 @@ GitHub. A publish:
    workflow uploaded (``runtime-<platform>-<base>.json``), or one built here
    by :func:`build_runtime_layer`. Missing any, it is refused, so no pointer
    ever names code some platform cannot run. The newest App shell layer of
-   each platform in :data:`SHELL_PLATFORMS` rides along; a feature release
-   needs its own, which the Release workflow builds from each App
+   each platform in :data:`SHELL_PLATFORMS` rides along; an installer release
+   (``vX.Y.0``, or a 3-part ``vX.Y.Z`` whose desktop package version matches
+   the tag) needs its own, which the Release workflow builds from each App
    (:func:`build_shell_layer`, ``shell-<platform>-<version>.json``). The shell
-   changes only with a feature release, which always carries a new commit too;
+   changes only with an installer release, which always carries a new commit too;
    a client still compares the shell layer itself, not the code;
 4. writes ``latest.json`` and, for a release, ``channel.json``, each carrying
    its signature, with a sequence one above every pointer published before.
@@ -57,7 +58,7 @@ TAILNET = "openprogram-tailnet"
 #: platforms the Release workflow builds Apps for.
 RUNTIME_PLATFORMS = ("macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64", "windows-x86_64")
 #: The platforms whose App replaces itself from a shell layer (``official/shell.py``):
-#: a feature release is announced only with each one's.
+#: an installer release is announced only with each one's.
 SHELL_PLATFORMS = ("macos-arm64", "macos-x86_64", "windows-x86_64", "linux-x86_64", "linux-arm64")
 #: A layer the Release workflow uploaded, waiting for the publish that names it:
 #: ``runtime-<platform>-<base>.json`` or ``shell-<platform>-<version>.json``.
@@ -69,7 +70,7 @@ _RELEASED_APP = re.compile(r"desktop-(?P<layout>full|thin)-(?P<platform>mac|win|
 
 
 def released_shell_platforms(manifest: dict) -> set[str]:
-    """The platforms whose App a feature release published in a form that replaces itself.
+    """The platforms whose App an installer release published in a form that replaces itself.
 
     Read from the release's own ``release-manifest.json``: a signed thin macOS
     App, the Windows x64 App, an AppImage. The legs that upload shell layers
@@ -97,11 +98,39 @@ class Refused(ReleaseError):
 
 
 def feature_release(tag: str) -> bool:
-    """``vX.Y.0``: a release that builds installers; anything finer is code-only."""
+    """``vX.Y.0``: a minor/feature milestone tag (always builds installers)."""
     match = RELEASE_TAG.fullmatch(tag)
     if match is None:
         raise Refused(f"not a release tag: {tag!r} (vX.Y.Z or vX.Y.Z.W)")
     return match[3] == "0" and match[4] is None
+
+
+def desktop_version(repo: Path, commit: str) -> str | None:
+    """The 3-part version string in ``apps/desktop/package.json`` at ``commit``, or ``None``."""
+    raw = show(repo, commit, "apps/desktop/package.json")
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8")).get("version")
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def installer_release(repo: Path, commit: str, tag: str) -> bool:
+    """Whether ``tag`` builds installers and shell layers.
+
+    True for ``vX.Y.0``, or for a 3-part ``vX.Y.Z`` whose desktop package
+    version in ``commit`` moved to ``X.Y.Z`` (``release-version.py set X.Y.Z --full``).
+    """
+    match = RELEASE_TAG.fullmatch(tag)
+    if match is None:
+        raise Refused(f"not a release tag: {tag!r} (vX.Y.Z or vX.Y.Z.W)")
+    if match[4] is not None:
+        return False
+    if match[3] == "0":
+        return True
+    return desktop_version(repo, commit) == tag[1:]
 
 
 # --- Reading the commit --------------------------------------------------------------
@@ -614,7 +643,8 @@ def decide(
                         layers=read, shell=shell)
     if shell_platforms is not None:
         decision.shell_platforms = tuple(platform for platform in SHELL_PLATFORMS if platform in set(shell_platforms))
-    if transport is not None and release is not None and feature_release(release):
+    is_installer = release is not None and installer_release(repo, commit, release)
+    if transport is not None and is_installer:
         for platform in SHELL_PLATFORMS:
             uploaded = uploaded_shell_layer(transport, platform, decision.version)
             if uploaded is not None:
@@ -628,7 +658,7 @@ def decide(
         decision.refused = (
             f"{why}base {base} has no runtime layer for {', '.join(missing)}. The Release workflow builds them: "
             "`gh workflow run release.yml -R Fzkuji/OpenProgram --ref main -f runtime_layers_only=true` "
-            "(a feature release vX.Y.0 runs it too); or run `publish-updates.py build-runtime-layer` on each platform"
+            "(an installer release vX.Y.Z runs it too); or run `publish-updates.py build-runtime-layer` on each platform"
         )
     announced = live.announced
     if announced is not None:
@@ -642,22 +672,33 @@ def decide(
         decision.refused = (
             f"the live {', '.join(old_shells)} layers are in an older layer format and nothing replaces them: "
             "build them again with `gh workflow run release.yml -R Fzkuji/OpenProgram --ref main "
-            "-f runtime_layers_only=true`, or publish the next feature release vX.Y.0")
+            "-f runtime_layers_only=true`, or publish an installer release")
     if release is not None and not decision.refused:
         if release != f"v{decision.version}":
             decision.refused = f"{release} does not match the version in pyproject.toml ({decision.version})"
-        elif not feature_release(release) and (moved_runtime or decision.shell_changed):
+        elif not is_installer and (moved_runtime or decision.shell_changed):
             what = " and ".join(word for word, changed in (("runtime", moved_runtime), ("shell", decision.shell_changed))
                                 if changed)
-            decision.refused = (f"this needs a feature release v{'.'.join(release[1:].split('.')[:2])}.0 "
-                                f"({what} changed since the last announced release)")
-        elif feature_release(release) and (decision.shell_changed or announced is None):
+            ver = release[1:]
+            parts = ver.split(".")
+            if len(parts) == 3:
+                decision.refused = (
+                    f"this needs an installer release (`python scripts/release/release-version.py set {ver} --full`) "
+                    f"or v{parts[0]}.{int(parts[1]) + 1}.0 ({what} changed since the last announced release)"
+                )
+            else:
+                decision.refused = (
+                    f"this needs a 3-part installer release "
+                    f"(`python scripts/release/release-version.py set {parts[0]}.{parts[1]}.{int(parts[2]) + 1} --full`) "
+                    f"({what} changed since the last announced release)"
+                )
+        elif is_installer and (decision.shell_changed or announced is None):
             decision.refused = _shell_refusal(decision, release, announced)
     return decision
 
 
 def _shell_refusal(decision: Decision, release: str, announced: Channel | None) -> str:
-    """Why a feature release cannot be announced with the shell layers it has, or ``""``."""
+    """Why an installer release cannot be announced with the shell layers it has, or ``""``."""
     from . import shell as shells
 
     lacking = [platform for platform in decision.shell_platforms

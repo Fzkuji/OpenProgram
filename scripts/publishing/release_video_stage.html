@@ -1,0 +1,1070 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<title>OpenProgram Release Video</title>
+<style>
+@font-face {
+  font-family: Inter;
+  src: url(/assets/inter-latin-wght-normal.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --bg: #f5f5f7;
+  --ink: #131317;
+  --ink2: #3a3a42;
+  --muted: #6b6b76;
+  --accent: #2563eb;
+  --accent2: #7c3aed;
+  --panel: #ffffff;
+  --panel2: #f1f2f6;
+  --border: rgba(15, 15, 25, 0.08);
+  --shadow: 0 46px 110px -26px rgba(20, 24, 60, 0.34), 0 0 0 1px var(--border);
+  --brand: linear-gradient(95deg, #3b82f6, #8b5cf6);
+  --dot: rgba(15, 15, 25, 0.08);
+  --chrome: #ececf1;
+  --code-bg: #101118;
+  --code-chrome: #181a24;
+  --pill-bg: rgba(37, 99, 235, 0.1);
+  --pill-ink: #2563eb;
+}
+html.dark {
+  --bg: #08090e;
+  --ink: #f5f6fa;
+  --ink2: #d6d8e2;
+  --muted: #989bad;
+  --accent: #4c8dff;
+  --accent2: #9b7bff;
+  --panel: #13141c;
+  --panel2: #1b1d28;
+  --border: rgba(255, 255, 255, 0.10);
+  --shadow: 0 54px 130px -24px rgba(0, 0, 0, 0.92), 0 0 0 1px var(--border);
+  --brand: linear-gradient(95deg, #60a5fa, #a78bfa);
+  --dot: rgba(255, 255, 255, 0.07);
+  --chrome: #1a1c25;
+  --code-bg: #0f1119;
+  --code-chrome: #171923;
+  --pill-bg: rgba(76, 141, 255, 0.15);
+  --pill-ink: #84b6ff;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+#bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+#dots {
+  position: absolute;
+  inset: -80px;
+  background-image: radial-gradient(circle, var(--dot) 1.3px, transparent 1.7px);
+  background-size: 32px 32px;
+}
+.glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(120px);
+  opacity: 0.42;
+}
+#g1 {
+  width: 980px;
+  height: 740px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.46), transparent 68%);
+}
+#g2 {
+  width: 980px;
+  height: 780px;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.40), transparent 68%);
+}
+#scenes {
+  position: absolute;
+  inset: 0;
+}
+.scene {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 72px 140px;
+}
+.logo {
+  width: 118px;
+  height: 118px;
+  border-radius: 28px;
+  box-shadow: 0 34px 72px -18px rgba(59, 130, 246, 0.55), 0 0 0 1px var(--border);
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  font-size: 21px;
+  font-weight: 660;
+}
+.badge .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 12px #34d399;
+}
+.hero-title {
+  margin: 26px 0 0;
+  font-size: 98px;
+  line-height: 1.04;
+  font-weight: 760;
+  letter-spacing: -0.04em;
+}
+.grad {
+  background: var(--brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero-sub-en {
+  margin: 24px 0 0;
+  font-size: 33px;
+  line-height: 1.35;
+  font-weight: 560;
+  color: var(--ink2);
+  max-width: 1280px;
+}
+.hero-sub-zh {
+  margin: 12px 0 0;
+  font-size: 28px;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--muted);
+  max-width: 1280px;
+}
+
+/* Center-stage hero header & stage (zero 50/50 split) */
+.top-header {
+  position: absolute;
+  left: 120px;
+  right: 120px;
+  top: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  z-index: 10;
+}
+.top-kicker-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px 5px 7px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--pill-ink);
+}
+.top-kicker-row b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.top-title {
+  margin: 10px 0 0;
+  font-size: 44px;
+  line-height: 1.12;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+.top-sub {
+  margin: 7px 0 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 520;
+  color: var(--muted);
+}
+.hero-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 168px;
+  bottom: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  perspective: 2200px;
+}
+.stage-halo {
+  position: absolute;
+  width: 1380px;
+  height: 620px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(76, 141, 255, 0.22), rgba(139, 92, 246, 0.14) 45%, transparent 72%);
+  filter: blur(55px);
+  z-index: 0;
+}
+
+/* Centered desktop app window (matches 1440:840 inner body + 40px chrome) */
+.win {
+  position: relative;
+  z-index: 2;
+  width: 1324px;
+  height: 812px;
+  border-radius: 22px;
+  background: var(--panel);
+  box-shadow: var(--shadow), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transform-style: preserve-3d;
+}
+.chrome {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--border);
+}
+.chrome i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: block;
+}
+.chrome .win-title {
+  margin-left: 10px;
+  font-size: 14px;
+  font-weight: 580;
+  color: var(--muted);
+}
+.win-body {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: #14151c;
+}
+.win-camera {
+  position: absolute;
+  inset: 0;
+  transform-origin: center center;
+}
+.win-camera img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center center;
+}
+
+/* Centered wide code hero window (1440x748) */
+.code-win {
+  position: relative;
+  z-index: 2;
+  width: 1440px;
+  height: 748px;
+  border-radius: 22px;
+  background: var(--code-bg);
+  box-shadow: var(--shadow), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.code-win .chrome {
+  background: var(--code-chrome);
+}
+.code-area {
+  flex: 1;
+  padding: 36px 48px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 24px;
+  line-height: 1.66;
+  color: #e6e8f2;
+  overflow: hidden;
+}
+.code-line {
+  white-space: pre;
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+}
+.ln {
+  width: 52px;
+  flex: none;
+  color: #555973;
+  user-select: none;
+  font-size: 19px;
+}
+.kw { color: #c084fc; }
+.fn { color: #60a5fa; }
+.ty { color: #38bdf8; }
+.st { color: #34d399; }
+.cm { color: #6b7280; }
+.cursor {
+  display: inline-block;
+  width: 11px;
+  height: 26px;
+  background: #60a5fa;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+.code-out {
+  margin: 0 38px 32px;
+  padding: 18px 26px;
+  border-radius: 15px;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  color: #6ee7b7;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 21px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Centered monitor & performance hero stack (1460x730) */
+.mon-grid {
+  position: relative;
+  z-index: 2;
+  width: 1460px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.mon-card {
+  border-radius: 24px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  padding: 36px 42px;
+}
+.mon-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 25px;
+  font-weight: 700;
+}
+.mon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 17px;
+  font-weight: 680;
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+.mon-cmd {
+  margin-top: 20px;
+  padding: 16px 22px;
+  border-radius: 14px;
+  background: var(--panel2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 21px;
+  color: var(--ink2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.bar-row {
+  margin-top: 22px;
+}
+.bar-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 21px;
+  color: var(--ink2);
+  margin-bottom: 9px;
+}
+.bar-track {
+  height: 13px;
+  border-radius: 999px;
+  background: var(--panel2);
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+}
+.stat-pair {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 22px;
+}
+.stat-box {
+  border-radius: 20px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  padding: 26px 30px;
+}
+.stat-val {
+  font-size: 40px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+}
+.stat-lbl {
+  margin-top: 8px;
+  font-size: 19px;
+  color: var(--muted);
+}
+
+/* Centered iPhone hero */
+.phone-ring {
+  position: absolute;
+  width: 680px;
+  height: 680px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(76, 141, 255, 0.25), rgba(167, 139, 250, 0.14) 50%, transparent 72%);
+  filter: blur(40px);
+  z-index: 0;
+}
+.phone {
+  position: relative;
+  z-index: 2;
+  width: 400px;
+  height: 786px;
+  border-radius: 58px;
+  background: #0c0d12;
+  padding: 14px;
+  box-shadow: 0 0 0 2px #323440 inset, 0 54px 110px -22px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+.phone-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 47px;
+  overflow: hidden;
+  background: #14161f;
+  display: flex;
+  flex-direction: column;
+}
+.island {
+  position: absolute;
+  left: 50%;
+  top: 13px;
+  width: 114px;
+  height: 31px;
+  margin-left: -57px;
+  border-radius: 18px;
+  background: #06070a;
+  z-index: 4;
+}
+.phone-header {
+  padding: 58px 22px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #1a1d28;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.phone-header img {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+}
+.phone-header .ph-name {
+  font-size: 17px;
+  font-weight: 680;
+  color: #f4f4f7;
+}
+.phone-header .ph-sub {
+  font-size: 13px;
+  color: #8b8fa3;
+}
+.phone-chat {
+  flex: 1;
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.msg-user {
+  align-self: flex-end;
+  max-width: 82%;
+  padding: 12px 16px;
+  border-radius: 18px 18px 4px 18px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.msg-think {
+  position: relative;
+  border-radius: 18px;
+  background: #1e2130;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 14px 16px;
+}
+.think-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.think-lbl {
+  font-size: 14px;
+  font-weight: 660;
+  color: #7cb0ff;
+}
+.lang-toggle {
+  position: relative;
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: #12141e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.lang-opt {
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  color: #8b8fa3;
+}
+.lang-opt.active {
+  background: #4c8dff;
+  color: #ffffff;
+}
+.tap-ring {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  margin-top: -17px;
+  border-radius: 50%;
+  border: 2px solid #60a5fa;
+  opacity: 0;
+  pointer-events: none;
+}
+.think-body {
+  font-size: 15px;
+  line-height: 1.56;
+  color: #d2d4e0;
+  min-height: 98px;
+}
+.msg-reply {
+  border-radius: 18px 18px 18px 4px;
+  background: #1b1e2b;
+  padding: 13px 16px;
+  font-size: 16px;
+  line-height: 1.5;
+  color: #f0f1f6;
+}
+
+/* Outro & footer progress */
+.platforms {
+  display: flex;
+  gap: 14px;
+  margin-top: 28px;
+}
+.plat {
+  padding: 11px 22px;
+  border-radius: 12px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--ink2);
+}
+.url-pill {
+  margin-top: 28px;
+  padding: 16px 32px;
+  border-radius: 16px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 23px;
+  font-weight: 660;
+  box-shadow: 0 22px 48px -14px rgba(37, 99, 235, 0.65);
+}
+
+#footer-track {
+  position: absolute;
+  left: 180px;
+  right: 180px;
+  bottom: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  z-index: 20;
+}
+.seg-bars {
+  display: flex;
+  gap: 10px;
+  flex: 1;
+}
+.seg-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(128, 134, 158, 0.22);
+  overflow: hidden;
+}
+.seg-bar > s {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: var(--brand);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+.ver-tag {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+<div id="bg">
+  <div id="dots"></div>
+  <div class="glow" id="g1"></div>
+  <div class="glow" id="g2"></div>
+</div>
+<div id="scenes"></div>
+<div id="footer-track">
+  <div class="seg-bars" id="seg-bars"></div>
+  <div class="ver-tag" id="ver-tag"></div>
+</div>
+
+<script>
+(function() {
+  const qs = new URLSearchParams(location.search);
+  const theme = qs.get("theme") || "dark";
+  document.documentElement.className = theme === "light" ? "" : "dark";
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const easeOutCubic = (t) => 1 - Math.pow(1 - clamp01(t), 3);
+  const easeInOutCubic = (t) => {
+    const x = clamp01(t);
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  };
+  const easeOutBack = (t) => {
+    const x = clamp01(t);
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  };
+
+  function sampleCamera(keyframes, p) {
+    if (!Array.isArray(keyframes) || keyframes.length === 0) {
+      return [1 + 0.015 * p, 0, 0];
+    }
+    const pts = keyframes.slice().sort((a, b) => a[0] - b[0]);
+    if (p <= pts[0][0]) return [pts[0][1], pts[0][2], pts[0][3]];
+    const last = pts[pts.length - 1];
+    if (p >= last[0]) return [last[1], last[2], last[3]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      if (p >= a[0] && p <= b[0]) {
+        const span = Math.max(1e-6, b[0] - a[0]);
+        const u = easeInOutCubic((p - a[0]) / span);
+        return [
+          a[1] + (b[1] - a[1]) * u,
+          a[2] + (b[2] - a[2]) * u,
+          a[3] + (b[3] - a[3]) * u,
+        ];
+      }
+    }
+    return [1, 0, 0];
+  }
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function highlightPython(line) {
+    const raw = esc(line);
+    if (raw.trim().startsWith("#")) {
+      return `<span class="cm">${raw}</span>`;
+    }
+    const tokens = [];
+    let tokenized = raw.replace(/(&quot;[^&]*?&quot;|'[^']*?')/g, (m) => {
+      const idx = tokens.length;
+      tokens.push(`<span class="st">${m}</span>`);
+      return `__STR_${idx}__`;
+    });
+    tokenized = tokenized
+      .replace(/\b(from|import|with|as|for|in|return|def|class|async|await)\b/g, '<span class="kw">$1</span>')
+      .replace(/\b(OpenProgram|Summary|BaseModel|ReleaseAudit)\b/g, '<span class="ty">$1</span>')
+      .replace(/\b(session|run|stream|agent)\b/g, '<span class="fn">$1</span>');
+    return tokenized.replace(/__STR_(\d+)__/g, (_, i) => tokens[Number(i)]);
+  }
+
+  let CONFIG = null;
+  let TIMELINE = [];
+  window.DURATION = 20;
+  window.ready = false;
+
+  function buildSceneEl(scene, idx) {
+    const el = document.createElement("div");
+    el.className = "scene";
+    el.id = `scene-${idx}`;
+
+    if (scene.type === "intro") {
+      el.innerHTML = `
+        <div class="center">
+          <img class="logo" id="s-${idx}-logo" src="/assets/openprogram-app-icon.svg">
+          <div class="badge" style="margin-top:26px" id="s-${idx}-badge">
+            <span class="dot"></span>
+            <span>${esc(scene.velocity || scene.kicker || "New Release")}</span>
+          </div>
+          <h1 class="hero-title" id="s-${idx}-title">OpenProgram <span class="grad">${esc(CONFIG.tag)}</span></h1>
+          <p class="hero-sub-en" id="s-${idx}-en">${esc(scene.title || "")}</p>
+          <p class="hero-sub-zh" id="s-${idx}-zh">${esc(scene.zh || "")}</p>
+        </div>`;
+      return el;
+    }
+
+    if (scene.type === "outro") {
+      const plats = (scene.platforms || ["macOS", "Windows", "Linux", "iOS"])
+        .map((p) => `<span class="plat">${esc(p)}</span>`)
+        .join("");
+      el.innerHTML = `
+        <div class="center">
+          <img class="logo" id="s-${idx}-logo" src="/assets/openprogram-app-icon.svg">
+          <h1 class="hero-title" style="font-size:84px;margin-top:24px" id="s-${idx}-title">${esc(scene.title || ("OpenProgram " + CONFIG.tag))}</h1>
+          <p class="hero-sub-en" style="margin-top:18px;font-size:30px" id="s-${idx}-en">${esc(scene.en || "Update inside the app or download from GitHub Releases.")}</p>
+          <p class="hero-sub-zh" style="font-size:27px" id="s-${idx}-zh">${esc(scene.zh || "在应用内直接更新，或前往 GitHub Releases 下载安装包。")}</p>
+          <div class="platforms" id="s-${idx}-plats">${plats}</div>
+          <div class="url-pill" id="s-${idx}-url">${esc(scene.url || `github.com/Fzkuji/OpenProgram/releases/tag/${CONFIG.tag}`)}</div>
+        </div>`;
+      return el;
+    }
+
+    const num = String(idx).padStart(2, "0");
+    let stageHtml = "";
+
+    if (scene.type === "window") {
+      const mediaList = Array.isArray(scene.media) ? scene.media : (scene.media ? [scene.media] : []);
+      const imgs = mediaList.map((src, mIdx) =>
+        `<img id="s-${idx}-img-${mIdx}" src="${esc(src)}" style="opacity:${mIdx === 0 ? 1 : 0}">`
+      ).join("");
+      stageHtml = `
+        <div class="stage-halo"></div>
+        <div class="win" id="s-${idx}-card">
+          <div class="chrome">
+            <i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i>
+            <span class="win-title">${esc(scene.window_title || "OpenProgram")}</span>
+          </div>
+          <div class="win-body"><div class="win-camera" id="s-${idx}-cam">${imgs}</div></div>
+        </div>`;
+    } else if (scene.type === "code") {
+      const lines = scene.code || [];
+      const linesHtml = lines.map((line, lIdx) =>
+        `<div class="code-line" id="s-${idx}-line-${lIdx}" style="opacity:0"><span class="ln">${lIdx + 1}</span><span>${highlightPython(line)}</span><span class="cursor" id="s-${idx}-cur-${lIdx}" style="display:none"></span></div>`
+      ).join("");
+      stageHtml = `
+        <div class="stage-halo"></div>
+        <div class="code-win" id="s-${idx}-card">
+          <div class="chrome">
+            <i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i>
+            <span class="win-title">${esc(scene.window_title || "release_workflow.py")}</span>
+          </div>
+          <div class="code-area">${linesHtml}</div>
+          <div class="code-out" id="s-${idx}-out" style="opacity:0">
+            <span>${esc(scene.code_output || "Summary(status='ready')")}</span>
+            <span>✓ Typed</span>
+          </div>
+        </div>`;
+    } else if (scene.type === "monitor") {
+      const metrics = scene.metrics || [
+        { label: "Bytecode Precompile · 字节码预编译", value: "Once / Runtime", pct: 94 },
+        { label: "Compositor Animations · 合成器动画", value: "60 FPS GPU", pct: 100 },
+        { label: "Clean Update Stop · 安全重启收敛", value: "SIGTERM → SIGKILL", pct: 90 },
+      ];
+      const bars = metrics.map((m, bIdx) => `
+        <div class="bar-row">
+          <div class="bar-meta"><span>${esc(m.label)}</span><b>${esc(m.value)}</b></div>
+          <div class="bar-track"><div class="bar-fill" id="s-${idx}-bar-${bIdx}" data-pct="${m.pct}" style="width:0%"></div></div>
+        </div>`).join("");
+      stageHtml = `
+        <div class="stage-halo"></div>
+        <div class="mon-grid" id="s-${idx}-card">
+          <div class="mon-card">
+            <div class="mon-head">
+              <span>Live Background Tasks · 后台任务与性能监控</span>
+              <span class="mon-pill" id="s-${idx}-pill">● MONITORING</span>
+            </div>
+            <div class="mon-cmd">
+              <span>$ openprogram deploy --live-monitor</span>
+              <span id="s-${idx}-timer">00:08s</span>
+            </div>
+            ${bars}
+          </div>
+          <div class="stat-pair">
+            <div class="stat-box"><div class="stat-val grad">60 fps</div><div class="stat-lbl">Compositor Animations · 合成器动画</div></div>
+            <div class="stat-box"><div class="stat-val grad">EN / 中文</div><div class="stat-lbl">Reply Handoff · 回复接管</div></div>
+            <div class="stat-box"><div class="stat-val grad">1× Cache</div><div class="stat-lbl">Bytecode Precompile · 启动预编译</div></div>
+          </div>
+        </div>`;
+    } else if (scene.type === "phone") {
+      if (scene.media) {
+        const mediaList = Array.isArray(scene.media) ? scene.media : [scene.media];
+        const imgs = mediaList.map((src, mIdx) =>
+          `<img id="s-${idx}-img-${mIdx}" src="${esc(src)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:${mIdx === 0 ? 1 : 0}">`
+        ).join("");
+        stageHtml = `
+          <div class="phone-ring"></div>
+          <div class="phone" id="s-${idx}-card">
+            <div class="phone-screen">
+              <div class="island"></div>
+              ${imgs}
+            </div>
+          </div>`;
+      } else {
+        stageHtml = `
+          <div class="phone-ring"></div>
+          <div class="phone" id="s-${idx}-card">
+            <div class="phone-screen">
+              <div class="island"></div>
+              <div class="phone-header">
+                <img src="/assets/openprogram-app-icon.svg">
+                <div>
+                  <div class="ph-name">OpenProgram iOS</div>
+                  <div class="ph-sub">Connected · Project Topic</div>
+                </div>
+              </div>
+              <div class="phone-chat">
+                <div class="msg-user">Review recent commits & prepare TestFlight build.</div>
+                <div class="msg-think">
+                  <div class="think-bar">
+                    <span class="think-lbl">Thinking</span>
+                    <span class="lang-toggle">
+                      <span class="lang-opt active" id="s-${idx}-opt-en">EN</span>
+                      <span class="lang-opt" id="s-${idx}-opt-zh">中文</span>
+                      <span class="tap-ring" id="s-${idx}-tap"></span>
+                    </span>
+                  </div>
+                  <div class="think-body" id="s-${idx}-think-en">Checking commit diff across backend and iOS modules, verifying patch hunks and signing entitlements...</div>
+                  <div class="think-body" id="s-${idx}-think-zh" style="display:none">正在核对后端与 iOS 模块提交差异，校验补丁与签名权限，准备打包上传 TestFlight……</div>
+                </div>
+                <div class="msg-reply" id="s-${idx}-reply" style="opacity:0">Build ready. All checks passed and queued for TestFlight.</div>
+              </div>
+            </div>
+          </div>`;
+      }
+    }
+
+    el.innerHTML = `
+      <div class="top-header" id="s-${idx}-header">
+        <div class="top-kicker-row"><b>${num}</b><span>${esc(scene.kicker || "FEATURE")}</span></div>
+        <h2 class="top-title">${esc(scene.title || "")}</h2>
+        <div class="top-sub">${esc(scene.zh || scene.en || "")}</div>
+      </div>
+      <div class="hero-stage">${stageHtml}</div>`;
+    return el;
+  }
+
+  window.initReleaseVideo = function(config) {
+    CONFIG = config;
+    const scenesEl = document.getElementById("scenes");
+    const segsEl = document.getElementById("seg-bars");
+    scenesEl.innerHTML = "";
+    segsEl.innerHTML = "";
+    document.getElementById("ver-tag").textContent = `OpenProgram ${config.tag}`;
+
+    TIMELINE = [];
+    let cursor = 0;
+    config.scenes.forEach((scene, idx) => {
+      const dur = Number(scene.duration || 4.0);
+      TIMELINE.push({ scene, idx, start: cursor, end: cursor + dur, dur });
+      cursor += dur;
+      scenesEl.appendChild(buildSceneEl(scene, idx));
+      const bar = document.createElement("div");
+      bar.className = "seg-bar";
+      bar.innerHTML = `<s id="seg-${idx}"></s>`;
+      segsEl.appendChild(bar);
+    });
+    window.DURATION = cursor;
+    window.ready = true;
+  };
+
+  window.renderAt = function(t) {
+    if (!CONFIG) return;
+    const total = window.DURATION || 1;
+    const gRatio = clamp01(t / total);
+    document.getElementById("dots").style.transform = `translate3d(${-36 * gRatio}px, ${-20 * gRatio}px, 0)`;
+    document.getElementById("g1").style.transform = `translate3d(${240 + 180 * Math.sin(gRatio * Math.PI)}px, ${-160 + 80 * gRatio}px, 0)`;
+    document.getElementById("g2").style.transform = `translate3d(${900 - 140 * gRatio}px, ${430 + 90 * Math.cos(gRatio * Math.PI)}px, 0)`;
+
+    TIMELINE.forEach((item) => {
+      const el = document.getElementById(`scene-${item.idx}`);
+      const seg = document.getElementById(`seg-${item.idx}`);
+      const local = t - item.start;
+      const p = clamp01(local / item.dur);
+
+      if (t < item.start) {
+        seg.style.transform = "scaleX(0)";
+      } else if (t >= item.end) {
+        seg.style.transform = "scaleX(1)";
+      } else {
+        seg.style.transform = `scaleX(${p.toFixed(4)})`;
+      }
+
+      if (local < -0.35 || local > item.dur + 0.35) {
+        el.style.opacity = 0;
+        return;
+      }
+
+      const fadeIn = clamp01((local + 0.05) / 0.42);
+      const fadeOut = clamp01((item.dur - local) / 0.30);
+      const alpha = item.idx === 0 && local >= 0 && local < item.dur - 0.30
+        ? 1
+        : Math.min(easeOutCubic(fadeIn), easeOutCubic(fadeOut));
+      const enterP = easeOutCubic(clamp01(local / 0.65));
+      el.style.opacity = alpha.toFixed(4);
+
+      const { scene, idx } = item;
+      if (scene.type === "intro" || scene.type === "outro") {
+        const logo = document.getElementById(`s-${idx}-logo`);
+        const title = document.getElementById(`s-${idx}-title`);
+        if (logo) logo.style.transform = `scale(${(0.84 + 0.16 * easeOutBack(clamp01(local / 0.6))).toFixed(4)})`;
+        if (title) title.style.transform = `translate3d(0, ${(20 * (1 - enterP)).toFixed(2)}px, 0)`;
+      } else {
+        const header = document.getElementById(`s-${idx}-header`);
+        const card = document.getElementById(`s-${idx}-card`);
+        if (header) header.style.transform = `translate3d(0, ${(18 * (1 - enterP)).toFixed(2)}px, 0)`;
+        if (card) {
+          const rotX = (4.5 * (1 - enterP)).toFixed(2);
+          const scale = (0.96 + 0.04 * enterP).toFixed(4);
+          const transY = (24 * (1 - enterP)).toFixed(2);
+          card.style.transform = `rotateX(${rotX}deg) translate3d(0, ${transY}px, 0) scale(${scale})`;
+        }
+
+        if (scene.type === "window") {
+          const mediaList = Array.isArray(scene.media) ? scene.media : (scene.media ? [scene.media] : []);
+          const count = Math.max(1, mediaList.length);
+          const activeMedia = Math.min(count - 1, Math.floor(p * count));
+          mediaList.forEach((_, mIdx) => {
+            const img = document.getElementById(`s-${idx}-img-${mIdx}`);
+            if (img) img.style.opacity = mIdx === activeMedia ? 1 : 0;
+          });
+          const cam = document.getElementById(`s-${idx}-cam`);
+          if (cam) {
+            const [cScale, cX, cY] = sampleCamera(scene.camera, p);
+            cam.style.transform = `translate3d(${cX.toFixed(1)}px, ${cY.toFixed(1)}px, 0) scale(${cScale.toFixed(4)})`;
+          }
+        } else if (scene.type === "code") {
+          const lines = scene.code || [];
+          const count = Math.max(1, lines.length);
+          const revealPos = clamp01((local - 0.1) / Math.max(0.6, item.dur * 0.45)) * count;
+          lines.forEach((_, lIdx) => {
+            const ln = document.getElementById(`s-${idx}-line-${lIdx}`);
+            const cur = document.getElementById(`s-${idx}-cur-${lIdx}`);
+            if (!ln) return;
+            const visible = lIdx < revealPos;
+            ln.style.opacity = visible ? 1 : 0;
+            if (cur) cur.style.display = (lIdx === Math.min(count - 1, Math.floor(revealPos)) && revealPos < count) ? "inline-block" : "none";
+          });
+          const out = document.getElementById(`s-${idx}-out`);
+          if (out) {
+            const outP = easeOutCubic(clamp01((local - (item.dur * 0.45)) / 0.4));
+            out.style.opacity = outP.toFixed(4);
+            out.style.transform = `translate3d(0, ${(16 * (1 - outP)).toFixed(2)}px, 0)`;
+          }
+        } else if (scene.type === "monitor") {
+          const bars = el.querySelectorAll(".bar-fill");
+          bars.forEach((b, bIdx) => {
+            const target = Number(b.dataset.pct || 90);
+            const bp = easeOutCubic(clamp01((local - 0.22 - bIdx * 0.15) / 0.85));
+            b.style.width = `${(target * bp).toFixed(2)}%`;
+          });
+          const timerEl = document.getElementById(`s-${idx}-timer`);
+          const pillEl = document.getElementById(`s-${idx}-pill`);
+          if (timerEl) {
+            const sec = 8 + Math.floor(p * 6);
+            timerEl.textContent = `00:${String(sec).padStart(2, "0")}s`;
+          }
+          if (pillEl) {
+            pillEl.textContent = p > 0.72 ? "✓ HANDOFF READY" : "● MONITORING";
+          }
+        } else if (scene.type === "phone") {
+          if (scene.media) {
+            const mediaList = Array.isArray(scene.media) ? scene.media : [scene.media];
+            const count = Math.max(1, mediaList.length);
+            const activeMedia = Math.min(count - 1, Math.floor(p * count));
+            mediaList.forEach((_, mIdx) => {
+              const img = document.getElementById(`s-${idx}-img-${mIdx}`);
+              if (img) img.style.opacity = mIdx === activeMedia ? 1 : 0;
+            });
+          } else {
+            const isZh = p >= 0.38;
+            const optEn = document.getElementById(`s-${idx}-opt-en`);
+            const optZh = document.getElementById(`s-${idx}-opt-zh`);
+            const txtEn = document.getElementById(`s-${idx}-think-en`);
+            const txtZh = document.getElementById(`s-${idx}-think-zh`);
+            const reply = document.getElementById(`s-${idx}-reply`);
+            const tap = document.getElementById(`s-${idx}-tap`);
+            if (tap) {
+              const tp = clamp01((p - 0.30) / 0.16);
+              if (p >= 0.30 && p <= 0.46) {
+                tap.style.opacity = (Math.sin(tp * Math.PI) * 0.9).toFixed(3);
+                tap.style.transform = `scale(${(0.5 + 1.1 * tp).toFixed(3)})`;
+              } else {
+                tap.style.opacity = 0;
+              }
+            }
+            if (optEn && optZh && txtEn && txtZh) {
+              optEn.className = isZh ? "lang-opt" : "lang-opt active";
+              optZh.className = isZh ? "lang-opt active" : "lang-opt";
+              txtEn.style.display = isZh ? "none" : "block";
+              txtZh.style.display = isZh ? "block" : "none";
+            }
+            if (reply) {
+              const rp = easeOutCubic(clamp01((p - 0.62) / 0.2));
+              reply.style.opacity = rp.toFixed(4);
+              reply.style.transform = `translate3d(0, ${(12 * (1 - rp)).toFixed(2)}px, 0)`;
+            }
+          }
+        }
+      }
+    });
+  };
+})();
+</script>
+</body>
+</html>

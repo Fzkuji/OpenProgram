@@ -1,8 +1,9 @@
 name: Release
 
-# Started only by hand: publish-github.sh --tag vX.Y.0 dispatches it once the
-# tag is pushed, and a rehearsal is dispatched the same way. Pushing a tag
-# starts nothing; a code-only release (vX.Y.Z, vX.Y.Z.W) never runs it.
+# Started only by hand: publish-github.sh --tag vX.Y.Z dispatches it once the
+# tag is pushed for any installer release (vX.Y.0 or vX.Y.Z with --full),
+# and a rehearsal is dispatched the same way. Pushing a tag
+# starts nothing; a code-only release (vX.Y.Z without --full, vX.Y.Z.W) never runs it.
 #
 # Every published update carries a runtime layer per platform for its base;
 # the runtime-layer job uploads them to the `updates` release (not on a
@@ -14,14 +15,14 @@ name: Release
 # Each signed macOS App, the Windows App and the Linux AppImage also become a
 # shell layer, uploaded by the desktop leg once its App passed its checks, so
 # installed Apps take a new shell from the update store instead of an installer. A rehearsal builds them
-# without uploading. `publish-updates.py announce vX.Y.0` refuses until there
+# without uploading. `publish-updates.py announce vX.Y.Z` refuses until there
 # is one for every App the release published that replaces itself (read from
 # its release-manifest.json); a platform without one keeps the installer.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Feature release tag (vX.Y.0); an existing one, or with rehearse the one about to be made. Not used with runtime_layers_only
+        description: Installer release tag (vX.Y.Z); an existing one, or with rehearse the one about to be made. Not used with runtime_layers_only
         required: false
         type: string
         default: ""
@@ -58,8 +59,8 @@ jobs:
     steps:
       - name: Check the tag
         run: |
-          if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.0$'; then
-            echo "a release needs its feature release tag (vX.Y.0), not '$RELEASE_TAG'; runtime_layers_only needs none" >&2
+          if ! printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "a release needs a 3-part release tag (vX.Y.Z), not '$RELEASE_TAG'; runtime_layers_only needs none" >&2
             exit 1
           fi
       - uses: actions/checkout@v7

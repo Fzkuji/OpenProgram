@@ -87,6 +87,7 @@ class DesktopAttentionService {
     isAppFocused,
     openSession,
     emit = () => {},
+    onBusyChange = () => {},
     now = () => Date.now(),
   }) {
     this.statePath = statePath;
@@ -98,6 +99,7 @@ class DesktopAttentionService {
     this.isAppFocused = isAppFocused;
     this.openSession = openSession;
     this.emit = emit;
+    this.onBusyChange = typeof onBusyChange === "function" ? onBusyChange : () => {};
     this.now = now;
     this.prefs = readPrefs(statePath);
     this.seen = new Map();
@@ -172,10 +174,21 @@ class DesktopAttentionService {
     return true;
   }
 
+  isBusy() {
+    return this.busySenders.size > 0;
+  }
+
   reportBusy(senderId, busy) {
+    const wasBusy = this.isBusy();
     if (busy) this.busySenders.add(senderId);
     else this.busySenders.delete(senderId);
     this.syncPower();
+    const nowBusy = this.isBusy();
+    if (nowBusy !== wasBusy) {
+      try {
+        this.onBusyChange(nowBusy);
+      } catch (_error) { /* busy listener errors must not break power tracking */ }
+    }
   }
 
   forgetSender(senderId) {

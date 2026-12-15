@@ -1,0 +1,371 @@
+Fall back to Apple's native SpeechAnalyzer / SFSpeechRecognizer when no TinyASR
+model server is available, so speech-to-text dictation works out of the box.
+
+--- a/Sources/ChatInputDictationModels.swift
++++ b/Sources/ChatInputDictationModels.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import Speech
+ import SwiftSignalKit
+ import TelegramCore
+ import AccountContext
+@@ -147,7 +148,7 @@ public enum ChatInputDictationModels {
+     /// Whether the list offers on-device speech: tinylid, Silero VAD and at least one tinyasr model (the guide of
+     /// 2026-11-24, §2.1; every dictation needs the first two, which download when a dictation starts). Any queue.
+     public static var isAvailable: Bool {
+-        return ChatInputDictationModels.catalog.offersSpeech
++        return ChatInputDictationModels.catalog.offersSpeech || !SFSpeechRecognizer.supportedLocales().isEmpty
+     }
+ 
+     /// A language model this device runs is on it (`SpeechModelLibrary.hasDownloadedPack`): its languages are the
+--- a/Sources/ChatInputDictationLanguages.swift
++++ b/Sources/ChatInputDictationLanguages.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import Speech
+ import ChatInputDictationEngine
+ import TelegramUIPreferences
+ 
+@@ -230,7 +231,23 @@ public struct ChatInputDictationLanguages: Equatable {
+     /// dictation is on-device only, and Apple's recognizers only stand in while a pack downloads (the user removed
+     /// "Force SpeechAnalyzer" on 2026-11-25).
+     public static func transcribedLanguages(catalog: SpeechModelCatalog, supportsTinyASR: Bool = DictationDeviceCapability.supportsTinyASR) -> [String] {
+-        return ChatInputDictationLanguages.transcribedLanguages(system: [], packLanguages: catalog.packLanguages, listedPackLanguages: catalog.listedPackLanguages, supportsTinyASR: supportsTinyASR)
++        let system: [String]
++        if catalog.packLanguages.isEmpty {
++            let preferred = Locale.preferredLanguages
++            let supported = Set(SFSpeechRecognizer.supportedLocales().map(\.identifier))
++            let preferredSupported = preferred.filter { id in
++                let code = ChatInputDictationLanguages.languageCode(id)
++                return supported.contains(where: { ChatInputDictationLanguages.languageCode($0) == code })
++            }
++            let remaining = supported.filter { id in
++                let code = ChatInputDictationLanguages.languageCode(id)
++                return !preferredSupported.contains(where: { ChatInputDictationLanguages.languageCode($0) == code })
++            }.sorted()
++            system = preferredSupported + remaining
++        } else {
++            system = []
++        }
++        return ChatInputDictationLanguages.transcribedLanguages(system: system, packLanguages: catalog.packLanguages, listedPackLanguages: catalog.listedPackLanguages, supportsTinyASR: supportsTinyASR)
+     }
+ 
+     /// What dictation can write on this device, with the current account's list (the live card's language menu too).
+--- a/Sources/ChatInputDictationAppleRecognizers.swift
++++ b/Sources/ChatInputDictationAppleRecognizers.swift
+@@ -289,9 +289,9 @@ final class SpeechFrameworkRecognizer: DictationRecognizing {
+     private var task: SFSpeechRecognitionTask?
+     private var isDone = false
+ 
+-    /// `recognizer`: one that recognizes its locale on device. Nil when it isn't available now.
+-    init?(language: String, recognizer: SFSpeechRecognizer, callbacks: DictationRecognizerCallbacks) {
+-        guard recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
++    /// `recognizer`: one that recognizes its locale on device (unless `allowServerFallback` is set). Nil when it isn't available now.
++    init?(language: String, recognizer: SFSpeechRecognizer, callbacks: DictationRecognizerCallbacks, allowServerFallback: Bool = false) {
++        guard recognizer.isAvailable, (allowServerFallback || recognizer.supportsOnDeviceRecognition) else {
+             return nil
+         }
+         self.language = language
+@@ -305,8 +305,8 @@ final class SpeechFrameworkRecognizer: DictationRecognizing {
+         if #available(iOS 16.0, *) {
+             request.addsPunctuation = true
+         }
+-        // On device only: the audio never leaves the phone.
+-        request.requiresOnDeviceRecognition = true
++        // Prefer on-device recognition when supported for the locale.
++        request.requiresOnDeviceRecognition = allowServerFallback ? recognizer.supportsOnDeviceRecognition : true
+         self.request = request
+ 
+         self.task = recognizer.recognitionTask(with: request, resultHandler: { [weak self] result, error in
+--- a/Sources/ChatInputDictationSession.swift
++++ b/Sources/ChatInputDictationSession.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import AVFoundation
++import Speech
+ import SwiftSignalKit
+ import TelegramAudio
+ import ChatInputDictationEngine
+@@ -61,6 +62,11 @@ public final class ChatInputDictationSession {
+     }
+ 
+     private var coordinator: DictationCoordinator?
++    private var appleRecognizer: DictationRecognizing?
++    private var appleLanguageLabel: String?
++    private var appleTranscript = Transcript(finalized: "", volatile: "", segments: [])
++    private var applePendingSamples: [[Float]] = []
++    private var isPreparingAppleRecognizer = false
+     /// The server's list as it was at `start()`: one dictation keeps it, whatever the next poll brings.
+     private var catalog = SpeechModelCatalog(records: [])
+     /// The languages dictation writes, and those tinyasr writes, with that list.
+@@ -80,7 +86,7 @@ public final class ChatInputDictationSession {
+     /// The live card's language menu checks it. Nil before it is decided.
+     /// What the next dictation leads with is `confirmedLanguage`.
+     public var language: String? {
+-        guard let label = self.coordinator?.language ?? self.completedLanguage else {
++        guard let label = self.coordinator?.language ?? self.completedLanguage ?? self.appleLanguageLabel else {
+             return nil
+         }
+         return self.localeByLabel[label] ?? label
+@@ -134,6 +140,7 @@ public final class ChatInputDictationSession {
+         self.archiveRecording("ended without a stop or a cancel; the text so far: \(self.lastText)")
+         self.audio.detach()
+         self.coordinator?.cancel()
++        self.appleRecognizer?.cancel()
+     }
+ 
+     /// The microphone is already in use by the recording; the audio kept so far is handed over once the coordinator is
+@@ -145,21 +152,168 @@ public final class ChatInputDictationSession {
+         self.tinyASRLanguages = DictationDeviceCapability.supportsTinyASR ? self.catalog.packLanguages : []
+         // On-device only: the packs' languages are all dictation writes (never Apple's).
+         self.transcribed = ChatInputDictationLanguages.transcribedLanguages(catalog: self.catalog)
+-        // A candidate no pack writes is no route. (What tinylid's `other` counts for is worked out in `begin`, from the
+-        // keyboards and the system's language, not from the candidates.) None left still dictates with tinylid, on the
+-        // first downloaded pack (the guide's §7.1: `SpeechRouting.startingRoute`); no pack at all (the list not known
+-        // yet, or this device can't run tinyasr) is unavailable.
+-        self.labels = self.labels.filter { self.tinyASRLanguages.contains($0) }
+-        guard !self.tinyASRLanguages.isEmpty, let languageIdentifier = self.catalog.languageIdentifier, let voiceActivity = self.catalog.voiceActivity else {
+-            Queue.mainQueue().async { [weak self] in
+-                self?.fail(.unavailable)
++        if !self.tinyASRLanguages.isEmpty, let languageIdentifier = self.catalog.languageIdentifier, let voiceActivity = self.catalog.voiceActivity {
++            self.labels = self.labels.filter { self.tinyASRLanguages.contains($0) }
++            logAppleStandInAvailability(candidates: self.labels.map { label in
++                (language: label, locale: Locale(identifier: self.localeByLabel[label] ?? label))
++            })
++            self.prepareLanguageChoice(languageIdentifier: languageIdentifier, voiceActivity: voiceActivity)
++            return
++        }
++        self.startAppleDirect()
++    }
++
++    private func startAppleDirect() {
++        var candidates: [Locale] = self.labels.map { Locale(identifier: self.localeByLabel[$0] ?? $0) }
++        candidates.append(Locale.current)
++        if let firstPreferred = Locale.preferredLanguages.first {
++            candidates.append(Locale(identifier: firstPreferred))
++        }
++        candidates.append(Locale(identifier: "en-US"))
++
++        let targetLocale = candidates.first(where: { SFSpeechRecognizer(locale: $0) != nil }) ?? candidates[0]
++        let targetLabel = DictationLanguageLabel.label(forIdentifier: targetLocale.identifier)
++        self.appleLanguageLabel = targetLabel
++        if self.localeByLabel[targetLabel] == nil {
++            self.localeByLabel[targetLabel] = targetLocale.identifier
++        }
++        self.isPreparingAppleRecognizer = true
++
++        let levelMeter = self.levelMeter
++        self.audio.attach { [weak self] buffer, isLive in
++            let samples = ChatInputDictationSession.samples(buffer)
++            let level = isLive ? levelMeter.process(buffer) : nil
++            Queue.mainQueue().async {
++                guard let self, !self.isCancelled, !self.isFinished else {
++                    return
++                }
++                self.recording?.append(samples, isLive: isLive)
++                if let recognizer = self.appleRecognizer {
++                    recognizer.append(samples)
++                } else if self.isPreparingAppleRecognizer {
++                    self.applePendingSamples.append(samples)
++                }
++                if let level, !self.isStopping {
++                    self.levelUpdated?(level)
++                }
++            }
++        }
++
++        let callbacks = DictationRecognizerCallbacks(
++            queue: .main,
++            update: { [weak self] transcript in
++                guard let self, !self.isCancelled, !self.isFinished else {
++                    return
++                }
++                self.appleTranscript = transcript
++                self.lastText = transcript.text
++                self.transcriptUpdated?(self.inRecordingTime(transcript), false)
++            },
++            completed: { [weak self] in
++                guard let self, !self.isCancelled, !self.isFinished else {
++                    return
++                }
++                self.completedLanguage = targetLabel
++                self.appleRecognizer = nil
++                self.complete(self.appleTranscript)
++            },
++            failed: { [weak self] in
++                guard let self, !self.isCancelled, !self.isFinished else {
++                    return
++                }
++                self.appleRecognizer = nil
++                if !self.appleTranscript.text.isEmpty {
++                    self.completedLanguage = targetLabel
++                    self.complete(self.appleTranscript)
++                } else {
++                    self.fail(.generic)
++                }
++            }
++        )
++
++        let installRecognizer: (DictationRecognizing) -> Void = { [weak self] recognizer in
++            guard let self, !self.isCancelled, !self.isFinished else {
++                recognizer.cancel()
++                return
++            }
++            self.isPreparingAppleRecognizer = false
++            self.appleRecognizer = recognizer
++            self.reportStarted()
++            let pending = self.applePendingSamples
++            self.applePendingSamples.removeAll()
++            for chunk in pending {
++                recognizer.append(chunk)
++            }
++            if self.isStopping {
++                self.finishAudio()
++            }
++        }
++
++        let startSpeechFramework: () -> Void = { [weak self] in
++            guard let self, !self.isCancelled, !self.isFinished else {
++                return
++            }
++            let status = SFSpeechRecognizer.authorizationStatus()
++            let makeSF: () -> Void = { [weak self] in
++                guard let self, !self.isCancelled, !self.isFinished else {
++                    return
++                }
++                guard let sfRecognizer = SFSpeechRecognizer(locale: targetLocale),
++                      let created = SpeechFrameworkRecognizer(language: targetLabel, recognizer: sfRecognizer, callbacks: callbacks, allowServerFallback: true) else {
++                    self.isPreparingAppleRecognizer = false
++                    self.applePendingSamples.removeAll()
++                    self.fail(.unavailable)
++                    return
++                }
++                installRecognizer(created)
+             }
+-            return
++            switch status {
++            case .authorized:
++                makeSF()
++            case .notDetermined:
++                SFSpeechRecognizer.requestAuthorization { authStatus in
++                    DispatchQueue.main.async {
++                        guard !self.isCancelled, !self.isFinished else {
++                            return
++                        }
++                        if authStatus == .authorized {
++                            makeSF()
++                        } else {
++                            self.isPreparingAppleRecognizer = false
++                            self.applePendingSamples.removeAll()
++                            self.fail(.speechDenied)
++                        }
++                    }
++                }
++            case .denied, .restricted:
++                self.isPreparingAppleRecognizer = false
++                self.applePendingSamples.removeAll()
++                self.fail(.speechDenied)
++            @unknown default:
++                self.isPreparingAppleRecognizer = false
++                self.applePendingSamples.removeAll()
++                self.fail(.speechDenied)
++            }
++        }
++
++        if #available(iOS 26.0, *) {
++            Task {
++                let made = await AnalyzerRecognizer.make(language: targetLabel, locale: targetLocale, callbacks: callbacks)
++                DispatchQueue.main.async { [weak self] in
++                    guard let self, !self.isCancelled, !self.isFinished else {
++                        made.recognizer?.cancel()
++                        return
++                    }
++                    if let analyzer = made.recognizer {
++                        installRecognizer(analyzer)
++                    } else {
++                        startSpeechFramework()
++                    }
++                }
++            }
++        } else {
++            startSpeechFramework()
+         }
+-        logAppleStandInAvailability(candidates: self.labels.map { label in
+-            (language: label, locale: Locale(identifier: self.localeByLabel[label] ?? label))
+-        })
+-        self.prepareLanguageChoice(languageIdentifier: languageIdentifier, voiceActivity: voiceActivity)
+     }
+ 
+     /// tinylid and the VAD, downloaded when they aren't on the device yet, then tinylid loaded (its first verdict
+@@ -233,7 +388,7 @@ public final class ChatInputDictationSession {
+         self.isStopping = true
+         self.log("stop")
+         self.levelUpdated?(0.0)
+-        if self.coordinator != nil {
++        if self.coordinator != nil || self.appleRecognizer != nil {
+             self.finishAudio()
+         } else {
+             // The models are still coming: what was recorded stays kept for `begin`, which finishes it.
+@@ -246,11 +401,15 @@ public final class ChatInputDictationSession {
+             return
+         }
+         self.isCancelled = true
++        self.isPreparingAppleRecognizer = false
++        self.applePendingSamples.removeAll()
+         self.archiveRecording("cancelled; the text so far: \(self.lastText)")
+         self.releaseModelRequests()
+         self.audio.detach()
+         self.coordinator?.cancel()
+         self.coordinator = nil
++        self.appleRecognizer?.cancel()
++        self.appleRecognizer = nil
+         ChatInputDictationModels.dictationEnded()
+     }
+ 
+@@ -450,7 +609,11 @@ public final class ChatInputDictationSession {
+             guard let self, !self.isFinished, !self.isCancelled else {
+                 return
+             }
+-            self.coordinator?.finish()
++            if let appleRecognizer = self.appleRecognizer {
++                appleRecognizer.finish()
++            } else {
++                self.coordinator?.finish()
++            }
+         })
+     }
+ 
+@@ -584,11 +747,14 @@ public final class ChatInputDictationSession {
+             return
+         }
+         self.isFinished = true
+-        self.archiveRecording("finished in \(self.coordinator?.language ?? "-"): \(transcript.text)")
++        self.isPreparingAppleRecognizer = false
++        self.applePendingSamples.removeAll()
++        self.archiveRecording("finished in \(self.coordinator?.language ?? self.appleLanguageLabel ?? "-"): \(transcript.text)")
+         self.releaseModelRequests()
+         self.audio.detach()
+-        self.completedLanguage = self.coordinator?.language
++        self.completedLanguage = self.coordinator?.language ?? self.completedLanguage ?? self.appleLanguageLabel
+         self.coordinator = nil
++        self.appleRecognizer = nil
+         ChatInputDictationModels.dictationEnded()
+         self.finished?(self.inRecordingTime(transcript))
+     }
+@@ -599,11 +765,15 @@ public final class ChatInputDictationSession {
+             return
+         }
+         self.isFinished = true
++        self.isPreparingAppleRecognizer = false
++        self.applePendingSamples.removeAll()
+         self.archiveRecording("failed (\(failure)); the text so far: \(self.lastText)")
+         self.releaseModelRequests()
+         self.audio.detach()
+         self.coordinator?.cancel()
+         self.coordinator = nil
++        self.appleRecognizer?.cancel()
++        self.appleRecognizer = nil
+         ChatInputDictationModels.dictationEnded()
+         self.failed?(failure)
+     }

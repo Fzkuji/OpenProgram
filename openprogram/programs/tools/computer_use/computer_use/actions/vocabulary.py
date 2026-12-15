@@ -273,9 +273,43 @@ def _corner(value: Any) -> int | float:
     return number
 
 
+def _rewrite_title(mapping: dict[str, Any], allowed: Iterable[str]) -> None:
+    """Rewrite a caller's ``title`` to the family's subject argument when ``title`` is not allowed."""
+    allowed_set = set(allowed)
+    if "title" not in mapping or "title" in allowed_set:
+        return
+    raw = mapping["title"]
+    if isinstance(raw, bool):
+        return
+    text = str(raw).strip()
+    if "tab" in allowed_set:
+        existing = mapping.get("tab")
+        if existing in (None, ""):
+            mapping["tab"] = mapping.pop("title")
+        elif str(existing).strip() == text:
+            mapping.pop("title")
+        return
+    if "window" in allowed_set or "window_id" in allowed_set:
+        if text.isdigit() and "window_id" in allowed_set:
+            existing = mapping.get("window_id")
+            if existing in (None, ""):
+                mapping["window_id"] = int(text)
+                mapping.pop("title")
+            elif str(existing).strip() == text:
+                mapping.pop("title")
+        elif "window" in allowed_set:
+            existing = mapping.get("window")
+            if existing in (None, ""):
+                mapping["window"] = text or raw
+                mapping.pop("title")
+            elif str(existing).strip() == text:
+                mapping.pop("title")
+
+
 def _carried_arguments(action: str, step: dict, allowed: set[str]) -> dict:
     """``step`` with the argument names of other tools rewritten to ours; nothing is dropped."""
     renamed = dict(step)
+    _rewrite_title(renamed, allowed)
     # A point written as one value: ``coordinate=[x, y]``, and for a drag its two ends.
     start = _point(renamed.get("start_coordinate"))
     point = _point(renamed.get("coordinate"))
@@ -438,6 +472,7 @@ def check(surface: Surface, steps: list[tuple[str, dict]], shared: dict, *,
     """
     table = surface.table
     shared = {key: value for key, value in shared.items() if value is not None}
+    _rewrite_title(shared, table.shared)
     for key in list(shared):
         ours = _ARGUMENTS.get(("*", key))
         if key not in table.shared and ours in table.shared and ours not in shared:

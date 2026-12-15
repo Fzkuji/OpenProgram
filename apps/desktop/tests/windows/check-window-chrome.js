@@ -65,8 +65,54 @@ receiver({ sender: {}, senderFrame: frame }); // Child view or another window.
 receiver({ sender, senderFrame: {} }); // Subframe in the owning renderer.
 assert.deepEqual(positions, []);
 assert.equal(preload("darwin", "browser-control").has("resize"), false);
-assert.equal(preload("win32").has("resize"), false);
+assert.equal(preload("win32").has("resize"), true);
+assert.equal(preload("win32", "browser-control").has("resize"), false);
 assert.equal(preload("linux").has("resize"), false);
+
+// Windows titleBarOverlay tracks renderer zoom and ignores non-owning senders.
+{
+  const overlays = [];
+  const winHandlers = new Map();
+  let winZoom = 1;
+  const winFrame = {};
+  const winSender = { mainFrame: winFrame, getZoomFactor: () => winZoom };
+  const winTarget = {
+    isDestroyed: () => false,
+    webContents: winSender,
+    setMenuBarVisibility: () => {},
+    setTitleBarOverlay: (opts) => overlays.push(opts),
+  };
+  registerNativeTitleBarIpc({
+    ipcMain: { on: (channel, listener) => winHandlers.set(channel, listener) },
+    BrowserWindow: { fromWebContents: () => winTarget },
+    platform: "win32",
+    getChrome: () => ({ text: "#aaa" }),
+  });
+  const winReceiver = winHandlers.get("window:sync-chrome");
+  assert.equal(typeof winReceiver, "function");
+  for (const [factor, expectedHeight] of [[1, 40], [1.25, 50], [0.75, 30], [0.25, 24], [Number.NaN, 40]]) {
+    winZoom = factor;
+    winReceiver({ sender: winSender, senderFrame: winFrame });
+    assert.equal(overlays.pop().height, expectedHeight);
+  }
+  overlays.length = 0;
+  winZoom = 1.25;
+  winReceiver({ sender: winSender, senderFrame: winFrame });
+  winReceiver({ sender: winSender, senderFrame: winFrame });
+  assert.equal(overlays.length, 1, "repeated resizes at the same zoom do not re-call setTitleBarOverlay");
+  winZoom = 0.75;
+  winReceiver({ sender: winSender, senderFrame: winFrame });
+  assert.equal(overlays.length, 2, "zoom change updates setTitleBarOverlay");
+  applyNativeTitleBarChrome(winTarget, "win32", { text: "#aaa" });
+  assert.equal(overlays.length, 3, "lifecycle Chrome reapply still refreshes overlay");
+  overlays.length = 0;
+  winReceiver({ sender: {}, senderFrame: winFrame });
+  winReceiver({ sender: winSender, senderFrame: {} });
+  assert.deepEqual(overlays, []);
+  applyNativeTitleBarChrome({ webContents: { isDestroyed: () => true }, setTitleBarOverlay: () => {
+    throw new Error("destroyed webContents must not update overlay");
+  } }, "win32", { text: "#aaa" });
+}
 
 for (const invalid of [NaN, 0, -1, Infinity]) {
   zoom = invalid;

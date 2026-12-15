@@ -90,6 +90,14 @@ function readSignatureSync(filePath, execFileSyncImpl) {
   }));
 }
 
+async function readSignatureAsync(filePath, execFileImpl) {
+  const { stdout } = await execFileImpl("powershell.exe", SIGNATURE_ARGUMENTS, {
+    ...powershellOptions(filePath),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return parseSignature(stdout);
+}
+
 /**
  * The publisher a signed App's installer must match. A line read without one
  * (PowerShell failed, timed out, or the App's signature is damaged) proves
@@ -108,6 +116,42 @@ function linePublisher(line, executable, execFileSyncImpl) {
     throw new Error("Windows update cannot be checked: this App's own publisher could not be read");
   }
   return { subject: own.subject, thumbprint: own.thumbprint.toUpperCase() };
+}
+
+async function linePublisherAsync(line, executable, execFileImpl) {
+  if (line.thumbprint && line.subject) return line;
+  let own = null;
+  try {
+    own = await readSignatureAsync(executable, execFileImpl);
+  } catch (_error) {
+    own = null;
+  }
+  if (!validSigner(own)) {
+    throw new Error("Windows update cannot be checked: this App's own publisher could not be read");
+  }
+  return { subject: own.subject, thumbprint: own.thumbprint.toUpperCase() };
+}
+
+function validateSignatureCore(signature, line) {
+  if (line && !line.signed && signature?.status === "NotSigned") {
+    return { unsigned: true, needsPublisherCheck: false, result: { subject: "", thumbprint: "", unsigned: true } };
+  }
+  if (!validSigner(signature)) {
+    throw new Error(`Windows update signature is not valid: ${signature?.status || "Unknown"}`);
+  }
+  return {
+    unsigned: false,
+    needsPublisherCheck: Boolean(line?.signed),
+    thumbprint: signature.thumbprint.toUpperCase(),
+  };
+}
+
+function assertPublisherMatch(signature, thumbprint, publisher) {
+  // A renewed certificate has a new thumbprint and the same publisher name.
+  if (thumbprint !== publisher.thumbprint && signature.subject !== publisher.subject) {
+    throw new Error("Windows update is signed by a different publisher than this App");
+  }
+  return { subject: signature.subject, thumbprint };
 }
 
 function verifyWindowsAuthenticode(
@@ -131,21 +175,47 @@ function verifyWindowsAuthenticode(
     if (error?.message === "Windows update signature result is invalid") throw error;
     throw new Error("Windows update signature verification failed");
   }
-  if (line && !line.signed && signature?.status === "NotSigned") {
-    return { subject: "", thumbprint: "", unsigned: true };
-  }
-  if (!validSigner(signature)) {
-    throw new Error(`Windows update signature is not valid: ${signature?.status || "Unknown"}`);
-  }
-  const thumbprint = signature.thumbprint.toUpperCase();
-  if (line?.signed) {
+  const checked = validateSignatureCore(signature, line);
+  if (checked.unsigned) return checked.result;
+  if (checked.needsPublisherCheck) {
     const publisher = linePublisher(line, executable, execFileSyncImpl);
-    // A renewed certificate has a new thumbprint and the same publisher name.
-    if (thumbprint !== publisher.thumbprint && signature.subject !== publisher.subject) {
-      throw new Error("Windows update is signed by a different publisher than this App");
-    }
+    return assertPublisherMatch(signature, checked.thumbprint, publisher);
   }
-  return { subject: signature.subject, thumbprint };
+  return { subject: signature.subject, thumbprint: checked.thumbprint };
 }
 
-module.exports = { readWindowsUpdateLine, verifyWindowsAuthenticode };
+async function verifyWindowsAuthenticodeAsync(
+  filePath,
+  {
+    platform = process.platform,
+    existsSync = fs.existsSync,
+    execFileImpl = promisify(execFile),
+    line = null,
+    executable = process.execPath,
+  } = {},
+) {
+  if (platform !== "win32") return null;
+  if (!path.win32.isAbsolute(filePath) || !existsSync(filePath)) {
+    throw new Error("Windows update installer is missing");
+  }
+  let signature;
+  try {
+    signature = await readSignatureAsync(filePath, execFileImpl);
+  } catch (error) {
+    if (error?.message === "Windows update signature result is invalid") throw error;
+    throw new Error("Windows update signature verification failed");
+  }
+  const checked = validateSignatureCore(signature, line);
+  if (checked.unsigned) return checked.result;
+  if (checked.needsPublisherCheck) {
+    const publisher = await linePublisherAsync(line, executable, execFileImpl);
+    return assertPublisherMatch(signature, checked.thumbprint, publisher);
+  }
+  return { subject: signature.subject, thumbprint: checked.thumbprint };
+}
+
+module.exports = {
+  readWindowsUpdateLine,
+  verifyWindowsAuthenticode,
+  verifyWindowsAuthenticodeAsync,
+};

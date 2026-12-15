@@ -133,6 +133,21 @@ enum OpenProgramHooksSetup {
                 ComputerStore.shared.exitDemoMode()
             }
         }
+
+        OpenProgramDeviceHooks.isPairingLink = { link in
+            return (try? ComputerStore.parse(link: link)) != nil
+        }
+
+        OpenProgramDeviceHooks.pairLink = { link, completion in
+            Task { @MainActor in
+                do {
+                    try await ComputerStore.shared.pair(link: link)
+                    completion(.success(ComputerStore.shared.current?.displayName ?? "OpenProgram"))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
     }
 
     static func open(command: String, chatId: String, projectId: String) {

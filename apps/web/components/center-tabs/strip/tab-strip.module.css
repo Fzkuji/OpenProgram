@@ -76,12 +76,14 @@
 .tabsFlow[data-tab-density="icon"] {
   gap: 4px;
 }
-/* 桌面模式：限宽，末端固定留 144px = ＋号 36（8 gap + 28）＋ 标签列表钮 36 ＋ 总览钮 36 ＋ 主菜单钮 36。 */
+/* 桌面模式：限宽，末端固定留 144px = ＋号 36（8 gap + 28）＋ 标签列表钮 36 ＋ 总览钮 36 ＋ 主菜单钮 36。
+   整个 tabsFlow 标为 no-drag，避免非活动标签上下 6px 留白或 8px 间距在 Windows HTCAPTION 命中测试下吞掉点击。 */
 :global(html.is-desktop) .tabsFlow {
   align-items: center;
   padding: 0;
   margin: 0;
   max-width: calc(100% - 144px);
+  -webkit-app-region: no-drag;
 }
 /* tabsFlow 本身是 shrink-to-fit flex item；width 参与其 intrinsic size，
    让少量 tab 真正达到 240px。空间不足时仍按同一基准等比收缩。 */
@@ -394,9 +396,14 @@
   );
 }
 
-/* Press and drag share one background treatment. Keyboard focus is separate. */
+/* Pressed feedback stays lightweight (no backdrop-filter blur pass on mousedown);
+   drag floating surface gets backdrop blur only once the drag threshold starts. */
 .tab[data-pointer-pressed="true"],
-.compoundTab[data-pointer-pressed="true"],
+.compoundTab[data-pointer-pressed="true"] {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+
 .tab[data-pointer-drag="true"],
 .compoundTab[data-pointer-drag="true"] {
   /* Active and hover styles must not replace the shared surface. */

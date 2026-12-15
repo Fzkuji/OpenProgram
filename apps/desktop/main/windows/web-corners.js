@@ -37,6 +37,14 @@ function cornerBounds(side, bounds, size) {
   };
 }
 
+function sameBounds(a, b) {
+  return Boolean(a && b)
+    && a.x === b.x
+    && a.y === b.y
+    && a.width === b.width
+    && a.height === b.height;
+}
+
 function createWebCorners({ WebContentsView }) {
   function createCorner(ctx) {
     const view = new WebContentsView({
@@ -44,7 +52,7 @@ function createWebCorners({ WebContentsView }) {
     });
     view.setBackgroundColor("#00000000");
     view.setVisible(false);
-    return { view, url: "" };
+    return { view, url: "", visible: false, bounds: null };
   }
 
   /** Stack `view` directly above `below` (its page, or the page's other
@@ -78,11 +86,23 @@ function createWebCorners({ WebContentsView }) {
         }
         placeAbove(ctx, corner.view, below);
         below = corner.view;
-        corner.view.setBounds(cornerBounds(side, bounds, spec.size));
-        corner.view.setVisible(true);
+        const nextBounds = cornerBounds(side, bounds, spec.size);
+        if (!sameBounds(corner.bounds, nextBounds)) {
+          corner.bounds = nextBounds;
+          corner.view.setBounds(nextBounds);
+        }
+        if (!corner.visible) {
+          corner.visible = true;
+          corner.view.setVisible(true);
+        }
       }
     }
-    for (let index = used; index < pool.length; index += 1) pool[index].view.setVisible(false);
+    for (let index = used; index < pool.length; index += 1) {
+      if (pool[index].visible) {
+        pool[index].visible = false;
+        pool[index].view.setVisible(false);
+      }
+    }
   }
 
   function closeWebCorners(ctx) {

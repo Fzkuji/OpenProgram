@@ -87,6 +87,17 @@ export function invalidateWebTabGeometry(bridge: DesktopBridge | null | undefine
   }));
 }
 
+function sameWebTabCorners(
+  a: DesktopWebTabCorners | null,
+  b: DesktopWebTabCorners | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.radius === b.radius
+    && a.outside === b.outside
+    && a.shadow === b.shadow;
+}
+
 export function registerVisibleWebTabBounds(
   bridge: DesktopBridge,
   id: string,
@@ -94,7 +105,7 @@ export function registerVisibleWebTabBounds(
   corners: DesktopWebTabCorners | null = null,
 ): void {
   const previous = visibleWebBounds.get(id);
-  const sameCorners = JSON.stringify(visibleWebCorners.get(id) ?? null) === JSON.stringify(corners);
+  const sameCorners = sameWebTabCorners(visibleWebCorners.get(id) ?? null, corners);
   if (previous && previous.x === bounds.x && previous.y === bounds.y
       && previous.width === bounds.width && previous.height === bounds.height) {
     if (sameCorners) return;
