@@ -256,3 +256,42 @@ def test_skills_a_prompt_called_up():
                                        "and use the \"pdf-tools\" skill.</SKILL>") == []
     assert antigravity_db.asked_skills("<USER_REQUEST>\n<SKILL>The user has explicitly invoked the (typed) "
                                        "skill.\n</USER_REQUEST>\n") == []
+
+
+def test_antigravity_db_skips_unwanted_blobs_and_caches_app_calls(tmp_path, monkeypatch):
+    antigravity_db.clear_caches()
+    heavy_noise = _field(50, b"X" * 4096) + _field(60, b"Y" * 4096)
+    kv = _field(1, b"last_step_index") + _field(2, b"4")
+    gen = heavy_noise + _field(1, _field(19, b"gemini-4-argon-d") + _field(20, kv) + heavy_noise)
+    steps = [r[1] for r in _rows("app-steps.tsv")]
+    padded_step = heavy_noise + steps[0]
+    assert antigravity_db.generator_model(gen) == "gemini-4-argon"
+    assert antigravity_db.generator_step(gen) == 5
+    assert antigravity_db._generator_info(gen) == ("gemini-4-argon", 5)
+
+    db = tmp_path / "conversations" / f"{APP_CONV}.db"
+    _db(db, [(7, padded_step)], [(0, gen)])
+    assert antigravity_db.step_models(db) == {5: "gemini-4-argon", 7: "gemini-4-argon"}
+
+    opens = 0
+    real_connect = antigravity_db._connect
+
+    def counted_connect(path: Path):
+        nonlocal opens
+        opens += 1
+        return real_connect(path)
+
+    monkeypatch.setattr(antigravity_db, "_connect", counted_connect)
+    first = antigravity_db.app_calls(db)
+    second = antigravity_db.app_calls(db)
+    assert first == second and len(first) == 1
+    assert opens == 1
+
+    # Returned list/Call objects are copies, so mutating them never poisons the cache.
+    first[0].input = 0
+    assert antigravity_db.app_calls(db)[0].input != 0
+    assert opens == 1
+
+    antigravity_db.clear_caches()
+    antigravity_db.app_calls(db)
+    assert opens == 2

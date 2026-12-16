@@ -151,10 +151,22 @@ def _discover_package_functions(seen: set[str]) -> list[dict]:
     return out
 
 
-def _program_source_entries(source: str) -> dict:
-    """Resolve declared Agent methods and module entry aliases without imports."""
+def _dotted_name(node: ast.AST) -> str | None:
+    """Return dotted attribute/name string without invoking ast.unparse."""
     import ast
-    tree = ast.parse(source)
+
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _dotted_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix is not None else node.attr
+    return None
+
+
+def _program_tree_entries(tree: ast.Module) -> dict:
+    """Resolve declared Agent methods and module entry aliases from a parsed AST."""
+    import ast
+
     classes = {}
     instances = {}
     aliases = {}
@@ -163,18 +175,25 @@ def _program_source_entries(source: str) -> dict:
     explicit = []
     agent_names = {"Agent"}
     statements = []
+
     def collect(body):
         for statement in body:
             statements.append(statement)
             if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 collect(statement.body)
+
     collect(tree.body)
     for node in statements:
         if isinstance(node, ast.ImportFrom):
             agent_names.update(alias.asname or alias.name for alias in node.names if alias.name == "Agent")
     for node in statements:
         if isinstance(node, ast.ClassDef):
-            bases = [ast.unparse(base).split(".")[-1] for base in node.bases]
+            bases = []
+            for base in node.bases:
+                if isinstance(base, ast.Name):
+                    bases.append(base.id)
+                elif isinstance(base, ast.Attribute):
+                    bases.append(base.attr)
             if not any(base in agent_names or base in classes for base in bases):
                 continue
             inherited = {}
@@ -207,12 +226,14 @@ def _program_source_entries(source: str) -> dict:
                 if not isinstance(target, ast.Name) or value is None:
                     continue
                 if target.id == "PROGRAM_ENTRIES" and isinstance(value, (ast.List, ast.Tuple)):
-                    explicit = [ast.unparse(entry) for entry in value.elts]
-                elif isinstance(value, ast.Call) and ast.unparse(value.func) in classes:
-                    instances[target.id] = ast.unparse(value.func)
+                    explicit = [name for entry in value.elts if (name := _dotted_name(entry))]
+                elif isinstance(value, ast.Call):
+                    called = _dotted_name(value.func)
+                    if called in classes:
+                        instances[target.id] = called
                 elif isinstance(value, ast.Attribute):
                     instance = (instances.get(value.value.id) if isinstance(value.value, ast.Name)
-                                else ast.unparse(value.value.func) if isinstance(value.value, ast.Call)
+                                else _dotted_name(value.value.func) if isinstance(value.value, ast.Call)
                                 else None)
                     if instance in classes and value.attr in classes[instance]:
                         aliases[target.id] = classes[instance][value.attr]
@@ -233,6 +254,12 @@ def _program_source_entries(source: str) -> dict:
                 node, options, owner = classes[owner][method]
                 result[options.get("name") or method] = {"node": node, "options": options, "owner": owner}
     return result
+
+
+def _program_source_entries(source: str) -> dict:
+    """Resolve declared Agent methods and module entry aliases without imports."""
+    import ast
+    return _program_tree_entries(ast.parse(source))
 
 
 def _extract_input_meta(source: str, func_name: str) -> dict | None:

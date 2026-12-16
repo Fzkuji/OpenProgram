@@ -536,6 +536,10 @@ function registerOwnerAuthIpc() {
     } catch (_error) {
       return null;
     }
+    if (!workerRestartSettled() || !(await workerVersionSettled())) {
+      invalidateWorkerStartUrlCache();
+      return null;
+    }
     const startUrl = await resolveWorkerStartUrl({ fresh: true });
     return startUrl ? ownerAuthTokenFromStartUrl(startUrl) : null;
   });
@@ -598,7 +602,7 @@ async function checkWorkerIdle() {
 }
 
 async function handleHotSwitch({ reloadWeb }) {
-  cachedWorkerStartUrl = null;
+  invalidateWorkerStartUrlCache();
   clearRunningBuildCache();
   if (!reloadWeb) return;
   await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
@@ -770,9 +774,9 @@ function readUpdateSnapshot() {
     const file = updateSnapshotPath();
     if (Date.now() - fs.statSync(file).mtimeMs < UPDATE_SNAPSHOT_MAX_AGE_MS) {
       updateSnapshot = `data:image/jpeg;base64,${fs.readFileSync(file).toString("base64")}`;
-    } else {
-      fs.rmSync(file, { force: true });
     }
+    // One-shot per launch: never leave a snapshot on disk for a later crash or recovery restart.
+    fs.rm(file, { force: true }, () => {});
   } catch {
     /* no picture: the plain background */
   }
@@ -929,8 +933,13 @@ async function spawnManagedWorker(action) {
   let launch;
   try {
     launch = shellContext.resolveWorker();
-    if (action === "restart") await shellContext.stopWorker();
+    if (action === "restart") {
+      await shellContext.stopWorker();
+      invalidateWorkerStartUrlCache();
+    }
   } catch (error) {
+    if (action === "restart") finishWorkerRestart();
+    else invalidateWorkerStartUrlCache();
     recoveryCoordinator.workerSpawned = false;
     console.error(`[desktop] worker start failed: ${error.message}`);
     void shellContext.openRecovery("failed");
@@ -960,11 +969,14 @@ async function spawnManagedWorker(action) {
     windowsHide: process.platform === "win32",
   });
   fs.closeSync(log);
+  if (action === "restart") finishWorkerRestart();
   child.on("error", (error) => {
+    invalidateWorkerStartUrlCache();
     recoveryCoordinator.workerSpawned = false;
     console.error(`[desktop] worker start failed: ${error.message}`);
   });
   child.on("exit", (code) => {
+    invalidateWorkerStartUrlCache();
     recoveryCoordinator.workerSpawned = false;
     if (code === 0) return;
     recoveryCoordinator.startRejected = true;
@@ -975,7 +987,8 @@ async function spawnManagedWorker(action) {
 }
 
 function spawnWorker(action = "start") {
-  cachedWorkerStartUrl = null;
+  if (action === "restart") beginWorkerRestart();
+  else invalidateWorkerStartUrlCache();
   if (shellContext) {
     void spawnManagedWorker(action);
     return;
@@ -1012,10 +1025,14 @@ function spawnWorker(action = "start") {
     windowsHide: process.platform === "win32",
   });
   child.on("error", (error) => {
+    if (action === "restart") finishWorkerRestart();
+    else invalidateWorkerStartUrlCache();
     recoveryCoordinator.workerSpawned = false;
     console.error(`[desktop] worker start failed: ${error.message}`);
   });
   child.on("exit", (code) => {
+    if (action === "restart") finishWorkerRestart();
+    else if (action === "stop") invalidateWorkerStartUrlCache();
     recordWorkerCommandExit(recoveryCoordinator, action, code);
   });
   child.unref();
@@ -1030,24 +1047,60 @@ let portHeldBy = null;
 // process, and callers that ask at the same time share one run.
 let workerStartUrlTask = null;
 let cachedWorkerStartUrl = null;
+let workerStartUrlGeneration = 0;
 const WORKER_START_URL_CACHE_MS = 10_000;
+const WORKER_RESTART_SETTLE_MS = 20_000;
+let workerRestartPending = null;
+
+function invalidateWorkerStartUrlCache() {
+  workerStartUrlGeneration += 1;
+  cachedWorkerStartUrl = null;
+  workerStartUrlTask = null;
+}
+
+function beginWorkerRestart() {
+  invalidateWorkerStartUrlCache();
+  workerRestartPending = { until: Date.now() + WORKER_RESTART_SETTLE_MS };
+}
+
+function finishWorkerRestart() {
+  invalidateWorkerStartUrlCache();
+  workerRestartPending = null;
+}
+
+function workerRestartSettled() {
+  if (!workerRestartPending) return true;
+  if (Date.now() < workerRestartPending.until) return false;
+  workerRestartPending = null;
+  return true;
+}
+
 function resolveWorkerStartUrl({ fresh = false } = {}) {
-  if (fresh) cachedWorkerStartUrl = null;
+  if (fresh) invalidateWorkerStartUrlCache();
   if (cachedWorkerStartUrl && Date.now() - cachedWorkerStartUrl.at < WORKER_START_URL_CACHE_MS) {
     return Promise.resolve(cachedWorkerStartUrl.url);
   }
-  if (!workerStartUrlTask) {
-    workerStartUrlTask = (async () => {
-      let heldBy = null;
-      const url = await authenticatedStartUrl((holder) => {
-        heldBy = holder || "another program or account";
-      });
-      portHeldBy = heldBy;
-      if (url) cachedWorkerStartUrl = { url, at: Date.now() };
-      return url;
-    })().finally(() => { workerStartUrlTask = null; });
+  const generation = workerStartUrlGeneration;
+  if (!workerStartUrlTask || workerStartUrlTask.generation !== generation) {
+    let task;
+    task = {
+      generation,
+      promise: (async () => {
+        let heldBy = null;
+        const url = await authenticatedStartUrl((holder) => {
+          heldBy = holder || "another program or account";
+        });
+        if (generation !== workerStartUrlGeneration) return null;
+        portHeldBy = heldBy;
+        if (url) cachedWorkerStartUrl = { url, at: Date.now() };
+        return url;
+      })().finally(() => {
+        if (workerStartUrlTask === task) workerStartUrlTask = null;
+      }),
+    };
+    workerStartUrlTask = task;
   }
-  return workerStartUrlTask;
+  return workerStartUrlTask.promise;
 }
 
 // The worker moved this account's port because another program or account
@@ -1058,7 +1111,7 @@ function followMovedWebPort() {
   if (relaunchingForPort) return true;
   const moved = webPort.movedWebPort(WEB_PORT_CHOICE, WEB_PORT_FILES);
   if (moved === null) return false;
-  cachedWorkerStartUrl = null;
+  invalidateWorkerStartUrlCache();
   relaunchingForPort = true;
   console.log(`[desktop] the worker moved from port ${WEB_PORT} to ${moved}: reopening on it`);
   // An AppImage relaunches from its file, not its mount, which goes away.
@@ -1164,6 +1217,7 @@ async function restartWorkerFromOtherVersion(authenticatedUrl, prefetchedHealth 
   const running = await runningWorkerVersion(authenticatedUrl, prefetchedHealth);
   if (workerVersionAction(recoveryCoordinator, running, expected) !== "restart") return false;
   console.log(`[desktop] the running worker is ${running}, this App is ${expected}: restarting it`);
+  invalidateWorkerStartUrlCache();
   workerVersionRestart = { expected, authenticatedUrl, until: Date.now() + WORKER_VERSION_RESTART_MS };
   recoveryCoordinator.workerSpawned = true;
   spawnWorker("restart");
@@ -1194,6 +1248,7 @@ async function restartWorkerForPermission(authenticatedUrl) {
     && status.screen_recording_in_process === false;
   if (status.needs_permission_restart !== true && !staleScreenCapture) return false;
   console.log("[desktop] restarting background worker to apply newly granted system permissions");
+  invalidateWorkerStartUrlCache();
   recoveryCoordinator.workerSpawned = true;
   spawnWorker("restart");
   return true;
@@ -1208,7 +1263,12 @@ async function resolveStartUrl() {
   });
   for (let i = 0; i < plan.attempts; i++) {
     const probed = await probeLocalHealth(HEALTH_URL, plan.timeoutMs);
-    if (!probed.listening) continue;
+    if (!probed.listening) {
+      portHeldBy = null;
+      invalidateWorkerStartUrlCache();
+      continue;
+    }
+    if (!probed.healthy) invalidateWorkerStartUrlCache();
     const authenticated = await resolveWorkerStartUrl();
     if (authenticated) {
       workerWasReachable = true;
@@ -1265,56 +1325,69 @@ function stopWindowRecovery(ctx) {
 async function runWindowRecoveryProbe(ctx) {
   const state = ctx.recovery;
   if (ctx.win.isDestroyed() || !beginRecoveryProbe(state, Date.now())) return;
-  if (followMovedWebPort()) return;
-  const probeTimeoutMs = process.platform === "win32" ? 450 : 1000;
-  const probed = await probeLocalHealth(HEALTH_URL, probeTimeoutMs);
-  const healthy = probed.healthy && await workerVersionSettled();
-  const listening = probed.listening;
-  // A port nobody listens on any more is no longer held by anyone.
-  if (!listening) portHeldBy = null;
-  const authenticated = listening ? await resolveWorkerStartUrl() : null;
-  const heldByOther = !authenticated && portHeldBy !== null;
-  if (heldByOther && webPort.portIsFixed(WEB_PORT_CHOICE)) {
-    // Starting a worker cannot help: it would refuse the held port too. Say
-    // who holds it, and keep checking so the UI loads once it is freed.
+  try {
+    if (followMovedWebPort()) return;
+    const probeTimeoutMs = process.platform === "win32" ? 1500 : 1000;
+    const probed = await probeLocalHealth(HEALTH_URL, probeTimeoutMs);
+    const healthy = workerRestartSettled() && probed.healthy && await workerVersionSettled();
+    const listening = probed.listening;
+    // A port nobody listens on any more is no longer held by anyone.
+    if (!listening) portHeldBy = null;
+    if (!healthy) invalidateWorkerStartUrlCache();
+    // While a restart is settling, never resolve or re-cache the dying worker's URL.
+    const canResolveAuth = listening && workerRestartSettled() && !workerVersionRestart;
+    const authenticated = canResolveAuth
+      ? await resolveWorkerStartUrl({ fresh: healthy })
+      : null;
+    const heldByOther = !authenticated && portHeldBy !== null;
+    if (heldByOther && webPort.portIsFixed(WEB_PORT_CHOICE)) {
+      // Starting a worker cannot help: it would refuse the held port too. Say
+      // who holds it, and keep checking so the UI loads once it is freed.
+      state.nextProbeAt = Date.now() + PORT_HELD_INTERVAL_MS;
+      watchManagedRecovery(true, false);
+      showWaitPage(ctx, "port");
+      return;
+    }
+    // Another account's worker or another program answering on a port this
+    // account chose is not reachable for it: its own worker starts and moves.
+    const reachable = healthy && !heldByOther;
+    const installing = !reachable && appInstallInProgress();
+    watchManagedRecovery(reachable, installing);
+    const action = finishRecoveryProbe(
+      state,
+      recoveryCoordinator,
+      reachable,
+      !!authenticated,
+      Date.now(),
+      RECOVERY_INTERVAL_MS,
+      installing,
+    );
+    if (action === "installing") {
+      showWaitPage(ctx, "updating");
+    } else if (!reachable && !ctx.win.isDestroyed() && isErrorPageUrl(ctx.win.webContents.getURL?.())) {
+      // The installer is done (or was never there): back to the plain wait.
+      showWaitPage(ctx, "waiting");
+    }
+    if (action === "spawn" || action === "restart") {
+      spawnWorker(action === "restart" ? "restart" : "start");
+    } else if (action === "load" && !ctx.win.isDestroyed()) {
+      const startUrl = applyPendingOpenSession(ctx, await selfUpdateReopen.resolveStartUrl(ctx, authenticated));
+      if (!workerRestartSettled() || workerVersionRestart) {
+        startRecoveryCycle(state);
+        return;
+      }
+      if (state.timer !== null) clearInterval(state.timer);
+      state.timer = null;
+      if (!ctx.win.isDestroyed()) void ctx.win.loadURL(startUrl).catch(() => {});
+    }
+  } finally {
     state.probeInFlight = false;
-    state.nextProbeAt = Date.now() + PORT_HELD_INTERVAL_MS;
-    watchManagedRecovery(true, false);
-    showWaitPage(ctx, "port");
-    return;
-  }
-  // Another account's worker or another program answering on a port this
-  // account chose is not reachable for it: its own worker starts and moves.
-  const reachable = healthy && !heldByOther;
-  const installing = !reachable && appInstallInProgress();
-  watchManagedRecovery(reachable, installing);
-  const action = finishRecoveryProbe(
-    state,
-    recoveryCoordinator,
-    reachable,
-    !!authenticated,
-    Date.now(),
-    RECOVERY_INTERVAL_MS,
-    installing,
-  );
-  if (action === "installing") {
-    showWaitPage(ctx, "updating");
-  } else if (!reachable && !ctx.win.isDestroyed() && isErrorPageUrl(ctx.win.webContents.getURL?.())) {
-    // The installer is done (or was never there): back to the plain wait.
-    showWaitPage(ctx, "waiting");
-  }
-  if (action === "spawn" || action === "restart") {
-    spawnWorker(action === "restart" ? "restart" : "start");
-  } else if (action === "load" && !ctx.win.isDestroyed()) {
-    if (state.timer !== null) clearInterval(state.timer);
-    state.timer = null;
-    const startUrl = applyPendingOpenSession(ctx, await selfUpdateReopen.resolveStartUrl(ctx, authenticated));
-    if (!ctx.win.isDestroyed()) void ctx.win.loadURL(startUrl).catch(() => {});
   }
 }
 
 function startWindowRecovery(ctx, showErrorPage = true) {
   if (ctx.win.isDestroyed()) return;
+  if (showErrorPage) forgetUpdateSnapshot();
   if (!ctx.recovery.active) {
     startRecoveryCycle(ctx.recovery);
     ctx.recovery.timer = setInterval(
@@ -2283,6 +2356,7 @@ function registerWebTabIpc() {
   });
   ipcMain.handle("system-access:relaunch", async (event) => {
     if (!contextForSender(event)) return false;
+    invalidateWorkerStartUrlCache();
     if (shellContext?.stopWorker) {
       await shellContext.stopWorker().catch(() => {});
     } else if (process.platform === "darwin") {
@@ -2714,16 +2788,53 @@ async function createWindow(options = {}) {
       filePath: stateFile(),
       getDisplays: currentDisplays,
     });
-    applyRestoredChrome(win, state);
+    // On Windows, calling win.maximize() while show:false reveals a blank
+    // unpainted frame immediately; defer maximize/fullscreen until reveal.
+    if (process.platform !== "win32" || !revealOnReady) {
+      applyRestoredChrome(win, state);
+    } else if (state.isMaximized && state.displayWorkArea && typeof win.setBounds === "function") {
+      win.setBounds(state.displayWorkArea);
+    }
   }
   const ctx = makeWindowContext(windowId, win);
   win.webContents.on("zoom-changed", (_event, direction) => {
     applyWindowZoom(ctx, direction === "in" ? "in" : "out");
   });
+  let firstLoadDone = false;
+  let initialLoadStallTimer = null;
+  let readyToShowFallbackTimer = null;
+  const clearInitialLoadStallTimer = () => {
+    if (initialLoadStallTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(initialLoadStallTimer);
+      initialLoadStallTimer = null;
+    }
+  };
+  const clearReadyToShowFallback = () => {
+    if (readyToShowFallbackTimer !== null && typeof clearTimeout === "function") {
+      clearTimeout(readyToShowFallbackTimer);
+      readyToShowFallbackTimer = null;
+    }
+  };
+  const revealWindow = () => {
+    clearReadyToShowFallback();
+    if (ctx.readyToShow) return;
+    if (windowId === "main") startupTiming.mark("first-frame");
+    ctx.readyToShow = true;
+    if (revealOnReady && !win.isDestroyed()) {
+      if (process.platform === "win32" && !detached) applyRestoredChrome(win, state);
+      win.show?.();
+    }
+  };
   if (windowId === "main") {
     win.webContents.once("did-finish-load", () => {
+      firstLoadDone = true;
+      clearInitialLoadStallTimer();
       startupTiming.mark("first-load");
-      firstWindowLoaded?.();
+      if (typeof firstWindowLoaded === "function") firstWindowLoaded();
+      if (!ctx.readyToShow && typeof setTimeout === "function") {
+        readyToShowFallbackTimer = setTimeout(revealWindow, 1500);
+        readyToShowFallbackTimer.unref?.();
+      }
     });
   }
   windows.set(windowId, ctx);
@@ -2742,16 +2853,19 @@ async function createWindow(options = {}) {
     })) return;
     tabTransfers.windowClosing(ctx, event);
   });
-  win.on("closed", () => cleanupWindowContext(ctx));
+  win.on("closed", () => {
+    clearInitialLoadStallTimer();
+    clearReadyToShowFallback();
+    if (windowId === "main" && !firstLoadDone && typeof firstWindowLoaded === "function") {
+      firstWindowLoaded();
+    }
+    cleanupWindowContext(ctx);
+  });
   // Tear-offs may be revealed mid-drag before the commit path would
   // have shown them. Main also waits here so the first visible frame
   // is already maximized, not a small rect zooming from the top-left.
   ctx.readyToShow = false;
-  win.once("ready-to-show", () => {
-    if (windowId === "main") startupTiming.mark("first-frame");
-    ctx.readyToShow = true;
-    if (revealOnReady && !win.isDestroyed()) win.show();
-  });
+  win.once("ready-to-show", revealWindow);
   // External links from the app itself (not web tabs) open in the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (uiVerificationGuard.blocked(win.webContents)) return { action: "deny" };
@@ -2782,6 +2896,7 @@ async function createWindow(options = {}) {
     "did-fail-load",
     (_event, errorCode, _description, _url, isMainFrame) => {
       if (errorCode === -3 || isMainFrame === false) return;
+      if (typeof invalidateWorkerStartUrlCache === "function") invalidateWorkerStartUrlCache();
       startWindowRecovery(ctx);
     },
   );
@@ -2801,6 +2916,20 @@ async function createWindow(options = {}) {
     ? applyPendingOpenSession(ctx, rawStartUrl)
     : rawStartUrl;
   if (windowId === "main") startupTiming.mark("start-url");
+  if (windowId === "main" && !firstLoadDone && typeof setTimeout === "function") {
+    initialLoadStallTimer = setTimeout(() => {
+      initialLoadStallTimer = null;
+      if (firstLoadDone || win.isDestroyed()) return;
+      try {
+        win.webContents.stop?.();
+      } catch {
+        /* ignore stop errors */
+      }
+      if (typeof invalidateWorkerStartUrlCache === "function") invalidateWorkerStartUrlCache();
+      startWindowRecovery(ctx);
+    }, 12_000);
+    initialLoadStallTimer.unref?.();
+  }
   void win.loadURL(startUrl).catch(() => {});
   if (isErrorPageUrl(startUrl)) {
     startWindowRecovery(ctx, false);
@@ -3153,6 +3282,7 @@ function createBackgroundTray() {
     screenshot: () => { void screenshots?.start(); },
     screenshotAccelerator: () => keybindings.accelerator("app.screenshot"),
     stop: async () => {
+      invalidateWorkerStartUrlCache();
       if (shellContext) await shellContext.stopWorker();
       else spawnWorker("stop");
       app.quit();

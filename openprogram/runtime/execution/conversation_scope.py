@@ -149,9 +149,10 @@ def _work_out_scope(store: Any, session_id: str, consulted: set[str]):
                 consulted.add(sid)
                 from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
+                from openprogram.state.store.session.session_node_writer import load_unfrozen
 
                 try:
-                    graphs[sid] = SessionNodeWriter(default_db(), sid).load().nodes
+                    graphs[sid] = load_unfrozen(SessionNodeWriter(default_db(), sid)).nodes
                 except (OSError, ValueError, KeyError):
                     graphs[sid] = {}
             node = graphs[sid].get(node_id)

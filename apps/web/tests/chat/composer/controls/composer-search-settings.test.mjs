@@ -76,6 +76,16 @@ test('Sandbox disconnect retains the confirmed selection',()=>fixture(async({hoo
 test('provisional draft keeps its local Sandbox choice without an inherited read',()=>fixture(async({hooks,render,frames})=>{
  await render(['B'],false);assert.equal(frames.length,0);assert.equal(hooks.B.sandbox,false);
 }));
+test('defers initial set_sandbox read while session load is in flight',()=>fixture(async({render,frames})=>{
+ const {useSessionStore}=await import('../../../../lib/session-store/index.ts');
+ await act(async()=>useSessionStore.getState().setTranscriptReadStatus('A','loading'));
+ try {
+  await render(['A']);
+  assert.equal(frames.length,0,'must not send set_sandbox while load_session is pending');
+ } finally {
+  await act(async()=>useSessionStore.getState().setTranscriptReadStatus('A','ready'));
+ }
+}));
 test('failed default-provider save keeps the prior selection and shows an error',async()=>{
  globalThis.searchTranslation={t:x=>x,text:x=>x};
  globalThis.searchCatalog={providers:[{id:'tavily',name:'Tavily',available:true,priority:100},{id:'exa',name:'Exa',available:true,priority:90}],default:'tavily'};

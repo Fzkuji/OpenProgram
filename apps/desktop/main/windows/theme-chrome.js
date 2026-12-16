@@ -483,10 +483,11 @@ function buildErrorPageHtml(chrome, workerCommand, phase = "waiting", detail = {
       // shell offers its recovery page.
       : "";
   // Restarting to update, the window shows the picture of the UI it had
-  // (`detail.snapshot`, a data URL) until the new UI replaces it.
+  // (`detail.snapshot`, a data URL) until the new UI replaces it, fading out
+  // after a few seconds if startup takes longer so it never looks like stuck UI.
   const snapshot = shown === "waiting" && typeof detail.snapshot === "string"
     && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(detail.snapshot)
-    ? `<img alt="" src="${detail.snapshot}" style="position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:top left;user-select:none;pointer-events:none">`
+    ? `<style>@keyframes op-snap-fade{0%,75%{opacity:1}100%{opacity:0}}</style><img alt="" src="${detail.snapshot}" style="position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:top left;user-select:none;pointer-events:none;animation:op-snap-fade 4s ease forwards">`
     : "";
   return `<body data-openprogram-wait="${shown}" style="background:${c.bg};color:${c.text};font-family:-apple-system,sans-serif;
         display:flex;align-items:center;justify-content:center;height:100vh;margin:0;color-scheme:${c.colorScheme}">

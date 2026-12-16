@@ -19,6 +19,7 @@ import { SettingsRow, SettingsSection } from "../settings-ui";
 export interface Lan {
   on: boolean;
   address: string;
+  warning?: string;
 }
 
 export interface Anywhere {
@@ -122,6 +123,14 @@ export function AccessSection({ ways, change }: { ways: Ways | null; change: Ret
           onCheckedChange={(on) => void flip("lan", on)}
         />
       </SettingsRow>
+      {lan?.on && lan.warning ? (
+        <div
+          role="status"
+          className="mb-3 rounded-md border border-border bg-bg-tertiary/60 px-3 py-2 text-fs-sm text-text-secondary break-words"
+        >
+          {lan.warning}
+        </div>
+      ) : null}
       {anywhere ? (
         <SettingsRow label={text("Anywhere", "任何地方")} description={anywhereText}>
           {anywhereAction}

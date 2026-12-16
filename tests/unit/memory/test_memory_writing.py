@@ -1633,3 +1633,69 @@ def test_reorganize_gives_each_oversized_topic_its_own_pass(tmp_path, monkeypatc
     # Then the changed files, in their own scoped pass, never every file.
     assert calls == [{"topics/projects/bigger.md"}, {"topics/projects/big.md"}]
     assert organized == [True]
+
+
+def test_session_watcher_yields_between_inspected_sessions(tmp_path, memory_root, monkeypatch):
+    from openprogram.state.memory import session_watcher
+
+    old_ts = 100.0
+    sessions = [
+        {"id": "s_processed", "updated_at": old_ts},
+        {"id": "s1", "updated_at": old_ts},
+        {"id": "s2", "updated_at": old_ts},
+        {"id": "s3", "updated_at": old_ts},
+    ]
+    fake_db = SimpleNamespace(
+        list_sessions=lambda *, offset=0, **_kw: list(sessions) if offset == 0 else [],
+        get_branch=lambda _sid: [],
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(session_watcher.time, "sleep", sleeps.append)
+    monkeypatch.setattr(session_watcher, "_target_root", lambda _sid: memory_root)
+    monkeypatch.setattr(
+        session_watcher, "load_state",
+        lambda: {"version": 1, "processed": {"s_processed": old_ts}, "sessions": {},
+                 "workspaces": {}, "credentials": {}},
+    )
+    monkeypatch.setattr(session_watcher, "_save_state", lambda _s: None)
+    monkeypatch.setattr(session_watcher, "_save_state_safely", lambda _s: None)
+
+    session_watcher._scan_locked(fake_db, idle_minutes=1, inter_session_pause=0.05)
+    # Only pauses between inspected sessions (s1 -> s2 -> s3), not before s1 or s_processed.
+    assert sleeps == [0.05, 0.05]
+
+
+def test_session_watcher_uses_passing_through_for_cold_sessions(tmp_path, memory_root, monkeypatch):
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.runtime.permissions.authority import local_owner_authority
+    from openprogram.state.memory import session_watcher
+
+    db = SessionDB(tmp_path / "sessions", cache_cap=2)
+    auth = local_owner_authority()
+    for sid in ("active", "idle1", "idle2"):
+        db.create_session(sid, "main")
+        db.append_message(sid, {"id": f"u_{sid}", "role": "user", "content": f"hello {sid}", **auth})
+        db._update_index_entry(sid, updated_at=100.0 if sid.startswith("idle") else 1e12)
+    # Only the active session is currently held in memory.
+    db.get_branch("active")
+    with db._lock:
+        db._sessions.pop("idle1", None)
+        db._sessions.pop("idle2", None)
+
+    monkeypatch.setattr(session_watcher, "_target_root", lambda _sid: memory_root)
+    monkeypatch.setattr(
+        session_watcher, "load_state",
+        lambda: {"version": 1, "processed": {}, "sessions": {}, "workspaces": {}, "credentials": {}},
+    )
+    monkeypatch.setattr(session_watcher, "_save_state", lambda _s: None)
+    monkeypatch.setattr(session_watcher, "_save_state_safely", lambda _s: None)
+    monkeypatch.setattr(session_watcher, "_process_session", lambda *_a, **_kw: None)
+
+    try:
+        session_watcher._scan_locked(db, idle_minutes=1, inter_session_pause=0.0)
+        with db._lock:
+            assert "active" in db._sessions
+            assert "idle1" not in db._sessions
+            assert "idle2" not in db._sessions
+    finally:
+        _close_store(db)

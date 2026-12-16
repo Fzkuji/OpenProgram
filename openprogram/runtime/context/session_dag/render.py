@@ -42,6 +42,7 @@ provider's cached prefix still matches when the next turn starts:
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
@@ -98,7 +99,8 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                         reasoning_for: Any = None,
                         audience: str = "own_prompt",
                         latest_media: Any = _WHOLE_READ,
-                        pinned_media_ids: "Iterable[str]" = ()) -> list:
+                        pinned_media_ids: "Iterable[str]" = (),
+                        _result_text_cache: "dict[str, str] | None" = None) -> list:
     """Translate ``read_ids`` into a pi-ai message list.
 
     Pure read path: it never writes. An over-cap node was already spilled
@@ -166,7 +168,12 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         """Rendered text of a code node's result: the text the turn sent.
         Old results are never shortened here; only compaction replaces
         them (``docs/reference/design/context/overview.html``)."""
-        return _elide(_format_result(node.output), node)
+        if _result_text_cache is not None and node.id in _result_text_cache:
+            return _result_text_cache[node.id]
+        rendered_text = _elide(_format_result(node.output), node)
+        if _result_text_cache is not None:
+            _result_text_cache[node.id] = rendered_text
+        return rendered_text
 
     def _tool_call(node: Call) -> ToolCall:
         return ToolCall(id=(node.metadata or {})["tool_call_id"], name=node.name or "",
@@ -221,7 +228,9 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         latest_media = latest_media_id(graph, read_ids)
     pinned_set = frozenset(pinned_media_ids) if pinned_media_ids else frozenset()
 
-    for nid in read_ids:
+    for idx, nid in enumerate(read_ids):
+        if idx and (idx & 63) == 0:
+            time.sleep(0)
         node = graph.nodes.get(nid)
         if node is None:
             continue
@@ -460,7 +469,9 @@ def _model_calls_by_reply(graph: Graph, read_ids: list[str]) -> "dict[str, dict[
     and this render sends as ToolCalls (not hidden, not run by the provider,
     not imported from another agent)."""
     calls: dict[str, dict[str, Call]] = {}
-    for nid in read_ids:
+    for idx, nid in enumerate(read_ids):
+        if idx and (idx & 63) == 0:
+            time.sleep(0)
         node = graph.nodes.get(nid)
         if node is None or not node.is_code() or not node.caller:
             continue

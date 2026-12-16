@@ -223,6 +223,7 @@ class StorageOperations:
                     shared._node_caller,
                 )
                 session_log.mark_synced(fingerprint)
+                session_log.release_fold_cache()
             with self._lock:
                 # New key lands at the MRU (end) of the OrderedDict.
                 self._sessions[session_id] = (session_log, idx)
@@ -286,6 +287,7 @@ class StorageOperations:
                 shared._node_caller,
             )
             session_log.mark_synced(fingerprint)
+            session_log.release_fold_cache()
             return True
 
 

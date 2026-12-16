@@ -2054,3 +2054,44 @@ test("embedded PiP scales its fixed page without recreating the iframe", async (
     host.remove();
   }
 });
+
+test("docked preview settles with zero idle rAF loop and updates on column scroll", async () => {
+  globalThis.livePipTest = true;
+  const decode = window.HTMLImageElement.prototype.decode;
+  window.HTMLImageElement.prototype.decode = async () => {};
+  const column = document.createElement("div");
+  column.className = "dag-side-column";
+  const slot = document.createElement("div");
+  slot.setAttribute("data-pip-dock", "");
+  column.append(slot);
+  document.body.append(column);
+  let slotTop = 60;
+  column.getBoundingClientRect = () => box(800, 40, 300, 700);
+  slot.getBoundingClientRect = () => box(810, slotTop, 280, 186);
+  try {
+    await withShell(async ({ host }) => {
+      await act(async () => useWebTabPip.setState({ docked: true, dockSlot: slot }));
+      await act(async () => { flushObservers(); flushRaf(); await relayout(); });
+      const pip = host.querySelector('[data-pip="true"]');
+      assert.equal(pip.getAttribute("data-pip-docked"), "true");
+      assert.equal(pip.style.top, "60px");
+      for (let i = 0; i < 4; i += 1) {
+        await act(async () => { flushRaf(); });
+      }
+      assert.equal(rafQueue.size, 0, "docked preview must not spin an idle rAF loop");
+
+      slotTop = 120;
+      await act(async () => {
+        column.dispatchEvent(new window.Event("scroll"));
+        flushRaf();
+      });
+      assert.equal(pip.style.top, "120px", "column scroll schedules a single frame update");
+      assert.equal(rafQueue.size, 0, "scroll update settles cleanly after one frame");
+    }, { capture: async () => "data:image/png;base64,FRAME" });
+  } finally {
+    useWebTabPip.setState({ dockSlot: null });
+    column.remove();
+    globalThis.livePipTest = false;
+    window.HTMLImageElement.prototype.decode = decode;
+  }
+});

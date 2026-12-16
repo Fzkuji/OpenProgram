@@ -117,8 +117,10 @@ assert.equal(preload("linux").has("resize"), false);
 for (const invalid of [NaN, 0, -1, Infinity]) {
   zoom = invalid;
   resize();
-  assert.deepEqual(positions.pop(), { x: 13, y: 12 });
 }
+assert.deepEqual(positions, [{ x: 13, y: 12 }],
+  "repeated macOS resizes at the same effective zoom do not re-call setWindowButtonPosition");
+positions.length = 0;
 zoom = 0.25;
 resize();
 assert.deepEqual(positions.pop(), { x: 1, y: 0 });

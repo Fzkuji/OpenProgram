@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
@@ -205,7 +206,9 @@ def _parent_thread(source: object) -> Optional[str]:
 
 
 def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bool) -> None:
-    for line in lines:
+    for idx, line in enumerate(lines, 1):
+        if (idx & 255) == 0:
+            time.sleep(0)
         if not any(m in line for m in _MARKERS):
             if state.get("prompt") or b'"user"' not in line:
                 continue

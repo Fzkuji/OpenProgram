@@ -1394,17 +1394,11 @@ def _direct_calls(
     return sorted(targets), warnings
 
 
-def _analysis_nodes(
+@request_memo
+def _analysis_nodes_cached(
     path: Path, entry_name: str | None = None,
-) -> tuple[list[ast.AST], list[ast.Module], set[str]]:
-    """Return one entry's reachable local functions and parsed modules.
-
-    ``entry_name`` is a function, a method declared as an entry, or any
-    other top-level name a caller reached: a class (all of its methods
-    run once it is constructed), a module-level value (its initialiser)
-    or a submodule of a package (its whole source). Only a name none of
-    these define is ``entry_not_resolved``.
-    """
+) -> tuple[tuple[ast.AST, ...], tuple[ast.Module, ...], frozenset[str]]:
+    """Cached implementation of :func:`_analysis_nodes` scoped to one request."""
     trees: list[ast.Module] = []
     tree_sources: list[Path] = []
     warnings: set[str] = set()
@@ -1423,8 +1417,8 @@ def _analysis_nodes(
             continue
 
     if not entry_name:
-        return list(trees), trees, warnings
-    from ...function_catalog import _program_source_entries
+        return tuple(trees), tuple(trees), frozenset(warnings)
+    from ...function_catalog import _program_tree_entries
     functions = {}
     owners = {}
     classes: dict[str, ast.ClassDef] = {}
@@ -1446,7 +1440,7 @@ def _analysis_nodes(
                         values.setdefault(target.id, item)
             elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                 values.setdefault(item.target.id, item)
-        declared = _program_source_entries(ast.unparse(tree))
+        declared = _program_tree_entries(tree)
         declaration = declared.get(entry_name)
         if declaration:
             owner = declaration["owner"]
@@ -1470,7 +1464,7 @@ def _analysis_nodes(
         ]
     if not starts:
         warnings.add("entry_not_resolved")
-        return [], trees, warnings
+        return (), tuple(trees), frozenset(warnings)
     reachable: list[ast.AST] = []
     pending = deque(starts)
     seen: set[int] = set()
@@ -1491,7 +1485,22 @@ def _analysis_nodes(
             helper = functions.get(name) if name else None
             if helper is not None and id(helper) not in seen:
                 pending.append(helper)
-    return reachable, trees, warnings
+    return tuple(reachable), tuple(trees), frozenset(warnings)
+
+
+def _analysis_nodes(
+    path: Path, entry_name: str | None = None,
+) -> tuple[list[ast.AST], list[ast.Module], set[str]]:
+    """Return one entry's reachable local functions and parsed modules.
+
+    ``entry_name`` is a function, a method declared as an entry, or any
+    other top-level name a caller reached: a class (all of its methods
+    run once it is constructed), a module-level value (its initialiser)
+    or a submodule of a package (its whole source). Only a name none of
+    these define is ``entry_not_resolved``.
+    """
+    reachable, trees, warnings = _analysis_nodes_cached(path, entry_name)
+    return list(reachable), list(trees), set(warnings)
 
 
 def _called_import_modules(
@@ -1500,6 +1509,19 @@ def _called_import_modules(
     """Return imported call targets reachable from one Agentic entry."""
     nodes, trees, warnings = _analysis_nodes(path, entry_name)
     aliases: dict[str, str] = {}
+    resolved_package: list[str | None] = []
+
+    def source_package() -> str | None:
+        if not resolved_package:
+            relative = _catalog_relative(path.resolve())
+            source_module = _module_prefix(relative.as_posix()) if relative is not None else None
+            if source_module is None:
+                resolved_package.append(None)
+            elif path.is_dir() or path.name == "__init__.py":
+                resolved_package.append(source_module)
+            else:
+                resolved_package.append(source_module.rpartition(".")[0])
+        return resolved_package[0]
 
     def record_import(node: ast.AST) -> None:
         if isinstance(node, ast.Import):
@@ -1512,17 +1534,9 @@ def _called_import_modules(
         module = node.module or ""
         if node.level:
             try:
-                relative = _catalog_relative(path.resolve())
-                source_module = (
-                    _module_prefix(relative.as_posix()) if relative is not None else None
-                )
-                if source_module is None:
+                package = source_package()
+                if package is None:
                     return
-                package = (
-                    source_module
-                    if path.is_dir() or path.name == "__init__.py"
-                    else source_module.rpartition(".")[0]
-                )
                 module = importlib.util.resolve_name(
                     "." * node.level + module, package,
                 )

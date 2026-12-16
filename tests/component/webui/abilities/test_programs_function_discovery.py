@@ -297,3 +297,50 @@ def test_multi_entry_call_graph_scopes_imports_to_selected_function(
         ),
     }
     assert beta["edges"] == []
+
+
+def test_program_logic_avoids_ast_unparse_and_memoizes_analysis_nodes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import ast
+    from openprogram.interfaces.server.routes.catalog import programs as programs_routes
+    from openprogram.interfaces.server.routes.catalog.programs_cache import CatalogCache
+
+    app_file = tmp_path / "memo_app.py"
+    app_file.write_text(
+        "from openprogram import Agent\n"
+        "class DemoAgent(Agent):\n"
+        "    def run(self, x: str) -> str:\n"
+        "        return x\n"
+        "run = DemoAgent().run\n",
+        encoding="utf-8",
+    )
+    entities = {"tools/planning/memo_app": app_file}
+    monkeypatch.setattr(programs_routes, "_inside_programs", lambda _path: True)
+    monkeypatch.setattr(programs_routes, "_entity_paths", lambda: entities)
+    monkeypatch.setattr(programs_routes, "_application_of", lambda _rel: None)
+    monkeypatch.setattr(programs_routes, "_application_agent_entries", lambda _rel: [])
+    monkeypatch.setattr(programs_routes, "_registered_agent_methods", lambda: {})
+    monkeypatch.setattr(programs_routes, "_analysis_entry_name", lambda _rel: "run")
+    monkeypatch.setattr(
+        ast, "unparse",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("ast.unparse must not run on logic scan")),
+    )
+
+    real_python_sources = programs_routes._python_sources
+    source_scans = 0
+
+    def counted_python_sources(path: Path):
+        nonlocal source_scans
+        source_scans += 1
+        return real_python_sources(path)
+
+    monkeypatch.setattr(programs_routes, "_python_sources", counted_python_sources)
+    cache = CatalogCache()
+    result = cache.get("logic", "tools/planning/memo_app", "", lambda: ("k",), programs_routes._program_logic)
+    assert result["root"] == "tools/planning/memo_app"
+    # _package_symbol_index() scans once via _toplevel_names(), and _analysis_nodes_cached()
+    # memoizes across its 3 callers (_called_import_modules, _direct_calls, _called_agentic_primitives)
+    # -> 2 wrapper entries total instead of 4.
+    assert source_scans == 2

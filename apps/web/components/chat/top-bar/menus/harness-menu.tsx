@@ -74,6 +74,8 @@ export interface HarnessState {
   model?: string;
 }
 
+const liveRefreshedLocalHarnesses = new Set<string>();
+
 /** The pane's harness. `read` asks the conversation's machine for its
  *  harnesses (a menu opening, or a harness in use whose models are named). */
 export function useHarness(read = false): HarnessState {
@@ -84,22 +86,29 @@ export function useHarness(read = false): HarnessState {
   });
   const chat = useSessionAgentSettings().chat;
   const harness = chat?.harness ?? harnessOf(chat?.provider);
-  const { data } = useQuery({
+  const cached = machineId ? undefined : readCachedLocalHarnesses();
+  const { data, refetch } = useQuery({
     queryKey: harnessQueryKey(machineId),
     queryFn: async () => {
       const rows = await listHarnesses(sessionId);
-      if (!machineId) writeCachedLocalHarnesses(rows);
+      if (!machineId) {
+        writeCachedLocalHarnesses(rows);
+        liveRefreshedLocalHarnesses.add("");
+      }
       return rows;
     },
-    ...(machineId
+    ...(machineId || !cached
       ? {}
-      : {
-          initialData: () => readCachedLocalHarnesses(),
-          initialDataUpdatedAt: 0,
-        }),
+      : { initialData: cached }),
     enabled: read || !!harness,
     staleTime: 5 * 60_000,
   });
+  useEffect(() => {
+    if (!read || machineId || !cached) return;
+    if (liveRefreshedLocalHarnesses.has("")) return;
+    liveRefreshedLocalHarnesses.add("");
+    void refetch();
+  }, [read, machineId, cached, refetch]);
   return {
     harness: harness ?? null,
     agent: chat?.harness_agent ?? null,

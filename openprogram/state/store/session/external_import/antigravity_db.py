@@ -33,11 +33,12 @@ What a conversation is called and where it was started are its row of
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass, replace
 import json
 import sqlite3
 import sys
 import threading
-from dataclasses import dataclass
+import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 from urllib.parse import unquote, urlparse
@@ -47,7 +48,11 @@ class Unreadable(ValueError):
     """A protobuf message that cannot be read."""
 
 
-def _varint(b: bytes, i: int) -> tuple[int, int]:
+def _varint(b: bytes | memoryview, i: int) -> tuple[int, int]:
+    if i < len(b):
+        first = b[i]
+        if first < 0x80:
+            return first, i + 1
     value = shift = 0
     while True:
         if i >= len(b) or shift > 63:
@@ -58,6 +63,41 @@ def _varint(b: bytes, i: int) -> tuple[int, int]:
         if not byte & 0x80:
             return value, i
         shift += 7
+
+
+def _iter_wanted(
+    b: bytes | memoryview, wanted: frozenset[int],
+) -> Iterator[tuple[int, int, Optional[memoryview]]]:
+    """Yield only fields whose field number is in ``wanted``, skipping all other payloads without copying."""
+    mv = b if isinstance(b, memoryview) else memoryview(b)
+    n = len(mv)
+    i = 0
+    while i < n:
+        tag, i = _varint(mv, i)
+        num, kind = tag >> 3, tag & 7
+        if num == 0:
+            raise Unreadable("field number 0")
+        if kind == 0:
+            value, i = _varint(mv, i)
+            if num in wanted:
+                yield num, value, None
+        elif kind == 1:
+            if i + 8 > n:
+                raise Unreadable("a fixed64 runs past the message")
+            i += 8
+        elif kind == 2:
+            size, i = _varint(mv, i)
+            if size > n - i:
+                raise Unreadable("a field runs past the message")
+            if num in wanted:
+                yield num, 0, mv[i:i + size]
+            i += size
+        elif kind == 5:
+            if i + 4 > n:
+                raise Unreadable("a fixed32 runs past the message")
+            i += 4
+        else:
+            raise Unreadable(f"wire type {kind}")
 
 
 def fields(b: bytes) -> Iterator[tuple[int, int, Optional[bytes]]]:
@@ -102,14 +142,30 @@ def _all(b: bytes) -> list[tuple[int, int, Optional[bytes]]]:
     return out
 
 
-def timestamp(b: bytes) -> Optional[float]:
+_TIMESTAMP_FIELDS = frozenset({1, 2})
+_GEN_OUTER_FIELDS = frozenset({1})
+_GEN_INNER_ALL = frozenset({19, 20, 21, 22})
+_GEN_INNER_MODEL = frozenset({19, 21, 22})
+_GEN_INNER_STEP = frozenset({20})
+_KV_FIELDS = frozenset({1, 2})
+_STEP_GEN_OUTER = frozenset({20})
+_STEP_GEN_INNER = frozenset({3})
+_STEP_CALL_OUTER = frozenset({1, 9, 20})
+_USAGE_FIELDS = frozenset({2, 3, 4, 5, 11})
+_GIL_YIELD_INTERVAL = 16
+
+
+def timestamp(b: bytes | memoryview) -> Optional[float]:
     """A google.protobuf.Timestamp in seconds, None when it has no seconds."""
     sec = nanos = 0
-    for num, value, data in _all(b):
-        if data is None and num == 1:
-            sec = value
-        elif data is None and num == 2:
-            nanos = value
+    try:
+        for num, value, data in _iter_wanted(b, _TIMESTAMP_FIELDS):
+            if data is None and num == 1:
+                sec = value
+            elif data is None and num == 2:
+                nanos = value
+    except Unreadable:
+        pass
     if sec == 0 or sec > 1 << 40 or nanos >= 1_000_000_000:
         return None
     return sec + nanos / 1e9
@@ -125,15 +181,72 @@ def gemini_deployment(model: str) -> str:
     return model
 
 
-def generator_model(b: bytes) -> str:
+def _decode_last_step_index(entry: memoryview) -> Optional[int]:
+    key = value = ""
+    try:
+        for k, _, d in _iter_wanted(entry, _KV_FIELDS):
+            if d is not None and k == 1:
+                key = bytes(d).decode("utf-8", "replace")
+            elif d is not None and k == 2:
+                value = bytes(d).decode("utf-8", "replace")
+    except Unreadable:
+        pass
+    if key == "last_step_index":
+        try:
+            index = int(value.strip())
+        except ValueError:
+            return None
+        if index >= 0:
+            return index + 1
+    return None
+
+
+def _generator_info(b: bytes | memoryview) -> tuple[str, Optional[int]]:
+    """Extract both generator model and ``last_step_index + 1`` in one zero-copy pass."""
+    named: dict[int, str] = {}
+    step: Optional[int] = None
+    try:
+        for num, _, data in _iter_wanted(b, _GEN_OUTER_FIELDS):
+            if num != 1 or data is None:
+                continue
+            try:
+                for n, _, d in _iter_wanted(data, _GEN_INNER_ALL):
+                    if d is None:
+                        continue
+                    if n in _GEN_INNER_MODEL:
+                        named[n] = bytes(d).decode("utf-8", "replace").strip()
+                    elif n == 20:
+                        parsed = _decode_last_step_index(d)
+                        if parsed is not None:
+                            step = parsed
+            except Unreadable:
+                pass
+    except Unreadable:
+        pass
+    model = ""
+    for n in (19, 21, 22):
+        candidate = named.get(n) or ""
+        if candidate and len(candidate) <= 200:
+            model = gemini_deployment(candidate)
+            break
+    return model, step
+
+
+def generator_model(b: bytes | memoryview) -> str:
     """The model a generator's message names: its field 1.19, else 21, else 22."""
     named: dict[int, str] = {}
-    for num, _, data in _all(b):
-        if num != 1 or data is None:
-            continue
-        for n, _, d in _all(data):
-            if d is not None and n in (19, 21, 22):
-                named[n] = d.decode("utf-8", "replace").strip()
+    try:
+        for num, _, data in _iter_wanted(b, _GEN_OUTER_FIELDS):
+            if num != 1 or data is None:
+                continue
+            try:
+                for n, _, d in _iter_wanted(data, _GEN_INNER_MODEL):
+                    if d is not None:
+                        named[n] = bytes(d).decode("utf-8", "replace").strip()
+            except Unreadable:
+                pass
+    except Unreadable:
+        pass
     for n in (19, 21, 22):
         model = named.get(n) or ""
         if model and len(model) <= 200:
@@ -141,41 +254,39 @@ def generator_model(b: bytes) -> str:
     return ""
 
 
-def generator_step(b: bytes) -> Optional[int]:
+def generator_step(b: bytes | memoryview) -> Optional[int]:
     """The step a generator answered: its ``last_step_index`` n, in field 1.20, is step n+1."""
     step = None
-    for num, _, data in _all(b):
-        if num != 1 or data is None:
-            continue
-        for n, _, entry in _all(data):
-            if n != 20 or entry is None:
+    try:
+        for num, _, data in _iter_wanted(b, _GEN_OUTER_FIELDS):
+            if num != 1 or data is None:
                 continue
-            key = value = ""
-            for k, _, d in _all(entry):
-                if d is not None and k == 1:
-                    key = d.decode("utf-8", "replace")
-                elif d is not None and k == 2:
-                    value = d.decode("utf-8", "replace")
-            if key == "last_step_index":
-                try:
-                    index = int(value.strip())
-                except ValueError:
-                    continue
-                if index >= 0:
-                    step = index + 1
+            try:
+                for n, _, entry in _iter_wanted(data, _GEN_INNER_STEP):
+                    if n == 20 and entry is not None:
+                        parsed = _decode_last_step_index(entry)
+                        if parsed is not None:
+                            step = parsed
+            except Unreadable:
+                pass
+    except Unreadable:
+        pass
     return step
 
 
-def _generator_of(b: bytes) -> Optional[int]:
+def _generator_of(b: bytes | memoryview) -> Optional[int]:
     """The generator a step's metadata places it at (field 20.3, 0 when left out); None
     when the metadata cannot be read."""
     gen = 0
     try:
-        for num, _, data in fields(b):
+        for num, _, data in _iter_wanted(b, _STEP_GEN_OUTER):
             if num == 20 and data is not None:
-                for n, value, d in _all(data):
-                    if n == 3 and d is None:
-                        gen = value
+                try:
+                    for n, value, d in _iter_wanted(data, _STEP_GEN_INNER):
+                        if n == 3 and d is None:
+                            gen = value
+                except Unreadable:
+                    pass
     except Unreadable:
         return None
     return gen
@@ -191,9 +302,11 @@ def _connect(path: Path) -> Optional[sqlite3.Connection]:
 
 
 _STEP_MODELS_CACHE_MAX = 256
+_APP_CALLS_CACHE_MAX = 256
 _SUMMARIES_CACHE_MAX = 32
 _cache_lock = threading.Lock()
 _step_models_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[int, str]] = OrderedDict()
+_app_calls_cache: OrderedDict[tuple[str, int, int, int, int, int, int], tuple[Call, ...]] = OrderedDict()
 _summaries_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[str, dict[str, Any]]] = OrderedDict()
 _archived_cache: OrderedDict[tuple[str, int, int, int, int, int, int], set[str]] = OrderedDict()
 
@@ -202,6 +315,7 @@ def clear_caches() -> None:
     """Drop cached SQLite snapshots (used for test isolation)."""
     with _cache_lock:
         _step_models_cache.clear()
+        _app_calls_cache.clear()
         _summaries_cache.clear()
         _archived_cache.clear()
 
@@ -256,18 +370,20 @@ def step_models(path: Path) -> dict[int, str]:
     ok = False
     try:
         gens: dict[int, str] = {}
-        for idx, data in con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"):
-            model = generator_model(bytes(data))
-            if not model:
-                continue
-            gens[int(idx)] = model
-            step = generator_step(bytes(data))
-            if step is not None:
-                out[step] = model
-        for idx, meta in con.execute("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL"):
-            gen = _generator_of(bytes(meta))
+        for row_idx, (idx, data) in enumerate(con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"), 1):
+            model, step = _generator_info(memoryview(data))
+            if model:
+                gens[int(idx)] = model
+                if step is not None:
+                    out[step] = model
+            if row_idx % _GIL_YIELD_INTERVAL == 0:
+                time.sleep(0)
+        for row_idx, (idx, meta) in enumerate(con.execute("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL"), 1):
+            gen = _generator_of(memoryview(meta))
             if gen is not None and gen in gens:
                 out[int(idx)] = gens[gen]
+            if row_idx % _GIL_YIELD_INTERVAL == 0:
+                time.sleep(0)
         ok = True
     except sqlite3.Error:
         return out
@@ -291,26 +407,29 @@ class Call:
     response: str = ""
 
 
-def step_call(b: bytes) -> Optional[tuple[Call, int]]:
+def step_call(b: bytes | memoryview) -> Optional[tuple[Call, int]]:
     """A step's model call and its generator, when the step is a model's call with tokens
     and a time (magpie ``agAppStep``)."""
     at = None
     usage = None
     gen = 0
     try:
-        for num, _, data in fields(b):
+        for num, _, data in _iter_wanted(b, _STEP_CALL_OUTER):
             if num == 1 and data is not None:
                 at = timestamp(data)
             elif num == 9:
                 usage = data
             elif num == 20 and data is not None:
-                for n, value, d in _all(data):
-                    if n == 3 and d is None:
-                        gen = value
+                try:
+                    for n, value, d in _iter_wanted(data, _STEP_GEN_INNER):
+                        if n == 3 and d is None:
+                            gen = value
+                except Unreadable:
+                    pass
         if usage is None or at is None:
             return None
         call = Call(step=0, at=at, model="")
-        for num, value, data in fields(usage):
+        for num, value, data in _iter_wanted(usage, _USAGE_FIELDS):
             if data is None:
                 if num == 2:
                     call.input = value
@@ -321,7 +440,7 @@ def step_call(b: bytes) -> Optional[tuple[Call, int]]:
                 elif num == 5:
                     call.cache_read = value
             elif num == 11:
-                call.response = data.decode("utf-8", "replace")
+                call.response = bytes(data).decode("utf-8", "replace")
     except Unreadable:
         return None
     if not (call.input or call.output or call.cache_write or call.cache_read):
@@ -333,6 +452,10 @@ def app_calls(path: Path) -> Optional[list[Call]]:
     """A conversation's model calls in step order, read in one snapshot; None when the
     database cannot be read (magpie ``antigravityRead``). Two steps of one response id are
     that response's one call, at its later step."""
+    key = _db_stat_key(path)
+    hit = _lru_get(_app_calls_cache, key)
+    if hit is not None:
+        return [replace(c) for c in hit]
     con = _connect(path)
     if con is None:
         return None
@@ -340,16 +463,20 @@ def app_calls(path: Path) -> Optional[list[Call]]:
         con.execute("BEGIN")
         models: dict[int, str] = {}
         try:
-            for idx, data in con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"):
-                model = generator_model(bytes(data))
+            for row_idx, (idx, data) in enumerate(con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"), 1):
+                model = generator_model(memoryview(data))
                 if model:
                     models[int(idx)] = model
+                if row_idx % _GIL_YIELD_INTERVAL == 0:
+                    time.sleep(0)
         except sqlite3.Error:
             pass
         out: list[Call] = []
         by_response: dict[str, int] = {}
-        for idx, meta in con.execute("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx"):
-            found = step_call(bytes(meta))
+        for row_idx, (idx, meta) in enumerate(con.execute("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx"), 1):
+            found = step_call(memoryview(meta))
+            if row_idx % _GIL_YIELD_INTERVAL == 0:
+                time.sleep(0)
             if found is None:
                 continue
             call, gen = found
@@ -360,6 +487,7 @@ def app_calls(path: Path) -> Optional[list[Call]]:
             if call.response:
                 by_response[call.response] = len(out)
             out.append(call)
+        _lru_put(_app_calls_cache, key, tuple(replace(c) for c in out), _APP_CALLS_CACHE_MAX)
         return out
     except sqlite3.Error:
         return None
@@ -426,7 +554,9 @@ def summaries(home: Path) -> dict[str, dict[str, Any]]:
     finally:
         con.close()
     found = {}
-    for cid, title, preview, uris, modified, parent, agent in rows:
+    for row_idx, (cid, title, preview, uris, modified, parent, agent) in enumerate(rows, 1):
+        if row_idx % 64 == 0:
+            time.sleep(0)
         if not cid:
             continue
         found[str(cid)] = {"title": str(title or ""), "preview": str(preview or ""), "cwd": first_folder(uris),

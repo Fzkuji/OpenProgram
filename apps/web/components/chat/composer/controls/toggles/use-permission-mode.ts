@@ -14,6 +14,7 @@ import {
 import { branchTarget } from "@/lib/agents/branch-target";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionScope } from "@/lib/session-store/session-scope";
+import { useSessionStore } from "@/lib/session-store";
 import { permissionSnapshotPatch } from "@/lib/session-store/permission-state";
 import {
   clearSeededPermissionLoaded,
@@ -241,6 +242,7 @@ export function usePermissionMode(): PermissionModeHook {
   // Bound to this composer subtree's session scope.
   const settings = useBoundComposerSettings();
   const sid = useSessionScope((s) => s.sid);
+  const readStatus = useSessionStore((s) => (sid ? s.transcriptReadStatus[sid] : undefined));
   const branchId = settings.active_branch_id ?? null;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -308,6 +310,9 @@ export function usePermissionMode(): PermissionModeHook {
     const cachedPreset = getAntigravityPreset();
     if (isAntigravity) setExternalPreset(cachedPreset);
     if (!sid) return () => { active = false; };
+    if (readStatus === "loading") {
+      return () => { active = false; };
+    }
     if (
       isSessionPermissionSeeded(sid, branchId)
       && settingsRef.current.permission_version !== undefined
@@ -330,7 +335,7 @@ export function usePermissionMode(): PermissionModeHook {
       }
     });
     return () => { active = false; };
-  }, [sid, branchId, isAntigravity, apply, applyPreset]);
+  }, [sid, branchId, isAntigravity, readStatus, apply, applyPreset]);
   const refresh = useCallback(() => {
     if (!isAntigravity || pending) return;
     const operationGeneration = generation.current;

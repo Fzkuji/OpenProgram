@@ -114,3 +114,33 @@ def test_a_lock_left_held_by_an_ended_loop_does_not_stop_the_next_app():
 
     asyncio.run(left_held())
     asyncio.run(asyncio.wait_for(lan_listener.stop(None), timeout=5))
+
+
+def test_same_wifi_reuses_primary_wildcard_bind_without_duplicate_socket(wifi):
+    class _WildcardAuth(_Auth):
+        def __init__(self, port: int):
+            super().__init__(port)
+            self.bind_host = "0.0.0.0"
+            self.effective_origins = {"http://192.168.1.20:18100"}
+
+    async def scenario():
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        try:
+            port = holder.getsockname()[1]
+            auth = _WildcardAuth(port)
+            lan_listener.remember(True)
+            origin = await lan_listener.apply(auth, wifi)
+            assert origin == f"http://127.0.0.1:{port}"
+            assert origin in auth.effective_origins
+            assert lan_listener.origin() == origin
+            lan_listener.remember(False)
+            assert await lan_listener.apply(auth) == ""
+            assert origin not in auth.effective_origins
+            assert "http://192.168.1.20:18100" in auth.effective_origins
+        finally:
+            holder.close()
+            await lan_listener.stop(None)
+
+    asyncio.run(scenario())

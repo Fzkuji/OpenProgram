@@ -191,4 +191,251 @@ assert.equal(
     "development instances and a pointed-at server are left alone");
 }
 
-console.log("worker recovery checks passed");
+// Production main.js cache invalidation, restart gating, recovery probe safety,
+// Windows maximized reveal deferral, and one-shot snapshot consumption.
+async function checkMainAuthCacheAndRecovery() {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const mainSource = fs.readFileSync(require.resolve("../../main.js"), "utf8");
+
+  // 1. Verify resolveWorkerStartUrl, owner-auth:refresh, and runWindowRecoveryProbe in VM.
+  const startUrlSection = mainSource.slice(
+    mainSource.indexOf("let portHeldBy = null;"),
+    mainSource.indexOf("// The worker moved this account's port"),
+  );
+  const ownerAuthSection = mainSource.slice(
+    mainSource.indexOf("function registerOwnerAuthIpc()"),
+    mainSource.indexOf("function fetchDiagnosticsWithAuth("),
+  );
+  const versionRestartSection = mainSource.slice(
+    mainSource.indexOf("// While a worker from another version"),
+    mainSource.indexOf("let permissionRestartChecked = false;"),
+  );
+  const recoveryProbeSection = mainSource.slice(
+    mainSource.indexOf("async function runWindowRecoveryProbe(ctx)"),
+    mainSource.indexOf("function startWindowRecovery(ctx"),
+  );
+
+  let currentToken = "old_" + "a".repeat(39);
+  let resolveSlowAuth = null;
+  let authCallCount = 0;
+  let healthState = { healthy: true, listening: true, health: { version: "1.15.3" } };
+  let ipcHandler = null;
+  let spawnedActions = [];
+  let loadedUrls = [];
+  let throwOnReopen = false;
+
+  const ctx = vm.createContext({
+    URL,
+    Date,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+    process: { platform: "win32" },
+    HEALTH_URL: "http://127.0.0.1:18100/healthz",
+    START_URL: "http://127.0.0.1:18100/chat",
+    UI_ORIGIN: "http://127.0.0.1:18100",
+    RECOVERY_INTERVAL_MS: 250,
+    PORT_HELD_INTERVAL_MS: 5000,
+    WEB_PORT_CHOICE: { port: 18100, source: "default" },
+    webPort: { portIsFixed: () => false },
+    ipcMain: { handle: (_ch, fn) => { ipcHandler = fn; } },
+    ownerAuthTokenFromStartUrl: (url) => {
+      try {
+        const m = /^#token=([A-Za-z0-9_-]{43})$/.exec(new URL(url).hash);
+        return m ? m[1] : null;
+      } catch {
+        return null;
+      }
+    },
+    expectedWorkerVersion: () => "1.15.3",
+    runningWorkerVersion: async () => healthState.health?.version || null,
+    workerVersionAction,
+    recoveryCoordinator: createRecoveryCoordinator(),
+    spawnWorker: (action = "start") => {
+      spawnedActions.push(action);
+    },
+    followMovedWebPort: () => false,
+    probeLocalHealth: async () => healthState,
+    appInstallInProgress: () => false,
+    watchManagedRecovery: () => {},
+    showWaitPage: () => {},
+    isErrorPageUrl: (url) => String(url || "").startsWith("data:text/html"),
+    beginRecoveryProbe,
+    finishRecoveryProbe,
+    startRecoveryCycle,
+    applyPendingOpenSession: (_c, url) => url,
+    selfUpdateReopen: {
+      async resolveStartUrl(_c, url) {
+        if (throwOnReopen) throw new Error("reopen failed");
+        return url;
+      },
+    },
+    authenticatedStartUrl: async () => {
+      authCallCount += 1;
+      if (authCallCount === 1) {
+        return await new Promise((resolve) => { resolveSlowAuth = resolve; });
+      }
+      return `http://127.0.0.1:18100/chat#token=${currentToken}`;
+    },
+  });
+
+  vm.runInContext(
+    `${startUrlSection}\n${ownerAuthSection}\n${versionRestartSection}\n${recoveryProbeSection}`,
+    ctx,
+  );
+  ctx.registerOwnerAuthIpc();
+
+  // Case A: in-flight task started BEFORE fresh:true must NOT leak old token or poison cache.
+  const staleInFlight = ctx.resolveWorkerStartUrl();
+  const nextToken = "new_" + "b".repeat(39);
+  currentToken = nextToken;
+  const freshResult = await ctx.resolveWorkerStartUrl({ fresh: true });
+  assert.equal(freshResult, `http://127.0.0.1:18100/chat#token=${nextToken}`);
+  resolveSlowAuth(`http://127.0.0.1:18100/chat#token=${"old_" + "a".repeat(39)}`);
+  assert.equal(await staleInFlight, null, "pre-invalidation in-flight task must return null");
+  assert.equal(await ctx.resolveWorkerStartUrl(), `http://127.0.0.1:18100/chat#token=${nextToken}`,
+    "stale in-flight task must not overwrite newer cached URL");
+
+  // Case B: beginWorkerRestart() blocks owner-auth:refresh & runWindowRecoveryProbe from using dying worker.
+  ctx.beginWorkerRestart();
+  const refreshDuringRestart = await ipcHandler({
+    senderFrame: { url: "http://127.0.0.1:18100/chat" },
+  });
+  assert.equal(refreshDuringRestart, null, "owner-auth:refresh must return null while worker restart is settling");
+
+  const winState = createRecoveryState();
+  startRecoveryCycle(winState);
+  const probeWinCtx = {
+    id: "main",
+    recovery: winState,
+    win: {
+      isDestroyed: () => false,
+      webContents: { getURL: () => "data:text/html,waiting" },
+      loadURL: (url) => { loadedUrls.push(url); return Promise.resolve(); },
+    },
+  };
+  await ctx.runWindowRecoveryProbe(probeWinCtx);
+  assert.equal(loadedUrls.length, 0, "recovery probe must not load dying worker during restart");
+  assert.equal(winState.probeInFlight, false);
+
+  // Finish restart with a rotated token and verify fresh token is loaded.
+  const rotatedToken = "rot_" + "c".repeat(39);
+  currentToken = rotatedToken;
+  ctx.finishWorkerRestart();
+  winState.nextProbeAt = 0;
+  await ctx.runWindowRecoveryProbe(probeWinCtx);
+  assert.deepEqual(loadedUrls, [`http://127.0.0.1:18100/chat#token=${rotatedToken}`]);
+  assert.equal(
+    await ipcHandler({ senderFrame: { url: "http://127.0.0.1:18100/chat" } }),
+    rotatedToken,
+  );
+
+  // Case C: exception inside runWindowRecoveryProbe must always reset probeInFlight=false.
+  const errState = createRecoveryState();
+  startRecoveryCycle(errState);
+  throwOnReopen = true;
+  await assert.rejects(() => ctx.runWindowRecoveryProbe({
+    id: "main",
+    recovery: errState,
+    win: {
+      isDestroyed: () => false,
+      webContents: { getURL: () => "data:text/html,waiting" },
+      loadURL: () => Promise.resolve(),
+    },
+  }), /reopen failed/);
+  assert.equal(errState.probeInFlight, false, "probeInFlight must reset even when probe throws");
+
+  // 2. Verify Windows maximized reveal is deferred until ready-to-show in createWindow().
+  const createWinEntry = mainSource.slice(
+    mainSource.indexOf("async function createWindow(options"),
+    mainSource.indexOf("// Electron renders file://"),
+  );
+  class WinMock extends EventEmitter {
+    constructor() {
+      super();
+      this.id = 1;
+      this.calls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        getURL: () => "",
+        stop() {},
+      });
+    }
+    setBounds(b) { this.calls.push(["setBounds", b]); }
+    maximize() { this.calls.push(["maximize"]); }
+    show() { this.calls.push(["show"]); }
+    loadURL(url) { this.calls.push(["loadURL", url]); return Promise.resolve(); }
+    isDestroyed() { return false; }
+  }
+  const winCalls = [];
+  const winCtx = vm.createContext({
+    BrowserWindow: WinMock, __dirname, path,
+    process: { ...process, platform: "win32" }, URL, setTimeout, clearTimeout,
+    loadWindowState: () => ({ isMaximized: true, displayWorkArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+    browserWindowOptionsForPlan: () => ({ width: 1000, height: 700 }),
+    browserWindowChromeOptions: require("../../main/windows/window-chrome").browserWindowChromeOptions,
+    applyNativeTitleBarChrome: () => {},
+    attachWindowStatePersistence: () => {},
+    applyRestoredChrome: (w, s) => { winCalls.push(["applyRestoredChrome", Boolean(s.isMaximized)]); w.maximize(); },
+    stateFile: () => "", currentDisplays: () => [], currentChrome: { bg: "#1e1e20" },
+    makeWindowContext: (id, win) => ({ id, win, recovery: createRecoveryState() }),
+    windows: new Map(), contextsByBrowserWindowId: new Map(), closeMainMenu: () => {},
+    tabTransfers: { windowClosing: () => {} }, cleanupWindowContext: () => {},
+    clearOwnedViews: () => {}, startWindowRecovery: () => {},
+    invalidateWorkerStartUrlCache: () => {},
+    resolveStartUrl: async () => "http://127.0.0.1:18100/chat#token=" + rotatedToken,
+    isErrorPageUrl: () => false, UI_ORIGIN: "http://127.0.0.1:18100",
+    updateSnapshot: null, forgetUpdateSnapshot: () => {},
+    systemAppearance: require("../../main/windows/system-appearance"),
+    nativeTheme: { shouldUseDarkColors: true },
+    startupTiming: { mark: () => {} },
+    firstWindowLoaded: () => {},
+    selfUpdateReopen: { resolveStartUrl: async (_c, url) => url, observeNavigation: () => {} },
+  });
+  vm.runInContext(createWinEntry, winCtx);
+  const created = await winCtx.createWindow();
+  assert.deepEqual(winCalls, [], "win32 must not maximize a hidden window before ready-to-show");
+  created.win.emit("ready-to-show");
+  assert.deepEqual(winCalls, [["applyRestoredChrome", true]]);
+  created.win.webContents.emit("did-finish-load");
+  created.win.emit("closed");
+
+  // 3. Verify readUpdateSnapshot() consumes the snapshot file on first read.
+  const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "op-snap-"));
+  try {
+    const snapSection = mainSource.slice(
+      mainSource.indexOf("const UPDATE_SNAPSHOT_MAX_AGE_MS"),
+      mainSource.indexOf("async function captureUpdateSnapshot()"),
+    );
+    const snapCtx = vm.createContext({
+      app: { getPath: () => snapDir },
+      fs,
+      path,
+      Date,
+    });
+    const snapPath = path.join(snapDir, "update-snapshot.jpg");
+    fs.writeFileSync(snapPath, Buffer.from("fakejpeg"));
+    vm.runInContext(snapSection, snapCtx);
+    const firstSnap = snapCtx.readUpdateSnapshot();
+    assert.match(firstSnap, /^data:image\/jpeg;base64,/);
+    // Allow async fs.rm callback to finish
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fs.existsSync(snapPath), false, "snapshot file must be consumed once on read");
+  } finally {
+    fs.rmSync(snapDir, { recursive: true, force: true });
+  }
+}
+
+checkMainAuthCacheAndRecovery().then(() => {
+  console.log("worker recovery checks passed");
+}).catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

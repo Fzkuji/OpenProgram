@@ -38,6 +38,59 @@ from openprogram.host.security import http_proxy
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
 #: the local network.
 _LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+_DOTTED_IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
+_VIRTUAL_ADAPTER_MARKERS = (
+    "vethernet",
+    "wsl",
+    "hyper-v",
+    "default switch",
+    "virtualbox",
+    "vbox",
+    "vmware",
+    "vmnet",
+    "docker",
+    "tailscale",
+    "wireguard",
+    "zerotier",
+    "openvpn",
+    "wintun",
+    "tap-",
+    "tap ",
+    "tun",
+    "clash",
+    "mihomo",
+    "sing-box",
+    "v2ray",
+    "shadowsocks",
+    "radmin",
+    "hamachi",
+    "npcap",
+    "bluetooth",
+    "teredo",
+    "isatap",
+    "loopback",
+    "km-test",
+    "virtual",
+    "vpn",
+    "tunnel",
+    "虚拟",
+    "蓝牙",
+    "环回",
+)
+_PHYSICAL_LAN_MARKERS = (
+    "wi-fi",
+    "wifi",
+    "wlan",
+    "wireless",
+    "无线",
+    "ethernet",
+    "以太网",
+    "local area connection",
+    "本地连接",
+)
+_FIREWALL_CACHE_TTL_S = 60.0
+_firewall_cache: dict[tuple[int, str], tuple[float, str | None]] = {}
+_firewall_cache_lock = threading.Lock()
 
 
 def _lan(text: str) -> bool:
@@ -48,36 +101,267 @@ def _lan(text: str) -> bool:
     return address.version == 4 and any(address in net for net in _LAN_NETWORKS)
 
 
-def lan_address() -> str:
-    """This computer's address on its local network, or "" when it has none.
+def _decode_windows_output(raw: bytes) -> str:
+    for encoding in ("utf-8", "oem", "mbcs"):
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", "replace")
 
-    The route a datagram would take picks the interface (nothing is sent);
-    when a tunnel holds that route, the addresses this computer's own name
-    resolves to locally (``<name>.local`` included) are asked instead.
+
+def _is_virtual_adapter(header: str) -> bool:
+    lowered = header.lower()
+    return any(marker in lowered for marker in _VIRTUAL_ADAPTER_MARKERS)
+
+
+def _is_physical_lan_adapter(header: str) -> bool:
+    if _is_virtual_adapter(header):
+        return False
+    lowered = header.lower()
+    return any(marker in lowered for marker in _PHYSICAL_LAN_MARKERS)
+
+
+def parse_windows_ipconfig_lan_candidates(text: str) -> tuple[list[str], set[str]]:
+    """Rank physical Windows LAN IPv4 addresses from ``ipconfig`` output.
+
+    Returns ``(ranked_lan_ips, virtual_or_tunnel_ips)`` so virtual adapters
+    (WSL ``vEthernet``, Hyper-V, VirtualBox, VMware, Docker, TUN/VPN) are
+    never selected ahead of real Wi-Fi/Ethernet adapters.
     """
+    adapters: list[tuple[str, str, bool]] = []
+    header = ""
+    current_ip: str | None = None
+    saw_mask = False
+    has_gateway = False
+
+    def _flush() -> None:
+        nonlocal current_ip, saw_mask, has_gateway
+        if header and current_ip and saw_mask:
+            adapters.append((header, current_ip, has_gateway))
+        current_ip = None
+        saw_mask = False
+        has_gateway = False
+
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            _flush()
+            header = line.strip().rstrip(":").strip()
+            continue
+        if not header:
+            continue
+        for value in _DOTTED_IPV4_RE.findall(line):
+            try:
+                addr = ipaddress.IPv4Address(value)
+            except ValueError:
+                continue
+            if value.startswith("255.") and current_ip is not None and not saw_mask:
+                saw_mask = True
+                continue
+            if saw_mask and current_ip is not None:
+                if not addr.is_unspecified and not value.startswith("255."):
+                    has_gateway = True
+                continue
+            if not addr.is_unspecified and not addr.is_link_local and not value.startswith("255."):
+                current_ip = value
+    _flush()
+
+    virtual_ips: set[str] = set()
+    tiers: tuple[list[str], list[str], list[str], list[str]] = ([], [], [], [])
+    for adapter_header, ip_text, gateway in adapters:
+        if _is_virtual_adapter(adapter_header):
+            virtual_ips.add(ip_text)
+            continue
+        if not _lan(ip_text):
+            continue
+        physical = _is_physical_lan_adapter(adapter_header)
+        if physical and gateway:
+            tier = 0
+        elif gateway:
+            tier = 1
+        elif physical:
+            tier = 2
+        else:
+            tier = 3
+        if ip_text not in tiers[tier]:
+            tiers[tier].append(ip_text)
+
+    ranked: list[str] = []
+    for bucket in tiers:
+        for ip_text in bucket:
+            if ip_text not in ranked:
+                ranked.append(ip_text)
+    return ranked, virtual_ips
+
+
+def _windows_ipconfig_text() -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        reply = subprocess.run(
+            ["ipconfig"],
+            capture_output=True,
+            timeout=5,
+            creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return _decode_windows_output(reply.stdout)
+
+
+def _socket_lan_candidates(*, include_hostname: bool = True) -> list[str]:
     candidates: list[str] = []
-    for probe in ("192.168.0.1", "10.0.0.1", "223.5.5.5", "114.114.114.114", "8.8.8.8"):
+    # Probe public/default-route destinations before private-range probes so a
+    # real Wi-Fi/Ethernet default route wins over secondary virtual/VPN subnets.
+    for probe in ("223.5.5.5", "114.114.114.114", "8.8.8.8", "192.168.0.1", "10.0.0.1"):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 sock.connect((probe, 9))
-                candidates.append(sock.getsockname()[0])
+                addr = sock.getsockname()[0]
+                if addr not in candidates:
+                    candidates.append(addr)
         except OSError:
             continue
-    try:
-        name = socket.gethostname()
-    except OSError:
-        name = ""
-    for host in (name, f"{name.split('.', 1)[0]}.local") if name else ():
+    if include_hostname:
         try:
-            candidates += [item[4][0] for item in socket.getaddrinfo(host, None, socket.AF_INET)]
-        except (OSError, UnicodeError):
-            continue
+            name = socket.gethostname()
+        except OSError:
+            name = ""
+        for host in (name, f"{name.split('.', 1)[0]}.local") if name else ():
+            try:
+                for item in socket.getaddrinfo(host, None, socket.AF_INET):
+                    addr = item[4][0]
+                    if addr not in candidates:
+                        candidates.append(addr)
+            except (OSError, UnicodeError):
+                continue
+    return candidates
+
+
+def lan_address() -> str:
+    """This computer's address on its local network, or "" when it has none.
+
+    On Windows, parses ``ipconfig`` adapter metadata first so virtual/tunnel
+    adapters (WSL ``vEthernet``, Hyper-V, VirtualBox, VMware, Docker, TUN)
+    are never chosen ahead of a real Wi-Fi/Ethernet interface, using default
+    route probes only to break ties among physical gateway interfaces.
+    """
+    if sys.platform == "win32":
+        ipconfig_text = _windows_ipconfig_text()
+        if ipconfig_text:
+            ranked, virtual_ips = parse_windows_ipconfig_lan_candidates(ipconfig_text)
+            if ranked:
+                default_candidates = _socket_lan_candidates(include_hostname=False)
+                for candidate in default_candidates:
+                    if candidate in ranked and candidate not in virtual_ips:
+                        return candidate
+                return ranked[0]
+            # ipconfig reported adapters, none of them a non-virtual LAN interface.
+            return ""
+    candidates = _socket_lan_candidates(include_hostname=True)
     return next((address for address in candidates if _lan(address)), "")
 
 
 def lan_origin(port: int) -> str:
     address = lan_address()
     return f"http://{address}:{port}" if address else ""
+
+
+def lan_firewall_command(port: int) -> str:
+    """PowerShell command to allow inbound LAN TCP traffic to ``port`` on Windows."""
+    clean_port = int(port)
+    return (
+        f"New-NetFirewallRule -DisplayName 'OpenProgram (LAN {clean_port})' "
+        f"-Direction Inbound -Action Allow -Protocol TCP -LocalPort {clean_port} "
+        "-Profile Private,Public"
+    )
+
+
+def lan_firewall_warning(port: int) -> str | None:
+    """Return an actionable Windows Defender Firewall warning when inbound LAN access is likely blocked."""
+    if sys.platform != "win32":
+        return None
+    clean_port = int(port)
+    exe = str(sys.executable or "")
+    key = (clean_port, exe)
+    now = time.monotonic()
+    with _firewall_cache_lock:
+        cached = _firewall_cache.get(key)
+        if cached is not None and now - cached[0] < _FIREWALL_CACHE_TTL_S:
+            return cached[1]
+
+    script = (
+        "$ErrorActionPreference='SilentlyContinue';"
+        "$cats=@(Get-NetConnectionProfile | Where-Object {$_.IPv4Connectivity -ne 'Disconnected'} "
+        "| ForEach-Object {$_.NetworkCategory.ToString()});"
+        "if(-not $cats){$cats=@(Get-NetConnectionProfile | ForEach-Object {$_.NetworkCategory.ToString()})};"
+        "if(-not $cats){exit 0};"
+        "$profs=Get-NetFirewallProfile -PolicyStore ActiveStore;"
+        "$blocked=@();"
+        "foreach($c in ($cats | Select-Object -Unique)){"
+        "$p=$profs | Where-Object {$_.Name -eq $c};"
+        "if($p -and $p.Enabled -and $p.DefaultInboundAction -eq 'Block'){$blocked+=$c}"
+        "};"
+        "if(-not $blocked){exit 0};"
+        "$exe=$env:OPENPROGRAM_FW_EXE;$port=[string]$env:OPENPROGRAM_FW_PORT;"
+        "$ids=@();"
+        "if($exe){$ids+=@(Get-NetFirewallApplicationFilter -PolicyStore ActiveStore "
+        "| Where-Object {$_.Program -and $_.Program -ieq $exe} | ForEach-Object {$_.InstanceID})};"
+        "$ids+=@(Get-NetFirewallPortFilter -PolicyStore ActiveStore "
+        "| Where-Object {$_.Protocol -eq 'TCP' -and ($_.LocalPort -contains $port)} | ForEach-Object {$_.InstanceID});"
+        "$allowed=$false;"
+        "foreach($id in ($ids | Select-Object -Unique)){"
+        "$r=Get-NetFirewallRule -Name $id;"
+        "if(-not $r -or $r.Enabled -ne 'True' -or $r.Direction -ne 'Inbound' -or $r.Action -ne 'Allow'){continue};"
+        "$rp=$r.Profile.ToString();"
+        "if(($rp -match 'Any') -or (@($blocked | Where-Object {$rp -match $_}).Count -eq $blocked.Count)){"
+        "$pf=$r | Get-NetFirewallPortFilter;$af=$r | Get-NetFirewallApplicationFilter;"
+        "$portOk=($pf.Protocol -eq 'Any') -or ($pf.Protocol -eq 'TCP' -and ($pf.LocalPort -contains 'Any' -or $pf.LocalPort -contains $port));"
+        "$appOk=(-not $af.Program) -or ($af.Program -eq 'Any') -or ($exe -and $af.Program -ieq $exe);"
+        "if($portOk -and $appOk){$allowed=$true;break}"
+        "}"
+        "};"
+        "if(-not $allowed){Write-Output ($blocked -join ',')}"
+    )
+    warning: str | None = None
+    try:
+        env = dict(os.environ)
+        env["OPENPROGRAM_FW_PORT"] = str(clean_port)
+        env["OPENPROGRAM_FW_EXE"] = exe
+        system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        ps_candidate = os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        ps_exe = ps_candidate if os.path.isfile(ps_candidate) else "powershell"
+        reply = subprocess.run(
+            [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            env=env,
+            creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
+        )
+        blocked_profiles = [p.strip() for p in reply.stdout.strip().split(",") if p.strip()]
+        if reply.returncode == 0 and blocked_profiles:
+            profiles_label = "/".join(blocked_profiles)
+            cmd = lan_firewall_command(clean_port)
+            if "Public" in blocked_profiles:
+                warning = (
+                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
+                    f"(active network profile: {profiles_label}). Switch your Wi-Fi network to Private "
+                    f"in Windows Settings or run in Administrator PowerShell: {cmd}"
+                )
+            else:
+                warning = (
+                    f"Windows Firewall is blocking inbound connections on TCP port {clean_port} "
+                    f"(active network profile: {profiles_label}). Allow it in Administrator PowerShell: {cmd}"
+                )
+    except (OSError, subprocess.SubprocessError):
+        warning = None
+
+    with _firewall_cache_lock:
+        _firewall_cache[key] = (now, warning)
+    return warning
 
 
 def _global_v6(text: str) -> bool:
@@ -453,5 +737,6 @@ def start_anywhere_if_configured(port: int, allow: Callable[..., None]) -> None:
 
 
 __all__ = ["Anywhere", "anywhere", "anywhere_configured", "binary_path", "child_env", "global_ipv6_addresses",
-           "go_target", "ipv6_origins", "lan_address", "lan_origin", "node_name", "parse_line",
-           "set_anywhere_configured", "start_anywhere_if_configured", "state_dir"]
+           "go_target", "ipv6_origins", "lan_address", "lan_firewall_command", "lan_firewall_warning", "lan_origin",
+           "node_name", "parse_line", "parse_windows_ipconfig_lan_candidates", "set_anywhere_configured",
+           "start_anywhere_if_configured", "state_dir"]

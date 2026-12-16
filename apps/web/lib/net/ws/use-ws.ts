@@ -1166,6 +1166,7 @@ export function useWS(): void {
       socket.onopen = () => {
         if (socket !== connection || stopped) return;
         socket?.send(JSON.stringify({ action: "framework_interface_register", window_id: interfaceWindowId() }));
+        invalidateChannelAccountsCache();
         updateStatus("connected");
         window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: true } }));
         if (reconnectTimer) {
@@ -1181,7 +1182,6 @@ export function useWS(): void {
         // query once (lib/query-client.ts); the first open reads again only
         // what the Worker says changed since the page loaded.
         socketOpened(frame => socket?.send(JSON.stringify(frame)));
-        invalidateChannelAccountsCache();
         window.dispatchEvent(new CustomEvent("op:provider-models-changed", {
           detail: { provider: "" },
         }));

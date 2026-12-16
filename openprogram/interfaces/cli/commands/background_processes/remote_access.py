@@ -32,6 +32,8 @@ def _print_status(payload: dict[str, Any], *, as_json: bool) -> int:
     lan = payload.get("lan") or {}
     anyw = payload.get("anywhere") or {}
     print(f"LAN (Same Wi-Fi): {'on' if lan.get('on') else 'off'}  ({lan.get('address') or '-'})")
+    if lan.get("warning"):
+        print(f"LAN warning:      {lan['warning']}")
     print(f"Anywhere:         state={anyw.get('state') or ('configured' if anyw.get('configured') else 'off')}  address={anyw.get('address') or '-'}")
     if anyw.get("login_url"):
         print(f"Login URL:        {anyw['login_url']}")

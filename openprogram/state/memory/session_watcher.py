@@ -588,7 +588,9 @@ def _scan(idle_minutes: int) -> int:
         return _scan_locked(db, idle_minutes)
 
 
-def _scan_locked(db: Any, idle_minutes: int) -> int:
+def _scan_locked(
+    db: Any, idle_minutes: int, *, inter_session_pause: float = 0.05,
+) -> int:
     global _next_due
     now = time.time()
     cutoff = now - idle_minutes * 60
@@ -597,6 +599,7 @@ def _scan_locked(db: Any, idle_minutes: int) -> int:
     processed = state["processed"]
     retries = state["sessions"]
     n_done = 0
+    inspected = 0
     sessions = _all_sessions(db)
     dirty = _expire_stops(state)
     # A deleted conversation has nothing left to retry.
@@ -632,8 +635,13 @@ def _scan_locked(db: Any, idle_minutes: int) -> int:
         if str(target) in state["workspaces"]:
             # Its memory is stopped; so is every conversation writing there.
             continue
+        if inspected > 0 and inter_session_pause > 0:
+            time.sleep(inter_session_pause)
+        inspected += 1
+        pass_through = db.passing_through(sid) if hasattr(db, "passing_through") else contextlib.nullcontext()
         try:
-            messages = db.get_branch(sid)
+            with pass_through:
+                messages = db.get_branch(sid)
         except Exception:
             continue
         if not messages:

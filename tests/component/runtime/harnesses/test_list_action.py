@@ -31,3 +31,27 @@ def test_the_reply_echoes_the_request_id_and_the_action(monkeypatch):
     assert frame["data"]["request_id"] == "r1"
     assert frame["data"]["action"] == "list_harnesses"
     assert frame["data"]["harnesses"] == [{"id": "codex"}]
+
+
+def test_list_harnesses_probes_readers_concurrently(monkeypatch):
+    import threading
+    import time
+    import openprogram.runtime.harnesses.models as models
+
+    models.forget()
+    barrier = threading.Barrier(3, timeout=2.0)
+
+    def make_reader(hid: str):
+        def _read():
+            barrier.wait()
+            time.sleep(0.05)
+            return {"id": hid, "installed": False, "models": []}
+        return _read
+
+    monkeypatch.setattr(
+        models,
+        "_READERS",
+        {"a": make_reader("a"), "b": make_reader("b"), "c": make_reader("c")},
+    )
+    rows = models.list_harnesses()
+    assert [row["id"] for row in rows] == ["a", "b", "c"]

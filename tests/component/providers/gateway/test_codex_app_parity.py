@@ -520,3 +520,27 @@ def test_quit_hook_shares_the_codex_apps_projects(monkeypatch):
     codex_app.app_quit_done("claude_desktop")
     codex_app.app_quit_done("codex")
     assert called == [1]
+
+
+def test_route_caches_unchanged_config_and_reloads_on_change(home, monkeypatch):
+    _config(home, "openai")
+    with codex_app._route_cache_lock:
+        codex_app._route_cache.clear()
+    loads = 0
+    real_loads = tomllib.loads
+
+    def counted_loads(text: str):
+        nonlocal loads
+        loads += 1
+        return real_loads(text)
+
+    monkeypatch.setattr(tomllib, "loads", counted_loads)
+    first = codex_app.route(home)
+    second = codex_app.route(home)
+    assert first == second and loads == 1
+
+    _config(home, "openprogram")
+    st = (home / "config.toml").stat()
+    os.utime(home / "config.toml", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    third = codex_app.route(home)
+    assert third != first and loads == 2

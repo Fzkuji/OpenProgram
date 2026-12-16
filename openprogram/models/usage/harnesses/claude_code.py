@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 from typing import Iterable, Iterator
 
@@ -119,7 +120,9 @@ def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bo
     """Add one file's new lines to ``batch``; ``state`` carries what the
     file's earlier lines established."""
     cowork = _COWORK in path
-    for line in lines:
+    for idx, line in enumerate(lines, 1):
+        if (idx & 255) == 0:
+            time.sleep(0)
         usage = b'"usage"' in line and b'"assistant"' in line
         title = b'"custom-title"' in line
         prompt = not state.get("prompt") and b'"user"' in line

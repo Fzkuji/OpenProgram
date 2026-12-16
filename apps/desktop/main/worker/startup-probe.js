@@ -82,7 +82,7 @@ function probeLocalHealth(urlString, timeoutMs = 450) {
 
     const transport = String(urlString).startsWith("https:") ? https : http;
     try {
-      req = transport.get(urlString, { timeout: timeoutMs }, (res) => {
+      req = transport.get(urlString, { timeout: timeoutMs, agent: false }, (res) => {
         connected = true;
         if (res.statusCode !== 200) {
           res.resume?.();

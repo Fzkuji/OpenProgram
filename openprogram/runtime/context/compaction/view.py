@@ -68,8 +68,8 @@ class CompactionView:
         chain counts: a write to another branch must not throw away a
         summary that has already been paid for.
         """
-        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
-        current = SessionNodeWriter(db, session_id).load()
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter, load_unfrozen
+        current = load_unfrozen(SessionNodeWriter(db, session_id))
         if self.head_id not in current.nodes:
             return False
         if render_context(current, head_id=self.head_id, frame_entry_seq=-1) != self.rendered_ids:
@@ -103,7 +103,9 @@ def load_compaction_view(db, session_id: str, head_id: str | None = None,
     ids = render_context(graph, head_id=head_id, frame_entry_seq=-1)
     from openprogram.runtime.context.session_dag.render import latest_media_id
     media = latest_media_id(graph, ids)
-    messages = render_dag_messages(graph, ids, audience=audience, reasoning_for=reasoning_for)
+    result_text_cache: dict[str, str] = {}
+    messages = render_dag_messages(graph, ids, audience=audience, reasoning_for=reasoning_for,
+                                   latest_media=media, _result_text_cache=result_text_cache)
     groups: dict[str, list[str]] = {m['id']: [] for m in history}
     for nid in ids:
         owner = nid
@@ -117,7 +119,8 @@ def load_compaction_view(db, session_id: str, head_id: str | None = None,
     enriched = []
     for row in history:
         rendered = render_dag_messages(graph, groups[row['id']], audience=audience,
-                                       reasoning_for=reasoning_for, latest_media=media)
+                                       reasoning_for=reasoning_for, latest_media=media,
+                                       _result_text_cache=result_text_cache)
         enriched.append({**row, 'content': _text(rendered),
                          '_context_tokens': estimate_history_tokens(rendered)})
     return CompactionView(

@@ -238,7 +238,9 @@ def _attach_embed_stats(
 def _session_nodes(session_id: str) -> dict:
     from openprogram.state.store.current import current_store
     from openprogram.state.store import SessionNodeWriter
-    return SessionNodeWriter(current_store(), session_id).load().nodes
+    from openprogram.state.store.session.session_node_writer import load_unfrozen
+
+    return load_unfrozen(SessionNodeWriter(current_store(), session_id)).nodes
 
 
 def runtime_started_heads(nodes: dict, heads: list[str], *, kept=()) -> set[str]:
@@ -335,18 +337,28 @@ def _spawned_heads(session_id: str, heads: list[str], nodes: dict | None = None)
     from openprogram.state.store.session.session_store.shared import _is_spawn_root
     if nodes is None:
         nodes = _session_nodes(session_id)
+    memo: dict[str, bool] = {}
     spawned = set()
     for head in heads:
-        key, seen = head, set()
+        key, seen, path = head, set(), []
+        is_spawned = False
         while key and key not in seen:
+            if key in memo:
+                is_spawned = memo[key]
+                break
             seen.add(key)
             node = nodes.get(key)
             if node is None:
                 break
+            path.append(key)
             if _is_spawn_root(node.metadata or {}):
-                spawned.add(head)
+                is_spawned = True
                 break
             key = node.predecessor
+        for visited_id in path:
+            memo[visited_id] = is_spawned
+        if is_spawned:
+            spawned.add(head)
     return spawned
 
 

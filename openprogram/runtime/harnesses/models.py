@@ -6,6 +6,7 @@ background, so opening the Harness menu never waits on a process.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 from pathlib import Path
 import threading
@@ -336,7 +337,9 @@ _READERS = {"codex": read_codex, "claude-code": read_claude_code, "deepseek-harn
 
 def list_harnesses(*, refresh: bool = False) -> list[dict]:
     """Every harness OpenProgram can drive, as this computer has it."""
-    return [read_harness(harness_id, refresh=refresh) for harness_id in _READERS]
+    harness_ids = tuple(_READERS)
+    with ThreadPoolExecutor(max_workers=len(harness_ids), thread_name_prefix="harness-list") as pool:
+        return list(pool.map(lambda hid: read_harness(hid, refresh=refresh), harness_ids))
 
 
 def read_harness(harness_id: str, *, refresh: bool = False) -> dict:

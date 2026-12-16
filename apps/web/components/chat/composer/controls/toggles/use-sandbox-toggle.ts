@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { branchTarget } from "@/lib/agents/branch-target";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionScope } from "@/lib/session-store/session-scope";
+import { useSessionStore } from "@/lib/session-store";
 import {
   clearSeededSandboxState,
   readSeededSandboxState,
@@ -25,6 +26,7 @@ interface SandboxState {
 
 export function useSandboxToggle(sessionId: string | null, persisted = true) {
   const branchId = useSessionScope((s) => s.settings.active_branch_id ?? null);
+  const readStatus = useSessionStore((s) => (sessionId ? s.transcriptReadStatus[sessionId] : undefined));
   const rawSandbox = useSessionScope((s) => s.settings.sandbox);
   const snapshotSandbox = sessionId ? readSessionUiSnapshot(sessionId)?.sandbox : undefined;
   const sandbox = typeof rawSandbox === "boolean"
@@ -70,13 +72,13 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     setReason(hit?.reason ?? null);
     // Provisional drafts already own a local choice; a seeded saved session already
     // received its authoritative sandbox flag and availability inside session_loaded.
-    if (sessionId && persisted && !(hit && typeof rawSandboxRef.current === "boolean")) {
+    if (sessionId && persisted && readStatus !== "loading" && !(hit && typeof rawSandboxRef.current === "boolean")) {
       void wsRequest<SandboxState>("set_sandbox", { session_id: sessionId, ...branchTarget(branchId) },
         "sandbox_changed", { requestId: true, signal: controller.signal },
       ).then((d) => { if (!controller.signal.aborted) apply(d); });
     }
     return () => { controller.abort(); operation.current?.abort(); };
-  }, [sessionId, branchId, persisted, apply]);
+  }, [sessionId, branchId, persisted, readStatus, apply]);
 
   const toggleSandbox = useCallback(() => {
     if (!available || busy.current) return;

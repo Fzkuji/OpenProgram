@@ -35,6 +35,8 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
@@ -146,6 +148,7 @@ def _lines(path: str) -> Iterator[bytes]:
         return
 
 
+_rows_lock = threading.Lock()
 _rows: dict[str, tuple[Optional[tuple[int, int]], dict[str, dict[str, Any]]]] = {}
 
 
@@ -155,18 +158,24 @@ def rows(home: Path) -> dict[str, dict[str, Any]]:
     now = stamp([db, Path(f"{db}-wal")])
     if now is None:
         return {}
-    kept = _rows.get(str(db))
-    if kept is None or kept[0] != now:
-        kept = (now, antigravity_db.summaries(home))
+    with _rows_lock:
+        kept = _rows.get(str(db))
+        if kept is not None and kept[0] == now:
+            return kept[1]
+    loaded = antigravity_db.summaries(home)
+    with _rows_lock:
+        kept = (now, loaded)
         _rows[str(db)] = kept
-    return kept[1]
+        return kept[1]
 
 
 def first_request(transcript: Path) -> str:
     """What the person first typed in a conversation's transcript."""
     try:
         with open(transcript, "rb") as fh:
-            for line in fh:
+            for idx, line in enumerate(fh, 1):
+                if (idx & 255) == 0:
+                    time.sleep(0)
                 if b'"USER_INPUT"' not in line:
                     continue
                 try:
@@ -207,7 +216,9 @@ def parse(path: str, lines: Iterable[bytes], state: dict, batch: Batch, main: bo
     cid, home = transcript.parents[2].name, transcript.parents[4]
     steps: dict[int, tuple[float, int, int, int]] = {}
     prompt = ""
-    for line in lines:
+    for idx, line in enumerate(lines, 1):
+        if (idx & 255) == 0:
+            time.sleep(0)
         model_step = b'"output_tokens"' in line
         if not model_step and (prompt or b'"USER_INPUT"' not in line):
             continue

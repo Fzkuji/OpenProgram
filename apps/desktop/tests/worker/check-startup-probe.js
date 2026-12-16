@@ -120,6 +120,23 @@ function close(server) {
     health: null,
   });
 
+  // 4. probeLocalHealth must never reuse stale keep-alive sockets after a worker restarts.
+  const keepAliveServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", Connection: "keep-alive" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const keepAlivePort = await listen(keepAliveServer);
+  assert.equal((await probeLocalHealth(`http://127.0.0.1:${keepAlivePort}/healthz`, 400)).healthy, true);
+  await close(keepAliveServer);
+  assert.deepEqual(
+    await probeLocalHealth(`http://127.0.0.1:${keepAlivePort}/healthz`, 250),
+    { healthy: false, listening: false, health: null },
+  );
+
+  // 5. main.js keeps the 1500ms Windows probe timeout in runWindowRecoveryProbe.
+  const mainSource = fs.readFileSync(require.resolve("../../main.js"), "utf8");
+  assert.match(mainSource, /const probeTimeoutMs = process\.platform === "win32" \? 1500 : 1000;/);
+
   console.log("startup probe checks passed");
 })().catch((error) => {
   console.error(error);

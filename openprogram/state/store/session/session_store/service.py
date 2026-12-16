@@ -86,6 +86,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         self._search_dirty: set[str] = set()
         self._search_deleted: set[str] = set()
         self._search_state_lock = shared.threading.Lock()
+        self._merged_commits_cache: "OrderedDict[str, tuple[tuple[int, int, int], frozenset[str]]]" = shared.OrderedDict()
         self._instance_id = f"ss_{shared.os.getpid()}_{id(self)}"
         self._pubsub_sub = None
         self._pg_registry_store = None
@@ -359,7 +360,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         pair = self._open(session_id)
         if pair is None:
             return set()
-        _session_log, idx = pair
+        session_log, idx = pair
         merged = set(idx.meta.get("merged_heads") or [])
         # Fallback: auto-detect merged peers by scanning recent
         # ContextCommits for multi-parent commits (= merge commits).
@@ -367,6 +368,19 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         # got consumed by the merge. This catches the case where
         # ``mark_merged`` was bypassed by an early-return in
         # ``process_merge_turn`` so the panel still cleans up.
+        commits_dir = session_log.path / "context" / "commits"
+        try:
+            st = shared.os.stat(commits_dir)
+        except OSError:
+            return merged
+        dir_sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+        with self._lock:
+            cached = self._merged_commits_cache.get(session_id)
+            if cached is not None and cached[0] == dir_sig:
+                self._merged_commits_cache.move_to_end(session_id)
+                merged |= cached[1]
+                return merged
+        commit_merged: set[str] = set()
         try:
             from openprogram.state.store.session.context_commit.store import (
                 list_commits, load_commit,
@@ -382,9 +396,15 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                             shared._log.debug("merge peer %s unreadable: %s", _pid, e)
                             _peer = None
                         if _peer is not None and _peer.head_node_id:
-                            merged.add(_peer.head_node_id)
+                            commit_merged.add(_peer.head_node_id)
         except Exception as e:  # noqa: BLE001 — commit subsystem is optional here
             shared._log.debug("merge-head scan skipped for %s: %s", session_id, e)
+        with self._lock:
+            self._merged_commits_cache[session_id] = (dir_sig, frozenset(commit_merged))
+            self._merged_commits_cache.move_to_end(session_id)
+            while len(self._merged_commits_cache) > 256:
+                self._merged_commits_cache.popitem(last=False)
+        merged |= commit_merged
         return merged
 
 

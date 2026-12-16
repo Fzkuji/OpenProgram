@@ -22,6 +22,7 @@ authoritative figure for a cache decision).
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 
@@ -80,6 +81,19 @@ except ImportError:
     _HAS_TIKTOKEN = False
 
 
+_ENCODING_LOCK = threading.Lock()
+_ENCODING: Any = None
+
+
+def _get_encoding():
+    global _ENCODING
+    if _ENCODING is None and _HAS_TIKTOKEN:
+        with _ENCODING_LOCK:
+            if _ENCODING is None:
+                _ENCODING = tiktoken.get_encoding("o200k_base")
+    return _ENCODING
+
+
 def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
     """Try tiktoken first. Returns None if unavailable."""
     if not _HAS_TIKTOKEN or not text:
@@ -89,7 +103,9 @@ def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
         # We don't have model.tokenizer_family in the registry — pick
         # the GPT-5-era one because that's what most modern API models
         # share, and the count is within ~10% of any other modern BPE.
-        enc = tiktoken.get_encoding("o200k_base")
+        enc = _get_encoding()
+        if enc is None:
+            return None
         return len(enc.encode(text, disallowed_special=()))
     except Exception:
         return None
@@ -102,8 +118,8 @@ def _tiktoken_count(text: str, model_family: str | None = None) -> int | None:
 _COUNTED_LOCK = threading.Lock()
 _counted: dict[tuple[int, int], int] = {}
 _COUNTED_LIMIT = 50_000
-#: Shorter texts are cheaper to count than to remember.
-_COUNTED_FROM_CHARS = 64
+#: Cache all non-empty strings so repeated short tool names/args skip enc.encode.
+_COUNTED_FROM_CHARS = 1
 
 
 def load_encoding() -> None:
@@ -236,7 +252,12 @@ def estimate_message_tokens(msg: dict[str, Any] | Any) -> int:
 
 def estimate_history_tokens(messages: list[Any]) -> int:
     """Sum of estimated tokens for the whole list."""
-    return sum(estimate_message_tokens(m) for m in messages)
+    total = 0
+    for idx, m in enumerate(messages):
+        if idx and (idx & 31) == 0:
+            time.sleep(0)
+        total += estimate_message_tokens(m)
+    return total
 
 
 # ---------------------------------------------------------------------------

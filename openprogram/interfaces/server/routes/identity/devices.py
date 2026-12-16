@@ -14,6 +14,8 @@ already runs as the owner.
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
@@ -53,13 +55,21 @@ def revoke_device(device_id: str, request: Request) -> Response:
 
 
 @router.post("/api/auth/pairings")
-def create_pairing(body: _PairingRequest, request: Request) -> dict:
+async def create_pairing(body: _PairingRequest, request: Request) -> dict:
     from openprogram.host.machines.peer import build_link
-    from openprogram.interfaces.server.routes.identity.remote_access import routes_for_pairing
+    from openprogram.interfaces.server import lan_listener
+    from openprogram.interfaces.server.routes.identity.remote_access import (
+        pairing_warnings,
+        routes_for_pairing,
+    )
 
-    code, expires_at = _auth_state(request).devices.create_pairing(body.label)
+    auth = _auth_state(request)
+    if lan_listener.configured():
+        await lan_listener.apply(auth, request.app)
+    code, expires_at = auth.devices.create_pairing(body.label)
     routes = routes_for_pairing(request)
-    return {
+    warnings = await asyncio.to_thread(pairing_warnings, request, routes)
+    result = {
         "code": code,
         "expires_at": expires_at,
         "origins": routes,
@@ -67,3 +77,6 @@ def create_pairing(body: _PairingRequest, request: Request) -> dict:
         # one it can reach; another OpenProgram keeps them all.
         "links": {route: build_link([route, *[r for r in routes if r != route]], code) for route in routes},
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result

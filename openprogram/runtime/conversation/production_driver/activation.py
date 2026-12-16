@@ -286,7 +286,8 @@ class ActivationOperations:
                     )
                 from openprogram.runtime.context.session_database import default_db
                 from openprogram.state.store import SessionNodeWriter
-                assistant_node = SessionNodeWriter(default_db(), record.session_id).load().nodes.get(record.assistant_message_id)
+                from openprogram.state.store.session.session_node_writer import load_unfrozen
+                assistant_node = load_unfrozen(SessionNodeWriter(default_db(), record.session_id)).nodes.get(record.assistant_message_id)
                 if assistant_node and assistant_node.predecessor != record.user_message_id:
                     request._steering_tail_id = assistant_node.predecessor
                 from openprogram.runtime.conversation.turn_runtime.loop_runner import resolve_agent_runtime

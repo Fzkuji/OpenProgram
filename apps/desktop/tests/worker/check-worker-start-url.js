@@ -202,5 +202,68 @@ assert.match(main, /let workerStartUrlTask = null/, "callers asking at once shar
   }
 }
 
+// Direct Node challenge resolution must respect a hard deadline and reject port/token races mid-challenge.
+{
+  const raceDir = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-direct-race-"));
+  const rawToken = crypto.randomBytes(32);
+  const raceToken = rawToken.toString("base64url");
+  const fingerprint = "sha256:" + crypto.createHash("sha256").update(rawToken).digest("hex").slice(0, 12);
+  let mode = "stall";
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url, "http://127.0.0.1");
+    if (reqUrl.pathname !== "/api/auth/challenge") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (mode === "stall") {
+      // Send headers/partial chunk and stall past timeoutMs to verify hard deadline.
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write("{");
+      return;
+    }
+    if (mode === "port-race") {
+      fs.writeFileSync(path.join(raceDir, "worker.port"), "99999\n");
+    }
+    const nonce = Buffer.from(reqUrl.searchParams.get("nonce") || "", "base64url");
+    const proof = crypto
+      .createHmac("sha256", rawToken)
+      .update(Buffer.concat([Buffer.from("openprogram-web-challenge-v1\0", "ascii"), nonce, Buffer.from([0])]))
+      .digest("base64url");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ proof }));
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    fs.mkdirSync(path.join(raceDir, "web"), { recursive: true });
+    fs.writeFileSync(path.join(raceDir, "worker.port"), `${port}\n`);
+    fs.writeFileSync(path.join(raceDir, "web", "token"), raceToken);
+    fs.writeFileSync(path.join(raceDir, "web", "access.json"), JSON.stringify({
+      version: 1,
+      bind_host: "127.0.0.1",
+      port,
+      effective_origins: [origin],
+      token_fingerprint: fingerprint,
+    }));
+
+    const started = Date.now();
+    const stalled = await resolveDirectAuthenticatedStartUrl(`${origin}/chat`, raceDir, { timeoutMs: 80 });
+    assert.equal(stalled, null, "stalled challenge must resolve to null within hard deadline");
+    assert.ok(Date.now() - started < 1000, "hard deadline must prevent hanging on partial/trickled challenge response");
+
+    mode = "port-race";
+    assert.equal(
+      await resolveDirectAuthenticatedStartUrl(`${origin}/chat`, raceDir, { timeoutMs: 500 }),
+      null,
+      "port change during challenge must invalidate result",
+    );
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(raceDir, { recursive: true, force: true });
+  }
+}
+
 console.log("worker start URL check passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

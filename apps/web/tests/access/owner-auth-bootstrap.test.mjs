@@ -181,4 +181,125 @@ describe("owner auth bootstrap", () => {
     await pairCoordinator.wait();
     assert.equal(pairCoordinator.recentlyBootstrapped(), true);
   });
+
+  test("in Desktop, a stale initial token (401) refreshes via IPC and retries bootstrap seamlessly", async () => {
+    const fresh = "B".repeat(43);
+    const seenTokens = [];
+    let refreshes = 0;
+    const sleepCalls = [];
+    const coordinator = createOwnerAuthBootstrapCoordinator({
+      location: browserState(`#token=${TOKEN}`).location,
+      history: browserState(`#token=${TOKEN}`).history,
+      refreshDesktopToken: async () => {
+        refreshes += 1;
+        return fresh;
+      },
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      retryDelaysMs: [0, 100, 200],
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        seenTokens.push(body.token);
+        return { status: body.token === fresh ? 204 : 401 };
+      },
+    });
+
+    assert.equal(coordinator.isDesktop(), true);
+    await coordinator.wait();
+    assert.equal(refreshes, 1);
+    assert.deepEqual(sleepCalls, [0], "immediate refresh runs before waiting on backoff");
+    assert.deepEqual(seenTokens, [TOKEN, fresh]);
+    assert.equal(coordinator.recentlyBootstrapped(), true);
+  });
+
+  test("in Desktop, transient 503/network errors and null IPC refreshes retry with bounded backoff until worker is ready", async () => {
+    const fresh = "C".repeat(43);
+    const seenTokens = [];
+    const sleepCalls = [];
+    let refreshAttempt = 0;
+    let bootstrapAttempt = 0;
+    const coordinator = createOwnerAuthBootstrapCoordinator({
+      location: browserState(`#token=${TOKEN}`).location,
+      history: browserState(`#token=${TOKEN}`).history,
+      refreshDesktopToken: async () => {
+        refreshAttempt += 1;
+        if (refreshAttempt === 1) return null; // worker still restarting
+        if (refreshAttempt === 2) return TOKEN; // still old token, should not re-POST after 401? Wait: initial was 503
+        return fresh;
+      },
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      retryDelaysMs: [0, 50, 150, 300],
+      fetch: async (_url, init) => {
+        bootstrapAttempt += 1;
+        const body = JSON.parse(init.body);
+        seenTokens.push(body.token);
+        if (bootstrapAttempt === 1) throw new Error("ECONNREFUSED");
+        if (bootstrapAttempt === 2) return { status: 503 };
+        if (bootstrapAttempt === 3) return { status: 401 };
+        return { status: body.token === fresh ? 204 : 401 };
+      },
+    });
+
+    await coordinator.wait();
+    assert.equal(refreshAttempt, 3);
+    assert.deepEqual(sleepCalls, [0, 50, 150]);
+    assert.deepEqual(seenTokens, [TOKEN, TOKEN, TOKEN, fresh]);
+  });
+
+  test("in Desktop, bounded retries fail cleanly after exhausting backoff, and retry() recovers once worker returns", async () => {
+    const fresh = "D".repeat(43);
+    const sleepCalls = [];
+    let workerUp = false;
+    let refreshes = 0;
+    const coordinator = createOwnerAuthBootstrapCoordinator({
+      location: browserState(`#token=${TOKEN}`).location,
+      history: browserState(`#token=${TOKEN}`).history,
+      refreshDesktopToken: async () => {
+        refreshes += 1;
+        return workerUp ? fresh : null;
+      },
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      retryDelaysMs: [0, 25, 75],
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        return { status: workerUp && body.token === fresh ? 204 : 401 };
+      },
+    });
+
+    await assert.rejects(coordinator.wait(), /Owner authentication failed/);
+    assert.equal(refreshes, 3);
+    assert.deepEqual(sleepCalls, [0, 25, 75]);
+
+    workerUp = true;
+    await coordinator.retry();
+    assert.equal(refreshes, 4);
+    assert.equal(coordinator.recentlyBootstrapped(), true);
+  });
+
+  test("recoverOwnerAuth deduplicates concurrent 401 refreshes and supports auth.refreshOwnerToken fallback", async () => {
+    const { recoverOwnerAuth } = await import("../../lib/net/auth/owner-auth-recovery.ts");
+    let refreshes = 0;
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      openprogramDesktop: {
+        auth: {
+          refreshOwnerToken: () => {
+            refreshes += 1;
+            return pending;
+          },
+        },
+      },
+    };
+    try {
+      const p1 = recoverOwnerAuth();
+      const p2 = recoverOwnerAuth();
+      release("E".repeat(43));
+      assert.deepEqual(await Promise.all([p1, p2]), [true, true]);
+      assert.equal(refreshes, 1, "concurrent 401s share one IPC token refresh");
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+  });
 });

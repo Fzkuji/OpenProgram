@@ -1042,30 +1042,57 @@ _watch = _Watch()
 _watch_lock = threading.RLock()
 
 
+_route_cache_lock = threading.Lock()
+_route_cache: dict[str, tuple[tuple[Any, ...], Optional[str]]] = {}
+
+
 def route(home: Path) -> Optional[str]:
     """What of Codex's config the app-server reads as it starts and
     OpenProgram writes: its provider, base URL, the gateway's table's base
     URL and, while that is Codex's provider, whether it requires OpenAI
     auth; ``None`` when the config can't be read (magpie ``codexAppRoute``)."""
     import tomllib
+
+    cfg = home / "config.toml"
+    provider_id = _gateway_provider()
     try:
-        text = (home / "config.toml").read_text(encoding="utf-8-sig")
+        st = cfg.stat()
+        sig: tuple[Any, ...] = ("ok", st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, provider_id)
     except FileNotFoundError:
-        text = ""
+        sig = ("missing", provider_id)
     except OSError:
         return None
+    cache_key = str(cfg)
+    with _route_cache_lock:
+        hit = _route_cache.get(cache_key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+    if sig[0] == "missing":
+        text = ""
+    else:
+        try:
+            text = cfg.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            text = ""
+        except OSError:
+            return None
     try:
         doc = tomllib.loads(text)
     except ValueError:
         return None
     provider = doc.get("model_provider") or ""
-    table = ((doc.get("model_providers") or {}).get(_gateway_provider()) or {})
+    table = ((doc.get("model_providers") or {}).get(provider_id) or {})
     table = table if isinstance(table, dict) else {}
     parts = [f"model_provider={provider}", f"openai_base_url={doc.get('openai_base_url') or ''}",
              f"gateway.base_url={table.get('base_url') or ''}"]
-    if provider == _gateway_provider():
+    if provider == provider_id:
         parts.append(f"gateway.requires_openai_auth={table.get('requires_openai_auth', '')}")
-    return "\n".join(parts)
+    result = "\n".join(parts)
+    with _route_cache_lock:
+        if len(_route_cache) > 64:
+            _route_cache.clear()
+        _route_cache[cache_key] = (sig, result)
+    return result
 
 
 def _mark_stale(home: Path, now: float, why: str) -> bool:

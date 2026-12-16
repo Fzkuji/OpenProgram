@@ -126,7 +126,7 @@ export interface RuntimeState {
 
 function initialSessionId(): string | null {
   if (typeof window === "undefined") return null;
-  const m = window.location.pathname.match(/^\/s\/([^/]+)/);
+  const m = window.location?.pathname?.match(/^\/s\/([^/]+)/);
   return m ? m[1] : null;
 }
 

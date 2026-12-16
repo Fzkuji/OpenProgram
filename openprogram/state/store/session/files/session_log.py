@@ -1083,6 +1083,12 @@ class SessionLog:
 
     # Cleanup
 
+    def release_fold_cache(self) -> None:
+        """Drop retained fold dicts once SessionMemoryIndex holds the nodes."""
+        with self._fold_lock:
+            self._folded = None
+            self._fold_progress = _FoldProgress()
+
     def destroy(self) -> None:
         """Delete the session directory."""
         with _meta_cache_lock:

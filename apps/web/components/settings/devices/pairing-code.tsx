@@ -19,6 +19,7 @@ interface Pairing {
   expires_at: number;
   origins: string[];
   links: Record<string, string>;
+  warnings?: string[];
 }
 
 /** The link with every address: the first one's, which already names the others. */
@@ -69,6 +70,16 @@ export function PairingCode({ onNoRoute, hint }: { onNoRoute?: () => void; hint?
         <p className="text-fs-sm text-text-muted">
           {text(`Works once. A new code comes in ${clock}.`, `只能用一次，${clock} 后自动换新码。`)}
         </p>
+        {pairing.warnings?.length ? (
+          <div
+            role="status"
+            className="flex flex-col gap-1.5 rounded-md border border-border bg-bg-tertiary/60 px-3 py-2 text-fs-sm text-text-secondary break-words"
+          >
+            {pairing.warnings.map((warning) => (
+              <p key={warning}>{warning}</p>
+            ))}
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -26,7 +26,10 @@ function createStartupTiming({
   now = () => performance.now(),
   log = (line) => console.log(line),
   userDataPath = () => null,
-  writeFile = (file, text) => fs.promises.writeFile(file, text),
+  writeFile = async (file, text) => {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, text);
+  },
   readFile = (file) => fs.promises.readFile(file, "utf8"),
   clock = () => new Date().toISOString(),
   platform = process.platform,

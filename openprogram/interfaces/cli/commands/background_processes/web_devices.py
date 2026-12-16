@@ -17,12 +17,13 @@ from openprogram.host._platform.terminal import print_qr
 _NO_REMOTE_ORIGIN = """\
 This Web server only listens on this computer, so another device cannot open it.
 Make it reachable first, then pair again:
+  - same Wi-Fi: switch on Settings → Devices → Same Wi-Fi
+    (or  openprogram remote-access set --lan on)
   - from anywhere: switch on Settings → Devices → Anywhere
-    (or  openprogram config set web.anywhere true  and restart)
-  - same network or VPN: set web.host and web.allowed_origins,
-    for example  openprogram config set web.host 0.0.0.0
-  - your own HTTPS proxy: add its Origin to web.allowed_origins
-Then restart:  openprogram worker restart
+    (or  openprogram remote-access set --anywhere on)
+  - custom bind or VPN: set both web.host (e.g. 0.0.0.0) and web.allowed_origins,
+    then run  openprogram worker restart
+  - your own HTTPS proxy: add its Origin to web.allowed_origins and restart
 Or pass --base-url with an Origin the server already accepts."""
 
 
@@ -30,6 +31,7 @@ def cmd_web_pair(base_url: str | None, label: str | None) -> int:
     from openprogram.host.security.backend_endpoint import (
         OwnerAuthError,
         canonicalize_origin,
+        read_active_web_access,
     )
 
     endpoint = worker_client.require_backend_endpoint()
@@ -39,24 +41,30 @@ def cmd_web_pair(base_url: str | None, label: str | None) -> int:
         print(f"error: the worker refused to create a pairing ({status})", file=sys.stderr)
         return 1
     origins = payload.get("origins") or []
+    links = payload.get("links") or {}
     if base_url:
         try:
             origin = canonicalize_origin(base_url)
         except OwnerAuthError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        from openprogram.host.security.backend_endpoint import read_active_web_access
-
-        if origin not in read_active_web_access().effective_origins:
-            print(f"error: {origin} is not an Origin this Web server accepts", file=sys.stderr)
-            return 1
+        if origin not in origins:
+            try:
+                effective = read_active_web_access().effective_origins
+            except OwnerAuthError:
+                effective = frozenset()
+            if origin not in effective:
+                print(f"error: {origin} is not an Origin this Web server accepts", file=sys.stderr)
+                return 1
     elif origins:
         origin = origins[0]
     else:
         print(_NO_REMOTE_ORIGIN, file=sys.stderr)
         return 1
 
-    url = f"{origin}/#pair={payload['code']}"
+    url = links.get(origin) if isinstance(links, dict) and isinstance(links.get(origin), str) else ""
+    if not url:
+        url = f"{origin}/#pair={payload['code']}"
     minutes = max(1, round((float(payload["expires_at"]) - time.time()) / 60))
     print("Scan with the other device's camera, or open the link there.")
     print()
@@ -65,6 +73,9 @@ def cmd_web_pair(base_url: str | None, label: str | None) -> int:
     print()
     print(f"Works once, for {minutes} minutes. Treat it like a password.")
     print("Paired devices stay signed in; see or revoke them with `openprogram web devices`.")
+    for warning in payload.get("warnings") or ():
+        if isinstance(warning, str) and warning.strip():
+            print(f"warning: {warning}", file=sys.stderr)
     return 0
 
 

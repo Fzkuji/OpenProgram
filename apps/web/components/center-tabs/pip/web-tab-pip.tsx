@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { CircleHelp, ExternalLink, MoreVertical, X } from "lucide-react";
 
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
+import { watchPosition } from "@/lib/browser/web-tab/watch-position";
 import { ActionCueTravel } from "../browser/toolbar/browser-control-bar";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -480,9 +481,9 @@ export function PipFrame({
     };
   }, [rootRef, dragRef, live, expanded, tabId, paneSet, activeId, ownerTabId]);
 
-  // Docked: follow the slot every frame — the column scrolls, the minimap
-  // above it comes and goes, the pane resizes — and publish the change
-  // only when it moves.
+  // Docked: follow the slot as the column scrolls, the minimap above it comes
+  // and goes, or the pane resizes — and publish the change only when it moves,
+  // without polling requestAnimationFrame at rest.
   useLayoutEffect(() => {
     const el = rootRef.current;
     if (!dockedHere || !el || !dockSlot) {
@@ -503,14 +504,28 @@ export function PipFrame({
         && prev.rect.width === next.rect.width && prev.rect.height === next.rect.height
         && prev.top === next.top && prev.bottom === next.bottom ? prev : next);
     };
-    const follow = () => {
-      frame = window.requestAnimationFrame(follow);
-      measure();
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; measure(); });
     };
     measureDockRef.current = measure;
-    follow();
+    measure();
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    ro?.observe(dockSlot);
+    const parent = el.offsetParent;
+    if (parent instanceof HTMLElement) ro?.observe(parent);
+    const column = dockSlot.closest<HTMLElement>(".dag-side-column");
+    if (column) {
+      ro?.observe(column);
+      column.addEventListener("scroll", schedule, { passive: true });
+    }
+    const unwatch = watchPosition(dockSlot, schedule);
+    window.addEventListener("resize", schedule);
     return () => {
-      window.cancelAnimationFrame(frame);
+      if (frame) window.cancelAnimationFrame(frame);
+      ro?.disconnect();
+      column?.removeEventListener("scroll", schedule);
+      unwatch();
+      window.removeEventListener("resize", schedule);
       measureDockRef.current = null;
     };
   }, [rootRef, dragRef, dockedHere, dockSlot]);

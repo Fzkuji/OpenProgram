@@ -21,6 +21,7 @@ import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { useQuery } from "@tanstack/react-query";
 import { agentName, gatewayModel, harnessQueryKey, listedModel } from "@/lib/models/harnesses";
+import { readCachedLocalHarnesses, writeCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 
 /** What an Activity row adds to the chat row: a second line with the
@@ -461,8 +462,14 @@ function AgentCard({ conv, agent, zh }: { conv: LegacyConv; agent: string; zh: b
   // Named as the model chip names it: the harness's own label for it (read when the card shows).
   const { data: harnesses } = useQuery({
     queryKey: harnessQueryKey(null), staleTime: 5 * 60_000,
-    // Loaded with the card: the listing reaches the Worker, which a sidebar row never needs.
-    queryFn: () => import("@/lib/models/harness-listing").then((listing) => listing.listHarnesses(null)),
+    initialData: () => readCachedLocalHarnesses(),
+    // Loaded with the card only when uncached: the listing reaches the Worker, which a sidebar row avoids when cached.
+    queryFn: async () => {
+      const listing = await import("@/lib/models/harness-listing");
+      const rows = await listing.listHarnesses(null);
+      writeCachedLocalHarnesses(rows);
+      return rows;
+    },
   });
   const listed = listedModel(harnesses?.find((h) => h.id === conv.harness), raw);
   // The agent's own default model has no name to show.

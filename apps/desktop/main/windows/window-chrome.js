@@ -3,6 +3,7 @@
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 const MACOS_BUTTON_FRAME_HEIGHT = 16;
 const lastWindowsOverlay = new WeakMap();
+const lastDarwinButtonPos = new WeakMap();
 
 function normalizedZoom(zoom) {
   const value = Number(zoom);
@@ -54,7 +55,11 @@ function applyNativeTitleBarChrome(win, platform, chrome, { onlyIfChanged = fals
   if (!win || win.isDestroyed?.()) return;
   if (platform === "darwin") {
     if (win.webContents?.isDestroyed?.()) return;
-    win.setWindowButtonPosition?.(macOSButtonPosition(normalizedZoom(win.webContents?.getZoomFactor?.())));
+    const pos = macOSButtonPosition(normalizedZoom(win.webContents?.getZoomFactor?.()));
+    const key = `${pos.x}:${pos.y}`;
+    if (onlyIfChanged && lastDarwinButtonPos.get(win) === key) return;
+    lastDarwinButtonPos.set(win, key);
+    win.setWindowButtonPosition?.(pos);
   }
   if (platform === "win32") {
     if (win.webContents?.isDestroyed?.()) return;

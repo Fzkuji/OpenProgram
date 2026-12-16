@@ -10,6 +10,7 @@ import os
 import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -146,7 +147,18 @@ def discover_global_ipv6_addresses() -> list[str]:
 
 
 def discover_lan_ipv4() -> str:
-    """Return best RFC1918 IPv4 address via non-sending UDP route probes."""
+    """Return best RFC1918 IPv4 address via adapter-aware LAN detection and UDP probes."""
+    if sys.platform == "win32":
+        try:
+            from openprogram.host.security.remote_access import lan_address
+
+            win_addr = lan_address()
+            if win_addr and is_rfc1918_ip(win_addr):
+                return win_addr
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).debug("Windows LAN address lookup failed; falling back to UDP probes", exc_info=True)
     candidates: list[str] = []
     for probe in _IPV4_ROUTE_PROBES:
         try:

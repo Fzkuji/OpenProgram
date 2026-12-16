@@ -74,7 +74,9 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float, *, yield_s: fl
     for home in reader.homes():
         # Oldest file first: a call copied into a resumed or forked session
         # keeps the session it was first made in.
-        for path, main in sorted(reader.files(home), key=lambda f: (_born(f[0]), f[0])):
+        for file_idx, (path, main) in enumerate(sorted(reader.files(home), key=lambda f: (_born(f[0]), f[0])), 1):
+            if yield_s > 0 and (file_idx & 63) == 0:
+                time.sleep(0)
             known = marks.get(path)
             prev, state = known if known else (None, {})
             if prev is None:

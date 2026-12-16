@@ -16,6 +16,7 @@ already runs as the owner.
 from __future__ import annotations
 
 import asyncio
+import sys
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -48,7 +49,12 @@ async def _lan_state(request: Request) -> dict:
     auth = _auth(request)
     running = await lan_listener.apply(auth, request.app)
     address = running or await asyncio.to_thread(ways.lan_origin, auth.port)
-    return {"on": bool(running), "address": address}
+    state: dict[str, object] = {"on": bool(running), "address": address}
+    if running and sys.platform == "win32":
+        warning = await asyncio.to_thread(ways.lan_firewall_warning, auth.port)
+        if warning:
+            state["warning"] = warning
+    return state
 
 
 def routes_for_pairing(request: Request) -> list[str]:
@@ -68,6 +74,44 @@ def routes_for_pairing(request: Request) -> list[str]:
         if origin not in found and host != "localhost" and not is_loopback_host(host):
             found.append(origin)
     return found
+
+
+def pairing_warnings(request: Request, routes: list[str]) -> list[str]:
+    """Diagnostics for pairing routes that may be unreachable from another device."""
+    from openprogram.interfaces.server import lan_listener
+
+    auth = _auth(request)
+    bind_host = str(getattr(auth, "bind_host", "") or "").strip()
+    lan_active = lan_listener.origin()
+    warnings: list[str] = []
+    has_lan_http = False
+
+    for route in routes:
+        parts = urlsplit(route)
+        host = parts.hostname or ""
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        if parts.scheme == "http" and host and not is_loopback_host(host):
+            has_lan_http = True
+        if (
+            is_loopback_host(bind_host)
+            and route != lan_active
+            and parts.scheme == "http"
+            and port == auth.port
+            and host
+            and not is_loopback_host(host)
+        ):
+            warnings.append(
+                f"Server is only listening on loopback ({bind_host}:{auth.port}), so {route} is not "
+                "reachable from other devices. Switch on Same Wi-Fi (openprogram remote-access set --lan on) "
+                "or set web.host to 0.0.0.0 and restart."
+            )
+
+    if has_lan_http:
+        fw_warning = ways.lan_firewall_warning(auth.port)
+        if fw_warning:
+            warnings.append(fw_warning)
+
+    return warnings
 
 
 @router.get("/api/auth/remote-access")

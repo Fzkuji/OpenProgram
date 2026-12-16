@@ -40,9 +40,9 @@ def _coverage_nodes(db, session_id: str, node_ids: list) -> list:
     aged: set = set()
     spilled: set = set()
     try:
-        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter, load_unfrozen
 
-        graph = SessionNodeWriter(db, session_id).load()
+        graph = load_unfrozen(SessionNodeWriter(db, session_id))
         spilled = {
             nid for nid in node_ids
             if nid in graph.nodes
@@ -82,9 +82,9 @@ def _with_code_nodes(db, session_id: str, head_id, node_ids: list) -> list:
         return node_ids
     try:
         from openprogram.runtime.context.session_dag.nodes import render_context
-        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter, load_unfrozen
 
-        graph = SessionNodeWriter(db, session_id).load()
+        graph = load_unfrozen(SessionNodeWriter(db, session_id))
         head = head_id if head_id in graph.nodes else node_ids[-1]
         if head not in graph.nodes:
             return node_ids

@@ -158,3 +158,16 @@ class SessionNodeWriter:
         write lock: ``change(node)`` returns the fields to write, or None.
         For a node two writers each fill part of (``SessionStore.merge_node``)."""
         return self.store.merge_node(self.session_id, node_id, change)
+
+
+def load_unfrozen(writer: Any):
+    """Load a SessionGraph without deep-copying when ``writer.load`` accepts ``frozen=False``.
+
+    Falls back to ``writer.load()`` for test doubles that stub ``load()`` without parameters.
+    """
+    try:
+        return writer.load(frozen=False)
+    except TypeError as exc:
+        if "frozen" not in str(exc):
+            raise
+        return writer.load()

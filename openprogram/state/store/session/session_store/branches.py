@@ -389,18 +389,13 @@ class BranchesOperations:
                     return False
             return True
 
-        def _conv_child(kid_id: str) -> bool:
-            """Whether this predecessor child continues the conversation."""
-            child = idx.nodes_by_id.get(kid_id)
-            return child is not None and _conversation_node(child)
-
         def _turn_being_written(node_id: str) -> bool:
             node = idx.nodes_by_id.get(node_id)
             if node is None or node.role != shared.ROLE_USER or head is None:
                 return False
             if node.predecessor != head or head not in referenced_heads:
                 return False
-            return not any(_conv_child(k) for k in idx.children_by_predecessor.get(node_id, []))
+            return not any(k in conv_ids for k in idx.children_by_predecessor.get(node_id, []))
 
         from ..branch_config import branch_record
         referenced_heads = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
@@ -412,9 +407,13 @@ class BranchesOperations:
         # branch (a scheduled task's) leaves from it.
         head = idx.head_id
         carried_on: set[str] = set()
+        all_nodes = idx.all_nodes()
+        conv_ids = {node.id for node in all_nodes if _conversation_node(node)}
 
-        for node in idx.all_nodes():
-            if not _conversation_node(node) or node.id in hidden_heads:
+        for node_idx, node in enumerate(all_nodes, 1):
+            if (node_idx & 511) == 0:
+                shared.time.sleep(0)
+            if node.id not in conv_ids or node.id in hidden_heads:
                 continue
             kids = idx.children_by_predecessor.get(node.id, [])
             def _opens_task_branch(kid_id: str) -> bool:
@@ -422,7 +421,7 @@ class BranchesOperations:
                 kid_md = idx.nodes_by_id[kid_id].metadata or {}
                 return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"  # noqa: B023 - called within this iteration
 
-            continued = [k for k in kids if _conv_child(k) and not _opens_task_branch(k)]
+            continued = [k for k in kids if k in conv_ids and not _opens_task_branch(k)]
             side_only = node.id == head and all(
                 idx.nodes_by_id[k].role == shared.ROLE_USER for k in continued)
             if continued and not side_only:

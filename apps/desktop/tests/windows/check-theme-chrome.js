@@ -196,6 +196,7 @@ function checkErrorPageAndListingUseThemeSurface() {
   const picture = "data:image/jpeg;base64,/9j/AAAA";
   const pictured = themeChrome.buildErrorPageHtml(chrome, "", "waiting", { snapshot: picture });
   assert.match(pictured, /<img alt="" src="data:image\/jpeg;base64,\/9j\/AAAA"/);
+  assert.match(pictured, /op-snap-fade/, "update snapshot must fade out if startup stalls");
   assert.equal(themeChrome.waitPagePhase(themeChrome.buildErrorPageUrl(chrome, "", "waiting", { snapshot: picture })), "waiting");
   assert.doesNotMatch(themeChrome.buildErrorPageHtml(chrome, "", "waiting", { snapshot: "javascript:alert(1)" }), /<img/);
   assert.doesNotMatch(themeChrome.buildErrorPageHtml(chrome, "", "updating", { snapshot: picture }), /<img/);

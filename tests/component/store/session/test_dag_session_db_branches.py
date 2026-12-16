@@ -539,3 +539,30 @@ def test_late_branch_writes_do_not_resurrect_or_unarchive(db):
     db.bump_branch_turns("ghost", "x")
     db.set_branch_meta("ghost", "x", archived=True)
     assert db.get_session("ghost") is None
+
+
+def test_open_releases_fold_cache_and_build_branches_skips_deepcopy(tmp_path, monkeypatch):
+    import copy
+    from openprogram.state.store.session.graph.branches import build_branches_payload
+
+    root = tmp_path / "sessions-fold"
+    writer = DagSessionDB(root)
+    writer.create_session("s1", agent_id="a")
+    _append(writer, "s1", "u1")
+    _append(writer, "s1", "a1", role="assistant", parent="u1")
+
+    reader = DagSessionDB(root)
+    pair = reader._open("s1")
+    assert pair is not None
+    session_log, _idx = pair
+    assert session_log._folded is None
+    assert session_log._fold_progress.folded.nodes == {}
+
+    # Read-only branch payload should not deepcopy Call nodes.
+    monkeypatch.setattr("openprogram.state.store.current.current_store", lambda: reader)
+    monkeypatch.setattr(
+        copy, "deepcopy",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("deepcopy must not run on build_branches_payload")),
+    )
+    payload = build_branches_payload("s1", include_graph=False)
+    assert len(payload["branches"]) == 1

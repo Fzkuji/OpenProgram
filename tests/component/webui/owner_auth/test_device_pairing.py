@@ -432,3 +432,169 @@ def test_device_registry_save_uses_replace_file_retry(tmp_path: Path, monkeypatc
     device, cred = registry.redeem(code)
     assert len(attempts) == 3
     assert registry.verify(cred) == device.id
+
+
+def test_windows_ipconfig_skips_virtual_adapters_and_picks_physical_wifi(monkeypatch):
+    from openprogram.host.security import remote_access as ways
+
+    ipconfig_zh_with_vpn_and_wsl = """\
+Windows IP 配置
+
+未知适配器 Meta:
+
+   连接特定的 DNS 后缀 . . . . . . . :
+   IPv4 地址 . . . . . . . . . . . . : 198.18.0.1
+   子网掩码  . . . . . . . . . . . . : 255.255.0.0
+   默认网关. . . . . . . . . . . . . :
+
+以太网适配器 vEthernet (WSL (Hyper-V firewall)):
+
+   连接特定的 DNS 后缀 . . . . . . . :
+   本地链接 IPv6 地址. . . . . . . . : fe80::1%42
+   IPv4 地址 . . . . . . . . . . . . : 172.24.160.1
+   子网掩码  . . . . . . . . . . . . : 255.255.240.0
+   默认网关. . . . . . . . . . . . . :
+
+以太网适配器 VirtualBox Host-Only Network:
+
+   连接特定的 DNS 后缀 . . . . . . . :
+   IPv4 地址 . . . . . . . . . . . . : 192.168.56.1
+   子网掩码  . . . . . . . . . . . . : 255.255.255.0
+   默认网关. . . . . . . . . . . . . :
+
+以太网适配器 VMware Network Adapter VMnet8:
+
+   连接特定的 DNS 后缀 . . . . . . . :
+   IPv4 地址 . . . . . . . . . . . . : 192.168.159.1
+   子网掩码  . . . . . . . . . . . . : 255.255.255.0
+   默认网关. . . . . . . . . . . . . :
+
+未知适配器 WireGuard Tunnel:
+
+   连接特定的 DNS 后缀 . . . . . . . :
+   IPv4 地址 . . . . . . . . . . . . : 10.8.0.2
+   子网掩码  . . . . . . . . . . . . : 255.255.255.0
+   默认网关. . . . . . . . . . . . . : 10.8.0.1
+
+无线局域网适配器 WLAN:
+
+   连接特定的 DNS 后缀 . . . . . . . : lan
+   本地链接 IPv6 地址. . . . . . . . : fe80::abcd%9
+   IPv4 地址 . . . . . . . . . . . . : 192.168.31.88
+   子网掩码  . . . . . . . . . . . . : 255.255.255.0
+   默认网关. . . . . . . . . . . . . : fe80::1%9
+                                       192.168.31.1
+"""
+    ranked, virtual_ips = ways.parse_windows_ipconfig_lan_candidates(ipconfig_zh_with_vpn_and_wsl)
+    assert ranked == ["192.168.31.88"]
+    assert {"172.24.160.1", "192.168.56.1", "192.168.159.1", "10.8.0.2"} <= virtual_ips
+
+    monkeypatch.setattr(ways.sys, "platform", "win32")
+    monkeypatch.setattr(ways, "_windows_ipconfig_text", lambda: ipconfig_zh_with_vpn_and_wsl)
+    # Even if UDP probes hit Clash TUN (198.18.0.1) and getaddrinfo returns WSL first, Wi-Fi wins.
+    monkeypatch.setattr(ways, "_socket_lan_candidates", lambda include_hostname=True: ["198.18.0.1", "172.24.160.1"])
+    assert ways.lan_address() == "192.168.31.88"
+
+
+def test_windows_lan_address_returns_empty_when_only_virtual_adapters_exist(monkeypatch):
+    from openprogram.host.security import remote_access as ways
+
+    only_virtual = """\
+Windows IP Configuration
+
+Ethernet adapter vEthernet (WSL):
+
+   IPv4 Address. . . . . . . . . . . : 172.24.160.1
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+   Default Gateway . . . . . . . . . :
+
+Ethernet adapter vEthernet (Default Switch):
+
+   IPv4 Address. . . . . . . . . . . : 172.22.144.1
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+   Default Gateway . . . . . . . . . :
+"""
+    monkeypatch.setattr(ways.sys, "platform", "win32")
+    monkeypatch.setattr(ways, "_windows_ipconfig_text", lambda: only_virtual)
+    monkeypatch.setattr(ways, "_socket_lan_candidates", lambda include_hostname=True: ["172.24.160.1"])
+    assert ways.lan_address() == ""
+
+
+def test_create_pairing_refreshes_lan_listener_and_surfaces_diagnostics(monkeypatch):
+    from openprogram.host.security import remote_access as ways
+    from openprogram.interfaces.server import lan_listener
+    from openprogram.interfaces.server.routes.identity.devices import router
+
+    state = OwnerAuthState.from_raw_token(
+        RAW_TOKEN,
+        owner_principal_id=OWNER_PRINCIPAL_ID,
+        bind_host="127.0.0.1",
+        port=18100,
+        allowed_origins=(LAN_ORIGIN,),
+    )
+    app = FastAPI()
+    app.state.owner_auth = state
+    app.include_router(router)
+    wrapped = OwnerAuthMiddleware(app, auth_state=state)
+
+    monkeypatch.setattr(lan_listener, "configured", lambda: False)
+    monkeypatch.setattr(lan_listener, "origin", lambda: "")
+    monkeypatch.setattr(ways, "lan_firewall_warning", lambda port: f"blocked port {port}")
+
+    with TestClient(wrapped, base_url=LAN_ORIGIN) as client:
+        res = client.post("/api/auth/pairings", headers=_owner(state), json={"label": "iPhone"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["origins"] == [LAN_ORIGIN]
+        assert any("loopback (127.0.0.1:18100)" in w for w in body["warnings"])
+        assert "blocked port 18100" in body["warnings"]
+
+    refreshed: list[bool] = []
+
+    async def fake_apply(auth_arg, app_arg):
+        refreshed.append(True)
+        auth_arg.allow_origins(added=["http://192.168.1.99:18100"])
+        return "http://192.168.1.99:18100"
+
+    monkeypatch.setattr(lan_listener, "configured", lambda: True)
+    monkeypatch.setattr(lan_listener, "apply", fake_apply)
+    monkeypatch.setattr(lan_listener, "origin", lambda: "http://192.168.1.99:18100")
+    monkeypatch.setattr(ways, "lan_firewall_warning", lambda port: None)
+
+    with TestClient(wrapped, base_url=LAN_ORIGIN) as client:
+        res = client.post("/api/auth/pairings", headers=_owner(state), json={"label": "iPhone"})
+        assert res.status_code == 200
+        assert refreshed == [True]
+        assert res.json()["origins"][0] == "http://192.168.1.99:18100"
+
+
+def test_cli_web_pair_accepts_runtime_origin_preserves_via_and_prints_warnings(monkeypatch, capsys):
+    from openprogram.interfaces.cli import worker_client
+    from openprogram.interfaces.cli.commands.background_processes.web_devices import cmd_web_pair
+
+    runtime_lan = "http://192.168.31.88:18100"
+    tailnet = "https://win-pc.tailnet.ts.net"
+    full_link = f"{runtime_lan}/#pair=abc123&via=https%3A%2F%2Fwin-pc.tailnet.ts.net"
+
+    monkeypatch.setattr(worker_client, "require_backend_endpoint", lambda: object())
+    monkeypatch.setattr(
+        worker_client,
+        "request",
+        lambda endpoint, method, path, body: (
+            200,
+            {
+                "code": "abc123",
+                "expires_at": 9_999_999_999.0,
+                "origins": [runtime_lan, tailnet],
+                "links": {runtime_lan: full_link, tailnet: f"{tailnet}/#pair=abc123&via=http%3A%2F%2F192.168.31.88%3A18100"},
+                "warnings": ["Windows Firewall is blocking inbound connections on TCP port 18100"],
+            },
+        ),
+    )
+    monkeypatch.setattr("openprogram.interfaces.cli.commands.background_processes.web_devices.print_qr", lambda url: None)
+
+    rc = cmd_web_pair(runtime_lan, "Phone")
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert full_link in captured.out
+    assert "Windows Firewall is blocking" in captured.err

@@ -1,0 +1,150 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { useTranslation } from "@/lib/i18n";
+import {
+  isDesktopOwnerAuth,
+  PAIRING_FAILURE,
+  retryOwnerAuthBootstrap,
+  waitForOwnerAuthBootstrap,
+} from "@/lib/net/auth/owner-auth-bootstrap";
+
+export const OWNER_AUTH_FAILURE =
+  "Owner authentication failed. Open a new authenticated URL and try again.";
+
+const DESKTOP_AUTO_RETRY_MS = 3_000;
+
+type BoundaryFailure =
+  | { kind: "desktop" }
+  | { kind: "pairing"; message: string }
+  | { kind: "browser"; message: string };
+
+export interface OwnerAuthBoundaryProps {
+  children: ReactNode;
+  waitForBootstrap?: () => Promise<void>;
+  retryBootstrap?: () => Promise<void>;
+  isDesktop?: () => boolean;
+  autoRetryMs?: number;
+}
+
+export function OwnerAuthBoundary({
+  children,
+  waitForBootstrap = waitForOwnerAuthBootstrap,
+  retryBootstrap = retryOwnerAuthBootstrap,
+  isDesktop = isDesktopOwnerAuth,
+  autoRetryMs = DESKTOP_AUTO_RETRY_MS,
+}: OwnerAuthBoundaryProps) {
+  const { text } = useTranslation();
+  const [failed, setFailed] = useState<BoundaryFailure | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const mountedRef = useRef(true);
+  const retryingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void waitForBootstrap().then(
+      () => {},
+      (error: unknown) => {
+        if (!active) return;
+        if (error instanceof Error && error.message === PAIRING_FAILURE) {
+          setFailed({ kind: "pairing", message: PAIRING_FAILURE });
+          return;
+        }
+        if (isDesktop()) {
+          setFailed({ kind: "desktop" });
+          return;
+        }
+        setFailed({ kind: "browser", message: OWNER_AUTH_FAILURE });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [isDesktop, waitForBootstrap]);
+
+  const attemptRetry = useCallback(async () => {
+    if (retryingRef.current) return;
+    retryingRef.current = true;
+    if (mountedRef.current) setRetrying(true);
+    try {
+      await retryBootstrap();
+      if (mountedRef.current) setFailed(null);
+    } catch {
+      // Keep the retryable Desktop state; the next scheduled retry or manual click retries.
+    } finally {
+      retryingRef.current = false;
+      if (mountedRef.current) setRetrying(false);
+    }
+  }, [retryBootstrap]);
+
+  useEffect(() => {
+    if (failed?.kind !== "desktop" || retrying || autoRetryMs <= 0) return;
+    const timer = setTimeout(() => {
+      void attemptRetry();
+    }, autoRetryMs);
+    return () => clearTimeout(timer);
+  }, [attemptRetry, autoRetryMs, failed, retrying]);
+
+  if (failed !== null) {
+    if (failed.kind === "desktop") {
+      return (
+        <main
+          role="alert"
+          className="flex min-h-screen w-full items-center justify-center bg-bg-secondary p-6 text-text-primary"
+        >
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-raised">
+            <h1 className="text-fs-md font-semibold text-text-primary">
+              {text("Connecting to OpenProgram…", "正在连接 OpenProgram…")}
+            </h1>
+            <p className="mt-2 text-fs-sm text-text-secondary">
+              {text(
+                "The background service is restarting or temporarily unavailable. Retrying automatically…",
+                "后台服务正在重启或暂时不可用，正在自动重连…",
+              )}
+            </p>
+            <div className="mt-5 flex items-center gap-3">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void attemptRetry()}
+                disabled={retrying}
+              >
+                {retrying ? <Spinner /> : <RefreshCw size={14} aria-hidden="true" />}
+                <span>{retrying ? text("Retrying…", "正在重试…") : text("Retry now", "立即重试")}</span>
+              </Button>
+            </div>
+          </div>
+        </main>
+      );
+    }
+
+    return (
+      <main
+        role="alert"
+        className="flex min-h-screen w-full items-center justify-center bg-bg-secondary p-6 text-text-primary"
+      >
+        <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-raised">
+          <h1 className="text-fs-md font-semibold text-text-primary">
+            {failed.kind === "pairing"
+              ? text("Pairing link unavailable", "配对链接已失效")
+              : text("Authentication required", "需要重新认证")}
+          </h1>
+          <p className="mt-2 text-fs-sm text-text-secondary">{failed.message}</p>
+        </div>
+      </main>
+    );
+  }
+
+  return children;
+}

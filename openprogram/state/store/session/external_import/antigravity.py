@@ -170,7 +170,9 @@ def conversations(homes: Optional[list[Path]] = None) -> list[Conversation]:
             folders = list((home / "brain").iterdir())
         except OSError:
             folders = []
-        for folder in folders:
+        for idx, folder in enumerate(folders, 1):
+            if (idx & 63) == 0:
+                time.sleep(0)
             path = folder / TRANSCRIPT
             row = rows.get(folder.name) or {}
             try:

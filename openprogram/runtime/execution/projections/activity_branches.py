@@ -4,6 +4,7 @@ from __future__ import annotations
 
 def conversation_activity_branches(items: list[dict], *, conversation_session_id: str | None = None, session_store=None) -> list[dict]:
     from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.session.session_node_writer import load_unfrozen
     if session_store is None:
         from openprogram.runtime.context.session_database import default_db
         session_store = default_db()
@@ -12,7 +13,7 @@ def conversation_activity_branches(items: list[dict], *, conversation_session_id
     emitted = set()
     for sid in dict.fromkeys(item['session_id'] for item in items):
         scoped = [item for item in items if item['session_id'] == sid]
-        nodes = SessionNodeWriter(session_store, sid).load().nodes
+        nodes = load_unfrozen(SessionNodeWriter(session_store, sid)).nodes
         for tip in session_store.list_branches(sid):
             head = tip['head_msg_id']
             ancestry = set()

@@ -24,6 +24,8 @@ _app: Any = None
 _server: Any = None
 _task: Optional[asyncio.Task] = None
 _origin: str = ""
+_added_origin: str = ""
+_covered_by_primary: bool = False
 _lock: Optional[asyncio.Lock] = None
 _lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -59,6 +61,8 @@ def remember(on: bool) -> None:
 
 def origin() -> str:
     """The Origin the listener answers while it runs, else empty."""
+    if _covered_by_primary and _origin:
+        return _origin
     return _origin if _task is not None and not _task.done() else ""
 
 
@@ -71,7 +75,7 @@ async def _serve(server) -> None:
 
 
 async def _stop_locked(auth) -> None:
-    global _server, _task, _origin
+    global _server, _task, _origin, _added_origin, _covered_by_primary
     if _server is not None:
         _server.should_exit = True
     if _task is not None and _task.get_loop() is asyncio.get_running_loop():
@@ -80,9 +84,9 @@ async def _stop_locked(auth) -> None:
         except Exception:
             _task.cancel()
     # A task of a loop that has ended is gone with it: nothing is left to wait for.
-    if _origin and auth is not None:
-        auth.allow_origins(removed=[_origin])
-    _server, _task, _origin = None, None, ""
+    if _added_origin and auth is not None:
+        auth.allow_origins(removed=[_added_origin])
+    _server, _task, _origin, _added_origin, _covered_by_primary = None, None, "", "", False
 
 
 async def apply(auth, app: Any = None) -> str:
@@ -91,7 +95,7 @@ async def apply(auth, app: Any = None) -> str:
     Called at start-up, on every switch, and when the state is read, so a
     computer that joined another network listens on its new address.
     """
-    global _app, _server, _task, _origin
+    global _app, _server, _task, _origin, _added_origin, _covered_by_primary
     if app is not None:
         _app = app
     from openprogram.host.security import remote_access as ways
@@ -102,7 +106,18 @@ async def apply(auth, app: Any = None) -> str:
         if origin() and origin() == wanted_origin:
             return _origin
         await _stop_locked(auth)
-        if not wanted_origin or _app is None:
+        if not wanted_origin:
+            return ""
+        bind_host = str(getattr(auth, "bind_host", "") or "").strip()
+        if bind_host in {"0.0.0.0", "::", address}:
+            # Primary server already listens on this interface; allow its origin without a duplicate socket.
+            if wanted_origin not in getattr(auth, "effective_origins", ()):
+                auth.allow_origins(added=[wanted_origin])
+                _added_origin = wanted_origin
+            _origin = wanted_origin
+            _covered_by_primary = True
+            return _origin
+        if _app is None:
             return ""
         import uvicorn
         config = uvicorn.Config(
@@ -110,7 +125,9 @@ async def apply(auth, app: Any = None) -> str:
             ws_max_size=128 * 1024 * 1024, proxy_headers=False, timeout_graceful_shutdown=1.0,
         )
         server = uvicorn.Server(config)
-        auth.allow_origins(added=[wanted_origin])
+        if wanted_origin not in getattr(auth, "effective_origins", ()):
+            auth.allow_origins(added=[wanted_origin])
+            _added_origin = wanted_origin
         _server, _origin = server, wanted_origin
         _task = asyncio.create_task(_serve(server))
         # A port another program holds on that address ends the task at once.

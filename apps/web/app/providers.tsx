@@ -3,37 +3,28 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { createAppQueryClient, followQueryTopics, setQueryClient } from "@/lib/query-client";
-import { PAIRING_FAILURE, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
+import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
+import { OwnerAuthBoundary } from "@/lib/net/auth/owner-auth-boundary";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
 import { registerServiceWorker } from "@/lib/push/web-push";
 import { startFrameWatch } from "@/lib/performance/frame-watch";
 import { startKeybindings } from "@/lib/keybindings/store";
 
-const OWNER_AUTH_FAILURE =
-  "Owner authentication failed. Open a new authenticated URL and try again.";
-
-function OwnerAuthBoundary({ children }: { children: ReactNode }) {
-  const [failed, setFailed] = useState<string | null>(null);
-
+function FrameWatchHost() {
+  // Long frames go to the Worker's local performance log once signed in;
+  // nothing is shown (lib/performance/frame-watch.ts).
   useEffect(() => {
+    let stop: (() => void) | null = null;
     let active = true;
-    void waitForOwnerAuthBootstrap().then(
-      () => {},
-      (error: unknown) => {
-        if (!active) return;
-        const pairing = error instanceof Error && error.message === PAIRING_FAILURE;
-        setFailed(pairing ? PAIRING_FAILURE : OWNER_AUTH_FAILURE);
-      },
-    );
+    void waitForOwnerAuthBootstrap().then(() => {
+      if (active) stop = startFrameWatch();
+    }, () => {});
     return () => {
       active = false;
+      stop?.();
     };
   }, []);
-
-  if (failed !== null) {
-    return <main role="alert">{failed}</main>;
-  }
-  return children;
+  return null;
 }
 
 export function Providers({ children }: { children: ReactNode }) {
@@ -53,21 +44,9 @@ export function Providers({ children }: { children: ReactNode }) {
     const id = path.startsWith("/s/") ? path.slice(3) : "";
     if (id) void import("@/lib/tabs/navigation/open-session").then(({ openSession }) => openSession(id));
   }), []);
-  // Long frames go to the Worker's local performance log once signed in;
-  // nothing is shown (lib/performance/frame-watch.ts).
-  useEffect(() => {
-    let stop: (() => void) | null = null;
-    let active = true;
-    void waitForOwnerAuthBootstrap().then(() => {
-      if (active) stop = startFrameWatch();
-    }, () => {});
-    return () => {
-      active = false;
-      stop?.();
-    };
-  }, []);
   return (
     <OwnerAuthBoundary>
+      <FrameWatchHost />
       <QueryClientProvider client={client}>
         {children}
         <ConfirmDialogHost />

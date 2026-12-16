@@ -85,11 +85,12 @@ def _branch_lanes(db, session: dict) -> list[dict]:
     on it. The longest chain is the trunk, shown as ``main``."""
     sid = session["id"]
     from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.session.session_node_writer import load_unfrozen
     from openprogram.state.store.session.session_store.shared import _is_spawn_root
 
     tips = [t for t in db.list_branches(sid) if not t.get("archived")]
     tips.sort(key=lambda t: t.get("updated_at") or 0, reverse=True)
-    nodes = SessionNodeWriter(db, sid).load().nodes if tips else {}
+    nodes = load_unfrozen(SessionNodeWriter(db, sid)).nodes if tips else {}
     session_provider, session_model = _split_model(session.get("model"))
     lanes = []
     for tip in tips:

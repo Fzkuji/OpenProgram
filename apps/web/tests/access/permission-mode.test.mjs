@@ -10,6 +10,7 @@ registerHooks({
       "../../state/use-composer-settings": `export const useBoundComposerSettings = () => globalThis.permissionHarness.settings;
         export const useBoundSetComposerSettings = () => globalThis.permissionHarness.apply;`,
       "@/lib/session-store/session-scope": "export const useSessionScope = f => f({sid: globalThis.permissionHarness.sid});",
+      "@/lib/session-store": "export const useSessionStore = f => f({transcriptReadStatus: globalThis.permissionHarness.readStatus ?? {}});",
       "@/lib/net/ws/ws-request": "export const wsRequest = (...args) => globalThis.permissionHarness.request(...args);",
       "@/lib/i18n": "export const useTranslation = () => ({text: en => en});",
       "../../state/use-session-agent-settings": "export const useSessionAgentSettings = () => globalThis.permissionHarness.agentSettings ?? {};",
@@ -254,6 +255,40 @@ test("seeded session with permission_version skips initial set_permission read",
   try {
     await act(async () => root.render(createElement(Probe)));
     assert.equal(requests.length, 0);
+    assert.equal(hook.mode, "bypass");
+  } finally {
+    clearSeededPermissionLoaded();
+    await act(async () => root.unmount());
+    delete globalThis.permissionHarness;
+  }
+});
+
+test("defers initial set_permission read while session load is in flight", async () => {
+  const requests = [];
+  let hook;
+  const h = globalThis.permissionHarness = {
+    sid: "session-loading",
+    readStatus: { "session-loading": "loading" },
+    settings: {},
+    apply() {},
+    request(action, payload) {
+      requests.push({ action, payload });
+      return Promise.resolve({ mode: "auto", version: 2 });
+    },
+  };
+  function Probe() { hook = usePermissionMode(); return null; }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    assert.equal(requests.length, 0, "must not send set_permission while load_session is pending");
+
+    // Once session_loaded seeds permission state and marks readStatus ready, still 0 reads.
+    seedSessionPermissionLoaded("session-loading", null);
+    h.settings = { permission_mode: "bypass", permission_version: 5 };
+    h.readStatus = { "session-loading": "ready" };
+    await act(async () => root.render(createElement(Probe)));
+    assert.equal(requests.length, 0, "seeded session_loaded skips set_permission completely");
     assert.equal(hook.mode, "bypass");
   } finally {
     clearSeededPermissionLoaded();

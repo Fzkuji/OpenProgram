@@ -49,6 +49,16 @@ const { createStartupTiming, FILE_NAME, STEPS } = require("../main/startup-timin
     assert.equal(kept.length, 20);
     assert.equal(kept[0].i, 11);
 
+    // Default writer creates missing userData directory before writing startup-timings.json.
+    const nestedDir = path.join(dir, "nested", "userData");
+    const nested = createStartupTiming({ now: () => 5, log() {}, userDataPath: () => nestedDir });
+    nested.mark("first-frame");
+    nested.mark("first-load");
+    for (let i = 0; i < 40 && !fs.existsSync(path.join(nestedDir, FILE_NAME)); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(fs.existsSync(path.join(nestedDir, FILE_NAME)), true);
+
     // main.js marks every step, on the main window only.
     const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
     for (const step of STEPS) assert.match(main, new RegExp(`startupTiming\\.mark\\("${step}"\\)`), step);

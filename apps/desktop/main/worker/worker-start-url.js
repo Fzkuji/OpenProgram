@@ -24,32 +24,54 @@ function stringsEqualConstantTime(a, b) {
 function fetchChallengeJson(urlString, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
+    let req = null;
     const done = (val) => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       resolve(val);
     };
-    const transport = urlString.startsWith("https:") ? https : http;
-    const req = transport.get(urlString, { timeout: timeoutMs }, (res) => {
-      if (res.statusCode !== 200) {
-        res.resume();
-        done(null);
-        return;
+    // Node http.get({ timeout }) only guards socket inactivity; enforce a hard
+    // total deadline so a stalled/trickling listener cannot block startup.
+    const deadline = setTimeout(() => {
+      try {
+        req?.destroy?.();
+      } catch {
+        /* ignore */
       }
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => {
-        body += chunk;
-        if (body.length > 65536) req.destroy();
-      });
-      res.on("end", () => {
-        try {
-          done(JSON.parse(body));
-        } catch {
+      done(null);
+    }, timeoutMs);
+    deadline.unref?.();
+
+    const transport = urlString.startsWith("https:") ? https : http;
+    try {
+      req = transport.get(urlString, { timeout: timeoutMs }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
           done(null);
+          return;
         }
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > 65536) {
+            req.destroy();
+            done(null);
+          }
+        });
+        res.on("end", () => {
+          try {
+            done(JSON.parse(body));
+          } catch {
+            done(null);
+          }
+        });
       });
-    });
+    } catch {
+      done(null);
+      return;
+    }
     req.on("timeout", () => {
       req.destroy();
       done(null);
@@ -121,10 +143,12 @@ async function resolveDirectAuthenticatedStartUrl(startUrl, stateDir, options = 
       .digest("base64url");
     if (!stringsEqualConstantTime(proof, expectedProof)) return null;
 
-    const [accessAfterRaw, tokenAfterRaw] = await Promise.all([
+    const [portAfterRaw, accessAfterRaw, tokenAfterRaw] = await Promise.all([
+      fs.promises.readFile(path.join(stateDir, "worker.port"), "utf8"),
       fs.promises.readFile(path.join(stateDir, "web", "access.json"), "utf8"),
       fs.promises.readFile(path.join(stateDir, "web", "token"), "utf8"),
     ]);
+    if (Number.parseInt(portAfterRaw.trim(), 10) !== requestedPort) return null;
     const parsedAfter = parseValidatedAccess(accessAfterRaw, tokenAfterRaw, requestedPort, requestedOrigin);
     if (
       !parsedAfter ||

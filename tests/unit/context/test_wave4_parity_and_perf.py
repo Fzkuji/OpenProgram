@@ -283,3 +283,52 @@ def test_resolve_finalize_context_supplies_agent_profile_and_ctx_win(monkeypatch
     prof, win = turn_runtime._resolve_finalize_context(req)
     assert prof == {"id": "main", "model": "openai/test"}
     assert win == 128_000
+
+
+def test_load_compaction_view_deduplicates_result_formatting_and_tokens_caches_short(tmp_path, monkeypatch):
+    from openprogram.runtime.context.compaction.view import load_compaction_view
+    from openprogram.runtime.context.session_dag import render as dag_render
+    from openprogram.runtime.context.token_accounting import tokens
+    from openprogram.state.store import SessionNodeWriter
+    from openprogram.state.store.session.nodes import Call
+    from openprogram.state.store.session.session_store import SessionStore
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        store.create_session("s_perf", "main")
+        w = SessionNodeWriter(store, "s_perf")
+        w.append(Call(id="u1", role="user", output="hi", predecessor="ROOT"))
+        w.append(Call(id="a1", role="llm", output="ok", predecessor="u1", metadata={"status": "completed"}))
+        w.append(Call(id="c1", role="code", name="read", output={"k": "v"}, caller="a1",
+                      metadata={"tool_call_id": "tc1", "expose": "io"}))
+
+        formatted = 0
+        real_format = dag_render._format_result
+
+        def counted_format(val):
+            nonlocal formatted
+            formatted += 1
+            return real_format(val)
+
+        monkeypatch.setattr(dag_render, "_format_result", counted_format)
+        view = load_compaction_view(store, "s_perf", "a1", frozen=False)
+        assert view.history
+        # Formatted once for c1 despite rendering both full messages and per-turn breakdown.
+        assert formatted == 1
+    finally:
+        store.close()
+
+    # Short strings (<64 chars) are cached in _counted as well.
+    calls = 0
+    real_count = tokens._tiktoken_count
+
+    def counted_tiktoken(text: str, model_family=None):
+        nonlocal calls
+        calls += 1
+        return real_count(text, model_family)
+
+    with tokens._COUNTED_LOCK:
+        tokens._counted.clear()
+    monkeypatch.setattr(tokens, "_tiktoken_count", counted_tiktoken)
+    assert tokens._text_tokens("read") == tokens._text_tokens("read")
+    assert calls == 1
