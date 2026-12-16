@@ -78,7 +78,7 @@ test("chat CSS contracts: scrollable code cards, neutral inline code, callout sp
   const colorCss = readWeb("app/styles/design/color.css");
 
   assert.match(colorCss, /--md-code-ink:\s*light-dark\(#2457b8,\s*#8ab4f8\);/);
-  assert.match(colorCss, /--md-code-bg:\s*light-dark\(rgba\(37,\s*99,\s*235,\s*0\.025\),\s*rgba\(100,\s*158,\s*255,\s*0\.14\)\);/);
+  assert.match(colorCss, /--md-code-bg:\s*light-dark\(rgba\(37,\s*99,\s*235,\s*0\.025\),\s*rgba\(138,\s*180,\s*248,\s*0\.055\)\);/);
   assert.match(colorCss, /--md-link:\s*light-dark\(#2457b8,\s*#8ab4f8\);/);
   assert.match(colorCss, /--md-quote-border:\s*light-dark\(rgba\(37,\s*99,\s*235,\s*0\.42\),\s*rgba\(138,\s*180,\s*248,\s*0\.45\)\);/);
   assert.match(colorCss, /--hl-comment:\s*light-dark\(#4a7c59,\s*#6a9955\);/);

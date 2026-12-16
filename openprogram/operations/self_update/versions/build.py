@@ -31,7 +31,7 @@ from openprogram.operations.self_update.delivery.activation import COMPONENTS, c
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host.security import http_proxy
-from . import store
+from . import removal, store
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform import filesystem
 
@@ -176,7 +176,7 @@ def _clone_tree(source: Path, target: Path) -> None:
         command = ["cp", "--reflink=auto", "-R", "-p", str(source), str(target)]
     if command is not None and subprocess.run(command, capture_output=True, timeout=600).returncode == 0:
         return
-    shutil.rmtree(target, ignore_errors=True)
+    removal.remove_tree(target)
     shutil.copytree(source, target, symlinks=True)
 
 
@@ -393,7 +393,7 @@ def _ensure_toolchain(layout: Layout, worktree: Path, environment: dict[str, str
     if (toolchain / "node_modules").is_dir():
         return toolchain
     staging = layout.toolchain / f".staging-{digest}"
-    shutil.rmtree(staging, ignore_errors=True)
+    removal.remove_tree(staging)
     staging.mkdir(parents=True)
     npm = shutil.which("npm", path=environment["PATH"])
     if npm is None:
@@ -410,7 +410,7 @@ def _ensure_toolchain(layout: Layout, worktree: Path, environment: dict[str, str
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
     if not (staging / "node_modules").is_dir():
-        shutil.rmtree(staging, ignore_errors=True)
+        removal.remove_tree(staging)
         raise BuildError("npm ci produced no node_modules")
     _drop_junctions(staging)
     _move_directory(staging, toolchain)
@@ -436,7 +436,7 @@ def _stage_frontend(
     staged = paths.frontend_bundle(worktree)
     if not (staged / "index.html").is_file():
         raise BuildError("the frontend build produced no index.html")
-    shutil.rmtree(target, ignore_errors=True)
+    removal.remove_tree(target)
     _clone_tree(staged, target)
 
 
@@ -570,7 +570,7 @@ def _worktree_for(layout: Layout, request: BuildRequest) -> Iterator[Path]:
         return
     repository = request.repository or layout.repo
     path = layout.work / f".build-{paths.require_id(request.update_id, 'update id')}"
-    shutil.rmtree(path, ignore_errors=True)
+    removal.remove_tree(path)
     layout.work.mkdir(parents=True, exist_ok=True)
     _git(["worktree", "add", "--detach", "--force", str(path), request.commit], repository)
     try:
@@ -580,13 +580,13 @@ def _worktree_for(layout: Layout, request: BuildRequest) -> Iterator[Path]:
             ["git", "worktree", "remove", "--force", str(path)],
             cwd=str(repository), capture_output=True, timeout=120,
         )
-        shutil.rmtree(path, ignore_errors=True)
+        removal.remove_tree(path)
 
 
 def build_version(layout: Layout, request: BuildRequest) -> BuildResult:
     """Build and seal ``request.commit``. Raises :class:`BuildError`."""
     staging = layout.staging(request.update_id)
-    shutil.rmtree(staging, ignore_errors=True)
+    removal.remove_tree(staging)
     layout.versions.mkdir(parents=True, exist_ok=True)
     layout.bases.mkdir(parents=True, exist_ok=True)
     with _worktree_for(layout, request) as worktree:
@@ -594,7 +594,7 @@ def build_version(layout: Layout, request: BuildRequest) -> BuildResult:
         base_id = _base_id(worktree, request.commit)
         _check_python_minor(layout, base_id)
         staged_base = layout.base_staging(base_id)
-        shutil.rmtree(staged_base, ignore_errors=True)
+        removal.remove_tree(staged_base)
         try:
             return _build(layout, request, worktree, staging, base_id, staged_base)
         except BuildError:
@@ -603,8 +603,8 @@ def build_version(layout: Layout, request: BuildRequest) -> BuildResult:
                 tarfile.TarError, tomllib.TOMLDecodeError) as exc:
             raise BuildError(f"the build failed: {exc}") from exc
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(staged_base, ignore_errors=True)
+            removal.remove_tree(staging)
+            removal.remove_tree(staged_base)
 
 
 def _build(

@@ -498,10 +498,10 @@ def _bind_draft_channel(_s, req: _ChatRequest) -> None:
     """A draft's channel pick arrives with its first message; bind the
     conversation the moment its row exists, the same as picking it on a
     saved chat."""
-    channel = (req.cmd.get("channel") or "").strip()
+    channel = (req.cmd.get("channel") or "").strip().lower()
     if not channel:
         return
-    from .conversation_channel import bind_conversation_channel
+    from .conversation_channel import bind_conversation_channel, broadcast_channel_updates
     try:
         result = bind_conversation_channel(
             _s, req.session_id, channel,
@@ -514,6 +514,8 @@ def _bind_draft_channel(_s, req: _ChatRequest) -> None:
     if not result.ok:
         _log.warning("draft channel not bound for %s: %s",
                      req.session_id, result.error)
+        return
+    broadcast_channel_updates(_s, req.session_id, result, channel=channel)
 
 
 async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:

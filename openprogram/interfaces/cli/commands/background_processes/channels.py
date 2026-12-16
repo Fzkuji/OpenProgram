@@ -33,7 +33,7 @@ def _dispatch_accounts_verb(args, parser) -> None:
         return
     if verb == "rm":
         from openprogram.interfaces.channels import bindings as _b
-        _b.remove_for_account(args.channel, args.account_id)
+        _b.cleanup_account_bindings(args.channel, args.account_id)
         _acc.delete(args.channel, args.account_id)
         print(f"Removed {args.channel}:{args.account_id} (and its bindings)")
         return

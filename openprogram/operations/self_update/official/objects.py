@@ -38,8 +38,9 @@ import re
 import shutil
 import stat
 import sys
+import threading
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, retry_sharing_violation
 
 from .repository import ReleaseError
 
@@ -686,6 +687,23 @@ def _clone(source: Path, target: Path) -> bool:
     return False
 
 
+def unlink_writable(path: Path) -> None:
+    """Remove ``path``, clearing read-only attributes and riding out Windows sharing violations."""
+    def attempt() -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError:
+            try:
+                info = path.lstat()
+                if not stat.S_ISLNK(info.st_mode):
+                    os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+            except OSError:
+                pass
+            path.unlink(missing_ok=True)
+
+    retry_sharing_violation(attempt)
+
+
 def place(source: Path, target: Path, mode: int, *, link: bool = False) -> None:
     """Put ``source``'s bytes at ``target`` with ``mode``.
 
@@ -693,7 +711,7 @@ def place(source: Path, target: Path, mode: int, *, link: bool = False) -> None:
     (a base), whose mode the source then already has; else a copy.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.unlink(missing_ok=True)
+    unlink_writable(target)
     if link and stat.S_IMODE(source.stat().st_mode) == mode:
         try:
             os.link(source, target)
@@ -701,8 +719,8 @@ def place(source: Path, target: Path, mode: int, *, link: bool = False) -> None:
         except OSError:
             pass
     if not _clone(source, target):
-        shutil.copyfile(source, target)
-    os.chmod(target, mode)
+        retry_sharing_violation(lambda: shutil.copyfile(source, target))
+    retry_sharing_violation(lambda: os.chmod(target, mode))
 
 
 class ObjectStore:
@@ -722,16 +740,42 @@ class ObjectStore:
     def read(self, digest: str) -> bytes:
         return self.path(digest).read_bytes()
 
+    def _temp_path(self, target: Path) -> Path:
+        return target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+
+    def _commit_temp(self, temporary: Path, target: Path) -> Path:
+        try:
+            retry_sharing_violation(lambda: os.chmod(temporary, 0o444))
+            try:
+                replace_file(temporary, target)
+            except PermissionError:
+                if target.is_file():
+                    return target
+                raise
+        finally:
+            try:
+                unlink_writable(temporary)
+            except OSError:
+                pass
+        return target
+
     def put(self, digest: str, data: bytes) -> Path:
         if sha256_bytes(data) != digest:
             raise ReleaseError(f"object {digest[:12]} does not match its name")
         target = self.path(digest)
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-            temporary.write_bytes(data)
-            os.chmod(temporary, 0o444)
-            replace_file(temporary, target)
+            temporary = self._temp_path(target)
+            unlink_writable(temporary)
+            try:
+                temporary.write_bytes(data)
+            except BaseException:
+                try:
+                    unlink_writable(temporary)
+                except OSError:
+                    pass
+                raise
+            return self._commit_temp(temporary, target)
         return target
 
     def adopt(self, digest: str, source: Path) -> Path | None:
@@ -739,22 +783,25 @@ class ObjectStore:
         target = self.path(digest)
         if target.is_file():
             return target
+        temporary = self._temp_path(target)
         try:
             if sha256_file(source) != digest:
                 return None
             target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-            temporary.unlink(missing_ok=True)
+            unlink_writable(temporary)
             if not _clone(source, temporary):
-                shutil.copyfile(source, temporary)
+                retry_sharing_violation(lambda: shutil.copyfile(source, temporary))
             if sha256_file(temporary) != digest:  # It changed while it was taken.
-                temporary.unlink()
                 return None
-            os.chmod(temporary, 0o444)
-            replace_file(temporary, target)
+            return self._commit_temp(temporary, target)
         except OSError:
             return None
-        return target
+        finally:
+            if temporary.exists():
+                try:
+                    unlink_writable(temporary)
+                except OSError:
+                    pass
 
     def take_pieces(self, entry: Entry, source: Path) -> None:
         """Keep the pieces of ``entry`` that ``source``, an earlier version of the file, has at the same place."""
@@ -778,18 +825,24 @@ class ObjectStore:
             return False
         target = self.path(entry.sha256)
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        whole = hashlib.sha256()
-        with open(temporary, "wb") as output:
-            for digest, _size in entry.chunks:
-                block = self.read(digest)
-                whole.update(block)
-                output.write(block)
-        if whole.hexdigest() != entry.sha256 or temporary.stat().st_size != entry.size:
-            temporary.unlink()
-            raise ReleaseError(f"the pieces of {entry.path} do not make the file")
-        os.chmod(temporary, 0o444)
-        replace_file(temporary, target)
+        temporary = self._temp_path(target)
+        unlink_writable(temporary)
+        try:
+            whole = hashlib.sha256()
+            with open(temporary, "wb") as output:
+                for digest, _size in entry.chunks:
+                    block = self.read(digest)
+                    whole.update(block)
+                    output.write(block)
+            if whole.hexdigest() != entry.sha256 or temporary.stat().st_size != entry.size:
+                raise ReleaseError(f"the pieces of {entry.path} do not make the file")
+            self._commit_temp(temporary, target)
+        finally:
+            if temporary.exists():
+                try:
+                    unlink_writable(temporary)
+                except OSError:
+                    pass
         return True
 
     def prune(self, keep: set[str]) -> int:
@@ -801,10 +854,15 @@ class ObjectStore:
             if not shard.is_dir():
                 continue
             for item in shard.iterdir():
-                if shard.name + item.name not in keep:
-                    item.chmod(0o644)
-                    item.unlink(missing_ok=True)
+                if shard.name + item.name in keep:
+                    continue
+                try:
+                    if item.is_dir() and not item.is_symlink():
+                        continue
+                    unlink_writable(item)
                     removed += 1
+                except OSError:
+                    continue
         return removed
 
 

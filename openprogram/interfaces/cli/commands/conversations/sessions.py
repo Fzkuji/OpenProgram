@@ -431,6 +431,11 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
             return emit_error(f"Worker refused the delete: {payload}", as_json=as_json)
     else:
         default_db().delete_session(session_id)
+        try:
+            from openprogram.runtime.agent_registry import session_aliases as _sa
+            _sa.detach_session(session_id)
+        except Exception:  # noqa: BLE001 - best-effort cleanup on CLI delete
+            _log.debug("channel aliases not cleared for deleted session %s", session_id, exc_info=True)
     if as_json:
         emit_json({"deleted": True, "session_id": session_id})
     else:

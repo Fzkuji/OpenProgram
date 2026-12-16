@@ -151,15 +151,28 @@ def reply_target(session_id: str, session: Optional[dict] = None) -> Optional[Re
     account_id = str(session.get("account_id") or "").strip()
     if not channel or not account_id:
         return None
+    sess_peer_id = str(session.get("peer_id") or "").strip()
+    if not sess_peer_id:
+        raw_peer = session.get("peer")
+        if isinstance(raw_peer, dict):
+            sess_peer_id = str(raw_peer.get("id") or "").strip()
+        elif isinstance(raw_peer, str):
+            sess_peer_id = raw_peer.strip()
     from openprogram.runtime.agent_registry import session_aliases
+    alias_peers: list[str] = []
     for alias in session_aliases.list_for_session(session_id):
         if alias.get("channel") != channel or alias.get("account_id") != account_id:
             continue
-        peer_id = str((alias.get("peer") or {}).get("id") or "")
+        peer_id = str((alias.get("peer") or {}).get("id") or "").strip()
         if peer_id and peer_id != "*":
-            return ReplyTarget(channel, account_id, peer_id)
-    if session.get("peer_id") and session.get("source") == channel:
-        return ReplyTarget(channel, account_id, str(session["peer_id"]))
+            alias_peers.append(peer_id)
+    if alias_peers:
+        if sess_peer_id and sess_peer_id in alias_peers:
+            return ReplyTarget(channel, account_id, sess_peer_id)
+        return ReplyTarget(channel, account_id, alias_peers[0])
+    source = str(session.get("source") or "").strip().lower()
+    if sess_peer_id and sess_peer_id != "*" and source == channel:
+        return ReplyTarget(channel, account_id, sess_peer_id)
     from openprogram.runtime import channel_link
     owner = channel_link.owner_peer(channel, account_id)
     return ReplyTarget(channel, account_id, owner) if owner else None
@@ -197,10 +210,29 @@ class BoundReply:
         self.resumed = resumed
         self._own_ids = {None, req.user_msg_id, assistant_msg_id,
                          assistant_msg_id.removesuffix("_reply")}
+        self._lock = threading.Lock()
         self._delivery: Any = None
         self._open_failure: Optional[_Failure] = None
         self._failed = False
         self._done = False
+
+    def _still_bound(self) -> bool:
+        """Verify the session has not been deleted, unbound, or repointed mid-turn."""
+        try:
+            from openprogram.runtime.context.session_database import default_db
+            from openprogram.state.store.session.session_store import shared as _session_shared
+
+            db = default_db()
+            root_path = getattr(db, "root_path", None)
+            if root_path and _session_shared.is_deleted(root_path, self.session_id):
+                return False
+            session = db.get_session(self.session_id)
+            if session is None:
+                return True
+            return reply_target(self.session_id, session) == self.target
+        except Exception:  # noqa: BLE001 - best-effort guard
+            _log.debug("bound reply target recheck failed for %s", self.session_id, exc_info=True)
+            return True
 
     # -- stream ---------------------------------------------------------
 
@@ -218,7 +250,7 @@ class BoundReply:
         return _on_event
 
     def _observe(self, env: dict) -> None:
-        if self._done or self._open_failure is not None or env.get("type") != "chat_response":
+        if env.get("type") != "chat_response":
             return
         data = env.get("data") or {}
         if (data.get("type") != "stream_event"
@@ -227,22 +259,27 @@ class BoundReply:
             return
         event = data.get("event") or {}
         kind = event.get("type")
-        if kind == "text" and event.get("text"):
-            delivery = self._open()
-            if delivery is not None:
-                from openprogram.state.messages.reply_text import stream_text
-                delivery.feed(stream_text(event))
-        elif kind == "tool_use" and self._delivery is not None:
-            self._delivery.flush(response_ended=not event.get("provider_executed"))
-        elif kind == "retry" and event.get("restart") and self._delivery is not None:
-            # The request is sent again after a transport failure and what it
-            # streamed is void (``streaming/resend.py``).
-            self._delivery.restart()
+        with self._lock:
+            if self._done or self._open_failure is not None:
+                return
+            if kind == "text" and event.get("text"):
+                delivery = self._open_locked()
+                if delivery is not None:
+                    from openprogram.state.messages.reply_text import stream_text
+                    delivery.feed(stream_text(event))
+            elif kind == "tool_use" and self._delivery is not None:
+                self._delivery.flush(response_ended=not event.get("provider_executed"))
+            elif kind == "retry" and event.get("restart") and self._delivery is not None:
+                # The request is sent again after a transport failure and what it
+                # streamed is void (``streaming/resend.py``).
+                self._delivery.restart()
 
-    def _open(self) -> Any:
-        """The delivery, opened on first use; None once opening failed
-        (the failure is reported when the turn ends, once)."""
+    def _open_locked(self) -> Any:
+        """The delivery, opened on first use; None once opening failed or unbound."""
         if self._delivery is None and self._open_failure is None:
+            if not self._still_bound():
+                self._done = True
+                return None
             from openprogram.runtime import channel_link
             t = self.target
             try:
@@ -255,6 +292,10 @@ class BoundReply:
                              self._open_failure.error_detail)
         return self._delivery
 
+    def _open(self) -> Any:
+        with self._lock:
+            return self._open_locked()
+
     # -- end of turn ----------------------------------------------------
 
     def finish(self, final_text: str, *, attached_files: Sequence[str] = ()) -> None:
@@ -263,11 +304,12 @@ class BoundReply:
         ``attached_files`` are the files the turn's ``send_file`` calls
         recorded; a marker naming any other file uploads nothing.
         """
-        if self._done:
-            return
-        self._done = True
-        if self._delivery is None and self._open_failure is None and not (final_text or "").strip():
-            return
+        with self._lock:
+            if self._done:
+                return
+            self._done = True
+            if self._delivery is None and self._open_failure is None and not (final_text or "").strip():
+                return
         self._end(lambda delivery: delivery.finish(final_text or "",
                                                    attached_files=attached_files,
                                                    streamed_only=self.resumed))
@@ -275,28 +317,34 @@ class BoundReply:
     def pause(self) -> None:
         """The turn stops at a safe point and resumes later: send all it
         streamed so far. The resumed attempt sends only what follows."""
-        if self._done:
-            return
-        self._done = True
-        if self._delivery is None and self._open_failure is None:
-            return
+        with self._lock:
+            if self._done:
+                return
+            self._done = True
+            if self._delivery is None and self._open_failure is None:
+                return
         self._end(lambda delivery: delivery.finish("", streamed_only=True))
 
     def abort(self) -> None:
         """The turn failed: send the paragraphs already queued, nothing more."""
-        if self._done:
-            return
-        self._done = True
-        if self._delivery is None and self._open_failure is None:
-            return
+        with self._lock:
+            if self._done:
+                return
+            self._done = True
+            if self._delivery is None and self._open_failure is None:
+                return
         self._end(lambda delivery: delivery.close())
 
     def _end(self, step: Callable[[Any], list]) -> None:
         """Run the last step of the delivery on its recipient's lane."""
         def _work() -> None:
+            if not self._still_bound():
+                return
             delivery = self._open()
             if delivery is None:
-                failures: list = [self._open_failure] if self._open_failure else []
+                with self._lock:
+                    open_failure = self._open_failure
+                failures: list = [open_failure] if open_failure else []
             else:
                 try:
                     failures = step(delivery)
@@ -307,9 +355,10 @@ class BoundReply:
         _LANES.submit((t.channel, t.account_id, t.peer_id), _work)
 
     def _report(self, failures: list) -> None:
-        if not failures or self._failed:
-            return
-        self._failed = True
+        with self._lock:
+            if not failures or self._failed:
+                return
+            self._failed = True
         first = failures[0]
         kind = str(getattr(first, "error_kind", "") or "unknown")
         detail = str(getattr(first, "error_detail", "") or "")[:300]

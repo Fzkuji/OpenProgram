@@ -10,6 +10,7 @@ import logging
 import asyncio
 import json
 import threading
+from typing import Optional
 
 _log = logging.getLogger(__name__)
 
@@ -129,30 +130,21 @@ async def handle_add_channel_account(ws, cmd: dict):
 
 
 async def handle_remove_channel_account(ws, cmd: dict):
-    """删一个 channel account + 其所有 binding.
-
-    复用 CLI ``openprogram channels accounts rm`` 的逻辑: 先删此 account
-    的所有 bindings (避免悬垂路由规则), 再删 account 凭据本身.
-    """
+    """删一个 channel account + 其所有 binding + 会话解绑."""
     if not _require_local_ws(ws):
         await ws.send_text(json.dumps({
             "type": "channel_account_removed",
             "data": {"ok": False, "error": "channel management requires a local owner connection"},
         }))
         return
-    from openprogram.interfaces.channels import accounts as _acc
-    from openprogram.interfaces.channels import bindings as _bindings_mod
-    ch = (cmd.get("channel") or "").strip().lower()
-    acct_id = (cmd.get("account_id") or "").strip()
-    if not ch or not acct_id:
-        await ws.send_text(json.dumps({
-            "type": "channel_account_removed",
-            "data": {"ok": False, "error": "channel/account_id required"},
-        }))
-        return
+    from openprogram.interfaces.server import server as _s
+    from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+        remove_channel_account_and_unbind,
+    )
     try:
-        _bindings_mod.remove_for_account(ch, acct_id)
-        _acc.delete(ch, acct_id)
+        ch, acct_id, _ = remove_channel_account_and_unbind(
+            _s, cmd.get("channel") or "", cmd.get("account_id") or "",
+        )
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "channel_account_removed",
@@ -185,6 +177,9 @@ async def handle_add_binding(ws, cmd: dict):
     from openprogram.interfaces.server.request_validation import (
         validate_channel_binding_payload,
     )
+    from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+        broadcast_binding_changed,
+    )
     from openprogram.operations.worker import current_worker_pid, spawn_detached
 
     try:
@@ -195,19 +190,16 @@ async def handle_add_binding(ws, cmd: dict):
             peer=cmd.get("peer"),
             peer_kind=cmd.get("peer_kind"),
         )
+        entry = _bindings_mod.add(agent_id, match)
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "error",
             "data": {"message": str(exc)},
         }, default=str))
         return
-    entry = _bindings_mod.add(agent_id, match)
     if current_worker_pid() is None:
         spawn_detached()
-    _s._broadcast(json.dumps({
-        "type": "binding_changed",
-        "data": {"action": "added", "binding": entry},
-    }, default=str))
+    broadcast_binding_changed(_s, "added", entry)
 
 
 async def handle_remove_binding(ws, cmd: dict):
@@ -219,11 +211,11 @@ async def handle_remove_binding(ws, cmd: dict):
         return
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.channels import bindings as _bindings_mod
+    from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+        broadcast_binding_changed,
+    )
     removed = _bindings_mod.remove(cmd.get("binding_id") or "")
-    _s._broadcast(json.dumps({
-        "type": "binding_changed",
-        "data": {"action": "removed", "binding": removed},
-    }, default=str))
+    broadcast_binding_changed(_s, "removed", removed)
 
 
 async def handle_list_session_aliases(ws, cmd: dict):
@@ -248,6 +240,69 @@ async def handle_attach_session(ws, cmd: dict):
     # The owner and the session row are read under the conversation's
     # lock: off the event loop, so a held conversation delays only this.
     await asyncio.to_thread(_attach_session, _s, _sa, _p, cmd, session_id)
+
+
+def _sync_alias_session_memory(_s, _sa, session_id: str, channel: Optional[str],
+                               account_id: Optional[str], peer_id: Optional[str]) -> None:
+    """Keep ``_s._sessions`` aligned with session alias changes and broadcast to UI."""
+    from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import _broadcast_frame
+
+    with _s._sessions_lock:
+        conv = _s._sessions.get(session_id)
+        if channel:
+            if conv is not None:
+                conv["channel"] = channel
+                conv["account_id"] = account_id
+                conv["peer"] = peer_id
+                conv["peer_display"] = None
+            data = {
+                "session_id": session_id,
+                "ok": True,
+                "channel": channel,
+                "account_id": account_id,
+                "peer": peer_id,
+                "peer_display": None,
+            }
+        else:
+            nxt_ch: Optional[str] = None
+            nxt_acct: Optional[str] = None
+            nxt_peer: Optional[str] = None
+            nxt_display: Optional[str] = None
+            sess = None
+            try:
+                from openprogram.runtime.context.session_database import default_db
+                sess = default_db().get_session(session_id)
+            except Exception:
+                _log.debug("failed reading session %s during alias sync", session_id, exc_info=True)
+            if sess is not None:
+                nxt_ch = (sess.get("channel") or "").strip().lower() or None
+                nxt_acct = (sess.get("account_id") or "").strip() or None if nxt_ch else None
+                raw_peer = sess.get("peer_id") or (
+                    sess["peer"].get("id") if isinstance(sess.get("peer"), dict) else sess.get("peer")
+                )
+                nxt_peer = (str(raw_peer or "").strip() or None) if nxt_ch else None
+                nxt_display = (str(sess.get("peer_display") or "").strip() or None) if nxt_ch else None
+            else:
+                remaining = [r for r in _sa.list_for_session(session_id) if r.get("channel")]
+                if remaining:
+                    nxt = remaining[0]
+                    nxt_ch = nxt["channel"]
+                    nxt_acct = nxt["account_id"]
+                    nxt_peer = str((nxt.get("peer") or {}).get("id") or "") or None
+            if conv is not None:
+                conv["channel"] = nxt_ch
+                conv["account_id"] = nxt_acct
+                conv["peer"] = nxt_peer
+                conv["peer_display"] = nxt_display
+            data = {
+                "session_id": session_id,
+                "ok": True,
+                "channel": nxt_ch,
+                "account_id": nxt_acct,
+                "peer": nxt_peer,
+                "peer_display": nxt_display,
+            }
+    _broadcast_frame(_s, {"type": "session_channel_updated", "data": data})
 
 
 def _attach_session(_s, _sa, _p, cmd: dict, session_id: str) -> None:
@@ -285,6 +340,12 @@ def _attach_session(_s, _sa, _p, cmd: dict, session_id: str) -> None:
             "replaced": replaced,
         },
     }, default=str))
+    if isinstance(replaced, dict) and replaced.get("session_id") and replaced["session_id"] != session_id:
+        _sync_alias_session_memory(_s, _sa, replaced["session_id"], None, None, None)
+    _sync_alias_session_memory(
+        _s, _sa, session_id, row["channel"], row["account_id"],
+        str((row.get("peer") or {}).get("id") or "") or None,
+    )
 
 
 async def handle_detach_session(ws, cmd: dict):
@@ -300,6 +361,8 @@ async def handle_detach_session(ws, cmd: dict):
         "type": "session_alias_changed",
         "data": {"action": "detached", "alias": removed},
     }, default=str))
+    if isinstance(removed, dict) and removed.get("session_id"):
+        _sync_alias_session_memory(_s, _sa, removed["session_id"], None, None, None)
 
 
 ACTIONS = {

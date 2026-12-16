@@ -100,3 +100,76 @@ export function dropDraftChannelChoice(
     host._pendingChannelChoice = null;
   }
 }
+
+export interface ChannelRollbackSnapshot {
+  channel: string | null;
+  account_id: string | null;
+  peer: string | null;
+  peer_display: string | null;
+}
+
+const _pendingChannelRollbacks = new Map<string, ChannelRollbackSnapshot[]>();
+
+/** Record pre-optimistic channel state for an in-flight ``set_conversation_channel``. */
+export function rememberChannelRollback(
+  sessionId: string,
+  prev: ChannelRollbackSnapshot,
+): void {
+  if (!sessionId) return;
+  const queue = _pendingChannelRollbacks.get(sessionId) ?? [];
+  queue.push({ ...prev });
+  _pendingChannelRollbacks.set(sessionId, queue);
+}
+
+/**
+ * Settle the oldest in-flight ``set_conversation_channel`` success.
+ * Returns ``true`` when no newer optimistic update is still in flight
+ * (so the UI may apply ``confirmed``), or ``false`` while a newer pick
+ * is still pending (rebasing that next entry's rollback onto ``confirmed``).
+ */
+export function confirmChannelRollback(
+  sessionId: string,
+  confirmed: ChannelRollbackSnapshot,
+): boolean {
+  if (!sessionId) return true;
+  const queue = _pendingChannelRollbacks.get(sessionId);
+  if (!queue || queue.length === 0) return true;
+  queue.shift();
+  if (queue.length === 0) {
+    _pendingChannelRollbacks.delete(sessionId);
+    return true;
+  }
+  queue[0] = { ...confirmed };
+  return false;
+}
+
+/** Pop the oldest pending rollback on failure, returning it once no newer request remains. */
+export function consumeChannelRollback(
+  sessionId: string,
+): ChannelRollbackSnapshot | null {
+  if (!sessionId) return null;
+  const queue = _pendingChannelRollbacks.get(sessionId);
+  if (!queue || queue.length === 0) return null;
+  const snap = queue.shift() ?? null;
+  if (queue.length === 0) {
+    _pendingChannelRollbacks.delete(sessionId);
+    return snap;
+  }
+  if (snap) queue[0] = { ...snap };
+  return null;
+}
+
+/** Drain and return all oldest unconfirmed rollback snapshots (e.g. on disconnect). */
+export function drainAllChannelRollbacks(): Array<[string, ChannelRollbackSnapshot]> {
+  const out: Array<[string, ChannelRollbackSnapshot]> = [];
+  for (const [sid, queue] of _pendingChannelRollbacks.entries()) {
+    if (queue.length > 0) out.push([sid, queue[0]]);
+  }
+  _pendingChannelRollbacks.clear();
+  return out;
+}
+
+/** Discard saved rollback snapshots once the backend confirms or evicts. */
+export function clearChannelRollback(sessionId: string): void {
+  if (sessionId) _pendingChannelRollbacks.delete(sessionId);
+}

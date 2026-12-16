@@ -115,7 +115,7 @@ def _manage_channel_account(channel: str, account_id: str) -> None:
             ["Keep", "Delete"], "Keep",
         )
         if confirm == "Delete":
-            _bindings.remove_for_account(channel, account_id)
+            _bindings.cleanup_account_bindings(channel, account_id)
             _accts.delete(channel, account_id)
             print(f"{channel}:{account_id} removed")
 

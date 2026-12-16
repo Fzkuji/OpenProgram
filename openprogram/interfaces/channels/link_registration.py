@@ -41,6 +41,10 @@ class Channels:
         from openprogram.interfaces.channels import bindings
         return bindings.list_for_agent(agent_id)
 
+    def remove_agent_bindings(self, agent_id: str) -> int:
+        from openprogram.interfaces.channels import bindings
+        return bindings.remove_for_agent(agent_id)
+
     def active_turn(self, session_id: str) -> Any:
         from openprogram.interfaces.channels.inbound import _active_turns
         return _active_turns.get(session_id)

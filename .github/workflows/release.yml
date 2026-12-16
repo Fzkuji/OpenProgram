@@ -1,4 +1,8 @@
 name: Release
+run-name: >-
+  ${{ inputs.runtime_layers_only && 'Release (runtime layers)'
+      || inputs.rehearse && format('Release rehearsal {0}', inputs.tag)
+      || (inputs.tag != '' && format('Release {0}', inputs.tag) || 'Release') }}
 
 # Started only by hand: publish-github.sh --tag vX.Y.Z dispatches it once the
 # tag is pushed for any installer release (vX.Y.0 or vX.Y.Z with --full),

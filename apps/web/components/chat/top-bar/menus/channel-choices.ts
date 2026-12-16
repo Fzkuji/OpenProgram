@@ -12,21 +12,27 @@
  * The answer follows the composer's own pane (`useBoundChat`), so a
  * split view's background pane reads and changes its own conversation.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 
 import { useBoundChat } from "../bound-chat";
-import { mirrorUpsertConv } from "@/lib/runtime-bridge/session/conv-store-mirror";
 import {
   draftChannelChoiceFor,
   draftChannelChoiceHost,
+  rememberChannelRollback,
   setDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
+import { showToast } from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
+import { onChanged } from "@/lib/net/ws/changes";
 import {
+  applyConversationChannelState,
   fetchChannelAccounts,
+  invalidateChannelAccountsCache,
+  readConversationChannelState,
   refreshChannelBadge,
 } from "@/lib/runtime-bridge/session/conversations";
-import { getSocket, runtimeState } from "@/lib/runtime-bridge/state";
+import { getSocket } from "@/lib/runtime-bridge/state";
 import { useSessionStore } from "@/lib/session-store";
 
 export interface ChannelAccount {
@@ -76,12 +82,43 @@ export function useChannelChoices() {
   const current = useCurrentChannel();
   const [rows, setRows] = useState<ChannelAccount[] | null>(null);
 
-  useEffect(() => {
+  const loadAccounts = useCallback(() => {
+    let active = true;
     fetchChannelAccounts().then(
-      (r) => setRows(r || []),
-      () => setRows([]),
+      (r) => {
+        if (active) setRows(r || []);
+      },
+      () => {
+        if (active) setRows([]);
+      },
     );
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useEffect(() => {
+    let cancel = loadAccounts();
+    const offChanges = onChanged("channels", () => {
+      invalidateChannelAccountsCache();
+      cancel();
+      cancel = loadAccounts();
+    });
+    const onConn = (event: Event) => {
+      const detail = (event as CustomEvent<{ connected?: boolean }>).detail;
+      if (detail?.connected) {
+        invalidateChannelAccountsCache();
+        cancel();
+        cancel = loadAccounts();
+      }
+    };
+    window.addEventListener("op:browser-connection", onConn);
+    return () => {
+      cancel();
+      offChanges();
+      window.removeEventListener("op:browser-connection", onConn);
+    };
+  }, [loadAccounts]);
 
   const groups: ChannelGroup[] = [];
   for (const r of (rows ?? []).filter((x) => x.enabled)) {
@@ -96,24 +133,33 @@ export function useChannelChoices() {
   /** Bind to (channel, account), or unbind with ("", ""). */
   function pick(ch: string, acct: string) {
     if (sessionId) {
+      const nextCh = ch || null;
+      const nextAcct = nextCh ? (acct || "default") : null;
+      if (!nextCh && !current.channel) return;
       const sock = getSocket();
-      if (sock && sock.readyState === WebSocket.OPEN) {
-        sock.send(JSON.stringify({
-          action: "set_conversation_channel",
-          session_id: sessionId,
-          channel: ch,
-          account_id: acct,
-        }));
+      if (!sock || sock.readyState !== WebSocket.OPEN) {
+        showToast(
+          translateText(
+            "Connection unavailable — channel binding was not saved.",
+            "连接不可用，渠道绑定未保存。",
+          ),
+          { tone: "error", sessionId },
+        );
+        return;
       }
-      const conv = runtimeState.conversations[sessionId] as
-        | { channel?: string | null; account_id?: string | null }
-        | undefined;
-      if (conv) {
-        conv.channel = ch || null;
-        conv.account_id = ch && acct ? acct : null;
-        // Optimistic: the sidebar row's logo and the chip update now.
-        mirrorUpsertConv({ ...conv, id: sessionId });
-      }
+      rememberChannelRollback(sessionId, readConversationChannelState(sessionId));
+      sock.send(JSON.stringify({
+        action: "set_conversation_channel",
+        session_id: sessionId,
+        channel: ch,
+        account_id: acct,
+      }));
+      applyConversationChannelState(sessionId, {
+        channel: nextCh,
+        account_id: nextAcct,
+        peer: null,
+        peer_display: null,
+      });
     } else {
       setDraftChannelChoice(draftChannelChoiceHost, chatKey, {
         channel: ch || null,

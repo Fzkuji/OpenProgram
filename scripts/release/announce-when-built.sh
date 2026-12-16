@@ -39,7 +39,8 @@ import subprocess, sys
 from openprogram.host.security import http_proxy
 run, repo = sys.argv[1], sys.argv[2]
 done = subprocess.run(
-    ['gh', 'run', 'view', run, '-R', repo, '--json', 'status,updatedAt', '--jq', '.status + \" \" + .updatedAt'],
+    ['gh', 'run', 'view', run, '-R', repo, '--json', 'status,conclusion,updatedAt',
+     '--jq', '(.status // \"unknown\") + \" \" + (.conclusion // \"none\") + \" \" + (.updatedAt // \"\")'],
     capture_output=True, text=True, env=http_proxy.subprocess_proxy_env(),
 )
 if done.returncode != 0:
@@ -51,12 +52,23 @@ sys.stdout.write(done.stdout.strip())
 
 printf '%s started announce watcher for %s (run %s, pid %s)\n' "$(date '+%F %T')" "$tag" "$run" "$$"
 refused_at=""
+failed_logged=""
 while test "$(date +%s)" -lt "$deadline"; do
   state="$(_gh_run_state)" || {
     printf '%s gh run view failed; retrying\n' "$(date '+%F %T')"
     state=""
   }
-  if test "${state%% *}" = completed && test "$state" != "$refused_at"; then
+  run_status=""
+  run_conclusion=""
+  _run_rest=""
+  read -r run_status run_conclusion _run_rest <<<"$state" || true
+  if test "$run_status" = completed && test "$run_conclusion" != success; then
+    if test "$state" != "$failed_logged"; then
+      printf '%s Release workflow run %s ended with conclusion=%s; waiting for rerun\n' \
+        "$(date '+%F %T')" "$run" "$run_conclusion"
+      failed_logged="$state"
+    fi
+  elif test "$run_status" = completed && test "$run_conclusion" = success && test "$state" != "$refused_at"; then
     status=0
     announce_out=""
     announce_out="$((cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") 2>&1)" || status=$?

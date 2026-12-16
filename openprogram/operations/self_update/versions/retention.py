@@ -9,6 +9,7 @@ removed while an update holds the slot.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import errno
 import logging
 import os
 from pathlib import Path
@@ -178,7 +179,9 @@ def _discard(layout: Layout, path: Path) -> bool:
         os.replace(path, target)
     except FileNotFoundError:
         return True
-    except OSError:
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            return not remove_tree(path)
         return False  # On Windows a running process blocks this; the next pass retries.
     return True
 

@@ -28,6 +28,8 @@ class SessionsOperations:
             or "\x00" in session_id
         ):
             raise ValueError(f"invalid session_id: {session_id!r}")
+        if shared.is_deleted(self.root_path, session_id) or self.is_created(session_id):
+            return
         # Pull out the project hints BEFORE opening the repo, because
         # they decide WHERE the repo lives (home vs inside a project).
         project_id = other_fields.pop("project_id", None)
@@ -35,10 +37,11 @@ class SessionsOperations:
         # The per-session ``work_dir`` (set by the user via the picker
         # at the top of the chat, stored on the conversation meta) IS
         # the project directory. If the caller didn't pass an explicit
-        # ``project_path``, treat ``work_dir`` as the project to bind.
+        # ``project_path`` or non-default ``project_id``, treat ``work_dir``
+        # as the project to bind.
         # NB: we ``get`` (not ``pop``) work_dir — it stays on the meta
         # so ``resolve_work_dir`` keeps reading it for agent file ops.
-        if not project_path:
+        if not project_path and not (project_id and project_id != "default"):
             _wd = other_fields.get("work_dir")
             if isinstance(_wd, str) and _wd.strip():
                 project_path = _wd.strip()
@@ -52,12 +55,14 @@ class SessionsOperations:
         else:
             try:
                 from openprogram.state.store.project import project_store as _projects
-                if project_path:
-                    proj = _projects.resolve_project(project_path)
+                if project_id == _projects.DEFAULT_PROJECT_ID and not project_path:
+                    proj = _projects.get_default_project()
                 elif project_id and project_id != _projects.DEFAULT_PROJECT_ID:
                     proj = _projects.get_project(project_id)
                     if proj is None:
                         raise ValueError(f"unknown project: {project_id}")
+                elif project_path:
+                    proj = _projects.resolve_project(project_path)
                 else:
                     proj = _projects.get_default_project()
                 # Isolated callers may intentionally disable the registry's
@@ -80,6 +85,8 @@ class SessionsOperations:
 
         pair = self._open(session_id, create_if_missing=True)
         if pair is None:
+            self._project_ids.pop(session_id, None)
+            self._forget_location(session_id)
             return
         session_log, idx = pair
         if idx.meta.get("id") == session_id:
@@ -181,12 +188,13 @@ class SessionsOperations:
         """
         from openprogram.state.store.project import project_store as _projects
 
-        project = _projects.get_project(project_id)
+        project = (
+            _projects.get_default_project()
+            if project_id == _projects.DEFAULT_PROJECT_ID
+            else _projects.get_project(project_id)
+        )
         if project is None:
             raise ValueError(f"unknown project: {project_id}")
-        self.update_session(session_id, project_id=project_id)
-        _projects.unbind_session(session_id)
-        _projects.bind_session(session_id, project_id)
         target = shared.target_dir_for_project(
             self.root_path, session_id,
             project_id=project.id, is_default=bool(project.is_default),
@@ -196,31 +204,55 @@ class SessionsOperations:
                 session_id, timeout=15.0,
                 root=self.root_path if self._explicit_root else None,
             ):
+                if shared.is_deleted(self.root_path, session_id):
+                    raise ValueError(f"session deleted: {session_id}")
                 current = self._session_dir(session_id)
-                if (current == target or target.exists() or not current.is_dir()
-                        or shared.SessionLog(current).list_history()):
-                    if project.is_default:
-                        self._project_ids.pop(session_id, None)
-                    else:
-                        self._project_ids[session_id] = project.id
-                    return
-                with self._lock:
-                    self._sessions.pop(session_id, None)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    shared.move_session_folder(current, target)
-                except shared.SessionFolderBusy as busy:
-                    # The binding above is what makes it the project's
-                    # conversation. Its folder stays where it is, as the
-                    # folder of one with turns does, and the location map
-                    # names it.
-                    shared._log.warning("session %s kept its folder: %s", session_id, busy)
-                    target = current
+                cur_proj = _projects.project_for_session(session_id)
+                has_history = current.is_dir() and bool(shared.SessionLog(current).list_history())
+                if has_history:
+                    cur_pid = cur_proj.id if cur_proj is not None else None
+                    if cur_pid is None:
+                        cur_pid = shared.SessionLog(current).read_meta().get("project_id")
+                    cur_pid = cur_pid or _projects.DEFAULT_PROJECT_ID
+                    if cur_pid != project.id:
+                        raise ValueError("project is frozen after the first turn; use move_session")
+                dest = current
+                moved_or_kept = False
+                if (current != target and not target.exists() and current.is_dir()
+                        and not has_history):
+                    with self._lock:
+                        self._sessions.pop(session_id, None)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        shared.move_session_folder(current, target)
+                        dest = target
+                        moved_or_kept = True
+                    except shared.SessionFolderBusy as busy:
+                        # The binding below is what makes it the project's
+                        # conversation. Its folder stays where it is, as the
+                        # folder of one with turns does, and the location map
+                        # names it.
+                        shared._log.warning("session %s kept its folder: %s", session_id, busy)
+                        dest = current
+                        moved_or_kept = True
                 if project.is_default:
                     self._project_ids.pop(session_id, None)
                 else:
                     self._project_ids[session_id] = project.id
-        self._record_location(session_id, target)
+                if moved_or_kept:
+                    self._record_location(session_id, dest)
+                _projects.bind_session(session_id, project_id)
+                self.update_session(session_id, project_id=project_id)
+                final_dir = self._session_dir(session_id)
+                if not current.is_dir() and not final_dir.is_dir():
+                    if cur_proj is not None:
+                        _projects.bind_session(session_id, cur_proj.id)
+                    else:
+                        _projects.unbind_session(session_id)
+                    self._project_ids.pop(session_id, None)
+                    raise ValueError(f"cannot bind session {session_id}: project location unavailable")
+                if not project.is_default and final_dir.is_dir() and not moved_or_kept:
+                    self._record_location(session_id, final_dir)
 
 
     def move_session(self, session_id: str, project_id: str) -> dict[str, shared.Any]:
@@ -236,12 +268,13 @@ class SessionsOperations:
         """
         from openprogram.state.store.project import project_store as _projects
 
-        project = _projects.get_project(project_id)
+        project = (
+            _projects.get_default_project()
+            if project_id == _projects.DEFAULT_PROJECT_ID
+            else _projects.get_project(project_id)
+        )
         if project is None:
             raise ValueError(f"unknown project: {project_id}")
-        current = _projects.project_for_session(session_id) or _projects.get_default_project()
-        if current is not None and current.id == project.id:
-            return {"from_project_id": current.id, "project_id": project.id, "moved": False}
         target = shared.target_dir_for_project(
             self.root_path, session_id,
             project_id=project.id, is_default=bool(project.is_default),
@@ -251,6 +284,9 @@ class SessionsOperations:
                 session_id, timeout=15.0,
                 root=self.root_path if self._explicit_root else None,
             ):
+                current = _projects.project_for_session(session_id) or _projects.get_default_project()
+                if current is not None and current.id == project.id:
+                    return {"from_project_id": current.id, "project_id": project.id, "moved": False}
                 source = self._session_dir(session_id)
                 if not shared.session_looks_present(source):
                     raise ValueError(f"no such session: {session_id}")
@@ -288,12 +324,11 @@ class SessionsOperations:
                 else:
                     self._project_ids[session_id] = project.id
                 self._record_location(session_id, target)
-        _projects.unbind_session(session_id)
-        _projects.bind_session(session_id, project.id)
-        history = list((self.get_session(session_id) or {}).get("project_history") or [])
-        if current is not None:
-            history.append(current.id)
-        self.update_session(session_id, project_id=project.id, project_history=history)
+                _projects.bind_session(session_id, project.id)
+                history = list((self.get_session(session_id) or {}).get("project_history") or [])
+                if current is not None:
+                    history.append(current.id)
+                self.update_session(session_id, project_id=project.id, project_history=history)
         return {"from_project_id": current.id if current else None, "project_id": project.id, "moved": True}
 
 

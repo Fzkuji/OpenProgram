@@ -17,6 +17,7 @@ export { loadOlderSessionHistory } from "./session-history-loader";
 
 import { mirrorUpsertConv } from "./conv-store-mirror";
 import {
+  type ChannelRollbackSnapshot,
   draftChannelChoiceHost,
   switchDraftChannelChoice,
 } from "../actions/draft-channel-choice";
@@ -103,6 +104,78 @@ export function channelIcon(plat: string): string {
   return '<span class="provider-icon-letter">' + letter + "</span>";
 }
 
+function normalizeChannelPeer(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const clean = raw.trim();
+    return clean || null;
+  }
+  if (raw && typeof raw === "object" && typeof (raw as { id?: unknown }).id === "string") {
+    const clean = (raw as { id: string }).id.trim();
+    return clean || null;
+  }
+  return null;
+}
+
+/** Read current channel fields from ``runtimeState.conversations`` or ``useSessionStore``. */
+export function readConversationChannelState(sessionId: string): ChannelRollbackSnapshot {
+  if (!sessionId) {
+    return { channel: null, account_id: null, peer: null, peer_display: null };
+  }
+  const conv = runtimeState.conversations[sessionId] as
+    | (Record<string, unknown> & Partial<ChannelRollbackSnapshot>)
+    | undefined;
+  const storeConv = useSessionStore.getState().conversations[sessionId] as unknown as
+    | Record<string, unknown>
+    | undefined;
+  const base = conv ?? storeConv;
+  const ch = typeof base?.channel === "string" && base.channel ? base.channel : null;
+  const acct = typeof base?.account_id === "string" && base.account_id ? base.account_id : null;
+  const peer = normalizeChannelPeer(base?.peer);
+  const peerDisplay = typeof base?.peer_display === "string" && base.peer_display ? base.peer_display : null;
+  return {
+    channel: ch,
+    account_id: acct,
+    peer,
+    peer_display: peerDisplay,
+  };
+}
+
+/** Patch channel fields in both legacy `runtimeState.conversations` and Zustand `useSessionStore`. */
+export function applyConversationChannelState(
+  sessionId: string,
+  state: ChannelRollbackSnapshot,
+  opts?: { refresh?: boolean },
+): void {
+  if (!sessionId) return;
+  const conv = runtimeState.conversations[sessionId] as
+    | (Record<string, unknown> & Partial<ChannelRollbackSnapshot>)
+    | undefined;
+  const storeConv = useSessionStore.getState().conversations[sessionId] as unknown as
+    | Record<string, unknown>
+    | undefined;
+  const base = conv ?? storeConv;
+  if (conv) {
+    conv.channel = state.channel;
+    conv.account_id = state.account_id;
+    conv.peer = state.peer;
+    conv.peer_display = state.peer_display;
+  }
+  if (base) {
+    mirrorUpsertConv({
+      ...base,
+      id: sessionId,
+      channel: state.channel,
+      account_id: state.account_id,
+      peer: state.peer,
+      peer_display: state.peer_display,
+    });
+  }
+  if (opts?.refresh && sessionId === runtimeState.currentSessionId) {
+    refreshStatusSource();
+    refreshChannelBadge();
+  }
+}
+
 /* ===== Channel health ============================================ */
 
 // Read when the Worker says this account's status changed (``channels``
@@ -164,43 +237,50 @@ export function startChannelHealthPoll(channel: string, accountId?: string): voi
 /* ===== Channel accounts ========================================== */
 
 let channelAccountsCache: ChannelAccount[] | null = null;
-let channelAccountsPending: ((v: ChannelAccount[]) => void) | null = null;
+let channelAccountsWaiters: Array<(v: ChannelAccount[]) => void> = [];
+let channelAccountsInFlight = false;
+let channelAccountsTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function invalidateChannelAccountsCache(): void {
+  channelAccountsCache = null;
+}
 
 export function fetchChannelAccounts(): Promise<ChannelAccount[]> {
   if (channelAccountsCache) return Promise.resolve(channelAccountsCache);
-  if (channelAccountsPending) {
-    return new Promise((res) => {
-      const prev = channelAccountsPending!;
-      channelAccountsPending = (v) => {
-        prev(v);
-        res(v);
-      };
-    });
-  }
   return new Promise((res) => {
-    channelAccountsPending = res;
+    channelAccountsWaiters.push(res);
+    if (channelAccountsInFlight) return;
     const sock = getSocket();
-    if (sock && sock.readyState === WebSocket.OPEN) {
-      sock.send(JSON.stringify({ action: "list_channel_accounts" }));
-    } else {
-      channelAccountsPending = null;
-      res([]);
+    if (!sock || sock.readyState !== WebSocket.OPEN) {
+      const waiters = channelAccountsWaiters;
+      channelAccountsWaiters = [];
+      for (const w of waiters) w([]);
+      return;
     }
-    setTimeout(() => {
-      if (channelAccountsPending === res) {
-        channelAccountsPending = null;
-        res(channelAccountsCache || []);
-      }
+    channelAccountsInFlight = true;
+    sock.send(JSON.stringify({ action: "list_channel_accounts" }));
+    channelAccountsTimer = setTimeout(() => {
+      channelAccountsInFlight = false;
+      channelAccountsTimer = null;
+      const waiters = channelAccountsWaiters;
+      channelAccountsWaiters = [];
+      const fallback = channelAccountsCache || [];
+      for (const w of waiters) w(fallback);
     }, 3000);
   });
 }
 
 export function onChannelAccountsMessage(rows: ChannelAccount[]): void {
   channelAccountsCache = Array.isArray(rows) ? rows : [];
-  if (channelAccountsPending) {
-    const fn = channelAccountsPending;
-    channelAccountsPending = null;
-    fn(channelAccountsCache);
+  channelAccountsInFlight = false;
+  if (channelAccountsTimer) {
+    clearTimeout(channelAccountsTimer);
+    channelAccountsTimer = null;
+  }
+  if (channelAccountsWaiters.length) {
+    const waiters = channelAccountsWaiters;
+    channelAccountsWaiters = [];
+    for (const fn of waiters) fn(channelAccountsCache);
   }
 }
 

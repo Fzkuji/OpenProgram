@@ -33,11 +33,12 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import shutil
 import subprocess
+import threading
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import retry_sharing_violation, write_json_atomic
 from openprogram.host._platform.runtime_layout import Layout
+from openprogram.operations.self_update.versions.removal import remove_tree
 
 from .repository import ReleaseError
 
@@ -153,7 +154,24 @@ class RunningApp:
 
 
 def _writable(path: Path) -> bool:
-    return os.access(path, os.W_OK)
+    """Confirm directory write access by creating and unlinking a probe file.
+
+    ``os.access(..., os.W_OK)`` ignores Windows NTFS ACLs and read-only mounts
+    that block creating sibling ``.<app>.update`` directories under ``Program Files``.
+    """
+    if not path.is_dir():
+        return False
+    probe = path / f".openprogram-write-probe-{os.getpid()}-{threading.get_ident()}-{os.urandom(6).hex()}"
+    try:
+        fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    except OSError:
+        return False
+    try:
+        retry_sharing_violation(lambda: probe.unlink(missing_ok=True))
+    except OSError:
+        pass
+    return True
 
 
 def staging_root(app: RunningApp) -> Path:
@@ -172,6 +190,8 @@ def mac_team(bundle: Path) -> str | None:
         done = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", str(bundle)], capture_output=True,
                               text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
         return None
     match = re.search(r"^TeamIdentifier=(.+)$", f"{done.stderr}\n{done.stdout}", re.MULTILINE)
     team = match[1].strip() if match else ""
@@ -193,21 +213,28 @@ def running_app(platform: str, environ: Mapping[str, str] | None = None) -> Runn
         return None
     if system == "linux":
         image = Path(environ.get("APPIMAGE", ""))
-        if not image.is_absolute() or not image.is_file() or not _writable(image.parent):
+        if not image.is_absolute():
+            return None
+        if image.is_symlink():
+            image = image.resolve()
+        if not image.is_file() or not _writable(image.parent):
             return None
         return RunningApp(image, version, system)
     if system == "macos":
         executables = Path(folder)
         root = executables.parent.parent
-        if executables.name != "MacOS" or root.suffix != ".app" or "/AppTranslocation/" in str(root) \
-                or str(root).startswith("/Volumes/"):
+        if executables.name != "MacOS" or root.suffix != ".app" or root.is_symlink():
+            return None
+        resolved = str(root.resolve())
+        if "/AppTranslocation/" in str(root) or "/AppTranslocation/" in resolved \
+                or str(root).startswith("/Volumes/") or resolved.startswith("/Volumes/"):
             return None
         if not (_writable(root.parent) and _writable(root)):
             return None
         team = mac_team(root)
         return RunningApp(root, version, system, team) if team else None
     root = Path(folder)
-    if not (root / "OpenProgram.exe").is_file() or not _writable(root.parent):
+    if not (root / "OpenProgram.exe").is_file() or not (_writable(root.parent) and _writable(root)):
         return None
     return RunningApp(root, version, system)
 
@@ -223,13 +250,26 @@ def read_staged(layout: Layout) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def _staged_path(staged: dict | None) -> Path | None:
+    raw = str((staged or {}).get("path") or "")
+    return Path(raw) if raw else None
+
+
 def forget(layout: Layout) -> None:
     """Drop the staged App and its record."""
     staged = read_staged(layout)
-    path = Path(str((staged or {}).get("path") or ""))
-    if staged and path.parent.name == "staged" and path.parent.parent.name.endswith(".update"):
-        shutil.rmtree(path.parent.parent, ignore_errors=True)
-    (layout.shell / STAGED).unlink(missing_ok=True)
+    path = _staged_path(staged)
+    if path is not None and path.parent.name == "staged" and path.parent.parent.name.endswith(".update"):
+        remove_tree(path.parent.parent)
+    staged_file = layout.shell / STAGED
+    try:
+        retry_sharing_violation(lambda: staged_file.unlink(missing_ok=True))
+    except PermissionError:
+        try:
+            os.chmod(staged_file, 0o644)
+        except OSError:
+            pass
+        retry_sharing_violation(lambda: staged_file.unlink(missing_ok=True))
 
 
 def forget_stale(layout: Layout, app: RunningApp | None) -> None:
@@ -237,14 +277,16 @@ def forget_stale(layout: Layout, app: RunningApp | None) -> None:
     staged = read_staged(layout)
     if staged is None or app is None:
         return
-    gone = not Path(str(staged.get("path") or "")).exists()
+    path = _staged_path(staged)
+    gone = path is None or not path.exists()
     if gone or not newer(staged.get("version"), app.version) or staged.get("app") != str(app.root):
         forget(layout)
 
 
 def staged_for(layout: Layout, manifest: str) -> bool:
     staged = read_staged(layout)
-    return bool(staged) and staged.get("manifest") == manifest and Path(str(staged.get("path") or "")).exists()
+    path = _staged_path(staged)
+    return bool(staged) and staged.get("manifest") == manifest and path is not None and path.exists()
 
 
 def record(layout: Layout, *, manifest: str, meta: dict, path: Path, app: RunningApp) -> None:
@@ -254,11 +296,7 @@ def record(layout: Layout, *, manifest: str, meta: dict, path: Path, app: Runnin
         "executable": "" if app.system == "linux" else meta.get("executable"),  # The AppImage is itself.
         "compat": meta.get("compat"), "python_minor": meta.get("python_minor"),
     }
-    target = layout.shell / STAGED
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{STAGED}.{os.getpid()}")
-    temporary.write_text(json.dumps(value, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    replace_file(temporary, target)
+    write_json_atomic(layout.shell / STAGED, value, indent=1, sort_keys=True, trailing_newline=True)
 
 
 def hosts(meta: dict, shell_compat: object, base: str) -> bool:
@@ -276,9 +314,9 @@ def hosts(meta: dict, shell_compat: object, base: str) -> bool:
 # --- Checking an assembled App ------------------------------------------------------------
 
 
-def _run(command: list[str], what: str) -> subprocess.CompletedProcess:
+def _run(command: list[str], what: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=600)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReleaseError(f"{what}: {exc}") from exc
     if done.returncode != 0:
@@ -289,13 +327,14 @@ def _run(command: list[str], what: str) -> subprocess.CompletedProcess:
 
 def authenticode(path: Path) -> tuple[str, str]:
     """The Authenticode status and signer subject of a Windows file."""
-    script = ("$s = Get-AuthenticodeSignature -LiteralPath $args[0]; "
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:OPENPROGRAM_AUTH_PATH; "
               "[pscustomobject]@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} "
               "| ConvertTo-Json -Compress")
     system = os.environ.get("SystemRoot", r"C:\Windows")
     done = _run([str(Path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
-                 "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, str(path)],
-                "the Authenticode signature could not be read")
+                 "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                "the Authenticode signature could not be read",
+                env={**os.environ, "OPENPROGRAM_AUTH_PATH": str(path)})
     try:
         value = json.loads(done.stdout)
         return str(value.get("status") or ""), str(value.get("subject") or "")
@@ -329,7 +368,7 @@ def verify(staged: Path, app: RunningApp, meta: dict) -> None:
         _run(["/usr/bin/xattr", "-cr", str(staged)], "the assembled App's attributes could not be cleared")
         _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged)],
              "the assembled App's signature is invalid")
-        if mac_team(staged) != app.team:
+        if not app.team or mac_team(staged) != app.team:
             raise ReleaseError("the assembled App is signed by a different developer")
         if bundle_version(staged) != meta.get("version"):
             raise ReleaseError(f"the assembled App is {bundle_version(staged)}, not {meta.get('version')}")
@@ -337,7 +376,7 @@ def verify(staged: Path, app: RunningApp, meta: dict) -> None:
     status, subject = authenticode(staged / relative)
     have, signer = authenticode(app.root / "OpenProgram.exe")
     if have == "Valid":
-        if status != "Valid" or subject != signer:
+        if not signer or status != "Valid" or subject != signer:
             raise ReleaseError("the assembled App is not signed by this App's publisher")
     elif status != "NotSigned":
         raise ReleaseError(f"the assembled App's signature is {status or 'unreadable'}")

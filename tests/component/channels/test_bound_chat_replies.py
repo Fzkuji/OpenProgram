@@ -551,3 +551,36 @@ def test_an_inbound_reply_flattens_at_every_exit_only_for_an_always_on_agent(
     else:
         assert reply is None and edited[-1] == expected
 
+
+def test_bound_reply_stops_if_session_unbound_mid_turn(world):
+    from openprogram.runtime.agent_registry import session_aliases
+
+    db, posted, _, _ = world
+    _bound_chat(db, "local_unbind_mid", alias_peer="peer-9")
+    reply = B.attach(SimpleNamespace(session_id="local_unbind_mid", user_msg_id="u1"), "u1_reply")
+    assert reply is not None
+
+    # User disconnects the channel while the turn is running.
+    session_aliases.detach_session("local_unbind_mid")
+    db.update_session("local_unbind_mid", **session_aliases.CLEARED_SESSION_META)
+
+    reply.finish("Should not be sent after unbind.")
+    assert B.wait_for_deliveries(10)
+    assert posted == []
+
+
+def test_reply_target_prefers_session_recorded_peer_when_holding_multiple_aliases(world):
+    from openprogram.runtime.agent_registry import session_aliases
+
+    db, _, _, _ = world
+    db.create_session("local_multi", "main")
+    session_aliases.attach(
+        channel="telegram", account_id="acct1", peer_kind="direct",
+        peer_id="alice", agent_id="main", session_id="local_multi",
+    )
+    session_aliases.attach(
+        channel="telegram", account_id="acct1", peer_kind="direct",
+        peer_id="carol", agent_id="main", session_id="local_multi",
+    )
+    assert B.reply_target("local_multi") == B.ReplyTarget("telegram", "acct1", "carol")
+

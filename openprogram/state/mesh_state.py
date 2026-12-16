@@ -1018,9 +1018,12 @@ class MeshStateStore:
             if p in ALL_PEER_PERMISSIONS
         ] or list(DEFAULT_PEER_PERMISSIONS)
         now = time.time()
-        expires_at = now + max(30.0, min(3600.0, float(ttl_s)))
+        raw_ttl = float(ttl_s) if not isinstance(ttl_s, bool) else 600.0
+        if not math.isfinite(raw_ttl):
+            raw_ttl = 600.0
+        expires_at = now + max(30.0, min(3600.0, raw_ttl))
         with self._lock, self._store.transaction():
-            self._store.execute("DELETE FROM mesh_pairings WHERE expires_at < ?", (now - 60.0,))
+            self._store.execute("DELETE FROM mesh_pairings WHERE expires_at <= ?", (now,))
             self._store.execute(
                 """
                 INSERT INTO mesh_pairings (code_hash, label, permissions_json, auto_mesh, expires_at, used_at, created_at)
@@ -1039,10 +1042,11 @@ class MeshStateStore:
         with self._lock, self._store.transaction():
             row = self._store.fetchone("SELECT * FROM mesh_pairings WHERE code_hash = ?", (ch,))
             if row is None or row["used_at"] is not None or float(row["expires_at"]) <= now:
+                self._store.execute("DELETE FROM mesh_pairings WHERE expires_at <= ? AND used_at IS NULL", (now,))
                 return None
             cur = self._store.execute(
-                "UPDATE mesh_pairings SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
-                (now, ch),
+                "UPDATE mesh_pairings SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+                (now, ch, now),
             )
             if cur.rowcount != 1:
                 return None

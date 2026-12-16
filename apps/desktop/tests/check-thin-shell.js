@@ -1048,6 +1048,21 @@ function checkVersionCarriesItsOwnCode() {
   }
 }
 
+/** The thin shell ships in app.asar and must never depend on apps/desktop/main/. */
+function checkThinShellIsSelfContained() {
+  const desktop = path.join(__dirname, "..");
+  const shellDir = path.join(desktop, "shell");
+  for (const entry of fs.readdirSync(shellDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
+    const file = path.join(shellDir, entry.name);
+    for (const match of fs.readFileSync(file, "utf8").matchAll(/require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g)) {
+      const target = path.relative(desktop, path.resolve(path.dirname(file), match[1]));
+      assert.ok(target.startsWith(`shell${path.sep}`),
+        `${path.relative(desktop, file)} loads ${match[1]}, violating thin-shell isolation`);
+    }
+  }
+}
+
 // --- a newer App over an existing store -------------------------------------------
 function newerSeed(version = "v9") {
   const directory = temporaryDirectory("thin-newer-seed-");
@@ -1161,6 +1176,102 @@ function checkFullUpdatePieces() {
     { gap: 1000, limit: 2, maxSpanBytes: 500 },
   );
   assert.deepEqual(capped.map((span) => [span.start, span.end]), [[0, 400], [400, 600], [600, 1500]]);
+
+  // Exclusive write probe respects real ACLs/openSync failures and cleans up.
+  const probeDir = temporaryDirectory("thin-probe-");
+  assert.equal(store.writableDirectory(probeDir), true);
+  assert.deepEqual(fs.readdirSync(probeDir), [], "write probe cleans up its file");
+  assert.equal(store.writableDirectory(path.join(probeDir, "missing")), false);
+  assert.equal(store.writableDirectory(probeDir, {
+    openSync() { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
+    closeSync() {},
+    unlinkSync() {},
+  }), false);
+
+  // Windows volume root and non-writable folders return null cleanly from appTarget.
+  assert.equal(appTarget({ platform: "win32", execPath: "C:\\OpenProgram.exe" }), null);
+  assert.equal(appTarget({ platform: "win32", execPath: path.join(probeDir, "missing", "OpenProgram.exe") }), null);
+
+  // Linux APPIMAGE symlink resolves to the real AppImage file; macOS symlinked .app is refused.
+  const realImageDir = path.join(probeDir, "real-apps");
+  const realImage = path.join(realImageDir, "OpenProgram.AppImage");
+  const linkImage = path.join(probeDir, "OpenProgram-link.AppImage");
+  fs.mkdirSync(realImageDir, { recursive: true });
+  fs.writeFileSync(realImage, "elf");
+  fs.symlinkSync(realImage, linkImage);
+  assert.deepEqual(appTarget({ platform: "linux", execPath: "/tmp/.mount/app", appImage: linkImage }), {
+    kind: "appimage",
+    target: fs.realpathSync(realImage),
+  });
+  const realMacBundle = path.join(probeDir, "RealOpenProgram.app");
+  const linkMacBundle = path.join(probeDir, "LinkOpenProgram.app");
+  fs.mkdirSync(path.join(realMacBundle, "Contents", "MacOS"), { recursive: true });
+  fs.writeFileSync(path.join(realMacBundle, "Contents", "MacOS", "OpenProgram"), "bin");
+  fs.symlinkSync(realMacBundle, linkMacBundle);
+  assert.equal(appTarget({ platform: "darwin", execPath: path.join(linkMacBundle, "Contents", "MacOS", "OpenProgram") }), null);
+  assert.deepEqual(appTarget({ platform: "darwin", execPath: path.join(realMacBundle, "Contents", "MacOS", "OpenProgram") }), {
+    kind: "mac",
+    target: realMacBundle,
+  });
+
+  // Windows swap script invariants & BOM + env-var invocation.
+  const winScript = fullUpdateModule.WINDOWS_SWAP_SCRIPT;
+  assert.match(winScript, /if \(Get-Process -Id \$AppPid -ErrorAction SilentlyContinue\) \{ exit 1 \}/);
+  assert.match(winScript, /Test-Path -LiteralPath \$New/);
+  assert.match(winScript, /DisplayVersion/);
+  assert.match(winScript, /\$App\.TrimEnd\("\\", "\/"\)/);
+}
+
+async function checkLayerTransportHardening() {
+  const payload = Buffer.from("0123456789abcdef");
+  const pack = "pack-0123456789ab.pack";
+  let rev = 1;
+  let redirectHits = 0;
+  let cancelledErrorBody = false;
+  const transport = layerModule.createTransport(async (requestUrl, options = {}) => {
+    assert.equal(options.redirect, "manual", "layer transport validates redirects hop-by-hop");
+    if (requestUrl.endsWith("/evil.json")) {
+      return new Response(null, { status: 302, headers: { location: "https://evil.example/payload" } });
+    }
+    if (requestUrl.endsWith("/404.json")) {
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from("missing")); },
+        cancel() { cancelledErrorBody = true; },
+      }), { status: 404 });
+    }
+    if (requestUrl === `https://github.com/Fzkuji/OpenProgram/releases/download/updates/${pack}`) {
+      redirectHits += 1;
+      return new Response(null, {
+        status: 302,
+        headers: { location: `https://release-assets.githubusercontent.com/r${rev}/${pack}` },
+      });
+    }
+    const match = /^https:\/\/release-assets\.githubusercontent\.com\/r(\d+)\//.exec(requestUrl);
+    if (match) {
+      if (Number(match[1]) !== rev) return new Response("gone", { status: 410 });
+      const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers?.Range || "");
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      return new Response(payload.subarray(start, end + 1), { status: 206 });
+    }
+    return new Response("bad", { status: 404 });
+  });
+
+  await assert.rejects(transport.small("evil.json"), /not GitHub/);
+  assert.equal(await transport.small("404.json"), null);
+  assert.equal(cancelledErrorBody, true, "error responses cancel their body stream");
+
+  assert.deepEqual(await transport.range(pack, 0, 8), payload.subarray(0, 8));
+  assert.deepEqual(await transport.range(pack, 8, 12), payload.subarray(8, 12));
+  assert.equal(redirectHits, 1, "layer transport reuses resolved CDN URL across ranges");
+  rev = 2;
+  assert.deepEqual(await transport.range(pack, 12, 16), payload.subarray(12, 16));
+  assert.equal(redirectHits, 2, "410 invalidates cached CDN URL and resolves fresh");
+
+  // Windows Authenticode in full-update.js passes path via environment variable, not $args.
+  const fullUpdateSource = fs.readFileSync(require.resolve("../shell/full-update"), "utf8");
+  assert.match(fullUpdateSource, /OPENPROGRAM_SIGNATURE_PATH/);
+  assert.doesNotMatch(fullUpdateSource, /\$args\[0\]/);
 }
 
 async function checkShellRangeResume() {
@@ -1455,6 +1566,15 @@ async function checkMacAssembly() {
   assert.ok(fetched < big.length + 300 * 1024, `only the new file, the changed one and one piece are fetched (${fetched})`);
   assert.ok(ran.some(([tool, first]) => tool === "codesign" && first === "--verify"), "the signature is checked");
   assert.deepEqual(fs.readFileSync(path.join(bundle, "Contents/Resources/notes.txt"), "utf8"), "old notes", "the running App is untouched");
+
+  // macTeam rejects codesign non-zero exit even if TeamIdentifier appears in output.
+  const failingCodesign = fullUpdateModule.createFullUpdate({
+    app: { exit() {}, getPath: () => home }, root: path.join(home, "runtime-fail-team"), shellVersion: "1.7.0",
+    platform: "darwin", arch: "arm64", execPath: path.join(bundle, "Contents", "MacOS", "OpenProgram"),
+    fetchImpl: github.fetchImpl, keys: github.keys, baseUrl: github.baseUrl, updateChannel: () => "stable",
+    run: () => ({ status: 1, stdout: "", stderr: "TeamIdentifier=TEAM123\n" }),
+  });
+  await assert.rejects(failingCodesign.api.prepare(), /no developer signature/);
 }
 
 /** The layer reader reads what the publisher writes (official/publish.py), where its Python is here. */
@@ -1563,11 +1683,17 @@ function checkSwapScripts() {
   assert.equal(fs.readFileSync(path.join(bundle, "Contents", "version"), "utf8"), "new");
   assert.equal(fs.existsSync(stagedBundle), false);
   assert.deepEqual(fs.readdirSync(directory).sort(), ["OpenProgram.AppImage", "OpenProgram.app"], "nothing left beside the App");
+  // Missing staged App leaves the existing App untouched.
+  result = spawnSync("/bin/sh", ["-c", fullUpdateModule.MAC_SWAP_SCRIPT, "swap", "999999", bundle, path.join(directory, "missing.app"), "0"]);
+  assert.equal(result.status, 0, String(result.stderr));
+  assert.equal(fs.readFileSync(path.join(bundle, "Contents", "version"), "utf8"), "new");
 }
 
 (async () => {
   checkVersionCarriesItsOwnCode();
+  checkThinShellIsSelfContained();
   checkFullUpdatePieces();
+  await checkLayerTransportHardening();
   await checkShellRangeResume();
   checkSwapScripts();
   await checkAdopt();

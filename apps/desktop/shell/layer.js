@@ -47,6 +47,8 @@ const PARALLEL = 6;
 const ATTEMPTS = 5;
 const REQUEST_TIMEOUT_MS = 30_000;
 const IDLE_TIMEOUT_MS = 60_000;
+const MAX_REDIRECTS = 5;
+const MAX_PACK_URL_CACHE = 64;
 const MAX_LINK_HOPS = 40;
 
 const PACK_RE = /^pack-[0-9a-f]{12}\.pack$/;
@@ -364,9 +366,22 @@ class ObjectStore {
     const target = this.path(digest);
     if (this.has(digest)) return target;
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
-    fs.writeFileSync(temporary, data, { mode: 0o444 });
-    fs.renameSync(temporary, target);
+    const temporary = path.join(
+      path.dirname(target),
+      `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
+    );
+    try {
+      fs.writeFileSync(temporary, data, { mode: 0o444 });
+      try {
+        fs.renameSync(temporary, target);
+      } catch (error) {
+        // Another worker may have placed the same immutable object concurrently
+        // (read-only 0o444 target causes EPERM on Windows rename).
+        if (!this.has(digest)) throw error;
+      }
+    } finally {
+      try { fs.rmSync(temporary, { force: true }); } catch {}
+    }
     return target;
   }
 
@@ -376,27 +391,40 @@ class ObjectStore {
     if (!entry.chunks.every(([digest]) => this.has(digest))) return false;
     const target = this.path(entry.sha256);
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
+    const temporary = path.join(
+      path.dirname(target),
+      `.${path.basename(target)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
+    );
     const whole = crypto.createHash("sha256");
-    const handle = await fs.promises.open(temporary, "w", 0o644);
+    let handle = null;
     let size = 0;
     try {
-      for (const [digest] of entry.chunks) {
-        const block = await fs.promises.readFile(this.path(digest));
-        whole.update(block);
-        await handle.write(block);
-        size += block.length;
+      handle = await fs.promises.open(temporary, "w", 0o644);
+      try {
+        for (const [digest] of entry.chunks) {
+          const block = await fs.promises.readFile(this.path(digest));
+          whole.update(block);
+          await handle.write(block);
+          size += block.length;
+        }
+      } finally {
+        await handle.close();
+        handle = null;
       }
+      if (whole.digest("hex") !== entry.sha256 || size !== entry.size) {
+        fail(`the pieces of ${entry.path} do not make the file`);
+      }
+      await fs.promises.chmod(temporary, 0o444);
+      try {
+        await fs.promises.rename(temporary, target);
+      } catch (error) {
+        if (!this.has(entry.sha256)) throw error;
+      }
+      return true;
     } finally {
-      await handle.close();
+      if (handle) await handle.close().catch(() => {});
+      await fs.promises.rm(temporary, { force: true }).catch(() => {});
     }
-    if (whole.digest("hex") !== entry.sha256 || size !== entry.size) {
-      await fs.promises.rm(temporary, { force: true });
-      fail(`the pieces of ${entry.path} do not make the file`);
-    }
-    await fs.promises.chmod(temporary, 0o444);
-    await fs.promises.rename(temporary, target);
-    return true;
   }
 }
 
@@ -415,7 +443,8 @@ function transient(error) {
   return error;
 }
 
-async function readBodyPartial(response, maxBytes, onChunk = null) {
+async function readBodyPartial(response, maxBytes, onChunk = null, abortUpstream = null) {
+  if (!response.body) return { buffer: Buffer.alloc(0), interrupted: null };
   const reader = response.body.getReader();
   const chunks = [];
   let total = 0;
@@ -431,6 +460,7 @@ async function readBodyPartial(response, maxBytes, onChunk = null) {
       if (done) break;
       total += value.length;
       if (total > maxBytes) {
+        abortUpstream?.();
         await reader.cancel().catch(() => {});
         fail("the server sent more than was asked for");
       }
@@ -440,16 +470,25 @@ async function readBodyPartial(response, maxBytes, onChunk = null) {
     }
     return { buffer: Buffer.concat(chunks), interrupted: null };
   } catch (error) {
+    abortUpstream?.();
     await reader.cancel().catch(() => {});
     if (error instanceof LayerError) throw error;
     return { buffer: Buffer.concat(chunks), interrupted: transient(error) };
+  } finally {
+    try { reader.releaseLock(); } catch {}
   }
 }
 
-async function readBody(response, maxBytes) {
-  const { buffer, interrupted } = await readBodyPartial(response, maxBytes);
+async function readBody(response, maxBytes, abortUpstream = null) {
+  const { buffer, interrupted } = await readBodyPartial(response, maxBytes, null, abortUpstream);
   if (interrupted) throw interrupted;
   return buffer;
+}
+
+function rememberPackUrl(cache, pack, url) {
+  if (cache.has(pack)) cache.delete(pack);
+  else if (cache.size >= MAX_PACK_URL_CACHE) cache.delete(cache.keys().next().value);
+  cache.set(pack, url);
 }
 
 /**
@@ -459,29 +498,77 @@ async function readBody(response, maxBytes) {
  */
 function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} } = {}) {
   const allowLocal = baseUrl !== UPDATES_URL;
+  const resolvedPackUrls = new Map();
 
   async function requestResponse(url, headers) {
-    if (!hostAllowed(url, allowLocal)) fail(`update address is not GitHub's: ${url}`);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let response;
-    try {
-      response = await fetchImpl(url, {
-        redirect: "follow", signal: controller.signal, cache: "no-store",
-        headers: { "User-Agent": "OpenProgram-App-Updater", ...headers },
-      });
-    } catch (error) {
-      throw transient(error);
-    } finally {
-      clearTimeout(timer);
+    let current = url;
+    for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
+      if (!hostAllowed(current, allowLocal)) fail(`update address is not GitHub's: ${current}`);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      let response;
+      try {
+        response = await fetchImpl(current, {
+          redirect: "manual", signal: controller.signal, cache: "no-store",
+          headers: { "User-Agent": "OpenProgram-App-Updater", ...headers },
+        });
+      } catch (error) {
+        controller.abort();
+        throw transient(error);
+      } finally {
+        clearTimeout(timer);
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel?.().catch(() => {});
+        controller.abort();
+        if (redirects === MAX_REDIRECTS) fail("update redirect limit exceeded");
+        const location = response.headers.get("location");
+        if (!location) fail("update redirect is missing a location");
+        current = new URL(location, current).toString();
+        continue;
+      }
+      if (response.url && !hostAllowed(response.url, allowLocal)) {
+        await response.body?.cancel?.().catch(() => {});
+        controller.abort();
+        fail(`the download went to ${new URL(response.url).hostname}`);
+      }
+      return { response, finalUrl: response.url || current, abort: () => controller.abort() };
     }
-    if (response.url && !hostAllowed(response.url, allowLocal)) fail(`the download went to ${new URL(response.url).hostname}`);
-    return response;
+    fail("update redirect limit exceeded");
+  }
+
+  async function requestPackRange(pack, headers) {
+    const cached = resolvedPackUrls.get(pack);
+    if (cached) {
+      try {
+        const attempt = await requestResponse(cached, headers);
+        if (![403, 404, 410].includes(attempt.response.status)) return attempt;
+        await attempt.response.body?.cancel?.().catch(() => {});
+        attempt.abort();
+      } catch (error) {
+        if (!error?.transient && !(error instanceof LayerError)) {
+          resolvedPackUrls.delete(pack);
+          throw error;
+        }
+        // Cached CDN link failed (e.g. expired host or bad redirect): fall back to GitHub.
+      }
+      resolvedPackUrls.delete(pack);
+    }
+    const fresh = await requestResponse(`${baseUrl}/${pack}`, headers);
+    if (fresh.response.ok || fresh.response.status === 206) {
+      rememberPackUrl(resolvedPackUrls, pack, fresh.finalUrl);
+    }
+    return fresh;
   }
 
   async function get(url, headers, maxBytes) {
-    const response = await requestResponse(url, headers);
-    return { response, body: response.ok ? await readBody(response, maxBytes) : null };
+    const { response, abort } = await requestResponse(url, headers);
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      abort();
+      return { response, body: null };
+    }
+    return { response, body: await readBody(response, maxBytes, abort) };
   }
 
   async function retried(work) {
@@ -502,6 +589,7 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
       if (response.status === 404) return null;
       if (!response.ok) {
         const error = new Error(`${name} could not be read: HTTP ${response.status}`);
+        error.httpStatus = response.status;
         throw response.status === 429 || response.status >= 500 ? transient(error) : error;
       }
       return body;
@@ -518,18 +606,20 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
         chunks += 1;
         const remaining = size - received;
         try {
-          const response = await requestResponse(`${baseUrl}/${pack}`, {
+          const { response, abort } = await requestPackRange(pack, {
             Range: `bytes=${start + received}-${end - 1}`,
           });
           if (response.status !== 206 || !response.body) {
             await response.body?.cancel?.().catch(() => {});
+            abort();
             const error = new Error(`${pack} could not be downloaded: HTTP ${response.status}`);
+            error.httpStatus = response.status;
             if (response.status === 429 || response.status >= 500 || response.status === 206) {
               throw transient(error);
             }
             throw error;
           }
-          const { buffer, interrupted } = await readBodyPartial(response, remaining, onBytes);
+          const { buffer, interrupted } = await readBodyPartial(response, remaining, onBytes, abort);
           if (buffer.length > 0 && buffer.length <= remaining) {
             parts.push(buffer);
             received += buffer.length;

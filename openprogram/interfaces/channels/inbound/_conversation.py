@@ -316,10 +316,17 @@ def _route(channel: str, account_id: str, peer: dict, *, rotate: bool = True):
     alias = _aliases.lookup(channel, account_id, peer)
     if alias is not None:
         agent_id, session_key = alias
-        if _agents.get(agent_id) is None:
-            return (f"[unknown agent {agent_id!r}] — alias points at a "
-                    f"deleted agent.")
-        return agent_id, session_key, None
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.session.session_store import shared as _session_shared
+
+        root_path = getattr(default_db(), "root_path", None)
+        if root_path and _session_shared.is_deleted(root_path, session_key):
+            _aliases.detach_session(session_key)
+        else:
+            if _agents.get(agent_id) is None:
+                return (f"[unknown agent {agent_id!r}] — alias points at a "
+                        f"deleted agent.")
+            return agent_id, session_key, None
     try:
         agent_id = _bindings.route(channel, account_id, peer)
     except Exception as e:  # noqa: BLE001

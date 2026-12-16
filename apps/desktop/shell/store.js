@@ -485,6 +485,26 @@ function recoveryDue(root, unreachableMs) {
   return !pointer.probation || pointers.fallback(pointer) === null;
 }
 
+function writableDirectory(directory, fsImpl = fs) {
+  if (typeof directory !== "string" || !directory) return false;
+  let probe = "";
+  let fd;
+  try {
+    probe = path.join(directory, `.openprogram-write-probe-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+    fd = fsImpl.openSync(probe, "wx", 0o600);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fsImpl.closeSync(fd); } catch {}
+    }
+    if (probe) {
+      try { fsImpl.unlinkSync(probe); } catch {}
+    }
+  }
+}
+
 module.exports = {
   RECOVERY_AFTER_MS,
   RECOVERY_ARGUMENT,
@@ -517,6 +537,7 @@ module.exports = {
   usable,
   venvPython,
   withinCompat,
+  writableDirectory,
   writeHandshake,
   writeShellRecord,
   takeRelaunchRequest,

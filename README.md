@@ -130,6 +130,7 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-16 · [v1.15.3](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.3)** — Full-platform self-update hardening (`C:\Program Files` write probes, Windows swap retries, CDN redirect recovery, and macOS/Linux symlink safety), channel/project/pairing binding fixes, and dark-mode inline code polish.
 - **2026-12-15 · [v1.15.2](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.2)** — Idle auto-update scheduling with in-place hot switching, faster Windows desktop cold start and tab rendering, iOS project/agent/mesh new-chat fixes, `computer_use` tab/title alignment, POSIX launcher fix, and `--full` installer patch releases.
 - **2026-12-15 · [v1.15.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.15.0)** — Workbenches, pinned resources and shared preview toolbar, unified Python SDK with Pydantic formats, faster compositor-driven UI and bytecode warm-up, safer Desktop full-update restarts, and iOS inline thinking translation.
 - **2026-12-11 · [v1.14.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.14.0)** — Zero-server P2P QUIC/TURN/mailbox mesh, Windows Desktop & CLI hardening, enterprise Postgres RLS & Redis HA, Gemini Live/Veo, and GenAI OpenTelemetry + RunClient SDK.

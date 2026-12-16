@@ -309,3 +309,126 @@ def test_native_pairing_name_includes_active_profile(monkeypatch, profile, expec
     with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
         paired = client.post("/api/auth/pair", json={"code": code}).json()
     assert paired["name"] == expected
+
+
+def test_pair_accepts_json_charset_header():
+    state = _state()
+    code, _ = state.devices.create_pairing(label="Phone")
+    with TestClient(_app(state), base_url=LAN_ORIGIN) as client:
+        resp = client.post(
+            "/api/auth/pair",
+            headers={"content-type": "application/json; charset=utf-8"},
+            content=json.dumps({"code": code}).encode("utf-8"),
+        )
+        assert resp.status_code == 200
+
+
+def test_multi_worker_pairing_code_cannot_be_redeemed_twice(tmp_path: Path, monkeypatch):
+    from openprogram.state.backend_adapter import reset_state_backend_adapter
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("OPENPROGRAM_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("OPENPROGRAM_MULTI_WORKER", "1")
+    monkeypatch.setenv("OPENPROGRAM_STATE_BACKEND", "sqlite")
+    reset_state_backend_adapter()
+    try:
+        devices_path = state_dir / "web" / "devices.json"
+        worker1 = DeviceRegistry(devices_path)
+        worker2 = DeviceRegistry(devices_path)
+
+        code, _ = worker1.create_pairing(label="Tablet")
+        # Worker 2 redeems the cluster-backed code first.
+        first = worker2.redeem(code, label_hint="w2")
+        assert first is not None
+        # Worker 1 still has the code in its local _pairings dict, but must NOT redeem it again!
+        assert worker1.redeem(code, label_hint="w1") is None
+    finally:
+        reset_state_backend_adapter()
+
+
+def test_idle_expiry_notifies_watchers_and_blocks_rename(tmp_path: Path):
+    clock = Clock()
+    path = tmp_path / "web" / "devices.json"
+    registry = DeviceRegistry(path, clock=clock)
+    code, _ = registry.create_pairing(label="OldPhone")
+    device, _cred = registry.redeem(code)
+    fired: list[str] = []
+    registry.watch(device.id, lambda: fired.append(device.id))
+
+    clock.now += IDLE_LIMIT_SECONDS + 1
+    assert registry.rename(device.id, "Renamed") is False
+    assert fired == [device.id]
+    assert registry.list() == []
+
+
+def test_watch_on_already_revoked_device_notifies_immediately():
+    registry = DeviceRegistry()
+    code, _ = registry.create_pairing()
+    device, _cred = registry.redeem(code)
+    assert registry.revoke(device.id) is True
+
+    fired: list[str] = []
+    unwatch = registry.watch(device.id, lambda: fired.append("revoked"))
+    unwatch()
+    assert fired == ["revoked"]
+
+
+def test_unlinked_devices_file_clears_in_memory_devices_and_notifies_watchers(tmp_path: Path):
+    path = tmp_path / "web" / "devices.json"
+    registry = DeviceRegistry(path)
+    code, _ = registry.create_pairing()
+    device, cred = registry.redeem(code)
+    fired: list[str] = []
+    registry.watch(device.id, lambda: fired.append(device.id))
+
+    path.unlink()
+    assert registry.verify(cred) is None
+    assert registry.list() == []
+    assert fired == [device.id]
+
+
+def test_corrupt_nan_timestamp_device_is_ignored_on_load(tmp_path: Path):
+    path = tmp_path / "web" / "devices.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "devices": [{
+                "id": "0123456789abcdef",
+                "label": "Bad",
+                "created_at": 1.0,
+                "last_used_at": float("nan"),
+                "secret_hash": "a" * 64,
+            }],
+        }, allow_nan=True),
+        encoding="utf-8",
+    )
+    registry = DeviceRegistry(path)
+    assert registry.list() == []
+
+
+def test_device_registry_save_uses_replace_file_retry(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.host._platform import filesystem
+
+    real = os.replace
+    attempts: list[str] = []
+
+    def flaky_replace(source, target, *args, **kwargs):
+        attempts.append(os.fspath(target))
+        if len(attempts) <= 2:
+            err = PermissionError(13, "locked")
+            err.winerror = 32
+            raise err
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(filesystem, "_sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(os, "replace", flaky_replace)
+
+    path = tmp_path / "web" / "devices.json"
+    registry = DeviceRegistry(path)
+    code, _ = registry.create_pairing(label="WinPhone")
+    device, cred = registry.redeem(code)
+    assert len(attempts) == 3
+    assert registry.verify(cred) == device.id

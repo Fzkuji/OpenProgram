@@ -89,3 +89,26 @@ def test_apply_plan_refuses_while_an_update_is_running(attempts, monkeypatch) ->
                                            layout=attempts.layout, controller_version=OLD)
     assert result.outcome == replay.ABORTED and attempts.update_id in result.message and not called
     attempts.activate(NEW)
+
+
+def test_apply_update_cancels_superseded_held_update_on_channel_switch(attempts, monkeypatch) -> None:
+    from openprogram.operations.self_update.official import fetch
+    from openprogram.operations.self_update.official.channel import Channel
+
+    store, layout, host = attempts.store, attempts.layout, attempts.host
+    hold = {"held": True, "target": "0.2.0-aaaaaaaaaaaa", "channel": "daily",
+            "latest_version": "0.2.0", "announce": False}
+    held_attempts = official_update._Attempts(store, layout, host, OLD, hold)
+    assert held_attempts.trial(NEW).passed and held_attempts.hold(NEW).passed
+    held_id = held_attempts.update_id
+
+    stable = Channel(sequence=10, published_at="2026-01-02T00:00:00Z", version="0.2.0", announce=True,
+                     build="b" * 12, notes="", commit="b" * 40, shell_compat=1, layers={}, packs={})
+    monkeypatch.setattr(fetch, "discover", lambda **_: fetch.Discovery(None, stable))
+    monkeypatch.setattr(fetch, "update", lambda **_: replay.ReplayResult(
+        outcome=official_update.PREPARED, message="ready", release="0.2.0"))
+
+    result, about = official_update.apply_update(store=store, host=host, layout=layout)
+    assert result.outcome == official_update.PREPARED
+    assert about["channel"] == "stable"
+    assert store.load(held_id).state.phase is UpdatePhase.ABORTED

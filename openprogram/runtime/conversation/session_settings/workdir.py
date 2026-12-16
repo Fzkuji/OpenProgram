@@ -34,6 +34,16 @@ def session_workdir_for(session_id: str) -> Optional[Path]:
         return None
 
 
+def _local_project_dir_ready(project) -> bool:
+    if project is None or not getattr(project, "path", None) or not _folder_is_here(project):
+        return False
+    if not getattr(project, "is_default", False):
+        from openprogram.state.store.project.location import bound_execution_state
+        if bound_execution_state(project) is not None:
+            return False
+    return Path(project.path).expanduser().is_dir()
+
+
 def project_workdir_for(session_id: str) -> Optional[Path]:
     """The session's main working directory, or ``None``.
 
@@ -56,10 +66,9 @@ def project_workdir_for(session_id: str) -> Optional[Path]:
     A project whose folder is on another machine has no folder here:
     :func:`remote_project_folder` names it on that machine."""
     proj = _main_project(session_id)
-    if proj is None or not proj.path or not _folder_is_here(proj):
+    if not _local_project_dir_ready(proj):
         return None
-    p = Path(proj.path).expanduser()
-    return p if p.is_dir() else None
+    return Path(proj.path).expanduser()
 
 
 def remote_project_folder(session_id: str) -> Optional[str]:
@@ -77,16 +86,26 @@ def _folder_is_here(project) -> bool:
     return folder_is_here(project)
 
 
+def _lookup_main_project(session_id: str):
+    """The session's main project record (bound, else the default), propagating store errors."""
+    if not session_id:
+        return None
+    from openprogram.state.store.project import project_store as _projects
+    return (_projects.project_for_session(session_id)
+            or _projects.get_default_project())
+
+
 def _main_project(session_id: str):
     """The session's main project record (bound, else the default)."""
     if not session_id:
         return None
     try:
-        from openprogram.state.store.project import project_store as _projects
-        return (_projects.project_for_session(session_id)
-                or _projects.get_default_project())
+        return _lookup_main_project(session_id)
     except Exception:
         return None
+
+
+_DEFAULT_MAIN_PROJECT = _main_project
 
 
 def project_path_missing(session_id: str) -> Optional[str]:
@@ -127,7 +146,7 @@ def runtime_location_for(
             bound_worktree = worktree.worktree_path
         elif project is not None and project.path and not _folder_is_here(project):
             bound_worktree = project.path
-        elif project is not None and project.path and Path(project.path).is_dir():
+        elif _local_project_dir_ready(project):
             bound_worktree = project.path
         elif project is not None and not getattr(project, "is_default", False):
             bound_worktree = None
@@ -160,7 +179,7 @@ def bound_project_execution_blocked(session_id: str) -> Optional[str]:
         from openprogram.state.store.project.project_store import get_project
         from openprogram.state.store.session.files.migration import session_hold_active
         from openprogram.state.paths import get_state_dir
-        proj = _main_project(session_id)
+        proj = _lookup_main_project(session_id) if _main_project is _DEFAULT_MAIN_PROJECT else _main_project(session_id)
         if proj is not None and not getattr(proj, "is_default", False):
             if session_hold_active(Path(get_state_dir()) / "projects", session_id):
                 return "migrating"

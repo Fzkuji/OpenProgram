@@ -287,3 +287,47 @@ def test_allowed_sender_reaches_dispatch(monkeypatch) -> None:
     ch._dispatch_and_reply(_msg())
     assert seen["user_text"] == "hi"
     assert ch.sent == []
+
+
+def test_expired_pending_codes_are_pruned_from_disk(monkeypatch) -> None:
+    monkeypatch.setattr(_access.time, "time", lambda: 1_000.0)
+    _access.decide_inbound_sender("telegram", "a1", "u1", "One")
+    _access.decide_inbound_sender("telegram", "a1", "u2", "Two")
+    _access.decide_inbound_sender("telegram", "a1", "u3", "Three")
+    code1 = _access.describe("telegram", "a1")["pending"]["u1"]["code"]
+
+    monkeypatch.setattr(_access.time, "time", lambda: 5_000.0)  # past PENDING_TTL=3600
+    assert _access.approve("telegram", "a1", code1) is None
+    raw = _access.access_path("telegram", "a1").read_text(encoding="utf-8")
+    assert '"u1"' not in raw and '"u2"' not in raw and '"u3"' not in raw
+
+    monkeypatch.setattr(_access.time, "time", lambda: 6_000.0)
+    _access.decide_inbound_sender("telegram", "a1", "u4", "Four")
+    monkeypatch.setattr(_access.time, "time", lambda: 10_000.0)
+    assert _access.describe("telegram", "a1")["pending"] == {}
+    assert '"u4"' not in _access.access_path("telegram", "a1").read_text(encoding="utf-8")
+
+
+def test_none_user_id_is_rejected_and_not_coerced_to_literal_none() -> None:
+    with pytest.raises(ValueError, match="empty user id"):
+        _access.approve_user("telegram", "a1", None)  # type: ignore[arg-type]
+    assert _access.revoke("telegram", "a1", None) is False  # type: ignore[arg-type]
+    assert _access.describe("telegram", "a1")["allowlist"] == {}
+
+
+def test_whitespace_around_group_chat_and_user_ids_is_normalized() -> None:
+    _access.add_group_user("telegram", "a1", " 200 ", "full", chat_id=" -100 ")
+    assert _access.group_sender_access("telegram", "a1", "-100", "200") == "full"
+    assert _access.group_sender_access("telegram", "a1", " -100 ", " 200 ") == "full"
+    assert _access.remove_group_user("telegram", "a1", " 200 ", chat_id=" -100 ") is True
+    assert _access.group_sender_access("telegram", "a1", "-100", "200") is None
+    assert _access.reset_group_users("telegram", "a1", " -100 ") is True
+
+
+def test_corrupt_access_json_fails_closed() -> None:
+    path = _access.access_path("telegram", "a1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not-valid-json", encoding="utf-8")
+    decision = _access.decide_inbound_sender("telegram", "a1", "999", "Eve")
+    assert decision.allowed is False
+    assert decision.reason_code == "PAIRING_REQUIRED"

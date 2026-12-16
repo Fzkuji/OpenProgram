@@ -63,6 +63,14 @@ import { applyRunState, listedRunStates, unlistedRunning, type RunStateData } fr
 import { ownerAuthJustBootstrapped, waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { showToast } from "@/lib/format-utils/toast";
+import {
+  clearChannelRollback,
+  confirmChannelRollback,
+  consumeChannelRollback,
+  drainAllChannelRollbacks,
+  draftChannelChoiceHost,
+  dropDraftChannelChoice,
+} from "@/lib/runtime-bridge/actions/draft-channel-choice";
 import { notifyDesktopSessionLoaded } from "@/lib/desktop/self-update-reopen";
 import { translateText } from "@/lib/i18n";
 import { getQueryClient } from "@/lib/query-client";
@@ -77,7 +85,11 @@ import {
 } from "@/lib/runtime-bridge/providers";
 import { loadProgramsMeta } from "@/lib/runtime-bridge/actions/functions-panel";
 import { refreshStatusSource, setRunning, updateStatus } from "@/lib/runtime-bridge/ui";
-import { refreshChannelBadge } from "@/lib/runtime-bridge/session/conversations";
+import {
+  applyConversationChannelState,
+  invalidateChannelAccountsCache,
+  refreshChannelBadge,
+} from "@/lib/runtime-bridge/session/conversations";
 import { onMachinesMessage } from "@/lib/machines/store";
 import { loadExecutionCursors, recordExecutionCursor } from "@/lib/net/execution/execution-cursor";
 import { pushStatusBadge } from "@/lib/tabs/top-bar-sync";
@@ -994,9 +1006,19 @@ export function useWS(): void {
         case "sessions_batch_updated":
           handleSessionsBatchUpdated((d ?? null) as never);
           return true;
-        case "sessions_batch_deleted":
+        case "sessions_batch_deleted": {
+          const ids = Array.isArray((d as { session_ids?: unknown[] } | undefined)?.session_ids)
+            ? ((d as { session_ids: unknown[] }).session_ids)
+            : [];
+          for (const rawId of ids) {
+            if (typeof rawId === "string" && rawId) {
+              clearChannelRollback(rawId);
+              dropDraftChannelChoice(draftChannelChoiceHost, rawId, false);
+            }
+          }
           handleSessionsBatchDeleted((d ?? null) as never);
           return true;
+        }
         case "session_deleted": {
           // Broadcast by websocket_actions/session/lifecycle.py::handle_delete_session so
           // every OTHER tab drops the row too (the deleting tab already
@@ -1006,6 +1028,8 @@ export function useWS(): void {
           // window (a repeat for the deleting window itself is a no-op).
           const sid = (msg as { session_id?: string }).session_id;
           if (sid) {
+            clearChannelRollback(sid);
+            dropDraftChannelChoice(draftChannelChoiceHost, sid, false);
             delete runtimeState.conversations[sid];
             void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
               forgetSessionAndRefocus(sid);
@@ -1015,16 +1039,32 @@ export function useWS(): void {
         }
         case "session_channel_updated": {
           const sid = d?.session_id as string | undefined;
-          const conv = sid ? runtimeState.conversations[sid] : undefined;
-          if (d?.ok && conv) {
-            conv.channel = (d.channel as string) || null;
-            conv.account_id = (d.account_id as string) || null;
-            conv.peer = (d.peer as string) || null;
-            mirrorUpsertConv(conv as Record<string, unknown>);
-            if (sid === runtimeState.currentSessionId) {
-              refreshStatusSource();
-              refreshChannelBadge();
+          if (d?.ok) {
+            if (sid) {
+              const nextChannel = (d.channel as string) || null;
+              const nextState = {
+                channel: nextChannel,
+                account_id: nextChannel ? ((d.account_id as string) || "default") : null,
+                peer: nextChannel ? ((d.peer as string) || null) : null,
+                peer_display: nextChannel ? ((d.peer_display as string) || null) : null,
+              };
+              const isExternalEviction = Boolean((d as { evicted_by?: unknown }).evicted_by);
+              if (isExternalEviction) {
+                clearChannelRollback(sid);
+                applyConversationChannelState(sid, nextState, { refresh: true });
+              } else if (confirmChannelRollback(sid, nextState) !== false) {
+                applyConversationChannelState(sid, nextState, { refresh: true });
+              }
             }
+          } else {
+            const rollback = sid ? consumeChannelRollback(sid) : null;
+            if (sid && rollback) {
+              applyConversationChannelState(sid, rollback, { refresh: true });
+            }
+            const err = typeof d?.error === "string" && d.error.trim()
+              ? d.error
+              : "Failed to update channel binding.";
+            showToast(err, { tone: "error", sessionId: sid });
           }
           return true;
         }
@@ -1141,6 +1181,7 @@ export function useWS(): void {
         // query once (lib/query-client.ts); the first open reads again only
         // what the Worker says changed since the page loaded.
         socketOpened(frame => socket?.send(JSON.stringify(frame)));
+        invalidateChannelAccountsCache();
         window.dispatchEvent(new CustomEvent("op:provider-models-changed", {
           detail: { provider: "" },
         }));
@@ -1247,6 +1288,10 @@ export function useWS(): void {
         flushTextFrames();
         clearSessionByMsgId();
         settleSendsOnDisconnect();
+        invalidateChannelAccountsCache();
+        for (const [sid, snap] of drainAllChannelRollbacks() ?? []) {
+          applyConversationChannelState(sid, snap, { refresh: true });
+        }
         clearTimeout(historyDeadline);
         updateStatus("disconnected");
         window.dispatchEvent(new CustomEvent("op:browser-connection", { detail: { connected: false } }));

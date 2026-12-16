@@ -84,13 +84,16 @@ def _channel_target_for_session(session_id: str):
         return None
     channel = sess.get("channel") or sess.get("source")
     account_id = sess.get("account_id")
-    peer_id = sess.get("peer_id")
+    peer_id = str(sess.get("peer_id") or "").strip()
     if not peer_id:
-        peer = sess.get("peer") or {}
-        peer_id = peer.get("id") if isinstance(peer, dict) else None
-    if not channel or not peer_id:
+        peer = sess.get("peer")
+        if isinstance(peer, dict):
+            peer_id = str(peer.get("id") or "").strip()
+        elif isinstance(peer, str):
+            peer_id = peer.strip()
+    if not channel or not peer_id or peer_id == "*":
         return None
-    return str(channel), str(account_id or ""), str(peer_id)
+    return str(channel), str(account_id or ""), peer_id
 
 
 def _render_question(data: dict[str, Any]) -> str:

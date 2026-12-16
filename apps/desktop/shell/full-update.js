@@ -54,12 +54,7 @@ function compareVersions(left, right) {
 }
 
 function writable(directory) {
-  try {
-    fs.accessSync(directory, fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return store.writableDirectory(directory, fs);
 }
 
 /**
@@ -71,14 +66,31 @@ function writable(directory) {
 function appTarget({ platform, execPath, appImage }) {
   if (platform === "darwin") {
     const bundle = path.resolve(execPath, "..", "..", "..");
-    if (!bundle.endsWith(".app") || bundle.includes("/AppTranslocation/") || bundle.startsWith("/Volumes/")) return null;
+    if (!bundle.endsWith(".app") || bundle === path.dirname(bundle)) return null;
+    if (bundle.includes("/AppTranslocation/") || bundle.startsWith("/Volumes/")) return null;
+    try {
+      if (fs.lstatSync(bundle).isSymbolicLink()) return null;
+      const resolved = fs.realpathSync(bundle);
+      if (resolved.includes("/AppTranslocation/") || resolved.startsWith("/Volumes/")) return null;
+    } catch {
+      return null;
+    }
     return writable(path.dirname(bundle)) && writable(bundle) ? { kind: "mac", target: bundle } : null;
   }
   if (platform === "win32") {
     const folder = path.dirname(execPath);
-    return writable(path.dirname(folder)) ? { kind: "windows", target: folder } : null;
+    if (!folder || folder === path.dirname(folder)) return null;
+    return writable(path.dirname(folder)) && writable(folder) ? { kind: "windows", target: folder } : null;
   }
-  if (platform === "linux" && appImage) return writable(path.dirname(appImage)) ? { kind: "appimage", target: appImage } : null;
+  if (platform === "linux" && typeof appImage === "string" && appImage && path.isAbsolute(appImage)) {
+    try {
+      const resolved = fs.lstatSync(appImage).isSymbolicLink() ? fs.realpathSync(appImage) : appImage;
+      if (!fs.statSync(resolved).isFile()) return null;
+      return writable(path.dirname(resolved)) ? { kind: "appimage", target: resolved } : null;
+    } catch {
+      return null;
+    }
+  }
   return null;
 }
 
@@ -97,16 +109,26 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 0.2; i=$((i+1))
   if [ "$i" -gt 600 ]; then exit 1; fi
 done
-swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
-if [ "$swapped" = "0" ]; then
-  rm -rf "$new"
-else
-  old="$app.replaced-$$"
-  if mv "$app" "$old"; then
-    if mv "$new" "$app"; then rm -rf "$old"; else mv "$old" "$app"; fi
+if [ -e "$new" ]; then
+  swapped=""
+  if [ -d "$app" ] && [ -d "$new" ] && [ -x /usr/bin/osascript ]; then
+    swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
+  fi
+  if [ "$swapped" = "0" ]; then
+    rm -rf "$new"
+    rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+  else
+    old="$app.replaced-$$"
+    if mv "$app" "$old"; then
+      if mv "$new" "$app"; then
+        rm -rf "$old"
+        rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+      else
+        mv "$old" "$app"
+      fi
+    fi
   fi
 fi
-rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
 if [ "$reopen" = "1" ]; then /usr/bin/open "$app"; fi
 `;
 
@@ -118,8 +140,9 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 0.2; i=$((i+1))
   if [ "$i" -gt 600 ]; then exit 1; fi
 done
-mv -f "$new" "$app"
-rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+if [ -e "$new" ] && mv -f "$new" "$app"; then
+  rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+fi
 if [ "$reopen" = "1" ]; then "$app" >/dev/null 2>&1 & fi
 `;
 
@@ -128,36 +151,67 @@ if [ "$reopen" = "1" ]; then "$app" >/dev/null 2>&1 & fi
 // fails. The uninstall entry NSIS wrote (HKCU, by its InstallLocation) then
 // names the new version.
 const WINDOWS_SWAP_SCRIPT = `
-param([int]$AppPid, [string]$App, [string]$New, [string]$Executable, [string]$Version, [string]$Reopen)
+param(
+  [int]$AppPid = $(if ($env:OPENPROGRAM_SWAP_PID) { [int]$env:OPENPROGRAM_SWAP_PID } else { 0 }),
+  [string]$App = $env:OPENPROGRAM_SWAP_APP,
+  [string]$New = $env:OPENPROGRAM_SWAP_NEW,
+  [string]$Executable = $env:OPENPROGRAM_SWAP_EXECUTABLE,
+  [string]$Version = $env:OPENPROGRAM_SWAP_VERSION,
+  [string]$Reopen = $env:OPENPROGRAM_SWAP_REOPEN
+)
 $ErrorActionPreference = "Stop"
+if ($AppPid -le 0 -or -not $App -or -not $New) { exit 1 }
 for ($i = 0; $i -lt 600 -and (Get-Process -Id $AppPid -ErrorAction SilentlyContinue); $i++) {
   Start-Sleep -Milliseconds 200
 }
+if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { exit 1 }
 $Old = "$App.replaced-$PID"
 $Moved = $false
-for ($i = 0; $i -lt 150 -and -not $Moved; $i++) {
-  try { Move-Item -LiteralPath $App -Destination $Old; $Moved = $true } catch { Start-Sleep -Milliseconds 200 }
+if (Test-Path -LiteralPath $New) {
+  for ($i = 0; $i -lt 150 -and -not $Moved; $i++) {
+    try { Move-Item -LiteralPath $App -Destination $Old; $Moved = $true } catch { Start-Sleep -Milliseconds 200 }
+  }
 }
 $Swapped = $false
 if ($Moved) {
   try {
-    Move-Item -LiteralPath $New -Destination $App
-    $Swapped = $true
+    for ($i = 0; $i -lt 25 -and -not $Swapped; $i++) {
+      try {
+        Move-Item -LiteralPath $New -Destination $App
+        $Swapped = $true
+      } catch {
+        if ($i -eq 24) { throw }
+        Start-Sleep -Milliseconds 200
+      }
+    }
   } catch {
-    Move-Item -LiteralPath $Old -Destination $App
+    for ($i = 0; $i -lt 25; $i++) {
+      try {
+        Move-Item -LiteralPath $Old -Destination $App
+        break
+      } catch {
+        Start-Sleep -Milliseconds 200
+      }
+    }
   }
 }
 if ($Swapped) {
-  try {
-    $Folder = $App.TrimEnd("\\")
-    Get-ChildItem -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" -ErrorAction SilentlyContinue |
-      Where-Object { ([string]$_.GetValue("InstallLocation")).TrimEnd("\\") -ieq $Folder } |
-      ForEach-Object { Set-ItemProperty -LiteralPath $_.PSPath -Name DisplayVersion -Value $Version }
-  } catch { }
+  if ($Version) {
+    try {
+      $Folder = $App.TrimEnd("\\", "/")
+      Get-ChildItem -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" -ErrorAction SilentlyContinue |
+        Where-Object { ([string]$_.GetValue("InstallLocation")).Trim().TrimEnd("\\", "/") -ieq $Folder } |
+        ForEach-Object { Set-ItemProperty -LiteralPath $_.PSPath -Name DisplayVersion -Value $Version }
+    } catch { }
+  }
   Remove-Item -LiteralPath (Split-Path -Parent $New) -Recurse -Force -ErrorAction SilentlyContinue
+  try { [IO.Directory]::Delete((Split-Path -Parent (Split-Path -Parent $New)), $false) } catch { }
   Remove-Item -LiteralPath $Old -Recurse -Force -ErrorAction SilentlyContinue
 }
-if ($Reopen -eq "1") { Start-Process -FilePath (Join-Path $App $Executable) }
+if ($Reopen -eq "1" -and $Executable) {
+  $Launch = Join-Path $App $Executable
+  if (Test-Path -LiteralPath $Launch) { Start-Process -FilePath $Launch }
+}
 `;
 
 function electronModule() {
@@ -187,8 +241,12 @@ function readJson(file) {
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
+    fs.renameSync(temporary, file);
+  } finally {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+  }
 }
 
 async function hashFile(file) {
@@ -214,8 +272,12 @@ function likely(local, entry) {
   }
 }
 
-function defaultRun(command, args) {
-  const done = childProcess.spawnSync(command, args, { encoding: "utf8", timeout: 600_000 });
+function defaultRun(command, args, options = {}) {
+  const done = childProcess.spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: 600_000,
+    ...(options.env ? { env: options.env } : {}),
+  });
   return { status: done.status, stdout: done.stdout || "", stderr: done.stderr || (done.error ? done.error.message : "") };
 }
 
@@ -238,6 +300,7 @@ function createFullUpdate({
   const layerName = `shell-${layers.layerPlatform(platform, arch)}`;
   const objects = new layers.ObjectStore(path.join(root, "objects"));
   let preparing = null;
+  let applying = null;
 
   const log = (message) => store.appendRecoveryLog(root, `app update: ${message}`);
   const load = () => {
@@ -252,8 +315,8 @@ function createFullUpdate({
     }
   };
 
-  function tool(command, args, what) {
-    const done = run(command, args);
+  function tool(command, args, what, options) {
+    const done = run(command, args, options);
     if (done.status !== 0) {
       const detail = `${done.stderr}\n${done.stdout}`.trim().split("\n").at(-1);
       throw new Error(`${what}: ${detail || done.status}`);
@@ -264,16 +327,19 @@ function createFullUpdate({
   /** The Developer ID team that signed a bundle, or null for an ad-hoc or local signature. */
   function macTeam(bundle) {
     const done = run("/usr/bin/codesign", ["-dv", "--verbose=2", bundle]);
+    if (done.status !== 0) return null;
     const team = /^TeamIdentifier=(.+)$/m.exec(`${done.stderr}\n${done.stdout}`)?.[1]?.trim() || "";
     return team && team !== "not set" ? team : null;
   }
 
   function authenticode(file) {
-    const script = "$s = Get-AuthenticodeSignature -LiteralPath $args[0]; "
+    const script = "$s = Get-AuthenticodeSignature -LiteralPath $env:OPENPROGRAM_SIGNATURE_PATH; "
       + "[pscustomobject]@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress";
     const system = process.env.SystemRoot || "C:\\Windows";
     const done = tool(path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, file], "the Authenticode signature could not be read");
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      "the Authenticode signature could not be read",
+      { env: { ...process.env, OPENPROGRAM_SIGNATURE_PATH: file } });
     try {
       const value = JSON.parse(done.stdout);
       return { status: String(value.status || ""), subject: String(value.subject || "") };
@@ -461,9 +527,14 @@ function createFullUpdate({
             await placeFile(objects.path(entry.sha256), into, entry.mode);
             continue;
           }
-          await placeFile(local.get(entry.sha256), into, entry.mode);
-          // A running file that changed since it was looked at is fetched instead.
-          if (await hashFile(into) !== entry.sha256) stale.push(entry);
+          try {
+            await placeFile(local.get(entry.sha256), into, entry.mode);
+            // A running file that changed since it was looked at is fetched instead.
+            if (await hashFile(into) !== entry.sha256) stale.push(entry);
+          } catch {
+            if (!layer.objects.has(entry.sha256)) throw new Error(`${entry.path} could not be staged`);
+            stale.push(entry);
+          }
         }
         if (stale.length) {
           await layers.fetchObjects(transport, objects,
@@ -511,13 +582,26 @@ function createFullUpdate({
     if (record.kind === "windows") {
       const script = path.join(directory, "swap-app.ps1");
       fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(script, WINDOWS_SWAP_SCRIPT, "utf8");
+      fs.writeFileSync(script, `\uFEFF${WINDOWS_SWAP_SCRIPT}`, "utf8");
       const system = process.env.SystemRoot || "C:\\Windows";
       child = spawnImpl(path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-        "-AppPid", String(pid), "-App", where.target, "-New", record.path,
-        "-Executable", record.executable || path.basename(execPath), "-Version", record.version, "-Reopen", reopen ? "1" : "0",
-      ], { detached: true, stdio: "ignore", windowsHide: true });
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        "& ([scriptblock]::Create([IO.File]::ReadAllText($env:OPENPROGRAM_SWAP_SCRIPT)))",
+      ], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          OPENPROGRAM_SWAP_SCRIPT: script,
+          OPENPROGRAM_SWAP_PID: String(pid),
+          OPENPROGRAM_SWAP_APP: where.target,
+          OPENPROGRAM_SWAP_NEW: record.path,
+          OPENPROGRAM_SWAP_EXECUTABLE: record.executable || path.basename(execPath),
+          OPENPROGRAM_SWAP_VERSION: record.version,
+          OPENPROGRAM_SWAP_REOPEN: reopen ? "1" : "0",
+        },
+      });
     } else {
       const script = record.kind === "mac" ? MAC_SWAP_SCRIPT : APPIMAGE_SWAP_SCRIPT;
       child = spawnImpl("/bin/sh", ["-c", script, "swap", String(pid), where.target, record.path, reopen ? "1" : "0"],
@@ -560,18 +644,22 @@ function createFullUpdate({
 
   /** Restart into the staged App now (Restart to update). */
   async function apply() {
-    const record = staged();
-    if (!record) throw new Error("no new OpenProgram App is ready");
-    try {
-      await stopWorker();
-    } catch (error) {
-      log(`could not stop the background process before restart: ${error.message}`);
-    }
-    save({ ...load(), starts: [now()] });
-    spawnApply(record, true);
-    log(`putting OpenProgram ${record.version} in place of ${shellVersion} on restart`);
-    setTimeout(() => app.exit(0), 300);
-    return "";
+    if (applying) return applying;
+    applying = (async () => {
+      const record = staged();
+      if (!record) throw new Error("no new OpenProgram App is ready");
+      try {
+        await stopWorker();
+      } catch (error) {
+        log(`could not stop the background process before restart: ${error.message}`);
+      }
+      save({ ...load(), starts: [now()] });
+      spawnApply(record, true);
+      log(`putting OpenProgram ${record.version} in place of ${shellVersion} on restart`);
+      setTimeout(() => app.exit(0), 300);
+      return "";
+    })().finally(() => { applying = null; });
+    return applying;
   }
 
   return {

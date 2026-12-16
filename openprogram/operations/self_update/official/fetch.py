@@ -190,6 +190,19 @@ def update(
         on_progress("staging_app", 0, 0)
     try:
         assemble.stage_shell(layout, plan, found.transport)
+    except PermissionError as exc:
+        if plan.needs_swap or plan.shell_only:
+            app_dir = str(plan.shell_app.root.parent) if plan.shell_app is not None else "the application folder"
+            raise ReleaseError(
+                f"Cannot write to {app_dir} to update the App shell ({exc}). "
+                "Install this release with the installer, or move OpenProgram to a user-writable folder."
+            ) from exc
+        # Code layer is compatible with the running shell: still apply the runtime update without swapping the App.
+        plan.shell = None
+        plan.shell_app = None
+        plan.shell_manifest = ""
+        plan.shell_trees = set()
+        plan.shell_local.clear()
     except OSError as exc:
         raise ReleaseError(f"The new App could not be assembled: {exc}. Nothing was changed.") from exc
     except ReleaseError as exc:

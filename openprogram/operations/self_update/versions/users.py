@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Iterator
 
 from openprogram.host._platform import locking
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import write_json_atomic
 
 FILE = "users.json"
 KINDS = ("app", "cli")
@@ -60,10 +60,7 @@ def users(root: Path) -> list[dict]:
 
 
 def _write(root: Path, rows: list[dict]) -> None:
-    target = root / FILE
-    temporary = root / f".{FILE}.{os.getpid()}.tmp"
-    temporary.write_text(json.dumps({"schema": 1, "users": rows}, indent=2), encoding="utf-8")
-    replace_file(temporary, target)
+    write_json_atomic(root / FILE, {"schema": 1, "users": rows}, indent=2)
 
 
 def register(root: Path, kind: str, path: str) -> str:

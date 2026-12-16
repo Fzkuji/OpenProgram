@@ -101,7 +101,7 @@ def refresh_project_location(project_id: str, *, roots=None, max_directories: in
     if path is not None and path.is_dir() and identity.captured_identity_matches(project, path):
         if not identity.is_portable(project):
             try:
-                projects._upsert(project, capture_identity=True)
+                projects.upgrade_project_identity(project.id, expected_path=project.path)
             except projects.ProjectStoreError as exc:
                 _set_state(project, PENDING, str(exc))
                 return PENDING

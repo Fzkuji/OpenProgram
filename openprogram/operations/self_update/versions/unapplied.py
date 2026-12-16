@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 from typing import Callable
 
@@ -83,12 +82,7 @@ def mark_reported(capture: Capture) -> None:
     path = capture.path / MANIFEST
     data = json.loads(path.read_text(encoding="utf-8"))
     data["reported"] = True
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        filesystem.replace_file(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    filesystem.write_json_atomic(path, data, indent=2, trailing_newline=True)
 
 
 def report_pending(layout: Layout, tell: Callable[[str, str], bool]) -> int:

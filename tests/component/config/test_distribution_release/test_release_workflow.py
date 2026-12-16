@@ -1049,7 +1049,9 @@ def test_history_github_already_has_is_not_checked_again(publishing) -> None:
     assert pushed == ["9404270+FuzzyKuji@users.noreply.github.com", "else@example.com"]
 
 
-def _waiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, announces: str) -> tuple[Path, list[str]]:
+def _waiter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, announces: str,
+) -> tuple[Path, list[str], str]:
     """announce-when-built.sh against a gh that answers RUNS in turn and an announce that exits ANNOUNCES in turn."""
     root = tmp_path / "repository"
     shutil.copytree(ROOT / "scripts/release", root / "scripts/release", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
@@ -1063,14 +1065,20 @@ def _waiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, announce
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
     fake_bin = tmp_path / "bin"
     _file(fake_bin / "gh", (
-        '#!/bin/sh\nn=$(cat "$GH_COUNT" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_COUNT"\n'
-        'set -- $RUNS; shift "$n"; echo "$1" | tr _ " "\n'
+        '#!/bin/sh\n'
+        'printf \'%s\\n\' "$*" >> "$GH_CALLS"\n'
+        'if [ "$1" = "workflow" ]; then exit 0; fi\n'
+        'n=$(cat "$GH_COUNT" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_COUNT"\n'
+        'set -- $RUNS\n'
+        'if [ "$n" -ge "$#" ]; then exit 1; fi\n'
+        'shift "$n"; echo "$1" | tr _ " "\n'
     ))
     _file(fake_bin / "osascript", "#!/bin/sh\n")
     for name in ("gh", "osascript"):
         (fake_bin / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GH_COUNT", str(tmp_path / "gh-count"))
+    monkeypatch.setenv("GH_CALLS", str(tmp_path / "gh-calls.log"))
     monkeypatch.setenv("RUNS", runs)
     monkeypatch.setenv("ANNOUNCES", announces)
     monkeypatch.setenv("WAITER_LOG", str(tmp_path / "announce.log"))
@@ -1079,16 +1087,38 @@ def _waiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: str, announce
     result = subprocess.run(["bash", str(root / "scripts/release/announce-when-built.sh"), "v1.2.0", "101"],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-    return root, (tmp_path / "announce.log").read_text().splitlines()
+    calls = (tmp_path / "announce.log").read_text().splitlines() if (tmp_path / "announce.log").exists() else []
+    return root, calls, result.stdout + result.stderr
 
 
 def test_a_release_is_announced_by_itself_once_its_run_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, calls = _waiter(tmp_path, monkeypatch, "in_progress_t1 in_progress_t1 completed_t2", "0")
+    _, calls, output = _waiter(tmp_path, monkeypatch, "in_progress_none_t1 in_progress_none_t1 completed_success_t2", "0")
     assert calls == ["announce v1.2.0"]
+    gh_calls = (tmp_path / "gh-calls.log").read_text()
+    assert "workflow run docs-pages.yml -R Fzkuji/OpenProgram --ref main" in gh_calls
+    assert "dispatched docs-pages.yml" in output
 
 
 def test_a_refused_announcement_waits_for_the_run_to_be_rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refused (a platform failed): not asked again until the run changed; a network failure is retried."""
-    _, calls = _waiter(tmp_path, monkeypatch,
-                       "completed_t1 completed_t1 completed_t1 in_progress_t2 completed_t3 completed_t3", "3 1 0")
+    _, calls, _ = _waiter(
+        tmp_path, monkeypatch,
+        "completed_success_t1 completed_success_t1 completed_success_t1 "
+        "in_progress_none_t2 completed_success_t3 completed_success_t3",
+        "3 1 0",
+    )
     assert calls == ["announce v1.2.0"] * 3
+
+
+def test_a_failed_or_cancelled_run_is_not_announced_until_rerun_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, calls, output = _waiter(
+        tmp_path, monkeypatch,
+        "in_progress_none_t1 completed_failure_t2 completed_failure_t2 "
+        "completed_cancelled_t3 in_progress_none_t4 completed_success_t5",
+        "0",
+    )
+    assert calls == ["announce v1.2.0"]
+    assert output.count("ended with conclusion=failure; waiting for rerun") == 1
+    assert output.count("ended with conclusion=cancelled; waiting for rerun") == 1

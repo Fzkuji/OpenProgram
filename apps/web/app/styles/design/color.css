@@ -254,7 +254,7 @@
      both inline code (faint near-white wash in light mode) and clickable
      links/file paths so replies read cohesively without monochrome flat ink. */
   --md-code-ink: light-dark(#2457b8, #8ab4f8);
-  --md-code-bg: light-dark(rgba(37, 99, 235, 0.025), rgba(100, 158, 255, 0.14));
+  --md-code-bg: light-dark(rgba(37, 99, 235, 0.025), rgba(138, 180, 248, 0.055));
   --md-link: light-dark(#2457b8, #8ab4f8);
   --md-quote-border: light-dark(rgba(37, 99, 235, 0.42), rgba(138, 180, 248, 0.45));
   --md-code-card-surface: light-dark(#f7f8fa, #12141b);

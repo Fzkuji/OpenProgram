@@ -465,3 +465,245 @@ def test_an_unverifiable_update_source_is_ignored(monkeypatch):
 
     monkeypatch.setattr(github, "_curl_release_bytes", lambda url: b"not signed" if url.endswith(".sig") else b"{}")
     assert github.update_source() is None
+
+
+def test_shell_writable_probe_catches_acl_refusal_and_cleans_probe(tmp_path, monkeypatch):
+    from openprogram.operations.self_update.official import shell as shells
+
+    folder = tmp_path / "Program Files"
+    folder.mkdir()
+    assert shells._writable(folder) is True
+    assert list(folder.iterdir()) == []
+    assert shells._writable(tmp_path / "missing") is False
+
+    # Simulate Windows NTFS ACL where os.access(..., os.W_OK) reports True but os.open fails.
+    def deny_open(*_args, **_kwargs):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(os, "open", deny_open)
+    assert shells._writable(folder) is False
+
+
+def test_running_app_platform_checks(tmp_path, monkeypatch):
+    from openprogram.operations.self_update.official import shell as shells
+
+    # Windows: Program Files parent not writable -> None; both writable -> RunningApp.
+    win_parent = tmp_path / "Program Files"
+    win_root = win_parent / "OpenProgram"
+    win_root.mkdir(parents=True)
+    (win_root / "OpenProgram.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(shells, "_writable", lambda p: p != win_parent)
+    assert shells.running_app("windows-x86_64", {"OPENPROGRAM_APP_PATH": str(win_root),
+                                                "OPENPROGRAM_SHELL_VERSION": "1.0.0"}) is None
+    monkeypatch.setattr(shells, "_writable", lambda p: p != win_root)
+    assert shells.running_app("windows-x86_64", {"OPENPROGRAM_APP_PATH": str(win_root),
+                                                "OPENPROGRAM_SHELL_VERSION": "1.0.0"}) is None
+    monkeypatch.setattr(shells, "_writable", lambda _p: True)
+    win_app = shells.running_app("windows-x86_64", {"OPENPROGRAM_APP_PATH": str(win_root),
+                                                    "OPENPROGRAM_SHELL_VERSION": "1.0.0"})
+    assert win_app == shells.RunningApp(win_root, "1.0.0", "windows")
+
+    # macOS: AppTranslocation, /Volumes/, symlinks, and missing team are rejected.
+    mac_exec = tmp_path / "Apps" / "OpenProgram.app" / "Contents" / "MacOS"
+    mac_exec.mkdir(parents=True)
+    monkeypatch.setattr(shells, "mac_team", lambda _bundle: "TEAM123")
+    assert shells.running_app("macos-arm64", {
+        "OPENPROGRAM_APP_PATH": "/private/var/folders/x/AppTranslocation/abc/d/OpenProgram.app/Contents/MacOS",
+        "OPENPROGRAM_SHELL_VERSION": "1.0.0",
+    }) is None
+    assert shells.running_app("macos-arm64", {
+        "OPENPROGRAM_APP_PATH": "/Volumes/OpenProgram/OpenProgram.app/Contents/MacOS",
+        "OPENPROGRAM_SHELL_VERSION": "1.0.0",
+    }) is None
+    assert shells.running_app("macos-arm64", {
+        "OPENPROGRAM_APP_PATH": str(mac_exec),
+        "OPENPROGRAM_SHELL_VERSION": "1.0.0",
+    }) == shells.RunningApp(mac_exec.parent.parent, "1.0.0", "macos", "TEAM123")
+
+    # Linux: deb (no APPIMAGE) -> None; symlink to non-writable dir -> None; regular AppImage -> RunningApp.
+    assert shells.running_app("linux-x86_64", {"OPENPROGRAM_APP_PATH": "/opt/OpenProgram",
+                                               "OPENPROGRAM_SHELL_VERSION": "1.0.0"}) is None
+    ro_dir = tmp_path / "ro"
+    ro_dir.mkdir()
+    real_img = ro_dir / "OpenProgram.AppImage"
+    real_img.write_bytes(b"\x7fELF")
+    link_dir = tmp_path / "bin"
+    link_dir.mkdir()
+    link_img = link_dir / "OpenProgram.AppImage"
+    link_img.symlink_to(real_img)
+    monkeypatch.setattr(shells, "_writable", lambda p: p != ro_dir)
+    assert shells.running_app("linux-x86_64", {
+        "OPENPROGRAM_APP_PATH": "/tmp/.mount_1/usr/bin",
+        "OPENPROGRAM_SHELL_VERSION": "1.0.0",
+        "APPIMAGE": str(link_img),
+    }) is None
+    monkeypatch.setattr(shells, "_writable", lambda _p: True)
+    assert shells.running_app("linux-x86_64", {
+        "OPENPROGRAM_APP_PATH": "/tmp/.mount_1/usr/bin",
+        "OPENPROGRAM_SHELL_VERSION": "1.0.0",
+        "APPIMAGE": str(real_img),
+    }) == shells.RunningApp(real_img, "1.0.0", "linux")
+
+
+def test_object_store_handles_readonly_temp_and_concurrent_windows_replace(tmp_path, monkeypatch):
+    from tests.support.windows_deletes import windows_unlink
+
+    store = ObjectStore(tmp_path / "objects")
+    blob = b"hello-windows-readonly"
+    digest = objects.sha256_bytes(blob)
+    target = store.path(digest)
+    target.parent.mkdir(parents=True)
+    stale_tmp = store._temp_path(target)
+    stale_tmp.write_bytes(b"stale")
+    stale_tmp.chmod(0o444)
+
+    windows_unlink(monkeypatch)
+    assert store.put(digest, blob) == target
+    assert store.read(digest) == blob
+
+    # Simulate placing over an existing read-only target.
+    dest = tmp_path / "out" / "file.bin"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"old")
+    dest.chmod(0o444)
+    objects.place(target, dest, 0o644)
+    assert dest.read_bytes() == blob
+
+    # Simulate a concurrent writer creating target before replace_file finishes on Windows.
+    other = b"concurrent-blob"
+    other_digest = objects.sha256_bytes(other)
+    other_target = store.path(other_digest)
+    real_replace = objects.replace_file
+
+    def race_replace(src, dst):
+        dst.write_bytes(other)
+        dst.chmod(0o444)
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(objects, "replace_file", race_replace)
+    assert store.put(other_digest, other) == other_target
+    assert not list(other_target.parent.glob("*.tmp"))
+    monkeypatch.setattr(objects, "replace_file", real_replace)
+
+    # Prune ignores locked files rather than crashing.
+    locked = store.put(objects.sha256_bytes(b"locked"), b"locked")
+    windows_unlink(monkeypatch, locked={locked.name})
+    assert store.prune({digest, other_digest}) == 0
+    assert locked.exists()
+
+
+def test_shell_forget_and_stale_handle_readonly_trees_and_empty_path(tmp_path, monkeypatch):
+    from openprogram.operations.self_update.official import shell as shells
+    from tests.support.windows_deletes import windows_unlink
+
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir()
+    app_root = tmp_path / "Apps" / "OpenProgram.app"
+    app_root.mkdir(parents=True)
+    app = shells.RunningApp(app_root, "1.0.0", "macos", "TEAM1")
+    staged_dir = shells.staged_target(app)
+    (staged_dir / "Contents").mkdir(parents=True)
+    ro_file = staged_dir / "Contents" / "Info.plist"
+    ro_file.write_text("plist")
+    ro_file.chmod(0o444)
+    shells.record(layout, manifest="a" * 64, meta={"version": "1.1.0", "platform": "macos-arm64",
+                                                   "executable": "Contents/MacOS/OpenProgram"},
+                  path=staged_dir, app=app)
+    windows_unlink(monkeypatch)
+    shells.forget(layout)
+    assert not shells.staging_root(app).exists()
+    assert shells.read_staged(layout) is None
+
+    # Empty path in staged.json must not resolve to Path(".") == CWD.
+    (layout.shell / shells.STAGED).write_text(json.dumps({"manifest": "a" * 64, "version": "1.1.0", "path": ""}))
+    assert shells.staged_for(layout, "a" * 64) is False
+    shells.forget_stale(layout, app)
+    assert shells.read_staged(layout) is None
+
+
+def test_check_space_checks_both_runtime_and_shell_staging_drive(tmp_path, monkeypatch):
+    import shutil as shutil_mod
+    from types import SimpleNamespace
+    from openprogram.operations.self_update.official import assemble
+    from openprogram.operations.self_update.official import shell as shells
+
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir()
+    app_parent = tmp_path / "Apps"
+    app_parent.mkdir()
+    app = shells.RunningApp(app_parent / "OpenProgram.app", "1.0.0", "macos", "TEAM1")
+    shell_layer = Layer("shell-macos-arm64", {}, [Entry("Contents/MacOS/OpenProgram", 0o755, 500_000_000, "1" * 64)])
+    code_layer = Layer("code", {}, [])
+    plan = assemble.Plan(channel=None, code=code_layer, base="py3.12-" + "0" * 16, state=assemble.AVAILABLE,
+                         shell=shell_layer, shell_app=app)
+
+    def fake_usage(path):
+        free = 100 * 1024 ** 3 if Path(path) == layout.root else 100 * 1024 ** 2
+        return SimpleNamespace(total=200 * 1024 ** 3, used=0, free=free)
+
+    monkeypatch.setattr(shutil_mod, "disk_usage", fake_usage)
+    with pytest.raises(ReleaseError, match="to stage the new App"):
+        assemble.check_space(layout, plan)
+
+
+def test_bridge_request_cleans_oversized_206_target_after_closing_stream(tmp_path, monkeypatch):
+    import http.client
+    import io
+
+    transport = channels.HttpTransport()
+    transport._bridge_url = "http://127.0.0.1:9999"
+    transport._bridge_token = "tok"
+    target = tmp_path / "span.0"
+
+    class FakeResponse:
+        status = 206
+
+        def __init__(self):
+            self._buf = io.BytesIO(b"0123456789abcdef")
+
+        def read(self, n):
+            return self._buf.read(n)
+
+    class FakeConn:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def request(self, *_a, **_kw):
+            pass
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", FakeConn)
+    status, body, detail = transport._bridge_request("/pack", byte_range="0-3", max_bytes=4, target=target)
+    assert status == "206" and body == b"" and "exceeded" in detail
+    assert not target.exists()
+
+
+def test_note_seen_handles_empty_pointer_and_creates_layout_root(tmp_path):
+    layout = Layout(tmp_path / "nested" / "runtime")
+    data, signature = _pointer(3)
+    parsed = channels.parse(data, signature, name=channels.ANNOUNCED, trusted_keys=TRUSTED)
+    channels.note_seen(layout, parsed)
+    assert channels.seen_sequence(layout, channels.ANNOUNCED) == 3
+
+
+def test_retention_discard_falls_back_on_exdev(tmp_path, monkeypatch):
+    import errno
+    from openprogram.operations.self_update.versions import retention
+
+    layout = Layout(tmp_path / "runtime")
+    layout.root.mkdir()
+    victim = layout.versions / "old-version"
+    victim.mkdir(parents=True)
+    (victim / "file.txt").write_text("x")
+
+    def exdev_replace(_src, _dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(retention.os, "replace", exdev_replace)
+    assert retention._discard(layout, victim) is True
+    assert not victim.exists()

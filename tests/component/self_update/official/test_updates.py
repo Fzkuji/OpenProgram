@@ -1087,3 +1087,158 @@ def test_http_transport_uses_desktop_bridge_and_resumes_truncated_ranges(tmp_pat
         assert seen_ranges == ["bytes=0-31", "bytes=8-31", "bytes=16-31", "bytes=24-31"]
     finally:
         httpd.shutdown()
+
+
+def test_http_transport_invalidates_redirect_and_dedupes_parallel_resolution(tmp_path, monkeypatch):
+    transport = channels.HttpTransport("https://github.com/Fzkuji/OpenProgram/releases/download/updates")
+    pack = "pack-0123456789ab.pack"
+    old_url = "https://release-assets.githubusercontent.com/old-signed"
+    new_url = "https://release-assets.githubusercontent.com/new-signed"
+    transport._final[pack] = old_url
+    monkeypatch.setattr(channels.time, "sleep", lambda _secs: None)
+
+    from openprogram.operations.self_update.github_release import github
+
+    resolve_calls = []
+
+    def fake_resolve(url, name):
+        resolve_calls.append((url, name))
+        return new_url
+
+    monkeypatch.setattr(github, "_final_download_url", fake_resolve)
+
+    def fake_curl(*arguments, timeout):
+        url = arguments[-1]
+        target = Path(arguments[arguments.index("--output") + 1])
+        if url == old_url:
+            return subprocess.CompletedProcess(arguments, 0, b"302", b"")
+        assert url == new_url
+        target.write_bytes(b"0123456789")
+        return subprocess.CompletedProcess(arguments, 0, b"206", b"")
+
+    monkeypatch.setattr(transport, "_curl", fake_curl)
+    spans = [
+        objects.Span(0, 10, (("a", 0, 10),)),
+        objects.Span(10, 20, (("b", 10, 10),)),
+        objects.Span(20, 30, (("c", 20, 10),)),
+    ]
+    pieces = transport.spans(pack, spans, tmp_path)
+    assert [p.read_bytes() for p in pieces] == [b"0123456789"] * 3
+    assert len(resolve_calls) == 1, "parallel threads must share the newly resolved CDN URL instead of clobbering it"
+
+
+def test_http_transport_retries_408_in_bridge_and_curl(tmp_path, monkeypatch):
+    transport = channels.HttpTransport("http://127.0.0.1:1")
+    pack = "pack-0123456789ab.pack"
+    transport._final[pack] = f"http://127.0.0.1:1/{pack}"
+    monkeypatch.setattr(channels.time, "sleep", lambda _secs: None)
+    statuses = iter(["408", "206"])
+
+    def fake_curl(*arguments, timeout):
+        status = next(statuses)
+        target = Path(arguments[arguments.index("--output") + 1])
+        if status == "206":
+            target.write_bytes(b"ok-408-rec")
+        return subprocess.CompletedProcess(arguments, 0, status.encode(), b"")
+
+    monkeypatch.setattr(transport, "_curl", fake_curl)
+    [piece] = transport.spans(pack, [objects.Span(0, 10, (("a", 0, 10),))], tmp_path)
+    assert piece.read_bytes() == b"ok-408-rec"
+
+    # Bridge mode small() retries 408 and 6xx proxy errors.
+    transport._bridge_url = "http://127.0.0.1:9999"
+    transport._bridge_token = "tok"
+    bridge_answers = iter([("408", b"", "timeout"), ("618", b"", "proxy"), ("200", b"ok", "")])
+    monkeypatch.setattr(transport, "_bridge_request", lambda *_a, **_kw: next(bridge_answers))
+    assert transport.small("latest.json") == b"ok"
+
+
+def test_github_proxy_connect_header_is_ignored_on_probe_failure(monkeypatch):
+    from openprogram.operations.self_update.github_release import github
+
+    monkeypatch.setattr(github.time, "sleep", lambda _secs: None)
+    responses = iter([
+        subprocess.CompletedProcess(["curl"], 35, b"HTTP/1.1 200 Connection established\r\n\r\n", b"TLS error"),
+        subprocess.CompletedProcess(["curl"], 0, b"HTTP/1.1 200 Connection established\r\n\r\n"
+                                                 b"HTTP/2 302\r\nlocation: https://release-assets.githubusercontent.com/p\r\n\r\n", b""),
+        subprocess.CompletedProcess(["curl"], 0, b"HTTP/2 200\r\n\r\n", b""),
+    ])
+    monkeypatch.setattr(github.subprocess, "run", lambda *_a, **_kw: next(responses))
+    final = github._final_download_url("https://github.com/Fzkuji/OpenProgram/releases/download/updates/p.pack", "p.pack")
+    assert final == "https://release-assets.githubusercontent.com/p"
+
+
+def test_authenticode_passes_path_via_env_for_spaces_and_unicode(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_run(command, capture_output, text, timeout, env=None):
+        seen["command"] = command
+        seen["env"] = env
+        return subprocess.CompletedProcess(command, 0, '{"status":"Valid","subject":"CN=OpenProgram"}', "")
+
+    monkeypatch.setattr(shells.subprocess, "run", fake_run)
+    exe = tmp_path / "Program Files (Test)" / "OpenProgram 测试.exe"
+    status, subject = shells.authenticode(exe)
+    assert (status, subject) == ("Valid", "CN=OpenProgram")
+    assert seen["env"]["OPENPROGRAM_AUTH_PATH"] == str(exe)
+    assert "$env:OPENPROGRAM_AUTH_PATH" in " ".join(seen["command"])
+    assert "$args[0]" not in " ".join(seen["command"])
+
+
+def test_fetch_update_permission_error_on_stage_shell_falls_back_or_raises(world, tmp_path, monkeypatch):
+    upload_shell_layers(world, fake_app(tmp_path / "built", "9.9.0", "the new shell"), "9.9.0")
+    feature_release(world)
+    world.give_base()
+
+    running = fake_app(tmp_path / "Applications", "9.8.10", "old shell")
+    monkeypatch.setenv("OPENPROGRAM_APP_PATH", str(running / "Contents" / "MacOS"))
+    monkeypatch.setenv("OPENPROGRAM_SHELL_VERSION", "9.8.10")
+    monkeypatch.setattr(shells, "mac_team", lambda _bundle: "TEAM1234")
+    identity = world.layout.root / "identity"
+    identity.mkdir()
+
+    # Case 1: running shell is compatible (needs_swap=False) -> PermissionError falls back to runtime-only update.
+    (identity / "shell-compat.json").write_text('{"min": 1, "max": 2}\n')
+    monkeypatch.setattr(assemble, "stage_shell",
+                        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError(13, "Access is denied")))
+    result = world.run()
+    assert result.outcome == replay.ACTIVATED, result.message
+
+    # Case 2: running shell cannot host (needs_swap=True) -> PermissionError raises actionable ReleaseError.
+    world.publish({"openprogram/module.py": "number = 77\n"})
+    (identity / "shell-compat.json").write_text('{"min": 1, "max": 1}\n')
+    with pytest.raises(ReleaseError, match="Cannot write to .*Install this release with the installer"):
+        world.run()
+
+
+def test_stage_shell_cleans_stale_staging_dirs_and_readonly_previous_staged(world, tmp_path, monkeypatch):
+    from tests.support.windows_deletes import windows_unlink
+
+    upload_shell_layers(world, fake_app(tmp_path / "built", "9.9.0", "the new shell"), "9.9.0")
+    feature_release(world)
+    world.give_base()
+    running = fake_app(tmp_path / "Applications", "9.8.10", "old shell")
+    monkeypatch.setenv("OPENPROGRAM_APP_PATH", str(running / "Contents" / "MacOS"))
+    monkeypatch.setenv("OPENPROGRAM_SHELL_VERSION", "9.8.10")
+    monkeypatch.setattr(shells, "mac_team", lambda _bundle: "TEAM1234")
+    monkeypatch.setattr(shells, "verify", lambda staged, app, meta: None)
+
+    published = channels.read(world.transport(), name=channels.LATEST, trusted_keys=TRUSTED)
+    update = assemble.plan(world.layout, published, world.transport(), platform=PLATFORM)
+    assemble.download(world.layout, update, world.transport())
+
+    root = shells.staging_root(update.shell_app)
+    stale_work = root / ".staging-99999999"
+    stale_work.mkdir(parents=True)
+    (stale_work / "junk.txt").write_text("stale")
+    prev_final = shells.staged_target(update.shell_app)
+    prev_final.mkdir(parents=True)
+    ro_prev = prev_final / "readonly.bin"
+    ro_prev.write_bytes(b"old")
+    ro_prev.chmod(0o444)
+
+    windows_unlink(monkeypatch)
+    staged = assemble.stage_shell(world.layout, update, world.transport())
+    assert staged is not None and staged.is_dir()
+    assert not stale_work.exists()
+    assert not ro_prev.exists()

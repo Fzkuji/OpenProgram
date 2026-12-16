@@ -39,10 +39,12 @@ from collections.abc import Callable
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -230,9 +232,95 @@ class GitHub:
             if "already_exists" not in str(exc):
                 raise
 
-    def published_release(self, tag: str) -> bool:
+    def published_release(self, tag: str) -> dict | None:
         found = self.api(f"repos/{OWNER}/{REPO}/releases/tags/{tag}", missing_ok=True)
-        return bool(found) and not found.get("draft")  # type: ignore[union-attr]
+        if not found or found.get("draft"):  # type: ignore[union-attr]
+            return None
+        return found  # type: ignore[return-value]
+
+    def _classify_release_run(self, run: dict, tag: str) -> str:
+        """Return ``'match'`` for ``tag``, ``'other'`` for non-tag/other-tag runs, or ``'unknown'``."""
+        title = str(run.get("display_title") or "")
+        if title == f"Release {tag}":
+            return "match"
+        if title == "Release (runtime layers)" or title.startswith(("Release rehearsal", "Release v")):
+            return "other"
+        run_id = run.get("id")
+        if run_id is not None:
+            jobs_resp = self.api(
+                f"repos/{OWNER}/{REPO}/actions/runs/{run_id}/jobs?per_page=100",
+                missing_ok=True,
+            )
+            jobs = jobs_resp.get("jobs") if isinstance(jobs_resp, dict) else None
+            if isinstance(jobs, list) and jobs:
+                by_name = {str(job.get("name") or ""): job for job in jobs if isinstance(job, dict)}
+                office_job = by_name.get("office")
+                if office_job is not None and office_job.get("conclusion") == "skipped":
+                    return "other"
+                if "office" not in by_name and "publish" not in by_name and any(
+                    name.startswith("runtime-layer") for name in by_name
+                ):
+                    return "other"
+                publish_job = by_name.get("publish")
+                if publish_job is not None:
+                    steps = {
+                        str(step.get("name") or ""): step
+                        for step in (publish_job.get("steps") or [])
+                        if isinstance(step, dict)
+                    }
+                    rehearsal_step = steps.get("List what a release of this commit would carry")
+                    if rehearsal_step is not None and rehearsal_step.get("conclusion") == "success":
+                        return "other"
+                    pub_step = steps.get("Publish GitHub Release")
+                    if (
+                        pub_step is not None
+                        and pub_step.get("conclusion") == "skipped"
+                        and publish_job.get("status") == "completed"
+                    ):
+                        return "other"
+        return "unknown"
+
+    def installer_release_problem(self, commit: str, tag: str) -> str | None:
+        """Return why an installer release must not be announced yet, or ``None``."""
+        found = self.published_release(tag)
+        if found is None:
+            return (f"{tag} is announced only after the Release workflow published its installers; "
+                    "run this again when it finished")
+        body = str(found.get("body") or "")
+        for marker in (
+            ": its build failed.",
+            ": its build left no archive.",
+            ": it did not pass the install check.",
+            ": its build left no installer.",
+            ": its build failed; the deb package is available.",
+        ):
+            if marker in body:
+                return f"{tag} is a partial release ({marker.lstrip(': ')}); refusing to announce it"
+        runs = self.api(
+            f"repos/{OWNER}/{REPO}/actions/workflows/release.yml/runs?head_sha={commit}&per_page=20",
+            missing_ok=True,
+        )
+        workflow_runs = (runs or {}).get("workflow_runs") if isinstance(runs, dict) else None
+        if workflow_runs:
+            chosen: dict | None = None
+            fallback: dict | None = None
+            for run in workflow_runs:
+                if not isinstance(run, dict):
+                    continue
+                kind = self._classify_release_run(run, tag)
+                if kind == "match":
+                    chosen = run
+                    break
+                if kind == "unknown" and fallback is None:
+                    fallback = run
+            target_run = chosen or fallback
+            if target_run is not None:
+                status = target_run.get("status")
+                conclusion = target_run.get("conclusion")
+                if status != "completed" or conclusion != "success":
+                    return (f"{tag} Release workflow run {target_run.get('id')} ended with "
+                            f"status={status}, conclusion={conclusion}; waiting for a passing run")
+        return None
 
     def delete(self, release: dict, name: str) -> None:
         self.api("-X", "DELETE", f"repos/{OWNER}/{REPO}/releases/assets/{release['assets'].pop(name)}")
@@ -269,6 +357,9 @@ def _drop_dead_packs(github: GitHub, release: dict, live: list, transport: chann
     for pack in publish.unreferenced(release["assets"], _history(_state()), live,
                                      pending=_pending(release, transport), keep=keep):
         github.delete(release, pack)
+        if isinstance(transport, CachedTransport) and transport.span_cache_dir.is_dir():
+            for cached in transport.span_cache_dir.glob(f"{pack}.*"):
+                cached.unlink(missing_ok=True)
 
 
 def upload(publication: publish.Publication, github: GitHub, release: dict, live: publish.Live,
@@ -310,12 +401,16 @@ def _repair(github: GitHub, release: dict, live: publish.Live) -> None:
 
 
 class CachedTransport(channels.HttpTransport):
-    """Read local cached packs first and skip small-file probes absent from the known release asset set."""
+    """Read local cached packs first, cache immutable pack spans, and skip probes absent from release assets."""
+
+    MAX_CACHED_SPAN_BYTES = 4 * 1024 * 1024
+    MAX_SPAN_CACHE_BYTES = 512 * 1024 * 1024
 
     def __init__(self, cache_dir: Path, known_assets: set[str] | None = None,
                  base_url: str = channels.UPDATES_URL) -> None:
         super().__init__(base_url)
         self.cache_dir = cache_dir
+        self.span_cache_dir = cache_dir.parent / "span-cache"
         self.known_assets = known_assets
 
     def small(self, name: str) -> bytes | None:
@@ -323,23 +418,153 @@ class CachedTransport(channels.HttpTransport):
             return None
         return super().small(name)
 
+    def _span_cache_path(self, pack: str, span: channels.Span) -> Path:
+        if "/" in pack or "\\" in pack or pack in ("", ".", ".."):
+            raise ValueError(f"invalid pack name: {pack!r}")
+        return self.span_cache_dir / f"{pack}.{span.start}-{span.end}"
+
+    def _save_cached_span(self, pack: str, span: channels.Span, source: Path) -> None:
+        expected = span.end - span.start
+        if expected <= 0 or expected > self.MAX_CACHED_SPAN_BYTES:
+            return
+        try:
+            if not source.is_file() or source.stat().st_size != expected:
+                return
+            cached = self._span_cache_path(pack, span)
+            if cached.is_file() and cached.stat().st_size == expected:
+                return
+            self.span_cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        temporary = self.span_cache_dir / f".{cached.name}.{os.getpid()}.{threading.get_ident()}"
+        try:
+            shutil.copy2(source, temporary)
+            if temporary.stat().st_size != expected:
+                temporary.unlink(missing_ok=True)
+                return
+            temporary.replace(cached)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+    def prune_span_cache(self, live_packs: set[str], *, max_bytes: int | None = None) -> int:
+        """Delete dead, corrupted, temporary, or excess cached spans; return the number removed."""
+        if not self.span_cache_dir.is_dir():
+            return 0
+        cap = self.MAX_SPAN_CACHE_BYTES if max_bytes is None else max_bytes
+        pruned = 0
+        kept: list[tuple[int, int, Path]] = []
+        for entry in list(self.span_cache_dir.iterdir()):
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.name.startswith("."):
+                entry.unlink(missing_ok=True)
+                pruned += 1
+                continue
+            pack_name, sep, span_range = entry.name.rpartition(".")
+            start_str, dash, end_str = span_range.partition("-")
+            valid = (
+                sep == "."
+                and dash == "-"
+                and start_str.isdigit()
+                and end_str.isdigit()
+            )
+            if not valid:
+                entry.unlink(missing_ok=True)
+                pruned += 1
+                continue
+            expected = int(end_str) - int(start_str)
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            if (
+                expected <= 0
+                or expected > self.MAX_CACHED_SPAN_BYTES
+                or stat.st_size != expected
+                or pack_name not in live_packs
+            ):
+                entry.unlink(missing_ok=True)
+                pruned += 1
+                continue
+            kept.append((stat.st_mtime_ns, stat.st_size, entry))
+        total = sum(size for _mtime, size, _entry in kept)
+        if total > cap:
+            for _mtime, size, entry in sorted(kept, key=lambda item: (item[0], item[2].name)):
+                if total <= cap:
+                    break
+                entry.unlink(missing_ok=True)
+                total -= size
+                pruned += 1
+        return pruned
+
     def spans(
         self, pack: str, spans: list[channels.Span], directory: Path,
         *, on_span: Callable[[channels.Span, Path], None] | None = None,
     ) -> list[Path]:
         local_pack = self.cache_dir / pack
         if local_pack.is_file():
-            files: list[Path] = []
-            with open(local_pack, "rb") as stream:
-                for index, span in enumerate(spans):
-                    stream.seek(span.start)
-                    target = directory / f"{pack}.{index}"
-                    target.write_bytes(stream.read(span.end - span.start))
-                    files.append(target)
-                    if on_span is not None:
-                        on_span(span, target)
-            return files
-        return super().spans(pack, spans, directory, on_span=on_span)
+            try:
+                local_size = local_pack.stat().st_size
+            except OSError:
+                local_size = -1
+            if all(0 <= span.start <= span.end <= local_size for span in spans):
+                files: list[Path] = []
+                with open(local_pack, "rb") as stream:
+                    for index, span in enumerate(spans):
+                        stream.seek(span.start)
+                        chunk = stream.read(span.end - span.start)
+                        if len(chunk) != span.end - span.start:
+                            break
+                        target = directory / f"{pack}.{index}"
+                        target.write_bytes(chunk)
+                        files.append(target)
+                    else:
+                        if on_span is not None:
+                            for span, target in zip(spans, files, strict=True):
+                                on_span(span, target)
+                        return files
+                for partial in files:
+                    partial.unlink(missing_ok=True)
+        results: list[Path | None] = [None] * len(spans)
+        uncached: list[tuple[int, channels.Span]] = []
+        for index, span in enumerate(spans):
+            cached = self._span_cache_path(pack, span)
+            expected = span.end - span.start
+            try:
+                if expected > 0 and cached.is_file():
+                    if cached.stat().st_size == expected:
+                        target = directory / f"{pack}.cached.{index}"
+                        shutil.copy2(cached, target)
+                        if target.stat().st_size == expected:
+                            results[index] = target
+                            if on_span is not None:
+                                on_span(span, target)
+                            continue
+                        target.unlink(missing_ok=True)
+                    else:
+                        cached.unlink(missing_ok=True)
+            except OSError:
+                pass
+            uncached.append((index, span))
+        if uncached:
+            self.span_cache_dir.mkdir(parents=True, exist_ok=True)
+
+            def handle_fetched(span: channels.Span, path: Path) -> None:
+                self._save_cached_span(pack, span, path)
+                if on_span is not None:
+                    on_span(span, path)
+
+            fetched_paths = super().spans(
+                pack,
+                [span for _index, span in uncached],
+                directory,
+                on_span=handle_fetched if on_span is not None else None,
+            )
+            for (orig_index, span), path in zip(uncached, fetched_paths, strict=True):
+                if on_span is None:
+                    self._save_cached_span(pack, span, path)
+                results[orig_index] = path
+        return [path for path in results if path is not None]
 
 
 # --- Commands -----------------------------------------------------------------------------
@@ -393,16 +618,24 @@ def _plan(options: argparse.Namespace) -> int:
 def _run(options: argparse.Namespace) -> int:
     github = GitHub()
     commit = _commit(options.commit)
-    if options.release and publish.installer_release(ROOT, commit, options.release) and not github.published_release(options.release):
-        print(f"refused: {options.release} is announced only after the Release workflow published its installers; "
-              "run this again when it finished", file=sys.stderr)
-        return EXIT_REFUSED
+    if options.release and publish.installer_release(ROOT, commit, options.release):
+        if getattr(options, "allow_partial", False):
+            problem = None if github.published_release(options.release) else (
+                f"{options.release} is announced only after the Release workflow published its installers; "
+                "run this again when it finished"
+            )
+        else:
+            problem = github.installer_release_problem(commit, options.release)
+        if problem is not None:
+            print(f"refused: {problem}", file=sys.stderr)
+            return EXIT_REFUSED
     release = github.release()
     transport = _transport(set(release["assets"]))
     commit, live, decision, _transport_used = _decision(options, transport=transport)
     if decision.refused:
         print(f"refused: {decision.refused}", file=sys.stderr)
         return EXIT_REFUSED
+    _repair(github, release, live)
     has_new_layer = any(
         isinstance(layer, publish.LayerRecord)
         for layer in (*decision.runtime.values(), *decision.shell.values())
@@ -412,7 +645,6 @@ def _run(options: argparse.Namespace) -> int:
         print(f"updates: {commit[:12]} is already published")
         return 0
     notes = app_notes(_notes(options.release)) if options.release else ""
-    _repair(github, release, live)
     out = _state() / "out" / commit[:12]
     shutil.rmtree(out, ignore_errors=True)
     publication = publish.compose(
@@ -524,7 +756,7 @@ def _gc(options: argparse.Namespace) -> int:
     state = _state()
     github = GitHub()
     release = github.release()
-    transport = channels.HttpTransport()
+    transport = _transport(set(release["assets"]))
     live = _live(transport)
     _repair(github, release, live)
     dead = publish.dead_fraction(live)
@@ -538,6 +770,10 @@ def _gc(options: argparse.Namespace) -> int:
     else:
         _drop_dead_packs(github, release, [live.latest, live.announced], transport, options.keep)
         print(f"updates: {dead:.0%} of the live packs is dead; nothing repacked")
+    live_packs = {name for name in release["assets"] if name.endswith(".pack")}
+    pruned_spans = transport.prune_span_cache(live_packs)
+    if pruned_spans:
+        print(f"updates: pruned {pruned_spans} dead or invalid cached span(s)")
     print(f"updates: gc made {github.calls} GitHub calls")
     return 0
 
@@ -564,9 +800,14 @@ def main() -> int:
         command = commands.add_parser(name)
         command.add_argument("--commit", default="refs/heads/main")
         command.add_argument("--release", metavar="vX.Y.Z", help="also announce it in channel.json")
+        if name == "run":
+            command.add_argument("--allow-partial", action="store_true",
+                                 help="allow announcing an installer release even if some planned platform failed")
         command.set_defaults(run=run)
     announce = commands.add_parser("announce")
     announce.add_argument("tag", metavar="vX.Y.Z")
+    announce.add_argument("--allow-partial", action="store_true",
+                          help="allow announcing an installer release even if some planned platform failed")
     announce.set_defaults(run=_announce)
     page = commands.add_parser("release-page")
     page.add_argument("--tag", required=True)

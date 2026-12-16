@@ -370,7 +370,11 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
         if completed.returncode != 0 and not probe:
             _set_curl_error(f"curl exit {completed.returncode}: {stderr_line}" if stderr_line else f"curl exit {completed.returncode}")
             return None
-        blocks = [part for part in re.split(br"\r?\n\r?\n", completed.stdout) if part.startswith(b"HTTP/")]
+        blocks = [
+            part for part in re.split(br"\r?\n\r?\n", completed.stdout)
+            if part.startswith(b"HTTP/")
+            and not re.match(br"^HTTP/\S+\s+200\s+Connection\s+established\b", part, re.IGNORECASE)
+        ]
         if not blocks:
             _set_curl_error(stderr_line or f"curl exit {completed.returncode} with no HTTP response")
             return None
@@ -410,7 +414,7 @@ def _curl_with_retry(
     last: Optional[tuple[int, Optional[str], bytes]] = None
     for attempt in range(max(1, attempts)):
         answer = _curl_once(url, probe=probe)
-        if answer is not None and answer[0] not in _RETRYABLE_STATUSES:
+        if answer is not None and answer[0] not in _RETRYABLE_STATUSES and answer[0] < 600:
             return answer
         last = answer
         if attempt + 1 < attempts:

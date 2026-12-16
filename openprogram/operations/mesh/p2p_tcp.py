@@ -66,6 +66,8 @@ def _is_valid_tcp_candidate(ip_raw: str, port_val: int) -> tuple[str, int] | Non
     clean = str(ip_raw or "").strip().split("%", 1)[0]
     try:
         ip_obj = ipaddress.ip_address(clean)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
         port = int(port_val)
     except (TypeError, ValueError):
         return None
@@ -305,6 +307,14 @@ class P2PTCPTransport:
             return
         with self._lock:
             self._candidates.pop(pid, None)
+            self._peer_cert_pins.pop(pid, None)
+            for sk in [k for k in self._rx_streams if k[0] == pid]:
+                self._rx_streams.pop(sk, None)
+            for k, slot in list(self._pair_pending.items()):
+                if slot[0] == pid:
+                    self._pair_pending.pop(k, None)
+                    slot[3] = None
+                    slot[2].set()
             entry = self._conns.pop(pid, None)
             if entry is not None:
                 self._write_locks.pop(entry[1], None)
@@ -1329,150 +1339,23 @@ class P2PTCPTransport:
         addr: tuple[str, int],
         writer: asyncio.StreamWriter,
     ) -> str | None:
-        from openprogram.operations.mesh.coordinator import MeshCoordinatorError, validate_mesh_route
-        from openprogram.state.mesh_state import DEFAULT_PEER_PERMISSIONS, MESH_TOKEN_PREFIX
+        from openprogram.operations.mesh.p2p_pairing import process_inbound_pair_hello
 
-        sender = str(body.get("from_node_id") or "").strip()
-        target = str(body.get("to_node_id") or "").strip()
-        mesh_id = str(body.get("mesh_id") or "").strip()
-        nonce = str(body.get("nonce") or "").strip()
-        pub = str(body.get("pubkey_b64") or "").strip()
-        enc = body.get("enc")
-        if (
-            not sender
-            or sender == self.node_id
-            or target != self.node_id
-            or mesh_id != self.mesh_id
-            or not nonce
-            or not pub
-            or not isinstance(enc, dict)
-        ):
+        res = await process_inbound_pair_hello(
+            self.channel,
+            local_node_id=self.node_id,
+            local_mesh_id=self.mesh_id,
+            body=body,
+            max_skew_s=_PUNCH_TS_MAX_SKEW_S,
+        )
+        if res is None:
             return None
-        st = self.channel.store()
-        if await asyncio.to_thread(st.is_revoked, sender):
-            return None
-        existing = await asyncio.to_thread(st.get_peer, sender)
-        if existing is not None and existing.status == "revoked":
-            return None
+        sender, welcome_body = res
         try:
-            plaintext = self.channel.crypto.decrypt_pairing_packet(
-                sender,
-                pub,
-                enc,
-                expected_kind="pair.hello",
-            )
-            inner = _json_loads_strict(plaintext)
+            await self._send_frame(writer, {"kind": "tcp.pair_welcome", **welcome_body})
         except Exception:
-            _log.debug("P2P TCP PAIR_HELLO decrypt failed from %s", sender, exc_info=True)
+            _log.debug("P2P TCP PAIR_WELCOME send failed for %s", sender, exc_info=True)
             return None
-        if not isinstance(inner, dict):
-            return None
-        if str(inner.get("node_id") or "").strip() != sender or str(inner.get("nonce") or "").strip() != nonce:
-            return None
-        raw_ts = inner.get("ts")
-        if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
-            return None
-        f_ts = float(raw_ts)
-        if not math.isfinite(f_ts) or abs(time.time() - f_ts) > _PUNCH_TS_MAX_SKEW_S:
-            return None
-        pairing_token = str(inner.get("pairing_token") or "").strip()
-        caller_token = str(inner.get("peer_token") or "").strip()
-        if not pairing_token or not caller_token.startswith(MESH_TOKEN_PREFIX):
-            return None
-        raw_routes = inner.get("routes") or []
-        if not isinstance(raw_routes, list):
-            return None
-        caller_routes: list[str] = []
-        for raw_r in raw_routes[:6]:
-            try:
-                canon = validate_mesh_route(str(raw_r or ""))
-            except MeshCoordinatorError:
-                return None
-            if canon not in caller_routes:
-                caller_routes.append(canon)
-        caller_name = str(inner.get("display_name") or sender)[:64]
-        caller_static_pub = str(inner.get("static_ed25519_pub_b64") or "").strip()
-        raw_epoch = inner.get("key_epoch")
-        caller_epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 1 else 1
-
-        grant = await asyncio.to_thread(st.consume_pairing_code, pairing_token)
-        if grant is None:
-            return None
-        perms = tuple(grant.get("permissions") or DEFAULT_PEER_PERMISSIONS)
-        token_for_caller = f"{MESH_TOKEN_PREFIX}{sender}.{secrets.token_urlsafe(32)}"
-
-        def _persist_paired() -> Any:
-            st.upsert_peer(
-                node_id=sender,
-                mesh_id=self.mesh_id,
-                display_name=caller_name,
-                routes=caller_routes,
-                active_route=caller_routes[0] if caller_routes else None,
-                outbound_token=caller_token,
-                inbound_token=token_for_caller,
-                permissions=perms,
-                status="online",
-            )
-            with contextlib.suppress(Exception):
-                self.channel.register_peer_key(
-                    sender,
-                    pub,
-                    static_pubkey_b64=caller_static_pub or None,
-                    key_epoch=caller_epoch,
-                    allow_rotate=True,
-                    persist=True,
-                    allow_unannounced_initial=True,
-                )
-            return st.get_identity()
-
-        ident = await asyncio.to_thread(_persist_paired)
-        welcome_plain = json.dumps(
-            {
-                "node_id": self.node_id,
-                "mesh_id": self.mesh_id,
-                "display_name": str(ident.display_name or self.node_id)[:64],
-                "static_ed25519_pub_b64": str(
-                    getattr(self.channel.crypto, "static_public_key_b64", "")
-                    or getattr(ident, "static_ed25519_pub_b64", "")
-                    or ""
-                ).strip(),
-                "key_epoch": max(
-                    1,
-                    int(
-                        getattr(self.channel.crypto, "key_epoch", 1)
-                        or getattr(ident, "key_epoch", 1)
-                        or 1
-                    ),
-                ),
-                "peer_token": token_for_caller,
-                "permissions": list(perms),
-                "nonce": nonce,
-                "ts": round(time.time(), 3),
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        try:
-            welcome_enc = self.channel.crypto.encrypt_pairing_packet(
-                sender,
-                pub,
-                welcome_plain,
-                kind="pair.welcome",
-            )
-        except Exception:
-            return None
-        with contextlib.suppress(Exception):
-            await self._send_frame(
-                writer,
-                {
-                    "kind": "tcp.pair_welcome",
-                    "from_node_id": self.node_id,
-                    "to_node_id": sender,
-                    "mesh_id": self.mesh_id,
-                    "nonce": nonce,
-                    "enc": welcome_enc,
-                },
-            )
         if addr[1] > 0:
             self.register_peer_candidates(sender, [addr])
         return sender
@@ -1484,43 +1367,33 @@ class P2PTCPTransport:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        from openprogram.operations.mesh.p2p_pairing import verify_pair_welcome_envelope
+
         sender = str(body.get("from_node_id") or "").strip()
-        target = str(body.get("to_node_id") or "").strip()
-        mesh_id = str(body.get("mesh_id") or "").strip()
         nonce = str(body.get("nonce") or "").strip()
-        enc = body.get("enc")
-        if not sender or target != self.node_id or mesh_id != self.mesh_id or not nonce or not isinstance(enc, dict):
+        if not sender or not nonce:
             return
         with self._lock:
             slot = self._pair_pending.get(nonce)
-            if slot is None or slot[0] != sender:
+            if slot is None or slot[0] != sender or slot[3] is not None:
                 return
             expected_pub = str(slot[1])
             ev: asyncio.Event = slot[2]
-        try:
-            plaintext = self.channel.crypto.decrypt_pairing_packet(
-                sender,
-                expected_pub,
-                enc,
-                expected_kind="pair.welcome",
-            )
-            inner = _json_loads_strict(plaintext)
-        except Exception:
-            _log.debug("P2P TCP PAIR_WELCOME decrypt failed from %s", sender, exc_info=True)
-            return
-        if not isinstance(inner, dict):
-            return
-        if str(inner.get("node_id") or "").strip() != sender or str(inner.get("nonce") or "").strip() != nonce:
-            return
-        raw_ts = inner.get("ts")
-        if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
-            return
-        f_ts = float(raw_ts)
-        if not math.isfinite(f_ts) or abs(time.time() - f_ts) > _PUNCH_TS_MAX_SKEW_S:
+        inner = verify_pair_welcome_envelope(
+            self.channel,
+            local_node_id=self.node_id,
+            local_mesh_id=self.mesh_id,
+            body=body,
+            expected_sender=sender,
+            expected_pub=expected_pub,
+            expected_nonce=nonce,
+            max_skew_s=_PUNCH_TS_MAX_SKEW_S,
+        )
+        if inner is None:
             return
         with self._lock:
             slot2 = self._pair_pending.get(nonce)
-            if slot2 is None or slot2[0] != sender:
+            if slot2 is None or slot2[0] != sender or slot2[3] is not None:
                 return
             slot2[3] = {**inner, "addr": addr, "reader": reader, "writer": writer}
         ev.set()
@@ -1538,6 +1411,8 @@ class P2PTCPTransport:
         timeout_s: float = 3.0,
     ) -> dict[str, Any] | None:
         """Complete mutually authenticated zero-server pairing over direct E2EE TCP."""
+        from openprogram.operations.mesh.p2p_pairing import build_pair_hello_envelope
+
         pid = str(target_node_id or "").strip()
         if not pid or pid == self.node_id or not candidates:
             return None
@@ -1554,40 +1429,19 @@ class P2PTCPTransport:
 
         writers_to_cleanup: list[asyncio.StreamWriter] = []
         try:
-            inner_bytes = json.dumps(
-                {
-                    "pairing_token": str(pairing_token),
-                    "node_id": self.node_id,
-                    "mesh_id": self.mesh_id,
-                    "display_name": str(display_name or self.node_id)[:64],
-                    "pubkey_b64": self.channel.crypto.public_key_b64,
-                    "static_ed25519_pub_b64": str(
-                        getattr(self.channel.crypto, "static_public_key_b64", "") or ""
-                    ).strip(),
-                    "key_epoch": max(1, int(getattr(self.channel.crypto, "key_epoch", 1) or 1)),
-                    "peer_token": str(peer_token_for_target),
-                    "routes": [str(r) for r in routes[:6] if isinstance(r, str) and r.strip()],
-                    "nonce": nonce,
-                    "ts": round(time.time(), 3),
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            enc = self.channel.crypto.encrypt_pairing_packet(
-                pid,
-                target_pubkey_b64,
-                inner_bytes,
-                kind="pair.hello",
+            hello_body = build_pair_hello_envelope(
+                self.channel,
+                local_node_id=self.node_id,
+                local_mesh_id=self.mesh_id,
+                target_node_id=pid,
+                target_pubkey_b64=target_pubkey_b64,
+                pairing_token=pairing_token,
+                peer_token_for_target=peer_token_for_target,
+                display_name=display_name,
+                routes=routes,
+                nonce=nonce,
             )
-            hello_frame = {
-                "kind": "tcp.pair_hello",
-                "from_node_id": self.node_id,
-                "to_node_id": pid,
-                "mesh_id": self.mesh_id,
-                "pubkey_b64": self.channel.crypto.public_key_b64,
-                "nonce": nonce,
-                "enc": enc,
-            }
+            hello_frame = {"kind": "tcp.pair_hello", **hello_body}
             eff_timeout = max(0.5, float(timeout_s))
 
             async def _attempt_one(c_ip: str, c_port: int) -> None:

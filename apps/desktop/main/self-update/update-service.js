@@ -407,7 +407,12 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
   const hosts = options.allowedHosts || ALLOWED_HOSTS;
   let current = validateUpdateUrl(initialUrl, hosts);
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
+    if (options.signal?.aborted) {
+      throw transient(new DOMException("The operation was aborted.", "AbortError"));
+    }
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    options.signal?.addEventListener("abort", onParentAbort, { once: true });
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
     let response;
     try {
@@ -423,11 +428,14 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
         },
       });
     } catch (error) {
+      controller.abort();
       throw transient(error);
     } finally {
       clearTimeout(timeout);
+      options.signal?.removeEventListener("abort", onParentAbort);
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel?.().catch(() => {});
       controller.abort();
       if (redirects === MAX_REDIRECTS) throw new Error("update redirect limit exceeded");
       const location = response.headers.get("location");
@@ -436,6 +444,7 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
       continue;
     }
     if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
       controller.abort();
       const error = new Error(`update request failed with HTTP ${response.status}`);
       error.httpStatus = response.status;
@@ -567,10 +576,14 @@ async function readTagFromLatestRedirect(
     } finally {
       clearTimeout(timeout);
     }
+    await response.body?.cancel?.().catch(() => {});
     controller.abort();
     if (![301, 302, 303, 307, 308].includes(response.status)) {
       const error = new Error(`the latest release page answered HTTP ${response.status}`);
       error.httpStatus = response.status;
+      if (response.status === 408 || response.status === 429 || response.status >= 500) {
+        transient(error);
+      }
       throw error;
     }
     const location = response.headers.get("location");
@@ -607,6 +620,7 @@ function updateErrorFields(error, activity) {
 }
 
 function looksLikeNetworkError(message) {
+  if (/\bHTTP (?:403|404|410|429)\b/i.test(message)) return false;
   return (
     /\bcurl exit (?:6|7|28|35|52|55|56)\b/i.test(message) ||
     /\b(?:failed to connect|timeout was reached|timed out|could not resolve host|connection reset|connection refused|network is unreachable|ssl connect error|empty reply from server)\b/i.test(message) ||
@@ -680,7 +694,7 @@ function continuesAt(response, offset, totalBytes) {
   return Boolean(range) && Number(range[1]) === offset && Number(range[3]) === totalBytes;
 }
 
-async function downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress, allowedHosts) {
+async function downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress, allowedHosts, signal = null) {
   let { bytes: total, hash } = await readPartialDownload(partial, asset);
   let response = null;
   if (total < asset.bytes) {
@@ -688,6 +702,7 @@ async function downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress
       response = await requestWithRedirects(fetchImpl, asset.url, {
         headers: total > 0 ? { Range: `bytes=${total}-` } : {},
         allowedHosts,
+        signal,
       });
     } catch (error) {
       if (error.httpStatus === 416) await fs.promises.unlink(partial).catch(() => {});
@@ -762,14 +777,16 @@ async function downloadVerified(fetchImpl, asset, targetPath, onProgress = () =>
   allowedHosts,
   attempts = DOWNLOAD_ATTEMPTS,
   retryDelayMs = DOWNLOAD_RETRY_DELAY_MS,
+  signal = null,
 } = {}) {
   const partial = partialDownloadPath(targetPath, asset);
   for (let attempt = 1; ; attempt += 1) {
+    if (signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
     try {
-      await downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress, allowedHosts);
+      await downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress, allowedHosts, signal);
       return;
     } catch (error) {
-      if (!error?.transient || attempt >= attempts) throw error;
+      if (signal?.aborted || !error?.transient || attempt >= attempts) throw error;
       const delay = Math.min(retryDelayMs * 2 ** (attempt - 1), DOWNLOAD_RETRY_LIMIT_MS);
       await new Promise((resolve) => { setTimeout(resolve, delay); });
     }
@@ -1142,6 +1159,11 @@ class DesktopUpdateService {
     this.checkPromise = null;
     this.downloadPromise = null;
     this.installPromise = null;
+    this.channelGeneration = 0;
+    this.checkGeneration = 0;
+    this.downloadGeneration = 0;
+    this.downloadAbortController = null;
+    this.disposed = false;
   }
 
   planVersionSwitch(versionId) {
@@ -1210,7 +1232,9 @@ class DesktopUpdateService {
   }
 
   dispose() {
+    this.disposed = true;
     this.clearIdleTimers();
+    this.downloadAbortController?.abort();
   }
 
   syncCurrentVersion() {
@@ -1256,6 +1280,7 @@ class DesktopUpdateService {
   }
 
   async installWhenIdle() {
+    if (this.disposed) return this.getState();
     const release = this.persisted.release;
     const key = releaseKey(release);
     const hasPrepared = Boolean(this.prepared && key && this.prepared.key === key);
@@ -1283,7 +1308,7 @@ class DesktopUpdateService {
   }
 
   notifyBusyChanged(busy) {
-    if (!this.scheduledInstallKey || !this.prepared || this.prepared.key !== this.scheduledInstallKey) return;
+    if (this.disposed || !this.scheduledInstallKey || !this.prepared || this.prepared.key !== this.scheduledInstallKey) return;
     if (busy) {
       if (this.idleGraceTimer !== null) {
         clearTimeout(this.idleGraceTimer);
@@ -1296,7 +1321,7 @@ class DesktopUpdateService {
   }
 
   armIdlePollTimer() {
-    if (this.idlePollTimer !== null || !this.scheduledInstallKey) return;
+    if (this.disposed || this.idlePollTimer !== null || !this.scheduledInstallKey) return;
     this.idlePollTimer = setTimeout(() => {
       this.idlePollTimer = null;
       this.evaluateScheduledInstall();
@@ -1306,7 +1331,8 @@ class DesktopUpdateService {
 
   evaluateScheduledInstall() {
     if (
-      !this.scheduledInstallKey
+      this.disposed
+      || !this.scheduledInstallKey
       || !this.prepared
       || this.prepared.key !== this.scheduledInstallKey
       || this.installPromise
@@ -1336,7 +1362,8 @@ class DesktopUpdateService {
       this.idleGraceTimer = null;
     }
     if (
-      this.idleCheckInFlight
+      this.disposed
+      || this.idleCheckInFlight
       || !this.scheduledInstallKey
       || !this.prepared
       || this.prepared.key !== this.scheduledInstallKey
@@ -1361,7 +1388,8 @@ class DesktopUpdateService {
       this.idleCheckInFlight = false;
     }
     if (
-      !this.scheduledInstallKey
+      this.disposed
+      || !this.scheduledInstallKey
       || !this.prepared
       || this.prepared.key !== this.scheduledInstallKey
       || this.installPromise
@@ -1383,7 +1411,11 @@ class DesktopUpdateService {
    */
   async setUpdateChannel(channel) {
     if (!UPDATE_CHANNELS.includes(channel)) throw new Error(`unknown update channel: ${channel}`);
+    if (this.disposed) return this.getState();
+    if (this.installPromise) throw new Error("Cannot switch update channel while an update is installing.");
     if (channel === this.persisted.updateChannel) return this.getState();
+    this.channelGeneration += 1;
+    this.downloadAbortController?.abort();
     const channelSequences = this.persisted.channelSequences || { stable: 0, preview: 0 };
     const next = {
       ...this.persisted,
@@ -1394,6 +1426,8 @@ class DesktopUpdateService {
     saveStateFileAtomic(this.statePath, next);
     this.persisted = next;
     this.prepared = null;
+    this.fullUpdateOffer = null;
+    this.fullUpdateError = null;
     this.clearScheduledInstall({ publish: false });
     this.publish({
       updateChannel: channel,
@@ -1402,6 +1436,12 @@ class DesktopUpdateService {
       requiresRestart: true,
       scheduledInstall: false,
       status: "idle",
+      progress: null,
+      updateKind: null,
+      needsNewShell: null,
+      error: null,
+      errorKind: null,
+      errorActivity: null,
     });
     return this.check({ force: true });
   }
@@ -1421,10 +1461,17 @@ class DesktopUpdateService {
 
   /** One check; main.js runs one ~30 s after start and then every hour. */
   async check() {
-    if (this.downloadPromise || this.installPromise) return this.getState();
-    if (this.checkPromise) return this.checkPromise;
-    this.checkPromise = this.runCheck(this.now()).finally(() => { this.checkPromise = null; });
-    return this.checkPromise;
+    if (this.disposed || this.installPromise) return this.getState();
+    if (this.downloadPromise && this.downloadGeneration === this.channelGeneration) return this.getState();
+    if (this.checkPromise && this.checkGeneration === this.channelGeneration) return this.checkPromise;
+    const generation = this.channelGeneration;
+    const channel = this.persisted.updateChannel;
+    this.checkGeneration = generation;
+    const promise = this.runCheck(this.now(), generation, channel).finally(() => {
+      if (this.checkPromise === promise) this.checkPromise = null;
+    });
+    this.checkPromise = promise;
+    return promise;
   }
 
   /**
@@ -1505,9 +1552,9 @@ class DesktopUpdateService {
    * read-only App) the stable release's installer is offered instead, if that
    * release carries the channel's code or newer.
    */
-  async resolveChannel() {
-    const channel = await readChannel(this.fetchImpl, this.updateSourceKeys, this.persisted.updateChannel);
-    const chName = this.persisted.updateChannel;
+  async resolveChannel(chName = this.persisted.updateChannel, generation = this.channelGeneration) {
+    const channel = await readChannel(this.fetchImpl, this.updateSourceKeys, chName);
+    if (generation !== this.channelGeneration || this.disposed) return null;
     const seenSeq = this.persisted.channelSequences?.[chName] ?? this.persisted.channelSequence ?? 0;
     if (!channel) {
       const kept = this.persisted.release;
@@ -1551,6 +1598,7 @@ class DesktopUpdateService {
     } catch (error) {
       if (!(error instanceof DesktopAssetNotPublished)) throw error;
     }
+    if (generation !== this.channelGeneration || this.disposed) return null;
     if (stable?.release.asset && compareVersions(stable.release.latestVersion, channel.version) >= 0) {
       this.source = stable.source;
       return { release: { ...stable.release, status: "available" }, status: "available", needsNewShell };
@@ -1558,8 +1606,9 @@ class DesktopUpdateService {
     return { release, status: NOT_PUBLISHED, needsNewShell };
   }
 
-  async runCheck(now) {
+  async runCheck(now, generation = this.channelGeneration, channel = this.persisted.updateChannel) {
     try {
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.persisted.lastAttemptAt = now;
       if (this.readCurrentVersion) this.currentVersion = this.readCurrentVersion() || this.currentVersion;
       if (!this.prepared) {
@@ -1568,23 +1617,33 @@ class DesktopUpdateService {
         });
       }
       await this.persistAsync();
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       let resolved;
       if (this.readRunningBuild) {
-        resolved = await this.resolveChannel();
+        resolved = await this.resolveChannel(channel, generation);
       } else {
         const { source, release } = await this.resolveStable();
+        if (generation !== this.channelGeneration || this.disposed) return this.getState();
         this.source = source;
         resolved = { release, status: release.status, needsNewShell: null };
       }
+      if (!resolved || generation !== this.channelGeneration || this.disposed) return this.getState();
       const { release } = resolved;
       // Where this version cannot take the release itself, the shell's full update may.
-      this.fullUpdateOffer = resolved.status !== "up-to-date" && (resolved.needsNewShell || !this.takesVersion())
+      const offer = resolved.status !== "up-to-date" && (resolved.needsNewShell || !this.takesVersion())
         ? await this.fullUpdateAvailable() : null;
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      this.fullUpdateOffer = offer;
       this.persisted.lastSuccessAt = now;
       this.persisted.release = release;
       await this.persistAsync();
-      const stillReady = (resolved.status === "available" || this.prepared?.kind === "app")
-        && this.prepared?.key === releaseKey(release);
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      const stillReady = Boolean(
+        this.prepared
+        && release
+        && (resolved.status === "available" || this.prepared.kind === "app")
+        && this.prepared.key === releaseKey(release),
+      );
       if (!stillReady) {
         this.prepared = null;
         this.clearScheduledInstall({ publish: false });
@@ -1612,15 +1671,20 @@ class DesktopUpdateService {
         void this.installWhenIdle().catch(() => {});
       }
     } catch (error) {
-      const keptPrepared = this.prepared && this.prepared.key === releaseKey(this.persisted.release);
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      const keptPrepared = Boolean(
+        this.prepared && this.persisted.release && this.prepared.key === releaseKey(this.persisted.release),
+      );
       if (error instanceof DesktopAssetNotPublished) {
         if (keptPrepared) return this.getState();
         this.persisted.release = null;
         await this.persistAsync().catch(() => { /* state remains in memory */ });
+        if (generation !== this.channelGeneration || this.disposed) return this.getState();
         this.publish({ status: NOT_PUBLISHED, checkedAt: now, release: null, error: null, errorKind: null });
         return this.getState();
       }
       await this.persistAsync().catch(() => { /* state remains in memory */ });
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       if (keptPrepared) {
         this.publish({ status: "ready", readyVersion: this.prepared.version });
         return this.getState();
@@ -1682,7 +1746,19 @@ class DesktopUpdateService {
   }
 
   async download() {
-    if (this.downloadPromise) return this.downloadPromise;
+    if (this.disposed) throw new Error("update service is closed");
+    if (this.downloadPromise && this.downloadGeneration === this.channelGeneration) {
+      return this.downloadPromise;
+    }
+    while (this.downloadPromise) {
+      await this.downloadPromise.catch(() => {});
+      if (this.disposed) throw new Error("update service is closed");
+      if (this.downloadPromise && this.downloadGeneration === this.channelGeneration) {
+        return this.downloadPromise;
+      }
+    }
+    const generation = this.channelGeneration;
+    const channel = this.persisted.updateChannel;
     const release = this.persisted.release;
     if (!release || release.status !== "available") {
       throw new Error("no verified Desktop update is available");
@@ -1692,21 +1768,29 @@ class DesktopUpdateService {
       this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
       return this.getState();
     }
+    const abortController = new AbortController();
+    this.downloadGeneration = generation;
+    this.downloadAbortController = abortController;
     const run = takesVersion
-      ? (this.prepareVersionUpdate ? this.runVersionPrepare(release) : this.runVersionUpdate(release))
-      : this.runAppUpdate(release);
-    this.downloadPromise = run
+      ? (this.prepareVersionUpdate
+        ? this.runVersionPrepare(release, generation, channel)
+        : this.runVersionUpdate(release, generation, channel))
+      : this.runAppUpdate(release, generation, abortController.signal);
+    const promise = run
       .finally(() => {
-        this.downloadPromise = null;
-        this.evaluateScheduledInstall();
+        if (this.downloadPromise === promise) this.downloadPromise = null;
+        if (this.downloadAbortController === abortController) this.downloadAbortController = null;
+        if (generation === this.channelGeneration && !this.disposed) this.evaluateScheduledInstall();
       });
-    return this.downloadPromise;
+    this.downloadPromise = promise;
+    return promise;
   }
 
-  makeVersionProgressReporter() {
+  makeVersionProgressReporter(generation = this.channelGeneration) {
     let lastAt = 0;
     let lastPhase = null;
     return (event) => {
+      if (generation !== this.channelGeneration || this.disposed) return;
       if (!event || typeof event !== "object") return;
       const phase = typeof event.phase === "string" ? event.phase : "downloading";
       const total = Number.isFinite(event.total) && event.total > 0 ? Math.trunc(event.total) : 0;
@@ -1726,7 +1810,7 @@ class DesktopUpdateService {
    * A version-store install updates through its own fetcher. The App's file is
    * offered only when that says the installed shell cannot host the release.
    */
-  async runVersionUpdate(release) {
+  async runVersionUpdate(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel) {
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: 0, phase: "checking" },
@@ -1735,18 +1819,21 @@ class DesktopUpdateService {
       errorKind: null,
     });
     try {
-      const outcome = await this.applyVersionUpdate(this.persisted.updateChannel, {
-        onProgress: this.makeVersionProgressReporter(),
+      const outcome = await this.applyVersionUpdate(activeChannel, {
+        onProgress: this.makeVersionProgressReporter(generation),
       });
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.noteShellSwap(outcome);
-      if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
+      if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be applied.");
       // The code needs the new App staged beside this one: it runs after Restart to update.
-      if (outcome.prepared === true) return this.markPrepared(release);
+      if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
       this.settleVersionOutcome(release, outcome);
       this.clearScheduledInstall({ publish: true });
     } catch (error) {
-      if (await this.runFullUpdate(release)) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      if (await this.runFullUpdate(release, generation)) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.clearScheduledInstall({ publish: false });
       this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "update") });
     }
@@ -1757,8 +1844,7 @@ class DesktopUpdateService {
    * Download, build and try the version-store update without switching to it;
    * "ready" then offers Restart to update.
    */
-  async runVersionPrepare(release) {
-    const activeChannel = this.persisted.updateChannel;
+  async runVersionPrepare(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel) {
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: 0, phase: "checking" },
@@ -1767,8 +1853,9 @@ class DesktopUpdateService {
       errorKind: null,
     });
     let lastProgress = { downloaded: 0, total: 0 };
-    const reportProgress = this.makeVersionProgressReporter();
+    const reportProgress = this.makeVersionProgressReporter(generation);
     const onProgress = (event) => {
+      if (generation !== this.channelGeneration || this.disposed) return;
       if (event && typeof event === "object" && Number.isFinite(event.total) && event.total > 0) {
         lastProgress = {
           downloaded: Number.isFinite(event.downloaded) && event.downloaded > 0
@@ -1783,8 +1870,9 @@ class DesktopUpdateService {
       for (let attempt = 0; attempt < VERSION_PREPARE_RESUME_ATTEMPTS; attempt += 1) {
         try {
           const outcome = await this.prepareVersionUpdate(activeChannel, { onProgress });
+          if (generation !== this.channelGeneration || this.disposed) return this.getState();
           this.noteShellSwap(outcome);
-          if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome);
+          if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
           if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
           if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
           // Nothing to prepare: already running it, or this computer's runtime is not published yet.
@@ -1792,9 +1880,10 @@ class DesktopUpdateService {
           this.clearScheduledInstall({ publish: true });
           return this.getState();
         } catch (error) {
+          if (generation !== this.channelGeneration || this.disposed) return this.getState();
           const message = error instanceof Error ? error.message : String(error);
           const retryable = Boolean(error?.transient || looksLikeNetworkError(message));
-          const hasNext = attempt + 1 < VERSION_PREPARE_RESUME_ATTEMPTS && this.persisted.updateChannel === activeChannel;
+          const hasNext = attempt + 1 < VERSION_PREPARE_RESUME_ATTEMPTS && generation === this.channelGeneration;
           if (!retryable || !hasNext) throw error;
           this.publish({
             progress: {
@@ -1805,10 +1894,13 @@ class DesktopUpdateService {
           });
           const delay = Math.min(this.versionPrepareRetryDelayMs * (2 ** attempt), VERSION_PREPARE_RETRY_LIMIT_MS);
           if (delay > 0) await new Promise((resolve) => { setTimeout(resolve, delay); });
+          if (generation !== this.channelGeneration || this.disposed) return this.getState();
         }
       }
     } catch (error) {
-      if (await this.runFullUpdate(release)) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      if (await this.runFullUpdate(release, generation)) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.clearScheduledInstall({ publish: false });
       this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
     }
@@ -1819,10 +1911,52 @@ class DesktopUpdateService {
    * The release needs a newer App than this one. The shell's full update
    * brings it in place where it can; otherwise the installer is offered.
    */
-  async needNewShell(release, outcome) {
+  async needNewShell(release, outcome, generation = this.channelGeneration) {
     const needsNewShell = outcome.detail || "This update needs a newer OpenProgram App.";
     this.publish({ needsNewShell });
-    if (await this.runFullUpdate(release)) return this.getState();
+    if (await this.runFullUpdate(release, generation)) return this.getState();
+    if (generation !== this.channelGeneration || this.disposed) return this.getState();
+    if (this.fullUpdate?.canReplace?.() && this.fullUpdateError) {
+      this.clearScheduledInstall({ publish: false });
+      this.publish({
+        status: "error", progress: null, updateKind: null, needsNewShell,
+        ...updateErrorFields(this.fullUpdateError, "download"),
+      });
+      return this.getState();
+    }
+    if (!this.fullUpdate?.canReplace?.() && !release.asset) {
+      try {
+        const stable = await this.resolveStable();
+        if (generation !== this.channelGeneration || this.disposed) return this.getState();
+        const minimumVersion = release.version || release.latestVersion;
+        if (
+          stable?.release?.asset
+          && (!PLAIN_VERSION_RE.test(String(minimumVersion || ""))
+            || compareVersions(stable.release.latestVersion, minimumVersion) >= 0)
+        ) {
+          this.source = stable.source;
+          const updated = { ...stable.release, status: "available" };
+          this.persisted.release = updated;
+          this.persist();
+          this.publish({
+            status: "available", release: publicRelease(updated), updateKind: null, needsNewShell,
+          });
+          return this.getState();
+        }
+        this.publish({ status: NOT_PUBLISHED, updateKind: null, needsNewShell });
+        return this.getState();
+      } catch (error) {
+        if (generation !== this.channelGeneration || this.disposed) return this.getState();
+        if (error instanceof DesktopAssetNotPublished) {
+          this.publish({ status: NOT_PUBLISHED, updateKind: null, needsNewShell });
+          return this.getState();
+        }
+        this.publish({
+          status: "error", progress: null, updateKind: null, needsNewShell, ...updateErrorFields(error, "check"),
+        });
+        return this.getState();
+      }
+    }
     this.publish({ status: release.asset ? "available" : NOT_PUBLISHED, updateKind: null, needsNewShell });
     return this.getState();
   }
@@ -1844,9 +1978,10 @@ class DesktopUpdateService {
    * updater fails or the release needs a newer App. Returns null, with
    * nothing changed, when there is no newer App this one can put in place.
    */
-  async runFullUpdate(release) {
+  async runFullUpdate(release, generation = this.channelGeneration) {
     this.fullUpdateError = null;
     const offer = await this.fullUpdateAvailable();
+    if (generation !== this.channelGeneration || this.disposed) return null;
     this.fullUpdateOffer = offer;
     if (!offer?.installsInPlace) return null;
     this.publish({
@@ -1861,6 +1996,7 @@ class DesktopUpdateService {
       let lastProgressAt = 0;
       let lastPhase = "checking";
       const ready = await this.fullUpdate.prepare((downloaded, total, phase) => {
+        if (generation !== this.channelGeneration || this.disposed) return;
         const nextPhase = typeof phase === "string" ? phase : (total > 0 ? "downloading" : "staging_app");
         const now = this.now();
         const phaseChanged = nextPhase !== lastPhase;
@@ -1871,6 +2007,7 @@ class DesktopUpdateService {
           this.publish({ progress: { downloaded, total, phase: nextPhase } });
         }
       });
+      if (generation !== this.channelGeneration || this.disposed) return null;
       this.prepared = { version: ready.version, key: releaseKey(release), kind: "app" };
       this.publish({
         status: "ready",
@@ -1884,6 +2021,7 @@ class DesktopUpdateService {
       }
       return this.getState();
     } catch (error) {
+      if (generation !== this.channelGeneration || this.disposed) return null;
       // The caller reports its own failure.
       this.fullUpdateError = error;
       this.publish({ progress: null, updateKind: null });
@@ -1897,8 +2035,9 @@ class DesktopUpdateService {
    * installer is downloaded only for an App that can't replace itself (a deb
    * under /opt, which only root writes).
    */
-  async runAppUpdate(release) {
-    if (await this.runFullUpdate(release)) return this.getState();
+  async runAppUpdate(release, generation = this.channelGeneration, signal = null) {
+    if (await this.runFullUpdate(release, generation)) return this.getState();
+    if (generation !== this.channelGeneration || this.disposed) return this.getState();
     this.clearScheduledInstall({ publish: false });
     if (this.fullUpdate?.canReplace?.()) {
       if (this.fullUpdateError) {
@@ -1912,7 +2051,7 @@ class DesktopUpdateService {
       this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
       return this.getState();
     }
-    return this.runDownload(release);
+    return this.runDownload(release, generation, signal);
   }
 
   /**
@@ -2000,7 +2139,9 @@ class DesktopUpdateService {
       });
       this.noteShellSwap(outcome);
       // A new App was staged only now (the one prepared earlier went missing): Restart to update swaps it in.
-      if (outcome.ok && outcome.prepared === true && outcome.applied === false) return this.markPrepared(release);
+      if (outcome.ok && outcome.prepared === true && outcome.applied === false) {
+        return this.markPrepared(release, outcome.result?.version);
+      }
       if (!outcome.ok) failure = outcome.detail || "The update could not be applied.";
       else if (outcome.applied === false) failure = outcome.detail || "The prepared update was not applied.";
       else {
@@ -2059,9 +2200,10 @@ class DesktopUpdateService {
 
   /** Restart to update: switch to the prepared version, swapping in a staged App shell first. */
   async install() {
+    if (this.disposed) throw new Error("update service is closed");
     if (this.installPromise) return this.installPromise;
     const release = this.persisted.release;
-    if (!this.prepared || this.prepared.key !== releaseKey(release)) {
+    if (!this.prepared || !release || this.prepared.key !== releaseKey(release)) {
       throw new Error("no prepared update is ready to install");
     }
     const run = this.prepared.kind === "app" ? this.installApp() : this.installVersion(release);
@@ -2086,9 +2228,9 @@ class DesktopUpdateService {
     return this.getState();
   }
 
-  async runDownload(release) {
+  async runDownload(release, generation = this.channelGeneration, signal = null) {
     const targetPath = await this.chooseSavePath(release.asset.name);
-    if (!targetPath) return this.getState();
+    if (!targetPath || generation !== this.channelGeneration || this.disposed) return this.getState();
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: release.asset.bytes },
@@ -2099,22 +2241,27 @@ class DesktopUpdateService {
     try {
       let lastProgressAt = 0;
       await downloadVerified(this.fetchImpl, release.asset, targetPath, (downloaded, total) => {
+        if (generation !== this.channelGeneration || this.disposed) return;
         const now = Date.now();
         if (downloaded === total || now - lastProgressAt >= 250) {
           lastProgressAt = now;
           this.publish({ progress: { downloaded, total } });
         }
-      }, { allowedHosts: this.source.allowedHosts });
+      }, { allowedHosts: this.source.allowedHosts, signal });
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       try {
         await this.verifyArtifact(targetPath, release.asset);
       } catch (error) {
         await fs.promises.unlink(targetPath).catch(() => {});
         throw error;
       }
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       const openError = await this.openPath(targetPath);
       if (openError) throw new Error(openError);
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.publish({ status: "downloaded", progress: null, updateKind: null });
     } catch (error) {
+      if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
     }
     return this.getState();

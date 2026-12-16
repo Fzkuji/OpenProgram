@@ -1,11 +1,14 @@
 """``openprogram agents <verb>`` dispatcher."""
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import Any
 
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+
+_log = logging.getLogger(__name__)
 
 
 def _dispatch_agents_verb(args, parser) -> None:
@@ -111,6 +114,11 @@ def _dispatch_agents_verb(args, parser) -> None:
 
     if verb == "rm":
         _A.delete(args.id)
+        try:
+            from openprogram.interfaces.channels import bindings as _b
+            _b.remove_for_agent(args.id)
+        except Exception:  # noqa: BLE001 - best-effort cleanup when deleting agent via CLI
+            _log.warning("channel bindings not cleared for deleted agent %s", args.id, exc_info=True)
         if as_json:
             emit_json({"deleted": True, "id": args.id})
             return

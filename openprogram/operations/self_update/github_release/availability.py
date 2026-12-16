@@ -74,9 +74,7 @@ def refresh() -> bool:
         "found_through": github.release_source(release)["via"],
     }
     path = _record_path()
-    staging = path.with_name(f"{path.name}.staging")
-    staging.write_text(json.dumps(record) + "\n", encoding="utf-8")
-    filesystem.replace_file(staging, path)
+    filesystem.write_json_atomic(path, record, indent=None, trailing_newline=True)
     return True
 
 

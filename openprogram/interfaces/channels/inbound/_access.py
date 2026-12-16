@@ -173,6 +173,7 @@ def _load(channel: str, account_id: str) -> dict[str, Any]:
             stored = _read_private_bytes(path, root=get_state_dir())
         raw = json.loads(stored.decode("utf-8")) if stored is not None else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
+        _log.warning("corrupt channel access state at %s; resetting defaults", path, exc_info=True)
         raw = {}
     if not isinstance(raw, dict):
         raw = {}
@@ -204,17 +205,22 @@ def _save(
     )
 
 
-def _prune_pending(data: dict[str, Any], now: float) -> None:
+def _prune_pending(data: dict[str, Any], now: float) -> bool:
     expired = []
     for uid, row in data["pending"].items():
-        try:
-            requested_at = float(row.get("requested_at") or 0)
-        except (TypeError, ValueError):
-            requested_at = 0.0
+        raw_ts = row.get("requested_at")
+        if isinstance(raw_ts, bool):
+            requested_at = float("nan")
+        else:
+            try:
+                requested_at = float(raw_ts or 0)
+            except (TypeError, ValueError):
+                requested_at = 0.0
         if not math.isfinite(requested_at) or now - requested_at > PENDING_TTL:
             expired.append(uid)
     for uid in expired:
         del data["pending"][uid]
+    return bool(expired)
 
 
 # ---------------------------------------------------------------------------
@@ -247,12 +253,14 @@ def decide_inbound_sender(
             return _decision(True, "paired", "PAIRED_SENDER")
 
         now = time.time()
-        _prune_pending(data, now)
+        pruned = _prune_pending(data, now)
         row = data["pending"].get(user_id)
         if row is not None:
             if display:
                 row["display"] = _safe_display(display)
                 data["pending"][user_id] = row
+                _save(channel, account_id, data)
+            elif pruned:
                 _save(channel, account_id, data)
             return _decision(
                 False,
@@ -260,13 +268,19 @@ def decide_inbound_sender(
                 "PAIRING_ALREADY_PENDING",
             )
         if len(data["pending"]) >= MAX_PENDING:
+            if pruned:
+                _save(channel, account_id, data)
             return _decision(
                 False,
                 "unpaired",
                 "PAIRING_PENDING_LIMIT",
             )
+        existing_codes = {str(r.get("code", "")).upper() for r in data["pending"].values()}
+        code = _new_code()
+        while code in existing_codes:
+            code = _new_code()
         row = {
-            "code": _new_code(),
+            "code": code,
             "display": _safe_display(display or user_id),
             "requested_at": now,
             "notified_at": now,
@@ -299,6 +313,8 @@ def group_sender_access(
     has none of its own.
     """
     user_id = str(user_id or "").strip()
+    chat_id = str(chat_id or "").strip()
+    parent_chat_id = str(parent_chat_id or "").strip()
     if not user_id:
         return None
     with _lock, _state_file_lock(channel, account_id):
@@ -340,7 +356,7 @@ def approve(channel: str, account_id: str, code: str) -> Optional[str]:
         return None
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
-        _prune_pending(data, time.time())
+        pruned = _prune_pending(data, time.time())
         for uid, row in list(data["pending"].items()):
             if str(row.get("code", "")).upper() == code:
                 del data["pending"][uid]
@@ -351,6 +367,8 @@ def approve(channel: str, account_id: str, code: str) -> Optional[str]:
                 _drop_chat_listing(channel, account_id, data, uid)
                 _save(channel, account_id, data)
                 return uid
+        if pruned:
+            _save(channel, account_id, data)
         return None
 
 
@@ -362,7 +380,7 @@ def approve_user(
 
     allowlist 里已经有别人不影响 — 一个账号可以放行任意多个发信人.
     """
-    user_id = str(user_id).strip()
+    user_id = str(user_id or "").strip()
     if not user_id:
         raise ValueError("empty user id")
     with _lock, _state_file_lock(channel, account_id):
@@ -388,7 +406,9 @@ def _drop_chat_listing(
 
 def revoke(channel: str, account_id: str, user_id: str) -> bool:
     """把 user id 移出 allowlist (兼清 pending). 返回是否真的删了."""
-    user_id = str(user_id).strip()
+    user_id = str(user_id or "").strip()
+    if not user_id:
+        return False
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
         removed = data["allowlist"].pop(user_id, None) is not None
@@ -427,6 +447,7 @@ def add_group_user(
     """
     if access not in GROUP_USER_KEYS:
         raise ValueError(f"access must be one of {tuple(GROUP_USER_KEYS)}")
+    chat_id = str(chat_id or "").strip()
     user_id = _group_user_id(channel, user_id)
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
@@ -456,6 +477,9 @@ def remove_group_user(
 ) -> bool:
     """Take a user off a group's lists, or the account's. True if they were on one."""
     user_id = str(user_id or "").strip()
+    chat_id = str(chat_id or "").strip()
+    if not user_id:
+        return False
     if chat_id:
         return remove_room_user(channel, account_id, chat_id, user_id)
     with _lock, _state_file_lock(channel, account_id):
@@ -470,7 +494,7 @@ def remove_group_user(
 
 def reset_group_users(channel: str, account_id: str, chat_id: str) -> bool:
     """Drop a group's own lists, so the account's lists apply to it again."""
-    return clear_room_users(channel, account_id, chat_id)
+    return clear_room_users(channel, account_id, str(chat_id or "").strip())
 
 
 def group_users(channel: str, account_id: str, *, chat_id: str = "") -> dict[str, Any]:
@@ -479,7 +503,8 @@ def group_users(channel: str, account_id: str, *, chat_id: str = "") -> dict[str
     ``own_lists`` says whether the group has lists of its own; rows are
     keyed by user id, as in the account's ``access.json``.
     """
-    room = room_user_lists(channel, account_id, chat_id) if chat_id else None
+    clean_chat_id = str(chat_id or "").strip()
+    room = room_user_lists(channel, account_id, clean_chat_id) if clean_chat_id else None
     if room is not None:
         return {
             "own_lists": True,
@@ -499,5 +524,6 @@ def describe(channel: str, account_id: str) -> dict[str, Any]:
     `channels access list` / webui 展示用."""
     with _lock, _state_file_lock(channel, account_id):
         data = _load(channel, account_id)
-        _prune_pending(data, time.time())
+        if _prune_pending(data, time.time()):
+            _save(channel, account_id, data)
         return data

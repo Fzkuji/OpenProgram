@@ -399,6 +399,8 @@ def apply_update(
                 found = None  # Cancelled because ``local`` moved: install it the usual way.
             elif found.done is not None:
                 target.cancel_held("nothing to install any more")
+            else:
+                target.cancel_held(f"replaced by {found.target or 'a newer state'}")
     if found is None:
         if on_progress is not None:
             on_progress("checking", 0, 0)

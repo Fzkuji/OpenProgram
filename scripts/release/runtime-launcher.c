@@ -158,6 +158,7 @@ static wchar_t *to_wide(const char *path) {
         }
     }
     needed = MultiByteToWideChar(CP_UTF8, 0, normal, -1, NULL, 0);
+    if (needed <= 0) return NULL;
     wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
     if (wide) MultiByteToWideChar(CP_UTF8, 0, normal, -1, wide, needed);
     return wide;
@@ -573,7 +574,9 @@ static int replace_file(const char *source, const char *target) {
     if (rename(source, target) != 0) return -1;
     if (!join(directory, sizeof(directory), "%s", target)) return -1;
     slash = strrchr(directory, '/');
-    if (slash) *slash = '\0';
+    if (slash == directory) directory[1] = '\0';
+    else if (slash) *slash = '\0';
+    else if (!join(directory, sizeof(directory), ".")) return -1;
     descriptor = open(directory, O_RDONLY);
     if (descriptor >= 0) {
         fsync(descriptor);

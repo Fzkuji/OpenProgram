@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hmac
 import ipaddress
 import json
+import logging
 import math
 import re
 import secrets
@@ -33,6 +35,27 @@ if TYPE_CHECKING:
 INVITE_PREFIX = "op2p://v1/"
 _MAX_INVITE_URI_CHARS = 8192
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_log = logging.getLogger(__name__)
+
+
+def _reject_json_constant(val: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {val}")
+
+
+def _json_loads_strict(raw: str | bytes) -> Any:
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    return json.loads(text, parse_constant=_reject_json_constant)
+
+
+def _validate_ed25519_pub_b64(raw_val: Any) -> str:
+    clean = str(raw_val or "").strip()
+    if not clean:
+        return ""
+    ed_raw = base64.b64decode(clean.encode("ascii"), validate=True)
+    if len(ed_raw) != 32:
+        raise ValueError("invalid Ed25519 key length")
+    ed25519.Ed25519PublicKey.from_public_bytes(ed_raw)
+    return clean
 
 
 class P2PPairingError(ValueError):
@@ -126,6 +149,7 @@ def create_serverless_p2p_invite(
         token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
         invite_uri = f"{INVITE_PREFIX}{token}"
     if len(invite_uri) > _MAX_INVITE_URI_CHARS:
+        st.consume_pairing_code(code)
         raise ValueError("serverless P2P invite URI exceeds maximum size")
     return {
         "invite_uri": invite_uri,
@@ -179,15 +203,10 @@ def parse_serverless_p2p_invite(invite_uri: str, *, now: float | None = None) ->
     except Exception as exc:
         raise ValueError("invalid X25519 pubkey_b64 in invite") from exc
 
-    static_ed_pub = str(doc.get("static_ed25519_pub_b64") or "").strip()
-    if static_ed_pub:
-        try:
-            ed_raw = base64.b64decode(static_ed_pub.encode("ascii"), validate=True)
-            if len(ed_raw) != 32:
-                raise ValueError("invalid Ed25519 key length")
-            ed25519.Ed25519PublicKey.from_public_bytes(ed_raw)
-        except Exception as exc:
-            raise ValueError("invalid Ed25519 static_ed25519_pub_b64 in invite") from exc
+    try:
+        static_ed_pub = _validate_ed25519_pub_b64(doc.get("static_ed25519_pub_b64"))
+    except Exception as exc:
+        raise ValueError("invalid Ed25519 static_ed25519_pub_b64 in invite") from exc
 
     raw_epoch = doc.get("key_epoch")
     key_epoch = (
@@ -225,6 +244,8 @@ def parse_serverless_p2p_invite(invite_uri: str, *, now: float | None = None) ->
             raw_ip = str(item.get("ip") or "").strip().split("%", 1)[0]
             try:
                 ip_obj = ipaddress.ip_address(raw_ip)
+                if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+                    ip_obj = ip_obj.ipv4_mapped
                 raw_port = item.get("port")
                 if isinstance(raw_port, bool):
                     continue
@@ -291,6 +312,8 @@ async def accept_serverless_p2p_invite(
     inv_nid = parsed["node_id"]
     if inv_nid == ident.node_id:
         raise ValueError("cannot pair node with itself")
+    if parsed["mesh_id"] != ident.mesh_id:
+        raise ValueError("op2p invite belongs to a different mesh")
     if await asyncio.to_thread(st.is_revoked, inv_nid):
         raise PermissionError(f"peer {inv_nid!r} is revoked")
     existing = await asyncio.to_thread(st.get_peer, inv_nid)
@@ -376,6 +399,18 @@ async def accept_serverless_p2p_invite(
         )
 
         def _persist_peer() -> None:
+            if st.is_revoked(inv_nid):
+                raise PermissionError(f"peer {inv_nid!r} is revoked")
+            cur_peer = st.get_peer(inv_nid)
+            if cur_peer is not None:
+                if cur_peer.status == "revoked":
+                    raise PermissionError(f"peer {inv_nid!r} is revoked")
+                if (
+                    cur_peer.static_ed25519_pub_b64
+                    and eff_static
+                    and not hmac.compare_digest(cur_peer.static_ed25519_pub_b64, eff_static)
+                ):
+                    raise ValueError(f"peer {inv_nid!r} static Ed25519 public key mismatch")
             disp = str((welcome.get("display_name") if mutually_paired and isinstance(welcome, dict) else None) or parsed["display_name"])
             st.upsert_peer(
                 node_id=inv_nid,
@@ -449,10 +484,303 @@ async def accept_serverless_p2p_invite(
                 await ephemeral_tcp.stop()
 
 
+def build_pair_hello_envelope(
+    channel: Any,
+    *,
+    local_node_id: str,
+    local_mesh_id: str,
+    target_node_id: str,
+    target_pubkey_b64: str,
+    pairing_token: str,
+    peer_token_for_target: str,
+    display_name: str,
+    routes: list[str],
+    nonce: str,
+) -> dict[str, Any]:
+    """Build outer and encrypted inner ``pair.hello`` fields shared by P2P UDP and TCP."""
+    inner_bytes = json.dumps(
+        {
+            "pairing_token": str(pairing_token),
+            "node_id": local_node_id,
+            "mesh_id": local_mesh_id,
+            "display_name": str(display_name or local_node_id)[:64],
+            "pubkey_b64": channel.crypto.public_key_b64,
+            "static_ed25519_pub_b64": str(
+                getattr(channel.crypto, "static_public_key_b64", "") or ""
+            ).strip(),
+            "key_epoch": max(1, int(getattr(channel.crypto, "key_epoch", 1) or 1)),
+            "peer_token": str(peer_token_for_target),
+            "routes": [str(r) for r in routes[:6] if isinstance(r, str) and r.strip()],
+            "nonce": nonce,
+            "ts": round(time.time(), 3),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    enc = channel.crypto.encrypt_pairing_packet(
+        target_node_id,
+        target_pubkey_b64,
+        inner_bytes,
+        kind="pair.hello",
+    )
+    return {
+        "from_node_id": local_node_id,
+        "to_node_id": target_node_id,
+        "mesh_id": local_mesh_id,
+        "pubkey_b64": channel.crypto.public_key_b64,
+        "nonce": nonce,
+        "enc": enc,
+    }
+
+
+async def process_inbound_pair_hello(
+    channel: Any,
+    *,
+    local_node_id: str,
+    local_mesh_id: str,
+    body: dict[str, Any],
+    max_skew_s: float,
+) -> tuple[str, dict[str, Any]] | None:
+    """Validate, persist, and answer an inbound E2EE ``pair.hello`` for P2P UDP/TCP."""
+    sender = str(body.get("from_node_id") or "").strip()
+    target = str(body.get("to_node_id") or "").strip()
+    mesh_id = str(body.get("mesh_id") or "").strip()
+    nonce = str(body.get("nonce") or "").strip()
+    pub = str(body.get("pubkey_b64") or "").strip()
+    enc = body.get("enc")
+    if (
+        not sender
+        or sender == local_node_id
+        or target != local_node_id
+        or mesh_id != local_mesh_id
+        or not nonce
+        or not pub
+        or not isinstance(enc, dict)
+    ):
+        return None
+    try:
+        _valid_id(sender)
+    except ValueError:
+        return None
+    st = channel.store()
+    if await asyncio.to_thread(st.is_revoked, sender):
+        return None
+    existing = await asyncio.to_thread(st.get_peer, sender)
+    if existing is not None and existing.status == "revoked":
+        return None
+    try:
+        plaintext = channel.crypto.decrypt_pairing_packet(
+            sender,
+            pub,
+            enc,
+            expected_kind="pair.hello",
+        )
+        inner = _json_loads_strict(plaintext)
+    except Exception:
+        _log.debug("P2P PAIR_HELLO decrypt failed from %s", sender, exc_info=True)
+        return None
+    if not isinstance(inner, dict):
+        return None
+    if str(inner.get("node_id") or "").strip() != sender or str(inner.get("nonce") or "").strip() != nonce:
+        return None
+    raw_ts = inner.get("ts")
+    if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
+        return None
+    f_ts = float(raw_ts)
+    if not math.isfinite(f_ts) or abs(time.time() - f_ts) > max_skew_s:
+        return None
+    pairing_token = str(inner.get("pairing_token") or "").strip()
+    caller_token = str(inner.get("peer_token") or "").strip()
+    if (
+        not pairing_token
+        or len(pairing_token) > 256
+        or not caller_token.startswith(MESH_TOKEN_PREFIX)
+        or len(caller_token) > 256
+        or any(ch.isspace() for ch in caller_token)
+        or caller_token.count(".") < 2
+    ):
+        return None
+    raw_routes = inner.get("routes") or []
+    if not isinstance(raw_routes, list):
+        return None
+    caller_routes: list[str] = []
+    for raw_r in raw_routes[:6]:
+        try:
+            canon = validate_mesh_route(str(raw_r or ""))
+        except MeshCoordinatorError:
+            return None
+        if canon not in caller_routes:
+            caller_routes.append(canon)
+    caller_name = str(inner.get("display_name") or sender)[:64]
+    try:
+        caller_static_pub = _validate_ed25519_pub_b64(inner.get("static_ed25519_pub_b64"))
+    except Exception:
+        _log.debug("P2P PAIR_HELLO invalid static Ed25519 pubkey from %s", sender, exc_info=True)
+        return None
+    raw_epoch = inner.get("key_epoch")
+    caller_epoch = (
+        raw_epoch
+        if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch >= 1
+        else 1
+    )
+
+    pinned_static = str(getattr(existing, "static_ed25519_pub_b64", "") or "").strip()
+    if not pinned_static and hasattr(channel.crypto, "get_peer_static_pubkey"):
+        pinned_static = str(channel.crypto.get_peer_static_pubkey(sender) or "").strip()
+    if pinned_static and caller_static_pub and not hmac.compare_digest(pinned_static, caller_static_pub):
+        _log.warning("P2P PAIR_HELLO static Ed25519 key mismatch for %s", sender)
+        return None
+
+    def _consume_and_persist() -> tuple[Any, tuple[str, ...], str] | None:
+        if st.is_revoked(sender):
+            return None
+        cur_peer = st.get_peer(sender)
+        if cur_peer is not None and cur_peer.status == "revoked":
+            return None
+        grant = st.consume_pairing_code(pairing_token)
+        if grant is None:
+            return None
+        perms = tuple(grant.get("permissions") or DEFAULT_PEER_PERMISSIONS)
+        token_for_caller = f"{MESH_TOKEN_PREFIX}{sender}.{secrets.token_urlsafe(32)}"
+        try:
+            st.upsert_peer(
+                node_id=sender,
+                mesh_id=local_mesh_id,
+                display_name=caller_name,
+                routes=caller_routes,
+                active_route=caller_routes[0] if caller_routes else None,
+                outbound_token=caller_token,
+                inbound_token=token_for_caller,
+                permissions=perms,
+                status="online",
+            )
+            channel.register_peer_key(
+                sender,
+                pub,
+                static_pubkey_b64=caller_static_pub or None,
+                key_epoch=caller_epoch,
+                allow_rotate=True,
+                persist=True,
+                allow_unannounced_initial=True,
+            )
+        except Exception:
+            _log.warning("P2P PAIR_HELLO persistence/key binding failed for %s", sender, exc_info=True)
+            return None
+        return st.get_identity(), perms, token_for_caller
+
+    persisted = await asyncio.to_thread(_consume_and_persist)
+    if persisted is None:
+        return None
+    ident, perms, token_for_caller = persisted
+    welcome_plain = json.dumps(
+        {
+            "node_id": local_node_id,
+            "mesh_id": local_mesh_id,
+            "display_name": str(ident.display_name or local_node_id)[:64],
+            "static_ed25519_pub_b64": str(
+                getattr(channel.crypto, "static_public_key_b64", "")
+                or getattr(ident, "static_ed25519_pub_b64", "")
+                or ""
+            ).strip(),
+            "key_epoch": max(
+                1,
+                int(
+                    getattr(channel.crypto, "key_epoch", 1)
+                    or getattr(ident, "key_epoch", 1)
+                    or 1
+                ),
+            ),
+            "peer_token": token_for_caller,
+            "permissions": list(perms),
+            "nonce": nonce,
+            "ts": round(time.time(), 3),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    try:
+        welcome_enc = channel.crypto.encrypt_pairing_packet(
+            sender,
+            pub,
+            welcome_plain,
+            kind="pair.welcome",
+        )
+    except Exception:
+        _log.warning("P2P PAIR_WELCOME encrypt failed for %s", sender, exc_info=True)
+        return None
+    return sender, {
+        "from_node_id": local_node_id,
+        "to_node_id": sender,
+        "mesh_id": local_mesh_id,
+        "nonce": nonce,
+        "enc": welcome_enc,
+    }
+
+
+def verify_pair_welcome_envelope(
+    channel: Any,
+    *,
+    local_node_id: str,
+    local_mesh_id: str,
+    body: dict[str, Any],
+    expected_sender: str,
+    expected_pub: str,
+    expected_nonce: str,
+    max_skew_s: float,
+) -> dict[str, Any] | None:
+    """Validate and decrypt an inbound E2EE ``pair.welcome`` packet."""
+    sender = str(body.get("from_node_id") or "").strip()
+    target = str(body.get("to_node_id") or "").strip()
+    mesh_id = str(body.get("mesh_id") or "").strip()
+    nonce = str(body.get("nonce") or "").strip()
+    enc = body.get("enc")
+    if (
+        not sender
+        or sender != expected_sender
+        or target != local_node_id
+        or mesh_id != local_mesh_id
+        or nonce != expected_nonce
+        or not isinstance(enc, dict)
+    ):
+        return None
+    try:
+        if channel.store().is_revoked(sender):
+            return None
+        plaintext = channel.crypto.decrypt_pairing_packet(
+            sender,
+            expected_pub,
+            enc,
+            expected_kind="pair.welcome",
+        )
+        inner = _json_loads_strict(plaintext)
+    except Exception:
+        _log.debug("P2P PAIR_WELCOME decrypt failed from %s", sender, exc_info=True)
+        return None
+    if not isinstance(inner, dict):
+        return None
+    if str(inner.get("node_id") or "").strip() != sender or str(inner.get("nonce") or "").strip() != nonce:
+        return None
+    raw_ts = inner.get("ts")
+    if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)):
+        return None
+    f_ts = float(raw_ts)
+    if not math.isfinite(f_ts) or abs(time.time() - f_ts) > max_skew_s:
+        return None
+    try:
+        _validate_ed25519_pub_b64(inner.get("static_ed25519_pub_b64"))
+    except Exception:
+        _log.debug("P2P PAIR_WELCOME invalid static Ed25519 pubkey from %s", sender, exc_info=True)
+        return None
+    return inner
+
+
 __all__ = [
     "INVITE_PREFIX",
     "P2PPairingError",
     "accept_serverless_p2p_invite",
+    "build_pair_hello_envelope",
     "create_serverless_p2p_invite",
     "parse_serverless_p2p_invite",
+    "process_inbound_pair_hello",
+    "verify_pair_welcome_envelope",
 ]

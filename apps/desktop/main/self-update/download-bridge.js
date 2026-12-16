@@ -20,6 +20,7 @@ const BRIDGE_HOSTS = new Set([...ALLOWED_HOSTS, "objects.githubusercontent.com"]
 const REQUEST_TIMEOUT_MS = 30_000;
 const IDLE_TIMEOUT_MS = 60_000;
 const MAX_REDIRECTS = 5;
+const MAX_PACK_URL_CACHE = 64;
 
 function isLoopbackHost(hostname) {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
@@ -41,11 +42,16 @@ function tokensEqual(left, right) {
 
 async function fetchWithHeaderTimeout(fetchImpl, url, { headers, signal }) {
   const controller = new AbortController();
+  if (signal?.aborted) {
+    controller.abort();
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
   const onParentAbort = () => controller.abort();
   signal?.addEventListener("abort", onParentAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timer;
+  let onControllerAbort;
   try {
-    const response = await fetchImpl(url, {
+    const fetchPromise = Promise.resolve(fetchImpl(url, {
       method: "GET",
       redirect: "manual",
       cache: "no-store",
@@ -54,13 +60,24 @@ async function fetchWithHeaderTimeout(fetchImpl, url, { headers, signal }) {
         "User-Agent": "OpenProgram-Desktop-Updater",
         ...headers,
       },
-    });
+    }));
+    fetchPromise.catch(() => {});
+    const response = await Promise.race([
+      fetchPromise,
+      new Promise((_resolve, reject) => {
+        onControllerAbort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+        controller.signal.addEventListener("abort", onControllerAbort, { once: true });
+        timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
     return { response, abort: () => controller.abort() };
   } catch (error) {
     controller.abort();
     throw error;
   } finally {
     clearTimeout(timer);
+    if (onControllerAbort) controller.signal.removeEventListener("abort", onControllerAbort);
     signal?.removeEventListener("abort", onParentAbort);
   }
 }
@@ -92,6 +109,22 @@ function forwardHeaders(upstream) {
   return headers;
 }
 
+function expectedResponseBytes(status, headers, method) {
+  if (method === "HEAD" || [204, 205, 304].includes(status)) return 0;
+  const contentLength = headers.get("content-length");
+  if (contentLength && /^\d+$/.test(contentLength.trim())) {
+    return Number(contentLength.trim());
+  }
+  const contentRange = headers.get("content-range");
+  const match = contentRange && /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/.exec(contentRange.trim());
+  if (match) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (end >= start) return end - start + 1;
+  }
+  return null;
+}
+
 async function nextReaderChunk(reader, idleTimeoutMs) {
   let timer;
   return Promise.race([
@@ -108,8 +141,12 @@ async function streamUpstreamResponse(response, abortUpstream, req, res, idleTim
     res.end();
     return;
   }
+  const expectedBytes = expectedResponseBytes(response.status, response.headers, req.method);
   const reader = response.body.getReader();
+  let finished = false;
+  let bytesSent = 0;
   const onClose = () => {
+    if (finished) return;
     abortUpstream();
     reader.cancel().catch(() => {});
   };
@@ -118,9 +155,16 @@ async function streamUpstreamResponse(response, abortUpstream, req, res, idleTim
   try {
     for (;;) {
       const { done, value } = await nextReaderChunk(reader, idleTimeoutMs);
-      if (done) break;
+      if (done) {
+        if (expectedBytes !== null && bytesSent !== expectedBytes) {
+          throw new Error("upstream response truncated");
+        }
+        finished = true;
+        break;
+      }
       const chunk = Buffer.from(value);
       if (chunk.length === 0) continue;
+      bytesSent += chunk.length;
       if (!res.write(chunk) && !res.destroyed) {
         await new Promise((resolve) => {
           const doneDrain = () => {
@@ -142,6 +186,7 @@ async function streamUpstreamResponse(response, abortUpstream, req, res, idleTim
   } finally {
     req.off("aborted", onClose);
     res.off("close", onClose);
+    try { reader.releaseLock(); } catch {}
   }
 }
 
@@ -161,6 +206,14 @@ async function startUpdateDownloadBridge({
   const resolvedPackUrls = new Map();
   let closed = false;
 
+  function rememberPackUrl(name, resolvedUrl) {
+    if (resolvedPackUrls.has(name)) resolvedPackUrls.delete(name);
+    else if (resolvedPackUrls.size >= MAX_PACK_URL_CACHE) {
+      resolvedPackUrls.delete(resolvedPackUrls.keys().next().value);
+    }
+    resolvedPackUrls.set(name, resolvedUrl);
+  }
+
   async function resolveRequest(name, rangeHeader, signal) {
     if (!name.endsWith(".pack")) {
       return fetchFollowingRedirects(fetchImpl, `${normalizedBase}/${name}`, {
@@ -173,17 +226,21 @@ async function startUpdateDownloadBridge({
     const headers = rangeHeader ? { Range: rangeHeader } : {};
     const cached = resolvedPackUrls.get(name);
     if (cached) {
-      const attempt = await fetchFollowingRedirects(fetchImpl, cached, {
-        hosts: allowedHosts,
-        allowLocal,
-        headers,
-        signal,
-      });
-      if (attempt.response.status !== 403 && attempt.response.status !== 410) {
-        return attempt;
+      try {
+        const attempt = await fetchFollowingRedirects(fetchImpl, cached, {
+          hosts: allowedHosts,
+          allowLocal,
+          headers,
+          signal,
+        });
+        if (![403, 404, 410].includes(attempt.response.status)) {
+          return attempt;
+        }
+        await attempt.response.body?.cancel?.().catch(() => {});
+        attempt.abort();
+      } catch (error) {
+        if (signal.aborted) throw error;
       }
-      await attempt.response.body?.cancel?.().catch(() => {});
-      attempt.abort();
       resolvedPackUrls.delete(name);
     }
     const fresh = await fetchFollowingRedirects(fetchImpl, `${normalizedBase}/${name}`, {
@@ -193,7 +250,7 @@ async function startUpdateDownloadBridge({
       signal,
     });
     if (fresh.response.ok || fresh.response.status === 206) {
-      resolvedPackUrls.set(name, fresh.finalUrl);
+      rememberPackUrl(name, fresh.finalUrl);
     }
     return fresh;
   }
@@ -232,9 +289,14 @@ async function startUpdateDownloadBridge({
 
     const controller = new AbortController();
     const abortRequest = () => controller.abort();
+    const onPreHeaderClose = () => {
+      if (!res.writableEnded) abortRequest();
+    };
     req.once("aborted", abortRequest);
+    res.once("close", onPreHeaderClose);
     try {
       const { response, abort } = await resolveRequest(name, rangeHeader, controller.signal);
+      res.off("close", onPreHeaderClose);
       await streamUpstreamResponse(response, () => {
         abort();
         abortRequest();
@@ -249,6 +311,7 @@ async function startUpdateDownloadBridge({
       }
     } finally {
       req.off("aborted", abortRequest);
+      res.off("close", onPreHeaderClose);
     }
   });
 

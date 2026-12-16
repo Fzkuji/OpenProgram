@@ -45,6 +45,7 @@ import asyncio
 import logging
 import json
 import os
+from pathlib import Path
 import threading
 import time
 from urllib.parse import quote
@@ -384,10 +385,11 @@ def _binding_is_frozen(session_id: str, project_id: str) -> bool:
     with an idempotent ``set_session_project`` that lands after the turn
     is already committed. Only a bind naming a DIFFERENT project than
     the frozen one is a rebind, and that is what gets rejected."""
-    if not session_has_turns(session_id):
-        return False
     try:
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
+        if not default_db().get_messages(session_id, limit=1):
+            return False
         current = _projects.project_for_session(session_id)
         if current is None:
             current = _projects.get_default_project()
@@ -402,7 +404,12 @@ def _set_session_project(session_id: str, project_id: str) -> tuple[bool, str | 
     try:
         from openprogram.state.store.project import project_store as _projects
         from openprogram.runtime.context.session_database import default_db
-        if _projects.get_project(project_id) is None:
+        target = (
+            _projects.get_default_project()
+            if project_id == _projects.DEFAULT_PROJECT_ID
+            else _projects.get_project(project_id)
+        )
+        if target is None:
             return False, "unknown project"
         default_db().assign_project(session_id, project_id)
         return True, None
@@ -449,7 +456,11 @@ def _move_session_to_project(session_id: str, project_id: str):
         from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
         from openprogram.state.store.project.relocate_node import record_move
-        target = _projects.get_project(project_id)
+        target = (
+            _projects.get_default_project()
+            if project_id == _projects.DEFAULT_PROJECT_ID
+            else _projects.get_project(project_id)
+        )
         if target is None:
             return False, "unknown project", None, None
         if is_turn_running(session_id):
@@ -520,36 +531,51 @@ async def handle_relocate_project(ws, cmd: dict):
     from openprogram.state.store.project import project_store as _projects
     if not project_id or not path:
         error = "project_id and path are required"
-    elif not _projects.folder_is_here(_projects.get_project(project_id)):
-        error = "a project on another machine keeps its folder; open the new folder as a project"
-    elif not os.path.isdir(os.path.expanduser(path)):  # noqa: ASYNC240 - one stat of a local folder
-        error = f"not a directory: {path}"
     else:
-        try:
+        def _do_relocate():
             before = _projects.get_project(project_id)
-            old_path = before.path if before else None
-            if expected_path is None and before is not None:
-                expected_path = before.path
-            if expected_revision is None and before is not None:
-                expected_revision = getattr(before, "location_revision", 0)
-            resolved_id = _projects.relocate_project(
-                project_id, path,
-                expected_path=expected_path,
-                expected_revision=expected_revision,
-                replace_identity=replace_identity,
-            ).id
-            ok = True
-        except Exception as e:  # noqa: BLE001
-            error = f"{type(e).__name__}: {e}"
+            if not _projects.folder_is_here(before):
+                return (
+                    False,
+                    "a project on another machine keeps its folder; open the new folder as a project",
+                    None,
+                    project_id,
+                )
+            if not os.path.isdir(os.path.expanduser(path)):
+                return False, f"not a directory: {path}", None, project_id
+            prev_path = before.path if before else None
+            exp_path = before.path if (expected_path is None and before is not None) else expected_path
+            exp_rev = (
+                getattr(before, "location_revision", 0)
+                if (expected_revision is None and before is not None)
+                else expected_revision
+            )
+            try:
+                moved = _projects.relocate_project(
+                    project_id,
+                    path,
+                    expected_path=exp_path,
+                    expected_revision=exp_rev,
+                    replace_identity=replace_identity,
+                )
+                return True, None, prev_path, moved.id
+            except Exception as e:  # noqa: BLE001
+                return False, f"{type(e).__name__}: {e}", prev_path, project_id
+
+        ok, error, old_path, resolved_id = await asyncio.to_thread(_do_relocate)
     if ok and session_id and resolved_id == project_id:
-        try:
-            from openprogram.runtime.context.session_database import default_db
-            from openprogram.state.store.project.relocate_node import record_relocate
-            node_id = record_relocate(
-                default_db(), session_id, project_id=project_id,
-                old_path=old_path or "", new_path=path)
-        except Exception:
-            node_id = None
+        def _record_relocate():
+            try:
+                from openprogram.runtime.context.session_database import default_db
+                from openprogram.state.store.project.relocate_node import record_relocate
+                return record_relocate(
+                    default_db(), session_id, project_id=project_id,
+                    old_path=old_path or "", new_path=path)
+            except Exception:
+                _log.debug("relocate node not recorded for %s", session_id, exc_info=True)
+                return None
+
+        node_id = await run_for_conversation(session_id, _record_relocate)
     if ok:
         _projects_changed(resolved_id)
     await ws.send_text(json.dumps({
@@ -565,23 +591,42 @@ async def handle_relocate_project(ws, cmd: dict):
 # Additional working directories
 
 
+def _safe_resolve_local(path: str) -> str:
+    expanded = os.path.expanduser(path)
+    try:
+        return str(Path(expanded).resolve())
+    except (OSError, RuntimeError):
+        return os.path.abspath(expanded)
+
+
 def _resolve_workdirs(session_id: str) -> list[str]:
     """The session's working-directory set: main project path first
     (if any), then the explicit additional dirs from meta.workdirs."""
     meta = _session_meta(session_id)
     dirs: list[str] = []
+    seen_resolved: set[str] = set()
+    is_remote = False
     # main project path
     try:
         from openprogram.state.store.project import project_store as _projects
         proj = _projects.project_for_session(session_id)
         if proj and proj.path:
             dirs.append(proj.path)
+            is_remote = not _projects.folder_is_here(proj)
+            if not is_remote:
+                seen_resolved.add(_safe_resolve_local(proj.path))
     except Exception:
         # No project: only the explicit workdirs are listed.
         _log.debug("project lookup failed for session %s", session_id, exc_info=True)
     for d in (meta.get("workdirs") or []):
-        if d and d not in dirs:
-            dirs.append(d)
+        if not d or d in dirs:
+            continue
+        if not is_remote:
+            norm = _safe_resolve_local(d)
+            if norm in seen_resolved:
+                continue
+            seen_resolved.add(norm)
+        dirs.append(d)
     return dirs
 
 
@@ -611,7 +656,8 @@ def _workdir_problem(session_id: str, path: str) -> tuple[str | None, str]:
     except Exception as e:  # noqa: BLE001 - the project's machine is gone or off
         return str(e), path
     if machine is None:
-        return (None if os.path.isdir(os.path.expanduser(path)) else f"not a directory: {path}"), path
+        resolved = _safe_resolve_local(path)
+        return (None, resolved) if os.path.isdir(resolved) else (f"not a directory: {path}", path)
     from openprogram.host.machines.remote import resolve_folder
     try:
         found = resolve_folder(machine, path)
@@ -628,14 +674,26 @@ def _edit_workdirs(session_id: str, path: str, add: bool) -> tuple[bool, str | N
         from openprogram.runtime.context.session_database import default_db
         db = default_db()
         meta = db.get_session(session_id) or {}
-        remote = path.startswith("/") and _session_remote_machine(session_id) is not None
-        ap = path if remote else os.path.abspath(os.path.expanduser(path))
+        try:
+            is_remote = _session_remote_machine(session_id) is not None
+        except Exception:
+            is_remote = path.startswith("/")
+        if is_remote:
+            ap = path.rstrip("/") or "/"
+            remove_candidates = {path, ap}
+        else:
+            expanded = os.path.expanduser(path)
+            ap = _safe_resolve_local(path)
+            remove_candidates = {path, os.path.abspath(expanded), ap}
         if add:
             dirs = list(meta.get("workdirs") or [])
-            if ap not in dirs:
+            if ap not in dirs and (is_remote or all(_safe_resolve_local(d) != ap for d in dirs)):
                 dirs.append(ap)
         else:
-            dirs = [d for d in (meta.get("workdirs") or []) if d not in (path, ap)]
+            dirs = [
+                d for d in (meta.get("workdirs") or [])
+                if d not in remove_candidates and (is_remote or _safe_resolve_local(d) != ap)
+            ]
         db.update_session(session_id, workdirs=dirs)
         return True, None
     except Exception as e:  # noqa: BLE001
@@ -663,7 +721,10 @@ async def handle_add_session_workdir(ws, cmd: dict):
 async def handle_remove_session_workdir(ws, cmd: dict):
     session_id = (cmd.get("session_id") or "").strip()
     path = (cmd.get("path") or "").strip()
-    ok, error = await run_for_conversation(session_id, _edit_workdirs, session_id, path, False)
+    if not session_id or not path:
+        ok, error = False, "session_id and path are required"
+    else:
+        ok, error = await run_for_conversation(session_id, _edit_workdirs, session_id, path, False)
     await ws.send_text(json.dumps({
         "type": "session_workdir_removed",
         "data": {"ok": ok, "session_id": session_id, "path": path, "error": error},
@@ -756,12 +817,14 @@ async def handle_list_project_sessions(ws, cmd: dict):
 
 async def handle_update_project(ws, cmd: dict):
     from openprogram.state.store.project import project_store as projects
+    project = None
     try:
-        project = projects.update_project(cmd.get("project_id"), cmd.get("patch"))
+        project = await asyncio.to_thread(
+            projects.update_project, cmd.get("project_id"), cmd.get("patch"))
         result = {"ok": True, "project": _project_dict(project)}
-    except (ValueError, OSError) as exc:
+    except (projects.ProjectStoreError, ValueError, OSError) as exc:
         result = {"ok": False, "error": str(exc)}
-    if result["ok"]:
+    if result["ok"] and project is not None:
         _projects_changed(project.id)
     await ws.send_text(json.dumps({"type": "project_updated", "data": result}))
 

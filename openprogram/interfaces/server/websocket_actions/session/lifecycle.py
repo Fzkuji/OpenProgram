@@ -73,6 +73,11 @@ async def delete_session_now(session_id: str) -> None:
             conv["runtime"].close()
         _s._cleanup_session_resources(session_id, conv)
     await run_for_conversation(session_id, default_db().delete_session, session_id)
+    try:
+        from openprogram.runtime.agent_registry import session_aliases as _sa
+        _sa.detach_session(session_id)
+    except Exception:
+        _log.warning("channel aliases not cleared for deleted session %s", session_id, exc_info=True)
     _close_browser_tabs(session_id)
     _remove_conversation_instances(session_id)
     _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
@@ -376,6 +381,11 @@ async def handle_clear_sessions(ws, cmd: dict):
         try:
             # Deleted under the conversation's lock: in its lane.
             await run_for_conversation(cid, db.delete_session, cid)
+            try:
+                from openprogram.runtime.agent_registry import session_aliases as _sa
+                _sa.detach_session(cid)
+            except Exception:
+                _log.warning("channel aliases not cleared for cleared session %s", cid, exc_info=True)
             _close_browser_tabs(cid)
             deleted.append(cid)
         except Exception as e:

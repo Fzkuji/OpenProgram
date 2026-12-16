@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import logging
 import math
 import re
 import shutil
@@ -36,6 +37,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 from openprogram.host._platform.filesystem import write_json_atomic
+
+_log = logging.getLogger(__name__)
 
 
 class AgentNotFound(KeyError):
@@ -1044,6 +1047,18 @@ def delete(agent_id: str) -> None:
                     next_spec.default = True
                     _write_agent(next_spec)
         _write_index(idx)
+        try:
+            from openprogram.runtime.agent_registry import session_aliases as _sa
+            _sa.detach_agent(agent_id)
+        except Exception:
+            _log.warning("session aliases not cleared for deleted agent %s", agent_id, exc_info=True)
+        try:
+            from openprogram.runtime import channel_link
+            link = channel_link.current()
+            if link is not None and hasattr(link, "remove_agent_bindings"):
+                link.remove_agent_bindings(agent_id)
+        except Exception:
+            _log.warning("channel bindings not cleared for deleted agent %s", agent_id, exc_info=True)
 
 
 def set_default(agent_id: str) -> AgentSpec:

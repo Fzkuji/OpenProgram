@@ -689,6 +689,37 @@ def _upsert(project: Project, *, capture_identity: bool = False, replace_identit
     return project
 
 
+def upgrade_project_identity(project_id: str, *, expected_path: str | None = None) -> Optional[Project]:
+    """Upgrade an existing local project's directory identity in place inside the registry transaction."""
+    with _registry_transaction():
+        reg = _read_registry()
+        row = reg.get(project_id)
+        if row is None:
+            return None
+        project = Project.from_dict(row)
+        if expected_path is not None and project.path != expected_path:
+            return project
+        if project.is_default or not project.path or not folder_is_here(project):
+            return project
+        from .identity import capture_directory_identity, read_marker
+        marker = read_marker(project.path)
+        if marker and any(
+                other.get("id") != project.id and other.get("directory_identity") == marker
+                for other in reg.values() if isinstance(other, dict)):
+            raise ProjectStoreError("destination identity belongs to another project")
+        try:
+            captured = capture_directory_identity(project.path, replace=False)
+        except (OSError, ValueError, TimeoutError) as exc:
+            raise ProjectStoreError(f"cannot save project identity: {exc}") from exc
+        ensure_footprint_ignored(project.path)
+        project.directory_identity = captured["directory_identity"]
+        project.native_bookmark = captured["native_bookmark"]
+        project.volume_id = captured["volume_id"]
+        reg[project.id] = project.to_dict()
+        _write_registry(reg)
+        return project
+
+
 def set_location_state(project_id: str, state: str, error: str = "") -> Optional[Project]:
     with _registry_transaction():
         reg = _read_registry()
@@ -730,7 +761,15 @@ def update_project(project_id: str, patch: dict) -> Project:
             setattr(project, key, value)
         if "name" in values:
             project.custom_name = True
-        project.source_folders = [p for p in project.source_folders if p != project.path]
+        canonical_project_path = (
+            str(Path(project.path).expanduser().resolve())
+            if project.path and folder_is_here(project)
+            else project.path
+        )
+        project.source_folders = [
+            p for p in project.source_folders
+            if p != project.path and p != canonical_project_path
+        ]
         registry[project_id] = project.to_dict()
         _write_registry(registry)
         return project
@@ -936,18 +975,27 @@ def get_default_project() -> Project:
     """
     home = Path.home()
     existing = get_project(DEFAULT_PROJECT_ID)
-    if existing is not None:
-        if not existing.path:
-            existing.path = str(home)
-            _upsert(existing)
+    if existing is not None and existing.path:
         return existing
-    proj = Project(
-        id=DEFAULT_PROJECT_ID,
-        name=home.name,
-        path=str(home),     # display/scope only — is_default guards git
-        is_default=True,
-    )
-    return _upsert(proj)
+    with _registry_transaction():
+        reg = _read_registry()
+        row = reg.get(DEFAULT_PROJECT_ID)
+        if isinstance(row, dict):
+            current = Project.from_dict(row)
+            if not current.path:
+                current.path = str(home)
+                reg[DEFAULT_PROJECT_ID] = current.to_dict()
+                _write_registry(reg)
+            return current
+        proj = Project(
+            id=DEFAULT_PROJECT_ID,
+            name=home.name,
+            path=str(home),     # display/scope only — is_default guards git
+            is_default=True,
+        )
+        reg[DEFAULT_PROJECT_ID] = proj.to_dict()
+        _write_registry(reg)
+        return proj
 
 
 def _here_projects() -> list[Project]:
@@ -980,28 +1028,31 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
             return _resolve_remote_project(machine, str(path), name)
 
     p = Path(path).expanduser()
+    resolved_p = p.resolve()
+    if machine_id == LOCAL_MACHINE_ID and resolved_p == Path.home().expanduser().resolve():
+        return get_default_project()
     try:
-        reattach_enclosing_project(p)
+        reattach_enclosing_project(resolved_p)
     except Exception:  # noqa: BLE001 - reattaching is a courtesy, opening must not fail
         _log.debug("enclosing project lookup failed for %s", p, exc_info=True)
     # The path/token decision and publication are one registry transaction.
     # Session relocation runs after releasing it so readers remain available.
     with _registry_transaction():
         existing = next((project for project in _here_projects()
-                         if Path(project.path).expanduser().resolve() == p.resolve()), None)
+                         if Path(project.path).expanduser().resolve() == resolved_p), None)
         if existing is not None:
             if existing.machine_id != machine_id:
                 raise ProjectStoreError(
                     f"this folder is already the project “{existing.name}”, which runs on "
                     f"{_machine_label(existing.machine_id)}")
             from .identity import is_portable, captured_identity_matches
-            if p.is_dir() and is_portable(existing) and not captured_identity_matches(existing, p):
+            if resolved_p.is_dir() and is_portable(existing) and not captured_identity_matches(existing, resolved_p):
                 raise ProjectStoreError("project location has changed; locate the original folder or confirm a replacement")
             # A removed project made again comes back under the name it is made with.
             return _reopened(existing.id, name) if existing.hidden else existing
 
         from .identity import read_marker, captured_identity_matches
-        marker = read_marker(p)
+        marker = read_marker(resolved_p)
         owners = [project for project in list_projects()
                   if marker and not project.is_default and project.directory_identity == marker]
         if len(owners) > 1:
@@ -1012,15 +1063,15 @@ def resolve_project(path: str | Path | None = None, *, name: str | None = None,
                 pid = _new_project_id()
             proj = Project(
                 id=pid,
-                name=name or p.name or pid,
-                path=str(p.resolve()),
+                name=name or resolved_p.name or pid,
+                path=str(resolved_p),
                 is_default=False,
                 location_state="available",
                 machine_id=machine_id,
             )
             return _upsert(proj, capture_identity=True, replace_identity=bool(owners))
     owner = owners[0]
-    moved = relocate_project(owner.id, p, expected_path=owner.path,
+    moved = relocate_project(owner.id, resolved_p, expected_path=owner.path,
                              expected_revision=owner.location_revision, require_identity=True)
     return _reopened(moved.id, name) if moved.hidden else moved
 
@@ -1164,17 +1215,20 @@ def relocate_project(
         if require_identity and not matches:
             raise ProjectStoreError("directory identity does not match")
         old_path = proj.path
+        resolved_p = p.resolve()
         remapped = []
-        old_root = Path(old_path).expanduser()
+        old_root = Path(old_path).expanduser().resolve() if old_path else None
         for folder in list(proj.source_folders or []):
             try:
-                rel = Path(folder).expanduser().resolve().relative_to(old_root.resolve())
-                candidate = p / rel
+                if old_root is None:
+                    raise ValueError("no old root")
+                rel = Path(folder).expanduser().resolve().relative_to(old_root)
+                candidate = resolved_p / rel
                 remapped.append(str(candidate) if candidate.is_dir() else folder)
             except (ValueError, OSError):
                 remapped.append(folder)
         proj.source_folders = remapped
-        proj.path = str(p.resolve())
+        proj.path = str(resolved_p)
         proj.location_revision = int(proj.location_revision or 0) + 1
         proj.location_state = "migrating"
         proj.migration_error = ""
@@ -1211,7 +1265,7 @@ def follow_sibling_moves(old_path: str, new_path: str, *, moved_id: str = "") ->
     parent is tried under the matching new parent, outermost names
     included, and taken only where its own marker is found.
     """
-    old, new = Path(old_path).expanduser(), Path(new_path).expanduser()
+    old, new = Path(old_path).expanduser().resolve(), Path(new_path).expanduser().resolve()
     pairs = []
     a, b = old.parent, new.parent
     while a != b:
@@ -1227,7 +1281,7 @@ def follow_sibling_moves(old_path: str, new_path: str, *, moved_id: str = "") ->
     for project in list_projects():
         if project.id == moved_id or not _missing(project):
             continue
-        recorded = Path(project.path).expanduser()
+        recorded = Path(project.path).expanduser().resolve()
         for before, after in pairs:
             try:
                 candidate = after / recorded.relative_to(before)
@@ -1254,8 +1308,8 @@ def reattach_enclosing_project(path: str | Path) -> str | None:
     """
     from .identity import read_marker
 
-    folder = Path(path).expanduser()
-    home = Path.home()
+    folder = Path(path).expanduser().resolve()
+    home = Path.home().expanduser().resolve()
     for ancestor in folder.parents:
         if ancestor == home or ancestor == ancestor.parent:
             return None
@@ -1277,18 +1331,31 @@ def reattach_enclosing_project(path: str | Path) -> str | None:
 
 def bind_session(session_id: str, project_id: str) -> None:
     """Record that ``session_id`` happened in ``project_id`` (reverse
-    index on the project record). Idempotent.
+    index on the project record). Atomically removes ``session_id`` from
+    any other project so every session belongs to at most one project.
+    Idempotent.
     """
+    if not session_id:
+        return
     with _registry_transaction():
         reg = _read_registry()
-        d = reg.get(project_id)
-        if d is None:
+        if project_id not in reg:
             return
-        sids = list(d.get("session_ids", []) or [])
-        if session_id not in sids:
-            sids.append(session_id)
-            d["session_ids"] = sids
-            reg[project_id] = d
+        changed = False
+        for pid, d in reg.items():
+            if not isinstance(d, dict):
+                continue
+            sids = list(d.get("session_ids", []) or [])
+            if pid == project_id:
+                if session_id not in sids:
+                    sids.append(session_id)
+                    d["session_ids"] = sids
+                    changed = True
+            elif session_id in sids:
+                sids.remove(session_id)
+                d["session_ids"] = sids
+                changed = True
+        if changed:
             _write_registry(reg)
 
 
@@ -1325,7 +1392,7 @@ def prune_sessions(alive_ids: set[str]) -> int:
             continue
         # Missing project storage is unavailable, not evidence of deleted sessions.
         if (not d.get("is_default") and d.get("path") and _row_folder_is_here(d)
-                and not Path(d["path"]).is_dir()):
+                and not Path(d["path"]).expanduser().is_dir()):
             continue
         stale.add(project_id)
     if not stale:

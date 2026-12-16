@@ -82,6 +82,9 @@ class ChannelLink(Protocol):
     def peer_bindings(self, agent_id: str) -> list[dict[str, Any]]:
         """The routing bindings that send channel conversations to ``agent_id``."""
 
+    def remove_agent_bindings(self, agent_id: str) -> int:
+        """Drop every channel routing binding pointing at ``agent_id``."""
+
     def active_turn(self, session_id: str) -> ChannelTurn | None:
         """The channel turn running in ``session_id`` right now, if any."""
 

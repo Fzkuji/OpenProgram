@@ -1794,8 +1794,16 @@ class OwnerAuthMiddleware:
                 )
                 if incoming in done:
                     waiting.cancel()
+                    try:
+                        await waiting
+                    except BaseException:
+                        _log.debug("cancelled device revocation waiter", exc_info=True)
                     return incoming.result()
                 incoming.cancel()
+                try:
+                    await incoming
+                except BaseException:
+                    _log.debug("cancelled device websocket receive", exc_info=True)
             try:
                 await send({"type": "websocket.close", "code": 4401})
             except Exception:
@@ -1880,7 +1888,7 @@ class OwnerAuthMiddleware:
         try:
             if _one_header(headers, "authorization") is not None:
                 failed = True
-            if (_one_header(headers, "content-type") or "").lower() != "application/json":
+            if (_one_header(headers, "content-type") or "").split(";", 1)[0].strip().lower() != "application/json":
                 failed = True
         except OwnerAuthError:
             failed = True
@@ -1955,7 +1963,7 @@ class OwnerAuthMiddleware:
         try:
             if _one_header(headers, "authorization") is not None:
                 failed = True
-            content_type = (_one_header(headers, "content-type") or "").lower()
+            content_type = (_one_header(headers, "content-type") or "").split(";", 1)[0].strip().lower()
             if content_type != "application/json":
                 failed = True
         except OwnerAuthError:

@@ -24,6 +24,7 @@
 // keeps the download that opens the installer.
 
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -34,11 +35,21 @@ function macAppBundle(execPath) {
 }
 
 function writable(target) {
+  let probe = "";
+  let fd;
   try {
-    fs.accessSync(target, fs.constants.W_OK);
+    probe = path.join(target, `.openprogram-write-probe-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+    fd = fs.openSync(probe, "wx", 0o600);
     return true;
   } catch {
     return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (probe) {
+      try { fs.unlinkSync(probe); } catch {}
+    }
   }
 }
 
@@ -54,21 +65,27 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 # On macOS RENAME_SWAP exchanges the two Apps in one step, so a swap cut off
 # part way (a logout, a power loss) still leaves one whole App in place.
-swapped=""
-if [ -d "$app" ] && [ -x /usr/bin/osascript ]; then
-  swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
-fi
-if [ "$swapped" = "0" ]; then
-  rm -rf "$new"
-  rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
-  if [ -n "$marker" ]; then printf '%s' "$key" > "$marker"; fi
-elif mv "$app" "$old"; then
-  if mv "$new" "$app"; then
-    rm -rf "$old"
+if [ -e "$new" ]; then
+  swapped=""
+  if [ -d "$app" ] && [ -d "$new" ] && [ -x /usr/bin/osascript ]; then
+    swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
+  fi
+  if [ "$swapped" = "0" ]; then
+    rm -rf "$new"
     rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
-    if [ -n "$marker" ]; then printf '%s' "$key" > "$marker"; fi
-  else
-    mv "$old" "$app"
+    if [ -n "$marker" ]; then
+      mkdir -p "$(dirname "$marker")" && printf '%s' "$key" > "$marker.tmp-$$" && mv -f "$marker.tmp-$$" "$marker"
+    fi
+  elif mv "$app" "$old"; then
+    if mv "$new" "$app"; then
+      rm -rf "$old"
+      rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
+      if [ -n "$marker" ]; then
+        mkdir -p "$(dirname "$marker")" && printf '%s' "$key" > "$marker.tmp-$$" && mv -f "$marker.tmp-$$" "$marker"
+      fi
+    else
+      mv "$old" "$app"
+    fi
   fi
 fi
 if [ -n "$opener" ]; then "$opener" "$app"; else "$app" >/dev/null 2>&1 & fi
@@ -79,38 +96,69 @@ if [ -n "$opener" ]; then "$opener" "$app"; else "$app" >/dev/null 2>&1 & fi
 // uninstall entry NSIS wrote (HKCU, found by its InstallLocation) then names
 // the new version.
 const WINDOWS_SWAP_SCRIPT = `
-param([int]$AppPid, [string]$App, [string]$New, [string]$Executable, [string]$Marker, [string]$Key, [string]$Version)
+param(
+  [int]$AppPid = $(if ($env:OPENPROGRAM_SWAP_PID) { [int]$env:OPENPROGRAM_SWAP_PID } else { 0 }),
+  [string]$App = $env:OPENPROGRAM_SWAP_APP,
+  [string]$New = $env:OPENPROGRAM_SWAP_NEW,
+  [string]$Executable = $env:OPENPROGRAM_SWAP_EXECUTABLE,
+  [string]$Marker = $env:OPENPROGRAM_SWAP_MARKER,
+  [string]$Key = $env:OPENPROGRAM_SWAP_KEY,
+  [string]$Version = $env:OPENPROGRAM_SWAP_VERSION
+)
 $ErrorActionPreference = "Stop"
+if ($AppPid -le 0 -or -not $App -or -not $New) { exit 1 }
 for ($i = 0; $i -lt 600 -and (Get-Process -Id $AppPid -ErrorAction SilentlyContinue); $i++) {
   Start-Sleep -Milliseconds 200
 }
+if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) { exit 1 }
 $Old = "$App.replaced-$PID"
 $Moved = $false
-for ($i = 0; $i -lt 150 -and -not $Moved; $i++) {
-  try { Move-Item -LiteralPath $App -Destination $Old; $Moved = $true } catch { Start-Sleep -Milliseconds 200 }
+if (Test-Path -LiteralPath $New) {
+  for ($i = 0; $i -lt 150 -and -not $Moved; $i++) {
+    try { Move-Item -LiteralPath $App -Destination $Old; $Moved = $true } catch { Start-Sleep -Milliseconds 200 }
+  }
 }
 $Swapped = $false
 if ($Moved) {
   # Only the two renames are undone together; nothing after them can undo the swap.
   try {
-    Move-Item -LiteralPath $New -Destination $App
-    $Swapped = $true
+    for ($i = 0; $i -lt 25 -and -not $Swapped; $i++) {
+      try {
+        Move-Item -LiteralPath $New -Destination $App
+        $Swapped = $true
+      } catch {
+        if ($i -eq 24) { throw }
+        Start-Sleep -Milliseconds 200
+      }
+    }
   } catch {
-    Move-Item -LiteralPath $Old -Destination $App
+    for ($i = 0; $i -lt 25; $i++) {
+      try {
+        Move-Item -LiteralPath $Old -Destination $App
+        break
+      } catch {
+        Start-Sleep -Milliseconds 200
+      }
+    }
   }
 }
 if ($Swapped) {
-  try {
-    $Folder = $App.TrimEnd("\\")
-    Get-ChildItem -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" -ErrorAction SilentlyContinue |
-      Where-Object { ([string]$_.GetValue("InstallLocation")).TrimEnd("\\") -ieq $Folder } |
-      ForEach-Object { Set-ItemProperty -LiteralPath $_.PSPath -Name DisplayVersion -Value $Version }
-  } catch { }
+  if ($Version) {
+    try {
+      $Folder = $App.TrimEnd("\\", "/")
+      Get-ChildItem -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" -ErrorAction SilentlyContinue |
+        Where-Object { ([string]$_.GetValue("InstallLocation")).Trim().TrimEnd("\\", "/") -ieq $Folder } |
+        ForEach-Object { Set-ItemProperty -LiteralPath $_.PSPath -Name DisplayVersion -Value $Version }
+    } catch { }
+  }
   try { if ($Marker) { [System.IO.File]::WriteAllText($Marker, $Key) } } catch { }
   Remove-Item -LiteralPath (Split-Path -Parent (Split-Path -Parent $New)) -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $Old -Recurse -Force -ErrorAction SilentlyContinue
 }
-Start-Process -FilePath (Join-Path $App $Executable)
+if ($Executable) {
+  $Launch = Join-Path $App $Executable
+  if (Test-Path -LiteralPath $Launch) { Start-Process -FilePath $Launch }
+}
 `;
 
 function readJson(file) {
@@ -121,11 +169,37 @@ function readJson(file) {
   }
 }
 
+function resolveAppImage(appImage) {
+  if (typeof appImage !== "string" || !appImage || !path.isAbsolute(appImage)) return null;
+  try {
+    const resolved = fs.lstatSync(appImage).isSymbolicLink() ? fs.realpathSync(appImage) : appImage;
+    return fs.statSync(resolved).isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function validMacBundle(bundle) {
+  if (!bundle || !bundle.endsWith(".app") || bundle === path.dirname(bundle)) return false;
+  if (bundle.includes("/AppTranslocation/") || bundle.startsWith("/Volumes/")) return false;
+  try {
+    if (fs.lstatSync(bundle).isSymbolicLink()) return false;
+    const resolved = fs.realpathSync(bundle);
+    if (resolved.includes("/AppTranslocation/") || resolved.startsWith("/Volumes/")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The running App's root: the .app bundle, the Windows install folder, or the AppImage file. */
 function appRoot(execPath, platform, appImage) {
-  if (platform === "darwin") return macAppBundle(execPath);
+  if (platform === "darwin") {
+    const bundle = macAppBundle(execPath);
+    return validMacBundle(bundle) ? bundle : null;
+  }
   if (platform === "win32") return path.dirname(execPath);
-  if (platform === "linux") return appImage || null;
+  if (platform === "linux") return resolveAppImage(appImage);
   return null;
 }
 
@@ -144,9 +218,9 @@ function shellSwap({
   start = spawn, pid = process.pid, scriptDirectory,
 }) {
   const root = appRoot(execPath, platform, appImage);
-  if (!runtimeRoot || !root) return null;
-  if (root.includes("/AppTranslocation/") || root.startsWith("/Volumes/")) return null;
+  if (!runtimeRoot || !root || root === path.dirname(root)) return null;
   if (!writable(path.dirname(root))) return null;
+  if (platform !== "linux" && !writable(root)) return null;
   const shellDirectory = path.join(runtimeRoot, "shell");
   const stagedDirectory = path.join(stagingRoot(root), "staged");
   const marker = path.join(shellDirectory, "activate");
@@ -183,13 +257,27 @@ function shellSwap({
       if (platform === "win32") {
         const script = path.join(scriptDirectory || shellDirectory, "swap-app.ps1");
         fs.mkdirSync(path.dirname(script), { recursive: true });
-        fs.writeFileSync(script, WINDOWS_SWAP_SCRIPT, "utf8");
+        fs.writeFileSync(script, `\uFEFF${WINDOWS_SWAP_SCRIPT}`, "utf8");
         const system = process.env.SystemRoot || "C:\\Windows";
         child = start(path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
-          "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-          "-AppPid", String(pid), "-App", root, "-New", staged.path, "-Executable", path.basename(execPath),
-          "-Marker", key ? marker : "", "-Key", key, "-Version", staged.version,
-        ], { detached: true, stdio: "ignore", windowsHide: true });
+          "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+          "& ([scriptblock]::Create([IO.File]::ReadAllText($env:OPENPROGRAM_SWAP_SCRIPT)))",
+        ], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env: {
+            ...process.env,
+            OPENPROGRAM_SWAP_SCRIPT: script,
+            OPENPROGRAM_SWAP_PID: String(pid),
+            OPENPROGRAM_SWAP_APP: root,
+            OPENPROGRAM_SWAP_NEW: staged.path,
+            OPENPROGRAM_SWAP_EXECUTABLE: staged.executable || path.basename(execPath),
+            OPENPROGRAM_SWAP_MARKER: key ? marker : "",
+            OPENPROGRAM_SWAP_KEY: key,
+            OPENPROGRAM_SWAP_VERSION: staged.version,
+          },
+        });
       } else {
         child = start("/bin/sh", ["-c", POSIX_SWAP_SCRIPT, "swap", String(pid), root, staged.path,
           platform === "darwin" ? "open" : "", key ? marker : "", key], { detached: true, stdio: "ignore" });

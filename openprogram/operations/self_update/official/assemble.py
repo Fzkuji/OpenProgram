@@ -38,10 +38,11 @@ import shutil
 import threading
 
 from openprogram.host._platform import runtime_layout as paths
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import replace_file, retry_sharing_violation
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions import store as sealed
+from openprogram.operations.self_update.versions.removal import remove_tree
 
 from . import channel as channels
 from . import objects, repository
@@ -218,7 +219,10 @@ def _fetch_objects(
             with lock:
                 done_total[0] += span.end - span.start
                 names.add(path.name)
-            path.unlink(missing_ok=True)
+            try:
+                retry_sharing_violation(lambda: path.unlink(missing_ok=True))
+            except OSError:
+                pass
 
         with channels.scratch(layout) as scratch:
             scratch_dir = Path(scratch)
@@ -416,6 +420,17 @@ def check_space(layout: Layout, update: Plan) -> None:
             f"{free / GIB:.1f} GB is free, {paths.disk_shortfall(required, free)} short. "
             "Free some space and run `openprogram upgrade` again."
         )
+    if update.shell is not None and update.shell_app is not None:
+        staging_parent = shells.staging_root(update.shell_app).parent
+        shell_bytes = sum(entry.size for entry in update.shell.files())
+        app_free = shutil.disk_usage(staging_parent).free
+        if app_free < shell_bytes:
+            raise ReleaseError(
+                f"Not enough disk space in {staging_parent} to stage the new App: it needs about "
+                f"{shell_bytes / GIB:.1f} GB and {app_free / GIB:.1f} GB is free, "
+                f"{paths.disk_shortfall(shell_bytes, app_free)} short. "
+                "Free some space and run `openprogram upgrade` again."
+            )
 
 
 def download(
@@ -446,9 +461,10 @@ def download(
             pieces |= {digest for digest, _size in entry.chunks}
     for digest in pieces - set(files):
         path = store.path(digest)
-        if path.is_file():
-            path.chmod(0o644)
-            path.unlink()
+        try:
+            objects.unlink_writable(path)
+        except OSError:
+            pass
 
 
 def _size(path: Path) -> int:
@@ -472,7 +488,7 @@ def assemble_base(layout: Layout, update: Plan) -> bool:
     store = object_store(layout)
     _require(store, update.runtime, "")
     staging = layout.base_staging(update.base)
-    shutil.rmtree(staging, ignore_errors=True)
+    remove_tree(staging)
     staging.mkdir(parents=True)
     try:
         objects.materialize(update.runtime, store, staging)
@@ -481,7 +497,7 @@ def assemble_base(layout: Layout, update: Plan) -> bool:
             raise ReleaseError("the runtime layer holds no Python")
         replace_file(staging, target)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging)
     return True
 
 
@@ -514,12 +530,30 @@ def assemble_frontend(layout: Layout, update: Plan, target: Path) -> Path:
     """Write the prebuilt frontend bundle into ``target``."""
     store = object_store(layout)
     _require(store, update.code, FRONTEND)
-    shutil.rmtree(target, ignore_errors=True)
+    remove_tree(target)
     target.mkdir(parents=True)
     objects.materialize(update.code, store, target, prefix=FRONTEND)
     if not (target / "index.html").is_file():
         raise ReleaseError("the code layer holds no frontend bundle")
     return target
+
+
+def _clean_stale_staging(root: Path, current: Path) -> None:
+    if not root.is_dir():
+        return
+    from openprogram.host._platform.processes import process_alive
+
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry == current or not entry.name.startswith(".staging-"):
+            continue
+        suffix = entry.name.removeprefix(".staging-")
+        if suffix.isdigit() and process_alive(int(suffix)):
+            continue
+        remove_tree(entry)
 
 
 def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | None:
@@ -539,10 +573,11 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
     store = object_store(layout)
     root = shells.staging_root(app)
     work = root / f".staging-{os.getpid()}"
-    shutil.rmtree(work, ignore_errors=True)
+    _clean_stale_staging(root, work)
+    remove_tree(work)
     target = work / app.root.name
     single = app.system == "linux"
-    if single and [entry.path for entry in layer.entries] != [shells.APPIMAGE]:
+    if single and ([entry.path for entry in layer.entries] != [shells.APPIMAGE] or layer.entries[0].symlink is not None):
         raise ReleaseError(f"the Linux shell layer holds more than {shells.APPIMAGE}")
     sizes = layer.sizes()
 
@@ -555,6 +590,7 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
             destination = where(entry)
             if entry.symlink is not None:
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.unlink(missing_ok=True)
                 os.symlink(entry.symlink, destination)
                 continue
             if store.has(entry.sha256):
@@ -576,19 +612,20 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
         if app.system == "windows":
             # The uninstaller is written by the installer, not the build; the App keeps its own.
             for uninstaller in app.root.glob("Uninstall *.exe"):
-                if not (target / uninstaller.name).exists():
-                    shutil.copy2(uninstaller, target / uninstaller.name)
+                dest_uninstaller = target / uninstaller.name
+                if not dest_uninstaller.exists():
+                    retry_sharing_violation(lambda src=uninstaller, dst=dest_uninstaller: shutil.copy2(src, dst))
+                    retry_sharing_violation(lambda dst=dest_uninstaller: os.chmod(dst, 0o755))
         shells.verify(target, app, layer.meta)
         final = shells.staged_target(app)
-        if final.is_dir() and not final.is_symlink():
-            shutil.rmtree(final)
-        else:
-            final.unlink(missing_ok=True)
+        remaining = remove_tree(final)
+        if remaining:
+            raise PermissionError(f"cannot remove previously staged App at {final}: {remaining[0]}")
         final.parent.mkdir(parents=True, exist_ok=True)
         replace_file(target, final)
         shells.record(layout, manifest=update.shell_manifest, meta=layer.meta, path=final, app=app)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        remove_tree(work)
     return final
 
 

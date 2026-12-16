@@ -17,7 +17,7 @@ const THEME_PREFS = "theme-prefs.json";
 
 function workerPid(state, isAlive = store.processAlive) {
   try {
-    const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").split(/\s+/)[0], 10);
+    const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").trim().split(/\s+/)[0], 10);
     return Number.isInteger(pid) && pid > 0 && isAlive(pid) ? pid : null;
   } catch {
     return null;
@@ -55,8 +55,10 @@ function requestWindowsStop(state, pid) {
 }
 
 function endWindowsTree(pid) {
+  const system = process.env.SystemRoot || "C:\\Windows";
+  const taskkill = path.join(system, "System32", "taskkill.exe");
   try {
-    execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
   } catch {
     // Already gone; the wait that follows decides.
   }

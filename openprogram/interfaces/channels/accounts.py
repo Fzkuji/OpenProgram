@@ -21,6 +21,7 @@ resolving to ``default``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -39,6 +40,15 @@ DEFAULT_ACCOUNT_ID = "default"
 _VALID_ID = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 
 _lock = threading.RLock()
+_log = logging.getLogger(__name__)
+
+
+def _norm_channel(channel: Any) -> str:
+    return str(channel or "").strip().lower()
+
+
+def _norm_account_id(account_id: Any) -> str:
+    return str(account_id or "").strip()
 
 
 def _announces(fn):
@@ -46,10 +56,12 @@ def _announces(fn):
     (``channels`` topic, keyed ``<channel>:<account>``; see _heartbeats)."""
     @wraps(fn)
     def wrapped(channel: str, account_id: str = DEFAULT_ACCOUNT_ID, *args, **kwargs):
+        ch = _norm_channel(channel) or str(channel)
+        acct = _norm_account_id(account_id) or str(account_id)
         try:
             return fn(channel, account_id, *args, **kwargs)
         finally:
-            signal("channels", f"{channel}:{account_id}")
+            signal("channels", f"{ch}:{acct}")
     return wrapped
 
 
@@ -118,7 +130,7 @@ def account_dir(channel: str, account_id: str) -> Path:
 
 
 def account_meta_path(channel: str, account_id: str) -> Path:
-    return account_dir(channel, account_id) / "account.json"
+    return _account_path(channel, account_id) / "account.json"
 
 
 def account_credentials_path(channel: str, account_id: str) -> Path:
@@ -169,7 +181,11 @@ def list_all_accounts() -> list[ChannelAccount]:
 
 
 def get(channel: str, account_id: str) -> Optional[ChannelAccount]:
-    meta_path = account_meta_path(channel, account_id)
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
+    if not ch or not acct:
+        return None
+    meta_path = account_meta_path(ch, acct)
     if not meta_path.exists():
         return None
     try:
@@ -243,8 +259,10 @@ def delete(channel: str, account_id: str) -> None:
     surviving path raises. This is a logical delete: it makes no claim
     about media-level erasure or copies already inside backups.
     """
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
     with _lock:
-        folder = _account_path(channel, account_id)
+        folder = _account_path(ch, acct)
         if os.path.lexists(folder):
             shutil.rmtree(folder, ignore_errors=True)
         if os.path.lexists(folder):
@@ -355,14 +373,16 @@ def is_configured(channel: str, account_id: str) -> bool:
       slack    — bot_token AND app_token non-empty (Socket Mode)
       wechat   — ilink_bot_id + bot_token (populated after QR login)
     """
-    creds = load_credentials(channel, account_id)
-    if channel == "telegram":
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id) or DEFAULT_ACCOUNT_ID
+    creds = load_credentials(ch, acct)
+    if ch == "telegram":
         return bool(creds.get("bot_token"))
-    if channel == "discord":
+    if ch == "discord":
         return bool(creds.get("bot_token"))
-    if channel == "slack":
+    if ch == "slack":
         return bool(creds.get("bot_token")) and bool(creds.get("app_token"))
-    if channel == "wechat":
+    if ch == "wechat":
         return bool(creds.get("bot_token")) and bool(creds.get("ilink_bot_id"))
     return False
 
@@ -374,9 +394,10 @@ def owner_peer_id(channel: str, account_id: str) -> str:
     ``ilink_user_id`` in its credentials, the ``from_user_id`` of their
     messages. Other platforms have no single owner chat.
     """
-    if channel != "wechat":
+    ch = _norm_channel(channel)
+    if ch != "wechat":
         return ""
-    creds = load_credentials(channel, account_id or "default")
+    creds = load_credentials(ch, _norm_account_id(account_id) or DEFAULT_ACCOUNT_ID)
     return str(creds.get("ilink_user_id") or "").strip()
 
 
@@ -439,7 +460,9 @@ def _forget_retired_setting(raw_path: Path) -> None:
 
 def get_settings(channel: str, account_id: str) -> dict[str, str]:
     """账号 settings dict (只含显式设置过的 key, 缺省语义由读方给)."""
-    raw_path = account_meta_path(channel, account_id)
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
+    raw_path = account_meta_path(ch, acct)
     try:
         raw = json.loads(raw_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -456,19 +479,22 @@ def get_settings(channel: str, account_id: str) -> dict[str, str]:
 def set_setting(channel: str, account_id: str, key: str, value: str) -> None:
     """设置一个账号行为开关. key/value 必须在 :data:`ACCOUNT_SETTINGS`
     里登记, 否则 ValueError (拒绝静默拼错)."""
-    allowed = ACCOUNT_SETTINGS.get(channel, {})
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
+    allowed = ACCOUNT_SETTINGS.get(ch, {})
     if key not in allowed:
         raise ValueError(
-            f"unknown setting {key!r} for {channel} — "
+            f"unknown setting {key!r} for {ch} — "
             f"available: {sorted(allowed) or '(none)'}"
         )
     if value not in allowed[key]:
         raise ValueError(
-            f"invalid value {value!r} for {channel}.{key} — "
+            f"invalid value {value!r} for {ch}.{key} — "
             f"expected one of {allowed[key]}"
         )
     with _lock:
-        raw_path = account_meta_path(channel, account_id)
+        raw_path = account_meta_path(ch, acct)
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             raw = json.loads(raw_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -484,10 +510,12 @@ def set_setting(channel: str, account_id: str, key: str, value: str) -> None:
 def is_enabled(channel: str, account_id: str) -> bool:
     """Account meta may have ``enabled: false`` to silence an account
     without deleting it. Missing/empty meta defaults to enabled."""
-    acct = get(channel, account_id)
-    if acct is None:
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
+    acct_obj = get(ch, acct)
+    if acct_obj is None:
         return False
-    raw_path = account_meta_path(channel, account_id)
+    raw_path = account_meta_path(ch, acct)
     try:
         raw = json.loads(raw_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -497,8 +525,11 @@ def is_enabled(channel: str, account_id: str) -> bool:
 
 @_announces
 def set_enabled(channel: str, account_id: str, enabled: bool) -> None:
+    ch = _norm_channel(channel)
+    acct = _norm_account_id(account_id)
     with _lock:
-        raw_path = account_meta_path(channel, account_id)
+        raw_path = account_meta_path(ch, acct)
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             raw = json.loads(raw_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):

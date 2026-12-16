@@ -51,7 +51,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from openprogram.host._platform.filesystem import replace_file
+from openprogram.host._platform.filesystem import write_json_atomic
 from openprogram.host._platform.runtime_layout import Layout
 
 from . import signing
@@ -87,6 +87,18 @@ def pointer_name() -> str:
 def _proxy_status(status: str) -> bool:
     """A code past 599 is no server's answer: a local proxy invents it when its upstream connection fails."""
     return status.isdigit() and int(status) >= 600
+
+
+_REFRESH_URL_STATUSES = frozenset({"301", "302", "303", "307", "308", "403", "410"})
+
+
+def _is_retryable_status(status: str, *, allow_partial: bool = False) -> bool:
+    return (
+        status in ("", "000", "408", "429")
+        or (allow_partial and status == "206")
+        or status.startswith("5")
+        or _proxy_status(status)
+    )
 
 
 @dataclass(frozen=True)
@@ -241,11 +253,12 @@ def seen_sequence(layout: Layout, pointer: str | None = None) -> int:
 
 def note_seen(layout: Layout, channel: Channel) -> None:
     """Refuse a pointer older than one verified before; remember the newest per pointer."""
+    pointer = channel.pointer or pointer_name()
     data = _read_seen(layout)
     raw_pointers = data.get("pointers")
     if isinstance(raw_pointers, dict):
         pointers = {k: v for k, v in raw_pointers.items() if isinstance(k, str) and type(v) is int}
-        seen = pointers.get(channel.pointer, 0)
+        seen = pointers.get(pointer, 0)
     else:
         pointers = {}
         legacy = data.get("sequence")
@@ -255,12 +268,9 @@ def note_seen(layout: Layout, channel: Channel) -> None:
             f"the published update {channel.sequence} is older than {seen}, which this installation has already "
             "seen; it is refused so old code cannot be pushed back"
         )
-    if channel.sequence > seen or channel.pointer not in pointers:
-        pointers[channel.pointer] = max(seen, channel.sequence)
-        target = layout.root / SEEN_FILE
-        temporary = target.with_name(f".{SEEN_FILE}.{os.getpid()}")
-        temporary.write_text(json.dumps({"pointers": pointers}) + "\n", encoding="utf-8")
-        replace_file(temporary, target)
+    if channel.sequence > seen or pointer not in pointers:
+        pointers[pointer] = max(seen, channel.sequence)
+        write_json_atomic(layout.root / SEEN_FILE, {"pointers": pointers}, indent=None, trailing_newline=True)
 
 
 # --- Transports --------------------------------------------------------------------
@@ -364,6 +374,7 @@ class HttpTransport(Transport):
         self._final: dict[str, str] = {}
         self._fetched = 0
         self._lock = threading.Lock()
+        self._resolve_lock = threading.Lock()
 
     @property
     def fetched_bytes(self) -> int:
@@ -402,21 +413,26 @@ class HttpTransport(Transport):
         headers = {"Authorization": f"Bearer {self._bridge_token}"}
         if byte_range is not None:
             headers["Range"] = f"bytes={byte_range}"
+        request_path = f"{parsed.path.rstrip('/')}{path}"
         connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
         status_text = ""
         try:
-            connection.request("GET", path, headers=headers)
+            connection.request("GET", request_path, headers=headers)
             response = connection.getresponse()
             status_text = str(response.status)
             if target is not None and status_text == "206":
                 written = 0
+                exceeded = False
                 with open(target, "wb") as stream:
                     while chunk := response.read(65536):
                         if max_bytes is not None and written + len(chunk) > max_bytes:
-                            target.unlink(missing_ok=True)
-                            return status_text, b"", "response exceeded requested byte range"
+                            exceeded = True
+                            break
                         stream.write(chunk)
                         written += len(chunk)
+                if exceeded:
+                    target.unlink(missing_ok=True)
+                    return status_text, b"", "response exceeded requested byte range"
                 return status_text, b"", ""
             collected = bytearray()
             while chunk := response.read(65536):
@@ -446,7 +462,7 @@ class HttpTransport(Transport):
                     data = body
                     break
                 problem = detail or f"HTTP {status or 'error'}"
-                if status not in ("", "000", "429") and not status.startswith("5"):
+                if not _is_retryable_status(status):
                     break
                 if attempt + 1 < self.ATTEMPTS:
                     time.sleep(min(attempt + 1, 2))
@@ -486,19 +502,27 @@ class HttpTransport(Transport):
             cached = self._final.get(pack)
         if cached is not None:
             return cached
-        url = f"{self.base_url}/{pack}"
-        if self.local:
-            resolved = url
-        else:
-            from openprogram.operations.self_update.github_release import github
+        with self._resolve_lock:
+            with self._lock:
+                cached = self._final.get(pack)
+            if cached is not None:
+                return cached
+            url = f"{self.base_url}/{pack}"
+            if self.local:
+                resolved = url
+            else:
+                from openprogram.operations.self_update.github_release import github
 
-            try:
-                resolved = github._final_download_url(url, pack)
-            except github.DownloadFailed as exc:
-                message = str(exc)
-                raise ReleaseError(message if message.startswith(pack) else f"{pack} could not be reached: {exc}") from exc
-        with self._lock:
-            return self._final.setdefault(pack, resolved)
+                try:
+                    resolved = github._final_download_url(url, pack)
+                except github.DownloadFailed as exc:
+                    message = str(exc)
+                    raise ReleaseError(
+                        message if message.startswith(pack) else f"{pack} could not be reached: {exc}"
+                    ) from exc
+            with self._lock:
+                self._final[pack] = resolved
+                return resolved
 
     def _one(self, pack: str, span: Span, target: Path) -> Path:
         """One range with byte-level HTTP Range resume across mid-stream drops."""
@@ -514,15 +538,17 @@ class HttpTransport(Transport):
             dest = target if received == 0 else piece
             dest.unlink(missing_ok=True)
             byte_range = f"{span.start + received}-{span.end - 1}"
+            target_url = ""
             if self._bridge_url is not None:
                 status, _body, err_text = self._bridge_request(
                     f"/{pack}", byte_range=byte_range, max_bytes=remaining, target=dest, timeout=90.0,
                 )
             else:
+                target_url = self._where(pack)
                 # --max-filesize stops a body larger than the range before it is written.
                 done = self._curl(
                     "--range", byte_range, "--max-filesize", str(remaining),
-                    "--write-out", "%{http_code}", "--output", str(dest), self._where(pack), timeout=3600,
+                    "--write-out", "%{http_code}", "--output", str(dest), target_url, timeout=3600,
                 )
                 status = done.stdout.decode("ascii", "replace").strip()
                 err_text = done.stderr.decode("utf-8", "replace").strip()
@@ -543,10 +569,12 @@ class HttpTransport(Transport):
                 continue
             dest.unlink(missing_ok=True)
             problem = (f"HTTP {status}" if status not in ("206", "") else err_text) or "it did not finish"
-            if status in ("403", "410"):  # The CDN address expired: ask GitHub again while keeping received bytes.
+            if status in _REFRESH_URL_STATUSES:
+                # The CDN address expired or rotated behind a redirect: resolve GitHub's target again.
                 with self._lock:
-                    self._final.pop(pack, None)
-            elif status not in ("", "000", "206", "429") and not status.startswith("5") and not _proxy_status(status):
+                    if self._final.get(pack) == target_url:
+                        self._final.pop(pack, None)
+            elif not _is_retryable_status(status, allow_partial=True):
                 # Not a dropped connection or a server hiccup: asking again gets the same answer.
                 break
             failures += 1
@@ -605,4 +633,4 @@ def read(transport: Transport, *, name: str | None = None, trusted_keys: Iterabl
 def scratch(layout: Layout) -> tempfile.TemporaryDirectory:
     """A temporary directory beside the object store, so finished files move in without a copy."""
     layout.root.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix=".fetch-", dir=layout.root)
+    return tempfile.TemporaryDirectory(prefix=".fetch-", dir=layout.root, ignore_cleanup_errors=True)

@@ -34,6 +34,7 @@ from openprogram.operations.self_update.versions import store
 from openprogram.operations.self_update.versions.build import (
     BuildError, BuildRequest, BuildResult, NotEnoughSpace,
 )
+from openprogram.operations.self_update.versions.removal import remove_tree
 from openprogram.host._platform.runtime_layout import Layout
 
 from . import assemble
@@ -158,7 +159,7 @@ def _save(layout: Layout, release: Release, commit: OwnCommit, reason: str) -> S
 
 def _remove_worktree(layout: Layout, worktree: Path) -> None:
     git(layout.repo, "worktree", "remove", "--force", str(worktree))
-    shutil.rmtree(worktree, ignore_errors=True)
+    remove_tree(worktree)
     git(layout.repo, "worktree", "prune")
 
 
@@ -196,7 +197,7 @@ def _ready_official(
             frontend_dir=frontend, official=assemble.official_fields(update),
         ))
     finally:
-        shutil.rmtree(frontend, ignore_errors=True)
+        remove_tree(frontend)
     return built.version
 
 

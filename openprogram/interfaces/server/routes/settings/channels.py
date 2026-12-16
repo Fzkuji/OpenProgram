@@ -191,17 +191,18 @@ def register(app: FastAPI) -> None:
     @app.delete("/api/channels/accounts/{channel}/{account_id}")
     def remove_account(request: Request, channel: str, account_id: str):
         _require_local_request(request)
-        from openprogram.interfaces.channels import accounts as _acc
-        from openprogram.interfaces.channels import bindings as _bindings_mod
+        from openprogram.interfaces.server import server as _s
+        from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+            remove_channel_account_and_unbind,
+        )
         try:
-            _bindings_mod.remove_for_account(channel, account_id)
-            _acc.delete(channel, account_id)
+            ch, acct_id, _ = remove_channel_account_and_unbind(_s, channel, account_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse(
-            content={"ok": True, "channel": channel, "account_id": account_id},
+            content={"ok": True, "channel": ch, "account_id": acct_id},
         )
 
     # ----- bindings CRUD ----------------------------------------------------
@@ -219,6 +220,9 @@ def register(app: FastAPI) -> None:
         from openprogram.interfaces.server.request_validation import (
             validate_channel_binding_payload,
         )
+        from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+            broadcast_binding_changed,
+        )
         from openprogram.operations.worker import current_worker_pid, spawn_detached
 
         try:
@@ -229,19 +233,15 @@ def register(app: FastAPI) -> None:
                 peer=req.peer,
                 peer_kind=req.peer_kind,
             )
+            entry = _bindings_mod.add(agent_id, match)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        try:
-            entry = _bindings_mod.add(agent_id, match)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         if current_worker_pid() is None:
             spawn_detached()
         try:
-            _s._broadcast(json.dumps({
-                "type": "binding_changed",
-                "data": {"action": "added", "binding": entry},
-            }, default=str))
+            broadcast_binding_changed(_s, "added", entry)
         except Exception:  # noqa: BLE001 - the binding is saved; only its notice is missing
             _log.warning("binding_changed notice not sent for %s", entry, exc_info=True)
         return JSONResponse(content={"ok": True, "binding": entry})
@@ -250,9 +250,17 @@ def register(app: FastAPI) -> None:
     def remove_binding(request: Request, binding_id: str):
         _require_local_request(request)
         from openprogram.interfaces.channels import bindings as _bindings_mod
+        from openprogram.interfaces.server import server as _s
+        from openprogram.interfaces.server.websocket_actions.chat.conversation_channel import (
+            broadcast_binding_changed,
+        )
         removed = _bindings_mod.remove(binding_id)
         if not removed:
             raise HTTPException(404, f"no binding {binding_id!r}")
+        try:
+            broadcast_binding_changed(_s, "removed", removed)
+        except Exception:  # noqa: BLE001 - removal already persisted
+            _log.warning("binding_changed notice not sent for removed %s", binding_id, exc_info=True)
         return JSONResponse(content={"ok": True, "binding_id": binding_id})
 
     # ----- paired senders --------------------------------------------------

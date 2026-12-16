@@ -1378,12 +1378,22 @@ class MeshCoordinator:
         await asyncio.to_thread(get_mesh_inference_bridge(st).deregister_node_best_effort, nid)
         relay_rpc = self.get_relay_rpc()
         if relay_rpc is not None:
-            with contextlib.suppress(Exception):
+            try:
                 relay_rpc.crypto.remove_peer(nid)
+            except Exception:
+                _log.debug("relay_rpc crypto remove_peer failed for %s", nid, exc_info=True)
             p2p = relay_rpc.get_p2p_transport() if hasattr(relay_rpc, "get_p2p_transport") else None
             if p2p is not None and hasattr(p2p, "evict_peer"):
-                with contextlib.suppress(Exception):
+                try:
                     p2p.evict_peer(nid)
+                except Exception:
+                    _log.debug("p2p UDP evict_peer failed for %s", nid, exc_info=True)
+            p2p_tcp = relay_rpc.get_p2p_tcp_transport() if hasattr(relay_rpc, "get_p2p_tcp_transport") else None
+            if p2p_tcp is not None and hasattr(p2p_tcp, "evict_peer"):
+                try:
+                    p2p_tcp.evict_peer(nid)
+                except Exception:
+                    _log.debug("p2p TCP evict_peer failed for %s", nid, exc_info=True)
 
         with _MESH_REVOKE_LOCK:
             extra_hooks = list(_MESH_REVOKE_HOOKS.values())

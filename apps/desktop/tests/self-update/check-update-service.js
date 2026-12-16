@@ -700,6 +700,19 @@ function checkPosixSwap(directory) {
   assert.equal(fs.statSync(image).mode & 0o111, 0o111);
   assert.equal(fs.readFileSync(marker, "utf8"), "1.1.0#43");
   assert.equal(fs.existsSync(stagingRoot(image)), false);
+
+  // Spaces and Unicode characters in App bundle path swap cleanly on POSIX.
+  const unicodeApp = path.join(root, "Open Program 测试.app");
+  const unicodeStaged = path.join(stagingRoot(unicodeApp), "staged", "Open Program 测试.app");
+  fs.mkdirSync(path.join(unicodeApp, "Contents"), { recursive: true });
+  fs.mkdirSync(path.join(unicodeStaged, "Contents"), { recursive: true });
+  fs.writeFileSync(path.join(unicodeApp, "Contents", "version"), "u-old");
+  fs.writeFileSync(path.join(unicodeStaged, "Contents", "version"), "u-new");
+  const unicodeSwap = spawnSync("/bin/sh", ["-c", POSIX_SWAP_SCRIPT, "swap", "999999", unicodeApp, unicodeStaged, "true", marker, "1.2.0#44"],
+    { encoding: "utf8" });
+  assert.equal(unicodeSwap.status, 0, unicodeSwap.stderr);
+  assert.equal(fs.readFileSync(path.join(unicodeApp, "Contents", "version"), "utf8"), "u-new");
+  assert.equal(fs.readFileSync(marker, "utf8"), "1.2.0#44");
 }
 
 /**
@@ -766,6 +779,78 @@ function checkShellSwap(directory) {
   assert.deepEqual(linux.staged(), { path: stagedImage, version: "1.1.0", executable: "" });
   linux.install(linux.staged(), "1.1.0#42");
   assert.deepEqual(started[0].slice(5, 8), [image, stagedImage, ""], "no opener: the AppImage runs itself");
+
+  // Linux APPIMAGE symlink resolves to the real AppImage path matching shell.py's staged.json.
+  const realImage = fs.realpathSync(image);
+  const linkImage = path.join(directory, "OpenProgram-symlink.AppImage");
+  fs.symlinkSync(image, linkImage);
+  const realStagedImage = path.join(stagingRoot(realImage), "staged", path.basename(realImage));
+  fs.mkdirSync(path.dirname(realStagedImage), { recursive: true });
+  fs.writeFileSync(realStagedImage, "new-via-symlink");
+  fs.writeFileSync(path.join(runtime, "shell", "staged.json"), JSON.stringify({
+    path: realStagedImage, version: "1.1.0", app: realImage, executable: "",
+  }));
+  const symlinkLinux = shellSwap({
+    runtimeRoot: runtime, execPath: "/tmp/.mount_x/openprogram", platform: "linux", appImage: linkImage,
+    isNewer: (version) => compareVersions(version, "1.0.0") > 0, quit() {},
+    start: (command, args) => { started.push([command, ...args]); return { unref() {} }; },
+  });
+  assert.ok(symlinkLinux);
+  assert.deepEqual(symlinkLinux.staged(), { path: realStagedImage, version: "1.1.0", executable: "" });
+
+  // macOS symlinked .app bundle is refused cleanly.
+  const linkBundle = path.join(directory, "LinkOpenProgram.app");
+  fs.symlinkSync(bundle, linkBundle);
+  assert.equal(shellSwap({
+    runtimeRoot: runtime, execPath: path.join(linkBundle, "Contents", "MacOS", "OpenProgram"),
+    platform: "darwin", isNewer: () => true, quit() {},
+  }), null);
+
+  // Windows: non-writable Program Files (NTFS ACLs where accessSync would lie) returns null cleanly.
+  const winParent = path.join(directory, "Program Files");
+  const winApp = path.join(winParent, "OpenProgram");
+  const winExe = path.join(winApp, "OpenProgram.exe");
+  const winStaged = path.join(stagingRoot(winApp), "staged", "OpenProgram");
+  fs.mkdirSync(winApp, { recursive: true });
+  fs.mkdirSync(winStaged, { recursive: true });
+  fs.writeFileSync(winExe, "old");
+  fs.writeFileSync(path.join(winStaged, "OpenProgram.exe"), "new");
+  const realOpenSync = fs.openSync;
+  fs.openSync = (file, ...rest) => {
+    if (String(file).startsWith(winParent)) {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
+    return realOpenSync(file, ...rest);
+  };
+  try {
+    assert.equal(shellSwap({
+      runtimeRoot: runtime, execPath: winExe, platform: "win32",
+      isNewer: () => true, quit() {},
+    }), null, "non-writable Program Files returns null cleanly");
+  } finally {
+    fs.openSync = realOpenSync;
+  }
+
+  // Writable Windows folder stages swap-app.ps1 with BOM and passes paths via env vars.
+  fs.writeFileSync(path.join(runtime, "shell", "staged.json"), JSON.stringify({
+    path: winStaged, version: "1.1.0", app: winApp, executable: "OpenProgram.exe",
+  }));
+  const winStarted = [];
+  const winSwap = shellSwap({
+    runtimeRoot: runtime, execPath: winExe, platform: "win32",
+    isNewer: (version) => compareVersions(version, "1.0.0") > 0,
+    quit() {}, pid: 5151,
+    start: (cmd, args, opts) => { winStarted.push({ cmd, args, opts }); return { unref() {} }; },
+  });
+  assert.ok(winSwap);
+  winSwap.install(winSwap.staged(), "1.1.0#55");
+  assert.match(winStarted[0].cmd, /powershell\.exe$/i);
+  assert.ok(winStarted[0].args.includes("-Command"), "uses -Command to bypass GPO script execution policy");
+  assert.equal(winStarted[0].opts.env.OPENPROGRAM_SWAP_APP, winApp);
+  assert.equal(winStarted[0].opts.env.OPENPROGRAM_SWAP_NEW, winStaged);
+  assert.equal(winStarted[0].opts.env.OPENPROGRAM_SWAP_KEY, "1.1.0#55");
+  const psScript = fs.readFileSync(winStarted[0].opts.env.OPENPROGRAM_SWAP_SCRIPT, "utf8");
+  assert.ok(psScript.startsWith("\uFEFF"), "swap-app.ps1 carries UTF-8 BOM");
 }
 
 /**
@@ -781,6 +866,8 @@ function checkWindowsSwapScript() {
   assert.ok(script.indexOf("DisplayVersion") > after, "the uninstall entry is written after the swap");
   assert.match(script.slice(after), /try \{ if \(\$Marker\) \{ \[System\.IO\.File\]::WriteAllText\(\$Marker, \$Key\) \} \} catch \{ \}/);
   assert.equal(script.slice(after).includes("-Destination $App"), false, "nothing after the swap moves the App");
+  assert.match(script, /if \(Get-Process -Id \$AppPid -ErrorAction SilentlyContinue\) \{ exit 1 \}/);
+  assert.match(script, /Test-Path -LiteralPath \$New/);
 }
 
 /**
@@ -2358,6 +2445,199 @@ async function checkSeamlessAndIdleUpdates() {
     await wait(100);
     assert.equal(autoApplied, 1, "autoApplyWhenIdle downloads and installs automatically when idle");
     autoService.dispose();
+
+    // 5. Channel switching mid-check and mid-download discards stale results cleanly.
+    const sealPayload = (payload) => {
+      const signed = JSON.stringify(payload);
+      return JSON.stringify({
+        signed,
+        signature: crypto.sign(null, Buffer.from(signed, "utf8"), privateKey).toString("hex"),
+      });
+    };
+    const stablePayload = {
+      schema: 2, pointer: "channel", sequence: 20, published_at: "2026-12-10T00:00:00Z",
+      version: "1.0.2", announce: true, build: "a".repeat(12), notes: "stable",
+      commit: "1".repeat(40), shell_compat: 1, layers: {}, packs: {},
+    };
+    const previewPayload = {
+      schema: 2, pointer: "latest", sequence: 25, published_at: "2026-12-11T00:00:00Z",
+      version: "1.0.3", announce: false, build: "b".repeat(12), notes: "preview",
+      commit: "2".repeat(40), shell_compat: 1, layers: {}, packs: {},
+    };
+    let releaseStableCheck;
+    const stableCheckGate = new Promise((resolve) => { releaseStableCheck = resolve; });
+    const midCheckSvc = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath: path.join(root, "mid-check.json"),
+      updateSourceKeys: [rawKey],
+      versionStore: true,
+      readCurrentVersion: () => "1.0.0",
+      readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
+      fetchImpl: async (url) => {
+        if (url.endsWith("/channel.json")) {
+          await stableCheckGate;
+          return new Response(sealPayload(stablePayload), { status: 200 });
+        }
+        return new Response(sealPayload(previewPayload), { status: 200 });
+      },
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    const staleCheckPromise = midCheckSvc.check();
+    await wait(10);
+    const switchedState = await midCheckSvc.setUpdateChannel("preview");
+    assert.equal(switchedState.updateChannel, "preview");
+    assert.equal(switchedState.release.latestVersion, "1.0.3 Preview bbbbbbb");
+    releaseStableCheck();
+    await staleCheckPromise;
+    assert.equal(midCheckSvc.getState().updateChannel, "preview");
+    assert.equal(midCheckSvc.getState().release.latestVersion, "1.0.3 Preview bbbbbbb",
+      "stale stable check must not overwrite preview state");
+    assert.equal(readStateFile(path.join(root, "mid-check.json")).channelSequences.preview, 25);
+    assert.equal(readStateFile(path.join(root, "mid-check.json")).channelSequences.stable, 0);
+    midCheckSvc.dispose();
+
+    // Mid-download channel switch ignores stale download completion and aborts active downloadVerified.
+    let releaseStableDl;
+    const stableDlGate = new Promise((resolve) => { releaseStableDl = resolve; });
+    const dlChannels = [];
+    const midDlSvc = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath: path.join(root, "mid-dl.json"),
+      updateSourceKeys: [rawKey],
+      versionStore: true,
+      readCurrentVersion: () => "1.0.0",
+      readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
+      fetchImpl: async (url) => new Response(
+        sealPayload(url.endsWith("/channel.json") ? stablePayload : previewPayload),
+        { status: 200 },
+      ),
+      prepareVersionUpdate: async (ch) => {
+        dlChannels.push(ch);
+        if (ch === "stable") await stableDlGate;
+        return { ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: `ver-${ch}` } };
+      },
+      applyVersionUpdate: async () => ({ ok: true, outcome: "activated", applied: true }),
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    await midDlSvc.check();
+    const staleDlPromise = midDlSvc.download();
+    await wait(10);
+    const previewAfterDlSwitch = await midDlSvc.setUpdateChannel("preview");
+    assert.equal(previewAfterDlSwitch.status, "available");
+    assert.equal(previewAfterDlSwitch.release.latestVersion, "1.0.3 Preview bbbbbbb");
+    // Start preview download while stable download is still settling -> serializes safely.
+    const previewDlPromise = midDlSvc.download();
+    releaseStableDl();
+    await staleDlPromise;
+    const previewReady = await previewDlPromise;
+    assert.equal(previewReady.status, "ready");
+    assert.equal(previewReady.readyVersion, "1.0.3 Preview bbbbbbb");
+    assert.deepEqual(dlChannels, ["stable", "preview"]);
+    // Channel switch is rejected while installPromise is in flight.
+    midDlSvc.installPromise = new Promise(() => {});
+    await assert.rejects(midDlSvc.setUpdateChannel("stable"), /while an update is installing/);
+    midDlSvc.installPromise = null;
+    midDlSvc.dispose();
+
+    // 6. needNewShell on non-writable Windows (canReplace=false, channel.json asset=null) falls back to installer.
+    const winRelease = releaseWith("1.0.2", ["OpenProgram-1.0.2-win-x64.exe"]);
+    const nonWritableWin = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "x64",
+      platform: "win32",
+      statePath: path.join(root, "nonwritable-win.json"),
+      updateSourceKeys: [rawKey],
+      versionStore: true,
+      windowsLine: async () => ({ signed: true }),
+      readCurrentVersion: () => "1.0.0",
+      readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 1 } }),
+      fullUpdate: { canReplace: () => false, ready: () => null, available: async () => null },
+      prepareVersionUpdate: async () => ({
+        ok: true, outcome: "waiting_for_shell", reason: "waiting_for_shell",
+        detail: "This update needs a newer OpenProgram App.", applied: false,
+      }),
+      applyVersionUpdate: async () => ({ ok: false }),
+      fetchImpl: async (url, opts) => {
+        if (url.endsWith("/channel.json")) return new Response(sealPayload(stablePayload), { status: 200 });
+        return githubStandIn(winRelease).fetchImpl(url, opts);
+      },
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    await nonWritableWin.check();
+    const afterNeedShell = await nonWritableWin.download();
+    assert.equal(afterNeedShell.status, "available");
+    assert.equal(afterNeedShell.release.artifactKind, "windows-installer");
+    assert.match(afterNeedShell.needsNewShell, /newer OpenProgram App/);
+    assert.equal(nonWritableWin.persisted.release.asset.name, "OpenProgram-1.0.2-win-x64.exe");
+    nonWritableWin.dispose();
+
+    // 7. dispose() during checkWorkerIdle cancels pending scheduled install.
+    let releaseIdleCheck;
+    const idleCheckGate = new Promise((resolve) => { releaseIdleCheck = resolve; });
+    let disposedInstalls = 0;
+    const disposedSvc = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath: path.join(root, "disposed-idle.json"),
+      updateSourceKeys: [rawKey],
+      versionStore: true,
+      readCurrentVersion: () => "1.0.0",
+      readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
+      prepareVersionUpdate: async () => ({
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
+      }),
+      applyVersionUpdate: async () => { disposedInstalls += 1; return { ok: true, applied: true }; },
+      isBusy: () => false,
+      checkWorkerIdle: async () => { await idleCheckGate; return true; },
+      idleGraceMs: 5,
+      idlePollMs: 5,
+      fetchImpl: makeChannelFetch(11, "1.0.1"),
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    await disposedSvc.check();
+    await disposedSvc.download();
+    await disposedSvc.installWhenIdle();
+    await wait(20);
+    disposedSvc.dispose();
+    releaseIdleCheck();
+    await wait(20);
+    assert.equal(disposedInstalls, 0, "dispose() prevents in-flight checkWorkerIdle from triggering install()");
+
+    // 8. HTTP 403/429 error from fullUpdate/layer classifies as rate-limited, not network.
+    const rateLimitedSvc = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath: path.join(root, "rate-limit.json"),
+      versionStore: true,
+      fullUpdate: {
+        canReplace: () => true,
+        ready: () => null,
+        available: async () => ({ version: "1.1.0", installsInPlace: true }),
+        prepare: async () => {
+          const err = new Error("pack-0123456789ab.pack could not be downloaded: HTTP 403");
+          err.httpStatus = 403;
+          throw err;
+        },
+      },
+      fetchImpl: githubStandIn(releaseWith("1.1.0", ["OpenProgram-1.1.0-mac-arm64.dmg"])).fetchImpl,
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    await rateLimitedSvc.check();
+    const rateErr = await rateLimitedSvc.download();
+    assert.equal(rateErr.status, "error");
+    assert.equal(rateErr.errorKind, "rate-limited");
+    rateLimitedSvc.dispose();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

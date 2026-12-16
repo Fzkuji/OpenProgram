@@ -201,7 +201,11 @@ def _user_ids(value) -> list[str]:
 
 def room_user_lists(platform: str, account_id: str, chat_id: str) -> dict[str, list[str]] | None:
     """This room's own lists by storage key, or None when it has none."""
-    room = _read_rooms(platform, account_id).get(str(chat_id))
+    clean_chat_id = str(chat_id or "").strip()
+    if not clean_chat_id:
+        return None
+    with _rooms_file_lock(platform, account_id):
+        room = _read_rooms(platform, account_id).get(clean_chat_id)
     if not isinstance(room, dict) or not any(key in room for key in GROUP_USER_KEYS.values()):
         return None
     return {key: _user_ids(room.get(key)) for key in GROUP_USER_KEYS.values()}
@@ -210,45 +214,56 @@ def room_user_lists(platform: str, account_id: str, chat_id: str) -> dict[str, l
 def set_room_user(platform: str, account_id: str, chat_id: str,
                   user_id: str, access: str) -> None:
     """Put ``user_id`` on this room's ``access`` list, off the other one."""
+    clean_chat_id = str(chat_id or "").strip()
+    clean_user_id = str(user_id or "").strip()
+    if not clean_chat_id or not clean_user_id:
+        raise ValueError("chat_id and user_id are required")
     with _rooms_file_lock(platform, account_id):
         rooms = _read_rooms(platform, account_id)
-        room = rooms.get(str(chat_id))
+        room = rooms.get(clean_chat_id)
         room = dict(room) if isinstance(room, dict) else {}
         for level, key in GROUP_USER_KEYS.items():
-            kept = [uid for uid in _user_ids(room.get(key)) if uid != user_id]
-            room[key] = sorted([*kept, user_id]) if level == access else kept
-        rooms[str(chat_id)] = room
+            kept = [uid for uid in _user_ids(room.get(key)) if uid != clean_user_id]
+            room[key] = sorted([*kept, clean_user_id]) if level == access else kept
+        rooms[clean_chat_id] = room
         _write_rooms(platform, account_id, rooms)
 
 
 def remove_room_user(platform: str, account_id: str, chat_id: str, user_id: str) -> bool:
     """Take ``user_id`` off this room's lists. The lists stay, even when empty."""
+    clean_chat_id = str(chat_id or "").strip()
+    clean_user_id = str(user_id or "").strip()
+    if not clean_chat_id or not clean_user_id:
+        return False
     with _rooms_file_lock(platform, account_id):
         rooms = _read_rooms(platform, account_id)
-        room = rooms.get(str(chat_id))
+        room = rooms.get(clean_chat_id)
         if not isinstance(room, dict):
             return False
         room = dict(room)
         removed = False
         for key in GROUP_USER_KEYS.values():
-            if key in room and user_id in _user_ids(room[key]):
-                room[key] = [uid for uid in _user_ids(room[key]) if uid != user_id]
+            if key in room and clean_user_id in _user_ids(room[key]):
+                room[key] = [uid for uid in _user_ids(room[key]) if uid != clean_user_id]
                 removed = True
         if removed:
-            rooms[str(chat_id)] = room
+            rooms[clean_chat_id] = room
             _write_rooms(platform, account_id, rooms)
         return removed
 
 
 def drop_room_chat_user(platform: str, account_id: str, user_id: str) -> None:
     """Take ``user_id`` off every room's chat list."""
+    clean_user_id = str(user_id or "").strip()
+    if not clean_user_id:
+        return
     key = GROUP_USER_KEYS["chat"]
     with _rooms_file_lock(platform, account_id):
         rooms = _read_rooms(platform, account_id)
         changed = False
-        for chat_id, room in rooms.items():
-            if isinstance(room, dict) and user_id in _user_ids(room.get(key)):
-                rooms[chat_id] = {**room, key: [uid for uid in _user_ids(room[key]) if uid != user_id]}
+        for cid, room in rooms.items():
+            if isinstance(room, dict) and clean_user_id in _user_ids(room.get(key)):
+                rooms[cid] = {**room, key: [uid for uid in _user_ids(room[key]) if uid != clean_user_id]}
                 changed = True
         if changed:
             _write_rooms(platform, account_id, rooms)
@@ -256,13 +271,16 @@ def drop_room_chat_user(platform: str, account_id: str, user_id: str) -> None:
 
 def clear_room_users(platform: str, account_id: str, chat_id: str) -> bool:
     """Drop this room's own lists, so the account's lists apply again."""
+    clean_chat_id = str(chat_id or "").strip()
+    if not clean_chat_id:
+        return False
     with _rooms_file_lock(platform, account_id):
         rooms = _read_rooms(platform, account_id)
-        room = rooms.get(str(chat_id))
+        room = rooms.get(clean_chat_id)
         if not isinstance(room, dict) or not any(key in room for key in GROUP_USER_KEYS.values()):
             return False
         room = {key: value for key, value in room.items() if key not in GROUP_USER_KEYS.values()}
-        rooms[str(chat_id)] = room
+        rooms[clean_chat_id] = room
         _write_rooms(platform, account_id, rooms)
         return True
 

@@ -163,12 +163,7 @@ function moveOfferNeeded(app, dialog, platform = process.platform, executable = 
 }
 
 function canWrite(directory) {
-  try {
-    fs.accessSync(directory, fs.constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return store.writableDirectory(directory);
 }
 
 /**
