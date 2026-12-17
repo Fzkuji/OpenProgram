@@ -73,6 +73,7 @@
 <thead><tr><th scope="col">工作流</th><th scope="col">何时启动</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">release.yml</code></th><td>只能手动给出 <code translate="no">tag</code>，带安装包发布（<code translate="no">vX.Y.0</code> 或 <code translate="no">--full</code>）时 <code translate="no">publish-github.sh --tag vX.Y.Z</code> 就是这样启动它；<code translate="no">rehearse</code> 构建并检查全部内容但不发布</td></tr>
+<tr><th scope="row"><code translate="no">release-runner-retry.yml</code></th><td>Release 运行或演练中有任务没等到 GitHub 的机器时，重新运行其中所有未成功的任务。人取消的运行，以及每个任务都分到了机器的运行，保持原样</td></tr>
 <tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>每次发版由 <code translate="no">publish-github.sh --tag</code> 启动，让网站显示发布的代码；其他时候手动</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>、<code translate="no">contributors-readme.yml</code>、<code translate="no">linux-release-smoke.yml</code>、<code translate="no">windows-install-smoke.yml</code></th><td>只能手动（<code translate="no">workflow_dispatch</code>）</td></tr>
 </tbody>
@@ -202,6 +203,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <h2 id="what-a-release-builds">一次发布构建什么</h2>
 <p>每个平台分支彼此独立。纯代码发布在这里什么都不构建。</p>
 <p>带安装包发布（<code translate="no">vX.Y.0</code> 或带 <code translate="no">--full</code> 的 <code translate="no">vX.Y.Z</code>）在 <code translate="no">--dry-run</code> 之后直接打标签：<code translate="no">publish-github.sh -m "…" --tag vX.Y.Z</code> 推送 <code translate="no">main</code> 和标签并启动 Release 工作流。<code translate="no">rehearse=true</code> 仍可用来构建并检查全部内容而不发布，但发布不等它。</p>
+<p>因 GitHub 没有机器可分配而结束的运行，会自己重新启动这些任务，最多 24 次。</p>
 <p>Windows 改动需要时，<code translate="no">gh workflow run windows-install-smoke.yml -f tag=vX.Y.Z -f run_id=&lt;运行号&gt;</code> 在 Windows runner 上安装那次运行的 Windows 文件。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>

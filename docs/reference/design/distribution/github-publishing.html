@@ -73,6 +73,7 @@
 <thead><tr><th scope="col">Workflow</th><th scope="col">Starts on</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">release.yml</code></th><td>Only by hand with <code translate="no">tag</code>, which <code translate="no">publish-github.sh --tag vX.Y.Z</code> does for installer releases (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code>); <code translate="no">rehearse</code> builds and checks everything without publishing</td></tr>
+<tr><th scope="row"><code translate="no">release-runner-retry.yml</code></th><td>After a Release run or rehearsal in which GitHub found no machine for a job; it asks again for every job that did not succeed. A run a person cancelled, or whose jobs all had a machine, stays as it ended</td></tr>
 <tr><th scope="row"><code translate="no">docs-pages.yml</code></th><td>Dispatched by <code translate="no">publish-github.sh --tag</code> for every release, so the site shows the released tree; otherwise by hand</td></tr>
 <tr><th scope="row"><code translate="no">ci.yml</code>, <code translate="no">contributors-readme.yml</code>, <code translate="no">linux-release-smoke.yml</code>, <code translate="no">windows-install-smoke.yml</code></th><td>Only by hand (<code translate="no">workflow_dispatch</code>)</td></tr>
 </tbody>
@@ -202,6 +203,7 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <h2 id="what-a-release-builds">What a release builds</h2>
 <p>Every platform leg is independent. A code-only release builds nothing here.</p>
 <p>An installer release (<code translate="no">vX.Y.0</code> or <code translate="no">--full</code> <code translate="no">vX.Y.Z</code>) is tagged straight after a <code translate="no">--dry-run</code>: <code translate="no">publish-github.sh -m "…" --tag vX.Y.Z</code> pushes <code translate="no">main</code> and the tag and starts the Release workflow. <code translate="no">rehearse=true</code> stays available to build and check everything without publishing, but a release does not wait for it.</p>
+<p>A run that ended because GitHub had no machine for a job starts those jobs again by itself, up to 24 attempts.</p>
 <p><code translate="no">gh workflow run windows-install-smoke.yml -f tag=vX.Y.Z -f run_id=&lt;run&gt;</code> installs a run's Windows files on a Windows runner when a Windows change needs it.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Point</th><th scope="col">Behaviour</th></tr></thead>

@@ -26,6 +26,10 @@ from tests.support import host_guard as _host_guard  # noqa: E402
 for _var in _host_guard.GIT_LOCATION_VARIABLES:
     os.environ.pop(_var, None)
 
+from tests.support import patched_imports as _patched_imports  # noqa: E402
+
+_patched_imports.install()
+
 
 @pytest.fixture(autouse=True)
 def _real_repository_and_state_untouched(request):

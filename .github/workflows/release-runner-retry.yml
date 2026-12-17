@@ -1,0 +1,67 @@
+name: Release runner retry
+run-name: Release runner retry for run ${{ github.event.workflow_run.id }} (attempt ${{ github.event.workflow_run.run_attempt }})
+
+# GitHub gives up on a job it found no machine for after about twenty minutes
+# and ends it as cancelled, which happens to Apple chip Macs when many are in
+# use. Nothing was built then, and the jobs that needed its result failed for
+# want of it. So when a Release run (a rehearsal too) ended with such a job,
+# everything of it that did not succeed is asked for again; what succeeded
+# keeps its result. A real failure fails again and stays to be seen. A run
+# without such a job, and one a person cancelled, is left as it ended.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      ${{ contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+          && github.event.workflow_run.run_attempt < 24 }}
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Ask again for the jobs no machine took
+        run: |
+          set -euo pipefail
+          ask() {  # a read that meets a network fault is made again
+            local try
+            for try in 1 2 3 4; do
+              gh api "$@" && return
+              sleep "$((try * ${RETRY_PAUSE:-5}))"
+            done
+            gh api "$@"
+          }
+          ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | [.id, .name] | @tsv' > jobs.tsv
+          if [ ! -s jobs.tsv ]; then
+            echo "Nothing to ask again for."
+            exit 0
+          fi
+          unserved=0
+          while IFS=$'\t' read -r job name; do
+            ask "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message' > said.txt
+            if grep -qE 'cancell?ed by @' said.txt; then
+              echo "A person cancelled this run."
+              exit 0
+            fi
+            if grep -q 'was not acquired by Runner' said.txt; then
+              echo "No machine took: $name"
+              unserved=$((unserved + 1))
+            else
+              echo "Did not succeed: $name"
+            fi
+          done < jobs.tsv
+          if [ "$unserved" -eq 0 ]; then
+            echo "Every job had a machine; nothing is asked for again."
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"
+          echo "Asked again for $(wc -l < jobs.tsv) job(s) of run $RUN."
