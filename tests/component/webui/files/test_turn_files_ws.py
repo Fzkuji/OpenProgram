@@ -1237,12 +1237,16 @@ def test_one_change_among_very_many_files_is_listed(store, tmp_path, monkeypatch
     def git(*args, **kwargs):
         return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, **kwargs).stdout
 
+    def git_bytes(*args, payload: bytes):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, input=payload)
+
+    git("config", "core.longpaths", "true")
     # 10 MB of names. The files are not in the working tree, as in a sparse checkout.
     blob = git("rev-parse", "HEAD:tracked.py").strip()
     names = [f"{i % 40}/{'n' * 200}{i:06}" for i in range(40_000)]
-    git("update-index", "--index-info", input="".join(f"100644 {blob}\t{name}\n" for name in names))
+    git_bytes("update-index", "--index-info", payload="".join(f"100644 {blob}\t{name}\n" for name in names).encode("utf-8"))
     git("commit", "-qm", "many")
-    git("update-index", "-z", "--skip-worktree", "--stdin", input="\0".join(names))
+    git_bytes("update-index", "-z", "--skip-worktree", "--stdin", payload="\0".join(names).encode("utf-8"))
     for scope in ("unstaged", "staged"):
         listed = tf._workspace_scope("session", segment=scope)
         assert (listed["status"], [row["rel"] for row in listed["files"]]) == ("ready", ["tracked.py"]), listed
@@ -2024,6 +2028,8 @@ def test_a_block_beside_the_project_is_reverted_through_the_project_that_holds_i
 
     folder, target = _beside_the_project(store, tmp_path, monkeypatch)
     after = target.read_bytes()
+    # The lines are what changes, not the line ends a checkout gives them on Windows.
+    subprocess.run(["git", "-C", str(folder), "config", "core.autocrlf", "false"], check=True)
     subprocess.run(["git", "-C", str(folder), "checkout", "-q", "tracked.py"], check=True)
     journal = CheckpointStore(store._session_dir("session"))
     journal.backup_before_edit("a1", str(target))

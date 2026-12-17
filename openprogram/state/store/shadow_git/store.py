@@ -537,6 +537,6 @@ class ShadowGitStore:
 def _safe_rel(path: Path, base: Path) -> Optional[str]:
     """Relative path of ``path`` under ``base``, or None if outside."""
     try:
-        return str(path.resolve().relative_to(base.resolve()))
+        return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return None

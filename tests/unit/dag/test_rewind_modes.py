@@ -59,7 +59,7 @@ class Session:
             if self.checkpoints:
                 self.prompts.track(str(path))
             self.journal.backup_before_edit(reply, str(path))
-            path.write_text(text, encoding="utf-8")
+            path.write_text(text, encoding="utf-8", newline="\n")
             self.journal.commit_after_edit(reply, str(path), operation="edit")
         _append(self.store, self.sid, reply, "assistant", user)
         self.store.set_head(self.sid, reply)
@@ -81,7 +81,7 @@ def seeded(store, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     a = work / "a.py"
-    a.write_text("one\n", encoding="utf-8")
+    a.write_text("one\n", encoding="utf-8", newline="\n")
     session = Session(store, "s")
     session.turn_edits((a, "two\nmore\n"))
     session.turn_edits((a, "three\n"))

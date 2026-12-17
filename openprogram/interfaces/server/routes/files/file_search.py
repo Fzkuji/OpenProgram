@@ -140,7 +140,7 @@ def register(app) -> None:
                                         detail="path escapes root")
             except ValueError:
                 raise HTTPException(status_code=400, detail="path escapes root")
-            rel = str(target.relative_to(cwd))
+            rel = target.relative_to(cwd).as_posix()
         if not target.is_file():
             raise HTTPException(status_code=404, detail="not a file")
         try:
@@ -575,7 +575,7 @@ def _walk(cwd: Path, needle: str, limit: int, max_scan: int) -> list[dict[str, A
                 rel = full.relative_to(cwd)
             except ValueError:
                 continue
-            rel_str = str(rel)
+            rel_str = rel.as_posix()
             base_l = name.lower()
             rel_l = rel_str.lower()
             if (not needle_l

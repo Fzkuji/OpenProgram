@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -125,7 +124,7 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
         return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
     from ..files.mutations import _write_file
     result = _write_file(
-        project.id, os.path.relpath(target, root), reverted, None,
+        project.id, target.relative_to(root).as_posix(), reverted, None,
         expected_revision=hashlib.sha256(raw).hexdigest(),
         idempotency_key=idempotency_key, editor_id="review-hunk",
     )

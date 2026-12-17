@@ -84,7 +84,8 @@ def reject_unit_background_threads(
             if callable(cancel) and thread.is_alive():
                 cancel()
             if thread.is_alive():
-                thread.join(timeout=0.1)
+                # One that is ending ends within this; its first import takes a while on a slow computer.
+                thread.join(timeout=5)
         leaked_threads = [thread for thread in started_threads if thread.is_alive()]
 
         if replaced_thread_class:

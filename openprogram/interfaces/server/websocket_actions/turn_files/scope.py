@@ -61,7 +61,7 @@ def _open_session(session_id: str):
 def _relative(path: str, root: Path | None) -> str:
     if root is not None:
         try:
-            return str(Path(path).resolve().relative_to(root))
+            return Path(path).resolve().relative_to(root).as_posix()
         except (OSError, ValueError):
             pass
     return os.path.basename(path)

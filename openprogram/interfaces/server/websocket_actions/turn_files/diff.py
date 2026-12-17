@@ -777,7 +777,7 @@ def _workspace_file_diff(
     root = Path(owner["root"])
     candidate = Path(os.path.abspath(path))
     try:
-        rel = str(candidate.relative_to(root))
+        rel = candidate.relative_to(root).as_posix()
     except (OSError, ValueError):
         return {"diff": "", "diff_state": "unavailable", "error": "path is outside workspace"}
     scope = _workspace_scope(

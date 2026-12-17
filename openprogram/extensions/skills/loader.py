@@ -469,5 +469,5 @@ def skill_resource_tree(skill: Skill) -> list[str]:
     for p in sorted(root.rglob("*")):
         if p.is_dir() or p.name == "SKILL.md":
             continue
-        out.append(str(p.relative_to(root)))
+        out.append(p.relative_to(root).as_posix())
     return out

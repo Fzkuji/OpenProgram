@@ -11,7 +11,7 @@ semantics. See ``docs/design/memory/git-as-entity-memory.md``.
 """
 from __future__ import annotations
 
-from openprogram.state.store import SessionStore, default_store
+from openprogram.state.store.session.session_store import SessionStore, default_store
 
 
 SessionDB = SessionStore

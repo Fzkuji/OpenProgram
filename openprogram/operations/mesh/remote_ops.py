@@ -792,7 +792,7 @@ def execute_local_file_op(
             continue
         if b"\x00" in raw_chunk:
             continue
-        rel_str = str(fp.relative_to(root_real))
+        rel_str = fp.relative_to(root_real).as_posix()
         for lineno, line in enumerate(raw_chunk.decode("utf-8", errors="replace").splitlines(), 1):
             if rx.search(line):
                 matches.append({

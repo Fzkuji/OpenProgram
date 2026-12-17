@@ -68,7 +68,7 @@ def file_info(project_id, path):
                 absolute = os.path.abspath(os.path.join(root, os.path.dirname(canonical), target))
                 link = {'link_status': 'Target outside project or unavailable'}
                 if os.path.commonpath([root, absolute]) == root:
-                    relative = os.path.relpath(absolute, root)
+                    relative = os.path.relpath(absolute, root).replace(os.sep, '/')
                     try:
                         _, target_fd, target_name = _target(project_id, '' if relative == '.' else relative)
                         try:
