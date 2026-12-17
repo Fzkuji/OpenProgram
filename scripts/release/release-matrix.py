@@ -68,9 +68,13 @@ _NO_UPDATE_KEY = (
 _WINDOWS_RUNTIME = ("windows-2025", "windows", "x86_64")
 _WINDOWS_ARM_RUNTIME = ("windows-11-vs2026-arm", "windows", "arm64")
 _LINUX_BASELINE = {"x86_64": "ubuntu-22.04", "arm64": "ubuntu-22.04-arm"}
+# macos-15 has too few arm64 machines: GitHub ended release jobs that waited
+# for one. The oldest macOS supported is set by the build (macosMinimum), not
+# by the runner.
+_MAC_ARM_RUNNER = "macos-26"
 # Where each update platform's runtime layer is built: the runner its seed uses.
 _RUNTIME_LAYER_RUNNERS = {
-    "macos-arm64": "macos-15",
+    "macos-arm64": _MAC_ARM_RUNNER,
     "macos-x86_64": "macos-15-intel",
     "linux-x86_64": _LINUX_BASELINE["x86_64"],
     "linux-arm64": _LINUX_BASELINE["arm64"],
@@ -132,7 +136,7 @@ def _desktop_row(runner: str, platform: str, arch: str, signing: str, layout: st
 def release_matrices(switches: Switches = Switches()) -> dict[str, list]:
     """What one release builds. ``omitted`` is written for the release notes."""
     runtime_targets = [
-        ("macos-26", "macos", "arm64"),
+        (_MAC_ARM_RUNNER, "macos", "arm64"),
         ("macos-15-intel", "macos", "x86_64"),
         ("ubuntu-24.04", "linux", "x86_64"),
         ("ubuntu-24.04-arm", "linux", "arm64"),
@@ -164,7 +168,7 @@ def release_matrices(switches: Switches = Switches()) -> dict[str, list]:
                 "and a trusted update key."
             )
         desktop += [
-            _desktop_row("macos-15", "mac", "arm64", signing, layout),
+            _desktop_row(_MAC_ARM_RUNNER, "mac", "arm64", signing, layout),
             _desktop_row("macos-15-intel", "mac", "x86_64", signing, layout),
         ]
     else:
