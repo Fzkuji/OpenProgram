@@ -25,8 +25,10 @@ export function approvalDisplayText(
   if (!escalation) {
     // The Worker words a tool approval one way, in Chinese
     // (permissions/approvals/approval.py); the card says it in the reader's language.
-    const worded = tool && prompt === `允许执行 ${tool}？`
-      ? text(COMMAND_TOOLS.includes(tool) ? "Run this command?" : `Run ${tool}?`, prompt)
+    // It names what will run: for a call of `program`, the Program.
+    const asked = tool ? /^允许执行 (.+)？$/.exec(prompt)?.[1] : undefined;
+    const worded = asked
+      ? text(COMMAND_TOOLS.includes(tool) ? "Run this command?" : `Run ${asked}?`, prompt)
       // An outside agent's plan (Claude Code's ExitPlanMode), approved as written.
       : prompt === "批准这个计划？" ? text("Approve this plan?", prompt)
       // Codex asking for more than its sandbox gives (network, folders).

@@ -117,7 +117,7 @@ def select_history(context: Context, graph, read_ids: list[str], *,
 
     deduped = list(dict.fromkeys(node_id for node_id in read_ids if selected(node_id)))
     if callable(context.history) or excluded:
-        from openprogram.runtime.context.session_dag.nodes import close_causal_ids
+        from openprogram.state.store.session.reading.visibility import close_causal_ids
 
         return close_causal_ids(graph, list(read_ids), set(deduped), excluded=excluded)
     return deduped

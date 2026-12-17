@@ -2498,6 +2498,8 @@ GUARDED_CALLS = [
     ("computer_use", {"type": "browser", "action": "evaluate", "args": {"script": "1"}}),
     ("bash", {"command": "cd x && rm -rf build"}),
     ("bash", {"command": "find . -name x -delete"}),
+    ("execute_code", {"code": "import os; os.system('cd x && rm -rf build')"}),
+    ("ptc_execute", {"code": "import os; os.system('cd x && rm -rf build')"}),
     ("apply_patch", {"patch": "*** Begin Patch\n*** Delete File: a.py\n*** End Patch"}),
 ]
 

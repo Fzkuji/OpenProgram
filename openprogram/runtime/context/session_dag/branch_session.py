@@ -44,7 +44,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from openprogram.state.store.session.nodes import Call, ROLE_USER
+from openprogram.state.store.session.nodes import Call, ROLE_USER, is_spawn_branch_root
 
 
 _log = logging.getLogger(__name__)
@@ -97,11 +97,6 @@ def _is_chain_turn(node: Call) -> bool:
     # Same rule as interfaces/server/routes/chat_branches.is_checkout_target:
     # a node whose caller is another call lives inside an execution subtree.
     return getattr(node, "caller", None) in (None, "", ROOT_ID)
-
-
-def _is_spawn_root(node: Call) -> bool:
-    from openprogram.runtime.context.session_dag.nodes import is_spawn_branch_root
-    return is_spawn_branch_root(node.metadata)
 
 
 def _attach_info(node: Call) -> tuple[Optional[dict], bool]:
@@ -186,7 +181,7 @@ def _collect(nodes: list[Call], msg_id: str, source_session: str) -> tuple[list[
             )
         seen.add(cur)
         chain.append(cur)
-        if _is_spawn_root(node):
+        if is_spawn_branch_root(node.metadata):
             break  # a sub-agent branch's first node: the chain starts here
         cur = node.predecessor or None
     chain.reverse()
@@ -206,7 +201,7 @@ def _collect(nodes: list[Call], msg_id: str, source_session: str) -> tuple[list[
                 stack.append(cid)
         for kid in children.get(nid, ()):
             kid_node = by_id[kid]
-            if _is_spawn_root(kid_node) or kid in selected:
+            if is_spawn_branch_root(kid_node.metadata) or kid in selected:
                 continue
             stack.append(kid)
 

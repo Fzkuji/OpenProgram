@@ -3,8 +3,10 @@
 Kept: ``current``, ``last_good``, ``previous_good``, the 5 most recent committed
 versions, any version an unfinished or waiting update still needs, the version
 an open App has loaded, any version whose start record moved in the last 10
-minutes, and the frontend zips a kept version names. A candidate that was never committed goes after 7 days. Nothing is
-removed while an update holds the slot.
+minutes, and the frontend zips a kept version names. Of the versions no switch
+ever committed the 3 newest stay, for 7 days. Of what builds leave for the next
+one under ``toolchain/``, ``node_modules`` go after 3 days without use and
+caches after 30. Nothing is removed while an update holds the slot.
 """
 from __future__ import annotations
 
@@ -19,14 +21,20 @@ import time
 from . import pointer as pointers
 from . import store
 from openprogram.host._platform.runtime_layout import Layout, valid_id
+from openprogram.host._platform.served_version import needed_by_worker
 from .removal import remove_tree
 from openprogram.host._platform.filesystem import read_json_or_none
 
 _log = logging.getLogger(__name__)
 
 KEEP_COMMITTED = 5
+KEEP_CANDIDATES = 3
 FAILED_CANDIDATE_SECONDS = 7 * 86400
 ABORTED_WORK_SECONDS = 14 * 86400
+# npm puts a set of ``node_modules`` (1.2 GB) back from its cache in seconds;
+# what is gone from a cache has to be downloaded again.
+TOOLCHAIN_SECONDS = 3 * 86400
+CACHE_SECONDS = 30 * 86400
 RECENT_ATTEMPT_SECONDS = 600
 _TERMINAL = frozenset({"succeeded", "aborted", "rolled_back", "needs_manual_recovery"})
 
@@ -38,6 +46,7 @@ class Plan:
     bases: list[str] = field(default_factory=list)
     frontends: list[str] = field(default_factory=list)
     work: list[str] = field(default_factory=list)
+    toolchain: list[str] = field(default_factory=list)  # Paths under ``toolchain/``.
     # What was decided and is still on disk after the pass, as paths under ``<root>``.
     remaining: list[str] = field(default_factory=list)
 
@@ -110,6 +119,23 @@ def _open_shell_version(layout: Layout) -> str | None:
     return name if isinstance(name, str) and isinstance(shell.get("pid"), int) and process_alive(shell["pid"]) else None
 
 
+def idle_toolchain(layout: Layout, *, now: float | None = None) -> list[str]:
+    """What no build has used for a while, as paths under ``toolchain/``.
+
+    A build sets the time of what it uses (``build._note_use``). ``build-home``
+    is the exception: it goes 30 days after it was made, with the compiler
+    caches inside it, and the next build makes another.
+    """
+    moment = time.time() if now is None else now
+    idle = []
+    for entry in (*layout.toolchain.glob("*"), *layout.toolchain.glob("cache/*")):
+        name = entry.relative_to(layout.toolchain).as_posix()
+        limit = CACHE_SECONDS if name.startswith(("cache/", "build-home")) else TOOLCHAIN_SECONDS
+        if name != "cache" and moment - entry.lstat().st_mtime >= limit:
+            idle.append(name)
+    return sorted(idle)
+
+
 def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     """Decide what would go. Touches nothing."""
     moment = time.time() if now is None else now
@@ -126,7 +152,8 @@ def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
         return Plan(held=True)  # Unknown history: deleting could lose a good version.
 
     shell = _open_shell_version(layout)
-    keep = {current.version, current.last_good, current.previous_good, *updates.pinned, *([shell] if shell else [])} - {""}
+    keep = {current.version, current.last_good, current.previous_good, *updates.pinned, *([shell] if shell else []),
+            *needed_by_worker(layout)} - {""}
     keep.update(item["id"] for item in [m for m in manifests if m["id"] in committed][:KEEP_COMMITTED])
     for manifest in manifests:
         try:
@@ -137,14 +164,10 @@ def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
             keep.add(manifest["id"])
 
     result = Plan()
-    for manifest in manifests:
-        name = manifest["id"]
-        if name in keep:
-            continue
-        if name not in committed and moment - layout.version(name).stat().st_mtime < FAILED_CANDIDATE_SECONDS:
-            keep.add(name)
-            continue
-        result.versions.append(name)
+    candidates = [m["id"] for m in manifests if m["id"] not in committed and m["id"] not in keep]
+    keep.update(name for name in candidates[:KEEP_CANDIDATES]
+                if moment - layout.version(name).stat().st_mtime < FAILED_CANDIDATE_SECONDS)
+    result.versions = [manifest["id"] for manifest in manifests if manifest["id"] not in keep]
 
     kept = [manifest for manifest in manifests if manifest["id"] in keep]
     used_bases = {manifest["base"] for manifest in kept} | {
@@ -168,6 +191,7 @@ def plan(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
                 aborted_at is not None and moment - aborted_at >= ABORTED_WORK_SECONDS
             ):
                 result.work.append(entry.name)
+    result.toolchain = idle_toolchain(layout, now=moment)
     return result
 
 
@@ -237,6 +261,9 @@ def run(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     for name in decided.bases:
         if not _discard(layout, layout.base(name)):
             blocked.append(str(layout.base(name)))
+    for name in decided.toolchain:
+        if not _discard(layout, layout.toolchain / name):
+            blocked.append(str(layout.toolchain / name))
     for name in decided.frontends:
         try:
             (layout.frontends / name).unlink(missing_ok=True)

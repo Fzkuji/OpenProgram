@@ -16,6 +16,7 @@ await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from 
  b.onResolve({filter:/\/i18n$/},()=>({path:'i18n',namespace:'stub'}));
  b.onResolve({filter:/\/session-store$/},()=>({path:'session',namespace:'stub'}));
  b.onResolve({filter:/lazy-document-window$/},()=>({path:'viewer',namespace:'stub'}));
+ b.onResolve({filter:/\/file-type-icon$/},()=>({path:'icon',namespace:'stub'}));
  b.onResolve({filter:/\/user-bubble$/},()=>({path:'bubble',namespace:'stub'}));
  b.onLoad({filter:/.*/,namespace:'stub'},({path})=>({contents:({
  css:`export default new Proxy({}, {get:(_,key)=>String(key)});`,
@@ -23,6 +24,7 @@ await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from 
  i18n:`export const useTranslation=()=>({text:(en)=>en});`,
  session:`export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions;`,
  bubble:`import {createElement} from 'react'; export const UserBubble=({msg})=>createElement('div',{'data-status':msg.status},msg.content);`,
+ icon:`export const FileTypeIcon=()=>null;`,
  viewer:`import {createElement} from 'react'; export const DocumentWindow=props=>createElement('div',{'data-document-path':props.path,'data-document-session':props.sessionId},'Document preview');`,
  })[path]}));
 }}]});

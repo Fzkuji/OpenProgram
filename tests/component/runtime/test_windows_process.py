@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+from asyncio import proactor_events
 import os
+import socket
 import subprocess
 import sys
 from types import SimpleNamespace
+
+import pytest
 
 from openprogram.host._platform import asyncio as platform_asyncio
 from openprogram.host._platform import filesystem
@@ -167,6 +172,84 @@ def test_asyncio_handler_preserves_existing_handler(monkeypatch) -> None:
     loop.handler(loop, context)
 
     assert delegated == [(loop, context)]
+
+
+def _client_gone() -> OSError:
+    error = OSError("The specified network name is no longer available")
+    error.winerror = 64
+    return error
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_client_that_vanishes_while_accepted_does_not_close_the_server(kept) -> None:
+    """The serving code is Python's own; without the workaround it closes the socket."""
+    loop = asyncio.SelectorEventLoop()
+    served: list[object] = []
+    answers = [_client_gone(), _client_gone(), ("connection", "address")]
+
+    def accept(_listener):
+        future = loop.create_future()
+        if answers:
+            answer = answers.pop(0)
+            (future.set_exception if isinstance(answer, OSError) else future.set_result)(answer)
+        return future
+
+    loop._proactor = SimpleNamespace(accept=accept)
+    loop._accept_futures = {}
+    loop._make_socket_transport = lambda connection, _protocol, **_: served.append(connection)
+    loop.set_exception_handler(lambda *_: None)
+    if kept:
+        platform_asyncio.install_asyncio_exception_handler(loop)
+
+    async def serve() -> None:
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            proactor_events.BaseProactorEventLoop._start_serving(loop, object, listener)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert (listener.fileno() != -1, served) == ((True, ["connection"]) if kept else (False, []))
+            for future in loop._accept_futures.values():
+                future.cancel()
+            await asyncio.sleep(0)
+
+    try:
+        loop.run_until_complete(serve())
+    finally:
+        loop.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the proactor loop is Windows only")
+def test_a_windows_server_answers_after_a_client_vanished() -> None:
+    loop = asyncio.ProactorEventLoop()
+    accept = loop._proactor.accept
+    failures = [_client_gone()]
+
+    def flaky(listener):
+        if not failures:
+            return accept(listener)
+        future = loop.create_future()
+        future.set_exception(failures.pop())
+        return future
+
+    loop._proactor.accept = flaky
+    platform_asyncio.install_asyncio_exception_handler(loop)
+
+    async def ask() -> bytes:
+        async def answer(_reader, writer):
+            writer.write(b"here")
+            writer.close()
+
+        server = await asyncio.start_server(answer, "127.0.0.1", 0)
+        async with server:
+            reader, writer = await asyncio.open_connection(*server.sockets[0].getsockname())
+            try:
+                return await asyncio.wait_for(reader.read(), 10)
+            finally:
+                writer.close()
+
+    try:
+        assert loop.run_until_complete(ask()) == b"here"
+    finally:
+        loop.close()
 
 
 def test_detached_worker_never_creates_a_windows_console(

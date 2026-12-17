@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { StableModuleIds } from "./scripts/runtime/stable-module-ids.mjs";
 
 // The profiling build behind the interaction scenarios (scripts/testing/perf):
 // React's profiling react-dom and <Profiler> marks around the shell parts
@@ -44,6 +45,9 @@ const nextConfig = {
     // scripts/runtime/move-source-maps.mjs moves them out of out/ after the
     // export; `openprogram performance report` maps long-frame scripts through them.
     if (!dev && !isServer) config.devtool = "hidden-source-map";
+    // The same commit builds to the same chunks in any folder. The build id is
+    // the other half: scripts/runtime/name-build-by-content.mjs, after the export.
+    if (!dev && !isServer) config.plugins.push(new StableModuleIds(fileURLToPath(new URL("../../", import.meta.url))));
     // The app shell is one dynamic import of about 1.5 MB of code. Webpack
     // cuts an on-demand chunk past this size into several files of the same
     // chunk group, fetched and compiled in parallel when the import runs, so
@@ -67,14 +71,15 @@ const nextConfig = {
         };
       }
     }
-    // Webpack must invalidate cached CSS when our local PostCSS plugin changes.
+    // Webpack must invalidate its cache when our local plugins change.
     if (config.cache && typeof config.cache === "object") {
       const dependencies = config.cache.buildDependencies ?? {};
       config.cache.buildDependencies = {
         ...dependencies,
         config: [...(dependencies.config ?? []),
           fileURLToPath(new URL("./postcss.config.mjs", import.meta.url)),
-          fileURLToPath(new URL("./scripts/postcss-katex-fonts.cjs", import.meta.url))],
+          fileURLToPath(new URL("./scripts/postcss-katex-fonts.cjs", import.meta.url)),
+          fileURLToPath(new URL("./scripts/runtime/stable-module-ids.mjs", import.meta.url))],
       };
     }
     return config;

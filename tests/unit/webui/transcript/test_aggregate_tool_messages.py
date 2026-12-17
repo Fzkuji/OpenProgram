@@ -27,6 +27,17 @@ def test_a_call_attached_after_the_turn_is_shown_once_after_its_blocks():
     assert tools == [("bash", "call_1"), ("self_update_result", "su_result_x")]
 
 
+def test_what_ran_inside_a_call_is_not_one_more_call_of_the_reply():
+    inside = {**_tool("p1", "report"), "within_tool_call_id": "call_1"}
+    rows = [{"id": "a1", "role": "assistant", "content": ""}, inside, _tool("a1_t_call_1", "lookup", call_id="call_1")]
+
+    [reply] = aggregate_tool_messages(rows)
+
+    assert [call["tool_call_id"] for call in reply["tool_calls"]] == ["a1_t_call_1"]
+    # Without its reply there is nothing it could be drawn under, so it stays a row.
+    assert aggregate_tool_messages([inside]) == [inside]
+
+
 def _flattened_reply(tmp_path):
     """A reply written by the append fallback: its ``extra`` becomes top-level fields."""
     store = SessionStore(tmp_path / "sessions")

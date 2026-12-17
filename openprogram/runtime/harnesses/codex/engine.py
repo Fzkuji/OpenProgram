@@ -891,7 +891,7 @@ class CodexTurn:
         )
         messages = asyncio.run(take())
         for message in messages:
-            frame = delivered.pop(id(message), None)
+            frame = delivered.pop(message.recorded_as, None)
             if frame is None:
                 continue
             self.blocks.append({"type": "steering", "message_id": frame["msg_id"],

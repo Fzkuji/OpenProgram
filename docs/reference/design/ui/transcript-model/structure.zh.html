@@ -44,7 +44,7 @@
 <tr><th scope="row"><code translate="no">status</code></th><td><code translate="no">pending | running | streaming | paused | cancelling | done | error | cancelled | interrupted</code>，来自 <code translate="no">status.py</code> 中的一个映射。</td></tr>
 <tr><th scope="row"><code translate="no">steeringReplyId</code>、<code translate="no">continuedBy</code></th><td>由服务端盖上，因为机器人视图仍然绘制这些行。</td></tr>
 <tr><th scope="row"><code translate="no">continues</code></th><td>续接所合并的被截断回复的 id，最旧的在前。</td></tr>
-<tr><th scope="row"><code translate="no">attachCards</code>、<code translate="no">runtimeChildren</code>、<code translate="no">callRoots</code></th><td>名字不变。每个子项新增 <code translate="no">blockId</code>，即解析出的所属块，未配对时为 null。未配对的子项照样绘制，绝不丢失。</td></tr>
+<tr><th scope="row"><code translate="no">attachCards</code>、<code translate="no">runtimeChildren</code>、<code translate="no">callRoots</code></th><td>名字不变。每个子项新增 <code translate="no">blockId</code>，即解析出的所属块，未配对时为 null。未配对的子项照样绘制，绝不丢失。<code translate="no">callRoots</code> 的一项是回复的模型发起的一次调用；在这次调用里运行的内容是它的子节点。调用仍在运行时，第一个子节点开始后才有这一项。</td></tr>
 <tr><th scope="row"><code translate="no">coveredBy</code></th><td>压缩 id。</td></tr>
 <tr><th scope="row"><code translate="no">origin</code></th><td>user 行上：<code translate="no">person | agent_delivery</code>。</td></tr>
 <tr><th scope="row"><code translate="no">clientRequestId</code></th><td><code translate="no">metadata.client_request_id</code>，在插话行上是 <code translate="no">metadata.command_id</code>。</td></tr>

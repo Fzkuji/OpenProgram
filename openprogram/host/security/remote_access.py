@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform.runtime_layout import running_base
 from openprogram.host.security import http_proxy
 
 #: Home and office networks. A VPN or proxy tunnel (198.18.0.0/15) and Tailscale (100.64.0.0/10) are not
@@ -438,12 +439,16 @@ def _runtime_roots() -> list[Path]:
 
 
 def binary_path() -> Path | None:
-    """The sidecar: ``OPENPROGRAM_TAILNET_BIN``, the runtime's ``bin/``, or a source build."""
+    """The sidecar: ``OPENPROGRAM_TAILNET_BIN``, the ``bin/`` of what this runs from, or a source build."""
     override = os.environ.get("OPENPROGRAM_TAILNET_BIN", "").strip()
     candidates = [Path(override)] if override else []
     candidates += [root / "bin" / _exe(BINARY) for root in _runtime_roots()]
-    # A version-store install: the sealed version's bin/, beside its venv.
+    # A version-store install: the version's own copy, beside its venv, if it has
+    # one; else the base's, which serves every version on that base.
     candidates.append(Path(sys.prefix).parent / "bin" / _exe(BINARY))
+    base = running_base()
+    if base is not None:
+        candidates.append(base / "bin" / _exe(BINARY))
     # Running from a checkout: scripts/release/build-tailnet.py writes here.
     repo = Path(__file__).resolve().parents[3]
     candidates.append(repo / "apps" / "tailnet" / "dist" / go_target() / _exe(BINARY))

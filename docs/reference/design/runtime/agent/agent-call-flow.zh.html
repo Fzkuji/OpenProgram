@@ -40,7 +40,7 @@
 </table>
 
 <p>一次 <code translate="no">exec</code> 就是一个 llm 节点：进入时 running，退出时写回复和 <code translate="no">completed</code>。内部的工具轮次不产生额外节点，所以每两个嵌套 code 节点之间都有 llm 节点。<code translate="no">exec</code> 位于循环之下，函数体才能调用模型；这也是<a href="agentic-self-recursion.zh.html">自递归</a>的来源。</p>
-<p class="note">提示词构建后，<code translate="no">_call_id</code> 切到 llm 节点（<code translate="no">test_tool_loop_subcall_attributes_to_llm_node</code>）。同步和异步路径一致。<code translate="no">agent_loop</code> 不知道 DAG。<code translate="no">tool.before</code> 只在 <code translate="no">_execute_tool_calls</code> 触发，任何路径都不丢失或重复事件。</p>
+<p class="note">提示词构建后，<code translate="no">_call_id</code> 切到 llm 节点（<code translate="no">test_tool_loop_subcall_attributes_to_llm_node</code>）。同步和异步路径一致。<code translate="no">agent_loop</code> 不知道 DAG。<code translate="no">tool.before</code> 只在 <code translate="no">GuardedToolCall.ask</code> 触发（<a href="../core-boundary.zh.html#tool-call">核心边界</a>），任何路径都不丢失或重复事件。</p>
 
 <h2>为什么有两个入口</h2>
 <p>两边的外围互不重叠：一边是会话管理、WebSocket 广播、标题和压缩，另一边是 llm 节点和 AgentSession 重试。让 dispatcher 走 <code translate="no">exec</code> 有四个问题：</p>

@@ -117,7 +117,7 @@ class EvidenceGate:
         from collections import deque
         from openprogram.runtime.agent.loop import _execute_tool_calls, _create_agent_stream
         from openprogram.runtime.agent.scopes.state import _run_pre_invocation_hooks
-        from openprogram.host.cancellation import run_cancellation_check
+        from openprogram.host.cancellation import check_cancelled, run_cancellation_check
         from openprogram.models.providers.http_transport.deadline import remaining
         from openprogram.models.providers.types import AssistantMessage, ToolCall
         from openprogram.runtime.context.session_database import default_db
@@ -156,7 +156,7 @@ class EvidenceGate:
                 return await checkpoint(kind, payload)
             try:
                 result = await _execute_tool_calls(tools, message, None, stream, safe_point_hook=persist_checkpoint,
-                    context_window=window)
+                    context_window=window, raise_if_stopped=check_cancelled)
             finally:
                 stream.end([])
                 await consumer

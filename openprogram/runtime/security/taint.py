@@ -1,14 +1,14 @@
 """Session-scoped provenance & prompt-injection taint firewall for tool outputs."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import logging
 from typing import Any, Literal, Sequence
 
 import threading
 
-from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
+from openprogram.runtime.security.injection import detect_injection_patterns
 from openprogram.state.safeguards.taint_ledger import (
     TIER_RANK,
     TaintTier,
@@ -23,6 +23,7 @@ _log = logging.getLogger(__name__)
 TrustLevel = Literal["untrusted", "suspicious", "secret", "workspace"]
 MAX_TAINT_SESSIONS = 512
 _MAX_SCAN_CHARS = 256 * 1024
+_MAX_SCAN_VALUES = 50_000
 _EXTERNAL_TOOLS = frozenset({"web_fetch", "web_search"})
 _SENSITIVE_ORIGIN_HINTS = (
     ".env",
@@ -396,16 +397,45 @@ def _looks_like_sensitive_origin(origin: str) -> bool:
     return any(hint in low for hint in _SENSITIVE_ORIGIN_HINTS)
 
 
+def _as_lines(data: Any) -> str:
+    """The keys and strings of ``data`` as plain lines, as far as a scan reads them.
+
+    Not its JSON: that writes a line break as two characters, which hides a
+    phrase that runs over two lines. Bounded for data that contains itself.
+    """
+    lines: list[str] = []
+    size = seen = 0
+    waiting = deque([("", data)])
+    while waiting and size < _MAX_SCAN_CHARS and seen < _MAX_SCAN_VALUES:
+        key, value = waiting.popleft()
+        seen += 1
+        if isinstance(value, dict):
+            waiting.extend((str(name), inner) for name, inner in value.items())
+        elif isinstance(value, (list, tuple)):
+            waiting.extend((key, inner) for inner in value)
+        elif isinstance(value, str) and value:
+            lines.append(f"{key}: {value}" if key else value)
+            size += len(lines[-1])
+    return "\n".join(lines)[:_MAX_SCAN_CHARS]
+
+
 def inspect_tool_output(
     tool_name: str,
     args: dict[str, Any] | None,
     text: str,
+    data: Any = None,
 ) -> TaintRecord | None:
-    """Classify provenance, secret bearing status, and injection risk of tool output."""
+    """Classify provenance, secret bearing status, and injection risk of tool output.
+
+    ``data`` is what the result carries beside its text. The model does not
+    read it, but code that made the call does.
+    """
     origin = ""
     if isinstance(args, dict):
         origin = str(args.get("url") or args.get("file_path") or args.get("path") or "")[:200]
     scan_sample = text[:_MAX_SCAN_CHARS] if text else ""
+    if data:
+        scan_sample = f"{scan_sample}\n{_as_lines(data)}".strip()
     patterns = tuple(detect_injection_patterns(scan_sample)[:8]) if scan_sample else ()
     name_str = str(tool_name or "")
     is_external = (
@@ -522,8 +552,12 @@ def check_active_skill_tool_allowed(
     tool_name: str,
     *,
     canonical_name: str | None = None,
+    runs: str | None = None,
 ) -> str | None:
-    """Return refusal reason when active skill ``allowed_tools`` blocks *tool_name*, else None."""
+    """Return refusal reason when active skill ``allowed_tools`` blocks *tool_name*, else None.
+
+    ``runs`` is the tool a call of this one runs; either on the list is enough.
+    """
     if not session_id:
         return None
     sid = str(session_id).strip()
@@ -539,7 +573,7 @@ def check_active_skill_tool_allowed(
     # Always allow loading another skill so the model can switch or clear skill scope.
     if raw == "skill" or can == "skill":
         return None
-    candidates = {raw, can} - {""}
+    candidates = {raw, can, str(runs or "").strip()} - {""}
     for cand in candidates:
         if cand in allowed:
             return None

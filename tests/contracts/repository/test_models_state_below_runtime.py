@@ -124,7 +124,7 @@ def test_the_scan_sees_function_local_relative_and_string_imports(tmp_path):
     sample.write_text(
         "import importlib\n"
         "def f():\n"
-        "    from openprogram.runtime.context.session_dag import nodes\n"
+        "    from openprogram.runtime.context.session_dag import render\n"
         "    from ...runtime.events import emit\n"
         "    from openprogram import runtime\n"
         "    import openprogram.runtime.agent\n"
@@ -138,9 +138,9 @@ def test_the_scan_sees_function_local_relative_and_string_imports(tmp_path):
 
     sample.write_text(
         "try:\n"
-        "    from openprogram.runtime.context.session_dag.nodes import Call\n"
+        "    from openprogram.runtime.context.session_dag.render import render_dag_messages\n"
         "except ImportError:\n"
-        "    Call = None\n",
+        "    render_dag_messages = None\n",
         encoding="utf-8",
     )
     assert len(_runtime_imports(sample, root=tmp_path, module_level_only=True)) == 1

@@ -10,6 +10,7 @@
 <tr><th scope="row"><code translate="no">Context</code></th><td>Session writer and branch, named content, providers, history selection (<code translate="no">None</code>, <code translate="no">"thread"</code>, <code translate="no">"chat"</code> or a callable)</td></tr>
 <tr><th scope="row"><code translate="no">ChatAgent</code></th><td>Conversation defaults; the production chat entry, through <code translate="no">Agent</code></td></tr>
 <tr><th scope="row">Shared turn runtime</th><td>Admission, model and tool execution, compression, streaming, persistence, finalization. <code translate="no">dispatcher</code> is an import alias for it.</td></tr>
+<tr><th scope="row"><code translate="no">NodeStore</code></th><td>All that <code translate="no">Agent</code> and <code translate="no">Context</code> ask of a stored session (<a href="../core-boundary.html#node-store">core boundary</a>)</td></tr>
 <tr><th scope="row">Execution control</th><td>Durable attempt ownership, pause, steering, checkpoint resume. No parallel job registry.</td></tr>
 </tbody>
 </table>
@@ -24,7 +25,8 @@
 <tr><th scope="row">Nested Agent</th><td>Keeps an independent graph</td></tr>
 <tr><th scope="row">Context content</th><td>Stays user content: never grants authority; permission, memory and sandbox limits still apply</td></tr>
 <tr><th scope="row">Tool timeout</th><td>A tool error; the parent turn continues</td></tr>
-<tr><th scope="row">User cancellation</th><td>Reaches all active work</td></tr>
+<tr><th scope="row">Tool call</th><td>Passes the same checks in a chat, a script and code the model wrote (<a href="../core-boundary.html#tool-call">a tool call</a>)</td></tr>
+<tr><th scope="row">User cancellation</th><td>Reaches all active work; the call ends with an exception, not with a partial answer</td></tr>
 <tr><th scope="row">Resume</th><td>Reuses persisted model context, repeats no user admission</td></tr>
 </tbody>
 </table>

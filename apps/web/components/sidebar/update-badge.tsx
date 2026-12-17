@@ -2,10 +2,10 @@
 
 /**
  * "New" beside the wordmark once a check found an update
- * (desktop/main/self-update/update-service.js). A check only finds it: the
- * menu offers Download update, and once that downloaded and checked it,
- * Restart to update (readyVersion). Nothing shows in the browser or when
- * there is no update.
+ * (desktop/main/self-update/update-service.js) that needs its owner: to
+ * download it, or, once that is done, to choose the moment for it
+ * (readyVersion). Nothing shows for an update that installs itself unnoticed,
+ * in the browser, or when there is no update.
  */
 import { useState } from "react";
 import * as DM from "@radix-ui/react-dropdown-menu";
@@ -39,12 +39,13 @@ export function UpdateBadge() {
   const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
   const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
   const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
-  const running = hasRunningTasks || hasBranchRuns || hasAppActive;
+  // An update that only brings new pages leaves what runs alone.
+  const running = (hasRunningTasks || hasBranchRuns || hasAppActive) && state?.restart !== "none";
   const readyVersion = state?.readyVersion;
   const found = state?.release?.status === "available" ? state.release.latestVersion : null;
   const version = readyVersion || found;
   const updates = bridge?.updates;
-  if (!version || !updates) return null;
+  if (!version || !updates || state?.quiet) return null;
   const install = updates.install;
   if (readyVersion && !install) return null;
   const installing = state?.status === "installing";

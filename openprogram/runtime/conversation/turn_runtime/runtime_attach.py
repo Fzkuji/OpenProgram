@@ -21,9 +21,11 @@ See docs/design/runtime/dispatcher-split.md.
 from __future__ import annotations
 
 import contextvars
+import copy
 import json
 import logging
 import os
+import threading
 import time
 
 from openprogram.runtime.conversation.turn_runtime.types import (
@@ -64,12 +66,18 @@ def _wrap_agentic_runtime_block(
     envelopes so live UIs fill the Execution DAG without a refresh.
     The code node written by Agent method is the canonical record.
     """
-    from openprogram.models.providers.types import AgentTool as _AgentTool
+    if getattr(agent_tool, "_permission_managed", False):
+        # The process below would start without ever asking it.
+        raise ValueError(f"approval belongs around the process of {agent_tool.name}, not inside it")
 
     orig_execute = agent_tool.execute
     tool_name = agent_tool.name
     _is_agent_method_tool = bool(getattr(agent_tool, "_is_agent_method", False))
     _run_in_worker = bool(getattr(agent_tool, "_run_in_worker", False))
+
+    def _gets_own_process() -> bool:
+        return (_is_agent_method_tool and not _run_in_worker
+                and os.environ.get("OPENPROGRAM_IN_AGENTIC_SUBPROCESS") != "1")
 
     async def _runtime_block_execute(call_id, args, cancel, on_update):
         from openprogram.runtime.conversation.turn_admission.turn_request_context import capture_original_owner_input
@@ -177,13 +185,9 @@ def _wrap_agentic_runtime_block(
         if _live_ctx is not None:
             _live_ctx.__enter__()
         try:
-            _in_subproc = os.environ.get(
-                "OPENPROGRAM_IN_AGENTIC_SUBPROCESS"
-            ) == "1"
-            if _is_agent_method_tool and not _run_in_worker and not _in_subproc:
-                # Route through a fork()'d subprocess so canonical
-                # execution cancellation's
-                # SIGKILL kills the tool in milliseconds. The child
+            if _gets_own_process():
+                # Route through a subprocess so a stop always ends the
+                # tool (``process_runner``). The child
                 # re-installs the wrapper itself and bridges events
                 # back, but to keep the runtime-block we already
                 # persisted above as the single source of truth, we
@@ -235,6 +239,16 @@ def _wrap_agentic_runtime_block(
                         "retryable": error.retryable,
                     }
                 work_dir = current_worktree_path()
+                # What stops this call and no other: a turn, or the code it
+                # runs, can have several Programs at work.
+                given_up = threading.Event()
+                from openprogram.runtime.tool_calls import identity
+                from openprogram.runtime.tool_calls.call import current_call
+                call_identity = identity.for_another_process()
+                made_as = current_call()
+                # Code cannot go on in its middle, so a pause waits for the
+                # end of what it runs, as it does for any other tool.
+                keeps_steps = made_as is None or not made_as.nested
 
                 def _run_subprocess():
                     from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
@@ -292,9 +306,12 @@ def _wrap_agentic_runtime_block(
                             # of inventing a ``forced_<random>`` and leaving
                             # us with two orphan placeholders for one call.
                             parent_call_id=call_id,
+                            call_identity=call_identity,
                             execution_id=execution_id,
                             attempt_id=owner_attempt_id,
                             generation=owner_generation,
+                            keeps_steps=keeps_steps,
+                            cancel_event=given_up,
                             authority=runtime_authority(
                                 req, f"agentic/{tool_name}"
                             ),
@@ -318,10 +335,19 @@ def _wrap_agentic_runtime_block(
                             release_bindings(captured_surface)
 
                 subprocess_started_at = time.time()
-                out = await loop.run_in_executor(
-                    None,
-                    contextvars.copy_context().run, _run_subprocess,
-                )
+                try:
+                    out = await loop.run_in_executor(
+                        None,
+                        contextvars.copy_context().run, _run_subprocess,
+                    )
+                except _asyncio.CancelledError:
+                    # Nothing waits for this call any more: the turn was
+                    # stopped, the call ran out of time, or the code that made
+                    # it has ended. The thread that waits for the process
+                    # ends it.
+                    from openprogram.runtime.execution.run_control.wakeups import set_and_fire
+                    set_and_fire(given_up)
+                    raise
                 if out.get("function_suspended"):
                     from openprogram.runtime.agent.durable_steps import FunctionSuspended
                     raise FunctionSuspended()
@@ -540,29 +566,8 @@ def _wrap_agentic_runtime_block(
         # tree from tree_update events. Refreshing loads from SessionStore.
         return result
 
-    wrapped = _AgentTool(
-        name=agent_tool.name,
-        description=agent_tool.description,
-        parameters=agent_tool.parameters,
-        label=getattr(agent_tool, "label", agent_tool.name) or agent_tool.name,
-        execute=_runtime_block_execute,
-    )
-    for _attr in (
-        "_is_agent_method", "_python_callable", "_method_options", "_dag_expose", "_defer", "_tier", "_program_owner", "_package_owner", "_run_in_worker", "_mcp_server",
-        "_runtime_implementation", "_requires_approval", "_accept_edits_safe",
-        "_permission_preflight", "_permission_managed", "_permission_visible",
-        "_permission_epoch_visible",
-    ):
-        # A frozen/slotted tool object rejects the copy; the wrapper just
-        # loses an optional marker attribute.
-        try:
-            setattr(wrapped, _attr, getattr(agent_tool, _attr, None))
-        except AttributeError:
-            _log.debug("could not copy %s onto tool wrapper", _attr)
-    manifest = getattr(agent_tool, "_interaction_manifest", None)
-    if callable(manifest):
-        try:
-            setattr(wrapped, "_interaction_manifest", manifest)
-        except AttributeError:
-            _log.debug("could not copy _interaction_manifest onto tool wrapper")
+    wrapped = copy.copy(agent_tool)
+    wrapped.execute = _runtime_block_execute
+    if _gets_own_process():
+        wrapped._holds_loop = False
     return wrapped

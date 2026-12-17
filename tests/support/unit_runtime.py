@@ -90,7 +90,8 @@ def reject_unit_background_threads(
         if replaced_thread_class:
             pytest.fail("unit test replaced process-global threading.Thread")
         if leaked_pools:
-            pytest.fail("unit test left a production thread pool open")
+            names = ", ".join(sorted({pool._thread_name_prefix for pool in leaked_pools}))
+            pytest.fail(f"unit test left a production thread pool open: {names}")
         if leaked_threads:
             names = ", ".join(thread.name for thread in leaked_threads)
             pytest.fail(f"unit test left production threads running: {names}")

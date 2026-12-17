@@ -20,8 +20,8 @@ _log = logging.getLogger(__name__)
 _HEAD_SHA: str | None = None
 
 
-def _read_revision() -> str:
-    """The source identity on disk now, or empty without evidence."""
+def _read_revision(package: Path | None = None) -> str:
+    """The source identity of ``package`` (by default this one) on disk now, or empty without evidence."""
     try:
         import openprogram
         root = Path(openprogram.__file__).resolve().parents[1]
@@ -31,7 +31,7 @@ def _read_revision() -> str:
                 capture_output=True, text=True, timeout=5,
             )
             return res.stdout.strip() if res.returncode == 0 else ""
-        marker = Path(openprogram.__file__).resolve().parent / "_build_revision.txt"
+        marker = (package or Path(openprogram.__file__).resolve().parent) / "_build_revision.txt"
         if marker.is_file() and not marker.is_symlink() and marker.stat().st_size < 128:
             revision = marker.read_text(encoding="ascii").strip()
             if re.fullmatch(r"[0-9a-f]{40}(?:-dirty)?", revision):
@@ -51,30 +51,38 @@ def _head_sha() -> str:
 
 
 def _installed_revision() -> str:
-    """Identity of the installed files, which a hot swap changes in place.
+    """Identity of the files being served, which a version taken over while running changes.
 
-    Requests read the Web export, docs and terminal UI from disk, so after a
-    hot swap this, not the startup revision, names what users are served.
+    Requests read the Web export, docs and terminal UI from disk, so this, not
+    the startup revision, names what users are served.
     """
     import openprogram
+    from openprogram.host._platform import served_version
+
     root = Path(openprogram.__file__).resolve().parents[1]
-    return _head_sha() if (root / ".git").exists() else _read_revision()
+    if (root / ".git").exists():
+        return _head_sha()
+    return _read_revision(served_version.package_dir() if served_version.earlier() else None)
 
 
-@functools.cache
-def _product_version() -> str:
-    """The release this worker loaded; a running worker never changes it."""
+def _runtime_version() -> str | None:
+    """The sealed version this worker serves, when it runs from one."""
+    from openprogram.host._platform import served_version
+
+    runtime = served_version.serving()
+    return runtime.version if runtime is not None else None
+
+
+@functools.lru_cache(maxsize=1)
+def _release_of(_version: str | None) -> str:
     from openprogram.operations.self_update.github_release.availability import current_version
 
     return current_version()
 
 
-def _runtime_version() -> str | None:
-    """The sealed version this worker runs from, when it runs from one."""
-    from openprogram.host._platform.runtime_layout import current_runtime
-
-    runtime = current_runtime()
-    return runtime.version if runtime is not None else None
+def _product_version() -> str:
+    """The release being served; it changes only when a version is taken over."""
+    return _release_of(_runtime_version())
 
 
 def _subsystems() -> dict:

@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import tarfile
 import time
-from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI
@@ -32,6 +31,7 @@ from openprogram.interfaces.server.routes.execution import (
 from openprogram.operations.sandbox_manager import get_sandbox_manager, reset_sandbox_manager
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
 from openprogram.operations.worker.fleet import WorkerRegistry
+from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent
 from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.runner import PTCIsolationError, run_ptc_code
 from openprogram.state.abac_policy import reset_abac_policy_engine
@@ -411,17 +411,11 @@ def test_ptc_hardened_os_sandbox_isolation_and_fail_closed(
     monkeypatch.setenv("OPENPROGRAM_PTC_TIMEOUT", "10")
     escape_file = Path("/tmp") / f"op_ptc_escape_{time.time_ns()}.txt"
 
-    class _EchoTool:
-        name = "echo"
+    async def _echo(_call_id: str, args: dict[str, Any], _signal: Any = None, _on_update: Any = None):
+        return AgentToolResult(content=[TextContent(text=str(args.get("msg", "")))], details={})
 
-        async def execute(self, call_id: str, args: dict[str, Any], _signal: Any = None, _on_update: Any = None):
-            return SimpleNamespace(
-                content=[SimpleNamespace(text=str(args.get("msg", "")))],
-                is_error=False,
-                details={},
-            )
-
-    broker = PTCToolBroker({"echo": _EchoTool()}, allow_unscoped=True)
+    echo = AgentTool(name="echo", label="echo", description="echo", parameters={}, execute=_echo)
+    broker = PTCToolBroker({"echo": echo}, allow_unscoped=True)
     try:
         code = (
             "import json, socket\n"

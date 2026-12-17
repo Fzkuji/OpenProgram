@@ -23,6 +23,7 @@ What this catches that test_dispatcher_integration.py doesn't:
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from pathlib import Path
@@ -439,6 +440,61 @@ def test_tool_use_event_runs_tool_and_emits_result(
     assert tool_use[0]["data"]["event"]["tool"] == "probe"
     assert len(tool_result) == 1
     assert "PROBE:hi" in tool_result[0]["data"]["event"]["result"]
+
+
+def test_code_the_model_writes_calls_the_tools_of_its_turn(
+    tmp_db: SessionDB, captured, collector, fresh_registry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole way: the model calls ``ptc_execute``, the code calls tools, the model reads what it returns.
+
+    A call that would ask the user does not run, and a tool the Agent does
+    not have is unknown to the code.
+    """
+    from openprogram.programs.tools.code.ptc_execute import ptc_execute
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    ran: list[str] = []
+
+    @function(name="probe", description="Echo")
+    def probe(text: str) -> str:
+        """Echo."""
+        ran.append(f"probe {text}")
+        return f"PROBE:{text}"
+
+    @function(name="held", description="Asks first")
+    def held(text: str) -> str:
+        """Asks first."""
+        ran.append(f"held {text}")
+        return text
+
+    @function(name="elsewhere", description="Another Agent's")
+    def elsewhere(text: str) -> str:
+        """Another Agent's."""
+        ran.append(f"elsewhere {text}")
+        return text
+
+    R._registry["ptc_execute"] = ptc_execute
+    monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules",
+                        lambda *_args, **_kwargs: PermissionRules(ask=["held"]))
+    monkeypatch.setattr(D, "_load_agent_profile", _stub_profile_with_tools(["probe", "held", "ptc_execute"]))
+    stream = make_two_phase_stream("call-1", "ptc_execute", {"code": (
+        "answers = await tools.batch([(name, {'text': 'hi'}) for name in ('probe', 'held', 'elsewhere')])\n"
+        "return [answer.get('text') or answer['error'] for answer in answers]"
+    )}, final_text="done")
+
+    with patch.object(D, "_run_loop_blocking", _patched_run_loop(stream)):
+        result = D.process_user_turn(
+            _owner_turn(session_id="c1", user_text="run code", agent_id="main",
+                        source="tui", permission_mode="bypass"),
+            on_event=collector,
+        )
+
+    assert result.failed is False and result.final_text == "done"
+    [answer] = [e["data"]["event"]["result"] for e in captured
+                if e["type"] == "chat_response" and e["data"].get("event", {}).get("type") == "tool_result"]
+    assert json.loads(answer)["return_value"] == ["PROBE:hi", "PTC_PERMISSION_RULE_ASK", "unknown_tool"]
+    assert ran == ["probe hi"]
 
 
 # ---------------------------------------------------------------------------
@@ -953,10 +1009,12 @@ def test_dispatcher_does_not_release_when_finished_status_is_not_durable(
 # Test 5: tool sees cancel_event when caller cancels
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("called_by", ["the model", "code"])
 def test_cancel_propagates_to_tool(
     tmp_db: SessionDB, captured, collector, fresh_registry,
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, called_by: str,
 ) -> None:
+    from openprogram.programs.tools.code.ptc_execute import ptc_execute
     from openprogram.runtime.agent.loop import lifecycle
     from openprogram.runtime.conversation.turn_runtime import loop_runner
     from openprogram.runtime.execution.run_control.wakeups import set_and_fire
@@ -990,9 +1048,11 @@ def test_cancel_propagates_to_tool(
         finished.set()
         return "finished"
 
+    R._registry["ptc_execute"] = ptc_execute
     monkeypatch.setattr(D, "_load_agent_profile",
-                        _stub_profile_with_tools(["slowprobe"]))
-    stream = make_two_phase_stream("c-s", "slowprobe", {})
+                        _stub_profile_with_tools(["slowprobe", "ptc_execute"]))
+    stream = (make_two_phase_stream("c-s", "slowprobe", {}) if called_by == "the model" else
+              make_two_phase_stream("c-s", "ptc_execute", {"code": "return await tools.call('slowprobe')"}))
 
     cancel_flag = threading.Event()
 

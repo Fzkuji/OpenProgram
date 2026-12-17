@@ -1,19 +1,24 @@
 """Building sealed versions from a real Git repository with stubbed build steps."""
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 import pytest
 
 from openprogram.operations.self_update.versions import build as builder
+from openprogram.host._platform import filesystem
 from openprogram.host._platform import runtime_layout as paths
-from openprogram.operations.self_update.versions import pointer, store
+from openprogram.operations.self_update.versions import pointer, retention, sharing, store
 from openprogram.host._platform.runtime_layout import Layout
 from scripts.docs_site import generate_reference
 from tests.support.sealed_versions import REPOSITORY
@@ -43,7 +48,8 @@ printf '#!/bin/sh\\necho "npm $*" >> "$OPENPROGRAM_TEST_LOG"\\nmkdir -p node_mod
 chmod +x "$dest/bin/npm"
 cat > "$dest/bin/verify-product-runtime.py" <<'PY'
 import os, pathlib, sys
-pathlib.Path(os.environ["OPENPROGRAM_TEST_LOG"]).open("a").write("verify " + " ".join(sys.argv[1:]) + " prefix=" + sys.prefix + "\\n")
+found = " sidecar" * pathlib.Path(sys.argv[1], "bin/openprogram-tailnet").exists()
+pathlib.Path(os.environ["OPENPROGRAM_TEST_LOG"]).open("a").write("verify " + " ".join(sys.argv[1:]) + " prefix=" + sys.prefix + found + "\\n")
 sys.exit(int(pathlib.Path(sys.argv[1], "fail-verify").exists() or os.environ.get("FAIL_VERIFY", "0")))
 PY
 """
@@ -213,6 +219,150 @@ def test_a_python_only_change_reuses_base_and_bundle(layout, repo, log):
     assert venv_run(layout, first.version, "import openprogram.module as x; print(x.number)").stdout.strip() == "1"
 
 
+def _bytecode(result, module):
+    cache = paths.site_packages(result.path, result.base) / "openprogram/__pycache__"
+    return next(cache.glob(f"{module}.*.pyc"))
+
+
+def _own_files(result):
+    """The files of a second version that a change to ``module.py`` cannot leave as they were."""
+    site = paths.site_packages(result.path, result.base)
+    return {path.relative_to(result.path).as_posix() for path in (
+        result.path / "venv/pyvenv.cfg", site / "openprogram/_build_revision.txt",
+        site / "openprogram/module.py", _bytecode(result, "module"),
+    )}
+
+
+def _private_bytes(path):
+    """The disk space no other file shares, which is what APFS would free with ``path``."""
+    class Request(ctypes.Structure):
+        _fields_ = [("count", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
+                    *((name, ctypes.c_uint32) for name in ("common", "volume", "directory", "file", "fork"))]
+
+    libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
+    answer = ctypes.create_string_buffer(64)
+    # ATTR_CMNEXT_PRIVATESIZE, with FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED.
+    failed = libc.getattrlist(os.fsencode(path), ctypes.byref(Request(5, 0, 0, 0, 0, 0, 0x8)), answer, 64, 0x21)
+    assert not failed, os.strerror(ctypes.get_errno())
+    return struct.unpack_from("<Iq", answer.raw)[1]
+
+
+def test_an_unchanged_module_has_the_same_bytecode_in_every_version(layout, repo, log):
+    commit_change(repo, "openprogram/fails.py", "def fail():\n    raise ValueError('here')\n")
+    first = build(layout, repo)
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    second = build(layout, repo, update="u2", parent=first.version)
+    assert _bytecode(first, "fails").read_bytes() == _bytecode(second, "fails").read_bytes()
+    assert _bytecode(first, "module").read_bytes() != _bytecode(second, "module").read_bytes()
+    for result in (first, second):
+        source = paths.site_packages(result.path, result.base) / "openprogram/fails.py"
+        done = venv_run(layout, result.version, "import openprogram.fails as x; x.fail()")
+        assert f'File "{source}", line 2, in fail' in done.stderr, "tracebacks must name the final path"
+
+
+def test_a_second_version_shares_every_file_that_did_not_change(layout, repo, log, monkeypatch):
+    def clone(source, target):  # Stands in for a filesystem with clones.
+        shutil.copy2(source, target)
+        return True
+
+    shared = []
+    share_files = sharing.share_files
+    monkeypatch.setattr(filesystem, "clone_file", clone)
+    monkeypatch.setattr(sharing, "share_files", lambda *arguments: shared.append(share_files(*arguments)))
+    first = build(layout, repo)
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    second = build(layout, repo, update="u2", parent=first.version)
+    assert shared[0] == []
+    with_content = {name for name in store.iter_files(second.path)
+                    if (second.path / name).lstat().st_size and not (second.path / name).is_symlink()}
+    assert with_content - set(shared[1]) == _own_files(second)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks APFS what each file shares")
+def test_a_second_version_takes_disk_space_only_for_what_changed(layout, repo, log, tmp_path):
+    (tmp_path / "probe").write_bytes(b"probe")
+    if not filesystem.clone_file(tmp_path / "probe", tmp_path / "probe-clone"):
+        pytest.skip("the temporary folder's filesystem has no clones")
+    commit_change(repo, "openprogram/data.txt", random.Random(1).randbytes(300_000).hex())
+    first = build(layout, repo)
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    second = build(layout, repo, update="u2", parent=first.version)
+    private = {name: _private_bytes(second.path / name) for name in store.iter_files(second.path)
+               if not (second.path / name).is_symlink()}
+    assert {name for name, size in private.items() if size} == _own_files(second)
+    restore_zip = second.path / store.PRISTINE_FILE
+    assert _private_bytes(restore_zip) < 60_000 < 300_000 < restore_zip.stat().st_size
+
+
+def test_without_clones_every_version_is_a_whole_copy(layout, repo, log, monkeypatch):
+    run = subprocess.run
+
+    def refuse_to_clone(command, **options):
+        if command[0] != "cp":
+            return run(command, **options)
+        Path(command[-1]).mkdir()
+        (Path(command[-1]) / "partial").write_text("left by the failed cp")
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(filesystem, "clone_file", lambda _source, _target: False)
+    monkeypatch.setattr(builder.subprocess, "run", refuse_to_clone)
+    first = build(layout, repo)
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    second = build(layout, repo, update="u2", parent=first.version)
+    assert not second.frontend_rebuilt
+    bundles = [paths.frontend_bundle(paths.site_packages(result.path, result.base)) for result in (first, second)]
+    assert store.bundle_digest(bundles[0]) == store.bundle_digest(bundles[1])
+    for result, number in ((first, "1"), (second, "2")):
+        assert store.changed_files(result.path, result.base) == []
+        done = venv_run(layout, result.version, "import openprogram.module as x; print(x.number)")
+        assert done.stdout.strip() == number, done.stderr
+
+
+def test_the_versions_on_one_base_share_its_sidecar(layout, repo, log, tmp_path, monkeypatch):
+    """An App brings a version with its own and a base without; the first build from there moves it to the base."""
+    go = tmp_path / "gobin/go"
+    go.parent.mkdir()
+    go.write_text("#!/bin/sh\n")
+    go.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{go.parent}:{os.environ['PATH']}")
+    commit_change(repo, "scripts/release/build-tailnet.py", (
+        "import os, pathlib\n"
+        "open(os.environ['OPENPROGRAM_TEST_LOG'], 'a').write('go build\\n')\n"
+        "out = pathlib.Path(__file__).resolve().parents[2] / 'apps/tailnet/dist/here/openprogram-tailnet'\n"
+        "out.parent.mkdir(parents=True)\n"
+        "out.write_text('the sidecar')\n"
+    ))
+    (repo / ".gitignore").write_text((repo / ".gitignore").read_text() + "apps/tailnet/dist/\n")
+    lookup = "openprogram/host/security/remote_access.py"
+    commit_change(repo, lookup, "base = running_base()\n")
+
+    def sidecars(result):
+        """Where the version finds one; what is sealed has to say the same."""
+        own, shared = result.path / "bin/openprogram-tailnet", layout.base(result.base) / "bin/openprogram-tailnet"
+        with zipfile.ZipFile(result.path / store.PRISTINE_FILE) as archive:
+            listed = {"bin/openprogram-tailnet" in names
+                      for names in (store.read_files_tsv(result.path), archive.namelist())}
+        assert listed == {own.is_file()}
+        assert {path.read_text() for path in (own, shared) if path.is_file()} == {"the sidecar"}
+        return {name for name, path in (("version", own), ("base", shared)) if path.is_file()}
+
+    seed = build(layout, repo)
+    assert sidecars(seed) == {"version"}
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    second = build(layout, repo, update="u2", parent=seed.version)
+    assert second.base == seed.base and sidecars(second) == {"base"}
+    assert not (second.path / "bin").exists()
+    commit_change(repo, "uv.lock", "lock two\n")
+    third = build(layout, repo, update="u3", parent=second.version)
+    assert third.new_base and sidecars(third) == {"base"}
+    # The check refuses a file that needs a newer macOS than the product, and the Go at hand may have made one.
+    assert not any(line.startswith("verify ") and "sidecar" in line for line in log.read_text().splitlines())
+    commit_change(repo, lookup, "only_beside_the_venv = True\n")
+    older = build(layout, repo, update="u4", parent=third.version)
+    assert sidecars(older) == {"version", "base"}
+    assert log.read_text().count("go build") == 1
+
+
 def test_a_desktop_only_change_clones_the_bundle(layout, repo, log):
     first = build(layout, repo)
     commit_change(repo, "apps/desktop/main.js", "// new\n")
@@ -266,6 +416,29 @@ def test_the_toolchain_is_fetched_once_per_lock_and_moved_out_of_the_worktree(la
     commit_change(repo, "package-lock.json", '{"changed": true}\n')
     build(layout, repo, update="u3", parent=first.version)
     assert log.read_text().count("npm ci") == 1
+
+
+def test_a_build_marks_what_it_used_so_that_retention_removes_only_the_rest(layout, repo, log):
+    first = build(layout, repo)
+    old_lock = next(p for p in layout.toolchain.iterdir() if p.name not in ("build-home", "cache"))
+    folders = {name: layout.toolchain / name for name in (old_lock.name, "cache/npm", "cache/uv")}
+
+    def unused_after(path, content, update, parent):
+        for folder in folders.values():
+            folder.mkdir(parents=True, exist_ok=True)
+            os.utime(folder, (0, 0))
+        commit_change(repo, path, content)
+        result = build(layout, repo, update=update, parent=parent)
+        return result.version, {name for name in folders if name in retention.idle_toolchain(layout)}
+
+    version, unused = unused_after("openprogram/module.py", "number = 2\n", "u2", first.version)
+    assert unused == set(folders)
+    version, unused = unused_after("apps/web/page.tsx", "// 2\n", "u3", version)
+    assert unused == {"cache/uv"}
+    version, unused = unused_after("uv.lock", "lock two\n", "u4", version)
+    assert unused == set(), "a new base comes with a new bundle"
+    version, unused = unused_after("package-lock.json", '{"changed": true}\n', "u5", version)
+    assert unused == {old_lock.name, "cache/uv"}
 
 
 def test_a_changed_lock_builds_a_new_base_cloned_from_the_current(layout, repo, log):

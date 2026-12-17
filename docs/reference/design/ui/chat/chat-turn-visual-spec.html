@@ -278,8 +278,8 @@
 <thead><tr><th scope="col">Scope</th><th scope="col">Source</th><th scope="col">Contains</th><th scope="col">Undo</th></tr></thead>
 <tbody>
 <tr><th scope="row">This turn</th><td>Mutation journal of the turn</td><td>Primary change set; linked child sets grouped by actual producer</td><td>When every record is recoverable and unchanged since</td></tr>
-<tr><th scope="row">Unstaged</th><td>Git working tree against the index, and <code translate="no">ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, untracked files included, respecting <code translate="no">.gitignore</code>; a project outside Git is named as that</td><td>None; Stage</td></tr>
-<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in the project's folder staged for the next commit</td><td>None; Unstage</td></tr>
+<tr><th scope="row">Unstaged</th><td>Git working tree against the index, and <code translate="no">ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, or <a href="../workspace/review-pane.html#working-folders">the working folder it was opened on</a>, untracked files included, respecting <code translate="no">.gitignore</code>; a folder outside Git is named as that</td><td>None; Stage</td></tr>
+<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in that folder staged for the next commit</td><td>None; Unstage</td></tr>
 <tr><th scope="row">Branch</th><td>Mutation projection of the active lineage</td><td>Completed turns and explicit reverts, restores and reapplies; no sibling branches, ordinary Bash or external writes</td><td>From a specific turn or checkpoint only</td></tr>
 </tbody>
 </table>
@@ -381,7 +381,7 @@
 <tr><th scope="row">Rows</th><td>The server owns every row. A read draws a window, numbered <code translate="no">transcript_update</code> changes keep it current, and text frames add text to a block by offset. One reducer, <code translate="no">apply-transcript-update.ts</code>, applies all three, so a row drawn live is the row a reload draws.</td></tr>
 <tr><th scope="row">Local rows</th><td>The browser adds only what the server has not named yet. A pending send, a function placeholder or a notice is a typed local row, and goes when a read or update names its <code translate="no">clientRequestId</code>.</td></tr>
 <tr><th scope="row">Fields ahead of the server</th><td>A field shown ahead of the server (Stop, a version switch, a chapter pin, a file undo, a goal result) is an overlay that ends on a stated event and never changes the row under it.</td></tr>
-<tr><th scope="row">Execution trees</th><td>Execution trees supplement the owning reply: a model-issued function's tree is an item of the reply's <code translate="no">callRoots</code>, a function run's tree a field of its row. A tree or frame for a row the view does not hold creates nothing.</td></tr>
+<tr><th scope="row">Execution trees</th><td>Execution trees supplement the owning reply: a model-issued function's tree is an item of the reply's <code translate="no">callRoots</code>, a function run's tree a field of its row. Each call is drawn once, and a Program that code ran stands under the code's step. A tree or frame for a row the view does not hold creates nothing.</td></tr>
 <tr><th scope="row">Missed update</th><td>A missed update or a lost text frame makes the view read once at its anchor. A read during a stream neither loops nor shortens the reply, because the server parks that view's frames until the read's reply has gone. A branch move or structural change reads again.</td></tr>
 <tr><th scope="row">Execution roots</th><td>Each execution root keeps its persisted path. Repeated calls stay distinct; a root is consumed once across text-separated groups. A completed function stays in its summary; direct runs stay standalone.</td></tr>
 </tbody>

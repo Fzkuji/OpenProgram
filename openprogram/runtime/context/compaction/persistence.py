@@ -102,7 +102,7 @@ def rendered_history(db, session_id: str,
     get_nodes = getattr(db, "get_nodes", None)
     if get_nodes is None:
         return branch
-    from openprogram.runtime.context.session_dag.nodes import active_summary_for_chain, summary_covers_ids
+    from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
     try:
         row = getattr(db, "get_session", lambda _sid: None)(session_id)
         retracted = (row if isinstance(row, dict) else {}).get("rewind_hidden_nodes") or ()

@@ -47,6 +47,34 @@
 </tbody>
 </table>
 
+<h2 id="identical-rebuilds">Identical rebuilds</h2>
+<p>One commit builds to the same export in any folder. Updates and locally built versions share files by content, so a file that changed for no reason would be downloaded and stored again.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">What varied</th><th scope="col">What it depends on</th></tr></thead>
+<tbody>
+<tr><th scope="row">Module numbers</th><td>The module's path in the repository (<code translate="no">apps/web/scripts/runtime/stable-module-ids.mjs</code>). Next passes a page's files to its entry module as an encoded query with absolute paths, which webpack does not make relative; its own numbers would follow the checkout's folder. Numbers come from a range of ten million, so a new module rarely takes the number of another.</td></tr>
+<tr><th scope="row">Build id</th><td>A hash of <code translate="no">_next/static/</code>, put in place of Next's random id after the export (<code translate="no">name-build-by-content.mjs</code> in the same folder). It is the name of one folder there and part of every page and payload. If Next stops writing it where the step looks, the build fails.</td></tr>
+<tr><th scope="row">Source maps</th><td>Still vary: they hold absolute paths and random names PostCSS gives to styles without a file. They stay in <code translate="no">out-maps/</code>, outside every package.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">How a page learns of a new build</th><th scope="col">Needs</th></tr></thead>
+<tbody>
+<tr><th scope="row">Next's router</th><td>The build id. A payload with another id than the running page makes it load the document in full, since the page's chunks may not fit. Any changed script, style or font changes the id; text in one page's payload alone does not.</td></tr>
+<tr><th scope="row">Worker</th><td>Not the id. <code translate="no">frontend.export_id</code> is the hash of <code translate="no">chat.html</code>, sent on every WebSocket connect and when an update replaces the export. A page with another value changes over at a <a href="../distribution/automatic-updates.html#tiers">calm moment</a>; until then the worker serves it the scripts of its own version (<code translate="no">apps/web/lib/net/ws/frontend-reload.ts</code>).</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">Built again, in another folder, after</th><th scope="col">Scripts changed</th><th scope="col">Pages changed</th><th scope="col">Size (zstd 19)</th></tr></thead>
+<tbody>
+<tr><th scope="row">No change</th><td>0</td><td>0</td><td>0</td></tr>
+<tr><th scope="row">A word on the Agents page</th><td>1</td><td>253</td><td>3.87 MB (0.92 MB)</td></tr>
+<tr><th scope="row">A word in the composer</th><td>2</td><td>253</td><td>3.81 MB (0.91 MB)</td></tr>
+<tr><th scope="row">A line in <code translate="no">lib/utils.ts</code></th><td>16</td><td>253</td><td>4.71 MB (1.19 MB)</td></tr>
+</tbody>
+</table>
+<p class="note">Pages are the <code translate="no">.html</code> and <code translate="no">.txt</code> files that carry the id. With Next's id and webpack's numbers the same four builds change 47 to 50 scripts and 5.75 to 6.00 MB (1.54 to 1.60 MB).</p>
+
 <h2 id="process">Process and port</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
@@ -89,4 +117,4 @@
 <p class="note">Authority: <a href="../distribution/installation-packaging.html">Installation, packaging, release, and upgrade</a>.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
-<p>Implemented in the current runner and frontend mount. Desktop supervision and distribution status live in the page linked above.</p>
+<p>Implemented in the current runner and frontend mount. Not implemented: the Worker filling in the build id as it serves a page. The files would then not carry it, and a changed word on the Agents page would change 4 pages instead of 253 (0.09 MB compressed in all). Desktop supervision and distribution status live in the page linked above.</p>

@@ -9,7 +9,10 @@ Modules:
                            process-wide ``default_store()`` singleton.
   * ``session_log``      — SessionLog: one session's append-only records.
   * ``memory_index``     — SessionMemoryIndex: in-memory DAG index.
-  * ``session_node_writer``  — by-node DAG writes onto one session.
+  * ``node_store``       — NodeStore: what Agent and Context may ask of one
+                           session's nodes.
+  * ``session_node_writer``  — SessionNodeWriter: the NodeStore over a
+                           session's log.
   * ``_msg_adapter``     — message-dict ⇄ Call-node translation.
   * ``search``           — cross-session message search (ripgrep).
 
@@ -18,6 +21,7 @@ Importable straight from this sub-package, e.g.
 """
 from .files.session_log import SessionLog
 from .memory_index import SessionMemoryIndex
+from .node_store import NodeStore
 from .session_node_writer import SessionNodeWriter
 # Provenance read-layer — the LLM-free seam memory maps from (cheap to
 # import: only pulls in the node schema, already loaded by memory_index).
@@ -43,6 +47,7 @@ def __getattr__(name):
 
 
 __all__ = [
+    "NodeStore",
     "SessionLog",
     "SessionMemoryIndex",
     "SessionNodeWriter",

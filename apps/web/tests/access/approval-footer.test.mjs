@@ -121,6 +121,9 @@ test("the Worker's tool approval wording is shown in the reader's language", asy
     assert.match(host.textContent, /Run this command\?/);
     assert.doesNotMatch(host.textContent, /允许执行/);
   });
+  await mounted({ ...decision, prompt: "允许执行 report？", tool: "program", args: { program: "report" } }, async ({ host }) => {
+    assert.match(host.textContent, /Run report\?/);
+  });
   await mounted({ ...decision, prompt: "允许执行 agent？", tool: "agent", args: { description: "Scout" } }, async ({ host }) => {
     assert.match(host.textContent, /Run agent\?/);
   });

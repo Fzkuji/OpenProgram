@@ -258,6 +258,8 @@ def load_layer(layout: Layout, transport: Transport, name: str, ref: LayerRef) -
 
     def fetch(wanted: dict[str, Location]) -> dict[str, bytes]:
         _fetch_objects(layout, transport, wanted)
+        damaged = {digest: where for digest, where in wanted.items() if store.drop_damaged(digest)}
+        _fetch_objects(layout, transport, damaged)
         return {digest: store.read(digest) for digest in wanted}
 
     return objects.read_layer(name, ref.manifest, ref.where, fetch)
@@ -443,6 +445,9 @@ def download(
     files = update.files()
     if on_progress is not None and update.local:
         on_progress("checking", 0, 0)
+    for digest, (layer, entry) in files.items():
+        if store.drop_damaged(digest):
+            update.missing.update(layer.wanted(entry, store.has))
     for digest, local in list(update.local.items()):
         layer, entry = files[digest]
         if (entry.size == _size(local) and store.adopt(digest, local) is not None) or store.has(digest):

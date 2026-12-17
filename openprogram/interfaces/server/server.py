@@ -47,7 +47,8 @@ _ws_connections: list[Any] = []
 _ws_lock = threading.Lock()
 _loop: Optional[asyncio.AbstractEventLoop] = None
 
-# Module load timestamp — used by /healthz uptime calc.
+# Module load timestamp — used by /healthz uptime calc and by the startup
+# pass over what the previous worker left running.
 _SERVER_START_TIME = time.time()
 
 
@@ -774,6 +775,8 @@ def create_app(*, owner_auth=None, port: int = 18100):
         except Exception:
             logger.debug("mesh relay RPC startup pump skipped", exc_info=True)
 
+    bus_subscriptions: list[Any] = []
+
     async def _subscribe_event_bus():
         """webui 降级为总线订阅者（framework-evolution.md 步 4）。
 
@@ -804,7 +807,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     # source.
                     logger.debug("ws.frame forward failed", exc_info=True)
 
-            bus.subscribe(_forward, types={WS_FRAME_EVENT})
+            bus_subscriptions.append(bus.subscribe(_forward, types={WS_FRAME_EVENT}))
             # Web Push to the owner's phones: a conversation that needs them,
             # has a reply ready or stopped with an error.
             from openprogram.interfaces.server import web_push
@@ -815,7 +818,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 except Exception:
                     logger.debug("web push hook failed", exc_info=True)
 
-            bus.subscribe(_push, types={WS_FRAME_EVENT})
+            bus_subscriptions.append(bus.subscribe(_push, types={WS_FRAME_EVENT}))
         except Exception as e:  # noqa: BLE001
             _log(f"[startup] event-bus WS forwarder failed: {e}")
         try:
@@ -831,7 +834,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         was killed mid-run) to 'error'. See webui/_exec_dag.py."""
         def _run_legacy_recovery() -> None:
             try:
-                n = reconcile_interrupted_runs()
+                n = reconcile_interrupted_runs(left_before=_SERVER_START_TIME)
                 if n:
                     _log(f"[startup] reconciled {n} interrupted run node(s)")
             except Exception as e:  # noqa: BLE001
@@ -1112,7 +1115,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
             logger.debug("distributed wait bridge shutdown skipped", exc_info=True)
         _app_loop_ref[0] = None
 
+    async def _unsubscribe_event_bus():
+        # A server started again in this process would send every frame twice.
+        from openprogram.runtime.events.event_log import stop_async_writer
+
+        while bus_subscriptions:
+            bus_subscriptions.pop()()
+        await asyncio.to_thread(stop_async_writer, 1.0)
+
     _SHUTDOWN = (
+        _unsubscribe_event_bus,
         _stop_mcp_servers,
         _stop_execution_event_effects,
         _release_embedded_windows,

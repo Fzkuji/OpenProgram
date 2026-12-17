@@ -60,11 +60,11 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _ask(handler, **cmd):
+def _ask(handler, _ws=None, **cmd):
     """What the Review pane gets back for one request of the conversation "session"."""
-    ws = FakeWS()
+    ws = _ws or FakeWS()
     _run(handler(ws, {"session_id": "session", "idempotency_key": uuid.uuid4().hex, **cmd}))
-    return ws.sent[0]["data"]
+    return ws.sent[-1]["data"]
 
 
 def _hunks(diff: str) -> list[dict]:
@@ -1094,6 +1094,112 @@ def test_a_project_inside_its_repository_shows_and_stages_its_own_folder(store, 
     assert _staged_names(repository) == set()
 
 
+def _limited_ws():
+    """The connection of an API key that may chat and no more."""
+    ws = FakeWS()
+    ws.scope = {"state": {"authority": {
+        "speaker_kind": "api_key", "authority_tier": "paired", "scopes": ["chat:read", "chat:write"],
+    }}}
+    return ws
+
+
+def _beside_the_project(store, tmp_path, monkeypatch):
+    """The conversation works in its project, which has the change mine.py,
+    and in "library" beside it, which has the two of ``_stage_repo``."""
+    from openprogram.runtime.conversation.session_settings.session_config import save_session_run_config
+
+    _seed(store, "session", "a1")
+    folder, target = _stage_repo(tmp_path, monkeypatch, "library")
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / "mine.py").write_text("mine\n", encoding="utf-8")
+    _use_as_project(tmp_path, monkeypatch, project)
+    save_session_run_config("session", additional_working_dirs=[str(folder)])
+    return folder, target
+
+
+def test_a_folder_beside_the_project_is_reviewed_like_the_project(store, tmp_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.turn_files import agent_review
+    from openprogram.interfaces.server.websocket_actions.turn_files.history import _review_agent
+
+    folder, target = _beside_the_project(store, tmp_path, monkeypatch)
+    assert [row["rel"] for row in _ask(tf.handle_review_scope, scope="unstaged")["files"]] == ["mine.py"]
+
+    def shown(scope):
+        listed = _ask(tf.handle_review_scope, scope=scope, folder=str(folder))
+        assert (listed["status"], listed["folder"], listed["staging"]) == ("ready", str(folder), True), listed
+        assert [(row["path"], row["rel"]) for row in listed["files"]] == [(str(target), "tracked.py")]
+        request = {"scope": scope, "folder": str(folder), "path": str(target), "snapshot_id": listed["snapshot_id"]}
+        diff = _ask(tf.handle_review_file_diff, **request)
+        assert diff["folder"] == str(folder)
+        return request, _hunks(diff["diff"])
+
+    request, blocks = shown("unstaged")
+    # What was listed for one folder opens nothing in another.
+    assert _ask(tf.handle_review_file_diff, **{**request, "folder": ""})["error_code"] == "STALE_SNAPSHOT"
+
+    async def review(_session_id, _context):
+        return {"findings": [{"path": "tracked.py", "line": 2, "severity": "low", "body": "Why?"}]}
+
+    monkeypatch.setattr(agent_review, "run_agent_review", review)
+    assert [finding["path"] for finding in _ask(_review_agent, **request)["findings"]] == ["tracked.py"]
+
+    assert _ask(tf.handle_review_stage, **request, hunk=blocks[0])["status"] == "ready"
+    index = _index_text(folder).splitlines()
+    assert (index[1], index[17]) == ("first change", "line 18")
+    request, blocks = shown("staged")
+    assert _ask(tf.handle_review_stage, **request, hunk=blocks[0])["status"] == "ready"
+    assert _staged_names(folder) == set()
+
+    request, blocks = shown("unstaged")
+    assert _ask(tf.handle_review_revert_hunk, **request, hunk=blocks[1])["status"] == "ready"
+    restored = target.read_text(encoding="utf-8").splitlines()
+    assert (restored[1], restored[17]) == ("first change", "line 18")
+
+
+def test_only_the_folders_of_the_conversation_are_reviewed(store, tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.session_settings.session_config import save_session_run_config
+
+    folder, target = _beside_the_project(store, tmp_path, monkeypatch)
+    before = target.read_bytes()
+    named = {"scope": "unstaged", "folder": str(folder)}
+    listed = _ask(tf.handle_review_scope, **named)
+    shown = {**named, "path": str(target), "snapshot_id": listed["snapshot_id"]}
+    block = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])[0]
+
+    def refused(ws=None, **named):
+        listed = _ask(tf.handle_review_scope, ws, **named)
+        assert (listed["status"], listed["reason"], listed["source"], listed["files"]) == (
+            "unavailable", "no_folder", "git", [],
+        ), listed
+        for handler in (tf.handle_review_file_diff, tf.handle_review_stage, tf.handle_review_revert_hunk):
+            answer = _ask(handler, ws, **{**shown, **named}, hunk=block)
+            assert (answer["status"], answer.get("diff", "")) in {("stale", ""), ("error", "")}, answer
+
+    for other in (folder.parent, folder / "inner"):
+        refused(scope="unstaged", folder=str(other))
+
+    # A limited key can bring a list of folders with its message. It sees the
+    # project, as before, and no folder the list names.
+    limited = _limited_ws()
+    assert _ask(tf.handle_review_scope, limited, scope="unstaged")["status"] == "ready"
+    refused(limited, **named)
+
+    save_session_run_config("session", additional_working_dirs=[])
+    refused(**named)
+    assert target.read_bytes() == before and _staged_names(folder) == set()
+
+
+def test_a_folder_beside_a_project_on_another_machine_is_not_looked_for_here(store, tmp_path, monkeypatch):
+    from openprogram.state.store.project import project_store
+
+    folder, _target = _beside_the_project(store, tmp_path, monkeypatch)
+    monkeypatch.setattr(project_store, "folder_is_here", lambda project: project.name != "project")
+    listed = _ask(tf.handle_review_scope, scope="unstaged", folder=str(folder))
+    assert (listed["status"], listed["reason"]) == ("unavailable", "no_folder")
+
+
 def test_a_folder_outside_any_repository_is_not_one(store, tmp_path, monkeypatch):
     root = tmp_path / "plain"
     root.mkdir()
@@ -1909,6 +2015,61 @@ def test_a_block_of_a_file_with_crlf_is_reverted_in_every_scope(store, tmp_path,
     answer = _ask(tf.handle_review_revert_hunk, **shown, hunk=hunk)
     assert answer["status"] == "ready", answer
     assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("scope", ["turn", "branch", "unstaged"])
+def test_a_block_beside_the_project_is_reverted_through_the_project_that_holds_it(store, tmp_path, monkeypatch, scope):
+    from openprogram.state.store.document_history import DocumentHistory
+    from openprogram.state.store.project import project_store
+
+    folder, target = _beside_the_project(store, tmp_path, monkeypatch)
+    after = target.read_bytes()
+    subprocess.run(["git", "-C", str(folder), "checkout", "-q", "tracked.py"], check=True)
+    journal = CheckpointStore(store._session_dir("session"))
+    journal.backup_before_edit("a1", str(target))
+    target.write_bytes(after)
+    journal.commit_after_edit("a1", str(target), operation="edit")
+    # Every folder of the person is in their home folder, and that is a project too.
+    project_store._upsert(project_store.Project(
+        id=project_store.DEFAULT_PROJECT_ID, name="home", path=str(tmp_path), is_default=True,
+    ))
+
+    def revert(line, ws=None):
+        """Revert the block with ``line``; the answer, and whether the file has the old line."""
+        named = {"scope": scope, "assistant_msg_id": "a1"}
+        if scope == "unstaged":
+            named["folder"] = str(folder)
+        listed = _ask(tf.handle_review_scope, **named)
+        (row,) = listed["files"]
+        shown = {**named, "path": row["path"], "snapshot_id": listed["snapshot_id"]}
+        blocks = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])
+        (block,) = [block for block in blocks if f"line {line}" in block["old_lines"] and f"line {line}" not in block["new_lines"]]
+        answer = _ask(tf.handle_review_revert_hunk, ws, **shown, hunk=block)
+        return answer, target.read_text(encoding="utf-8").splitlines()[line - 1] == f"line {line}"
+
+    def reverts(project_id, rel):
+        entries = DocumentHistory().list(project_id, rel)["entries"]
+        return sum(entry.get("editor_id") == "review-hunk" for entry in entries)
+
+    if scope != "unstaged":
+        answer, back = revert(2, _limited_ws())
+        assert (answer["error_code"], back) == ("OUTSIDE_PROJECT", False)
+
+    # The file's history is where the Files panel looks for it: in its own project.
+    library = next(project for project in project_store.list_projects() if project.name == "library")
+    in_home = (project_store.DEFAULT_PROJECT_ID, "library/tracked.py")
+    earlier = reverts(*in_home)  # of the other scopes' runs: the history outlives a test
+    answer, back = revert(2)
+    assert (answer["status"], back) == ("ready", True), answer
+    assert (reverts(library.id, "tracked.py"), reverts(*in_home)) == (1, earlier)
+
+    with project_store._registry_transaction():
+        projects = project_store._read_registry()
+        del projects[library.id]
+        project_store._write_registry(projects)
+    answer, back = revert(18)
+    assert (answer["status"], back) == ("ready", True), answer
+    assert reverts(*in_home) == earlier + 1
 
 
 def _crlf_repo(tmp_path, monkeypatch, autocrlf):

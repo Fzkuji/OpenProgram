@@ -67,7 +67,7 @@ async def auto_classify_tool(
     used model. There is no separate classifier model to configure.
     """
     try:
-        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+        from openprogram.runtime.security.taint import session_taint
         from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 
         review_context = dict(context or {})

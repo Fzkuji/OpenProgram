@@ -39,6 +39,36 @@ def install_asyncio_exception_handler(loop) -> None:
             active_loop.default_exception_handler(context)
 
     loop.set_exception_handler(_handler)
+    _keep_accepting(loop)
+
+
+#: A client gone before its connection was accepted: ERROR_NETNAME_DELETED,
+#: ERROR_CONNECTION_ABORTED, WSAENETRESET, WSAECONNABORTED, WSAECONNRESET.
+_CLIENT_GONE = frozenset({64, 1236, 10052, 10053, 10054})
+
+
+def _keep_accepting(loop) -> None:
+    """Let a server outlive a client that goes away while it is being accepted.
+
+    The proactor loop of Windows closes the listening socket when one accept
+    fails, whatever the reason. An App killed in the middle of a connection
+    then leaves a Worker that runs and answers nobody. The accept starts
+    again instead. A loop without a proactor has no such trouble.
+    """
+    proactor = getattr(loop, "_proactor", None)
+    if proactor is None:
+        return
+    accept_once = proactor.accept
+
+    async def _accept(listener):
+        while True:
+            try:
+                return await accept_once(listener)
+            except OSError as error:
+                if getattr(error, "winerror", None) not in _CLIENT_GONE or listener.fileno() == -1:
+                    raise
+
+    proactor.accept = lambda listener: loop.create_task(_accept(listener))
 
 
 #: Tasks started by :func:`run_in_background` that have not ended. The loop

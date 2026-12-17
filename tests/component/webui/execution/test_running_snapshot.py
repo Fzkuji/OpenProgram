@@ -1,12 +1,11 @@
 """GET /api/running snapshot — in-flight tool calls show up as kind=tool."""
-import importlib
 import time
 from types import SimpleNamespace
 
 import pytest
 
-agent_loop = importlib.import_module("openprogram.runtime.agent.loop")
 from openprogram.interfaces.server.routes.execution import lifecycle, running
+from openprogram.runtime.tool_calls import running as running_tool_calls
 
 
 @pytest.fixture(autouse=True)
@@ -21,8 +20,8 @@ def _runner_lifecycle():
 
 def test_collect_includes_running_tool_calls():
     call_id = "tc_test_running_snapshot"
-    with agent_loop.RUNNING_TOOL_CALLS_LOCK:
-        agent_loop.RUNNING_TOOL_CALLS[call_id] = {
+    with running_tool_calls.RUNNING_TOOL_CALLS_LOCK:
+        running_tool_calls.RUNNING_TOOL_CALLS[call_id] = {
             "tool_name": "bash",
             "label": "sleep 600",
             "started_at": time.time(),
@@ -35,8 +34,8 @@ def test_collect_includes_running_tool_calls():
         assert tool_items[0]["tool_name"] == "bash"
         assert tool_items[0]["status"] == "running"
     finally:
-        with agent_loop.RUNNING_TOOL_CALLS_LOCK:
-            agent_loop.RUNNING_TOOL_CALLS.pop(call_id, None)
+        with running_tool_calls.RUNNING_TOOL_CALLS_LOCK:
+            running_tool_calls.RUNNING_TOOL_CALLS.pop(call_id, None)
 
 
 def test_collect_includes_canonical_ui_projection(monkeypatch):
@@ -255,8 +254,8 @@ def test_session_jobs_reader_reads_a_session_once(monkeypatch):
 
 
 def test_tool_call_label_prefers_description_then_command():
-    assert agent_loop._tool_call_label(
+    assert running_tool_calls.label(
         "bash", {"command": "ls", "description": "List files"}) == "List files"
-    assert agent_loop._tool_call_label("bash", {"command": "ls"}) == "ls"
-    assert agent_loop._tool_call_label("read", {"path": "/tmp/x"}) == "/tmp/x"
-    assert agent_loop._tool_call_label("weird", None) == "weird"
+    assert running_tool_calls.label("bash", {"command": "ls"}) == "ls"
+    assert running_tool_calls.label("read", {"path": "/tmp/x"}) == "/tmp/x"
+    assert running_tool_calls.label("weird", None) == "weird"

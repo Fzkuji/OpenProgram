@@ -108,10 +108,10 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
       () => ({ id: `app:${instanceId}`, kind: "application", title, applicationId: appId, applicationInstanceId: instanceId, applicationSessionId: sessionId || undefined }), [],
     )),
 
-    openReviewTab: (sessionId, assistantMsgId, scope = "turn", path) =>
+    openReviewTab: (sessionId, assistantMsgId, scope = "turn", path, folder) =>
       set((s) => {
         const next = openReviewTabLayout(
-          s.tabs, s.groups, sessionId, assistantMsgId, scope, path, s.activeId,
+          s.tabs, s.groups, sessionId, assistantMsgId, scope, path, folder, s.activeId,
         );
         return commitCenterTabsState(s, {
           tabs: next.tabs, groups: next.groups, activeId: next.id,

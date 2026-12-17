@@ -11,7 +11,7 @@ import importlib
 
 import pytest
 
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
 

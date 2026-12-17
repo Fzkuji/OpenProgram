@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from openprogram.host.cancellation import cancel_scope
 from openprogram.runtime.agent.runtime import Runtime
 from openprogram.models.providers.structured_output import (
     normalize_response_format,
@@ -199,13 +200,13 @@ def test_expired_deadline_does_not_start_validation_repair():
 
     def call(content, model="test", response_format=None):
         calls.append(content)
-        time.sleep(0.03)
+        time.sleep(1.2)
         return '{"answer": "wrong"}'
 
     runtime = Runtime(call=call, model="dummy", max_retries=2)
     runtime.on_stream = events.append
     with pytest.raises(LLMError) as exc:
-        runtime.exec("question", response_format=SCHEMA, timeout_s=0.01)
+        runtime.exec("question", response_format=SCHEMA, timeout_s=1)
 
     assert exc.value.reason == ErrorReason.TIMEOUT
     assert exc.value.attempts == 1
@@ -213,23 +214,16 @@ def test_expired_deadline_does_not_start_validation_repair():
     assert not any(event.get("type") == "structured_output_retry" for event in events)
 
 
-def test_cancellation_does_not_start_validation_repair(monkeypatch):
+def test_cancellation_does_not_start_validation_repair():
     calls = []
+    stop = threading.Event()
 
     def call(content, model="test", response_format=None):
         calls.append(content)
+        stop.set()
         return '{"answer": "wrong"}'
 
-    def check_cancelled():
-        if calls:
-            from openprogram.host.cancellation import Cancelled
-
-            raise Cancelled("cancelled")
-
-    monkeypatch.setattr(
-        "openprogram.host.cancellation.check_cancelled", check_cancelled
-    )
-    with pytest.raises(ExecInterrupt, match="cancelled"):
+    with cancel_scope(stop), pytest.raises(ExecInterrupt, match="cancelled"):
         Runtime(call=call, model="dummy", max_retries=2).exec(
             "question", response_format=SCHEMA
         )
@@ -532,14 +526,14 @@ def test_async_expired_deadline_does_not_start_validation_repair():
 
     async def call(content, model="test", response_format=None):
         calls.append(content)
-        await asyncio.sleep(0.03)
+        await asyncio.sleep(1.2)
         return '{"answer": "wrong"}'
 
     runtime = Runtime(call=call, model="dummy", max_retries=2)
     runtime.on_stream = events.append
     with pytest.raises(LLMError) as exc:
         asyncio.run(
-            runtime.async_exec("question", response_format=SCHEMA, timeout_s=0.01)
+            runtime.async_exec("question", response_format=SCHEMA, timeout_s=1)
         )
 
     assert exc.value.reason == ErrorReason.TIMEOUT
@@ -548,23 +542,16 @@ def test_async_expired_deadline_does_not_start_validation_repair():
     assert not any(event.get("type") == "structured_output_retry" for event in events)
 
 
-def test_async_cancellation_does_not_start_validation_repair(monkeypatch):
+def test_async_cancellation_does_not_start_validation_repair():
     calls = []
+    stop = threading.Event()
 
     async def call(content, model="test", response_format=None):
         calls.append(content)
+        stop.set()
         return '{"answer": "wrong"}'
 
-    def check_cancelled():
-        if calls:
-            from openprogram.host.cancellation import Cancelled
-
-            raise Cancelled("cancelled")
-
-    monkeypatch.setattr(
-        "openprogram.host.cancellation.check_cancelled", check_cancelled
-    )
-    with pytest.raises(ExecInterrupt, match="cancelled"):
+    with cancel_scope(stop), pytest.raises(ExecInterrupt, match="cancelled"):
         asyncio.run(
             Runtime(call=call, model="dummy", max_retries=2).async_exec(
                 "question", response_format=SCHEMA
@@ -576,27 +563,20 @@ def test_async_cancellation_does_not_start_validation_repair(monkeypatch):
 
 def test_async_cancellation_after_repair_failure_blocks_outer_retry(monkeypatch):
     calls = []
+    stop = threading.Event()
 
     async def call(content, model="test", response_format=None):
         calls.append(content)
         if len(calls) == 2:
+            stop.set()
             raise RuntimeError("repair transport failed")
         return '{"answer": "wrong"}' if len(calls) == 1 else '{"answer": 9}'
 
-    def check_cancelled():
-        if len(calls) >= 2:
-            from openprogram.host.cancellation import Cancelled
-
-            raise Cancelled("cancelled")
-
-    monkeypatch.setattr(
-        "openprogram.host.cancellation.check_cancelled", check_cancelled
-    )
     monkeypatch.setattr(
         "openprogram.runtime.agent.runtime._retry_sleep_seconds",
         lambda *args, **kwargs: 0,
     )
-    with pytest.raises(ExecInterrupt, match="cancelled"):
+    with cancel_scope(stop), pytest.raises(ExecInterrupt, match="cancelled"):
         asyncio.run(
             Runtime(call=call, model="dummy", max_retries=3).async_exec(
                 "question", response_format=SCHEMA

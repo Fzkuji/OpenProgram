@@ -31,7 +31,9 @@ from openprogram.runtime.agent.loop.types import (
     AgentState,
     StreamFn,
     ThinkingLevel,
+    nothing_stops_it,
 )
+from openprogram.models.providers.failures.errors import ExecCancelled
 from openprogram.models.providers.types import AgentTool
 import logging
 
@@ -86,6 +88,7 @@ class LoopDriverOptions:
         response_format: Any | None = None,
         recall: bool = True,
         dated: bool = False,
+        raise_if_stopped: Callable[[], None] = nothing_stops_it,
     ):
         self.initial_state = initial_state
         self.convert_to_llm = convert_to_llm
@@ -106,6 +109,7 @@ class LoopDriverOptions:
         self.response_format = response_format
         self.recall = recall
         self.dated = dated
+        self.raise_if_stopped = raise_if_stopped
 
     @classmethod
     def from_dict(cls, opts_dict: dict[str, Any]) -> "LoopDriverOptions":
@@ -162,6 +166,7 @@ class LoopDriver:
         self._stop_after_tool_round = opts.stop_after_tool_round
         self._recall = getattr(opts, "recall", True)
         self._dated = getattr(opts, "dated", False)
+        self._raise_if_stopped = opts.raise_if_stopped
         self._web_search: bool | None = opts.web_search
         self._response_format = opts.response_format
 
@@ -377,10 +382,12 @@ class LoopDriver:
             get_api_key=self.get_api_key,
             on_payload=self._on_payload,
             get_follow_up_messages=self._async_dequeue_follow_up,
+            raise_if_stopped=self._raise_if_stopped,
         )
 
         partial: AgentMessage | None = None
         ev_stream = None
+        finished = False
 
         try:
             if messages is not None:
@@ -420,10 +427,16 @@ class LoopDriver:
                         self._state.error = event.message.error_message
 
                 elif event.type == "agent_end":
+                    finished = True
                     self._state.is_streaming = False
                     self._state.stream_message = None
 
                 self._emit(event)
+
+            if not finished:
+                # The loop stopped at a checkpoint: there is no answer, and
+                # whoever asked for one is told so.
+                raise ExecCancelled("cancelled")
 
             # Handle remaining partial
             if partial and hasattr(partial, "role") and partial.role == "assistant":

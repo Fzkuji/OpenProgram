@@ -70,7 +70,7 @@
 <tr><th scope="row">transform</th><td>Each rewriter gets <code translate="no">(event, value)</code> and returns the new value; <code translate="no">None</code> keeps it; one that raises is skipped</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">tool.result</code> is a transform: <code translate="no">_rewrite_tool_result</code> joins the text blocks and replaces the text, keeping images and audio. Applications subscribe with <code translate="no">ctx.transform</code>; plugins cannot.</p>
+<p class="note"><code translate="no">tool.result</code> is a transform: <code translate="no">runtime/tool_calls/screening.py</code> joins the text blocks and replaces the text, keeping images and audio. Applications subscribe with <code translate="no">ctx.transform</code>; plugins cannot.</p>
 
 <h2 id="tool">Self-description, tool, CLI</h2>
 <table class="stack fixed">

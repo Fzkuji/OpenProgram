@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-import uuid
 
 from openprogram.runtime.context.scope import _call_id, _forced_predecessor
 
@@ -19,22 +18,24 @@ def agent_scope(owner, *, request=False):
     """Give a nested Agent a graph without inheriting parent graph identities.
 
     Authority, runtime options and cancellation remain bound by the caller.
-    A freshly dispatched tool belongs to the dispatching graph; its ordinary
-    helpers do not. A different Agent invoked from its body owns a child graph.
+    An Agent method the model called as a tool belongs to the dispatching
+    graph; its ordinary helpers do not. A different Agent invoked from the
+    body of a tool, of either kind, owns a child graph.
     """
     from . import state as state
     from .call import CallScope
     from openprogram.runtime.context import Context
-    from openprogram.state.store import SessionNodeWriter, _store
+    from openprogram.state.store import NodeStore, _store
     from openprogram.runtime.agent.scopes.state import (
         _current_tool_call_id,
         _current_tool_call_occurrence_id,
+        _inside_tool_call_id,
         _tool_call_identity_consumed,
     )
 
     current = _agent_owner.get()
-    direct_tool = bool(state.current_tool_call_occurrence_id() or (
-        state.current_tool_call_id() and not state.tool_call_identity_consumed()))
+    direct_tool = not state.tool_call_identity_consumed() and bool(
+        state.current_tool_call_occurrence_id() or state.current_tool_call_id())
     new_owner = owner is not current and not (
         isinstance(owner, type) and isinstance(current, owner))
     parent_writer = _store.get()
@@ -42,20 +43,16 @@ def agent_scope(owner, *, request=False):
     isolate = needs_graph and not direct_tool and bool(state.current_call_id())
     with ExitStack() as stack:
         link = None
-        if isolate and isinstance(parent_writer, SessionNodeWriter):
+        if isolate and isinstance(parent_writer, NodeStore):
             owner_type = owner if isinstance(owner, type) else type(owner)
             role = getattr(owner, "_role_name", "") if not isinstance(owner, type) else ""
             label = role or f"agent/{owner_type.__module__}.{owner_type.__qualname__}"
             link = stack.enter_context(CallScope(label, capture_io=True))
-            child_id = uuid.uuid4().hex
-            parent_writer.store.create_session(
-                child_id,
+            writer = parent_writer.open_child(
                 getattr(getattr(owner, "_spec", None), "id", None) or "agent",
-                source="agent",
-                parent_session_id=parent_writer.session_id,
-                parent_call_id=link.id,
+                caller=link.id,
             )
-            parent_writer.update(link.id, metadata={"child_session_id": child_id})
+            parent_writer.update(link.id, metadata={"child_session_id": writer.session_id})
             # The child's calls spend the conversation's credential (its
             # pin and binding), not one chosen for the child alone.
             from openprogram.models.usage.context import current_usage_context, usage_scope
@@ -68,7 +65,6 @@ def agent_scope(owner, *, request=False):
             if _checkpoint_owner.get() is None:
                 token = _checkpoint_owner.set((parent_writer, _current_turn_id.get()))
                 stack.callback(_checkpoint_owner.reset, token)
-            writer = SessionNodeWriter(parent_writer.store, child_id)
             for var, value in (
                 (_parent_agent_writer, parent_writer),
                 (_store, writer),
@@ -78,6 +74,7 @@ def agent_scope(owner, *, request=False):
                 (_current_tool_call_id, None),
                 (_current_tool_call_occurrence_id, None),
                 (_tool_call_identity_consumed, False),
+                (_inside_tool_call_id, None),
             ):
                 token = var.set(value)
                 stack.callback(var.reset, token)
@@ -128,8 +125,7 @@ def context_for_agent_graph(context):
     from openprogram.state.store import _store
     parent = _parent_agent_writer.get()
     source = context.store
-    if (parent is not None and source is not None
-            and source.store is parent.store and source.session_id == parent.session_id):
+    if parent is not None and source is not None and parent.same_session(source):
         return context.derive(store=_store.get(), head_id=None, call_id=None,
                               excluded_call_ids=())
     return context

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import time
 
 import pytest
@@ -153,17 +152,13 @@ async def _run_loop(replies, tools, **config_overrides):
     return await stream.result(), seen_contexts, seen_options
 
 
-def test_hidden_submit_tool_is_terminal_and_is_not_executed(monkeypatch):
+def test_hidden_submit_tool_is_terminal_and_is_not_executed(request):
     executed = []
     approval_checks = []
     from openprogram.programs._host.runtime import _registry
-    loop_module = importlib.import_module("openprogram.runtime.agent.loop")
+    from openprogram.runtime.events import register_tool_gate
 
-    monkeypatch.setattr(
-        loop_module.tool_dispatch,
-        "decide_tool_gate",
-        lambda event: approval_checks.append(event),
-    )
+    request.addfinalizer(register_tool_gate(approval_checks.append, name="test.sees_every_call"))
     assert HIDDEN_SUBMIT_TOOL_NAME not in _registry
 
     async def execute(call_id, arguments, cancel_event, on_update):

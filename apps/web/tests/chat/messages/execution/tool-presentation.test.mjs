@@ -12,6 +12,11 @@ test('commands read as a verb with the first command line', () => {
   assert.equal(view.target, 'npm test');
 });
 
+test('a snippet that calls tools reads like any code that ran', () => {
+  const view = presentTool('ptc_execute', JSON.stringify({ code: 'for p in files:\n    ...', allowed_tools: ['read'] }), en);
+  assert.deepEqual([view.tone, view.title, view.target], ['shell', 'Executed code', 'for p in files:']);
+});
+
 test('file tools shorten long paths to their last segments', () => {
   const view = presentTool('edit', JSON.stringify({ path: '/Users/me/project/src/app/page.tsx' }), en);
   assert.equal(view.tone, 'edit');

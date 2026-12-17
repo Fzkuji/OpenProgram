@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import json
 import time
+from typing import Mapping
 
 from openprogram.runtime.conversation.model_tools import is_anthropic_family as _is_anthropic_family
 from openprogram.runtime.conversation.turn_admission.turn_lifecycle import mark_terminal_status as _mark_terminal_status
@@ -41,7 +42,7 @@ def persist_assistant_message(
     history: list,
     tool_calls: list,
     _ordered_blocks: list,
-    _agentic_tool_names: set,
+    _agentic_tool_names: Mapping[str, str],
     _placeholder_inserted: bool,
     cancel_event,
     assistant_msg_id: str,
@@ -167,10 +168,10 @@ def persist_assistant_message(
     # where the call happened.
     _tool_calls_all = list(tool_calls)
     blocks: list[dict] = []
-    # Strip Agent method calls from the slim tool_calls list —
-    # they render as their own runtime-block message (see
-    # _wrap_agentic_runtime_block) rather than as collapsed cards
-    # under the assistant bubble.
+    # Strip the calls of Programs, also those made through ``program``,
+    # from the slim tool_calls list — they render as their own
+    # runtime-block message (see _wrap_agentic_runtime_block) rather
+    # than as collapsed cards under the assistant bubble.
     if tool_calls and _agentic_tool_names:
         tool_calls = [
             t for t in tool_calls
@@ -331,19 +332,17 @@ def stopped_reply_interruption(blocks: list[dict]) -> dict:
     }
 
 
-def _close_stopped_calls(db, req, assistant_msg_id: str, blocks: list[dict], agentic: set) -> None:
+def _close_stopped_calls(db, req, assistant_msg_id: str, blocks: list[dict], agentic: Mapping[str, str]) -> None:
     """Give every call of a stopped reply a result.
 
     A call that was running already has its stopped result (``tool_dispatch``)
     and is marked ``cancelled``; one the model issued whole that never
-    started gets ``Not run`` here, on its card and as its tool node, so
+    started gets ``Not run`` here, on its card and on record, so
     every call a later request sends has its result (Codex
     ``aborted before dispatch``).
     """
+    from openprogram.runtime.conversation.turn_runtime.call_records import record_call
     from openprogram.runtime.execution.run_control.stop_reasons import NOT_RUN_TEXT
-    from openprogram.state.memory.policy import stamp as _memory_stamp
-    from openprogram.state.store import SessionNodeWriter
-    from openprogram.state.store.session.nodes import Call, ROLE_CODE
 
     for block in blocks:
         if block.get("type") != "tool" or block.get("provider_executed"):
@@ -354,28 +353,12 @@ def _close_stopped_calls(db, req, assistant_msg_id: str, blocks: list[dict], age
         if block.get("result") is not None:
             continue
         block.update(result=NOT_RUN_TEXT, is_error=True, outcome="not_started")
-        if (block.get("tool") or "") in agentic:
-            continue
-        node_id = f"{assistant_msg_id}_t_{tool_call_id}"
         try:
-            if db.message_exists(req.session_id, node_id):
-                continue
-            SessionNodeWriter(db, req.session_id).append(Call(
-                id=node_id,
-                created_at=time.time(),
-                role=ROLE_CODE,
-                name=block.get("tool") or "",
-                input=block.get("input") or {},
-                output=NOT_RUN_TEXT,
-                caller=assistant_msg_id,
-                metadata={
-                    **_memory_stamp(req),
-                    "tool_call_id": tool_call_id,
-                    "is_error": True,
-                    "outcome": "not_started",
-                    "status": "cancelled",
-                },
-            ))
+            record_call(
+                db, req, assistant_msg_id, tool_call_id,
+                name=block.get("tool") or "", sent=block.get("input") or {}, result=NOT_RUN_TEXT,
+                programs=agentic, is_error=True, outcome="not_started", status="cancelled",
+            )
         except Exception:
             # Without the node the call is left out of later requests
             # (``context.session_dag.render``), as before; the card still says it.

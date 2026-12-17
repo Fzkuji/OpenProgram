@@ -21,6 +21,8 @@ PROGRAM_ENTRIES = [goal]
 
 ENTRY_OPTIONS = {
     "goal": {
+        # A Goal is bound to the turn it is made in and to the process that continues it.
+        "run_in_worker": True,
         "input": {"prompt": {"multiline": True}},
         "parameters": {
             "type": "object",

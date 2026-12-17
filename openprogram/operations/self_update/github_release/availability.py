@@ -6,7 +6,6 @@ network. Nothing is downloaded or installed here.
 """
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import logging
 from pathlib import Path
@@ -16,6 +15,7 @@ import time
 from . import github
 from .detect import InstallMethod, detect_install_method
 from openprogram.host._platform import filesystem
+from openprogram.host._platform.served_version import release
 
 CHECK_INTERVAL_SECONDS = 24 * 3600
 RETRY_INTERVAL_SECONDS = 6 * 3600
@@ -113,10 +113,7 @@ def start() -> None:
 
 
 def current_version() -> str:
-    try:
-        return importlib.metadata.version("openprogram")
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
+    return release()
 
 
 __all__ = ["CHECK_INTERVAL_SECONDS", "current_version", "refresh", "start", "view"]

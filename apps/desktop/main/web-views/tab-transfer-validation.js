@@ -146,7 +146,7 @@ function validateTransferPayload(ctx, value) {
     if (tab.kind === "builtin") {
       if (!["files", "browser", "bookmarks", "history", "downloads", "terminal", "claude", "review"].includes(tab.page)) throw new TypeError("Invalid builtin page");
       normalized.page = tab.page;
-      for (const field of ["reviewSessionId", "reviewMsgId", "reviewScope", "reviewPath"]) {
+      for (const field of ["reviewSessionId", "reviewMsgId", "reviewScope", "reviewPath", "reviewFolder"]) {
         boundedString(tab[field], `tab.${field}`, 16 * 1024);
         if (tab[field] !== undefined) normalized[field] = tab[field];
       }

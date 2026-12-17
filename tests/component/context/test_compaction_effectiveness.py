@@ -7,7 +7,7 @@ import pytest
 
 from openprogram.runtime.context.engine import DefaultContextEngine
 from openprogram.state.store.session.nodes import Call, ROLE_CODE
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
 from openprogram.runtime.context.compaction.summarize import Summarizer

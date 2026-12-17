@@ -33,8 +33,8 @@ from openprogram.operations.mesh.remote_ops import (
     _validate_safe_git_patch,
 )
 from openprogram.operations.workspace_purge import purge_workspace_data
-from openprogram.runtime.context.prompt_assembly import taint as runtime_taint
-from openprogram.runtime.context.prompt_assembly.taint import (
+from openprogram.runtime.security import taint as runtime_taint
+from openprogram.runtime.security.taint import (
     _SESSIONS as _TAINT_MEM_CACHE,
     record_taint,
     session_taint,

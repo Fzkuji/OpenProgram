@@ -24,7 +24,7 @@ import pytest
                 "program": "owned_mapping_consumer",
                 "args": {"task": "Actual owned task", "foreign": 1},
             },
-            "Error: bad arguments",
+            "unexpected keyword argument 'foreign'",
             "program",
         ),
         (

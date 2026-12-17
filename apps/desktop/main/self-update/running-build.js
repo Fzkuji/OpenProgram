@@ -66,6 +66,7 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
     return {
       ...cached,
       commits: [...cached.commits],
+      versions: [...cached.versions],
       shellCompat: cached.shellCompat ? { ...cached.shellCompat } : null,
     };
   }
@@ -98,6 +99,7 @@ function readRunningBuild(root, fallbackId, shellCompat = null) {
     sequence,
     commit: typeof running.commit === "string" ? running.commit : null,
     commits,
+    versions: [...seen],
     shell_compat: running.shell_compat,
     shellCompat: range,
   };
@@ -154,69 +156,4 @@ function versionRelease(root, id) {
   return null;
 }
 
-/**
- * Decide whether switching from `runningShellVersionId` (which loaded the
- * current Electron main process) to `candidateVersionId` requires relaunching
- * Electron (`relaunchDesktop`) or reloading open Web pages (`reloadWeb`).
- * Conservative on missing metadata: defaults to `{ relaunchDesktop: true, reloadWeb: true }`.
- */
-function inspectVersionSwitch(root, runningShellVersionId, candidateVersionId) {
-  const conservative = { relaunchDesktop: true, reloadWeb: true };
-  if (!root || !ID.test(String(runningShellVersionId || "")) || !ID.test(String(candidateVersionId || ""))) {
-    return conservative;
-  }
-  if (runningShellVersionId === candidateVersionId) {
-    return { relaunchDesktop: false, reloadWeb: false };
-  }
-  const candidate = readVersion(root, candidateVersionId);
-  const runningShell = readVersion(root, runningShellVersionId);
-  if (!candidate || !runningShell) return conservative;
-
-  const pointedId = pointedVersion(root);
-  const currentPointed = (pointedId && readVersion(root, pointedId)) || runningShell;
-  const webBaselineId = currentPointed.id;
-
-  let relaunchDesktop = false;
-  let reachedShell = false;
-  let webComponentChanged = false;
-  let reachedWebBaseline = candidateVersionId === webBaselineId;
-  const seen = new Set();
-
-  for (let id = candidateVersionId, count = 0; id && ID.test(id) && !seen.has(id) && count < MAX_ANCESTORS; count += 1) {
-    if (id === runningShellVersionId) {
-      reachedShell = true;
-      break;
-    }
-    if (id === webBaselineId) {
-      reachedWebBaseline = true;
-    }
-    seen.add(id);
-    const manifest = id === candidateVersionId ? candidate : readVersion(root, id);
-    if (!manifest) {
-      relaunchDesktop = true;
-      webComponentChanged = true;
-      break;
-    }
-    const components = Array.isArray(manifest.components) ? manifest.components : null;
-    if (!components || components.includes("desktop")) {
-      relaunchDesktop = true;
-    }
-    if (!reachedWebBaseline && (!components || components.includes("web"))) {
-      webComponentChanged = true;
-    }
-    id = typeof manifest.parent === "string" ? manifest.parent : null;
-  }
-
-  if (!reachedShell) {
-    relaunchDesktop = true;
-  }
-
-  const candidateFrontend = typeof candidate.frontend_sha === "string" ? candidate.frontend_sha : "";
-  const baselineFrontend = typeof currentPointed.frontend_sha === "string" ? currentPointed.frontend_sha : "";
-  const sameFrontend = Boolean(candidateFrontend && baselineFrontend && candidateFrontend === baselineFrontend);
-  const reloadWeb = !sameFrontend || webComponentChanged;
-
-  return { relaunchDesktop, reloadWeb };
-}
-
-module.exports = { clearRunningBuildCache, inspectVersionSwitch, pointedVersion, readRunningBuild, versionRelease };
+module.exports = { clearRunningBuildCache, pointedVersion, readRunningBuild, versionRelease };

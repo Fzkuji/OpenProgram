@@ -240,6 +240,40 @@ class SelfUpdateStore:
         with self._locked():
             return self._load_active_unlocked()
 
+    def set_aside_damaged(self) -> list[str]:
+        """Move update records that cannot be read out of the way; their names.
+
+        One unreadable record would otherwise refuse every later update. They
+        stay on disk under a name no lookup considers. Of several unfinished
+        updates, which cannot exist at once, the newest stays.
+        """
+        with self._locked():
+            moved: list[str] = []
+
+            def aside(path: Path) -> None:
+                target = self.root / f".damaged-{path.name}-{uuid.uuid4().hex[:8]}"
+                filesystem.replace_file(path, target)
+                moved.append(path.name)
+
+            unfinished: list[UpdateRecord] = []
+            for directory in sorted(self.root.iterdir()):
+                if directory.name.startswith(".") or not directory.is_dir() or not (directory / "request.json").exists():
+                    continue
+                try:
+                    record = self._load_unlocked(directory.name)
+                except Exception:  # noqa: BLE001 - whatever is wrong with it, it cannot be used.
+                    aside(directory)
+                    continue
+                if not is_terminal(record.state.phase):
+                    unfinished.append(record)
+            for record in sorted(unfinished, key=lambda item: item.request.created_at)[:-1]:
+                aside(self._update_dir(record.request.update_id))
+            active = self.root / "active.json"
+            if active.exists() or active.is_symlink():
+                aside(active)
+            filesystem.sync_directory(self.root)
+            return moved
+
     def transition(
         self,
         update_id: str,
@@ -978,8 +1012,9 @@ def is_candidate_worker(record: UpdateRecord) -> bool:
 
     Activation and rollback belong to the old version's controller, so a broken
     candidate cannot mark its own switch as good. The controller runs from
-    ``controller_version``, which is never the candidate, and CLI callers
-    running from a candidate venv are not the worker process.
+    ``controller_version``, the old version, or in a rescue the candidate
+    itself; neither that controller nor a command run from a candidate venv is
+    the worker process.
     """
     if os.environ.get("OPENPROGRAM_WORKER_PROCESS_PID") != str(os.getpid()):
         return False

@@ -3,7 +3,11 @@ import json
 
 from openprogram.interfaces.server.transcript.flat_rows import HTTP_ROW_BYTES
 
-PERMISSION_COMMANDS = {'set_permission', 'add_permission_rule', 'remove_permission_rule', 'apply_permission_preset'}
+PERMISSION_COMMANDS = {'set_permission', 'add_permission_rule', 'remove_permission_rule', 'apply_permission_preset',
+                       'sandbox'}
+# The same settings as arguments of any command: a ``chat`` message carries
+# them, for its one turn too, and ``set_sandbox`` writes with one.
+PERMISSION_ARGUMENTS = {'permission_mode', 'turn_permission_mode', 'sandbox_enabled'}
 
 
 class CommandReply:
@@ -37,7 +41,7 @@ async def invoke(request, name, arguments):
     from openprogram.runtime.permissions import refusal
     setting_key = str(arguments.get('key') or '') if name == 'set_setting' else ''
     if (name in PERMISSION_COMMANDS
-            or 'permission_mode' in arguments
+            or PERMISSION_ARGUMENTS & set(arguments)
             or (name == 'set_project_config' and arguments.get('key') == 'permission_mode')
             or setting_key == 'tools.default_permission_mode'
             or setting_key.startswith('tools.permission_rules')

@@ -154,8 +154,9 @@
   repo-backups/                         git bundles, last 3
   work/&lt;task&gt;/                          linked worktree per task
   versions/&lt;id&gt;/, versions/.staging-&lt;update&gt;/
-  bases/&lt;base&gt;/                         Python, packages, Playwright, Node, npm, uv, Git
+  bases/&lt;base&gt;/                         Python, packages, Playwright, Node, npm, uv, Git, Tailscale sidecar
   toolchain/&lt;lock-sha&gt;/                 node_modules for Web and TUI builds
+  toolchain/cache/, build-home/         npm and uv caches; home folder of every build
   pristine-frontend/&lt;sha&gt;.zip           Web and docs bundle, shared by content
   identity/                             macOS helper; Windows and Linux launcher
   bin/                                  stable command launchers
@@ -165,11 +166,12 @@
   trials/&lt;update&gt;/                      temporary data, logs, sandbox profile
   unapplied/&lt;stamp&gt;/                    captured direct edits
   unreplayable/&lt;release&gt;/               saved patches
-  trash/                                versions being deleted
+  trash/                                what is being deleted
 
 versions/&lt;id&gt;/
   venv/          pyvenv.cfg home = bases/&lt;base&gt;/python, system site packages on
   desktop/       real Electron main process
+  bin/           Tailscale sidecar, only in a version its base cannot serve
   version.json   id, commit, base, shell_compat, built_by, built_at, components, parent, frontend_sha
   files.tsv      relative path, size, mtime_ns of every sealed file
   pristine.zip   every sealed file except the frontend bundle</pre>
@@ -180,7 +182,7 @@ versions/&lt;id&gt;/
 <tbody>
 <tr><th scope="row">版本 id</th><td><code translate="no">&lt;UTC yyyymmddThhmmssZ&gt;-&lt;提交前 12 位十六进制&gt;</code>；字符 <code translate="no">[A-Za-z0-9._-]</code>，每个读者都校验</td></tr>
 <tr><th scope="row">base id</th><td><code translate="no">py&lt;major.minor&gt;-&lt;16 位十六进制&gt;</code>，由 <code translate="no">uv.lock</code>、<code translate="no">pyproject.toml</code> 依赖部分、<code translate="no">product-runtime.json</code> 决定</td></tr>
-<tr><th scope="row">大小</th><td>base 约 1.5 GB，每套依赖一份。版本约 160 MB，其中 136 MB 是 bundle：APFS 上克隆，NTFS 上完整复制。</td></tr>
+<tr><th scope="row">大小</th><td>base 约 1.5 GB，每套依赖一份。版本约 160 MB，前端是新的还要 19 MB 的 zip。文件系统支持克隆时，只有早先版本都没有的内容才占磁盘空间：<a href="#sharing">共用存储</a>。</td></tr>
 <tr><th scope="row">身份</th><td><code translate="no">layout.current_runtime()</code> 依据 <code translate="no">sys.prefix</code>。Windows 上 venv 的 <code translate="no">pythonw.exe</code> 以子进程启动 base 解释器，因此绝不用进程映像路径。</td></tr>
 <tr><th scope="row"><code translate="no">refs/heads/local</code>（HEAD）</th><td>当前版本的来源线。只在切换提交或手动移动指针被对账时移动。</td></tr>
 <tr><th scope="row"><code translate="no">refs/heads/release</code></th><td>官方线</td></tr>
@@ -211,7 +213,7 @@ writer=controller</pre>
 </ol>
 <dl class="pairs">
 <dt>实现</dt><dd><code translate="no">versions/pointer.py</code>、shell 的 JavaScript、launcher 的 C、<code translate="no">bootstrap/versions.py</code>。不用符号链接，也不用 junction。</dd>
-<dt>切换替换什么</dt><dd>只有这一个文件，且在 worker 停止之后。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 封存后不再改写，所以进程或扫描程序仍占用的解释器、DLL 不会挡住切换，只会推迟保留清理。</dd>
+<dt>切换替换什么</dt><dd>只有这一个文件，且在 worker 停止之后。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 里的文件封存后都不再改写，所以进程或扫描程序仍占用的解释器、DLL 不会挡住切换，只会推迟保留清理。</dd>
 <dt>写入方</dt><dd>控制器、launcher 守卫、shell 恢复页、<code translate="no">bootstrap/versions.py</code>、安装器</dd>
 <dt>丢失或无法解析</dt><dd>只重建、不重新播种：先用 <code translate="no">current.prev</code>，否则 <code translate="no">rebuild-pointer</code> 选提交可从 <code translate="no">local</code> 到达的最新版本，<code translate="no">writer=bootstrap</code>。</dd>
 <dt>回退冲突</dt><dd>重读；<code translate="no">version</code> 已不是候选即已完成。到期仍失败则写 <code translate="no">pending-rollback</code>，由 launcher 应用。</dd>
@@ -232,12 +234,54 @@ writer=controller</pre>
 <li>前端：<code translate="no">web</code>、<code translate="no">docs</code>、<code translate="no">tui</code> 组件都没变则克隆；否则用 <code translate="no">stage-release-assets</code> 加 <code translate="no">--node-modules &lt;toolchain&gt;</code>。lock 变化时运行 <code translate="no">npm ci --ignore-scripts</code>。</li>
 <li><code translate="no">desktop/</code> 来自 <code translate="no">apps/desktop/main*</code> 的 <code translate="no">git archive</code>。</li>
 <li><code translate="no">apps/desktop/shell/compat.json</code> 超出 shell 范围则中止：“this change needs a new signed shell release”。</li>
+<li>base 里还没有 <code translate="no">openprogram-tailnet</code> 时放入一份：从父版本克隆；<code translate="no">apps/tailnet</code> 有改动则重新编译。</li>
 </ol>
 <h3>封存</h3>
-<ol start="9">
-<li><code translate="no">compileall --invalidation-mode unchecked-hash</code>。</li>
+<ol start="10">
+<li><code translate="no">compileall --invalidation-mode unchecked-hash</code>，源文件一律记作 <code translate="no">openprogram/…</code>。</li>
+<li>和早先版本<a href="#sharing">共用存储</a>。</li>
 <li><code translate="no">version.json</code>、<code translate="no">files.tsv</code>、<code translate="no">pristine.zip</code>；全部 fsync；改名为 <code translate="no">versions/&lt;id&gt;</code>。</li>
 </ol>
+
+<h2 id="sharing">共用存储</h2>
+<p class="note">新版本的大多数文件和早先某个版本的文件逐字节相同。封存时把它们逐个变成早先那份文件的写时复制克隆（<code translate="no">versions/sharing.py</code>）：两者使用同一批磁盘块，直到其中一个被写入，那时只有它得到自己的块。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">哪些文件</th><td>早先某个版本在同一路径上有相同内容的文件，先看父版本，再从新到旧。每个文件保留自己的权限和时间。</td></tr>
+<tr><th scope="row">字节码</th><td>记录源文件时不带版本路径，所以没改的模块在每个版本里都编译成同一份文件。导入时换成真实路径，报错回溯显示的就是真实路径。</td></tr>
+<tr><th scope="row">zip</th><td>新的 <code translate="no">pristine.zip</code> 或前端 zip 从早先那份的克隆开始：仍与文件一致的条目留在目录里，其余文件追加在后面。对 <code translate="no">restore_version.py</code> 来说它就是普通 zip。早先那份可用的不到一半时，重新写一份。</td></tr>
+<tr><th scope="row">Tailscale 边车</th><td>base 的 <code translate="no">bin/</code> 里放一份，供这个 base 上的所有版本使用，有没有克隆都一样：base 的标识包含边车的源码。以下情况版本在自己的 <code translate="no">bin/</code> 里另带一份：随 App 而来（本机已有的 base 里可能没有）；代码较旧，只在版本目录里找；边车改过但没有 Go 可以构建；base 写不进去。</td></tr>
+<tr><th scope="row">互不影响</th><td>修改、恢复或删除一个版本，不改变任何别的版本，包括要回退到的那个。不记录谁和谁共用：最后一个使用某块的文件删掉时，文件系统释放它。</td></tr>
+<tr><th scope="row">文件系统</th><td>APFS，以及 Linux 上的 Btrfs、XFS 等支持克隆的文件系统；每次封存试一次就知道。ext4 和 NTFS 上每个版本都是完整副本，空间只靠保留规则限制。</td></tr>
+<tr><th scope="row">完整存放</th><td>App 的种子带来的版本；之后的版本和它共用。构建在封存之前也写完整副本，所以仍需要放得下一整个版本的空间。</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">实测</th><th scope="col">一个版本占用的磁盘空间</th></tr></thead>
+<tbody>
+<tr><th scope="row">第一个版本</th><td>208 MB</td></tr>
+<tr><th scope="row">改一行 Python</th><td>4.5 MB：<code translate="no">pristine.zip</code> 末尾 1.8 MB，<code translate="no">files.tsv</code> 0.9 MB，其余是文件系统自己对 6,700 个文件的记录。没有克隆时 175 MB</td></tr>
+<tr><th scope="row">改一行 Web</th><td>重建的前端里被构建换了名的 chunk，以及前端的 zip；没改过的文档页重建后字节相同，各版本共用</td></tr>
+<tr><th scope="row">一台开发者 Mac 上的 30 个版本</th><td>合计 1.8 GB，不共用时 6.3 GB。其中 26 个在本机构建，每个 37 MB（中位数）；4 个由 App 带来，每个约 215 MB</td></tr>
+</tbody>
+</table>
+<p class="note">一次构建里，比对和克隆用 3 到 4 秒，早先版本有 1 个还是 29 个都一样。<code translate="no">du</code> 把共用的块在每个文件里各算一遍；卷的可用空间才反映真实占用。</p>
+
+<details>
+<summary>为什么这样设计</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">决定</th><th scope="col">理由</th></tr></thead>
+<tbody>
+<tr><th scope="row">用克隆，不用硬链接</th><td>硬链接在 ext4 和 NTFS 上也能用，但链接就是同一个文件。运行中的版本可能被<a href="#direct-edits">直接修改</a>，硬链接会把修改带进每个有这份文件的版本，包括要回退到的那个。</td></tr>
+<tr><th scope="row">取自早先版本，不取自 <code translate="no">objects/</code></th><td>对象库存的是官方更新下载的内容，每次更新后只留当前各层；本地构建根本不经过它。把版本放进去，就要记录谁在用什么，没有克隆的地方还要把所有内容再存一份。</td></tr>
+<tr><th scope="row"><code translate="no">pristine.zip</code> 仍是 zip</th><td>读它的 <code translate="no">restore_version.py</code> 随 App 安装，不随版本更换。版本自己启动不了时，它只靠 Python 标准库也得能用，所以不能依赖一个会被清理的对象库。</td></tr>
+<tr><th scope="row">比较内容，不用记录的哈希</th><td>早先版本封存后可能被改过。比较的是克隆本身，文件没有机会在比较之后悄悄变化。</td></tr>
+<tr><th scope="row">种子完整存放</th><td>只有手动安装新 App，或更新失败后更换整个 App 时才有种子。更新出问题时要靠这条路，而且用户在等：共用能从 225 MB 里省下约 120 MB，但要多等 4 到 5 秒。</td></tr>
+<tr><th scope="row">代价</th><td>一个磁盘块坏了，共用它的每个版本都坏。版本的 zip 和文件用的是不同的块，文件仍能从 zip 恢复。</td></tr>
+</tbody>
+</table>
+</details>
 
 <h2 id="trial">试运行</h2>
 <table class="stack fixed">
@@ -300,7 +344,7 @@ writer=controller</pre>
 <tr><th scope="row"><code translate="no">verifying</code> 9</th><td>按回归规则 <code translate="no">system_probe</code>；subsystems 和第 2 步比较。</td></tr>
 <tr><th scope="row">10</th><td>对话检查：真实一轮，所有者默认模型，一次读工具，唯一被接收的 job。provider 或网络错误：不确定，不回退。候选自身代码失败：回退。</td></tr>
 <tr><th scope="row">11</th><td>离开维护，删除 <code translate="no">switching</code>；运行保存的对话，恢复任务，告诉所有者。保存的对话运行过或已有回复才删除；失败三次移到 <code translate="no">held/failed/</code>。</td></tr>
-<tr><th scope="row">12</th><td>观察 120 秒：worker pid 不变，子系统不退化。<code translate="no">desktop</code> 改过时，打开的 shell 必须运行它：<code translate="no">shell.json</code> 显示已在这个版本上的 shell 只需给出自己的 main-ready 和 window-loaded，其他的重启；都在 30 秒内。</td></tr>
+<tr><th scope="row">12</th><td>观察 120 秒：worker pid 不变，子系统不退化。App 自己的代码改过时，打开的 shell 必须运行它：<code translate="no">shell.json</code> 显示已在这个版本上的 shell 只需给出自己的 main-ready 和 window-loaded，其他的重启；都在 30 秒内。</td></tr>
 <tr><th scope="row">13</th><td>提交，每步幂等：指针移位 good 对并清空观察期；<code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> 和 <code translate="no">refs/openprogram/version/&lt;id&gt;</code>；交付。删除属于保留策略。</td></tr>
 </tbody>
 </table>
@@ -309,7 +353,8 @@ writer=controller</pre>
 <li>Runtime HTTP 的 doctor 行从 <code translate="no">&lt;state&gt;/cache/runtime-http/</code> 读回已安装代码树的清单，按每个源文件的路径、大小和时间作键；只有代码树变了才重新解析。</li>
 <li>回退时如果打开的 shell 运行着候选版本的桌面代码，就请它在恢复的版本上重启。</li>
 </ul>
-<p class="note"><code translate="no">/api/diagnostics</code> 报告 <code translate="no">subsystems</code>：调度器、常驻、每个频道、任务执行器，状态为 running、deferred 或 failed。每次切换都重启 worker；hot 级别只用于用户 Programs。</p>
+<p class="note"><code translate="no">/api/diagnostics</code> 报告 <code translate="no">subsystems</code>：调度器、常驻、每个频道、任务执行器，状态为 running、deferred 或 failed。</p>
+<p>只带来<a href="../distribution/automatic-updates.zh.html#tiers">新页面</a>的版本跳过第 1、3 到 6、8 和 10 到 12 步：什么都不等、不停，移动指针，运行中的 worker 提供新文件，探测一次，然后提交。</p>
 
 <h2 id="rollback">失败</h2>
 <table class="stack">
@@ -358,10 +403,12 @@ writer=controller</pre>
 
 <h2 id="retention">保留</h2>
 <dl class="pairs">
-<dt>保留</dt><dd><code translate="no">current</code>、<code translate="no">last_good</code>、<code translate="no">previous_good</code>；最近 5 个成功版本；每个更新未结束或排队时的 <code translate="no">controller_version</code> 和 <code translate="no">candidate_version</code>；打开的 shell 加载的版本（<code translate="no">shell.json</code>，pid 存活）；10 分钟内 <code translate="no">boot/&lt;id&gt;.attempts</code> 被触碰的版本；保留版本指向的前端 zip</dd>
-<dt>删除</dt><dd>改名到 <code translate="no">trash/&lt;id&gt;</code> 再删。只读文件（如 Windows 上的 Git 对象）先改为可写再重试。无引用的 base 同样处理。</dd>
+<dt>保留</dt><dd><code translate="no">current</code>、<code translate="no">last_good</code>、<code translate="no">previous_good</code>；最近 5 个成功版本；从未被切换提交的版本中最新的 3 个，留 7 天；每个更新未结束或排队时的 <code translate="no">controller_version</code> 和 <code translate="no">candidate_version</code>；打开的 shell 加载的版本（<code translate="no">shell.json</code>，pid 存活）；10 分钟内 <code translate="no">boot/&lt;id&gt;.attempts</code> 被触碰的版本；保留版本指向的前端 zip</dd>
+<dt>删除</dt><dd>改名到 <code translate="no">trash/&lt;id&gt;</code> 再删。和它共用存储的版本，文件仍然完整。只读文件（如 Windows 上的 Git 对象）先改为可写再重试。无引用的 base 同样处理。</dd>
 <dt>没删掉的</dt><dd>运行中的进程占用的目录树，或一直被锁的文件。本次清理把它们列在 <code translate="no">Plan.remaining</code> 并写日志，下次再试。</dd>
-<dt>时机</dt><dd><code translate="no">succeeded</code> 后和 worker 启动时，名额被占时不运行。失败候选 7 天后，中止更新的 <code translate="no">work/&lt;task&gt;</code> 14 天后。</dd>
+<dt>失败之后</dt><dd>删掉候选版本后，说明它为何失败的材料仍在：报告在 <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>，启动记录在 <code translate="no">boot/</code>，试运行日志在 <code translate="no">trials/</code> 留 7 天。中止更新的 <code translate="no">work/&lt;task&gt;</code> 14 天后删。</dd>
+<dt>工具链</dt><dd><code translate="no">node_modules</code> 在最后一次用到它的构建 3 天后删，npm 和 uv 的缓存 30 天后删。<code translate="no">build-home</code> 在建立 30 天后删。之后的构建需要什么再取什么：<code translate="no">node_modules</code>（1.2 GB）从 npm 缓存装回来约 8 秒。</dd>
+<dt>时机</dt><dd>更新结束后，以及 worker 启动时在后台进行。名额被占时不运行。</dd>
 </dl>
 
 <h2 id="launcher">Launcher 和 Shell</h2>
@@ -417,7 +464,7 @@ writer=controller</pre>
 </table>
 
 <h2 id="direct-edits">直接修改运行中的版本</h2>
-<p class="note">下次启动时 <code translate="no">files.tsv</code> 不符则运行 <code translate="no">bootstrap/restore_version.py &lt;version&gt;</code>，并告诉所有者一次。<code translate="no">layout.managed()</code> 时内置应用不热加载；开发者检出保留热加载。</p>
+<p class="note">下次启动时 <code translate="no">files.tsv</code> 不符则运行 <code translate="no">bootstrap/restore_version.py &lt;version&gt;</code>，并告诉所有者一次。不管是否共用存储，修改只留在被改的那个版本里。<code translate="no">layout.managed()</code> 时内置应用不热加载；开发者检出保留热加载。</p>
 <ol>
 <li>和 <code translate="no">pristine.zip</code> 及前端 zip 比较哈希；只有元数据不同：重写 <code translate="no">files.tsv</code>，结束。</li>
 <li>把改动和新增文件及补丁存到 <code translate="no">unapplied/&lt;stamp&gt;/</code>。</li>
@@ -479,8 +526,8 @@ writer=controller</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">项</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、种子并入、外壳的 App 更新、恢复页、握手、重启、CLI 种子安装器</td></tr>
-<tr><th scope="row">未验证</th><td>Windows：版本存储的任何部分都没在那里运行过。它的分支通过替身和交叉编译的 launcher 测试。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。</td></tr>
+<tr><th scope="row">已实现</th><td>状态机和 schema 2、队列、各平台切换控制器和 launcher、控制器退出监视、watchdog、保存的对话、subsystems、巡检、全部 <code translate="no">self_update</code> 动作、版本存储、共用存储、指针、launcher、保留、试运行引擎、通过 <code translate="no">openprogram upgrade</code> 的发行版获取和重放、thin shell 加载器、种子、种子并入、外壳的 App 更新、恢复页、握手、重启、CLI 种子安装器</td></tr>
+<tr><th scope="row">未验证</th><td>Windows：版本存储的任何部分都没在那里运行过。它的分支通过替身和交叉编译的 launcher 测试。<code translate="no">windows-desktop</code> 在 Windows 上跑 shell 检查；<code translate="no">windows-core</code> 只跑 launcher 测试。Linux：共用存储用克隆调用的替身测试，没在真实的 Btrfs 或 XFS 上运行过。</td></tr>
 <tr><th scope="row">未完成</th><td>没有发布过 Windows App 和 Windows 更新文件：唯一一次构建它们的 Release 运行在这一步失败。Linux 的 thin App 和已签名更新文件已发布；还没有在已安装的副本上观察到切换。发行版已签名且有更新密钥时 macOS App 就是薄壳；<code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> 让它保持完整。macOS 隐私授权门需要人工点击。</td></tr>
 <tr><th scope="row">暂时保留</th><td><code translate="no">legacy_app</code>、<code translate="no">delivery/bootstrap.py</code>、<code translate="no">control/supervisor.py</code> 的 App 路径、<code translate="no">repair/owner_repair.py</code>、<code translate="no">owner_terminal.py</code>，直到已发布的 App 都是 thin。<code translate="no">package_protocol.py</code> 留到 <code translate="no">native_checks.py</code> 和 <code translate="no">ui_checks.py</code> 不再读取。</td></tr>
 </tbody>

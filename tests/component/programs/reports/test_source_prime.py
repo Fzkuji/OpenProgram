@@ -1,5 +1,6 @@
 """Bounded native report reads preserve existing dispatcher and access policy."""
 
+import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -352,7 +353,7 @@ def test_prime_six_thousand_character_receipt_cannot_bind_dropped_turns(
 def test_actual_prime_host_records_survive_reload_with_program_origin(
     originals, monkeypatch, outcome
 ):
-    from openprogram.host.cancellation import Cancelled
+    from openprogram.host.cancellation import Cancelled, cancel_scope
     from openprogram import Agent
     from openprogram.state.store.session.nodes import Call, ROLE_CODE
     from openprogram.runtime.events import register_tool_gate
@@ -371,10 +372,12 @@ def test_actual_prime_host_records_survive_reload_with_program_origin(
         else None
     )
     native = gate.native
+    stop = threading.Event()
     if outcome in {"failed", "cancelled"}:
 
         async def fail(*args):
             if outcome == "cancelled":
+                stop.set()
                 raise Cancelled("source read cancelled")
             raise ValueError("source read failed")
 
@@ -393,7 +396,7 @@ def test_actual_prime_host_records_survive_reload_with_program_origin(
     try:
         with session_scope(db, "report"):
             if outcome == "cancelled":
-                with pytest.raises(Cancelled):
+                with cancel_scope(stop), pytest.raises(Cancelled):
                     source_report_program()
             else:
                 source_report_program()

@@ -8,7 +8,10 @@ turn on and the provider cache breaks there.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from openprogram.models.providers.adapters.anthropic.anthropic import _convert_tool_result_block
 import openprogram.models.providers.adapters.openai_completions.openai_completions as completions
@@ -19,7 +22,7 @@ from openprogram.models.providers.types import (
     ToolResultMessage,
 )
 from openprogram.runtime.agent.loop.tool_dispatch import _as_stored
-from openprogram.runtime.conversation.event_parsing import stored_tool_result
+from openprogram.runtime.tool_calls.record import MEDIA_NOT_KEPT, text_to_keep, to_keep
 
 CALL = SimpleNamespace(id="c1", name="read")
 
@@ -42,7 +45,7 @@ def test_a_result_of_several_text_blocks_is_sent_as_history_renders_it():
     ])
     in_turn = _message(_as_stored(CALL, result).content)
     # What render.py ``_tool_result`` sends on every later turn.
-    later = _message([TextContent(type="text", text=stored_tool_result(result))])
+    later = _message([TextContent(type="text", text=text_to_keep(result))])
 
     assert _convert_tool_result_block(in_turn) == _convert_tool_result_block(later)
     assert _completions(in_turn) == _completions(later)
@@ -100,6 +103,31 @@ def test_media_alone_is_sent_without_an_empty_text_block():
     image = ImageContent(data="aGk=", mime_type="image/png")
     stored = _as_stored(CALL, AgentToolResult(content=[TextContent(text=""), image]))
     assert [c.type for c in stored.content] == ["image"]
+
+
+def test_the_record_of_media_says_where_it_is_and_never_holds_the_media_itself(tmp_path):
+    image = ImageContent(data="aGk=", mime_type="image/png")
+    alone = AgentToolResult(content=[image])
+    with_text = AgentToolResult(content=[TextContent(text="the page"), image])
+
+    text, [kept] = to_keep(alone, lambda: tmp_path)
+    assert (text, kept["mime"], kept["index"]) == ("", "image/png", 0)
+    assert Path(kept["path"]).read_bytes() == b"hi"
+    assert to_keep(with_text, lambda: tmp_path) == ("the page", [{**kept, "index": 1}])
+
+    def no_such_session():
+        raise OSError("no such session")
+
+    for directory in (lambda: None, no_such_session):
+        assert to_keep(alone, directory) == (MEDIA_NOT_KEPT, [])
+        assert to_keep(with_text, directory) == ("the page", [])
+
+
+@pytest.mark.parametrize("result, text", [
+    (None, ""), ("as it is", "as it is"), ({"a": 1}, '{"a": 1}'), (AgentToolResult(content=[]), ""),
+])
+def test_the_record_holds_text_whatever_a_tool_handed_over(result, text):
+    assert text_to_keep(result) == text
 
 
 def test_a_tool_declared_cap_bounds_below_the_models(monkeypatch, tmp_path):

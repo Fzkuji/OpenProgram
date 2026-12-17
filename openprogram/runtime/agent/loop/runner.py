@@ -7,6 +7,7 @@ import json
 import time
 from dataclasses import replace
 
+from openprogram.host.cancellation import run_was_stopped
 from openprogram.models.providers.types import (
     AssistantMessage,
     EventDone,
@@ -87,8 +88,10 @@ async def _run_loop(
     state = current_recovery.get()
     try:
         await _run_loop_with_recovery(current_context, new_messages, config, cancel_event, ev_stream, stream_fn)
-    except (ExecInterrupt, asyncio.CancelledError):
-        state.mark_cancelled()
+    except (ExecInterrupt, asyncio.CancelledError) as exc:
+        # A provider connection that was cancelled by itself may be tried again.
+        if isinstance(exc, ExecInterrupt) or run_was_stopped(cancel_event, config.raise_if_stopped):
+            state.mark_cancelled()
         raise
     except StructuredOutputError:
         state.mark_paused()
@@ -260,6 +263,7 @@ async def _run_loop_with_recovery(
         length_continuations = 0
 
         while has_more_tool_calls or len(pending_messages) > 0:
+            config.raise_if_stopped()
             from openprogram.state.subagent_envelope import (
                 current_subagent_envelope,
                 get_envelope_tracker,
@@ -748,6 +752,7 @@ async def _run_loop_with_recovery(
                         config.get_steering_messages,
                         repeat_failures,
                         config.safe_point_hook,
+                        raise_if_stopped=config.raise_if_stopped,
                         round_id=f"turn:{inner_iterations}",
                         context_window=ctx_window,
                         tool_output_weight=getattr(config.model, "tool_output_weight", None),

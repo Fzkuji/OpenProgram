@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
+from openprogram.runtime import evals_link
 from openprogram.runtime.execution.branch_selector import (
     BranchCandidate,
     BranchSelectionReport,
@@ -25,13 +26,6 @@ _VALID_EXECUTION_MODES = frozenset({"auto", "live", "dry_run"})
 
 _ORCH_LOCK = threading.Lock()
 _DEFAULT_ORCH: SpeculativeSearchOrchestrator | None = None
-_SPECULATIVE_DISTILLER_FN: Callable[[str, str, str | None, Any], Any] | None = None
-
-
-def register_speculative_distiller(fn: Callable[[str, str, str | None, Any], Any] | None) -> None:
-    """Register runtime distiller callback without importing ``runtime.evals`` inside ``runtime.execution``."""
-    global _SPECULATIVE_DISTILLER_FN
-    _SPECULATIVE_DISTILLER_FN = fn
 
 
 def _finite_float(val: Any, name: str, *, minimum: float = 0.0) -> float:
@@ -647,7 +641,7 @@ class SpeculativeSearchOrchestrator:
             )
             branches = await asyncio.to_thread(st.list_branches, sid)
             distilled_playbook: dict[str, Any] | None = None
-            eff_distiller = distiller_fn or _SPECULATIVE_DISTILLER_FN
+            eff_distiller = distiller_fn or evals_link.speculative_distiller()
             if cfg.distill_playbook and win_id and final_status == "completed" and eff_distiller is not None:
                 try:
                     if inspect.iscoroutinefunction(eff_distiller):
@@ -768,6 +762,5 @@ __all__ = [
     "SpeculativeSearchConfig",
     "SpeculativeSearchOrchestrator",
     "get_speculative_search_orchestrator",
-    "register_speculative_distiller",
     "reset_speculative_search_orchestrator",
 ]

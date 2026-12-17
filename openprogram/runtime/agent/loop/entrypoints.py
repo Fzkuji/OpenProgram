@@ -33,8 +33,8 @@ from openprogram.runtime.agent.loop.runner import _run_loop
 def _clear_turn_skill_scope(current_context: Any = None) -> None:
     """Clear any per-turn active skill tool allowlist when an agent loop turn exits."""
     with contextlib.suppress(Exception):
-        from openprogram.runtime.agent.loop.tool_dispatch import resolve_current_session_id
-        from openprogram.runtime.context.prompt_assembly.taint import clear_active_skill_allowed_tools
+        from openprogram.runtime.security.taint import clear_active_skill_allowed_tools
+        from openprogram.runtime.tool_calls.limits import resolve_current_session_id
 
         sid = getattr(current_context, "session_id", None) if current_context is not None else None
         if not sid:
@@ -82,7 +82,7 @@ def agent_loop(
             if not ev_stream._result_event.is_set():
                 ev_stream.fail(e)
         except BaseException as e:
-            _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event)
+            _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event, config.raise_if_stopped)
         finally:
             _clear_turn_skill_scope(current_context)
 
@@ -132,7 +132,7 @@ def agent_loop_continue(
             if not ev_stream._result_event.is_set():
                 ev_stream.fail(e)
         except BaseException as e:
-            _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event)
+            _finish_interrupted_stream(ev_stream, e, new_messages, cancel_event, config.raise_if_stopped)
         finally:
             _clear_turn_skill_scope(current_context)
 
@@ -205,6 +205,7 @@ def agent_loop_resume(
                     config.get_steering_messages,
                     continuation.repeat_failures,
                     config.safe_point_hook,
+                    raise_if_stopped=config.raise_if_stopped,
                     start_index=start_index,
                     round_id=round_id,
                     context_window=getattr(config.model, "context_window", None),
@@ -258,7 +259,7 @@ def agent_loop_resume(
             if not ev_stream._result_event.is_set():
                 ev_stream.fail(exc)
         except BaseException as exc:
-            _finish_interrupted_stream(ev_stream, exc, new_messages, cancel_event)
+            _finish_interrupted_stream(ev_stream, exc, new_messages, cancel_event, config.raise_if_stopped)
         finally:
             _clear_turn_skill_scope(current_context)
             hooks.end_run(entered)

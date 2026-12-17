@@ -47,6 +47,34 @@
 </tbody>
 </table>
 
+<h2 id="identical-rebuilds">重建结果一致</h2>
+<p>同一个提交在任何目录里都构建出相同的导出。更新和本地构建的版本按内容共用文件；无故变化的文件会被重新下载和保存。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">原本会变的部分</th><th scope="col">取决于什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">模块编号</th><td>模块在仓库里的路径（<code translate="no">apps/web/scripts/runtime/stable-module-ids.mjs</code>）。Next 把页面的文件以编码后的查询串交给入口模块，里面是绝对路径，webpack 不会把它改成相对路径；用它自己的编号，编号就会随检出目录变化。编号取自一千万的范围，新增模块很少会占用别的模块的编号。</td></tr>
+<tr><th scope="row">构建标识</th><td><code translate="no">_next/static/</code> 的哈希，在导出后替换 Next 的随机标识（同目录的 <code translate="no">name-build-by-content.mjs</code>）。它是那里一个文件夹的名字，也写在每个页面和载荷里。如果 Next 不再把它写在这一步查找的位置，构建会失败。</td></tr>
+<tr><th scope="row">源码映射</th><td>仍然会变：里面有绝对路径，以及 PostCSS 给没有文件的样式起的随机名字。它们留在 <code translate="no">out-maps/</code>，不进任何安装包。</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">页面怎样得知有新构建</th><th scope="col">依靠什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">Next 的路由</th><td>构建标识。载荷的标识与正在运行的页面不同时，它会整页加载，因为页面手里的 chunk 可能对不上。任何脚本、样式或字体变化都会改变标识；只有某个页面载荷里的文字变化时不变。</td></tr>
+<tr><th scope="row">Worker</th><td>不依靠标识。<code translate="no">frontend.export_id</code> 是 <code translate="no">chat.html</code> 的哈希，在每次 WebSocket 连接和更新替换导出时发送。值不同的页面在<a href="../distribution/automatic-updates.zh.html#tiers">没人会察觉的时刻</a>换新；在那之前 worker 仍提供它那一版的脚本（<code translate="no">apps/web/lib/net/ws/frontend-reload.ts</code>）。</td></tr>
+</tbody>
+</table>
+<table class="stack">
+<thead><tr><th scope="col">换一个目录重新构建，其间</th><th scope="col">变化的脚本</th><th scope="col">变化的页面</th><th scope="col">大小（zstd 19）</th></tr></thead>
+<tbody>
+<tr><th scope="row">没有改动</th><td>0</td><td>0</td><td>0</td></tr>
+<tr><th scope="row">改 Agents 页的一个词</th><td>1</td><td>253</td><td>3.87 MB（0.92 MB）</td></tr>
+<tr><th scope="row">改输入框的一个词</th><td>2</td><td>253</td><td>3.81 MB（0.91 MB）</td></tr>
+<tr><th scope="row">改 <code translate="no">lib/utils.ts</code> 的一行</th><td>16</td><td>253</td><td>4.71 MB（1.19 MB）</td></tr>
+</tbody>
+</table>
+<p class="note">页面指带有标识的 <code translate="no">.html</code> 和 <code translate="no">.txt</code> 文件。用 Next 的标识和 webpack 的编号时，同样四次构建会改变 47 到 50 个脚本、5.75 到 6.00 MB（1.54 到 1.60 MB）。</p>
+
 <h2 id="process">进程和端口</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
@@ -89,4 +117,4 @@
 <p class="note">权威文档：<a href="../distribution/installation-packaging.zh.html">安装、打包、发布与升级</a>。</p>
 
 <h2 id="implementation-status">实现状态</h2>
-<p>已在当前 runner 和前端挂载中实现。桌面监管和分发状态见上面链接的页面。</p>
+<p>已在当前 runner 和前端挂载中实现。尚未实现：由 Worker 在提供页面时填入构建标识。那样文件里就不带标识，改 Agents 页的一个词只会改变 4 个页面，而不是 253 个（压缩后共 0.09 MB）。桌面监管和分发状态见上面链接的页面。</p>

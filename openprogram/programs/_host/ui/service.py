@@ -55,6 +55,9 @@ class ApplicationService:
         self.driver = ApplicationDriver(self)
 
     def describe(self, run_id: str) -> dict:
+        # The status first: a run writes its result before it ends, so one
+        # read as ended has its result in the row read after it.
+        record = default_store().get_execution(run_id)
         with state.connect() as db:
             row = db.execute("SELECT * FROM operations WHERE id=?", (run_id,)).fetchone()
             if row is None:
@@ -62,7 +65,6 @@ class ApplicationService:
             value = dict(row)
         instance = state.get_instance(value["instance_id"])
         catalog.get(instance["app_id"])
-        record = default_store().get_execution(run_id)
         return {"id": run_id, "instance_id": instance["id"], "operation": value["operation"],
                 "status": record.status.value if record else _settled_status(value),
                 "result": json.loads(value["result"]) if value["result"] else None,

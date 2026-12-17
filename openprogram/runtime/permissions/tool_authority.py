@@ -34,7 +34,7 @@ _WRITE_TOOLS = {
     "worktree_create", "worktree_merge", "worktree_discard", "worktree_keep",
 }
 _PROCESS_TOOLS = {
-    "bash", "exec", "shell", "execute_code", "write_stdin", "agent",
+    "bash", "exec", "shell", "execute_code", "ptc_execute", "write_stdin", "agent",
 }
 _NETWORK_TOOLS = {
     "send_message", "web_search", "list_mcp_resources",

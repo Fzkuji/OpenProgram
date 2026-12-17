@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
+from openprogram.state.store.session.reading.summaries import summary_covers_ids
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.token_accounting.tokens import estimate_message_tokens
 

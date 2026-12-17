@@ -23,7 +23,7 @@ def test_canonical_execution_recovery_runs_before_legacy_dag_recovery(
     async def recover_execution_control():
         events.append("execution")
 
-    def reconcile_interrupted_runs():
+    def reconcile_interrupted_runs(**when):
         events.append("dag")
         dag_done.set()
         return 0
@@ -61,7 +61,7 @@ def test_canonical_execution_recovery_failure_blocks_startup(monkeypatch):
     monkeypatch.setattr(
         server,
         "reconcile_interrupted_runs",
-        lambda: events.append("dag"),
+        lambda **_when: events.append("dag"),
     )
     monkeypatch.setattr("openprogram.extensions.mcp.load_mcp_servers", _async_noop)
     monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
@@ -90,7 +90,7 @@ def test_legacy_dag_recovery_does_not_block_public_lifespan(
     released = threading.Event()
     finished = threading.Event()
 
-    def blocked_recovery():
+    def blocked_recovery(**_when):
         entered.set()
         released.wait(timeout=5)
         finished.set()
@@ -135,9 +135,9 @@ def test_legacy_dag_recovery_waits_on_real_session_lock_after_health(
     entered = threading.Event()
     finished = threading.Event()
 
-    def reconcile_interrupted_runs():
+    def reconcile_interrupted_runs(**when):
         entered.set()
-        result = _exec_dag.reconcile_interrupted_runs()
+        result = _exec_dag.reconcile_interrupted_runs(**when)
         finished.set()
         return result
 

@@ -1,14 +1,18 @@
 """What retention keeps and removes."""
 import json
 import os
+import threading
 import time
 
 import pytest
 
+from openprogram.host._platform import runtime_layout
 from openprogram.operations.self_update.versions import pointer, retention, store
+from openprogram.operations.worker import runner
 from tests.support.sealed_versions import BASE, make_layout, make_version, point_at
 
 COMMIT = "a" * 40
+DAY = 86400
 
 
 @pytest.fixture
@@ -60,9 +64,13 @@ def test_nothing_is_touched_while_the_slot_is_held(layout, state, monkeypatch):
     point_at(layout, names[-1])
     _committed(monkeypatch, *names)
     _write_update(state, "u1", "trial", candidate_version=names[0])
+    unused = layout.toolchain / "old-lock"
+    unused.mkdir(parents=True)
+    os.utime(unused, (0, 0))
     plan = retention.run(layout, state)
     assert plan.held
     assert len(store.list_versions(layout)) == 8
+    assert unused.is_dir()
 
 
 def test_recent_boot_records_keep_a_version(layout, state, monkeypatch):
@@ -84,6 +92,91 @@ def test_a_failed_candidate_goes_after_seven_days(layout, state, monkeypatch):
     assert retention.plan(layout, state).versions == []
     later = time.time() + retention.FAILED_CANDIDATE_SECONDS + 1
     assert retention.plan(layout, state, now=later).versions == ["failed"]
+
+
+def test_only_the_newest_three_candidates_are_kept(layout, state, monkeypatch):
+    names = _names(12)
+    for name in names:
+        make_version(layout, name)
+    point_at(layout, names[0], last_good=names[0], last_good_base=BASE)
+    _committed(monkeypatch, names[0], names[5])
+    (state / "self-updates").mkdir(parents=True)
+    (state / "self-updates" / "queue.json").write_text(json.dumps({"schema": 1, "entries": [
+        {"request": {"update_id": f"su_{name}", "candidate_version": name, "controller_version": names[0]}}
+        for name in (names[1], names[-1])
+    ]}))
+    retention.run(layout, state)
+    kept = {item["id"] for item in store.list_versions(layout)}
+    # What a switch committed and what a waiting update needs stay beside the three.
+    assert kept == {names[0], names[5], names[1], names[-1], *names[-4:-1]}
+
+
+def test_a_candidate_goes_and_what_its_update_recorded_stays(layout, state, monkeypatch):
+    """The diagnosis, the logs and the trial's evidence are read after the update ended."""
+    names = _names(5)
+    for name in names:
+        make_version(layout, name)
+    point_at(layout, names[-1])
+    _committed(monkeypatch, names[-1])
+    update = _write_update(state, "u1", "aborted", candidate_version=names[0], task="t1")
+    records = [update / "request.json", update / "diagnosis" / "report.json", layout.trials / "u1" / "candidate.log",
+               layout.attempts(names[0]), layout.recovery_log]
+    for record in records[1:]:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text("kept")
+    os.utime(layout.attempts(names[0]), (0, 0))
+    assert retention.run(layout, state).versions == [names[0]]
+    assert all(record.is_file() for record in records)
+
+
+def test_what_builds_have_not_used_for_a_while_goes(layout, state, monkeypatch):
+    make_version(layout, "good")
+    point_at(layout, "good")
+    _committed(monkeypatch, "good")
+    quick, slow = {".staging-cut-short", "a-lock"}, {"build-home", "cache/npm", "cache/uv"}
+    (layout.toolchain / "a-lock" / "node_modules").mkdir(parents=True)
+    for name in quick | slow | {"cache"}:
+        (layout.toolchain / name).mkdir(parents=True, exist_ok=True)
+    for name in quick | slow | {"cache"}:
+        os.utime(layout.toolchain / name, (1000, 1000))
+
+    def due(days):
+        return set(retention.idle_toolchain(layout, now=1000 + days * DAY))
+
+    assert [due(2.9), due(3), due(29.9), due(30)] == [set(), quick, quick, quick | slow]
+    os.utime(layout.toolchain / "a-lock")
+    plan = retention.run(layout, state)
+    assert set(plan.toolchain) == {".staging-cut-short"} | slow
+    left = sorted(entry.relative_to(layout.toolchain).as_posix() for entry in layout.toolchain.rglob("*"))
+    assert left == ["a-lock", "a-lock/node_modules", "cache"]
+    assert plan.remaining == [] and not any(layout.trash.iterdir())
+
+
+def test_a_store_that_never_built_has_no_toolchain(layout):
+    assert retention.idle_toolchain(layout) == []
+
+
+def test_the_worker_starts_without_waiting_for_the_removal(layout, state, monkeypatch, capsys):
+    """Hundreds of thousands of files can be due, and channels and schedules start after this."""
+    running, finish, passes = threading.Event(), threading.Event(), []
+
+    def remove(of_layout, of_state):
+        running.set()
+        assert finish.wait(10)
+        passes.append((of_layout, of_state))
+        raise RuntimeError("the disk went away")
+
+    monkeypatch.setattr(runtime_layout, "current_runtime", lambda: runtime_layout.CurrentRuntime(layout, "good"))
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: state)
+    monkeypatch.setattr(retention, "run", remove)
+    runner._clean_finished_updates()
+    assert running.wait(10) and passes == []
+    finish.set()
+    for thread in threading.enumerate():
+        if thread.name == "version-cleanup":
+            thread.join(10)
+    assert passes == [(layout, state)]
+    assert "old versions were not removed: RuntimeError: the disk went away" in capsys.readouterr().out
 
 
 def test_unreferenced_bases_and_frontends_go(layout, state, monkeypatch):

@@ -75,7 +75,7 @@ def _char_estimate(text: str) -> int:
 
 
 try:
-    import tiktoken  # type: ignore[import-not-found]
+    import tiktoken  # type: ignore[import-not-found]  # noqa: F401
     _HAS_TIKTOKEN = True
 except ImportError:
     _HAS_TIKTOKEN = False
@@ -90,7 +90,9 @@ def _get_encoding():
     if _ENCODING is None and _HAS_TIKTOKEN:
         with _ENCODING_LOCK:
             if _ENCODING is None:
-                _ENCODING = tiktoken.get_encoding("o200k_base")
+                from openprogram.state.tokenizer import o200k
+
+                _ENCODING = o200k()
     return _ENCODING
 
 

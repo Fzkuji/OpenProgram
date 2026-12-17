@@ -640,7 +640,9 @@ class AsyncSession:
 
         ``model`` (``provider/model``), ``effort`` and ``permission_mode``
         (``ask``, ``acceptEdits``, ``plan``, ``auto``, ``bypass``) apply to
-        this turn only. ``interactive=False`` says no one answers: an
+        this turn only; ``permission_mode`` needs the owner's login or a key
+        that may change settings, else the message is refused.
+        ``interactive=False`` says no one answers: an
         operation that needs approval is refused at once and the agent is
         not offered its question tool. ``response_format`` accepts either a
         JSON schema dict or a Pydantic ``BaseModel`` subclass (parsed into

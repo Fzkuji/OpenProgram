@@ -108,7 +108,7 @@ def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
     paragraph always visible moves it earlier in the master, which is an
     ordinary edit. What is left out is reported through ``dropped``.
     """
-    import tiktoken
+    from openprogram.state.tokenizer import o200k
 
     memory_dir = Path(memory_dir)
     master = memory_dir / "topics" / CORE_TOPIC
@@ -122,7 +122,7 @@ def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
             source_dir="topics", target_dir=".",
         )
     )
-    encoding = tiktoken.get_encoding("o200k_base")
+    encoding = o200k()
     kept: list[tuple[str, int]] = []
     dropped: list[str] = []
     tokens = 0

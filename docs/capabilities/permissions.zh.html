@@ -33,7 +33,7 @@
 <ol>
 <li><strong>谁在说话。</strong> 除所有者之外的人不论什么模式都<a href="#what-identity-limits">受限</a>。对你本人永远不触发。</li>
 <li><strong>只读引用。</strong> 写入没标为可写的<a href="references.zh.html">引用</a>一律拒绝，不论什么模式。</li>
-<li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。</li>
+<li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。用 <code translate="no">program</code> 工具运行程序时，规则写其中任一个名字都有效。</li>
 <li><strong>模式。</strong></li>
 </ol>
 <p class="note">调用需要询问却没有人能回答时（定时任务、子 Agent、常驻轮次）会被拒绝，拒绝信息写明怎么放行。只有 Manual、Plan、Auto 回退或 ask 规则才会这样。</p>

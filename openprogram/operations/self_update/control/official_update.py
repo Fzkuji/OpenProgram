@@ -29,18 +29,21 @@ from typing import Iterable
 from ..official import replay
 from ..official.repository import ReleaseError
 from ..store import SelfUpdateStore
-from ..types import ActiveUpdateError, UpdatePhase, UpdateRecord, UpdateRequest, is_held, is_terminal, mint_update_id
+from ..types import ActiveUpdateError, CorruptUpdateStateError, UpdatePhase, UpdateRecord, UpdateRequest, is_held, is_terminal, mint_update_id
 from ..versions import pointer as pointers
 from ..versions import store as sealed
+from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.runtime_layout import Layout, current_runtime, shell_hosts
 from . import backend
 from . import switch
+from .maintenance import leave_maintenance
 from .switch import LiveHost, SwitchController, candidate_version, controlling, take_next
 
 _NO_CONVERSATION = "official-update"
 _AGENT = "main"
 #: Outcome of ``upgrade --prepare``: tried and held for a restart.
 PREPARED = "prepared"
+_SWITCHED = (UpdatePhase.ACTIVATING, UpdatePhase.VERIFYING)
 
 
 class _Attempts:
@@ -70,7 +73,9 @@ class _Attempts:
             pre_update_evidence=(f"official-version:{version}",), goal=f"Install the official release as {version}",
             assertions=(f"OpenProgram runs commit {commit}.",), kind="official",
             timeout_seconds=backend.timeout_seconds(backend.VERSIONS),
-            controller_version=self.controller_version, candidate_version=version,
+            # The controller that finishes a rescue is the new version's too: the installed one is what failed.
+            controller_version=version if (self.hold_marks or {}).get("rescue") else self.controller_version,
+            candidate_version=version,
         )
 
     def _controller(self) -> SwitchController:
@@ -129,6 +134,60 @@ class _Attempts:
             self._release_control()
 
 
+def free_slot(store: SelfUpdateStore, host=None) -> None:
+    """End what nothing drives any more, so that no earlier update can refuse this one for good.
+
+    An update whose controller is alive is left alone. One that died before
+    its switch changed nothing live and is ended; one that died after it is
+    finished here, and ended by force if even that fails. Records that cannot
+    be read are moved aside.
+    """
+    if not store.root.exists():
+        return
+    try:
+        record = store.load_active()
+    except (CorruptUpdateStateError, ValueError, KeyError, TypeError):
+        moved = store.set_aside_damaged()
+        logging.getLogger(__name__).warning("unreadable update records were set aside: %s", ", ".join(moved))
+        record = store.load_active()
+    if record is None or is_terminal(record.state.phase) or is_held(record) or not switch.owns(record):
+        return
+    update_id = record.request.update_id
+    layout = paths.for_state(store.root.parent)
+    if switch.controller_process(store, record) is not None:
+        return
+    if record.request.kind != "official" and record.state.phase not in _SWITCHED:
+        return  # A change being made in a conversation; its turn or its own controller goes on with it.
+    with controlling(store.root / update_id) as acquired:
+        if not acquired:
+            return
+        record = store.load(update_id)
+        if is_terminal(record.state.phase) or is_held(record):
+            return
+        if record.state.phase in _SWITCHED:
+            for _ in range(switch.COMMIT_ATTEMPTS):
+                again = False
+                try:
+                    SwitchController(store, update_id, host or LiveHost(store, layout), layout).advance()
+                except Exception as exc:  # noqa: BLE001 - forced below.
+                    # It runs and passed; only its history is not written yet, and that is tried as often as ever.
+                    again = isinstance(exc, switch.CommitIncomplete)
+                    logging.getLogger(__name__).warning("the unfinished update could not be finished", exc_info=True)
+                record = store.load(update_id)
+                if is_terminal(record.state.phase):
+                    return
+                if not again:
+                    break
+            target = UpdatePhase.NEEDS_MANUAL_RECOVERY
+        else:
+            target = UpdatePhase.ABORTED
+        reason = "the process that installed it ended, and nothing was left to finish it"
+        store.transition(update_id, target, expected_phase=record.state.phase,
+                         detail={**record.state.detail, "reason": reason, "error": reason})
+    leave_maintenance(update_id)
+    (layout.root / "switching").unlink(missing_ok=True)
+
+
 def _busy(store: SelfUpdateStore) -> str | None:
     """The update holding the slot; a held one gives it up, so it does not count."""
     active = store.load_active()
@@ -174,6 +233,7 @@ def _controlled(
 ) -> replay.ReplayResult:
     layout, controller_version = _runtime(layout, controller_version)
     target = store or SelfUpdateStore()
+    free_slot(target, host)
     busy = _busy(target)
     if busy is not None:
         return replay.ReplayResult(outcome=replay.ABORTED, message=f"Update {busy} is running; try again when it finishes.")
@@ -184,8 +244,9 @@ def _controlled(
     result = run(layout, lifecycle, mint_update_id(), parent)
     if attempts.held and result.outcome == replay.ACTIVATED:
         result.outcome = PREPARED
-        result.message = f"{result.release or 'The update'} is ready; it applies when OpenProgram restarts."
+        result.message = f"{result.release or 'The update'} is ready."
     if attempts.update_id is not None:
+        result.impact = target.load(attempts.update_id).state.detail.get("impact")
         attempts.host.retention()
         take_next(target)
         if result.outcome != PREPARED:
@@ -208,9 +269,11 @@ def held_update(store: SelfUpdateStore | None = None) -> UpdateRecord | None:
 def describe_held(record: UpdateRecord) -> dict:
     """What ``upgrade --check --json`` says about a held update."""
     detail = record.state.detail
+    # Why the trial did not pass here, on the route that goes on without it.
+    untested = (detail.get("trial") or {}).get("untested")
     return {"version": candidate_version(record), "target": str(detail.get("target") or ""),
             "channel": str(detail.get("channel") or ""), "latest_version": str(detail.get("latest_version") or ""),
-            "announce": bool(detail.get("announce"))}
+            "announce": bool(detail.get("announce")), "impact": detail.get("impact"), **({"untested": str(untested)} if untested else {})}
 
 
 def activate_held(
@@ -256,7 +319,8 @@ def activate_held(
     if current.state.phase is UpdatePhase.VERIFYING:
         _hand_over(update_id, target)
         return replay.ReplayResult(outcome=replay.ACTIVATED, release=name, version=candidate_version(record),
-                                   message=f"Switched to {name}; its checks finish in the background.")
+                                   message=f"Switched to {name}; its checks finish in the background.",
+                                   impact=current.state.detail.get("impact"))
     result = _held_outcome(current)
     if is_terminal(current.state.phase):
         live.retention()
@@ -286,7 +350,7 @@ def _held_outcome(record: UpdateRecord) -> replay.ReplayResult:
     else:
         result = replay.ReplayResult(outcome=replay.ABORTED, release=name,
                                      message=f"{name} was not applied, and the installation is unchanged: {reason}")
-    result.version = candidate_version(record)
+    result.version, result.impact = candidate_version(record), state.detail.get("impact")
     return result
 
 
@@ -322,7 +386,7 @@ def _staged_app_ready(layout: Layout) -> bool:
 def _held_result(record: UpdateRecord) -> replay.ReplayResult:
     name = str(record.state.detail.get("target") or "The update")
     return replay.ReplayResult(outcome=PREPARED, release=name, version=candidate_version(record),
-                               message=f"{name} is ready; it applies when OpenProgram restarts.")
+                               message=f"{name} is ready.", impact=record.state.detail.get("impact"))
 
 
 def _about(record: UpdateRecord | None, found=None) -> dict:
@@ -337,20 +401,27 @@ def _about(record: UpdateRecord | None, found=None) -> dict:
 
 def prepare_update(
     *, store: SelfUpdateStore | None = None, say=None, on_progress=None,
-    trusted_keys: Iterable[str] | None = None, transport=None,
+    trusted_keys: Iterable[str] | None = None, transport=None, rescue: bool = False,
 ) -> tuple[replay.ReplayResult, dict]:
     """``upgrade --prepare``: download, build and try the update, then hold it for a restart.
 
     A held update for the same target is reported again without work; one for
     an older target is cancelled and the new one prepared. Offline, a held
-    update is still reported.
+    update is still reported. ``rescue`` is the new version's own code
+    installing itself (``official.rescue``): its trial reports and never
+    refuses, and the switch, which goes back by itself, is the check.
     """
     from ..official import fetch
 
     target = store or SelfUpdateStore()
-    held = held_update(target)
+    free_slot(target)
     if on_progress is not None:
         on_progress("checking", 0, 0)
+    if rescue:
+        from ..official.rescue import ready_history
+
+        ready_history(paths.for_state(target.root.parent))
+    held = held_update(target)
     try:
         found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
     except ReleaseError:
@@ -364,7 +435,7 @@ def prepare_update(
     if found.done is not None:
         return found.done, _about(None, found)
     return fetch.update(found=found, hold=True, say=say, on_progress=on_progress,
-                        trusted_keys=trusted_keys), _about(None, found)
+                        trusted_keys=trusted_keys, rescue=rescue), _about(None, found)
 
 
 def apply_update(
@@ -376,6 +447,7 @@ def apply_update(
     from ..official import fetch
 
     target = store or SelfUpdateStore()
+    free_slot(target, host)
     held = held_update(target)
     found = None
     if held is not None:
@@ -416,5 +488,5 @@ def apply_update(
                         trusted_keys=trusted_keys), _about(None, found)
 
 
-__all__ = ["PREPARED", "apply_update", "prepare_update", "activate_held", "apply_plan", "describe_held", "held_update",
+__all__ = ["PREPARED", "apply_update", "prepare_update", "activate_held", "apply_plan", "describe_held", "free_slot", "held_update",
            "tell_held_result"]

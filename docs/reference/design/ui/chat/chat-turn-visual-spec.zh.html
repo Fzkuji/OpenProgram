@@ -277,8 +277,8 @@
 <thead><tr><th scope="col">范围</th><th scope="col">来源</th><th scope="col">包含</th><th scope="col">撤回</th></tr></thead>
 <tbody>
 <tr><th scope="row">本轮</th><td>本轮修改日志</td><td>主修改集；关联的子修改集按实际产生者分组</td><td>每条记录可恢复且之后未被改动时</td></tr>
-<tr><th scope="row">未暂存</th><td>Git 工作区对比暂存区，以及 <code translate="no">ls-files --others --exclude-standard</code></td><td>项目文件夹里尚未暂存的改动，包括未跟踪文件，遵守 <code translate="no">.gitignore</code>；项目不是 Git 仓库时会写明</td><td>无；可暂存</td></tr>
-<tr><th scope="row">已暂存</th><td>Git 暂存区对比 HEAD</td><td>项目文件夹里已暂存、等待下一次提交的改动</td><td>无；可取消暂存</td></tr>
+<tr><th scope="row">未暂存</th><td>Git 工作区对比暂存区，以及 <code translate="no">ls-files --others --exclude-standard</code></td><td>项目文件夹，或<a href="../workspace/review-pane.zh.html#working-folders">打开它的那个工作文件夹</a>里尚未暂存的改动，包括未跟踪文件，遵守 <code translate="no">.gitignore</code>；文件夹不是 Git 仓库时会写明</td><td>无；可暂存</td></tr>
+<tr><th scope="row">已暂存</th><td>Git 暂存区对比 HEAD</td><td>同一个文件夹里已暂存、等待下一次提交的改动</td><td>无；可取消暂存</td></tr>
 <tr><th scope="row">分支</th><td>活动谱系的修改投影</td><td>已完成回合和显式的还原、恢复、重新应用；不含同级分支、普通 Bash 和外部写入</td><td>只能从具体回合或检查点开始</td></tr>
 </tbody>
 </table>
@@ -380,7 +380,7 @@
 <tr><th scope="row">行</th><td>每一行都归服务端所有。读取画出一个窗口，编号的 <code translate="no">transcript_update</code> 变化让它保持最新，文字帧按偏移把文字加到块上。三者都由一个 reducer <code translate="no">apply-transcript-update.ts</code> 应用，所以实时画出的行就是重新加载画出的行。</td></tr>
 <tr><th scope="row">本地行</th><td>浏览器只添加服务端还没给出的东西。待处理的发送、函数占位或提示是有类型的本地行，读取或更新带上它的 <code translate="no">clientRequestId</code> 时离开。</td></tr>
 <tr><th scope="row">先于服务端的字段</th><td>先于服务端显示的字段（停止、版本切换、章节固定、文件撤销、目标结果）是覆盖层，在约定事件发生时结束，从不改动下面的行。</td></tr>
-<tr><th scope="row">执行树</th><td>执行树补充所属回复：模型发起的函数的树是回复 <code translate="no">callRoots</code> 里的一项，函数运行的树是它那一行的字段。视图里没有的行，对应的树或帧不生成任何东西。</td></tr>
+<tr><th scope="row">执行树</th><td>执行树补充所属回复：模型发起的函数的树是回复 <code translate="no">callRoots</code> 里的一项，函数运行的树是它那一行的字段。每次调用只画一次，代码运行的程序画在代码那一步下面。视图里没有的行，对应的树或帧不生成任何东西。</td></tr>
 <tr><th scope="row">漏掉的更新</th><td>漏掉一次更新或丢了一帧文字，视图在锚点读一次。流式过程中的读取不会循环，也不会缩短回复，因为服务端会暂存该视图的帧，直到读取的回复发出。分支移动或结构变化会重新读取。</td></tr>
 <tr><th scope="row">执行根</th><td>每个执行根保留持久化路径。重复调用保持独立；一个根在被文字隔开的各组中只消费一次。已完成函数留在摘要内；直接运行保持独立。</td></tr>
 </tbody>

@@ -14,7 +14,7 @@ from openprogram.runtime.ptc import PTCToolBroker, run_ptc_code
 @pytest.fixture(autouse=True)
 def _keywords_mark_suspicious(monkeypatch):
     """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
-    from openprogram.runtime.context.prompt_assembly import taint as _taint
+    from openprogram.runtime.security import taint as _taint
 
     monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
 
@@ -98,7 +98,7 @@ return {"denied": denied, "ok1": ok1, "over": over}
 
 
 def test_ptc_records_suspicious_taint_and_handles_timeout():
-    from openprogram.runtime.context.prompt_assembly.taint import clear_session_taint, session_taint
+    from openprogram.runtime.security.taint import clear_session_taint, session_taint
 
     sid = "ptc-sess-taint"
     clear_session_taint(sid)

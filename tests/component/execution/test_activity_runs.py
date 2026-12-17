@@ -304,6 +304,32 @@ def test_steps_are_bounded_flagged_and_skip_hidden_nodes():
     assert failed["input_truncated"] is False and failed["result_truncated"] is False
 
 
+def test_a_step_is_the_call_as_the_model_made_it_and_read_it():
+    """A Program keeps its own record of what it ran with and returned; the chat's card does not show that either."""
+    sent = json.dumps({"program": "report", "args": {"topic": "a"}})
+    index = SessionMemoryIndex()
+    add(index,
+        Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="Done."),
+        Call(id="s_read", role="code", name="report", created_at=T0 + 1, caller="a", input={"topic": "a"},
+             output="a secret", metadata={"tool_call_id": "c1", "model_call": {
+                 "name": "program", "input": sent, "result": "[redacted]"}}),
+        # It has returned, and the model has not been given the result yet.
+        Call(id="s_unread", role="code", name="report", created_at=T0 + 2, caller="a", input={"topic": "b"},
+             output="a secret", metadata={"tool_call_id": "c2", "status": "running", "model_call": {"name": "report"}}),
+        # Run by the code of a third call, which is a step of its own.
+        Call(id="s_inside", role="code", name="report", created_at=T0 + 3, caller="a", input={"topic": "c"},
+             output="a secret", metadata={"within_tool_call_id": "c3"}))
+    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    steps = [event for event in run_events(index, "a", reads)["events"] if event["kind"] == "step"]
+
+    assert [(step["node_id"], step["name"], step["input"], step["result"]) for step in steps] == [
+        ("s_read", "program", {"program": "report", "args": {"topic": "a"}}, "[redacted]"),
+        ("s_unread", "report", {"topic": "b"}, None),
+    ]
+    [run] = list_runs(index, "s", reads, head="a")["runs"]
+    assert run["event_count"] == 2
+
+
 def _live_sub_agent_run(caller, *extra_nodes):
     index = SessionMemoryIndex()
     add(index,
@@ -519,7 +545,8 @@ def test_pairing_uses_the_prompt_then_the_only_healthy_step():
 
 
 def test_sub_agents_take_the_task_of_the_call_they_came_from():
-    blocks = [{"type": "tool", "tool_call_id": f"call_{name}", "task": "T2"} for name in ("failed", "program")]
+    blocks = [{"type": "tool", "tool_call_id": f"call_{name}", "task": f"T{number}"}
+              for number, name in enumerate(("failed", "program", "code"), 1)]
     index = SessionMemoryIndex()
     add(index,
         Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x", metadata={"extra": json.dumps({"blocks": blocks})}),
@@ -528,12 +555,15 @@ def test_sub_agents_take_the_task_of_the_call_they_came_from():
              output="agent refused", metadata={"tool_call_id": "call_failed", "is_error": True}),
         # A program whose helper started a sub-agent.
         Call(id="s_program", role="code", name="research", created_at=T0 + 2, caller="a", metadata={"tool_call_id": "call_program"}),
-        Call(id="helper", role="code", name="search", created_at=T0 + 3, caller="s_program"))
-    started = Job(id="j1", parent_session_id="s", prompt="look it up", agent_id="b", caller_msg_id="helper",
-                  status=JobStatus.COMPLETED, created_at=T0 + 4)
+        Call(id="helper", role="code", name="search", created_at=T0 + 3, caller="s_program"),
+        # A program that the code of another call ran.
+        Call(id="by_code", role="code", name="research", created_at=T0 + 3, caller="a",
+             metadata={"within_tool_call_id": "call_code"}))
+    started = [Job(id=job_id, parent_session_id="s", prompt="look it up", agent_id="b", caller_msg_id=caller,
+                   status=JobStatus.COMPLETED, created_at=T0 + 4) for job_id, caller in (("j1", "helper"), ("j2", "by_code"))]
     reads = ExecutionReads((), lambda _: [], lambda _: None)
-    events = [item for item in run_events(index, "a", reads, jobs=[started])["events"] if item["kind"] == "subagent"]
-    assert {(item["job_id"], item.get("task")) for item in events} == {("j1", "T2"), (None, "T2")}
+    events = [item for item in run_events(index, "a", reads, jobs=started)["events"] if item["kind"] == "subagent"]
+    assert {(item["job_id"], item.get("task")) for item in events} == {(None, "T1"), ("j1", "T2"), ("j2", "T3")}
 
 
 def test_nested_sub_agents_stop_at_the_depth_cap():

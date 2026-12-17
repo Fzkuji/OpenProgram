@@ -9,6 +9,7 @@
 <tr><th scope="row"><code translate="no">Context</code></th><td>会话写入器和分支、命名内容、provider、历史选择（<code translate="no">None</code>、<code translate="no">"thread"</code>、<code translate="no">"chat"</code> 或可调用对象）</td></tr>
 <tr><th scope="row"><code translate="no">ChatAgent</code></th><td>对话默认值；生产聊天入口，经由 <code translate="no">Agent</code></td></tr>
 <tr><th scope="row">共享轮次运行时</th><td>准入、模型和工具执行、压缩、流式、持久化、收尾。<code translate="no">dispatcher</code> 是它的导入别名。</td></tr>
+<tr><th scope="row"><code translate="no">NodeStore</code></th><td><code translate="no">Agent</code> 和 <code translate="no">Context</code> 对已存会话的全部需求（<a href="../core-boundary.zh.html#node-store">核心边界</a>）</td></tr>
 <tr><th scope="row">执行控制</th><td>持久的尝试归属、暂停、转向、检查点恢复。没有并行的作业注册表。</td></tr>
 </tbody>
 </table>
@@ -23,7 +24,8 @@
 <tr><th scope="row">嵌套 Agent</th><td>保留独立的图</td></tr>
 <tr><th scope="row">Context 内容</th><td>仍是用户内容，不授予权限；权限、记忆和沙箱限制照常</td></tr>
 <tr><th scope="row">工具超时</th><td>算工具错误，父轮次继续</td></tr>
-<tr><th scope="row">用户取消</th><td>传到所有活动工作</td></tr>
+<tr><th scope="row">工具调用</th><td>在聊天、脚本和模型写的代码里经过同样的检查（<a href="../core-boundary.zh.html#tool-call">一次工具调用</a>）</td></tr>
+<tr><th scope="row">用户取消</th><td>传到所有活动工作；调用以异常结束，不返回半截答案</td></tr>
 <tr><th scope="row">恢复</th><td>复用持久化的模型上下文，不重复用户准入</td></tr>
 </tbody>
 </table>

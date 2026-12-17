@@ -535,19 +535,21 @@ def _remember_worker_environment() -> None:
 
 
 def _register_install() -> None:
-    """List this install among the version store's users (``versions/users.py``).
+    """List this install among the version store's users (``versions/users.py``), and the version it runs.
 
     An install from before the list existed is added on its first start, so
     the last uninstaller knows the store is no longer needed.
     """
+    from openprogram.host._platform import served_version
     from openprogram.operations.self_update.versions import users
 
     if trial_mode():
         return
     try:
         users.register_running_install()
+        served_version.note_running()
     except (OSError, ValueError) as exc:
-        worker_print(f"install not listed among the version store's users: {exc}")
+        worker_print(f"this start is not recorded in the version store: {exc}")
 
 
 def _refresh_login_item() -> None:
@@ -588,7 +590,11 @@ def trial_mode() -> bool:
 
 
 def _clean_finished_updates() -> None:
-    """Remove what finished updates left: sealed versions, or staged payloads."""
+    """Remove what finished updates left: sealed versions, or staged payloads.
+
+    Versions go in the background: one pass can have hundreds of thousands of
+    files to delete, and channels and schedules start after this.
+    """
     from openprogram.operations.self_update.store import SelfUpdateStore
     from openprogram.operations.self_update.versions import retention
     from openprogram.host._platform.runtime_layout import current_runtime
@@ -596,7 +602,15 @@ def _clean_finished_updates() -> None:
 
     runtime = current_runtime()
     if runtime is not None:
-        retention.run(runtime.layout, get_state_dir())
+        state_dir = get_state_dir()
+
+        def remove_old_versions() -> None:
+            try:
+                retention.run(runtime.layout, state_dir)
+            except Exception as exc:  # noqa: BLE001 - the next start tries again.
+                worker_print(f"old versions were not removed: {type(exc).__name__}: {exc}")
+
+        threading.Thread(target=remove_old_versions, daemon=True, name="version-cleanup").start()
         return
     pruned = SelfUpdateStore().prune_payloads()
     if pruned:
@@ -986,6 +1000,8 @@ def run_foreground() -> int:
     except Exception as exc:  # noqa: BLE001
         worker_print(f"channel question bridge failed to install: {exc}")
 
+    fleet_worker_id: str | None = None  # a trial joins no fleet, and its stop path still asks
+
     # Programs watcher — auto-detect agentic harnesses installed at
     # runtime (clone into agentics/ or `programs install`) so their
     # functions go live + the UI refreshes without a restart.
@@ -1059,7 +1075,6 @@ def run_foreground() -> int:
             subsystems.record("broadcast_bridge", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"cross-worker broadcast bridge failed to start: {exc}")
 
-        fleet_worker_id: str | None = None
         cp_daemons: Any = None
         try:
             from openprogram.operations.worker.fleet import get_worker_registry

@@ -307,10 +307,7 @@ def test_codex_gateway_model_without_thread_falls_back_to_dag_and_resets_branch(
     async def _fake_summary(*_args, **_kwargs):
         return "gateway fallback summary"
 
-    monkeypatch.setattr(
-        "openprogram.runtime.context.compaction.summarize.Summarizer._llm_summary",
-        _fake_summary,
-    )
+    monkeypatch.setattr("openprogram.runtime.context.engine.default_engine.summarizer._llm_summary", _fake_summary)
 
     events: list[dict] = []
     res = title_module.trigger_compaction(
@@ -350,10 +347,7 @@ def test_non_codex_harness_dag_compaction_resets_thread_for_summary_handoff(
     async def _fake_summary(*_args, **_kwargs):
         return "claude conversation compacted recap"
 
-    monkeypatch.setattr(
-        "openprogram.runtime.context.compaction.summarize.Summarizer._llm_summary",
-        _fake_summary,
-    )
+    monkeypatch.setattr("openprogram.runtime.context.engine.default_engine.summarizer._llm_summary", _fake_summary)
 
     events: list[dict] = []
     res = title_module.trigger_compaction(

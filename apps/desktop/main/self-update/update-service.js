@@ -57,6 +57,11 @@ const CHANNEL_POINTER = "channel";
 const PREVIEW_POINTER = "latest";
 // Stable takes announced releases; Preview takes every publish.
 const UPDATE_CHANNELS = ["stable", "preview"];
+const AUTO_INSTALL = ["small", "all", "off"];
+// How long nobody has touched the computer before an install nobody asked for
+// starts, by what it starts again: pages change over by themselves, a worker
+// is back in seconds, and the App closes its window.
+const QUIET_SECONDS = { none: 0, worker: 60, app: 600 };
 const CHANNEL_SCHEMA = 2;
 const MAX_POINTER_BYTES = 1024 * 1024;
 const COMMIT_RE = /^[0-9a-f]{40}$/;
@@ -304,7 +309,7 @@ function defaultPersistedState() {
   return {
     schema: 1,
     automaticChecks: true,
-    autoApplyWhenIdle: false,
+    autoInstall: "small",
     updateChannel: "stable",
     lastAttemptAt: 0,
     lastSuccessAt: 0,
@@ -316,6 +321,18 @@ function defaultPersistedState() {
     // { app: shellSwap.id, value }. It decides; the App only asks.
     shellSwap: null,
   };
+}
+
+/**
+ * What a prepared update restarts, as the updater found by comparing files
+ * (operations/self_update/versions/impact.py). Without an answer it counts as
+ * one that restarts everything.
+ */
+function readImpact(value) {
+  const known = value && typeof value === "object" && typeof value.restarts_app === "boolean";
+  return known
+    ? { restart: value.restarts_app ? "app" : value.restarts_worker === false ? "none" : "worker", small: value.small === true }
+    : { restart: "app", small: false };
 }
 
 function normalizePersistedState(value) {
@@ -335,13 +352,19 @@ function normalizePersistedState(value) {
   return {
     schema: 1,
     automaticChecks: typeof value.automaticChecks === "boolean" ? value.automaticChecks : true,
-    autoApplyWhenIdle: typeof value.autoApplyWhenIdle === "boolean" ? value.autoApplyWhenIdle : false,
+    // An App from before the choice had a switch for all updates, off by default.
+    autoInstall: AUTO_INSTALL.includes(value.autoInstall) ? value.autoInstall
+      : value.autoApplyWhenIdle === true ? "all" : "small",
     updateChannel,
     lastAttemptAt: Number.isFinite(value.lastAttemptAt) && value.lastAttemptAt >= 0 ? value.lastAttemptAt : 0,
     lastSuccessAt: Number.isFinite(value.lastSuccessAt) && value.lastSuccessAt >= 0 ? value.lastSuccessAt : 0,
     release: value.release && typeof value.release === "object" ? value.release : null,
     channelSequence: channelSequences[updateChannel],
     channelSequences,
+    // A release this computer switched to and then went back from, by its key.
+    returned: typeof value.returned === "string" && value.returned.length <= 200 ? value.returned : null,
+    // A release that could not be prepared without being asked; it waits for a click.
+    unprepared: typeof value.unprepared === "string" && value.unprepared.length <= 200 ? value.unprepared : null,
     shellSwap: value.shellSwap && typeof value.shellSwap.app === "string" && typeof value.shellSwap.value === "boolean"
       ? { app: value.shellSwap.app, value: value.shellSwap.value } : null,
   };
@@ -811,6 +834,17 @@ async function downloadVerified(fetchImpl, asset, targetPath, onProgress = () =>
   }
 }
 
+/** Whether `file` is the asset's, byte for byte. */
+async function fileMatches(file, asset) {
+  const hash = crypto.createHash("sha256");
+  try {
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  } catch (_error) {
+    return false;
+  }
+  return hash.digest("hex") === asset.sha256;
+}
+
 /**
  * What `openprogram upgrade --json` reported: its last line of output. With
  * no JSON line the updater's own last words on stderr say why it stopped.
@@ -1020,10 +1054,11 @@ class DesktopUpdateService {
     shellSwap = null,
     readRunningBuild = null,
     fullUpdate = null,
-    inspectVersionSwitch = null,
+    installPackage = null,
     onHotSwitch = null,
     isBusy = () => false,
     checkWorkerIdle = async () => true,
+    secondsSinceInput = () => Infinity,
     idleGraceMs = 3_000,
     idlePollMs = 5_000,
   }) {
@@ -1036,6 +1071,9 @@ class DesktopUpdateService {
     this.arch = arch;
     this.platform = platform;
     this.linuxFormat = linuxFormat;
+    // Installs a .deb over this App after the system asked for the password (package-install.js).
+    this.installPackage = installPackage;
+    this.packageDirectory = path.join(path.dirname(statePath), "updates");
     this.windowsLine = windowsLine;
     this.versionStore = versionStore;
     this.readCurrentVersion = readCurrentVersion;
@@ -1046,10 +1084,11 @@ class DesktopUpdateService {
     this.versionPrepareRetryDelayMs = versionPrepareRetryDelayMs;
     this.readPreparedUpdate = versionStore ? readPreparedUpdate : null;
     this.relaunchApp = relaunchApp;
-    this.inspectVersionSwitch = typeof inspectVersionSwitch === "function" ? inspectVersionSwitch : null;
     this.onHotSwitch = typeof onHotSwitch === "function" ? onHotSwitch : null;
     this.isBusy = typeof isBusy === "function" ? isBusy : () => false;
     this.checkWorkerIdle = typeof checkWorkerIdle === "function" ? checkWorkerIdle : async () => true;
+    // How long nobody has touched this computer.
+    this.secondsSinceInput = secondsSinceInput;
     this.idleGraceMs = Number.isFinite(idleGraceMs) && idleGraceMs >= 0 ? idleGraceMs : 3_000;
     this.idlePollMs = Number.isFinite(idlePollMs) && idlePollMs > 0 ? idlePollMs : 5_000;
     // Pictures the window as the person sees it, before the switch stops the
@@ -1130,11 +1169,11 @@ class DesktopUpdateService {
     if (repairedState) {
       try { saveStateFileAtomic(this.statePath, this.persisted); } catch (_error) { /* retry later */ }
     }
-    // The prepared version-store update: { version, key, kind: "version" | "app", versionId? }.
+    // The prepared update: { version, key, kind: "version" | "app", versionId?, impact, untested? }.
     this.prepared = null;
     let initialStatus = this.persisted.release?.status || "idle";
     let initialReadyVersion = null;
-    let initialRequiresRestart = true;
+    let initialRestart = "app";
     if (this.readPreparedUpdate && this.persisted.release) {
       try {
         const restored = this.readPreparedUpdate(this.persisted.release);
@@ -1144,14 +1183,19 @@ class DesktopUpdateService {
             key: restored.key || releaseKey(this.persisted.release),
             kind: restored.kind || "version",
             versionId: typeof restored.versionId === "string" && restored.versionId ? restored.versionId : null,
+            impact: readImpact(restored.impact),
           };
           initialStatus = "ready";
           initialReadyVersion = restored.version;
-          initialRequiresRestart = this.planVersionSwitch(this.prepared.versionId).relaunchDesktop;
+          initialRestart = this.restartOf(this.prepared);
         }
       } catch (_error) { /* ignore unreadable held state */ }
     }
     this.scheduledInstallKey = null;
+    // Nobody asked for this install: it waits until no one would notice it.
+    this.scheduledQuietly = false;
+    // The download under way was started by a check, not by a click.
+    this.downloadQuiet = false;
     this.idleGraceTimer = null;
     this.idlePollTimer = null;
     this.idleCheckInFlight = false;
@@ -1159,7 +1203,9 @@ class DesktopUpdateService {
       status: initialStatus,
       currentVersion,
       automaticChecks: this.persisted.automaticChecks,
-      autoApplyWhenIdle: this.persisted.autoApplyWhenIdle,
+      autoInstall: this.persisted.autoInstall,
+      // Work under way that nobody asked for and that needs nobody: the sidebar says nothing of it.
+      quiet: false,
       scheduledInstall: false,
       updateChannel: this.persisted.updateChannel,
       checkedAt: this.persisted.lastSuccessAt || null,
@@ -1172,7 +1218,7 @@ class DesktopUpdateService {
       needsNewShell: null,
       // The version prepared to swap in on restart; the sidebar's badge.
       readyVersion: initialReadyVersion,
-      requiresRestart: initialRequiresRestart,
+      ...this.restartState(initialRestart),
     };
     this.checkPromise = null;
     this.downloadPromise = null;
@@ -1184,22 +1230,24 @@ class DesktopUpdateService {
     this.disposed = false;
   }
 
-  planVersionSwitch(versionId) {
-    if (this.prepared?.kind === "app" || this.shellSwap?.staged?.()) {
-      return { relaunchDesktop: true, reloadWeb: true };
-    }
-    if (versionId && this.inspectVersionSwitch) {
-      try {
-        const plan = this.inspectVersionSwitch(versionId);
-        if (plan && typeof plan.relaunchDesktop === "boolean") {
-          return {
-            relaunchDesktop: Boolean(plan.relaunchDesktop),
-            reloadWeb: plan.reloadWeb !== false,
-          };
-        }
-      } catch (_error) { /* conservative default on inspection failure */ }
-    }
-    return { relaunchDesktop: true, reloadWeb: true };
+  /** Whether the found release goes in from here, without the owner handling a file. */
+  replacesItself() {
+    return this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace) || this.takesPackage(this.persisted.release);
+  }
+
+  takesPackage(release) {
+    return Boolean(this.installPackage && release?.asset) && release.artifactKind === "deb";
+  }
+
+  /** What installing `prepared` starts again: "app", "worker" (the window stays) or "none" (nothing stops). */
+  restartOf(prepared) {
+    if (!prepared || prepared.kind !== "version" || this.shellSwap?.staged?.() || !this.onHotSwitch) return "app";
+    return (prepared.impact || readImpact(null)).restart;
+  }
+
+  /** The public fields about it; `requiresRestart` is whether the App itself starts again. */
+  restartState(restart) {
+    return { restart, requiresRestart: restart === "app" };
   }
 
   isScheduledInstallActive() {
@@ -1215,7 +1263,7 @@ class DesktopUpdateService {
     return {
       ...structuredClone(this.publicState),
       scheduledInstall: this.isScheduledInstallActive(),
-      installsInPlace: this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace),
+      installsInPlace: this.replacesItself(),
     };
   }
 
@@ -1244,6 +1292,7 @@ class DesktopUpdateService {
     this.clearIdleTimers();
     const had = Boolean(this.scheduledInstallKey);
     this.scheduledInstallKey = null;
+    this.scheduledQuietly = false;
     if (publish && had) {
       this.publish({ scheduledInstall: false });
     }
@@ -1276,25 +1325,53 @@ class DesktopUpdateService {
     return this.getState();
   }
 
-  setAutoApplyWhenIdle(enabled) {
-    const next = {
-      ...this.persisted,
-      autoApplyWhenIdle: Boolean(enabled),
-    };
+  /** Which updates install by themselves: "small" ones (nothing the owner would notice stops), "all", or none ("off"). */
+  setAutoInstall(mode) {
+    if (!AUTO_INSTALL.includes(mode)) throw new Error(`unknown choice of automatic updates: ${mode}`);
+    const next = { ...this.persisted, autoInstall: mode };
     saveStateFileAtomic(this.statePath, next);
     this.persisted = next;
-    this.publish({ autoApplyWhenIdle: next.autoApplyWhenIdle });
-    if (next.autoApplyWhenIdle) {
-      const release = this.persisted.release;
-      const canSchedule = (this.prepared && release && this.prepared.key === releaseKey(release))
-        || (release?.status === "available" && (this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace)));
-      if (canSchedule) {
-        void this.installWhenIdle().catch(() => {});
-      }
-    } else if (this.scheduledInstallKey) {
-      this.clearScheduledInstall();
-    }
+    if (this.scheduledQuietly) this.clearScheduledInstall();
+    this.publish({ autoInstall: mode });
+    this.goOnByItself();
     return this.getState();
+  }
+
+  /** Whether the owner's choice covers installing `prepared`. One whose trial did not pass waits for a click. */
+  installsByItself(prepared) {
+    const { autoInstall, returned } = this.persisted;
+    if (autoInstall === "off" || prepared.untested || returned === prepared.key) return false;
+    return autoInstall === "all" || (this.restartOf(prepared) !== "app" && Boolean(prepared.impact?.small));
+  }
+
+  /**
+   * Take the next step towards the found release without being asked, as far
+   * as the owner's choice goes: prepare it, then install it. A release that
+   * failed here before waits for a click.
+   */
+  goOnByItself() {
+    const { autoInstall, release } = this.persisted;
+    const key = releaseKey(release);
+    if (
+      this.disposed || autoInstall === "off" || !key || this.installPromise || this.downloadPromise || this.scheduledInstallKey
+      || this.persisted.returned === key
+    ) return;
+    if (this.prepared?.key === key) {
+      if (!this.installsByItself(this.prepared)) return;
+      this.scheduledInstallKey = key;
+      this.scheduledQuietly = true;
+      this.evaluateScheduledInstall();
+      return;
+    }
+    if (release.status !== "available" || this.persisted.unprepared === key) return;
+    if (!this.replacesItself()) return;
+    void this.download({ quiet: true }).catch(() => {});
+  }
+
+  /** Whether an install nobody asked for would go unnoticed now. */
+  unnoticed() {
+    const needed = QUIET_SECONDS[this.restartOf(this.prepared)];
+    return needed === 0 || this.secondsSinceInput() >= needed;
   }
 
   async installWhenIdle() {
@@ -1305,13 +1382,14 @@ class DesktopUpdateService {
     const canDownloadInPlace = Boolean(
       release
       && release.status === "available"
-      && (this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace)),
+      && this.replacesItself(),
     );
     if (!release || !key || (!hasPrepared && !canDownloadInPlace)) {
       throw new Error("no in-place update is available to schedule");
     }
     this.scheduledInstallKey = key;
-    this.publish({ scheduledInstall: true });
+    this.scheduledQuietly = false;
+    this.publish({ scheduledInstall: true, quiet: false });
     if (hasPrepared) {
       this.evaluateScheduledInstall();
     } else if (!this.downloadPromise) {
@@ -1347,6 +1425,12 @@ class DesktopUpdateService {
     this.idlePollTimer.unref?.();
   }
 
+  /** Whether the scheduled install has to wait: for what runs, or for a moment nobody notices. */
+  mustWait() {
+    const runs = this.restartOf(this.prepared) !== "none" && this.isBusy();
+    return runs || (this.scheduledQuietly && !this.unnoticed());
+  }
+
   evaluateScheduledInstall() {
     if (
       this.disposed
@@ -1358,7 +1442,7 @@ class DesktopUpdateService {
     ) {
       return;
     }
-    if (this.isBusy()) {
+    if (this.mustWait()) {
       if (this.idleGraceTimer !== null) {
         clearTimeout(this.idleGraceTimer);
         this.idleGraceTimer = null;
@@ -1390,7 +1474,7 @@ class DesktopUpdateService {
     ) {
       return;
     }
-    if (this.isBusy()) {
+    if (this.mustWait()) {
       this.armIdlePollTimer();
       return;
     }
@@ -1398,7 +1482,7 @@ class DesktopUpdateService {
     let workerIdle = false;
     try {
       try {
-        workerIdle = Boolean(await this.checkWorkerIdle());
+        workerIdle = this.restartOf(this.prepared) === "none" || Boolean(await this.checkWorkerIdle());
       } catch (_error) {
         workerIdle = false;
       }
@@ -1415,7 +1499,7 @@ class DesktopUpdateService {
     ) {
       return;
     }
-    if (this.isBusy() || !workerIdle) {
+    if (this.mustWait() || !workerIdle) {
       this.armIdlePollTimer();
       return;
     }
@@ -1451,7 +1535,7 @@ class DesktopUpdateService {
       updateChannel: channel,
       release: null,
       readyVersion: null,
-      requiresRestart: true,
+      ...this.restartState("app"),
       scheduledInstall: false,
       status: "idle",
       progress: null,
@@ -1594,7 +1678,12 @@ class DesktopUpdateService {
     let release = channelRelease(channel, running, this.currentVersion);
     const previous = this.persisted.release;
     if (previous?.channel === CHANNEL_TAG && previous.applied && previous.sequence === channel.sequence) {
-      release = { ...release, applied: true, status: "up-to-date" };
+      if (!previous.appliedVersion || !Array.isArray(running?.versions) || running.versions.includes(previous.appliedVersion)) {
+        release = { ...release, applied: true, appliedVersion: previous.appliedVersion, status: "up-to-date" };
+      } else {
+        // Its checks went on after the switch and went back: it is an update again, for a click.
+        this.persisted.returned = releaseKey(release);
+      }
     }
     // The shell is compared by its own layer: a newer one is an update even
     // when this App already runs the channel's code.
@@ -1659,7 +1748,7 @@ class DesktopUpdateService {
       const stillReady = Boolean(
         this.prepared
         && release
-        && (resolved.status === "available" || this.prepared.kind === "app")
+        && (resolved.status === "available" || this.prepared.kind !== "version")
         && this.prepared.key === releaseKey(release),
       );
       if (!stillReady) {
@@ -1670,7 +1759,7 @@ class DesktopUpdateService {
       this.publish({
         status: shown,
         readyVersion: stillReady ? this.prepared.version : null,
-        requiresRestart: stillReady ? this.planVersionSwitch(this.prepared.versionId).relaunchDesktop : true,
+        ...this.restartState(stillReady ? this.restartOf(this.prepared) : "app"),
         scheduledInstall: stillReady ? this.isScheduledInstallActive() : false,
         checkedAt: now,
         release: publicRelease(release),
@@ -1678,16 +1767,7 @@ class DesktopUpdateService {
         error: null,
         errorKind: null,
       });
-      if (
-        this.persisted.autoApplyWhenIdle
-        && !this.downloadPromise
-        && !this.installPromise
-        && !this.scheduledInstallKey
-        && ((shown === "available" && (this.takesVersion() || Boolean(this.fullUpdateOffer?.installsInPlace)))
-          || (stillReady && (this.takesVersion() || this.prepared?.kind === "app")))
-      ) {
-        void this.installWhenIdle().catch(() => {});
-      }
+      this.goOnByItself();
     } catch (error) {
       if (generation !== this.channelGeneration || this.disposed) return this.getState();
       const keptPrepared = Boolean(
@@ -1738,23 +1818,29 @@ class DesktopUpdateService {
    * staged App shell first). ``versionId`` is the sealed version the updater
    * built and tried: its own updater does the switch to it.
    */
-  markPrepared(release, versionId = null) {
-    this.prepared = {
+  markPrepared(release, result = null) {
+    const versionId = result?.version;
+    this.setPrepared({
       version: release.latestVersion, key: releaseKey(release), kind: "version",
-      versionId: typeof versionId === "string" && versionId ? versionId : null,
-    };
-    const requiresRestart = this.planVersionSwitch(this.prepared.versionId).relaunchDesktop;
+      versionId: typeof versionId === "string" && versionId ? versionId : null, impact: readImpact(result?.impact),
+    });
+    return this.getState();
+  }
+
+  /** The update is ready: say so, unless it installs itself without anyone having to know. */
+  setPrepared(prepared) {
+    this.prepared = prepared;
+    const asked = this.scheduledInstallKey === prepared.key;
     this.publish({
       status: "ready",
-      readyVersion: release.latestVersion,
-      requiresRestart,
+      readyVersion: prepared.version,
+      ...this.restartState(this.restartOf(prepared)),
+      quiet: !asked && this.installsByItself(prepared),
       progress: null,
       updateKind: null,
     });
-    if (this.scheduledInstallKey === this.prepared.key) {
-      this.evaluateScheduledInstall();
-    }
-    return this.getState();
+    if (asked) this.evaluateScheduledInstall();
+    else this.goOnByItself();
   }
 
   /** Whether this App's update is a version it prepares and then switches to. */
@@ -1763,8 +1849,14 @@ class DesktopUpdateService {
       && !this.publicState.needsNewShell);
   }
 
-  async download() {
+  /** `quiet`: a check started it, not a person; a failure is then kept for the next click, not shown. */
+  async download({ quiet = false } = {}) {
     if (this.disposed) throw new Error("update service is closed");
+    if (!quiet && this.downloadQuiet && this.downloadPromise) {
+      // Someone asked for what is already under way: from here on it is shown.
+      this.downloadQuiet = false;
+      this.publish({ quiet: false });
+    }
     if (this.downloadPromise && this.downloadGeneration === this.channelGeneration) {
       return this.downloadPromise;
     }
@@ -1786,11 +1878,14 @@ class DesktopUpdateService {
       this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
       return this.getState();
     }
+    this.downloadQuiet = quiet;
+    this.publish({ quiet });
     const abortController = new AbortController();
     this.downloadGeneration = generation;
     this.downloadAbortController = abortController;
-    const run = takesVersion
-      ? (this.prepareVersionUpdate
+    const run = this.persisted.returned === releaseKey(release) && this.fullUpdate
+      ? this.runReturnedUpdate(release, generation, takesVersion, channel, abortController.signal)
+      : takesVersion ? (this.prepareVersionUpdate
         ? this.runVersionPrepare(release, generation, channel, abortController.signal)
         : this.runVersionUpdate(release, generation, channel, abortController.signal))
       : this.runAppUpdate(release, generation, abortController.signal);
@@ -1798,10 +1893,39 @@ class DesktopUpdateService {
       .finally(() => {
         if (this.downloadPromise === promise) this.downloadPromise = null;
         if (this.downloadAbortController === abortController) this.downloadAbortController = null;
-        if (generation === this.channelGeneration && !this.disposed) this.evaluateScheduledInstall();
+        if (generation !== this.channelGeneration || this.disposed) return;
+        this.settleQuietDownload(releaseKey(release));
+        this.evaluateScheduledInstall();
+        this.goOnByItself();
       });
     this.downloadPromise = promise;
     return promise;
+  }
+
+  /**
+   * A release this version's updater switched to and went back from: the
+   * shell's route first, whose updater is the release's own. Going back again
+   * leaves the same choice, never a dead end.
+   */
+  async runReturnedUpdate(release, generation, takesVersion, channel, signal) {
+    if (await this.runFullUpdate(release, generation)) return this.getState();
+    if (generation !== this.channelGeneration || this.disposed) return this.getState();
+    return takesVersion && this.prepareVersionUpdate
+      ? this.runVersionPrepare(release, generation, channel, signal)
+      : this.runAppUpdate(release, generation, signal);
+  }
+
+  /** A download nobody asked for ended: one that failed is offered as before, and not tried by itself again. */
+  settleQuietDownload(key) {
+    const quiet = this.downloadQuiet;
+    this.downloadQuiet = false;
+    if (!quiet || this.publicState.status !== "error") return;
+    // Without a connection there was nothing wrong with the release: the next check tries again.
+    if (this.publicState.errorKind !== "network") {
+      this.persisted.unprepared = key;
+      try { this.persist(); } catch (_error) { /* kept in memory */ }
+    }
+    this.publish({ status: "available", quiet: false, error: null, errorKind: null, errorActivity: null });
   }
 
   makeVersionProgressReporter(generation = this.channelGeneration) {
@@ -1846,7 +1970,7 @@ class DesktopUpdateService {
       if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
       if (!outcome.ok) throw new Error(outcome.detail || "The update could not be applied.");
       // The code needs the new App staged beside this one: it runs after Restart to update.
-      if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
+      if (outcome.prepared === true) return this.markPrepared(release, outcome.result);
       this.settleVersionOutcome(release, outcome);
       this.clearScheduledInstall({ publish: true });
     } catch (error) {
@@ -1894,7 +2018,7 @@ class DesktopUpdateService {
           this.noteShellSwap(outcome);
           if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
           if (!outcome.ok) throw new Error(outcome.detail || "The update could not be prepared.");
-          if (outcome.prepared === true) return this.markPrepared(release, outcome.result?.version);
+          if (outcome.prepared === true) return this.markPrepared(release, outcome.result);
           // Nothing to prepare: already running it, or this computer's runtime is not published yet.
           this.settleVersionOutcome(release, outcome);
           this.clearScheduledInstall({ publish: true });
@@ -1956,6 +2080,7 @@ class DesktopUpdateService {
       });
       return this.getState();
     }
+    if (this.takesPackage(release)) return this.runPackageDownload(release, generation, this.downloadAbortController?.signal);
     if (!this.fullUpdate?.canReplace?.() && !release.asset) {
       try {
         const stable = await this.resolveStable();
@@ -1970,6 +2095,7 @@ class DesktopUpdateService {
           const updated = { ...stable.release, status: "available" };
           this.persisted.release = updated;
           this.persist();
+          if (this.takesPackage(updated)) return this.runPackageDownload(updated, generation, this.downloadAbortController?.signal);
           this.publish({
             status: "available", release: publicRelease(updated), progress: null, updateKind: null, needsNewShell,
           });
@@ -2054,19 +2180,11 @@ class DesktopUpdateService {
           lastPhase = nextPhase;
           this.publish({ progress: { downloaded, total, phase: nextPhase } });
         }
-      });
+      }, { automatic: this.downloadQuiet || Boolean(this.scheduledInstallKey) });
       if (generation !== this.channelGeneration || this.disposed) return null;
-      this.prepared = { version: ready.version, key: releaseKey(release), kind: "app" };
-      this.publish({
-        status: "ready",
-        readyVersion: ready.version,
-        requiresRestart: true,
-        progress: null,
-        updateKind: null,
-      });
-      if (this.scheduledInstallKey === this.prepared.key) {
-        this.evaluateScheduledInstall();
-      }
+      // Its trial did not pass here: it waits for a click, and the switch goes back by itself.
+      if (ready.untested) this.clearScheduledInstall({ publish: true });
+      this.setPrepared({ version: ready.version, key: releaseKey(release), kind: "app", untested: Boolean(ready.untested) });
       return this.getState();
     } catch (error) {
       if (generation !== this.channelGeneration || this.disposed) return null;
@@ -2080,8 +2198,9 @@ class DesktopUpdateService {
   /**
    * An update this version does not take itself: the shell puts the new App
    * in place from its layer, fetching only what this App lacks. A complete
-   * installer is downloaded only for an App that can't replace itself (a deb
-   * under /opt, which only root writes).
+   * installer is downloaded only for an App that can't replace itself. A .deb
+   * goes in from here after the system asked for the password; any other is
+   * saved and opened.
    */
   async runAppUpdate(release, generation = this.channelGeneration, signal = null) {
     if (await this.runFullUpdate(release, generation)) return this.getState();
@@ -2099,7 +2218,9 @@ class DesktopUpdateService {
       this.publish({ status: NOT_PUBLISHED, error: null, errorKind: null });
       return this.getState();
     }
-    return this.runDownload(release, generation, signal);
+    return this.takesPackage(release)
+      ? this.runPackageDownload(release, generation, signal)
+      : this.runDownload(release, generation, signal);
   }
 
   /**
@@ -2114,7 +2235,7 @@ class DesktopUpdateService {
     this.currentVersion = (this.readCurrentVersion && this.readCurrentVersion()) || kept;
     const held = outcome.applied === true || waitingFor(outcome, "up_to_date");
     const updated = channel
-      ? { ...release, ...(held && !waiting ? { applied: true } : {}), currentVersion: this.currentVersion, status: "up-to-date" }
+      ? { ...release, ...(held && !waiting ? { applied: true, appliedVersion: outcome.result?.version || null } : {}), currentVersion: this.currentVersion, status: "up-to-date" }
       : {
         ...release,
         currentVersion: this.currentVersion,
@@ -2142,10 +2263,7 @@ class DesktopUpdateService {
     this.publish({ status: "installing", error: null, errorKind: null });
     const staged = this.shellSwap?.staged() || null;
     const targetVersionId = this.prepared?.versionId || null;
-    const switchPlan = staged
-      ? { relaunchDesktop: true, reloadWeb: true }
-      : this.planVersionSwitch(targetVersionId);
-    const needsRelaunch = Boolean(staged || switchPlan.relaunchDesktop || !this.onHotSwitch);
+    let needsRelaunch = this.restartOf(this.prepared) === "app";
     if (needsRelaunch) {
       try {
         await this.pictureWindow();
@@ -2166,7 +2284,7 @@ class DesktopUpdateService {
         this.publish({
           status: "error",
           readyVersion: null,
-          requiresRestart: true,
+          ...this.restartState("app"),
           errorKind: "failed",
           errorActivity: "install",
           error: failure,
@@ -2176,7 +2294,6 @@ class DesktopUpdateService {
     }
     let failure = null;
     let switched = true;
-    let switchedVersionId = targetVersionId;
     try {
       // The switch runs the new version's own updater, so a fix to how an
       // update is switched to reaches the very update that brings it.
@@ -2195,9 +2312,8 @@ class DesktopUpdateService {
       else {
         // Up to date: a swap brought only a new App shell, which is running already.
         switched = !waitingFor(outcome, "up_to_date");
-        if (typeof outcome.result?.version === "string" && outcome.result.version) {
-          switchedVersionId = outcome.result.version;
-        }
+        // What the switch itself found to be different decides, not what the trial saw earlier.
+        if (outcome.result?.impact && this.onHotSwitch) needsRelaunch = readImpact(outcome.result.impact).restart === "app";
         this.settleVersionOutcome(release, { ...outcome, applied: true });
       }
     } catch (error) {
@@ -2209,22 +2325,22 @@ class DesktopUpdateService {
       this.publish({
         status: "error",
         readyVersion: null,
-        requiresRestart: true,
+        ...this.restartState("app"),
         errorKind: "failed",
         errorActivity: "install",
         error: failure,
       });
       return this.getState();
     }
-    this.publish({ readyVersion: null, requiresRestart: true });
+    this.publish({ readyVersion: null, quiet: false, ...this.restartState("app") });
     if (switched) {
       if (needsRelaunch) {
         this.relaunchApp();
       } else {
         try {
-          await this.onHotSwitch({ versionId: switchedVersionId, reloadWeb: switchPlan.reloadWeb });
+          await this.onHotSwitch();
         } catch (_error) {
-          // The worker already switched; best-effort UI refresh only.
+          // The worker already switched, and its pages change over by themselves.
         } finally {
           this.syncCurrentVersion();
         }
@@ -2264,7 +2380,8 @@ class DesktopUpdateService {
     if (!this.prepared || !release || this.prepared.key !== releaseKey(release)) {
       throw new Error("no prepared update is ready to install");
     }
-    const run = this.prepared.kind === "app" ? this.installApp() : this.installVersion(release);
+    const run = { app: () => this.installApp(), package: () => this.installPrepared(release), version: () => this.installVersion(release) }[
+      this.prepared.kind]();
     this.installPromise = Promise.resolve(run).finally(() => { this.installPromise = null; });
     return this.installPromise;
   }
@@ -2286,9 +2403,60 @@ class DesktopUpdateService {
     return this.getState();
   }
 
+  /** A .deb, kept beside the App's settings until Restart to update installs it. */
+  async runPackageDownload(release, generation, signal) {
+    const file = path.join(this.packageDirectory, release.asset.name);
+    for (const name of await fs.promises.readdir(this.packageDirectory).catch(() => [])) {
+      if (!name.startsWith(release.asset.name)) await fs.promises.rm(path.join(this.packageDirectory, name), { force: true });
+    }
+    await fs.promises.mkdir(this.packageDirectory, { recursive: true });
+    const kept = await fileMatches(file, release.asset);
+    if (!kept && !await this.fetchInstaller(release, file, generation, signal)) return this.getState();
+    if (generation !== this.channelGeneration || this.disposed) return this.getState();
+    this.setPrepared({ version: release.latestVersion, key: releaseKey(release), kind: "package", file });
+    return this.getState();
+  }
+
+  async installPrepared(release) {
+    const { file } = this.prepared;
+    this.clearScheduledInstall({ publish: false });
+    this.publish({ status: "installing", progress: null, error: null, errorKind: null, errorActivity: null });
+    const failure = await fileMatches(file, release.asset)
+      ? await this.installPackage(file).catch((error) => error.message)
+      : "The downloaded update changed on disk. Download it again.";
+    if (failure) {
+      this.prepared = null;
+      this.publish({ status: "error", readyVersion: null, errorKind: "failed", errorActivity: "install", error: failure });
+      return this.getState();
+    }
+    await fs.promises.rm(file, { force: true }).catch(() => {});
+    try {
+      await this.pictureWindow();
+    } catch (_error) { /* The new App opens without the picture. */ }
+    this.relaunchApp();
+    return this.getState();
+  }
+
   async runDownload(release, generation = this.channelGeneration, signal = null) {
     const targetPath = await this.chooseSavePath(release.asset.name);
     if (!targetPath || generation !== this.channelGeneration || this.disposed) return this.getState();
+    if (!await this.fetchInstaller(release, targetPath, generation, signal)) return this.getState();
+    try {
+      const openError = await this.openPath(targetPath);
+      if (openError) throw new Error(openError);
+      if (generation === this.channelGeneration && !this.disposed) {
+        this.publish({ status: "downloaded", progress: null, updateKind: null });
+      }
+    } catch (error) {
+      if (generation === this.channelGeneration && !this.disposed) {
+        this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
+      }
+    }
+    return this.getState();
+  }
+
+  /** Download and check one installer file; whether it is there now. */
+  async fetchInstaller(release, targetPath, generation, signal) {
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: release.asset.bytes },
@@ -2306,23 +2474,20 @@ class DesktopUpdateService {
           this.publish({ progress: { downloaded, total } });
         }
       }, { allowedHosts: this.source.allowedHosts, signal });
-      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed) return false;
       try {
         await this.verifyArtifact(targetPath, release.asset);
       } catch (error) {
         await fs.promises.unlink(targetPath).catch(() => {});
         throw error;
       }
-      if (generation !== this.channelGeneration || this.disposed) return this.getState();
-      const openError = await this.openPath(targetPath);
-      if (openError) throw new Error(openError);
-      if (generation !== this.channelGeneration || this.disposed) return this.getState();
-      this.publish({ status: "downloaded", progress: null, updateKind: null });
+      return generation === this.channelGeneration && !this.disposed;
     } catch (error) {
-      if (generation !== this.channelGeneration || this.disposed) return this.getState();
-      this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
+      if (generation === this.channelGeneration && !this.disposed) {
+        this.publish({ status: "error", progress: null, updateKind: null, ...updateErrorFields(error, "download") });
+      }
+      return false;
     }
-    return this.getState();
   }
 }
 

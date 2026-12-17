@@ -16,7 +16,7 @@ from openprogram.runtime.permissions import refusal, tool_profiles
 from openprogram.runtime.permissions.refusal import Decision
 
 # High-impact tools an external turn may not run at all.
-RISKY_TOOLS = {"bash", "exec", "shell", "execute_code", "write_stdin"}
+RISKY_TOOLS = {"bash", "exec", "shell", "execute_code", "ptc_execute", "write_stdin"}
 # Non-interactive worktree side effects mutate repository state outside the
 # spawned agent's working directories, and those turns cannot ask approval.
 WORKTREE_TOOLS = {

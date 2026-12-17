@@ -226,7 +226,7 @@ def wrap_with_approval(
         detail = _approval_detail(name, shown)
         return {
             "kind": "approval",
-            "prompt": f"允许执行 {name}？",
+            "prompt": f"允许执行 {tool_profiles.call_names(name, args)[-1]}？",
             "options": ["允许", "拒绝"],
             "allow_custom": False,
             "detail": detail,

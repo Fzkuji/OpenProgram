@@ -495,8 +495,4 @@ def _class_scoped_method(fn, owner):
     return method
 
 
-from .durable_steps import register_agent_base
-
-register_agent_base(Agent)
-
 __all__ = ["Agent"]

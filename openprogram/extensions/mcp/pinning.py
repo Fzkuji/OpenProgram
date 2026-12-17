@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Mapping
 
-from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
+from openprogram.runtime.security.injection import detect_injection_patterns
 from openprogram.state.safeguards.mcp_supply_chain import (
     MCPSupplyChainStore,
     MCPPinVerification,

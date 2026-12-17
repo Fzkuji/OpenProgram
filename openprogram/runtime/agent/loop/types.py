@@ -54,6 +54,10 @@ AgentMessage = Union[Message, CustomAgentMessages]
 # AgentLoopConfig
 
 
+def nothing_stops_it() -> None:
+    """The stop of a run that only its ``cancel_event`` stops."""
+
+
 class AgentLoopConfig(SimpleStreamOptions):
     """
     Configuration for the agent loop — mirrors AgentLoopConfig in TypeScript.
@@ -109,6 +113,14 @@ class AgentLoopConfig(SimpleStreamOptions):
     # (the compacted history, then this turn's own messages), or None when
     # nothing was compacted. Calls without a conversation leave it None.
     compact_turn: Callable[[list[AgentMessage], str], Awaitable[list[AgentMessage] | None]] | None = None
+
+    # What stops this run beside ``cancel_event``: called before each model
+    # request and each tool call, it raises to end the run there. Whoever
+    # starts a run knows what may stop it, so the loop does not look for a
+    # stop by itself: an Agent call ends with the code that made it, a chat
+    # turn with its own stop, and the memory writer not at all (the turn that
+    # called it may have been stopped).
+    raise_if_stopped: Callable[[], None] = nothing_stops_it
 
     model_config = {"arbitrary_types_allowed": True}
 

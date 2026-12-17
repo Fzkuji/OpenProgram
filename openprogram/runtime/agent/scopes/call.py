@@ -44,9 +44,9 @@ class CallScope:
             self.id = self.parent_id
             self.context = self.context if self.context is not None else Context.current()
             return self
-        occurrence = f.current_tool_call_occurrence_id()
-        tool_id = f.current_tool_call_id()
-        identity = occurrence or (tool_id if not f.tool_call_identity_consumed() else '')
+        called_as = f.current_tool_call_occurrence_id() or f.current_tool_call_id()
+        # The call this node stands for, when the code that opens it is the call's own tool.
+        identity = '' if f.tool_call_identity_consumed() else called_as
         if self.id is None:
             if identity and self.parent_id:
                 self.id = f.tool_node_id(self.parent_id, identity)
@@ -59,11 +59,10 @@ class CallScope:
         if parent is None:
             parent = Context()
         excluded = set(parent.excluded_call_ids)
-        from openprogram.state.store import _store
-        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+        from openprogram.state.store import NodeStore, _store
         writer = _store.get()
         task_id = execution_task_id()
-        if isinstance(writer, SessionNodeWriter):
+        if isinstance(writer, NodeStore):
             for node in writer.load().nodes.values():
                 metadata = node.metadata or {}
                 if (node.caller == self.parent_id and node.id != self.id
@@ -76,16 +75,15 @@ class CallScope:
                 arguments=self.arguments if self.capture_io else {}, expose=self.expose,
                 render_range=self.render_range, started_at=self.started_at,
                 docstring=self.docstring, structural=not self.capture_io)
-            if isinstance(writer, SessionNodeWriter) and self.expose != 'hidden':
+            if isinstance(writer, NodeStore) and self.expose != 'hidden':
                 writer.update(self.id, metadata={'task_id': task_id})
-            if occurrence or tool_id:
-                from openprogram.runtime.agent.scopes.state import (
-                    _current_tool_call_occurrence_id, _tool_call_identity_consumed)
-                token = _tool_call_identity_consumed.set(True)
-                self._stack.callback(_tool_call_identity_consumed.reset, token)
-                if occurrence:
-                    token = _current_tool_call_occurrence_id.set(None)
-                    self._stack.callback(_current_tool_call_occurrence_id.reset, token)
+            # What runs below hangs from this node, and takes no identity of the call.
+            for variable, value in (
+                (f._tool_call_identity_consumed, bool(called_as) or f.tool_call_identity_consumed()),
+                (f._current_tool_call_occurrence_id, None),
+                (f._inside_tool_call_id, None),
+            ):
+                self._stack.callback(variable.reset, variable.set(value))
             token = _call_id.set(self.id)
             self._stack.callback(_call_id.reset, token)
             self.context = parent.derive(call_id=self.id, excluded_call_ids=excluded)

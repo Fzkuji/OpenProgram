@@ -4,7 +4,7 @@ import asyncio
 import pytest
 
 from openprogram.runtime.agent.loop import _execute_tool_calls
-from openprogram.runtime.permissions.authority import owner_authority
+from openprogram.runtime.permissions.authority import owner_authority, owner_principal_id
 from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions.modes import PermissionRules
@@ -138,6 +138,37 @@ def test_preflight_uses_validated_operation(monkeypatch):
     result = asyncio.run(_execute_tool_calls([tool], message, None, EventStream(), None, {}, safe_point_hook=checkpoint))
     assert not result["tool_results"][0].is_error
     assert seen == [("review", {"count": 1}), ("dispatch", {"count": 1}), ("execute", {"count": 1})]
+
+
+def test_the_owner_is_not_asked_about_a_call_that_is_answered_as_a_repeat(monkeypatch):
+    """A call that failed twice just so does not run a third time."""
+    from openprogram.runtime.agent.loop.tool_dispatch import _tool_repeat_key
+
+    monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda _: None)
+    ran, waits = [], []
+
+    async def execute(*args):
+        ran.append(args)
+
+    async def checkpoint(kind, payload):
+        if kind == "tool.before":
+            waits.append(payload["pre_wait"])
+        return False
+
+    request = TurnRequest(session_id="repeat", user_text="test", agent_id="main", source="web",
+        permission_mode="ask", **owner_authority(owner_principal_id()))
+    tool = wrap_with_approval(AgentTool(name="bash", label="bash", description="shell",
+        parameters={}, execute=execute), request, lambda _: None)
+    arguments = {"command": "make build"}
+    assert tool._interaction_manifest("c", arguments)["kind"] == "approval"
+    message = AssistantMessage(content=[ToolCall(id="c", name="bash", arguments=arguments)],
+        api="openai-completions", provider="test", model="test", stop_reason="toolUse", timestamp=0)
+    failed_before = {_tool_repeat_key("bash", arguments): 2}
+    result = asyncio.run(_execute_tool_calls(
+        [tool], message, None, EventStream(), None, failed_before, safe_point_hook=checkpoint))
+
+    assert waits == [None] and not ran
+    assert result["tool_results"][0].is_error
 
 
 def test_host_outcome_is_projected_to_live_event():

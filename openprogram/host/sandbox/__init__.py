@@ -1258,6 +1258,12 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
     for path in _concrete_paths(policy.allow_read):
         if not read_is_denied(path, policy):
             lines.append(f'(allow file-read* (subpath {_sbpl_str(path)}))')
+            # Looking a path up takes a stat of each folder above it; their contents stay denied.
+            folder = os.path.dirname(path)
+            while folder != os.path.dirname(folder):
+                if read_is_denied(folder, policy) and not is_hard_floor_read(folder):
+                    lines.append(f'(allow file-read-metadata (literal {_sbpl_str(folder)}))')
+                folder = os.path.dirname(folder)
     return "\n".join(lines) + "\n"
 
 

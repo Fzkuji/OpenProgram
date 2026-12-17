@@ -30,6 +30,7 @@
 #                    the page with the notes. One whose runtime or shell inputs
 #                    changed needs an installer release (`--full` or vX.(Y+1).0)
 #                    and is refused before anything moves.
+# A release also needs a passed update drill of its code (update-gate.py run).
 # Every release also dispatches the website workflow (docs-pages.yml), so the
 # site at project_site.SITE_URL shows the released tree. A sync without a tag
 # leaves the site as it is.
@@ -214,8 +215,23 @@ ensure_office_released() {
   "$python" -B "$office_tool" seed "$tag" "$office_archive"
 }
 
+# Whoever installed an earlier version must get this one by a click on Update,
+# so real installations have to have updated to this very code before.
+check_update_drills() {
+  if "$python" -B "$repo_root/scripts/release/update-gate.py" check --commit "$source_commit"; then
+    return
+  fi
+  if test "$dry_run" -eq 1; then
+    printf 'a real run would refuse %s here\n' "$tag" >&2
+    return
+  fi
+  printf 'refusing to release %s: updating to it was not tried\n' "$tag" >&2
+  exit 1
+}
+
 if test -n "$tag"; then
   check_tag
+  check_update_drills
   if test "$builds_installers" -eq 1; then
     check_office_local
   fi

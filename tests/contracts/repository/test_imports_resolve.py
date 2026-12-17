@@ -24,13 +24,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 # (file, what it imports) -> why it may stay dead for now.
-KNOWN_DEAD = {
-    (
-        "openprogram/programs/tools/code/ptc_execute.py",
-        "openprogram.runtime.conversation.turn_admission._turn_request",
-    ): "The import alone would open a permission gap. The branch claude/agent-core-boundary "
-       "repairs it together with the permission change that has to come with it.",
-}
+KNOWN_DEAD: dict[tuple[str, str], str] = {}
 
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 

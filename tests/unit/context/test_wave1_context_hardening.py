@@ -25,10 +25,7 @@ from openprogram.runtime.context.compaction.request import RequestCompactor, TOO
 from openprogram.runtime.context.engine import DefaultContextEngine
 from openprogram.runtime.context.git.dag import _sibling_key, _sorted_by_created_at
 from openprogram.runtime.context.prompt_assembly import turn_context
-from openprogram.runtime.context.session_dag.nodes import (
-    render_context,
-    render_path,
-)
+from openprogram.state.store.session.reading.visibility import render_context, render_path
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.session_dag.tail import bounded_tail
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
@@ -371,7 +368,7 @@ def test_caller_root_termination_and_spawn_root_and_tail_cycle_and_git_sort(tmp_
     assert "u1" in render_context(g)
 
     # unified spawn-root check
-    from openprogram.runtime.context.session_dag.nodes import is_spawn_branch_root
+    from openprogram.state.store.session.nodes import is_spawn_branch_root
     assert is_spawn_branch_root({"source": "agent_spawn"}) is True
     assert is_spawn_branch_root({"spawn_branch_root": True}) is True
     assert _sibling_key({"caller": "u1", "spawn_branch_root": True}) == ("u1", True)

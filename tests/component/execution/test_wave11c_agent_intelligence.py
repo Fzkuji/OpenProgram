@@ -20,14 +20,15 @@ from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.programs.tools.code.repo_index import (
     RepoCodeIndex as CompatRepoCodeIndex,
 )
-from openprogram.runtime.agent.loop.tool_dispatch import (
-    _DEFAULT_PARALLEL_READ_ONLY_TOOLS,
-    _execute_tool_calls,
-)
+from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
 from openprogram.runtime.agent.loop.tool_cache import (
     get_session_tool_cache,
     reset_session_tool_cache,
 )
+from openprogram.runtime.agent.turns.request import TurnRequest
+from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
+from openprogram.runtime.permissions.authority import owner_authority
+from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS
 from openprogram.runtime.context.prompt_assembly import components as prompt_components
 from openprogram.runtime.conversation.peer_agents.merge_orchestrator import (
     WorktreeMergeOrchestrator,
@@ -117,7 +118,7 @@ def test_session_tool_cache_parallel_reads_and_write_invalidation(tmp_path) -> N
     reset_session_tool_cache()
     try:
         for expected in ("repo_code_graph", "lsp_hover", "lsp_symbols", "lsp_call_hierarchy", "dependency_docs"):
-            assert expected in _DEFAULT_PARALLEL_READ_ONLY_TOOLS
+            assert expected in READ_ONLY_TOOLS
 
         target = tmp_path / "sample.txt"
         target.write_text("v1", encoding="utf-8")
@@ -203,6 +204,94 @@ def test_session_tool_cache_parallel_reads_and_write_invalidation(tmp_path) -> N
         ]))
         assert read_calls == 2
         assert res4["tool_results"][0].content[0].text == "v2"
+    finally:
+        reset_session_tool_cache()
+
+
+@pytest.mark.parametrize("name, arguments", [
+    ("self_update", {"action": "status"}),
+    ("program", {"list_only": True}),
+])
+def test_a_read_of_anything_but_the_project_is_taken_again(name, arguments) -> None:
+    """The progress of an update moves on by itself, and no file or write tells that it did."""
+    import openprogram.programs  # noqa: F401 - the tools say which of their calls read
+    from openprogram.runtime.tool_calls.limits import reads_only
+
+    looks = 0
+
+    async def look(_call_id, _args, _cancel=None, _on_update=None):
+        nonlocal looks
+        looks += 1
+        return AgentToolResult(content=[TextContent(text=f"step {looks}")])
+
+    tool = AgentTool(name=name, label=name, description="", parameters={"type": "object"}, execute=look)
+    assert reads_only(tool, arguments)
+
+    def ask(call_id: str) -> str:
+        message = AssistantMessage(
+            content=[ToolCall(id=call_id, name=name, arguments=arguments)], api="completion", provider="fake",
+            model="fake", stop_reason="toolUse", timestamp=0,
+        )
+        stream = EventStream(lambda _event: False, lambda messages: messages)
+        done = asyncio.run(_execute_tool_calls([tool], message, None, stream))
+        return done["tool_results"][0].content[0].text
+
+    reset_session_tool_cache()
+    try:
+        assert [ask("c1"), ask("c2")] == ["step 1", "step 2"]
+    finally:
+        reset_session_tool_cache()
+
+
+@pytest.mark.parametrize("ran_as", ["an earlier call", "a read begun while the model wrote"])
+def test_a_read_answered_by_one_that_has_run_counts_as_run(tmp_path, ran_as) -> None:
+    """A call reported as never started reads as refused on its card."""
+    path = tmp_path / "x.txt"
+    path.write_text("text", encoding="utf-8")
+    text = AgentToolResult(content=[TextContent(text="text")])
+    looks: list[str] = []
+
+    async def look(call_id, _args, _cancel=None, _on_update=None):
+        looks.append(call_id)
+        return text
+
+    class Begun:
+        async def consume(self, _call_id, _name, _arguments):
+            return text
+
+        async def cancel_all(self):
+            return None
+
+    # A chat's tool starts only once its approval is settled, so a tool that does not run is not started by that.
+    request = TurnRequest(
+        session_id="reads", user_text="look", agent_id="main", source="web", permission_mode="bypass",
+        **owner_authority("owner/install/0123456789abcdef"),
+    )
+    tool = wrap_with_approval(
+        AgentTool(name="read", label="read", description="", parameters={"type": "object"}, execute=look),
+        request, lambda _event: None,
+    )
+
+    def read(call_id: str, pool=None) -> str:
+        """Read the file and return the outcome the call ends with."""
+        message = AssistantMessage(
+            content=[ToolCall(id=call_id, name="read", arguments={"path": str(path)})], api="completion",
+            provider="fake", model="fake", stop_reason="toolUse", timestamp=0,
+        )
+        stream, events = EventStream(lambda _event: False, lambda messages: messages), []
+        stream.push = events.append
+        asyncio.run(_execute_tool_calls([tool], message, None, stream, speculative_pool=pool))
+        [end] = [event for event in events if event.type == "tool_execution_end"]
+        return end.outcome
+
+    reset_session_tool_cache()
+    try:
+        if ran_as == "an earlier call":
+            assert [read("c1"), read("c2")] == ["completed", "completed"]
+            assert looks == ["c1"]
+        else:
+            assert read("c1", Begun()) == "completed"
+            assert looks == []
     finally:
         reset_session_tool_cache()
 

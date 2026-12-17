@@ -76,3 +76,26 @@ def test_generated_help_renders_placeholders_and_legacy_anchor(tmp_path):
         setup = make_md().render((folder / f"setup{suffix}.md").read_text())
         assert '<code>[menu | &lt;section&gt;]</code>' in setup
         assert ('完整首次设置向导' if suffix else 'full first-run wizard') in setup
+
+
+def test_command_usage_ignores_the_terminal_width(tmp_path, monkeypatch):
+    pages = {}
+    for width in ("40", "200"):
+        monkeypatch.setenv("COLUMNS", width)
+        reference.generate_cli(tmp_path / width)
+        pages[width] = {p.name: p.read_text(encoding="utf-8") for p in (tmp_path / width).rglob("*.md")}
+    assert pages["40"] == pages["200"]
+
+
+def test_provider_page_never_asks_the_model_catalogue(tmp_path, monkeypatch):
+    """models.dev answers from the network or from a cache, so the page would differ between machines."""
+    from openprogram.models.providers.catalog.sources import models_dev
+
+    asked = []
+    monkeypatch.setattr(models_dev, "provider_info",
+                        lambda provider: asked.append(provider) or {"env_var": "FROM_MODELS_DEV_API_KEY"})
+    reference.generate_provider_registry(tmp_path)
+    page = (tmp_path / "reference/provider-registry.md").read_text(encoding="utf-8")
+    assert asked == []
+    assert "FROM_MODELS_DEV_API_KEY" not in page
+    assert "`OPENAI_API_KEY`" in page

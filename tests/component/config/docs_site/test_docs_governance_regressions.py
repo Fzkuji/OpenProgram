@@ -662,7 +662,8 @@ def test_an_older_checkout_does_not_downgrade_the_hooks(repo):
     assert (hooks / 'post-merge').is_file()
 
 
-def test_the_hook_fires_for_a_baseline_only_commit(repo):
+def test_the_hook_fires_for_a_baseline_only_commit(repo, monkeypatch):
+    monkeypatch.delenv('PYTHONPATH', raising=False)  # It would put this checkout's own check before the stand-in.
     hooks = _hooks_repo(repo)
     write(repo, {'.venv/bin/.keep': '', BASELINE: '[]', 'scripts/docs_site/check.py': 'if __name__ == "__main__":\n    raise SystemExit(1)\n'})
     (repo / '.venv/bin/python').symlink_to(sys.executable)

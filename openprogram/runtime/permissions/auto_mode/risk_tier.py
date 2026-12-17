@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from openprogram.runtime.context.prompt_assembly.taint import TaintSummary
+from openprogram.runtime.security.taint import TaintSummary
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
 RiskTier = Literal["low", "medium", "high", "critical"]

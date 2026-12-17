@@ -1020,14 +1020,16 @@ def run_agent_method_call(
     execution_id = _admission.execution_id
 
     def _terminalize_pending_node(reason: str, detail: str = "") -> None:
-        """Close a parent-created code node when activation cannot start."""
+        """Close the card of a run that ended without closing it.
+
+        The call closes it itself, also when it fails or is stopped; that
+        end stays."""
         if _pending_node is None or _pending_node_writer is None:
             return
         try:
-            _pending_node_writer.update(
-                _forced_node_id,
-                output={"error": detail or reason},
-                metadata={"status": "failed", "reason_code": reason},
+            from openprogram.runtime.execution.run_control import close_open_records
+            close_open_records(
+                session_id, [_forced_node_id], "failed", error=detail or reason, reason_code=reason,
             )
         except Exception:
             # The execution admission remains the durable recovery record if
@@ -1108,17 +1110,14 @@ def run_agent_method_call(
                     _terminalize_pending_node("stopped_before_start", STOPPED_BEFORE_START)
                     return
                 out = activated[1]
-                if getattr(out, "failed", False) or (
-                    isinstance(out, dict)
-                    and (
-                        out.get("error")
-                        or out.get("killed")
-                        or out.get("page_cleanup_failed")
-                    )
-                ):
-                    _terminalize_pending_node(
-                        "agent_runner_error",
-                        str(getattr(out, "error", None) or out),
+                failure = out.get("error") if isinstance(out, dict) else getattr(out, "error", None)
+                if failure or getattr(out, "failed", False):
+                    _terminalize_pending_node("agent_runner_error", str(failure or ""))
+                if isinstance(out, dict) and out.get("page_cleanup_result") and _pending_node_writer is not None:
+                    # The call has ended; what it left open in the browser is what its card says.
+                    _pending_node_writer.update(
+                        _forced_node_id, output=out["page_cleanup_result"],
+                        metadata={"last_update_at": time.time()},
                     )
                 if isinstance(out, dict):
                     out = {"ok": not bool(out.get("error") or out.get("killed")), **out}

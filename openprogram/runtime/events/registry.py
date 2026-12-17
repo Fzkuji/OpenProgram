@@ -36,9 +36,11 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "tool.before": EventSpec(
         kind="gate",
-        payload_doc="{tool: str, tool_call_id: str, args: dict} — the tool "
-                    "call about to run; a deny reason becomes the model's "
-                    "error tool result",
+        payload_doc="{tool: str, tool_call_id: str, args: dict, "
+                    "parent_tool_call_id?: str} — the tool call about to run; "
+                    "a deny reason becomes the model's error tool result. "
+                    "parent_tool_call_id names the call whose tool makes this "
+                    "one (code run by ptc_execute, or program)",
     ),
     "tool.result": EventSpec(
         kind="transform",
@@ -49,8 +51,9 @@ EVENTS: dict[str, EventSpec] = {
     "tool.after": EventSpec(
         kind="notify",
         payload_doc="{tool: str, tool_call_id: str, is_error: bool, "
-                    "result_text: str} — a tool call finished; result_text "
-                    "carries only the text channel of the result",
+                    "result_text: str, parent_tool_call_id?: str} — a tool "
+                    "call finished; result_text carries only the text channel "
+                    "of the result",
     ),
     "turn.stop": EventSpec(
         kind="gate",
@@ -259,8 +262,9 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "tool.failed": EventSpec(
         kind="notify",
-        payload_doc="{tool: str, tool_call_id: str, args: dict, error_text: str} — "
-                    "a tool call returned is_error=True or failed execution",
+        payload_doc="{tool: str, tool_call_id: str, args: dict, error_text: str, "
+                    "parent_tool_call_id?: str} — a tool call returned "
+                    "is_error=True or failed execution",
     ),
     "subagent.start": EventSpec(
         kind="gate",

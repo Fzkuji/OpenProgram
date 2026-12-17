@@ -11,7 +11,7 @@
 <tr><th scope="row"><a href="#early-stop">最后一段规则</a></th><td>ZCode、Hermes Agent、Alma</td><td>基础提示里有“读最后一段”</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#verify">验证要求</a></th><td>KimiCode、Cline CLI、Alma</td><td>基础提示要求按用户拿到的方式验证</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#deferred">只给名称的工具目录</a></th><td>Oh My Pi、Grok Build、Claude Code</td><td>20 个常驻 schema</td><td>已做</td></tr>
-<tr><th scope="row"><a href="#ptc">程序化工具调用</a></th><td>DeepSeek Harness、Codex CLI、Alma、Pi、OpenCode v2</td><td>没有</td><td>不做主工具面</td></tr>
+<tr><th scope="row"><a href="#ptc">程序化工具调用</a></th><td>DeepSeek Harness、Codex CLI、Alma、Pi、OpenCode v2</td><td><code translate="no">ptc_execute</code>，按需加载</td><td>不做主工具面</td></tr>
 <tr><th scope="row"><a href="#archive">小的输出占位</a></th><td>Maka、Cline CLI、Alma</td><td>约 4 万字符直接放入</td><td>测一个更低的上限</td></tr>
 <tr><th scope="row"><a href="#profile">单次运行配置</a></th><td>Cline CLI、Maka、Hermes Agent、MiniMax Code</td><td><code translate="no">-p</code> 跑聊天组合</td><td>保持一套组合</td></tr>
 <tr><th scope="row"><a href="#critic">评审智能体和审批裁判</a></th><td>GitHub Copilot CLI、Codex CLI、Antigravity CLI</td><td>有裁判，没有评审</td><td>不加评审</td></tr>
@@ -74,7 +74,7 @@
 <tbody>
 <tr><th scope="row">机制</th><td>模型写一段调用工具的程序，只有程序结果进入上下文。DeepSeek Harness Code 只暴露一个 <code translate="no">run_code</code> 工具和生成的其余工具的 TypeScript SDK。Codex CLI code mode 把工具面缩到 <code translate="no">exec</code> 和 <code translate="no">wait</code>。Alma 的 <code translate="no">run_script</code>、Pi 的 codemode、OpenCode v2 的 <code translate="no">execute</code> 保留原生工具，只把脚本或 MCP 放在一个入口后面</td></tr>
 <tr><th scope="row">来源</th><td>DeepSeek Harness <code translate="no">packages/core/tools/src/ptc.ts</code>；Codex CLI <code translate="no">codex-rs/features/src/lib.rs</code>（<code translate="no">code_mode</code>，开发中，默认关）；OpenCode <code translate="no">packages/core/src/tool.ts</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">execute_code</code> 跑 Python，没有工具桥；Agent method 和工作流在回合之前写好，不由模型在回合内写</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">ptc_execute</code> 运行会调用 Agent 工具的 Python，每次调用的检查和直接调用相同（<a href="../runtime/core-boundary.zh.html#code">核心边界</a>）。原生工具保留，它由 <code translate="no">tool_search</code> 加载</td></tr>
 <tr><th scope="row">判断</th><td>完整形式在这次评测里输了：DeepSeek Harness Code 是它最贵的配置（1.32 美元、55.2%），提示 2.77 万字符。只有窄形式——MCP 或扇出放在一个工具后面——值得比较</td></tr>
 </tbody>
 </table>

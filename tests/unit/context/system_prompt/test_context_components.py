@@ -108,7 +108,7 @@ def test_unknown_channel_adds_no_rules():
 
 # Prompt injection detection
 
-from openprogram.runtime.context.prompt_assembly.components import detect_injection_patterns
+from openprogram.runtime.security.injection import detect_injection_patterns
 
 
 def test_detect_injection_clean_text():

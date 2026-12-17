@@ -64,11 +64,11 @@ def skill(name: str = "") -> str:
         return f"[skill error] {type(e).__name__}: {e}"
 
     from openprogram.models.usage.context import current_usage_context
-    from openprogram.runtime.agent.loop.tool_dispatch import resolve_current_session_id
-    from openprogram.runtime.context.prompt_assembly.taint import (
+    from openprogram.runtime.security.taint import (
         record_skill_taint,
         set_active_skill_allowed_tools,
     )
+    from openprogram.runtime.tool_calls.limits import resolve_current_session_id
 
     uctx = current_usage_context()
     sid = resolve_current_session_id()

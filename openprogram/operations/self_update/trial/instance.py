@@ -240,13 +240,14 @@ class TrialInstance:
             environment["PYTHONUTF8"] = "1"
         return environment
 
-    def command(self, *arguments: str) -> list[str]:
+    def command(self, *arguments: str, serves_worker: bool = False) -> list[str]:
         """``arguments`` for the version's Python, through launcher and sandbox."""
         if self._fake is None:
             self._fake = _prepare_fake_root(self.workspace, self.layout, self.version, self.base)
         argv = [str(self.launcher), "--root", str(self._fake.root), *arguments]
         python = str(paths.base_python(self.layout.base(self.base)))
-        return sandbox.wrap_command(self.policy, argv, profile_path=self.workspace.profile, python=python)
+        return sandbox.wrap_command(self.policy, argv, profile_path=self.workspace.profile, python=python,
+                                    serves_worker=serves_worker)
 
     def start(self) -> None:
         if self.process is not None:
@@ -259,7 +260,7 @@ class TrialInstance:
             self._relay.start()
         with self.log_path.open("ab") as log:
             self.process = subprocess.Popen(
-                self.command("-u", "-m", "openprogram", "worker", "run"),
+                self.command("-u", "-m", "openprogram", "worker", "run", serves_worker=True),
                 cwd=self.workspace.home,
                 env=self.environment(),
                 stdin=subprocess.DEVNULL,

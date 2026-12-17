@@ -6,6 +6,8 @@
   tool loop (the code of Agentic Programming).
 * ``context`` — the ``Context`` class and what the model sees.
 * ``permissions`` — what a tool call may do, and who decides.
+* ``tool_calls`` — what every tool call goes through, whoever makes it.
+* ``security`` — what untrusted or secret content a session has read.
 * ``execution`` — the pause, cancel and recovery control plane.
 * ``events`` — the event bus.
 * ``conversation`` — chat sessions and turns, built on the Agent.
@@ -15,7 +17,8 @@
 
 The lower packages must not reach up into the features built on them,
 ``execution`` does not depend on the model-call core, and ``context``,
-``permissions`` and ``events`` do not either. ``execution`` does not know
+``permissions``, ``tool_calls``, ``security`` and ``events`` do not either:
+what a tool call has to pass holds for any loop. ``execution`` does not know
 about Programs either: the engines built on it register hooks for the
 tools they run (a chat Goal's settlement, for one). The package now named
 ``openprogram.runtime.agent`` once mixed all of these; no module imports
@@ -127,6 +130,8 @@ RULES = (
     (f"{RUNTIME}.agent", FEATURES),
     (f"{RUNTIME}.context", FEATURES + CALL_CORE),
     (f"{RUNTIME}.permissions", FEATURES + CALL_CORE),
+    (f"{RUNTIME}.tool_calls", FEATURES + CALL_CORE),
+    (f"{RUNTIME}.security", FEATURES + CALL_CORE),
     (f"{RUNTIME}.execution", FEATURES + CALL_CORE),
     # execution imports programs
     (f"{RUNTIME}.execution", PROGRAMS),

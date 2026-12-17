@@ -175,6 +175,45 @@ def test_bound_project_falls_back_to_the_session_meta(state, tmp_path, monkeypat
     assert work.resolve() not in att.readable_roots("local_other")
 
 
+def test_a_folder_beside_the_project_is_shown_to_its_own_chat_and_never_sent(state, tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.session_settings.session_config import save_session_run_config
+    from openprogram.state.store.project import project_store
+    from openprogram.state.store.session.session_store import default_store
+
+    home = tmp_path / "home"
+    folder, work = home / "writing", home / "work"
+    folder.mkdir(parents=True)
+    work.mkdir()
+    (home / ".ssh").mkdir()
+    note, key = folder / "note.md", home / ".ssh" / "id_x"
+    note.write_text("# Note\n")
+    key.write_text("KEY")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    project = project_store.resolve_project(work)
+    for session in ("s1", "s2"):
+        default_store().create_session(session, agent_id="main", title="t")
+        project_store.bind_session(session, project.id)
+
+    def shown(path, session):
+        return att.resolve_within(path, att.readable_roots(session)) is not None
+
+    save_session_run_config("s1", additional_working_dirs=[str(folder), str(home / "gone")])
+    assert (shown(note, "s1"), shown(note, "s2"), shown(note, None)) == (True, False, False)
+    assert att.resolve_within(note, att.sendable_roots("s1")) is None
+
+    # The home folder is guarded here as it is for a chat with no project,
+    # and the whole disk is no folder of a chat.
+    save_session_run_config("s1", additional_working_dirs=[str(home)])
+    assert (shown(note, "s1"), shown(key, "s1")) == (True, False)
+    save_session_run_config("s1", additional_working_dirs=[home.anchor])
+    assert not shown(note, "s1")
+
+    # A project on another machine has its other folders there too.
+    save_session_run_config("s1", additional_working_dirs=[str(folder)])
+    monkeypatch.setattr(project_store, "folder_is_here", lambda _project: False)
+    assert not shown(note, "s1")
+
+
 def test_resolve_within_accepts_a_path_inside_a_root(state):
     f = state / "projects" / "default" / "chats" / "s1" / "workdir" / "out.txt"
     f.parent.mkdir(parents=True)

@@ -9,6 +9,8 @@
 <tr><th scope="row">对话存储</th><td><code translate="no">projects/&lt;id&gt;/chats/</code></td><td>不变</td></tr>
 <tr><th scope="row">acceptEdits 围栏白名单</th><td>在内</td><td>加入</td></tr>
 <tr><th scope="row">告知模型</th><td>工作目录</td><td>“Also writable: /a, /b”</td></tr>
+<tr><th scope="row"><a href="../../ui/workspace/review-pane.zh.html#working-folders">Review</a> 的未暂存和已暂存</th><td>有</td><td>有，从它自己的 Git 胶囊打开</td></tr>
+<tr><th scope="row"><a href="../../ui/chat/chat-attachments.zh.html#now-parts">文件</a></th><td>可显示，也可由 <code translate="no">send_file</code> 发送</td><td>可显示</td></tr>
 <tr><th scope="row">存放</th><td>项目绑定</td><td><code translate="no">SessionRunConfig</code>，session 元数据</td></tr>
 <tr><th scope="row">会话中修改</th><td>首轮冻结；<a href="operations.zh.html#main-project-binding">只能移动或修复</a></td><td>随时，下一轮生效</td></tr>
 </tbody>
@@ -31,7 +33,7 @@
 <thead><tr><th scope="col">阶段</th><th scope="col">代码</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">选择</th><td><code translate="no">WorkingDirChips</code>、<code translate="no">POST /api/pick-folder</code></td><td>最近项目，或原生选择器里的“Choose folder…”</td></tr>
-<tr><th scope="row">发送</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>完整列表。草稿还没有 id，列表随首个 <code translate="no">chat</code> 帧发送</td></tr>
+<tr><th scope="row">发送</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>完整列表。草稿还没有 id，列表随首个 <code translate="no">chat</code> 帧发送。只有可以使用 <code translate="no">set_working_dirs</code> 的调用方才能用 <code translate="no">chat</code> 帧设置列表；其他调用方带来的列表会被忽略，消息照常运行</td></tr>
 <tr><th scope="row">校验并保存</th><td><code translate="no">websocket_actions/session/run_config.py</code> 的 <code translate="no">handle_set_working_dirs</code></td><td>每项 <code translate="no">expanduser()</code> 后必须是目录；一项非法则整帧拒绝并说明原因。存展开后的路径，不存 realpath。广播 <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">持久化</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> 表示不变，chat 帧不会清空列表</td></tr>
 <tr><th scope="row">重新加载</th><td><code translate="no">session_loaded.data.settings</code></td><td>刷新或换客户端后恢复列表</td></tr>
@@ -55,7 +57,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">只影响围栏和 prompt</th><td>接到 cwd 或存储会破坏上表</td></tr>
+<tr><th scope="row">不进 cwd 和存储</th><td>这两样属于主目录；上表的其他各行都读这个列表</td></tr>
 <tr><th scope="row">围栏和 prompt 的 cwd 都来自 <code translate="no">current_worktree_path()</code></th><td>否则模型以为能写，围栏却拦，审批循环出现</td></tr>
 <tr><th scope="row">整表替换</th><td>幂等，没有“已添加”的边界情况，也没有部分写入</td></tr>
 <tr><th scope="row">无 schema 的 session 元数据</th><td>旧 session 读出空列表，无需迁移</td></tr>
@@ -71,8 +73,10 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_config.py</code></th><td>往返、“None 表示不变”、<code translate="no">_as_str_list</code> 清洗</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/security/test_permission_rules.py</code></th><td><code translate="no">_path_is_safe</code>：目录内、目录外、ContextVar cwd 内</td></tr>
+<tr><th scope="row"><code translate="no">tests/unit/webui/chat/test_chat_settings_permission.py</code></th><td>没有相应权限的调用方不能用消息修改目录列表、权限模式或沙盒</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/webui/chat/test_ws_working_dirs.py</code></th><td>合法写入和广播、整帧拒绝、<code translate="no">session_loaded</code> 往返</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_main_workdir.py</code></th><td>冻结、缺失目录解析、relocate 节点，以及冻结后编辑附加目录</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/webui/files/test_turn_files_ws.py</code>、<code translate="no">tests/unit/attachments/test_chat_attachments_two_way.py</code></th><td>附加目录的 Review，以及它的文件只对该 session 显示</td></tr>
 </tbody>
 </table>
 </details>

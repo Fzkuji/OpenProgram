@@ -315,6 +315,17 @@ def managed() -> bool:
     return current_runtime() is not None
 
 
+def running_base() -> Path | None:
+    """The base whose Python this is, or ``None`` outside the version store.
+
+    It needs no pointer, so a trial, which cannot read the live one, finds its
+    base too. Any other Python is refused by the name of its folder: beside a
+    system one there may be a ``bin/`` that other users of the machine can write.
+    """
+    base = Path(sys.base_prefix).parent
+    return base if base.parent.name == "bases" and BASE_ID.fullmatch(base.name) else None
+
+
 def immutable_runtime() -> bool:
     """Whether this interpreter runs from an install the user does not edit.
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from openprogram.interfaces.server.transcript.legacy import parsed_extra
+from openprogram.interfaces.server.transcript.legacy import parsed_extra, provider_call_id
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
@@ -53,6 +53,9 @@ def call_tree_rows(rows: list[dict]) -> list[dict]:
     spent = _serialized_size([])
     for row in rows:
         shape = {field: row[field] for field in CALL_ROW_FIELDS if field in row}
+        if call_id := provider_call_id(row):
+            # What pairs a call's tree with its block (``transcript/children.py``).
+            shape["tool_call_id"] = call_id
         if "content" in shape:
             shape["content"] = ""
         cost = _serialized_size(shape) + len(", ")
@@ -226,17 +229,17 @@ async def handle_get_full_tool_output(ws, cmd: dict) -> None:
     if all(isinstance(value, str) and value for value in (
         session_id, message_id, node_id,
     )):
-        # A block names the provider's call id, and the row is named after it
-        # and its reply.
+        # A block names the provider's call id. An ordinary tool's row is named
+        # after it and its reply; a Program's row has an id of its own.
         row_ids = {node_id, f"{message_id}_t_{node_id}"}
         # The rows are read under the conversation's lock: off the loop.
         messages = await run_for_conversation(session_id, default_db().get_messages, session_id)
         row = next(
             (
                 message for message in messages
-                if message.get("id") in row_ids
-                and message.get("role") == "tool"
+                if message.get("role") == "tool"
                 and message.get("caller") == message_id
+                and (message.get("id") in row_ids or provider_call_id(message) == node_id)
             ),
             None,
         )

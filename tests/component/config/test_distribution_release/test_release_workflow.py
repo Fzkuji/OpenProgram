@@ -630,6 +630,9 @@ def publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
         "if sys.argv[1] == 'run':\n"
         "    sys.exit(int(os.environ.get('UPDATES_RUN_EXIT', '0')))\n"
     ))
+    # The update drills have their own tests; here they passed unless UPDATE_GATE_EXIT says otherwise.
+    _file(repository / "scripts/release/update-gate.py",
+          "import os, sys\nsys.exit(int(os.environ.get('UPDATE_GATE_EXIT', '0')))\n")
     # The announcement waiter is tested on its own; here it records how it was started.
     _file(repository / "scripts/release/announce-when-built.sh",
           '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$(dirname "$0")/announce-calls.log"\n')
@@ -760,6 +763,18 @@ def test_tag_dry_run_says_whether_the_local_office_archive_is_the_pinned_one(pub
     assert bad.returncode != 0 and "is not the pinned" in bad.stderr and "13 bytes, not 14" in bad.stderr
     assert not (tmp_path / "gh.log").exists(), "a dry run never asks GitHub"
     assert "needs --tag" in _publish(repository, "-m", "V", "--office-archive", str(archive)).stderr
+
+
+def test_a_release_nobody_updated_to_is_refused_before_anything_moves(publishing, monkeypatch: pytest.MonkeyPatch) -> None:
+    repository, origin = publishing
+    monkeypatch.setenv("UPDATE_GATE_EXIT", "1")
+    refused = _publish(repository, "-m", "V", "--tag", "v1.2.0")
+    assert refused.returncode != 0 and "updating to it was not tried" in refused.stderr
+    assert _git(repository, "rev-parse", "--verify", "--quiet", "refs/heads/main").returncode != 0
+    assert _git(origin, "for-each-ref").stdout == ""
+    shown = _publish(repository, "-m", "V", "--tag", "v1.2.0", "--dry-run")
+    assert shown.returncode == 0 and "would refuse v1.2.0" in shown.stderr
+    assert _publish(repository, "-m", "A sync releases nothing").returncode == 0
 
 
 def test_tag_without_the_office_archive_on_github_is_refused_or_seeded_first(

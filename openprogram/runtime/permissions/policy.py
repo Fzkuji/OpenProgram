@@ -321,7 +321,7 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
         return _deny(refusal.not_in_plan(name, args))
     free = _free_code(agent_tool, req, args, mode_override=mode)
     if free == "SAFE_TOOL" and mode == "auto" and name in _TAINT_ESCALATED_ALLOW_TOOLS:
-        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+        from openprogram.runtime.security.taint import session_taint
 
         if session_taint(getattr(req, "session_id", None)).suspicious:
             if name in _TAINT_REVIEWED_TOOLS and auto_review_by_model():
@@ -339,7 +339,7 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None) -
             from openprogram.runtime.permissions.auto_mode import app_grants
             if app_grants.held(req, name, args):
                 return _allow("mode", "AUTO_APP_GRANT")
-        from openprogram.runtime.context.prompt_assembly.taint import session_taint
+        from openprogram.runtime.security.taint import session_taint
         from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 
         taint = session_taint(getattr(req, "session_id", None))
@@ -404,7 +404,27 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
 
     Auto classification runs only during execution. A malformed call never
     gets here: ``prechecks.call_problem`` sends it back to the model first.
+
+    A call that runs another tool is known under both names. What refuses or
+    asks about either one holds, a rule that allows either one allows the
+    call, and the mode decides on the tool that will run.
     """
+    own = _decide(agent_tool, req, args)
+    other = tool_profiles.named_call(agent_tool.name, args)
+    by_mode = own.layer == "mode"
+    if other is None or (own.outcome == "deny" and not by_mode):
+        return own
+    what_runs = _decide(
+        other.tool, req, other.arguments,
+        allowed_by=own.rule if own.outcome == "allow" and not by_mode else None,
+    )
+    if own.outcome == "ask" and not by_mode and what_runs.outcome != "deny":
+        return own
+    return what_runs
+
+
+def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None) -> Decision:
+    """The decision on a call under its tool's own name. ``allowed_by`` is an allow rule it matched by another."""
     name = agent_tool.name
 
     # 1. Identity. Never fires for the owner's own turns; a check-in keeps off
@@ -419,7 +439,7 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
         return _deny(refusal.read_only_reference(name, args, read_only))
 
     # 1b. Pre-evaluate taint summary + Dataflow-Taint Firewall (also populates ABAC attributes).
-    from openprogram.runtime.context.prompt_assembly.taint import session_taint
+    from openprogram.runtime.security.taint import session_taint
     from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
 
     _req_sid = getattr(req, "session_id", None)
@@ -595,6 +615,8 @@ def permission_decision(agent_tool, req, args: dict) -> Decision:
         return _ask_or_nobody(agent_tool, req, args, "RULE_ASK", "rule", rule)
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
+    if verdict is None and allowed_by is not None:
+        verdict, rule = "allow", allowed_by
     if verdict == "allow":
         if _preset == "workspace":
             from openprogram.runtime.permissions.auto_mode.classifier import safe_call

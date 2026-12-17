@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from openprogram.runtime.context.content import select_history
 from openprogram.runtime.context.model import Context
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
 from openprogram.state.store.session.reading.summaries import active_summary_for_chain

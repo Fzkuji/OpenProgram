@@ -86,7 +86,7 @@ def _branch_lanes(db, session: dict) -> list[dict]:
     sid = session["id"]
     from openprogram.state.store import SessionNodeWriter
     from openprogram.state.store.session.session_node_writer import load_unfrozen
-    from openprogram.state.store.session.session_store.shared import _is_spawn_root
+    from openprogram.state.store.session.nodes import is_spawn_branch_root
 
     tips = [t for t in db.list_branches(sid) if not t.get("archived")]
     tips.sort(key=lambda t: t.get("updated_at") or 0, reverse=True)
@@ -107,7 +107,7 @@ def _branch_lanes(db, session: dict) -> list[dict]:
             if not model and node.is_llm():
                 provider = str(meta.get("provider") or "")
                 model = str(meta.get("model") or node.name or "")
-            if _is_spawn_root(meta):
+            if is_spawn_branch_root(meta):
                 spawned = True
             cursor = node.predecessor
         if not model:

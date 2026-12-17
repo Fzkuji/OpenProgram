@@ -156,7 +156,9 @@ def _append_group(sid: str, items: list[tuple[Any, str]]) -> None:
                         os.replace(path, str(path) + ".1")
                 except OSError:
                     pass
-                with open(path, "a", encoding="utf-8") as f:
+                # A file name or a command's output may not be valid Unicode. What UTF-8
+                # cannot hold is written as the JSON escape of the same character.
+                with open(path, "a", encoding="utf-8", errors="backslashreplace") as f:
                     f.write("".join(f"{line}\n" for line in lines))
 
 

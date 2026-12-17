@@ -4,6 +4,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openprogram.state.store.session.nodes import WITHIN_CALL
+
+from .legacy import provider_call_id
+
 SPAWNING_TOOLS = ("agent", "task", "send_message")
 _AGENT_STARTING_TOOLS = {"agent", "task"}
 _RUNTIME_CHILD_TOOLS = {"gui_agent"}
@@ -128,6 +132,34 @@ def assign_block_owners(row: dict, session_id: str | None) -> None:
             placed.add(block["id"])
 
 
+def _under_their_calls(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
+    """``raw_rows`` with each row that ran inside a call hung from that call's row.
+
+    A call has no row until it has ended; a running one stands in for it,
+    under the id the row will have.
+    """
+    if not any(row.get(WITHIN_CALL) for row in raw_rows):
+        return raw_rows
+    replies = {row.get("id"): row for row in chain}
+    calls = {(row.get("caller"), provider_call_id(row)): row.get("id")
+             for row in raw_rows if row.get("role") == "tool" and not row.get(WITHIN_CALL)}
+    rows: list[dict] = []
+    for row in raw_rows:
+        call = (row.get("caller"), row.get(WITHIN_CALL))
+        if call[1] and call[0] in replies:
+            if call not in calls:
+                calls[call] = f"{call[0]}_t_{call[1]}"
+                tool = next((block.get("tool") for block in replies[call[0]].get("blocks") or []
+                             if block.get("type") == "tool" and block.get("tool_call_id") == call[1]), None)
+                rows.append({
+                    "id": calls[call], "role": "tool", "function": tool or "call", "status": "running",
+                    "caller": call[0], "extra": {"tool_use": {"tool_call_id": call[1]}},
+                })
+            row = {**row, "caller": calls[call]}
+        rows.append(row)
+    return rows
+
+
 def execution_rows(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
     """The nested call trees under the chain's assistant replies, depth-first.
 
@@ -138,12 +170,15 @@ def execution_rows(chain: list[dict], raw_rows: list[dict]) -> list[dict]:
     nothing under it is already complete as that entry and sends no row,
     unless another call of that name in the reply has a tree: same-named blocks
     each need their own root. Each reply's tree stays within one byte budget.
+
+    What ran inside a call (``nodes.WITHIN_CALL``: a Program that code ran, an
+    Agent a tool asked) is stored under the reply and shown under that call.
     """
     from openprogram.interfaces.server.websocket_actions.session.tool_output import call_tree_rows
 
     chain_ids = {row.get("id") for row in chain}
     kids_by_caller: dict[Any, list[dict]] = {}
-    for row in raw_rows:
+    for row in _under_their_calls(chain, raw_rows):
         caller = row.get("caller")
         if caller and caller != "ROOT":
             kids_by_caller.setdefault(caller, []).append(row)

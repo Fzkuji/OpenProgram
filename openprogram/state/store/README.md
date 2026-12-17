@@ -36,10 +36,15 @@ store/
 │    memory_index.py        SessionMemoryIndex: in-memory DAG index, rebuilt
 │                           from the log on cache miss
 │    nodes.py               the persisted DAG node schema: Call, Graph, the
-│                           role constants (render_context and other context
-│                           computations stay in runtime/context/session_dag/nodes.py)
-│    session_node_writer.py   SessionNodeWriter: by-node DAG writes (append /
-│                           update / load) onto one session log
+│                           role constants
+│    reading/visibility.py  which of a session's nodes a call can see:
+│                           render_context, the branch and the path behind it,
+│                           the ``expose`` levels
+│    node_store.py          NodeStore: what Agent and Context may ask of one
+│                           session's nodes (load / append / update / merge /
+│                           head / child session)
+│    session_node_writer.py   SessionNodeWriter: the NodeStore over a session's
+│                           log
 │    _message_adapter.py        message-dict ⇄ Call-node translation
 │    search.py              cross-session message search (ripgrep)
 │    external_import/       import Claude Code / Codex transcripts as

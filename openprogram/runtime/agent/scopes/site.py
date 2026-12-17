@@ -290,7 +290,7 @@ def entry_chat_messages(entry: ProgramEntry, context) -> list:
     writer = entry.writer
     if writer is None or not entry.call_id:
         return []
-    from openprogram.runtime.context.session_dag.nodes import render_context
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import render_dag_messages
     graph = writer.load()
     node = graph.nodes.get(entry.call_id)

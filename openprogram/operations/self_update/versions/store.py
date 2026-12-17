@@ -4,6 +4,7 @@ A sealed version carries ``files.tsv`` (relative path, size, mtime in
 nanoseconds, for every sealed file), ``pristine.zip`` (every sealed file except
 the frontend bundle) and ``version.json``. The bundle is the same between most
 versions, so one zip per distinct bundle is kept in ``pristine-frontend/``.
+Files and zips share disk space with earlier versions' (``sharing``).
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import zipfile
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.runtime_layout import Layout, valid_id
 from openprogram.host._platform import filesystem
+from . import sharing
 
 VERSION_FILE = "version.json"
 FILES_FILE = "files.tsv"
@@ -93,13 +95,18 @@ def _zip_entry(archive: zipfile.ZipFile, source: Path, name: str) -> None:
         shutil.copyfileobj(stream, output, 1 << 20)
 
 
-def _write_zip(target: Path, root: Path, names: Iterable[str]) -> None:
+def _write_zip(target: Path, root: Path, names: Iterable[str], earlier: Iterable[Path] = ()) -> None:
+    """Zip the files ``names`` of ``root``, going on from the first ``earlier`` zip there is."""
+    wanted = list(names)
+    start = next((path for path in earlier if path.is_file()), None)
     temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     fs_temp = filesystem.filesystem_path(temporary)
     try:
-        with zipfile.ZipFile(fs_temp, "w", allowZip64=True) as archive:
-            for name in names:
-                _zip_entry(archive, root / name, name)
+        kept = sharing.continue_zip(start, temporary, root, wanted) if start is not None else frozenset()
+        with zipfile.ZipFile(fs_temp, "a" if kept else "w", allowZip64=True) as archive:
+            for name in wanted:
+                if name not in kept:
+                    _zip_entry(archive, root / name, name)
         with open(fs_temp, "r+b") as stream:  # Windows flushes only a handle opened for writing.
             os.fsync(stream.fileno())
         filesystem.replace_file(temporary, target)
@@ -157,15 +164,23 @@ def seal(layout: Layout, staging: Path, manifest: dict) -> Path:
     site = paths.site_packages(staging, manifest["base"])
     bundle = paths.frontend_bundle(site)
     frontend_prefix = bundle.relative_to(staging).as_posix() + "/"
+    sealed = list(iter_files(staging))
+    # The parent is the likeliest to have the same files, then the newest.
+    earlier = sorted(list_versions(layout), key=lambda item: item["id"] != manifest["parent"])
+    earlier_paths = [layout.version(str(item["id"])) for item in earlier]
+    sharing.share_files(staging, sealed, earlier_paths)
     frontend_sha = bundle_digest(bundle)
     layout.frontends.mkdir(parents=True, exist_ok=True)
     frontend_zip = layout.frontends / f"{frontend_sha}.zip"
     if not frontend_zip.exists():
-        _write_zip(frontend_zip, bundle, iter_files(bundle))
-    sealed = list(iter_files(staging))
+        _write_zip(
+            frontend_zip, bundle, iter_files(bundle),
+            (layout.frontends / f"{item.get('frontend_sha')}.zip" for item in earlier),
+        )
     _write_zip(
         staging / PRISTINE_FILE, staging,
         (name for name in sealed if not name.startswith(frontend_prefix)),
+        (path / PRISTINE_FILE for path in earlier_paths),
     )
     (staging / VERSION_FILE).write_text(
         json.dumps({**manifest, "frontend_sha": frontend_sha}, indent=2, sort_keys=True) + "\n",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from openprogram.runtime.agent.scopes.state import current_call_id
+from openprogram.runtime.tool_calls.record import status_at_end
 from openprogram.state.store import _store
 import logging
 
@@ -41,9 +42,7 @@ class PrimeHistory:
                     is_error=event.is_error, outcome=event.outcome)
                 if self.store is not None:
                     node = self.store.load().nodes.get(node_id)
-                    status = ('cancelled' if event.outcome == 'cancelled' else
-                              'error' if event.is_error or event.outcome == 'failed' else
-                              'pending' if event.outcome == 'not_started' else 'completed')
+                    status = status_at_end(event.is_error, event.outcome)
                     if node is not None and node.metadata.get('status') != status:
                         # A guarded tool's wrapper records "completed" when it
                         # returns its refusal as a value; the dispatcher's

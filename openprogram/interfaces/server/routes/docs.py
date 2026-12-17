@@ -32,7 +32,9 @@ def _docs_dir() -> Path:
 
 
 def _packaged_site_dir() -> Path:
-    return Path(__file__).resolve().parents[1] / "_frontend" / "docs"
+    from openprogram.interfaces.server.frontend import packaged_out_dir
+
+    return packaged_out_dir() / "docs"
 
 
 def _is_source_checkout() -> bool:
@@ -169,6 +171,11 @@ def _public_site_fallback_class():
     from starlette.staticfiles import StaticFiles
 
     class PublicSiteFallback(StaticFiles):
+        def lookup_path(self, path):  # noqa: ANN001, ANN202
+            # A version taken over while running brings its own documentation.
+            self.all_directories = [str(_site_dir())]
+            return super().lookup_path(path)
+
         async def get_response(self, path, scope):  # noqa: ANN001, ANN202
             try:
                 return await super().get_response(path, scope)

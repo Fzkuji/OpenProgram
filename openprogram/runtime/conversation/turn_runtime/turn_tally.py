@@ -316,9 +316,10 @@ def _record_agent_event(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_
             _tid = getattr(ev, "tool_call_id", None)
             _meta = tally.tool_inputs_by_id.get(_tid, {})
             # The card shows the tool's own output (``event_parsing.card_text``).
-            from openprogram.runtime.conversation.event_parsing import app_view, card_text, stored_tool_result
+            from openprogram.runtime.conversation.event_parsing import app_view, card_text
+            from openprogram.runtime.tool_calls.record import text_to_keep
             _details = getattr(getattr(ev, "result", None), "details", None)
-            _shown, _truncated = card_text(stored_tool_result(getattr(ev, "result", "")), _details)
+            _shown, _truncated = card_text(text_to_keep(getattr(ev, "result", "")), _details)
             _tc = {
                 "id": _tid,
                 "tool_call_id": _tid,

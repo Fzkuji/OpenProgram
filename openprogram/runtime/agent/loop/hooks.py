@@ -61,6 +61,13 @@ def _add(registry: list, item: Any) -> None:
         registry.append(item)
 
 
+def without_call_arguments(tools: Any, tool: Any, args: Any) -> Any:
+    """``args`` without the arguments Programs carry on calls (:class:`CallArgument`)."""
+    for argument in list(call_arguments):
+        args, _ = argument.take(tool, args, tools)
+    return args
+
+
 def register(*, loop_scope: LoopScope | None = None,
              request_observer: Callable[[Any], None] | None = None,
              result_attachment: Callable[[str, Any, Any], Any] | None = None,
@@ -113,4 +120,5 @@ __all__ = [
     "end_run",
     "observe_request",
     "register",
+    "without_call_arguments",
 ]

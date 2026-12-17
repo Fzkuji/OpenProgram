@@ -10,8 +10,7 @@ What this module owns
   with the smaller cap a tool may declare recorded in its details; the
   agent loop bounds the result once (``spill.bound_text``).
 * The whole-text file a bounded result names (``_persist_full_result``).
-* ``asyncio.wait_for`` + sync-in-executor with copied Context
-  (``invoke_callable``).
+* ``asyncio.wait_for`` + sync in a thread (``invoke_callable``).
 * The result cache a tool with ``cache=True`` memoizes on (name, args)
   (``_cache_key`` / ``_cache_get`` / ``_cache_set``).
 * The timeout ``AgentToolResult`` text (``timeout_tool_result``).
@@ -40,7 +39,7 @@ What stays local, and why
 from __future__ import annotations
 
 import asyncio
-import contextvars
+import functools
 import hashlib
 import inspect
 import json
@@ -461,11 +460,11 @@ async def invoke_callable(
 ) -> Any:
     """Run ``fn(**kwargs)`` under an optional ``asyncio.wait_for`` budget.
 
-    Sync callables run in a worker thread with the current Context copied
-    across when ``run_sync_in_executor`` is true *or* a timeout is set
-    (``wait_for`` cannot interrupt a blocking loop thread). The
-    Agent methods no-timeout path passes ``run_sync_in_executor=False``
-    so the body still runs on the event-loop thread.
+    Sync callables run in a worker thread (``tool_calls.threads``) when
+    ``run_sync_in_executor`` is true *or* a timeout is set (``wait_for``
+    cannot interrupt a blocking loop thread). The Agent methods no-timeout
+    path passes ``run_sync_in_executor=False`` so the body still runs on
+    the event-loop thread.
 
     Raises ``asyncio.TimeoutError`` and ``asyncio.CancelledError``
     unchanged. Does not wrap other exceptions.
@@ -480,12 +479,8 @@ async def invoke_callable(
         return await coro
 
     if timeout is not None or run_sync_in_executor:
-        loop = asyncio.get_running_loop()
-        ctx = contextvars.copy_context()
-        work = loop.run_in_executor(None, lambda: ctx.run(fn, **kwargs))
-        if timeout is not None:
-            return await asyncio.wait_for(work, timeout=timeout)
-        return await work
+        from openprogram.runtime.tool_calls.threads import run_in_thread
+        return await run_in_thread(functools.partial(fn, **kwargs), timeout=timeout)
 
     raw = fn(**kwargs)
     if inspect.iscoroutine(raw):

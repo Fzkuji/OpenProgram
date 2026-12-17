@@ -100,6 +100,28 @@ def test_revert_restores_file_and_stamps_metadata(store_with_session, tmp_path):
     assert str(target) in (node.metadata or {}).get("reverted_paths", [])
 
 
+def test_revert_keeps_what_another_process_wrote_on_the_reply(store_with_session, tmp_path, monkeypatch):
+    from openprogram.runtime.conversation.rewinds import history_ownership
+
+    session_id, turn_id = "s_meanwhile", "u1_reply"
+    _seed_session(store_with_session, session_id, turn_id)
+    target = tmp_path / "foo.py"
+    target.write_text("original", encoding="utf-8")
+    _record_mutation(store_with_session, session_id, turn_id, target, "changed")
+    closure = history_ownership.owned_change_set_closure
+
+    def another_process_writes(*args):
+        SessionStore(root_path=tmp_path / "sessions").merge_node_metadata(session_id, turn_id, {"rating": "up"})
+        return closure(*args)
+
+    monkeypatch.setattr(history_ownership, "owned_change_set_closure", another_process_writes)
+
+    assert revert_turn(session_id, turn_id)["metadata_stamped"] is True
+
+    reply = SessionStore(root_path=tmp_path / "sessions").get_node(session_id, turn_id)
+    assert (reply.metadata["rating"], reply.metadata["reverted"]) == ("up", True)
+
+
 def test_revert_unknown_session_returns_error(store_with_session):
     result = revert_turn("nope", "u1_reply")
     assert result["restored_paths"] == []

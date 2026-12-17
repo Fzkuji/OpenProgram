@@ -1,18 +1,12 @@
 """Run a turn's Agent method tools in an isolated subprocess.
 
-The stop button can then SIGKILL the entire process group in milliseconds
-without waiting for cooperative cancel points. This is conversation engine
-code: the child rebuilds the turn's ``TurnRequest``, surface context and
-session bindings before it runs the tool.
+A stop then always ends the tool, whatever it is doing: the process group can
+be killed. This is conversation engine code: the child rebuilds the turn's
+``TurnRequest``, surface context and session bindings before it runs the tool.
 
-Why this exists: the chat-path / forced-tool-call wrapper used to run
-the tool body on the worker's own thread. Canonical execution cancellation
-can mark
-the session cancelled and the Agent method pre-invocation hook
-would eventually raise Cancelled — but only at the *next* hook
-point, which for an agent in the middle of a vision call could be
-800–1500ms away. Users compared this to Claude Code's instant stop
-and asked for the same UX.
+Why this exists: on the worker's own thread a tool ends only at the next
+place that looks at the stop, and a tool in the middle of a long computation
+or a vision call may not reach one for a long time.
 
 Design:
   - Parent calls ``run_agent_method_in_subprocess(...)``.
@@ -25,9 +19,10 @@ Design:
     funneled through an ``mp.Queue`` and re-emitted on the parent
     side by a small drain thread, so the WS clients keep seeing the
     same envelopes as before.
-  - Stop = parent looks up the live ``Process`` for the session and
-    sends SIGKILL to its pgid. Result is "not written" → parent
-    returns a killed marker.
+  - Stop = the parent tells the child, which ends its call like any stopped
+    run: the command it waits for is stopped and its records are closed. What
+    has not ended after ``STOP_GRACE_SECONDS`` is killed with its process
+    group, and the parent closes the records it left open.
 """
 
 from __future__ import annotations
@@ -71,11 +66,72 @@ def _forwarded_reports(envelope: Any) -> Any | None:
     return None
 
 
-# execution_id → live Process. Session is a secondary index so a
-# compatibility session-level lookup still finds the current owner.
-_active: dict[str, mp.Process] = {}
-_active_stop_q: dict[str, "mp.Queue"] = {}
+#: How long a stopped call has to end by itself before its process is killed.
+#: Enough to stop the command it waits for, and short of the 3.5 s a closed
+#: Windows console leaves a stop.
+STOP_GRACE_SECONDS = 2.0
+#: A stop wakes the wait (``run_control.wakeups``); this only catches an event
+#: that was set without it.
+_STOP_BACKSTOP_SECONDS = 0.5
+
+
+@dataclass(eq=False)
+class _Running:
+    """The live process of one call, and the queue that tells it to stop."""
+
+    process: Any
+    stop_queue: Any
+    #: It was ended from outside; it did not die on its own.
+    killed: bool = False
+
+    def tell_to_stop(self) -> bool:
+        if not self.process.is_alive():
+            return False
+        try:
+            self.stop_queue.put("stop", block=False)
+            return True
+        except (queue.Full, ValueError, OSError):
+            # Full or closed: the process is then killed when its grace is over.
+            _log.debug("stop not sent to process %s", self.process.pid, exc_info=True)
+            return False
+
+    def kill(self) -> bool:
+        """SIGKILL the process group (``taskkill /T`` on Windows)."""
+        if not self.process.is_alive():
+            return False
+        self.killed = True
+        from openprogram.host._platform.processes import kill_process_tree
+
+        if kill_process_tree(self.process.pid):
+            return True
+        # Not the leader of a group yet, or already gone.
+        try:
+            self.process.kill()
+            return True
+        except Exception:
+            return False
+
+
+# execution_id → the processes running for it, oldest first. Code that a turn
+# runs can start several Programs at once; a stop of the turn is for them all.
+_active: dict[str, list[_Running]] = {}
 _active_lock = threading.Lock()
+
+
+class _ExecutionProcesses:
+    """All processes of one execution, as the owner registry holds them."""
+
+    def __init__(self, execution_id: str) -> None:
+        self.execution_id = execution_id
+
+    def is_alive(self) -> bool:
+        return is_subprocess_alive("", execution_id=self.execution_id)
+
+    def put(self, _message: str, block: bool = False) -> None:
+        request_graceful_stop("", execution_id=self.execution_id)
+
+    def kill(self) -> None:
+        kill_active_subprocess("", execution_id=self.execution_id)
 
 # Agentic tools that run under a wall-clock budget their caller may raise
 # with ``max_seconds``. No shipped tool takes one today.
@@ -359,6 +415,7 @@ def _child_entry(
     function_log_path: Optional[str] = None,
     function_policy: Optional[str] = None,
     detached: bool = False,
+    call_identity: Optional[dict] = None,
 ) -> None:
     # This process keeps a read-only view of the run tables. Its progress goes
     # in its own log; run state changes through its parent.
@@ -500,6 +557,8 @@ def _child_entry(
         # spawn does not copy ContextVars; restore the process owner's exact
         # id so child-created questions carry the same cancellation owner.
         _set_eid(execution_id or parent_call_id or session_id)
+        if stop_queue is not None:
+            _stop_when_told(stop_queue, session_id, execution_id or parent_call_id or session_id)
 
         from openprogram.runtime.conversation.turn_runtime.turn_context import _unavailable_runtime
         if model_setup_error is not None:
@@ -655,6 +714,8 @@ def _child_entry(
             else:
                 import uuid as _uuid
                 call_id = f"forced_{_uuid.uuid4().hex[:8]}"
+            from openprogram.runtime.tool_calls import identity
+            identity.take_over(call_identity)
             from contextlib import nullcontext
             from openprogram.runtime.agent.durable_steps import subprocess_function_execution
             binding = (
@@ -664,7 +725,7 @@ def _child_entry(
                     policy=function_policy,
                     on_admitted=None if parent_call_id else _report_function_admitted(event_queue),
                 )
-                if attempt_id is not None and getattr(tool, "_resumable", False)
+                if function_log_path is not None and getattr(tool, "_resumable", False)
                 else nullcontext()
             )
             from openprogram.runtime.agent.questions import (
@@ -764,6 +825,29 @@ def _child_entry(
             _log.warning("error result not written to %s", result_path, exc_info=True)
 
 
+def _stop_when_told(stop_queue, session_id: str, execution_id: str) -> None:
+    """Give this process a stop of its own, set by the message its parent sends.
+
+    Everything the call runs asks it, as it asks the turn's in the Worker: the
+    next model request or tool call is not made, and a command being waited for
+    is stopped.
+    """
+    from openprogram.runtime.execution.run_control.binding import _current_token
+    from openprogram.runtime.execution.run_control.tokens import CancellationToken
+
+    token = CancellationToken(session_id, execution_id)
+    _current_token.set(token)
+
+    def wait() -> None:
+        try:
+            stop_queue.get()
+        except Exception:
+            return  # the parent is gone
+        token.cancel()
+
+    threading.Thread(target=wait, daemon=True, name="program-stop").start()
+
+
 def _report_function_admitted(event_queue):
     def report(call_key: str, policy: str) -> None:
         event_queue.put({"__op_function_admitted__": True,
@@ -815,6 +899,84 @@ def _pause_incompatible_function(execution_id: str, attempt_id: str) -> None:
         ).result()
 
 
+class _Stop:
+    """Follows the event that cancels one call while the parent waits for its process."""
+
+    def __init__(self, running: _Running, cancel_event: Any) -> None:
+        self._running = running
+        self._event = cancel_event
+        self._wakeup: int | None = None
+        self._lock = threading.Lock()
+        #: When the process is killed; None while the call goes on.
+        self.kill_at: float | None = None
+
+    def __enter__(self) -> "_Stop":
+        if self._event is not None:
+            from openprogram.runtime.execution.run_control import wakeups
+
+            try:
+                self._wakeup = wakeups.register(self._event, self.look)
+            except TypeError:
+                pass  # cannot be referenced weakly: the wait looks at it
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self._wakeup is not None:
+            from openprogram.runtime.execution.run_control import wakeups
+
+            wakeups.unregister(self._wakeup)
+
+    def look(self) -> None:
+        """Tell the process once the call was cancelled; runs in the thread that cancels it."""
+        if self._event is None or not self._event.is_set():
+            return
+        with self._lock:
+            if self.kill_at is not None:
+                return
+            self.kill_at = time.monotonic() + STOP_GRACE_SECONDS
+        self._running.tell_to_stop()
+
+    def grace_is_over(self, now: float) -> bool:
+        return self.kill_at is not None and now >= self.kill_at
+
+
+def _recorded_as(
+    anchor_msg_id: str, parent_call_id: str | None, execution_id: str, attempt_id: str | None,
+    call_identity: dict | None = None,
+) -> list[str]:
+    """The ids the child's own call can have in the session (``scopes.call.CallScope``)."""
+    from openprogram.runtime.agent.durable_steps import function_node_id
+    from openprogram.runtime.agent.scopes.state import tool_node_id
+
+    caller, _, card = (anchor_msg_id or "").partition("|node:")
+    if card:
+        return [card]
+    ids = [] if attempt_id is None else [function_node_id(execution_id, parent_call_id or anchor_msg_id)]
+    if caller and parent_call_id:
+        ids.append(tool_node_id(caller, (call_identity or {}).get("occurrence_id") or parent_call_id))
+    return ids
+
+
+def _close_records_left_open(
+    session_id: str, tool_name: str, anchor_msg_id: str, recorded_as: list[str],
+    status: str, error: str | None, on_event: Any,
+) -> None:
+    """Write the end a killed child could not write, and show it."""
+    try:
+        from openprogram.runtime.execution.projections.dag import live_progress
+        from openprogram.runtime.execution.run_control import close_open_records
+
+        if close_open_records(session_id, recorded_as, status, error=error) and on_event is not None:
+            caller = (anchor_msg_id or "").partition("|node:")[0]
+            # Its last act is to send the tree as it is now.
+            with live_progress(session_id, "" if caller.startswith("pred:") else caller, tool_name,
+                               on_event=on_event):
+                pass
+    except Exception:
+        # The next start of the Worker closes them (``reconcile_interrupted_runs``).
+        _log.warning("records of a killed %s left open in session %s", tool_name, session_id, exc_info=True)
+
+
 def _capture_sandbox_snapshot() -> dict:
     from openprogram.host.sandbox import policy_snapshot
     return policy_snapshot()
@@ -831,6 +993,7 @@ def run_agent_method_in_subprocess(
     execution_id: Optional[str] = None,
     attempt_id: Optional[str] = None,
     generation: Optional[int] = None,
+    keeps_steps: bool = True,
     cancel_event: Optional[threading.Event] = None,
     authority: Optional[dict] = None,
     permission_rules_snapshot: Optional[dict] = None,
@@ -845,19 +1008,51 @@ def run_agent_method_in_subprocess(
     original_owner_input=None,
     permission_mode_snapshot: Optional[str] = None,
     detached: bool = False,
+    call_identity: Optional[dict] = None,
 ) -> dict:
     """Run a single Agent method tool in a spawned subprocess.
 
     Blocks until the child exits (normally, via the optional wall-clock
-    timeout, or via SIGKILL from ``kill_active_subprocess``). Returns whatever
-    the child wrote to its result file, or a killed marker if it died without
-    writing.
+    timeout, via ``cancel_event``, or via SIGKILL from
+    ``kill_active_subprocess``). Returns whatever the child wrote to its result
+    file, or a killed marker if it died without writing.
+
+    A resumable Program of a turn saves its steps, stops between two of them
+    for a pause, and goes on from there. With ``keeps_steps`` false it runs
+    through: whoever called it could not go on with the result.
+
+    ``cancel_event`` is what stops this call: the turn's stop, or an event of
+    its own when only this call can be given up. Once it is set the child is
+    told, and killed when it has not ended after ``STOP_GRACE_SECONDS``. Set
+    it with ``wakeups.set_and_fire`` so the wait hears it at once.
+
+    ``call_identity`` (``tool_calls.identity.for_another_process``) says which
+    call of a model this is, for the record the child writes of it; None when
+    no model made it.
 
     ``timeout_seconds`` is the hard limit. ``budget_seconds`` is the budget
     the tool itself was given (see :func:`agentic_subprocess_limits`); it
     only shapes the message of a timeout, which also carries the progress
     the child reported.
     """
+    if (attempt_id is None) != (generation is None):
+        raise ValueError("attempt_id and generation must be supplied together")
+    if attempt_id is not None and not execution_id:
+        raise ValueError("exact execution_id is required with attempt binding")
+    eid = execution_id or parent_call_id or session_id
+
+    def close_records(status: str, error: str | None = None) -> None:
+        _close_records_left_open(
+            session_id, tool_name, anchor_msg_id,
+            _recorded_as(anchor_msg_id, parent_call_id, eid, attempt_id, call_identity),
+            status, error, on_event,
+        )
+
+    if cancel_event is not None and cancel_event.is_set():
+        # Cancelled before it started: nothing runs, and its card ends here.
+        close_records("cancelled")
+        return {"killed": True}
+
     result_dir = tempfile.mkdtemp(prefix="op_subproc_")
     result_path = os.path.join(result_dir, "result.pkl")
     # ``spawn`` (not fork) because the parent worker has already loaded
@@ -871,9 +1066,8 @@ def run_agent_method_in_subprocess(
     # child blocks in runtime.ask; the parent routes the user's reply back
     # through this queue so the child's local registry can wake the call.
     answer_queue: mp.Queue = ctx.Queue()
-    # parent→child graceful-stop channel: first stop click sends a sentinel
-    # here. The child does not consume it; the parent escalates to SIGKILL
-    # when the child doesn't exit within the grace window.
+    # parent→child stop channel: one message stops what the child runs
+    # (``_stop_when_told``).
     stop_queue: mp.Queue = ctx.Queue()
 
     # Snapshot the parent's UsageContext so the child can restore it after
@@ -891,12 +1085,8 @@ def run_agent_method_in_subprocess(
         else response_format
     )
 
-    if (attempt_id is None) != (generation is None):
-        raise ValueError("attempt_id and generation must be supplied together")
-    if attempt_id is not None and not execution_id:
-        raise ValueError("exact execution_id is required with attempt binding")
-    eid = execution_id or parent_call_id or session_id
-    function_log_path, function_policy = _function_process_settings(session_id, eid, attempt_id)
+    function_log_path, function_policy = (
+        _function_process_settings(session_id, eid, attempt_id) if keeps_steps else (None, None))
     p = ctx.Process(
         target=_child_entry,
         args=(tool_name, dict(kwargs or {}), session_id, anchor_msg_id,
@@ -906,19 +1096,21 @@ def run_agent_method_in_subprocess(
               authority, permission_rules_snapshot, surface_context_snapshot,
               provider, model, eid, attempt_id, generation, model_setup_error,
               original_owner_input, permission_mode_snapshot,
-              _link_registration_modules(), function_log_path, function_policy, detached),
+              _link_registration_modules(), function_log_path, function_policy, detached,
+              call_identity),
         daemon=False,
     )
     p.start()
 
+    running = _Running(p, stop_queue)
     with _active_lock:
-        _active[eid] = p
-        _active_stop_q[eid] = stop_queue
+        _active.setdefault(eid, []).append(running)
     _deliver_pending_pause(eid, attempt_id, generation)
     try:
         from openprogram.runtime.execution.run_control import register_execution_owner
+        processes = _ExecutionProcesses(eid)
         register_execution_owner(
-            eid, session_id, process=p, stop_queue=stop_queue,
+            eid, session_id, process=processes, stop_queue=processes,
         )
     except Exception:
         # Run control then cannot stop this execution by id; the local
@@ -1098,12 +1290,13 @@ def run_agent_method_in_subprocess(
     drain_thread.start()
 
     timed_out = False
+    # The process was told to stop because the call was cancelled.
+    stopped = False
     stopped_at: float | None = None
     page_cleanup_failures: list[dict] = []
     try:
         timeout = None if timeout_seconds is None else max(0.1, float(timeout_seconds))
         started = time.monotonic()
-        cancel_sent = False
         if cancel_event is None and timeout is None:
             # Preserve the blocking process contract for callers that do not
             # opt into canonical cancellation or a timeout.
@@ -1117,31 +1310,26 @@ def run_agent_method_in_subprocess(
             if p.is_alive():
                 timed_out = True
                 stopped_at = time.monotonic()
-                from openprogram.host._platform.processes import kill_process_tree
-
-                if not kill_process_tree(p.pid):
-                    p.kill()
+                running.kill()
                 p.join(timeout=5)
         else:
-            while p.is_alive():
-                p.join(0.05)
-                if cancel_event is not None and cancel_event.is_set() and not cancel_sent:
-                    try:
-                        stop_queue.put("cancel", block=False)
-                    except (queue.Full, ValueError):
-                        # Queue.put(block=False): Full or closed; the child is then killed on
-                        # the grace deadline instead of stopping cooperatively.
-                        _log.debug("cancel not sent to child for execution %s", eid, exc_info=True)
-                    cancel_sent = True
-                if timeout is not None and time.monotonic() - started >= timeout:
-                    timed_out = True
-                    stopped_at = time.monotonic()
-                    from openprogram.host._platform.processes import kill_process_tree
-
-                    if not kill_process_tree(p.pid):
-                        p.kill()
-                    p.join(timeout=5)
-                    break
+            with _Stop(running, cancel_event) as stop:
+                while p.is_alive():
+                    stop.look()
+                    now = time.monotonic()
+                    timed_out = timeout is not None and now - started >= timeout
+                    if timed_out or stop.grace_is_over(now):
+                        stopped_at = now
+                        running.kill()
+                        p.join(timeout=5)
+                        break
+                    limits = [_STOP_BACKSTOP_SECONDS]
+                    if timeout is not None:
+                        limits.append(started + timeout - now)
+                    if stop.kill_at is not None:
+                        limits.append(stop.kill_at - now)
+                    p.join(max(0.01, min(limits)))
+                stopped = stop.kill_at is not None and not timed_out
     finally:
         # No Page command may begin after this point. A command already waiting
         # for the renderer holds ``webtab_cleanup_lock``; the bounded drain wait
@@ -1191,18 +1379,22 @@ def run_agent_method_in_subprocess(
             # Thread.join raises RuntimeError only for a thread never started.
             _log.debug("drain thread not joined for execution %s", eid, exc_info=True)
         with _active_lock:
-            if _active.get(eid) is p:
+            left = [other for other in _active.get(eid, ()) if other is not running]
+            if left:
+                _active[eid] = left
+            else:
                 _active.pop(eid, None)
-            _active_stop_q.pop(eid, None)
-        try:
-            from openprogram.runtime.execution.run_control import retire_execution_owner
-            retire_execution_owner(eid)
-        except Exception:
-            # Run control keeps a stale owner entry until its own sweep.
-            _log.warning("execution owner %s not retired", eid, exc_info=True)
+        if not left:
+            try:
+                from openprogram.runtime.execution.run_control import release_execution_processes
+                release_execution_processes(eid)
+            except Exception:
+                # Run control keeps a stale owner entry until its own sweep.
+                _log.warning("execution owner %s not released", eid, exc_info=True)
 
     # Pick up the result, if any.
     out: dict
+    stopped = not timed_out and (stopped or running.killed)
     if timed_out:
         report = progress.report(stopped_at)
         out = {
@@ -1216,10 +1408,12 @@ def run_agent_method_in_subprocess(
             with open(result_path, "rb") as f:
                 out = pickle.load(f)
         except Exception:
-            out = {
-                "error": "subprocess died without writing result",
-                "killed": True,
-            }
+            out = {"killed": True}
+            if not stopped:
+                out["error"] = "subprocess died without writing result"
+    if out.get("killed"):
+        # It wrote no result, so it did not close its records either.
+        close_records("cancelled" if stopped else "error", out.get("error"))
     try:
         shutil.rmtree(result_dir, ignore_errors=True)
     except OSError:
@@ -1244,61 +1438,31 @@ def run_agent_method_in_subprocess(
     return out
 
 
-def _execution_key(session_id: str, execution_id: str) -> str:
-    """Return the exact process owner key for one execution."""
+def _running_for(session_id: str, execution_id: str) -> list[_Running]:
+    """The processes of one exact execution; a session alone names none."""
     del session_id
     if not execution_id:
         raise ValueError("execution_id is required for process control")
-    return execution_id
+    with _active_lock:
+        return list(_active.get(execution_id, ()))
 
 
 def is_subprocess_alive(
     session_id: str, *, execution_id: str,
 ) -> bool:
-    """True if there's a live in-flight subprocess for this execution."""
-    key = _execution_key(session_id, execution_id)
-    with _active_lock:
-        p = _active.get(key)
-    return p is not None and p.is_alive()
+    """True if a subprocess of this execution is running."""
+    return any(running.process.is_alive() for running in _running_for(session_id, execution_id))
 
 
 def request_graceful_stop(
     session_id: str, *, execution_id: str,
 ) -> bool:
-    """Ask the in-flight subprocess to stop cooperatively via its stop queue."""
-    key = _execution_key(session_id, execution_id)
-    with _active_lock:
-        q = _active_stop_q.get(key)
-        p = _active.get(key)
-    if q is None or p is None or not p.is_alive():
-        return False
-    try:
-        q.put("stop", block=False)
-        return True
-    except Exception:
-        return False
+    """Tell every subprocess of this execution to stop what it runs."""
+    return any([running.tell_to_stop() for running in _running_for(session_id, execution_id)])
 
 
 def kill_active_subprocess(
     session_id: str, *, execution_id: str,
 ) -> bool:
-    """SIGKILL the process group of the in-flight subprocess for this execution."""
-    key = _execution_key(session_id, execution_id)
-    with _active_lock:
-        p = _active.pop(key, None)
-        _active_stop_q.pop(key, None)
-    if p is None:
-        return False
-    if not p.is_alive():
-        return False
-    # kill_process_tree handles both POSIX (killpg + SIGKILL) and
-    # Windows (taskkill /F /T). Falls back to single-process kill if
-    # the target wasn't started as a session leader.
-    from openprogram.host._platform.processes import kill_process_tree
-    if kill_process_tree(p.pid):
-        return True
-    try:
-        p.kill()
-        return True
-    except Exception:
-        return False
+    """SIGKILL the process group of every subprocess of this execution."""
+    return any([running.kill() for running in _running_for(session_id, execution_id)])

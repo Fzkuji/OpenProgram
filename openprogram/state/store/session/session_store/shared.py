@@ -54,7 +54,7 @@ _REWIND_RECOVERY_SESSIONS: ContextVar[frozenset[tuple[object, str]]] = ContextVa
 _READING_CACHED_INDEX: ContextVar[bool] = ContextVar("openprogram_reading_cached_index", default=False)
 
 
-from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER, ROLE_LLM  # noqa: F401
+from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_USER, ROLE_LLM, is_spawn_branch_root  # noqa: F401
 from openprogram.host._platform.filesystem import remove_tree  # noqa: F401
 from .._message_adapter import _msg_to_node, _node_to_msg, _row_to_session  # noqa: F401
 from ..files.atomic_file import atomic_write_text, read_text_with_retry  # noqa: F401
@@ -153,10 +153,6 @@ def _is_hidden_context_node(node) -> bool:
     return name != "context/summary"
 
 
-def _is_spawn_root(meta: dict) -> bool:
-    return bool(meta.get("spawn_branch_root")) or meta.get("source") == "agent_spawn"
-
-
 class BrokenPredecessorChainError(ValueError):
     """``get_branch`` hit a node with no ``predecessor`` that is not a
     legal branch terminus (spawn root / ROOT / session first node).
@@ -205,7 +201,7 @@ def _check_append_invariant(session_id: str, idx, node: Call,
     meta = node.metadata or {}
     if meta.get("display") == "root":
         return                       # the ROOT node itself
-    if _is_spawn_root(meta):
+    if is_spawn_branch_root(meta):
         return
     # §8: a summary node normally carries the predecessor of the first
     # node it covers and needs no exemption at all. The one legal

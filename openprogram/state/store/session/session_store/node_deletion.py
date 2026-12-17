@@ -75,7 +75,7 @@ class NodeDeletionOperations:
             md = node.metadata or {}
             if md.get("display") == "root":
                 raise NodeDeletionError("the root cannot be deleted")
-            if shared._is_spawn_root(md):
+            if shared.is_spawn_branch_root(md):
                 raise NodeDeletionError(
                     f"{nid!r} opens an agent branch; delete the call that spawned it")
             if md.get("covers_ids") is not None:

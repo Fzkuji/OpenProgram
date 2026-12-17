@@ -772,7 +772,7 @@ class DistributedSwarmOrchestrator:
                 task_child_sid = f"{swarm_id}:{spec.task_id}"
                 with contextlib.suppress(Exception):
                     if running.session_id:
-                        from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                        from openprogram.runtime.security.taint import inherit_session_taint
 
                         inherit_session_taint(
                             running.session_id,
@@ -936,7 +936,7 @@ class DistributedSwarmOrchestrator:
                 _notify_wake()
                 with contextlib.suppress(Exception):
                     if cur.session_id:
-                        from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+                        from openprogram.runtime.security.taint import propagate_child_taint_to_parent
 
                         out_raw = outcome.output
                         if isinstance(out_raw, (dict, list)):
@@ -1004,7 +1004,7 @@ class DistributedSwarmOrchestrator:
             )
             with contextlib.suppress(Exception):
                 if final_rec.session_id and isinstance(merge_res, dict):
-                    from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+                    from openprogram.runtime.security.taint import propagate_child_taint_to_parent
 
                     propagate_child_taint_to_parent(
                         f"{swarm_id}:merge",

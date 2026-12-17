@@ -222,7 +222,10 @@ try {
         # open that port and the browser tool loses the App's tabs.
         Get-Process -Name OpenProgram -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 3
-        if (-not (Test-Healthy)) { Add-Failure "closing the App stopped the worker" }
+        if (-not (Test-Healthy)) {
+            $Left = @(Get-StoreProcess $Root)
+            Add-Failure "with the App closed, the worker does not answer ($($Left.Count) of its processes still run)"
+        }
         $Held = @(Get-NetTCPConnection -LocalPort $DebugPort -State Listen -ErrorAction SilentlyContinue)
         if ($Held.Count -gt 0) {
             Add-Failure "with the App closed, port $DebugPort still listens (process $(($Held | ForEach-Object { $_.OwningProcess }) -join ', '))"

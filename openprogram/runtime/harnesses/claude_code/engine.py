@@ -848,7 +848,7 @@ class ClaudeTurn:
             assistant_msg_id=self.assistant_msg_id, execution_context=self.execution_context,
         )
         for message in asyncio.run(take()):
-            frame = delivered.pop(id(message), None)
+            frame = delivered.pop(message.recorded_as, None)
             if frame is None:
                 continue
             self.blocks.append({"type": "steering", "message_id": frame["msg_id"],

@@ -32,7 +32,7 @@ from openprogram.runtime.agent.loop.retry import (
     extract_retry_after_ms,
     is_retryable_error,
 )
-from openprogram.runtime.agent.loop.types import AgentMessage, ThinkingLevel
+from openprogram.runtime.agent.loop.types import AgentMessage, ThinkingLevel, nothing_stops_it
 from openprogram.models.providers.types import AgentTool
 
 
@@ -70,6 +70,7 @@ class AgentSession:
         transform_context: Callable | None = None,
         recall: bool = True,
         dated: bool = False,
+        raise_if_stopped: Callable[[], None] = nothing_stops_it,
     ) -> None:
         self._retry = retry or DEFAULT_RETRY_SETTINGS
         self._retry_attempt = 0
@@ -107,6 +108,7 @@ class AgentSession:
             response_format=response_format,
             stream_fn=stream_fn,
             transform_context=transform_context,
+            raise_if_stopped=raise_if_stopped,
         ))
 
     # Accessors

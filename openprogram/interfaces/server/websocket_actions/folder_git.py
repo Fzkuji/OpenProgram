@@ -17,7 +17,7 @@ every refusal frame may carry them.
 
     in   {"action": "git_create_worktree", "path": "/abs", "branch": "name"}
     out  {"type": "git_worktree_created",
-          "data": {"path", "ok", "worktree"?: <status>, "error"?}}
+          "data": {"path", "ok", "worktree"?: <status of the folder to open in it>, "error"?}}
 
     in   {"action": "git_create_pr", "path": "/abs", "base"?: "main"}
     out  {"type": "git_pr_created",

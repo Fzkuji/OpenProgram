@@ -5,9 +5,11 @@ from openprogram.runtime.jobs.runner import shared
 
 
 class CancellationOperations:
-    def cancel_execution(self, job_id: str, *, reason: shared.Optional[str] = None) -> shared.Optional[shared.Job]:
+    def cancel_execution(
+        self, job_id: str, *, reason: shared.Optional[str] = None, reason_code: str = "cancel.user",
+    ) -> shared.Optional[shared.Job]:
         return self._cancel_cascade(
-            job_id, reason=reason, root_reason_code="cancel.user",
+            job_id, reason=reason, root_reason_code=reason_code,
         )
 
 

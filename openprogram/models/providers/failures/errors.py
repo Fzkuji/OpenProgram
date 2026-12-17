@@ -29,7 +29,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from openprogram.host.cancellation import Cancelled
+from openprogram.host.cancellation import Cancelled, check_cancelled
 from openprogram.host.errors import OpenProgramError
 
 
@@ -68,6 +68,19 @@ class ExecCancelled(ExecInterrupt, Cancelled):
     called the Agent (a script's ``except Cancelled``, an ``App`` command)
     sees the documented ``Cancelled``.
     """
+
+
+def raise_if_cancelled() -> None:
+    """Stop this call here if the code that started it was stopped.
+
+    :func:`~openprogram.host.cancellation.check_cancelled`, raising what
+    gets through the retry layers.
+    """
+    try:
+        check_cancelled()
+    except Cancelled:
+        raise ExecCancelled("cancelled") from None
+
 
 class StreamAborted(Exception):
     """User-initiated cancel observed mid-stream.

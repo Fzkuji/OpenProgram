@@ -129,7 +129,7 @@
 <thead><tr><th scope="col">Before interruption</th><th scope="col">Fact after recovery</th><th scope="col">Next</th></tr></thead>
 <tbody>
 <tr><th scope="row">Intent saved, dispatch unrecorded</th><td><code translate="no">not_started</code>; holds only because every dispatch is recorded first</td><td>Call again under current permissions if still needed</td></tr>
-<tr><th scope="row">Dispatch recorded, no result</th><td><code translate="no">outcome_unknown</code></td><td>Trusted read-only tools may reread; use the original idempotency key where deduplicated; reconcile other writes first</td></tr>
+<tr><th scope="row">Dispatch recorded, no result</th><td><code translate="no">outcome_unknown</code></td><td>Trusted read-only tools may reread; a <a href="../../../api/agent.html#durable-steps-and-code-selection">resumable Program</a> goes on after its last finished step; use the original idempotency key where deduplicated; reconcile other writes first</td></tr>
 <tr><th scope="row">Result persisted</th><td><code translate="no">completed</code> or <code translate="no">error</code>, actual value kept</td><td>Reuse; no rerun</td></tr>
 <tr><th scope="row">External task alive</th><td><code translate="no">running_external</code> with a verifiable handle</td><td>Reconnect, wait or cancel; no resubmission</td></tr>
 <tr><th scope="row">Non-idempotent write, not queryable</th><td><code translate="no">outcome_unknown</code> with operation details</td><td>Reads and investigation allowed; retry or abandon only after the user confirms the risk</td></tr>

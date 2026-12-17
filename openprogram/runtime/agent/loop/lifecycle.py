@@ -7,6 +7,7 @@ from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.runtime.agent.loop.types import (
     AgentEvent,
     AgentMessage,
+    nothing_stops_it,
 )
 import logging
 
@@ -34,38 +35,39 @@ def _job_operation_timeout(declared: float | None) -> float | None:
     return job_operation_timeout(declared)
 
 
-def _finish_interrupted_stream(stream, exc, messages, cancel_event) -> None:
-    from openprogram.host.cancellation import Cancelled, check_cancelled
+def _finish_interrupted_stream(stream, exc, messages, cancel_event, raise_if_stopped=nothing_stops_it) -> None:
+    """End the stream of a run that something other than an ``Exception`` ended.
+
+    A run that was stopped ends without an answer. One that nobody stopped,
+    whose provider connection or compaction was cancelled, has failed.
+    """
+    from openprogram.host.cancellation import Cancelled, OwnWorkCancelled, run_was_stopped
     from openprogram.models.providers.failures.errors import ExecInterrupt
 
-    cancelled = isinstance(exc, (Cancelled, asyncio.CancelledError)) or bool(
-        cancel_event is not None and cancel_event.is_set()
-    )
-    if isinstance(exc, ExecInterrupt) and not cancelled:
-        from openprogram.runtime.agent.engine_link import worker_stopping
-        if worker_stopping():
-            if not stream._result_event.is_set():
-                stream.fail(exc)
-            return
-        # A synchronous callback can observe the owner's cancellation before
-        # this event loop has delivered its asynchronously bridged signal.
-        try:
-            check_cancelled()
-        except Cancelled:
-            cancelled = True
-    if isinstance(exc, (Cancelled, asyncio.CancelledError, ExecInterrupt)) and cancelled:
-        if not stream._result_event.is_set():
-            stream.end(messages)
-    elif isinstance(exc, ExecInterrupt):
-        if not stream._result_event.is_set():
-            stream.fail(exc)
-    else:
+    cancelled = isinstance(exc, (Cancelled, asyncio.CancelledError))
+    ended = stream._result_event.is_set()
+    if not cancelled and not isinstance(exc, ExecInterrupt):
         # Any other BaseException (SystemExit, KeyboardInterrupt, a test's
         # failure) still ends the stream, so its reader sees the error instead
         # of waiting forever on a producer that is gone.
-        if not stream._result_event.is_set():
+        if not ended:
             stream.fail(exc)
         raise exc
+    if ended:
+        return
+    if not cancelled and not (cancel_event is not None and cancel_event.is_set()):
+        from openprogram.runtime.agent.engine_link import worker_stopping
+        if worker_stopping():
+            stream.fail(exc)
+            return
+    # Asked of the run itself: a synchronous callback can observe the owner's
+    # stop before this event loop has delivered its bridged signal.
+    if run_was_stopped(cancel_event, raise_if_stopped):
+        stream.end(messages)
+    elif cancelled:
+        stream.fail(OwnWorkCancelled("The reply was cut off: work the run had started itself was cancelled."))
+    else:
+        stream.fail(exc)
 
 
 

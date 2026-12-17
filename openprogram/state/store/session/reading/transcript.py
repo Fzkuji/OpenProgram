@@ -5,7 +5,8 @@ linked by ``predecessor``). Tool and function-call nodes are *not* on
 that chain — they hang off the assistant turn that issued them via
 ``caller`` (dag/overview.md; the same edge ``graph_builder`` follows).
 This module joins the two: walk the branch, and under each turn print
-the calls whose ``caller`` points at it.
+the calls whose ``caller`` points at it. What ran inside one of them
+(``nodes.WITHIN_CALL``) is left out: the call's result says what came of it.
 
 Written for reading, not debugging — ``scripts/maintenance/dag_dump.py`` covers the
 coordinate/lane view. The output feeds the ``read_conversation`` tool.
@@ -15,6 +16,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
+
+from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
 from openprogram.state.store.session.reading.text_clip import clip_with_count
 
 # Per-field caps. A transcript is prompt material: one runaway tool
@@ -77,7 +80,7 @@ def _turn_header(msg: dict[str, Any], index: int) -> str:
     # than never existing.
     if (msg.get("function") or "") == "context/summary":
         return f"--- [{index}] compaction summary (stands in for earlier turns) ---"
-    if msg.get("source") == "agent_spawn" or msg.get("spawn_branch_root"):
+    if is_spawn_branch_root(msg):
         return f"--- [{index}] {role} (spawned sub-branch root) ---"
     return f"--- [{index}] {role} ---"
 
@@ -156,7 +159,7 @@ def render_session_transcript(
     calls_by_caller: dict[str, list[dict[str, Any]]] = {}
     if include_function_calls:
         for msg in store.get_messages(session_id):
-            if msg.get("role") != "tool":
+            if msg.get("role") != "tool" or msg.get(WITHIN_CALL):
                 continue
             caller = msg.get("caller") or ""
             if caller:

@@ -88,7 +88,7 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
 <tr><th scope="row"><code translate="no">op.session(id)</code></th><td>An existing one, to continue; <code translate="no">.messages()</code> reads it</td></tr>
 <tr><th scope="row"><code translate="no">op.sessions()</code></th><td>Every conversation, newest first</td></tr>
 <tr><th scope="row"><code translate="no">op.agents()</code>, <code translate="no">op.models()</code></th><td>Saved Agents; models enabled in Settings, as <code translate="no">provider/model</code></td></tr>
-<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>Overrides for one turn; <code translate="no">session.set_model()</code> keeps a model for the conversation</td></tr>
+<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>Overrides for one turn; <code translate="no">session.set_model()</code> keeps a model for the conversation. <code translate="no">permission_mode=</code> needs the owner's login or an access key that may change settings; with another key the message is refused</td></tr>
 <tr><th scope="row"><code translate="no">send(text, response_format=)</code></th><td>A JSON schema; the value is <code translate="no">result.structured_output</code></td></tr>
 </tbody></table>
 <h2 id="programs">Run a Program</h2>

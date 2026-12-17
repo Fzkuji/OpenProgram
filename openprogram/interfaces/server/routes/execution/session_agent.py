@@ -148,7 +148,8 @@ def register(app) -> None:
 
         A value sets that setting on the branch. ``reset_fields`` lists the
         settings put back to inherit, as the Agent API's does; a JSON
-        ``null`` value is refused, so clearing has one spelling."""
+        ``null`` value is refused, so clearing has one spelling. Sandbox
+        needs the right ``set_sandbox`` needs."""
         auth_err = await asyncio.to_thread(_authorize_session_agent_route, request, session_id, "chat:write")
         if auth_err is not None:
             return auth_err
@@ -171,6 +172,10 @@ def register(app) -> None:
                 or "tools_override" in fields and (not isinstance(fields["tools_override"], list) or not all(isinstance(v, str) for v in fields["tools_override"]))):
             return JSONResponse(content={"error": "invalid_branch_settings"}, status_code=400)
         fields.update({key: None for key in reset})
+        if "sandbox_enabled" in fields:
+            from openprogram.interfaces.server.rbac import authorize_ws_action
+            if not authorize_ws_action(request.scope, "set_sandbox")[0]:
+                return JSONResponse(content={"error": "forbidden"}, status_code=403)
         def save():
             db = default_db()
             if not db.is_created(session_id):

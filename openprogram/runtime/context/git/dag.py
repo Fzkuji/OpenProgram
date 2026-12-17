@@ -88,7 +88,7 @@ def _sibling_key(m: MessageLike) -> tuple:
       forks off a turn — it's a branch an agent or /task opened, not an
       alternative the user can page to.
     """
-    from openprogram.runtime.context.session_dag.nodes import is_spawn_branch_root
+    from openprogram.state.store.session.nodes import is_spawn_branch_root
     parent = m.get("predecessor") or m.get("caller") or None
     if parent == "ROOT":
         parent = None

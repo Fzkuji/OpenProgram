@@ -79,6 +79,7 @@
 <thead><tr><th scope="col"><code translate="no">msg_id</code> names</th><th scope="col">Change</th></tr></thead>
 <tbody>
 <tr><th scope="row">An assistant reply that is not <code translate="no">display=runtime</code> (a model-issued function)</th><td><code translate="no">item_upsert</code> into that reply's <code translate="no">callRoots</code>, without the default <code translate="no">expose: "full"</code>, as a read shapes it. Item identity is <code translate="no">tree.path</code>. A tree with no path replaces the running root of the same function name, otherwise it is added. A flat tree with no children sends nothing: the reply's tool step already shows that call, and a read draws no tree for it.</td></tr>
+<tr><th scope="row">A Program that code ran (<code translate="no">within_tool_call_id</code>)</th><td><code translate="no">item_upsert</code> of the code's own call, with the Program's tree in its place among the children</td></tr>
 <tr><th scope="row">A <code translate="no">function_run</code> row</th><td><code translate="no">row_patch { contextTree, function, status }</code></td></tr>
 <tr><th scope="row">A child in a reply's <code translate="no">runtimeChildren</code></th><td><code translate="no">item_upsert</code> of that child into <code translate="no">runtimeChildren</code> with <code translate="no">contextTree</code>, <code translate="no">function</code>, <code translate="no">status</code></td></tr>
 </tbody>

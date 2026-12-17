@@ -12,6 +12,9 @@ from typing import Any
 from openprogram.models.providers.types import AudioContent, ImageContent, TextContent, VideoContent
 from openprogram.state.store.session.files.media import kept_path, load
 
+#: What a message of media alone says once none of their files is there.
+GONE = "[the media of this message is no longer kept]"
+
 
 def block(record: dict, data: str) -> Any:
     """The content block a kept record renders as."""
@@ -64,4 +67,4 @@ def with_media(text_blocks: list[Any], records: Any, session_dir: Any = None) ->
     return content
 
 
-__all__ = ["as_references", "block", "with_media"]
+__all__ = ["GONE", "as_references", "block", "with_media"]

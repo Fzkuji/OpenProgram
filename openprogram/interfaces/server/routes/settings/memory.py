@@ -627,11 +627,10 @@ def register(app):
 
     @router.get("/api/memory/core")
     def get_core():
-        import tiktoken
-
         from openprogram.state.memory import store
         from openprogram.state.memory.management.config import load_memory_config
         from openprogram.state.memory.management.transaction import workspace_write_lock
+        from openprogram.state.tokenizer import o200k
 
         config = load_memory_config()
         with workspace_write_lock(store.root(), timeout_s=WRITE_LOCK_TIMEOUT_S):
@@ -647,7 +646,7 @@ def register(app):
             master_stat = master.stat() if master.is_file() else None
             rendered_stat = rendered.stat() if rendered.is_file() else None
         injected_text = rendered_text if config.core_inject else ""
-        encoding = tiktoken.get_encoding("o200k_base")
+        encoding = o200k()
         return JSONResponse(content={
             # Compatibility: the editable master remains in the original fields.
             "content": master_text,

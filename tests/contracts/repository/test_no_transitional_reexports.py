@@ -28,7 +28,16 @@ MOVED: dict[str, tuple[str, ...]] = {
     "openprogram.runtime.agent.loop.types": (
         "AgentTool", "AgentToolResult", "AgentToolUpdateCallback",
     ),
-    "openprogram.runtime.agent.loop": ("AgentTool", "AgentToolResult"),
+    "openprogram.runtime.agent.loop": (
+        "AgentTool", "AgentToolResult",
+        "RUNNING_TOOL_CALLS", "RUNNING_TOOL_CALLS_LOCK", "_tool_call_label",
+    ),
+    "openprogram.runtime.agent.loop.tool_dispatch": (
+        "RUNNING_TOOL_CALLS", "RUNNING_TOOL_CALLS_LOCK", "list_cluster_running_tool_calls",
+        "_tool_call_label", "_DEFAULT_PARALLEL_READ_ONLY_TOOLS", "_is_parallel_read_only",
+        "resolve_current_session_id", "_transform_tool_result", "_record_output_taint",
+        "_apply_output_dlp", "_with_schema_hint",
+    ),
     "openprogram.runtime.conversation.turn_runtime.types": (
         "TurnRequest", "PermissionMode", "INHERIT_PARENT", "_InheritParent",
     ),
@@ -44,6 +53,7 @@ MOVED: dict[str, tuple[str, ...]] = {
         "VALID_PERMISSION", "_PERMISSION_BY_LOWER",
     ),
     "openprogram.runtime.agent.scopes.state": ("default_expose", "_VALID_EXPOSE"),
+    "openprogram.runtime.context.scope": ("default_expose", "_VALID_EXPOSE"),
     "openprogram.runtime.agent.scopes.site": ("current_entry", "current_site"),
     "openprogram.runtime.conversation.production_driver": (
         "AttemptRecord", "ExecutionStatus",
@@ -56,6 +66,7 @@ MOVED: dict[str, tuple[str, ...]] = {
         "render_model_input_from", "render_outside_input", "unwrap_owner_input",
     ),
     "openprogram.runtime.context.prompt_assembly.turn_context": ("interruption_note",),
+    "openprogram.runtime.context.prompt_assembly.components": ("detect_injection_patterns",),
     "openprogram.runtime.context.commit": (
         "ContextItem", "ContextCommit", "CURRENT_RULES_VERSION", "init_schema",
         "save_commit", "load_commit", "load_latest_commit", "load_commit_for_head",

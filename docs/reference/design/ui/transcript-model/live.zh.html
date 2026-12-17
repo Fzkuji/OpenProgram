@@ -79,6 +79,7 @@
 <thead><tr><th scope="col"><code translate="no">msg_id</code> 指向</th><th scope="col">变更</th></tr></thead>
 <tbody>
 <tr><th scope="row">非 <code translate="no">display=runtime</code> 的 assistant 回复（模型发起的函数）</th><td>向该回复的 <code translate="no">callRoots</code> 发 <code translate="no">item_upsert</code>，和读取一样去掉默认的 <code translate="no">expose: "full"</code>。条目身份是 <code translate="no">tree.path</code>。没有路径的树替换同函数名的运行中根，否则新增。没有子节点的扁平树不发送：回复的工具步骤已经显示了这次调用，读取也不为它画树。</td></tr>
+<tr><th scope="row">代码运行的程序（<code translate="no">within_tool_call_id</code>）</th><td>对代码自己的那次调用发 <code translate="no">item_upsert</code>，程序的树放在子节点中它原来的位置</td></tr>
 <tr><th scope="row"><code translate="no">function_run</code> 行</th><td><code translate="no">row_patch { contextTree, function, status }</code></td></tr>
 <tr><th scope="row">回复 <code translate="no">runtimeChildren</code> 中的子项</th><td>把该子项连同 <code translate="no">contextTree</code>、<code translate="no">function</code>、<code translate="no">status</code> 以 <code translate="no">item_upsert</code> 发入 <code translate="no">runtimeChildren</code></td></tr>
 </tbody>

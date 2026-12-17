@@ -65,6 +65,7 @@ from typing import Any, Optional
 
 from . import _fast_json
 
+from openprogram.state.files.unchanged import Unchanged
 from openprogram.state.store.appended_lines import FileMark, read_new
 
 from . import antigravity_db
@@ -216,14 +217,24 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-def _first_time(path: Path) -> float:
+def _read_first_time(path: Path) -> float:
     try:
         with open(path, "rb") as fh:
             first_raw = fh.readline().strip()
-            first = _fast_json.loads(first_raw) if first_raw else {}
-    except (OSError, ValueError, UnicodeDecodeError):
+        first = _fast_json.loads(first_raw) if first_raw else {}
+    except (ValueError, UnicodeDecodeError):
         return 0.0
     return (parse_timestamp(first.get("created_at")) if isinstance(first, dict) else None) or 0.0
+
+
+_first_times = Unchanged(_read_first_time)
+
+
+def _first_time(path: Path) -> float:
+    try:
+        return _first_times(path)
+    except OSError:
+        return 0.0
 
 
 def _steps(lines) -> tuple[list[int], dict[int, dict[str, Any]]]:

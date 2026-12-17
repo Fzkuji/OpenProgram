@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -12,14 +13,16 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Awaitable, Callable, Literal
 
 _log = logging.getLogger(__name__)
 
 from openprogram.runtime.ptc.broker import PTCToolBroker, PTCToolError
 from openprogram.runtime.ptc.protocol import (
     MAX_FRAME_BYTES,
+    MAX_OPS,
     MAX_OUTPUT_BYTES,
+    encode_reply,
     read_frame_fd,
     write_frame_fd,
 )
@@ -73,8 +76,6 @@ def _read_frame(fd: int):
     if not hdr:
         return None
     (length,) = _HEADER.unpack(hdr)
-    if length > _MAX_FRAME:
-        raise ValueError(f"frame {length} exceeds max {_MAX_FRAME}")
     body = _read_exact(fd, length)
     if len(body) < length:
         raise EOFError("truncated frame")
@@ -82,7 +83,7 @@ def _read_frame(fd: int):
 
 
 def _write_frame(fd: int, payload: dict) -> None:
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8", "replace")
     if len(body) > _MAX_FRAME:
         raise ValueError(f"PTC frame too large: {len(body)} bytes > {_MAX_FRAME}")
     wire = _HEADER.pack(len(body)) + body
@@ -113,8 +114,12 @@ class _ToolsProxy:
         self._next_id += 1
         fut = self._loop.create_future()
         self._pending[req_id] = fut
-        async with self._write_lock:
-            await asyncio.to_thread(_write_frame, _REQ_FD, {"id": req_id, "op": op, **params})
+        try:
+            async with self._write_lock:
+                await asyncio.to_thread(_write_frame, _REQ_FD, {"id": req_id, "op": op, **params})
+        except (TypeError, ValueError) as exc:  # it was not sent, so nothing will answer it
+            self._pending.pop(req_id, None)
+            return {"error": f"the call was not made: {type(exc).__name__}: {exc}"}
         return await fut
 
     async def call(self, name: str, **arguments):
@@ -127,7 +132,7 @@ class _ToolsProxy:
         items = [{"name": n, "arguments": dict(a or {})} for n, a in calls]
         frame = await self._rpc("call_batch", calls=items)
         if "error" in frame and "results" not in frame:
-            return [{"ok": False, "error": "RPC_ERROR", "message": str(frame["error"])}]
+            return [{"ok": False, "error": "RPC_ERROR", "message": str(frame["error"])} for _ in items]
         return frame.get("results") if "results" in frame else frame
 
     def _pump_responses(self) -> None:
@@ -260,6 +265,23 @@ async def _cleanup_docker_container(container_name: str | None) -> None:
         await asyncio.wait_for(rm_proc.wait(), timeout=2.0)
 
 
+def _seen_inside(hidden: list[str], cwd: str) -> list[str]:
+    """What the code may still read of the ``hidden`` folders: the Python it runs on, and its own working folder.
+
+    An installation keeps its Python in the state folder, and so are the
+    working folders of conversations without a project.
+    """
+    executable = os.path.abspath(sys.executable)
+    bundle = executable.find(".app/Contents/MacOS/")
+    program = executable[:bundle + len(".app")] if bundle >= 0 else os.path.dirname(executable)
+    roots = [os.path.realpath(path) for path in (sys.prefix, sys.base_prefix, program, cwd)]
+    folders = [os.path.realpath(folder) for folder in hidden]
+    # A folder that is hidden itself, or lies around a hidden one, is not opened by standing in it.
+    return [root for root in dict.fromkeys(roots)
+            if any(root.startswith(folder + os.sep) for folder in folders)
+            and not any(folder == root or folder.startswith(root + os.sep) for folder in folders)]
+
+
 def _build_ptc_command(
     cwd: str | None,
     *,
@@ -327,6 +349,8 @@ def _build_ptc_command(
     except Exception as exc:
         _log.debug("get_state_dir unavailable for PTC deny_read: %s", exc)
 
+    seen = _seen_inside(sensitive_ro_denies, eff_cwd)
+
     if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
         try:
             from openprogram.host.sandbox import (
@@ -348,7 +372,7 @@ def _build_ptc_command(
                     )
                 )
             )
-            policy = SandboxPolicy(network=False, deny_read=extra_denies)
+            policy = SandboxPolicy(network=False, deny_read=extra_denies, allow_read=tuple(seen))
             profile = _seatbelt_profile(eff_cwd, policy, private_tmp=True, allow_subprocesses=False)
             return ["/usr/bin/sandbox-exec", "-p", profile, *base_cmd], "os_sandbox"
         except Exception as exc:
@@ -376,6 +400,8 @@ def _build_ptc_command(
         for sens in sensitive_ro_denies:
             if os.path.isdir(sens) and not sens.startswith(eff_cwd):
                 cmd.extend(["--tmpfs", sens])
+        for path in seen:
+            cmd.extend(["--bind" if path == eff_cwd else "--ro-bind", path, path])
         cmd.extend(["--chdir", eff_cwd, "--", *base_cmd])
         return cmd, "os_sandbox"
 
@@ -392,30 +418,30 @@ async def _dispatch_broker_frame(
 ) -> None:
     req_id = frame.get("id")
     op = frame.get("op")
+    asked = frame.get("calls")
+    calls = [
+        (str(item.get("name") or ""), item.get("arguments"))
+        for item in (asked if isinstance(asked, list) else ())
+        if isinstance(item, dict)
+    ]
     try:
         if op == "call_tool":
             res = await broker.call(str(frame.get("name") or ""), frame.get("arguments"))
             await send_reply({"id": req_id, "result": res})
         elif op == "call_batch":
-            calls = [
-                (str(item.get("name") or ""), item.get("arguments"))
-                for item in (frame.get("calls") or ())
-                if isinstance(item, dict)
-            ]
-            results = await broker.call_batch(calls)
-            await send_reply({"id": req_id, "results": results})
+            await send_reply({"id": req_id, "results": await broker.call_batch(calls)})
         else:
             await send_reply({"id": req_id, "error": f"unknown op: {op}"})
-    except PTCToolError as exc:
-        err_item = {"ok": False, "error": exc.code, "message": exc.message}
-        if op == "call_batch":
-            await send_reply({"id": req_id, "results": [err_item]})
-        else:
-            await send_reply({"id": req_id, "result": err_item})
     except Exception as exc:
-        err_item = {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+        refused = isinstance(exc, PTCToolError)
+        err_item = {
+            "ok": False,
+            "error": exc.code if refused else type(exc).__name__,
+            "message": exc.message if refused else str(exc),
+        }
         if op == "call_batch":
-            await send_reply({"id": req_id, "results": [err_item]})
+            # One for each call, as the code expects, but not for any number a sandbox may come up with.
+            await send_reply({"id": req_id, "results": [err_item] * max(1, min(len(calls), 10 * MAX_OPS))})
         else:
             await send_reply({"id": req_id, "result": err_item})
 
@@ -445,29 +471,31 @@ def _clip(text: str) -> str:
     return text
 
 
+def _encoded(payload: dict) -> str:
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8", "replace")
+    if len(body) > _MAX_FRAME:
+        raise ValueError(f"PTC frame too large: {len(body)} bytes > {_MAX_FRAME}")
+    return body.decode("utf-8")
+
+
 def _write_msg(payload: dict) -> None:
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    if len(body.encode("utf-8")) > _MAX_FRAME:
-        trimmed = dict(payload)
-        trimmed["stdout"] = ""
-        trimmed["stderr"] = ""
-        body = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"), default=str)
-        if len(body.encode("utf-8")) > _MAX_FRAME:
-            body = json.dumps(
-                {
-                    "op": str(payload.get("op") or "done"),
-                    "ok": False,
-                    "tool_calls_count": int(payload.get("tool_calls_count") or 0),
-                    "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
-                    "stdout": "",
-                    "stderr": _clip(str(payload.get("stderr") or ""))[:1024],
-                },
-                ensure_ascii=False,
-                separators=(",", ":"),
-                default=str,
-            )
-    _REAL_OUT.write(_PREFIX + body + "\n")
+    _REAL_OUT.write(_PREFIX + _encoded(payload) + "\n")
     _REAL_OUT.flush()
+
+
+def _write_done(payload: dict) -> None:
+    # The end of the run always goes out: without the value when that is too long, at the worst with the reason only.
+    too_long = {
+        "op": "done",
+        "ok": False,
+        "tool_calls_count": payload["tool_calls_count"],
+        "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
+    }
+    for answer in (payload, {**too_long, "stdout": payload["stdout"], "stderr": payload["stderr"]}, too_long):
+        try:
+            return _write_msg(answer)
+        except ValueError:
+            pass
 
 
 class _ContainerToolsProxy:
@@ -509,15 +537,22 @@ class _ContainerToolsProxy:
         self._has_result = True
         return value
 
-    async def call(self, tool_name: str, **arguments):
-        self._tool_calls += 1
+    async def _rpc(self, op, **params):
         rid = self._next_id
         self._next_id += 1
         fut = self._loop.create_future()
         self._pending[rid] = fut
-        with self._write_lock:
-            _write_msg({"id": rid, "op": "call_tool", "name": tool_name, "arguments": dict(arguments or {})})
-        reply = await fut
+        try:
+            with self._write_lock:
+                _write_msg({"id": rid, "op": op, **params})
+        except (TypeError, ValueError) as exc:  # it was not sent, so nothing will answer it
+            self._pending.pop(rid, None)
+            return {"error": f"the call was not made: {type(exc).__name__}: {exc}"}
+        return await fut
+
+    async def call(self, tool_name: str, **arguments):
+        self._tool_calls += 1
+        reply = await self._rpc("call_tool", name=tool_name, arguments=dict(arguments or {}))
         if "error" in reply and "result" not in reply:
             return {"ok": False, "error": "RPC_ERROR", "message": str(reply["error"])}
         return reply.get("result") if "result" in reply else reply
@@ -525,15 +560,9 @@ class _ContainerToolsProxy:
     async def batch(self, calls):
         items = [{"name": n, "arguments": dict(a or {})} for n, a in calls]
         self._tool_calls += len(items)
-        rid = self._next_id
-        self._next_id += 1
-        fut = self._loop.create_future()
-        self._pending[rid] = fut
-        with self._write_lock:
-            _write_msg({"id": rid, "op": "call_batch", "calls": items})
-        reply = await fut
+        reply = await self._rpc("call_batch", calls=items)
         if "error" in reply and "results" not in reply:
-            return [{"ok": False, "error": "RPC_ERROR", "message": str(reply["error"])}]
+            return [{"ok": False, "error": "RPC_ERROR", "message": str(reply["error"])} for _ in items]
         return reply.get("results") if "results" in reply else reply
 
 
@@ -600,13 +629,25 @@ async def _run():
             "stderr": _clip(err_buf.getvalue()),
         }
     with proxy._write_lock:
-        _write_msg(payload)
+        _write_done(payload)
 
 
 asyncio.run(_run())
 """
 
 
+def _ends_its_calls(run: Callable[..., Awaitable[PTCResult]]) -> Callable[..., Awaitable[PTCResult]]:
+    """``run``, with the calls its code left running ended once it is over, however that came about."""
+    @functools.wraps(run)
+    async def run_and_end(code: str, *, broker: PTCToolBroker, **options: Any) -> PTCResult:
+        try:
+            return await run(code, broker=broker, **options)
+        finally:
+            await broker.end_calls()
+    return run_and_end
+
+
+@_ends_its_calls
 async def run_ptc_code(
     code: str,
     *,
@@ -855,7 +896,7 @@ async def run_ptc_code(
         async def _send_container_reply(reply_payload: dict[str, Any]) -> None:
             if proc.returncode is not None or proc.stdin.is_closing():
                 return
-            wire = (json.dumps(reply_payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+            wire = encode_reply(reply_payload) + b"\n"
             async with stdin_lock:
                 with contextlib.suppress(Exception):
                     proc.stdin.write(wire)
@@ -882,8 +923,6 @@ async def run_ptc_code(
                 t = asyncio.create_task(_dispatch_broker_frame(broker, msg, _send_container_reply))
                 rpc_tasks.add(t)
                 t.add_done_callback(rpc_tasks.discard)
-            if rpc_tasks:
-                await asyncio.gather(*rpc_tasks, return_exceptions=True)
             return done_msg, extra_stdout
 
         stderr_task = asyncio.create_task(proc.stderr.read())
@@ -924,16 +963,6 @@ async def run_ptc_code(
                 isolation_mode=active_isolation,
             )
         except asyncio.TimeoutError:
-            for t in list(rpc_tasks):
-                t.cancel()
-            if not stderr_task.done():
-                stderr_task.cancel()
-            with contextlib.suppress(BaseException):
-                await stderr_task
-            if proc.returncode is None:
-                proc.kill()
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(proc.communicate(), timeout=2.0)
             return PTCResult(
                 ok=False,
                 stdout="",
@@ -945,8 +974,16 @@ async def run_ptc_code(
                 isolation_mode=active_isolation,
             )
         finally:
-            if cname:
-                await asyncio.shield(_cleanup_docker_container(cname))
+            for t in (*rpc_tasks, stderr_task):
+                t.cancel()
+            try:
+                if proc.returncode is None:
+                    proc.kill()
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(proc.wait(), timeout=2.0)
+            finally:
+                if cname:
+                    await asyncio.shield(_cleanup_docker_container(cname))
     req_r, req_w = os.pipe()
     resp_r, resp_w = os.pipe()
     write_lock = asyncio.Lock()

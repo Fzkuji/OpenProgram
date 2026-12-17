@@ -15,23 +15,28 @@
 <tr><th scope="row"><code translate="no">permissions/</code></th><td>工具调用能做什么：<code translate="no">policy</code>（唯一决策）、<code translate="no">identity</code>（非所有者的限制）、<code translate="no">refusal</code>（拒绝文本的唯一来源）、审批、审计、<code translate="no">authority</code>（谁在请求）、<code translate="no">attended</code> 模式（无人值守时不提问）。</td></tr>
 <tr><th scope="row"><code translate="no">context/</code></th><td><code translate="no">Context</code> 类（<code translate="no">model.py</code>）和决定模型看到什么的一切：渲染、压缩、系统提示、<code translate="no">session_database.py</code>。</td></tr>
 <tr><th scope="row"><code translate="no">execution/</code></th><td>暂停、取消和恢复的控制面：执行存储、修订、等待、检查点。</td></tr>
-<tr><th scope="row"><code translate="no">events/</code></th><td>事件总线。</td></tr>
-<tr><th scope="row"><code translate="no">scheduler/</code>、<code translate="no">proactive/</code>、<code translate="no">commands/</code></th><td>定时运行、主动策略、斜杠命令。</td></tr>
+<tr><th scope="row"><code translate="no">tool_calls/</code></th><td>每次工具调用都要经过的内容，不论谁发起：钩子、限额、结果筛查（<a href="core-boundary.zh.html">核心边界</a>）。</td></tr>
+<tr><th scope="row"><code translate="no">ptc/</code></th><td><code translate="no">ptc_execute</code> 背后的解释器和代理。</td></tr>
+<tr><th scope="row"><code translate="no">security/</code></th><td>会话读过哪些不可信或机密内容，以及之后的调用能向外发送什么。</td></tr>
+<tr><th scope="row"><code translate="no">events/</code></th><td>事件总线、钩子和主动规则。</td></tr>
+<tr><th scope="row"><code translate="no">harnesses/</code></th><td>运行对话轮次的外部编码 Agent。</td></tr>
+<tr><th scope="row"><code translate="no">scheduler/</code>、<code translate="no">commands/</code></th><td>定时运行、斜杠命令。</td></tr>
+<tr><th scope="row"><code translate="no">verification/</code>、<code translate="no">evals/</code></th><td>编辑后和轮次结束前的检查；对已完成运行的评估。</td></tr>
 </tbody>
 </table>
 
 <figure>
-<img src="agent-code-structure.svg" alt="按概念划分的运行时包">
+<img src="agent-code-structure.zh.svg" alt="按概念划分的运行时包">
 </figure>
 
 <h3 id="dependency-direction">依赖方向</h3>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">层</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">功能</th><td><code translate="no">conversation</code>、<code translate="no">jobs</code>、<code translate="no">agent_registry</code>、<code translate="no">scheduler</code>、<code translate="no">proactive</code>、<code translate="no">commands</code> 建立在 <code translate="no">agent</code> 上</td></tr>
+<tr><th scope="row">功能</th><td><code translate="no">conversation</code>、<code translate="no">jobs</code>、<code translate="no">agent_registry</code>、<code translate="no">scheduler</code>、<code translate="no">harnesses</code> 建立在 <code translate="no">agent</code> 上</td></tr>
 <tr><th scope="row">调用核心</th><td><code translate="no">agent</code> 建立在下层包上，绝不导入功能包</td></tr>
-<tr><th scope="row">下层</th><td><code translate="no">execution</code>、<code translate="no">context</code>、<code translate="no">permissions</code>、<code translate="no">events</code> 不导入 <code translate="no">agent</code></td></tr>
-<tr><th scope="row">检查</th><td><code translate="no">tests/contracts/repository/test_runtime_layering.py</code>；违反方向的导入是只减不增的冻结清单。<code translate="no">context</code> 和 <code translate="no">permissions</code> 已完全遵守。</td></tr>
+<tr><th scope="row">下层</th><td><code translate="no">tool_calls</code>、<code translate="no">permissions</code>、<code translate="no">execution</code>、<code translate="no">context</code>、<code translate="no">security</code>、<code translate="no">events</code> 不导入 <code translate="no">agent</code></td></tr>
+<tr><th scope="row">检查</th><td><code translate="no">tests/contracts/repository/test_runtime_layering.py</code>，没有例外</td></tr>
 </tbody>
 </table>
 
@@ -145,7 +150,7 @@
 <tr><th scope="row"><code translate="no">openprogram/models/providers/catalog/registry.py</code></th><td><code translate="no">detect_provider</code>、内置 <code translate="no">PROVIDERS</code> 表</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/runtime/factory.py</code></th><td>根据该检测构建 Runtime 的 <code translate="no">create_runtime</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/provider_runtimes/</code></th><td>订阅和 CLI 凭据 Provider 的 Runtime 子类（<code translate="no">openai_codex.py</code>、<code translate="no">google_gemini_cli.py</code>）和 <code translate="no">PROVIDER_RUNTIMES</code>。其余用基类 Runtime；<code translate="no">openprogram/models/providers/adapters/&lt;vendor&gt;/</code> 只有模型、认证和线上协议代码。</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/nodes.py</code></th><td><code translate="no">render_context</code>：DAG 到 reads（<code translate="no">render_range</code> 的实际语义）</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/reading/visibility.py</code></th><td><code translate="no">render_context</code>：DAG 到 reads（<code translate="no">render_range</code> 的实际语义）</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/render.py</code></th><td><code translate="no">render_dag_messages</code>：reads 到 Provider 消息</td></tr>
 </tbody>
 </table>

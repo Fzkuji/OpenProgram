@@ -7,6 +7,8 @@
    running review's time and stop, then the … menu. */
 .header{flex:0 0 auto;display:flex;align-items:center;gap:4px;min-width:0;padding:8px 10px;border-bottom:1px solid var(--border)}
 .scopeName{font-weight:600;color:var(--text-bright);overflow:hidden;text-overflow:ellipsis}
+/* The working folder an Unstaged or Staged scope is about. */
+.scopeFolder{min-width:0;font-weight:400;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis}
 .linkedImpacts{flex:0 0 auto;border:1px solid var(--border);border-radius:var(--radius-full);padding:2px 7px;color:var(--text-muted);font-size:var(--fs-2xs);line-height:16px}
 .totals{display:flex;align-items:baseline;gap:4px;font-size:var(--fs-xs);font-weight:400;white-space:nowrap}
 .totals i,.counts i{font-style:normal;color:var(--accent-green)}.totals em,.counts em{font-style:normal;color:var(--accent-red)}

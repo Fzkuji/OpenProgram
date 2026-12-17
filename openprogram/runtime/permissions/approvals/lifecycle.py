@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import os
 
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.state import permission_state
 from openprogram.state.worktree.context import current_worktree_path
 
@@ -29,19 +30,19 @@ def current_permission_request(request):
     return req
 
 
-def policy_changed(before, after, tool_name: str) -> bool:
-    """Whether the policy that decides a call of ``tool_name`` differs between two requests.
+def policy_changed(before, after, *tool_names: str) -> bool:
+    """Whether the policy that decides a call known as ``tool_names`` differs between two requests.
 
     Mode and version decide every call; of the rules, only those naming this
-    tool do. A rule added or removed for another tool meanwhile (an agent
+    call do. A rule added or removed for another tool meanwhile (an agent
     started with a computer_use grant takes it back when it ends) leaves
     the call's decision as reviewed.
     """
     from openprogram.runtime.permissions.policy import rules_for_tool
     if any(getattr(before, key, None) != getattr(after, key, None) for key in ("permission_mode", "_permission_version")):
         return True
-    return (rules_for_tool(getattr(before, "permission_rules", None), tool_name)
-            != rules_for_tool(getattr(after, "permission_rules", None), tool_name))
+    return any(rules_for_tool(getattr(before, "permission_rules", None), name)
+               != rules_for_tool(getattr(after, "permission_rules", None), name) for name in tool_names)
 
 
 def spawn_permission_snapshot(store, parent, child):
@@ -220,7 +221,7 @@ def wrap_live_permission(tool, request, on_event):
         if operation is not None and operation[0] == call_id:
             current = current_permission_request(request)
             stale = operation[2] != args or operation[4] != (current_worktree_path() or os.getcwd())
-            if not stale and policy_changed(operation[3], current, tool.name):
+            if not stale and policy_changed(operation[3], current, *tool_profiles.call_names(tool.name, args)):
                 # The policy moved while this operation waited (the owner switched
                 # mode during an approval, say). The review stands only where the
                 # policy now allows the call outright; anything else reviews anew.

@@ -20,7 +20,7 @@ from openprogram.operations.backup import create_pitr_checkpoint, restore_pitr_c
 from openprogram.operations.pr_watchdog import CICheckResult, PRWatchdogService
 from openprogram.operations.telemetry.metrics_export import RuntimeMetricsRegistry
 from openprogram.operations.worker.fleet import WorkerRegistry
-from openprogram.runtime.agent.loop.tool_dispatch import _apply_output_dlp
+from openprogram.runtime.tool_calls.screening import screen
 from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import (
     DistributedSwarmOrchestrator,
     SwarmTaskOutcome,
@@ -381,7 +381,7 @@ def test_workflow_engine_lease_reconcile_dlq_resume_and_dlp_metrics(tmp_path, mo
         assert wf_state.get_run("wf-susp-missing").status == "suspended"
         assert wf_state.get_run("wf-susp-missing").suspended_signal == "approval"
 
-        # 4) _apply_output_dlp picks up workspace_id from usage_scope and bounds caches
+        # 4) Screening a result picks up workspace_id from usage_scope and bounds caches
         dlp = get_dlp_engine()
         dlp.set_policy(DLPPolicy(enabled=True, mode="redact"), workspace_id="ws-dlp")
 
@@ -399,13 +399,13 @@ def test_workflow_engine_lease_reconcile_dlq_resume_and_dlp_metrics(tmp_path, mo
             def model_copy(self, *, update: dict[str, Any]):
                 return _TextPart(type=self.type, text=update.get("text", self.text))
 
-        call = SimpleNamespace(name="bash")
+        call = SimpleNamespace(id="call-dlp", name="bash", arguments={})
         res = _FakeResult(
             content=[_TextPart(type="text", text="secret=sk-1234567890abcdefghijklmnop")],
             details={},
         )
         with usage_scope(workspace_id="ws-dlp"):
-            scrubbed = _apply_output_dlp(call, res)
+            scrubbed = screen(call, res)
         assert "sk-1234567890abcdefghijklmnop" not in scrubbed.content[0].text
         assert dlp._compiled_cache is not None
         assert get_anomaly_detector() is not None

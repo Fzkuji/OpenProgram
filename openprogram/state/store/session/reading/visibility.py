@@ -1,50 +1,43 @@
-"""Context computations over the session DAG.
+"""Which nodes of a session a call can see.
 
-The node schema (``Call``, ``Graph``, the role constants) is the session
-store's: ``openprogram.state.store.session.nodes``. This module reads a
-graph the way the context engine needs it — the user turn, spawn branches,
-fold history, the rendered spine and path, the active summary, and
-``render_context``, which picks the nodes an LLM call reads.
+A pure reading of the stored graph: the branch a head is on (its
+``predecessor`` chain), what hangs off that branch (``caller``), how much of
+a function shows (``metadata.expose``), and which summary stands in for
+compacted turns. ``render_context`` puts them together and returns the ids a
+model call reads, in order.
+
+The rules belong to the record. A context engine decides how these nodes
+become messages and how to make them fit; it does not decide which ones a
+call can see, so they live with the node schema, below every engine.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
-from openprogram.state.store.session.nodes import Graph
+from openprogram.state.store.session.nodes import WITHIN_CALL, Graph, is_spawn_branch_root
 from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
 
+VALID_EXPOSE = ("io", "llm", "full", "hidden")
 
-# Helpers (operate purely on a Graph)
 
+def default_expose() -> str:
+    """How much of a function its caller sees when the function doesn't say.
 
-def spawn_job(function_call_id: str, graph: Graph) -> list[str]:
-    """For a spawn-style code Call, extract the referenced task node id
-    out of its ``input`` (legacy ``arguments``). Used by sub-agent ModelCalls.
+    ``OPENPROGRAM_EXPOSE_DEFAULT`` (io|llm|full|hidden) moves it, for
+    ablating how much of a function's internals the caller's context
+    should see. An unrecognised value falls back to ``"io"`` rather than
+    raising — a bad env var must not break every import in the process.
     """
-    node = graph[function_call_id]
-    if not node.is_code():
-        raise TypeError(f"{function_call_id!r} is not a code Call")
-    args = node.input or {}
-    task = args.get("task") if isinstance(args, dict) else None
-    if isinstance(task, str) and task in graph:
-        return [task]
-    if isinstance(task, dict) and task.get("node_id") in graph:
-        return [task["node_id"]]
-    return []
+    val = (os.environ.get("OPENPROGRAM_EXPOSE_DEFAULT") or "").strip().lower()
+    return val if val in VALID_EXPOSE else "io"
 
 
 def _is_root(graph: Graph, node_id: str) -> bool:
     """The session ROOT node (§2): ``metadata.display == "root"``."""
     n = graph.nodes.get(node_id)
     return bool(n is not None and (n.metadata or {}).get("display") == "root")
-
-
-def is_spawn_branch_root(meta: dict | None) -> bool:
-    """Whether node metadata marks the root of an isolated spawn branch."""
-    if not isinstance(meta, dict):
-        return False
-    return bool(meta.get("spawn_branch_root")) or meta.get("source") == "agent_spawn"
 
 
 def render_spine(graph: Graph, head_id: str) -> list[str]:
@@ -220,13 +213,20 @@ def render_context(
                             actively bound prompt size in a long loop.
 
     Visibility filtering (per-function ``metadata.expose``):
-        ``io``   (default) — drop the function's direct llm Calls;
-                  the caller sees only its input/output.
+        ``io``   (default) — drop everything below the function; the
+                  caller sees only its input/output. The frame and the
+                  functions it runs in are still at work: of those, only
+                  the direct llm Calls are dropped.
         ``llm``  — drop the function's own node and its direct code
                   sub-calls; the caller sees only its llm exchanges.
         ``full`` — drop nothing; internals fully visible.
         ``hidden`` — the function writes no node at all (the decorator
                   enforces this; nothing to filter here).
+
+    What ran inside a call of the model (``nodes.WITHIN_CALL``: an Agent an
+    ordinary tool asked, a Program that code ran) is dropped with all that is
+    below it, whatever it exposes: the model read the call's result. Only the
+    frame that runs there sees itself.
 
     Returns:
         Node ids in seq order (oldest first), ready to be the
@@ -292,8 +292,8 @@ def render_context(
 
     # Expose filtering — how much of a function the caller's context
     # sees, set per-function via ``metadata.expose``:
-    #   io   (default)  the function's own input/output; its internal
-    #                   llm exchanges are hidden.
+    #   io   (default)  the function's own input/output; what happened
+    #                   inside it is hidden.
     #   llm             the function's llm exchanges; its own
     #                   input/output node and its nested code
     #                   sub-calls are hidden.
@@ -302,11 +302,7 @@ def render_context(
     #                   by the decorator, not here).
     io_owners: set[str] = set()
     llm_owners: set[str] = set()
-    try:
-        from openprogram.runtime.context.scope import default_expose
-        _fallback = default_expose()
-    except Exception:
-        _fallback = "io"
+    _fallback = default_expose()
     for n in chain:
         if n.is_code():
             ex = (n.metadata or {}).get("expose") or _fallback
@@ -342,8 +338,39 @@ def render_context(
                     stack.append(cid)
         splice_before = seg[0]
 
+    # The frame and the calls it runs in, up to its root: not yet a result to
+    # anyone, so what they did so far is the frame's own progress.
+    at_work: set[str] = set()
+    if frame_entry_seq >= 0:
+        cur = next((n for n in chain if n.seq == frame_entry_seq), None)
+        while cur is not None and cur.id not in at_work:
+            at_work.add(cur.id)
+            cur = graph.nodes.get(cur.caller) if cur.caller else None
+
+    inside: dict[str, bool] = {}
+
+    def _inside_a_result(node_id: str) -> bool:
+        """Whether a node happened in a call that the reader sees from outside."""
+        walked: list[str] = []
+        found = False
+        cur = graph.nodes.get(node_id)
+        while cur is not None and cur.id not in at_work:
+            if cur.id in inside:
+                found = inside[cur.id]
+                break
+            inside[cur.id] = False  # also ends the walk on a caller cycle
+            walked.append(cur.id)
+            if (cur.metadata or {}).get(WITHIN_CALL) or (cur.caller in io_owners and cur.caller not in at_work):
+                found = True
+                break
+            cur = graph.nodes.get(cur.caller) if cur.caller else None
+        inside.update(dict.fromkeys(walked, found))
+        return found
+
     def _hidden(n) -> bool:
-        # io function: hide its internal llm exchanges.
+        if _inside_a_result(n.id):
+            return True
+        # io function at work: its llm exchanges are its own.
         if n.is_llm() and n.caller in io_owners:
             return True
         # llm function: hide its own input/output node and its nested
@@ -412,9 +439,8 @@ def render_context(
 
 
 __all__ = [
-    "spawn_job",
-    "summary_covers_ids",
-    "active_summary_for_chain",
+    "VALID_EXPOSE",
+    "default_expose",
     "close_causal_ids",
     "render_spine",
     "render_path",

@@ -91,6 +91,37 @@ def replace_file(source, target, *, src_dir_fd=None, dst_dir_fd=None) -> None:
     retry_sharing_violation(lambda: os.replace(native_source, native_target, **fd_kwargs))
 
 
+def clone_file(source, target) -> bool:
+    """Make ``target``, which does not exist yet, a copy-on-write clone of a file.
+
+    A clone shares the source's disk blocks. Writing to either file gives that
+    one blocks of its own, so neither can change the other, and removing one
+    leaves the other whole. ``False``, with nothing left at ``target``, where
+    the filesystem has no clones: APFS has them, and on Linux Btrfs, XFS and
+    others do; ext4 and NTFS do not.
+    """
+    try:
+        if _sys.platform == "darwin":
+            import ctypes
+
+            libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
+            return libc.clonefile(os.fsencode(source), os.fsencode(target), 0) == 0
+        if _sys.platform.startswith("linux"):
+            import fcntl
+
+            with open(source, "rb") as reader, open(target, "wb") as writer:
+                try:
+                    fcntl.ioctl(writer.fileno(), 0x40049409, reader.fileno())  # FICLONE
+                    return True
+                except OSError:
+                    pass
+            os.unlink(target)
+    except (OSError, AttributeError):
+        if os.path.lexists(target):
+            os.unlink(target)
+    return False
+
+
 def write_json_atomic(
     path,
     value,

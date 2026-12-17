@@ -331,7 +331,7 @@ def test_a_search_that_loads_nothing_writes_no_record(_fresh_loader):
 
 
 def test_rendered_history_carries_the_load_record_back():
-    from openprogram.runtime.context.session_dag.nodes import render_context
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import render_dag_messages
     from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
 

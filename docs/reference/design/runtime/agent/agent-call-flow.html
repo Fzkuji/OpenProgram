@@ -40,7 +40,7 @@
 </table>
 
 <p>One <code translate="no">exec</code> is one llm node: running on entry, reply and <code translate="no">completed</code> on exit. Tool rounds inside it are not extra nodes, so every two nested code nodes have an llm node between them. <code translate="no">exec</code> sits below the loop, which is what lets a function body call a model; that is also the source of <a href="agentic-self-recursion.html">self-recursion</a>.</p>
-<p class="note"><code translate="no">_call_id</code> switches to the llm node once the prompt is built (<code translate="no">test_tool_loop_subcall_attributes_to_llm_node</code>). Sync and async paths match. <code translate="no">agent_loop</code> knows nothing about the DAG. <code translate="no">tool.before</code> fires only in <code translate="no">_execute_tool_calls</code>, so no path loses or doubles events.</p>
+<p class="note"><code translate="no">_call_id</code> switches to the llm node once the prompt is built (<code translate="no">test_tool_loop_subcall_attributes_to_llm_node</code>). Sync and async paths match. <code translate="no">agent_loop</code> knows nothing about the DAG. <code translate="no">tool.before</code> fires only in <code translate="no">GuardedToolCall.ask</code> (<a href="../core-boundary.html#tool-call">core boundary</a>), so no path loses or doubles events.</p>
 
 <h2>Why two entries</h2>
 <p>Their surroundings do not overlap: session management, WebSocket broadcast, title and compaction against the llm node and AgentSession retry. Sending the dispatcher through <code translate="no">exec</code> fails for four reasons:</p>

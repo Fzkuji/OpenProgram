@@ -158,7 +158,8 @@ def discover(docs_root: Path) -> list[Page]:
     sources = {path.relative_to(docs_root).as_posix() for path in docs_root.rglob("*.md")}
     registered = _registered_paths()
     pages: list[Page] = []
-    for path in sorted(docs_root.rglob("*")):
+    # By parts: a plain sort ignores case on Windows and orders the site differently there.
+    for path in sorted(docs_root.rglob("*"), key=lambda path: path.parts):
         if path.suffix not in (".md", ".html"):
             continue
         rel = path.relative_to(docs_root)
@@ -367,6 +368,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             'reference/design/runtime/agent/tool-name-resolution.html',
             'reference/design/runtime/agent/unified-agent.html',
             "reference/design/runtime/README.html",
+            "reference/design/runtime/core-boundary.html",
             "reference/design/runtime/codex-capability-adoption.html",
             "reference/design/runtime/agent/agent-call-flow.html",
             "reference/design/runtime/execution/control.html",
@@ -1068,7 +1070,7 @@ def _auto_sections(docs_root: Path, pages: list[Page], base_dir: Path) -> list[S
         by_dir.setdefault(p.rel.parent, []).append(p)
 
     sections: list[Section] = []
-    for rel_dir in sorted(by_dir, key=lambda d: str(d)):
+    for rel_dir in sorted(by_dir, key=lambda d: d.as_posix()):
         sec_pages = sorted(
             by_dir[rel_dir],
             key=lambda p: (_order_key(p), not p.is_readme, p.title.lower()))

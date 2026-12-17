@@ -467,11 +467,25 @@
     };
   }
 
+  // Dates come from the Git history, which differs between checkouts of the same
+  // text, so the build keeps them in one file instead of in every page.
+  function showUpdated() {
+    const line = document.querySelector("article .page-updated");
+    if (!line) return;
+    fetchData("page-dates.json").then((dates) => {
+      const date = dates[line.dataset.page];
+      if (!date) return;
+      line.querySelector("time").textContent = date;
+      line.hidden = false;
+    }).catch(() => {}); // a page without its date is still complete
+  }
+
   function initPage() {
     initSidebar();
     initArticle();
     applyLang(curLang);
     initNavigationRails();
+    showUpdated();
   }
 
   // ── SPA navigation ─────────────────────────────────────────────────────
@@ -512,7 +526,9 @@
   function fetchPage(pathname) {
     const cached = cacheGet(pathname);
     if (cached) return Promise.resolve(cached);
-    return fetch(pathname).then((r) => {
+    // The App redirects a page it does not carry to the public site. That needs
+    // a real load; a followed redirect would swap the page into this one.
+    return fetch(pathname, { redirect: "manual" }).then((r) => {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.text();
     }).then((html) => {
@@ -520,6 +536,22 @@
       cachePut(pathname, doc);
       return doc;
     });
+  }
+
+  // Data files every page uses. Kept as long as a fetched page is, so an open
+  // tab follows a rebuild that changed only page text.
+  const dataCache = new Map(); // file name -> {data, t}
+
+  function fetchData(name) {
+    const kept = dataCache.get(name);
+    if (kept && Date.now() - kept.t <= CACHE_TTL) return kept.data;
+    const data = fetch(BASE + name).then((r) => {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+    dataCache.set(name, { data: data, t: Date.now() });
+    data.catch(() => dataCache.delete(name)); // ask again next time
+    return data;
   }
 
   function swapFrom(doc, pathname) {
@@ -616,8 +648,8 @@
         else location.href = pathname;
         return;
       }
-      // Site was rebuilt underneath this tab → full load to pick up the new
-      // assets and sidebar instead of mixing two builds.
+      // The styles, scripts or sidebar were rebuilt underneath this tab → full
+      // load to pick them up instead of mixing two builds.
       const nb = doc.documentElement.getAttribute("data-build");
       const cb = ROOT.getAttribute("data-build");
       if (nb && cb && nb !== cb) { location.href = pathname; return; }
@@ -686,9 +718,7 @@
     overlay.classList.add("open");
     input.value = ""; resultsBox.innerHTML = ""; selIdx = -1; curResults = [];
     input.focus();
-    if (!index) {
-      fetch(BASE + "search-index.json").then((r) => r.json()).then((d) => { index = d; });
-    }
+    fetchData("search-index.json").then((d) => { index = d; }).catch(() => {});
   }
   function closeSearch() { overlay && overlay.classList.remove("open"); }
   function goResult(href) { closeSearch(); navigate(href); }

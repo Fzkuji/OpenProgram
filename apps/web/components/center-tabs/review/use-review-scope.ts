@@ -8,6 +8,8 @@ export function requestReviewScope(
     sessionId: string;
     assistantMsgId?: string;
     scope: ReviewScope;
+    /** The working folder Unstaged or Staged is about; none for the project's. */
+    folder?: string;
     category: ReviewCategory;
     query: string;
     sort: ReviewSort;
@@ -22,6 +24,7 @@ export function requestReviewScope(
       session_id: values.sessionId,
       assistant_msg_id: values.assistantMsgId,
       scope: values.scope,
+      folder: values.folder,
       category: values.category,
       query: values.query,
       sort: values.sort,
@@ -32,6 +35,7 @@ export function requestReviewScope(
     "review_scope_result",
     (value) => value.session_id === values.sessionId
       && value.scope === values.scope
+      && (value.folder ?? "") === (values.folder ?? "")
       && (values.scope !== "turn" || value.assistant_msg_id === values.assistantMsgId)
       && value.category === values.category
       && value.query === values.query

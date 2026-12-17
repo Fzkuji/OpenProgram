@@ -94,6 +94,8 @@
 <tr><th scope="row"><code translate="no">predecessor</code></th><td>Conversation parent</td></tr>
 <tr><th scope="row"><code translate="no">reads</code></th><td>Nodes this LLM call read; not structure</td></tr>
 <tr><th scope="row"><code translate="no">metadata</code></th><td>Token usage, model, source, expose, <code translate="no">tool_call_id</code>…; LLM leaf fields align with <code translate="no">gen_ai.*</code></td></tr>
+<tr><th scope="row"><code translate="no">metadata.model_call</code></th><td>On the node of a Program a model called, which the Program writes itself: the name and arguments the model sent and the result it read. <code translate="no">input</code> and <code translate="no">output</code> are what the Program ran with and returned</td></tr>
+<tr><th scope="row"><code translate="no">metadata.within_tool_call_id</code></th><td>The call of the model a node was written in without being its record: a Program that code ran</td></tr>
 <tr><th scope="row"><code translate="no">metadata.status</code></th><td><code translate="no">running</code>, <code translate="no">completed</code>, <code translate="no">error</code>, <code translate="no">cancelled</code> on every path. Error nodes carry structured type and trace; a user cancel writes <code translate="no">cancelled</code></td></tr>
 </tbody>
 </table>
@@ -234,8 +236,9 @@
 <tr><th scope="row">ROOT</th><td>Never expanded: its caller-subtree would re-admit every sibling branch</td></tr>
 <tr><th scope="row">Spawn root (<code translate="no">metadata.spawn_branch_root</code>)</th><td>Not entered via <code translate="no">caller</code>: a Goal working agent cannot read its judge. Seen through the spine from inside the branch</td></tr>
 <tr><th scope="row">Top-level chat (frame −1)</th><td>Every spine turn is fully visible</td></tr>
-<tr><th scope="row">Inside a function (frame = its seq)</th><td>Pre-frame history, own progress; others' internals per <code translate="no">expose</code> (default <code translate="no">io</code>)</td></tr>
-<tr><th scope="row">Code node with <code translate="no">metadata.tool_call_id</code></th><td>A real ToolCall/ToolResult pair inside its llm node's assistant message</td></tr>
+<tr><th scope="row">Inside a function (frame = its seq)</th><td>Pre-frame history, own progress; others' internals per <code translate="no">expose</code> (default <code translate="no">io</code>: none)</td></tr>
+<tr><th scope="row"><code translate="no">within_tool_call_id</code></th><td>Never rendered, nor anything below it, whatever it exposes: the model read the result of that call. Only the code at work there sees itself</td></tr>
+<tr><th scope="row">Code node with <code translate="no">metadata.tool_call_id</code></th><td>A real ToolCall/ToolResult pair inside its llm node's assistant message, as the model made the call and read it. Until it has a result, a tool renders nothing and a Program only its call</td></tr>
 <tr><th scope="row">Code node without one</th><td>Text pair</td></tr>
 <tr><th scope="row">Chat stream</th><td>Top-level user and llm by seq, nesting folded</td></tr>
 <tr><th scope="row">Call tree</th><td>Expanded along <code translate="no">caller</code>, loop siblings folded ×N</td></tr>
@@ -333,7 +336,7 @@
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/nodes.py</code></th><td><code translate="no">Call</code>, <code translate="no">Graph</code>, role constants</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>Append invariant, <code translate="no">get_branch</code>, <code translate="no">spawn_branch</code>, <code translate="no">list_branches</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/spill.py</code></th><td>Write-path spill</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/nodes.py</code></th><td><code translate="no">render_context</code>, segment substitution</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/reading/visibility.py</code></th><td><code translate="no">render_context</code>, segment substitution</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/render.py</code></th><td><code translate="no">render_dag_messages</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/prompt_assembly/components.py</code></th><td>The system-prompt assembler</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/prompt_assembly/system_prompt_node.py</code></th><td><code translate="no">context/system_prompt</code> recording, <code translate="no">context/*</code> hiding</td></tr>

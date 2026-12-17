@@ -9,12 +9,15 @@ from pathlib import Path
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from openprogram.operations.self_update.official import channel as channels
 from openprogram.operations.self_update.official import publish
 from openprogram.operations.self_update.official.objects import Span
+from openprogram.operations.self_update.versions import store
+from tests.support.sealed_versions import BASE, make_layout, make_version
 
 from ._support import ROOT
 
@@ -448,3 +451,30 @@ def test_cached_transport_does_not_duplicate_on_span_when_local_pack_truncates_m
         assert [p.read_bytes() for p in files] == [payload[0:10], payload[10:20]]
         assert sorted(seen) == [(0, 10, payload[0:10]), (10, 20, payload[10:20])]
         assert len(srv.requests) == 2
+
+
+def test_the_publishers_store_keeps_only_what_the_next_build_can_use(tmp_path, monkeypatch):
+    """Every release builds in it, and no Worker runs from it to clean it."""
+    mod = _load_publish_updates()
+    monkeypatch.setenv("OPENPROGRAM_UPDATES_HOME", str(tmp_path))
+    layout = make_layout(tmp_path / "store" / "runtime")
+    last, commit = "20261201T000000Z-aaaaaaaaaaaa", "b" * 40
+    make_version(layout, last, frontend="the last one")
+    (layout.bases / "py3.12-ffffffffffffffff").mkdir()
+    for name in ("old-lock", "new-lock"):
+        (layout.toolchain / name).mkdir(parents=True)
+    os.utime(layout.toolchain / "old-lock", (0, 0))
+
+    def build(_layout, request):
+        assert (request.commit, request.parent) == (commit, last)
+        new = make_version(layout, "20261202T000000Z-bbbbbbbbbbbb", commit=commit, frontend="this one")
+        return SimpleNamespace(version=new.name)
+
+    monkeypatch.setattr(mod.builder, "build_version", build)
+    bundle = mod._frontend(commit)
+    assert (bundle / "index.html").read_text() == "this one"
+    [manifest] = store.list_versions(layout)
+    assert manifest["commit"] == commit and store.changed_files(layout.version(manifest["id"]), BASE) == []
+    assert [entry.name for entry in layout.bases.iterdir()] == [BASE]
+    assert [entry.name for entry in layout.frontends.iterdir()] == [f"{manifest['frontend_sha']}.zip"]
+    assert [entry.name for entry in layout.toolchain.iterdir()] == ["new-lock"]

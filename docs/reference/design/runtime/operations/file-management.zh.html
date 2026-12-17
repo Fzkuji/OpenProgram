@@ -309,8 +309,8 @@
 <thead><tr><th scope="col">范围</th><th scope="col">来源</th><th scope="col">包含</th><th scope="col">恢复</th></tr></thead>
 <tbody>
 <tr><th scope="row">本轮</th><td>某 origin 轮次已提交的变更集</td><td>父轮变更集加所属子任务，各保留自己的 producer 轮次，去重，显示执行者</td><td>Undo 或 Revert：闭包内都有精确回执，执行者已结束，摘要一致</td></tr>
-<tr><th scope="row">未暂存</th><td>Git 工作区对比 index，加 <code translate="no">git ls-files --others --exclude-standard</code></td><td>项目文件夹里尚未暂存的变更，遵守 <code translate="no">.gitignore</code></td><td>没有轮次 Undo；按块 Revert；暂存。非 Git：不可用。</td></tr>
-<tr><th scope="row">已暂存</th><td>Git index 对比 HEAD</td><td>项目文件夹里已暂存、等待下一次提交的变更</td><td>没有轮次 Undo；取消暂存。非 Git：不可用。</td></tr>
+<tr><th scope="row">未暂存</th><td>Git 工作区对比 index，加 <code translate="no">git ls-files --others --exclude-standard</code></td><td>项目文件夹，或<a href="../../ui/workspace/review-pane.zh.html#working-folders">打开它的那个工作文件夹</a>里尚未暂存的变更，遵守 <code translate="no">.gitignore</code></td><td>没有轮次 Undo；按块 Revert；暂存。非 Git：不可用。</td></tr>
+<tr><th scope="row">已暂存</th><td>Git index 对比 HEAD</td><td>同一个文件夹里已暂存、等待下一次提交的变更</td><td>没有轮次 Undo；取消暂存。非 Git：不可用。</td></tr>
 <tr><th scope="row">分支</th><td>活动谱系的日志投影</td><td>所有轮次和显式 revert、rewind、reapply；不含兄弟分支和外部写入</td><td>从具体轮次或检查点发起；没有一键分支 Undo</td></tr>
 </tbody>
 </table>

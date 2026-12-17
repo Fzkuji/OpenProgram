@@ -88,7 +88,7 @@ assert turn.result().status == "cancelled"   # result.text: what was written bef
 <tr><th scope="row"><code translate="no">op.session(id)</code></th><td>已有的对话，接着聊；<code translate="no">.messages()</code> 读取内容</td></tr>
 <tr><th scope="row"><code translate="no">op.sessions()</code></th><td>所有对话，最新的在前</td></tr>
 <tr><th scope="row"><code translate="no">op.agents()</code>、<code translate="no">op.models()</code></th><td>已保存的 Agent；设置里启用的模型，写作 <code translate="no">provider/model</code></td></tr>
-<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>只对这一轮生效；<code translate="no">session.set_model()</code> 为整个对话设定模型</td></tr>
+<tr><th scope="row"><code translate="no">send(text, model=, effort=, permission_mode=)</code></th><td>只对这一轮生效；<code translate="no">session.set_model()</code> 为整个对话设定模型。<code translate="no">permission_mode=</code> 需要所有者登录，或可以修改设置的访问密钥；用其他密钥时消息会被拒绝</td></tr>
 <tr><th scope="row"><code translate="no">send(text, response_format=)</code></th><td>一个 JSON schema；结果在 <code translate="no">result.structured_output</code></td></tr>
 </tbody></table>
 <h2 id="programs">运行 Program</h2>

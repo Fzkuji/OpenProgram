@@ -22,6 +22,14 @@ _CANDIDATE = "b" * 40
 class _NoWorker:
     """What the controller does to a real worker. There is none: the dummy versions are the subject."""
 
+    def impact(self, version: str):
+        from ..versions.impact import Impact
+
+        return Impact("core", ("trial",))  # The whole way a switch can take.
+
+    def takes_over(self) -> bool:
+        return False
+
     def wait_idle(self, until: float) -> bool:
         return True
 

@@ -1,7 +1,7 @@
 {
-  "system_prompt": 1860,
+  "system_prompt": 1864,
   "tool_schemas": 8636,
-  "total": 10496,
+  "total": 10500,
   "resident_tools": 20,
   "per_tool": {
     "agent": 1033,

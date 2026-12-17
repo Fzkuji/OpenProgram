@@ -349,6 +349,10 @@ class UserMessage(BaseModel):
     # Loop-internal or runtime-injected user notes (e.g. RuntimeNote,
     # continuation/progress prompts) that are not user turns for compaction boundaries.
     synthetic_note: bool = Field(default=False, exclude=True)
+    # The session node the host recorded this message as before it gave it to
+    # the loop (steering). The host knows its own message by it when the loop
+    # announces one. Never stored or sent.
+    recorded_as: str | None = Field(default=None, exclude=True)
     timestamp: int  # Unix ms
 
 

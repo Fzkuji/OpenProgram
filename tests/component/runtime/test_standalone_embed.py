@@ -207,6 +207,25 @@ def test_run_scope_import_pulls_in_no_heavy_dependencies():
     assert "ok" in proc.stdout
 
 
+def test_agent_and_context_load_nothing_they_only_use_in_a_run():
+    """The two classes are the contract. The loop, the context engine and the
+    execution control plane are behind it and load when a run needs them."""
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "from openprogram import Agent, Context\n"
+        "behind = ('openprogram.runtime.agent.loop', 'openprogram.runtime.context.engine',\n"
+        "          'openprogram.runtime.execution')\n"
+        "loaded = [m for m in behind if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+        "print('ok')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "ok" in proc.stdout
+
+
 # The host's own LLM client — mirrors tests/conftest.echo_call, which is the
 # `call=` contract an embedder implements against their SDK of choice.
 def echo_call(content, model="test", response_format=None):

@@ -16,6 +16,7 @@ export function openReviewTabLayout(
   assistantMsgId?: string,
   scope: ReviewScope = "turn",
   path?: string,
+  folder?: string,
   activeId?: string | null,
 ): { id: string; tabs: CenterTab[]; groups: CenterTabGroup[] } {
   const id = reviewTabId(sessionId, assistantMsgId);
@@ -25,6 +26,7 @@ export function openReviewTabLayout(
     reviewMsgId: assistantMsgId,
     reviewScope: scope,
     reviewPath: path,
+    reviewFolder: folder,
     reviewOpened: (before?.reviewOpened ?? 0) + 1,
   };
   let tabs = before

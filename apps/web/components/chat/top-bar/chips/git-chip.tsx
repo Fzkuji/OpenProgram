@@ -16,7 +16,8 @@
  *     changes, so nothing in the checkout moves (`onUseFolder` decides
  *     what moving onto a worktree means: a draft re-points its project,
  *     a working folder is replaced, a frozen main folder adds the
- *     worktree as an extra working folder),
+ *     worktree as an extra working folder). A folder inside the
+ *     repository stays that folder in the worktree,
  *   * when an in-place switch would overwrite changes, explains which
  *     files and offers the worktree route or carrying the changes over
  *     (stash, switch, pop) instead of showing git's refusal raw,
@@ -65,6 +66,8 @@ type BranchMode = "switch" | "worktree";
 
 export interface GitWorktree {
   path: string;
+  /** This same folder in that worktree; its top where the branch lacks it. */
+  folder: string;
   branch: string | null;
   detached: boolean;
   is_main: boolean;
@@ -426,7 +429,12 @@ export function GitChip({
             <div
               className={itemCls(false)}
               data-tip={sessionId ? undefined : text("Send a message first to review changes.", "发送消息后才能审阅修改。")}
-              onClick={() => sessionId && (openReviewTab(sessionId, undefined, "unstaged"), setOpen(false))}
+              onClick={() => {
+                if (!sessionId) return;
+                // Review shows the project's folder unless it is told another.
+                openReviewTab(sessionId, undefined, "unstaged", undefined, order ? path : undefined);
+                setOpen(false);
+              }}
             >
               <SolarIcon name="file-text" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">{changedHere}</span>
@@ -468,7 +476,7 @@ export function GitChip({
               if (e.key === "Enter" && typed && !busy) {
                 e.preventDefault();
                 const elsewhere = worktreeByBranch.get(typed);
-                if (elsewhere) void moveToFolder(elsewhere.path);
+                if (elsewhere) void moveToFolder(elsewhere.folder);
                 else if (typed !== status.branch) goToBranch(typed, !typedExists);
               }
             }}
@@ -483,7 +491,7 @@ export function GitChip({
               // branch, and branches already living in another worktree.
               const tag = current ? text("current", "当前") : elsewhere ? text("worktree", "worktree") : null;
               const hint = elsewhere
-                ? text(`Already checked out in ${elsewhere.path}; opens that folder`, `已在 ${elsewhere.path} 检出，点击去那个目录`)
+                ? text(`Already checked out in another worktree; opens ${elsewhere.folder}`, `已在另一个 worktree 里检出，点击打开 ${elsewhere.folder}`)
                 : current
                   ? text("The branch this folder is on", "这个目录当前所在的分支")
                   : mode === "worktree"
@@ -496,7 +504,7 @@ export function GitChip({
                   data-tip={hint}
                   onClick={() => {
                     if (busy || current) return;
-                    if (elsewhere) void moveToFolder(elsewhere.path);
+                    if (elsewhere) void moveToFolder(elsewhere.folder);
                     else goToBranch(b, false);
                   }}
                 >

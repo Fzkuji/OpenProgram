@@ -884,7 +884,7 @@ class DefaultContextEngine(ContextEngine):
             return []
         if not session_id:
             raise RuntimeError("dag render path requires session_id")
-        from openprogram.runtime.context.session_dag.nodes import render_context
+        from openprogram.state.store.session.reading.visibility import render_context
         from openprogram.runtime.context.session_dag.render import (
             prune_abandoned_turns,
             render_dag_messages,
@@ -938,7 +938,7 @@ class DefaultContextEngine(ContextEngine):
         import time
 
         from openprogram.models.providers.types import TextContent, UserMessage
-        from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
+        from openprogram.state.store.session.reading.summaries import summary_covers_ids
         from openprogram.runtime.context.session_dag.tail import OMITTED_NOTE
 
         first = read_ids[0] if read_ids else None
@@ -1024,11 +1024,11 @@ def get_engine(name: str | None = None) -> ContextEngine:
 
 
 def resolve_engine_for(agent: Any) -> ContextEngine:
-    """Pick the engine for ``agent``, honouring config order:
+    """The engine for ``agent``: its ``context_engine`` attribute, else
+    ``context.engine`` of the configuration file, else ``default_engine``.
 
-    1. ``agent.context_engine`` field (per-agent override)
-    2. ``config.context.engine`` (global setting, future)
-    3. ``default_engine``
+    A saved Agent has no such field, and a turn passes the Agent's profile as
+    a dict, so in a chat only the configuration file chooses.
     """
     requested = getattr(agent, "context_engine", None)
     if not requested:

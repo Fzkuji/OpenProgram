@@ -108,7 +108,7 @@ def _label(path: Path) -> str:
 
 
 def _block(path: Path, text: str) -> str:
-    from .injection import detect_injection_patterns, neutralize_delimiter_tags
+    from openprogram.runtime.security.injection import detect_injection_patterns, neutralize_delimiter_tags
     hits = detect_injection_patterns(text)
     safe_text = neutralize_delimiter_tags(
         text,

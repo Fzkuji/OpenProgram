@@ -46,7 +46,7 @@ review_essay = _example_agent.review_essay</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Default</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">expose</code></th><td><code translate="no">"full"</code> for ordinary methods; <code translate="no">"io"</code> for explicit tools (name, input and output; internal <code translate="no">llm()</code> calls hidden)</td></tr>
+<tr><th scope="row"><code translate="no">expose</code></th><td><code translate="no">"full"</code> for ordinary methods; <code translate="no">"io"</code> for explicit tools (name, input and output; nothing of what happens inside)</td></tr>
 <tr><th scope="row"><code translate="no">render_range.callers</code></th><td><code translate="no">None</code>: nodes before this frame uncapped. <code translate="no">0</code> walls off all prior context. <code translate="no">N</code>: the most recent N.</td></tr>
 <tr><th scope="row"><code translate="no">render_range.subcalls</code></th><td><code translate="no">-1</code>: the frame sees all its own progress. Child internals are hidden by the child's <code translate="no">expose</code>. <code translate="no">N</code> caps prompt size in a long loop; <code translate="no">0</code> walls off in-frame nodes.</td></tr>
 <tr><th scope="row">Top-level chat turn</th><td><code translate="no">frame_entry_seq=-1</code>: all nodes are in-frame, same code path as any frame</td></tr>

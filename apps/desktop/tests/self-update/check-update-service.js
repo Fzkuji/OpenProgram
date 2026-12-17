@@ -24,7 +24,15 @@ const {
   writeAll,
 } = require("../../main/self-update/update-service");
 const { POSIX_SWAP_SCRIPT, WINDOWS_SWAP_SCRIPT, shellSwap, stagingRoot } = require("../../main/self-update/app-replace");
-const { clearRunningBuildCache, inspectVersionSwitch, readRunningBuild, versionRelease } = require("../../main/self-update/running-build");
+const { clearRunningBuildCache, readRunningBuild, versionRelease } = require("../../main/self-update/running-build");
+
+/** Goes on only when a test asks for it; what installs itself is checkSeamlessAndIdleUpdates'. */
+class UpdatesByHand extends DesktopUpdateService {
+  constructor(options) {
+    super(options);
+    this.persisted.autoInstall = "off";
+  }
+}
 const { spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 
@@ -164,7 +172,7 @@ try {
   });
   assert.equal(readStateFile(statePath).automaticChecks, false);
   assert.equal(readStateFile(statePath).release.latestVersion, "0.6.7");
-  const upgradedApp = new DesktopUpdateService({
+  const upgradedApp = new UpdatesByHand({
     currentVersion: "0.6.8",
     arch: "arm64",
     statePath,
@@ -182,7 +190,7 @@ try {
     lastSuccessAt: 10,
     release: null,
   });
-  const missingReleaseApp = new DesktopUpdateService({
+  const missingReleaseApp = new UpdatesByHand({
     currentVersion: "0.6.6",
     arch: "arm64",
     statePath,
@@ -199,7 +207,7 @@ try {
     lastSuccessAt: 20,
     release: { ...available, releaseNotes: { invalid: true } },
   });
-  const invalidReleaseApp = new DesktopUpdateService({
+  const invalidReleaseApp = new UpdatesByHand({
     currentVersion: "0.6.6",
     arch: "arm64",
     statePath,
@@ -216,7 +224,7 @@ try {
     lastSuccessAt: 50,
     release: available,
   });
-  const futureTimestampApp = new DesktopUpdateService({
+  const futureTimestampApp = new UpdatesByHand({
     currentVersion: "0.6.6",
     arch: "arm64",
     statePath,
@@ -228,7 +236,7 @@ try {
   assert.equal(futureTimestampApp.getState().release?.latestVersion, "0.6.7");
   fs.writeFileSync(statePath, "not-json");
   assert.equal(readStateFile(statePath).automaticChecks, true);
-  new DesktopUpdateService({
+  new UpdatesByHand({
     currentVersion: "0.6.6",
     arch: "arm64",
     statePath,
@@ -265,6 +273,7 @@ assert.match(preloadSource, /updates:\s*\{/);
 assert.match(preloadSource, /getState:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("updates:get-state"\)/);
 assert.doesNotMatch(preloadSource, /updates:download"\s*,/);
 
+
 async function checkNetworkBoundaries() {
   const publicStateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-public-update-state-"));
   try {
@@ -276,7 +285,7 @@ async function checkNetworkBoundaries() {
       lastSuccessAt: 1,
       release: available,
     });
-    const service = new DesktopUpdateService({
+    const service = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: publicStatePath,
@@ -303,7 +312,7 @@ async function checkNetworkBoundaries() {
       lastSuccessAt: 0,
       release: null,
     });
-    const service = new DesktopUpdateService({
+    const service = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: preferencePath,
@@ -418,7 +427,7 @@ async function checkNetworkBoundaries() {
   const checkRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-concurrent-check-"));
   try {
     let checkFetches = 0;
-    const service = new DesktopUpdateService({
+    const service = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: path.join(checkRoot, "state.json"),
@@ -445,7 +454,7 @@ async function checkNetworkBoundaries() {
   try {
     const now = 1_000;
     let retryFetches = 0;
-    const retryService = new DesktopUpdateService({
+    const retryService = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: path.join(retryRoot, "state.json"),
@@ -537,7 +546,7 @@ async function checkNetworkBoundaries() {
     });
     const signatureTarget = path.join(root, "invalid-signature.dmg");
     let signatureOpenCount = 0;
-    const signatureService = new DesktopUpdateService({
+    const signatureService = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: signatureStatePath,
@@ -557,7 +566,7 @@ async function checkNetworkBoundaries() {
       pull: () => new Promise(() => {}),
       cancel: () => { serviceBodyCancelled = true; },
     });
-    const stalledService = new DesktopUpdateService({
+    const stalledService = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: path.join(root, "stalled-state.json"),
@@ -595,7 +604,7 @@ async function checkNetworkBoundaries() {
     });
     let downloadFetches = 0;
     let opened = 0;
-    const retryService = new DesktopUpdateService({
+    const retryService = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: retryStatePath,
@@ -620,7 +629,7 @@ async function checkNetworkBoundaries() {
     assert.equal(downloadFetches, 2);
     assert.equal(opened, 1);
 
-    const cancelService = new DesktopUpdateService({
+    const cancelService = new UpdatesByHand({
       currentVersion: "0.6.6",
       arch: "arm64",
       statePath: retryStatePath,
@@ -933,7 +942,7 @@ function githubStandIn({ release, manifest }, { api = 200, page = 302 } = {}) {
 }
 
 function serviceIn(directory, options) {
-  return new DesktopUpdateService({
+  return new UpdatesByHand({
     currentVersion: "1.0.0",
     arch: "x64",
     statePath: path.join(directory, `${Math.random()}.json`),
@@ -1190,6 +1199,34 @@ async function checkVersionStore(directory) {
   assert.equal(afterShell.status, "downloaded");
   assert.equal(applied, 1, "the shell is fetched instead of asking again");
   assert.deepEqual(opened, [target]);
+
+  // Where the system can ask for the password, the .deb goes in from here: no file to save, one click.
+  const installs = [];
+  let answer = "The password was not given, so nothing was installed.";
+  let restarts = 0;
+  const packaged = serviceIn(directory, {
+    platform: "linux", versionStore: true, readCurrentVersion: () => "1.0.0",
+    fetchImpl: async (requestUrl, options) => (requestUrl.endsWith(".deb") ? new Response(bytes) : standIn.fetchImpl(requestUrl, options)),
+    chooseSavePath: async () => assert.fail("nobody has to choose a file"),
+    openPath: async () => assert.fail("nobody has to open a file"),
+    applyVersionUpdate: async () => ({ ok: false, reason: "waiting_for_shell", detail: "release 1.1.0 needs a newer signed shell" }),
+    installPackage: async (file) => { installs.push(fs.readFileSync(file, "utf8")); return answer; },
+    relaunchApp: () => { restarts += 1; },
+  });
+  await packaged.check({ force: true });
+  assert.equal(packaged.getState().installsInPlace, true);
+  const held = await packaged.download();
+  assert.deepEqual([held.status, held.readyVersion, held.restart], ["ready", "1.1.0", "app"]);
+  const refused = await packaged.install();
+  assert.deepEqual([refused.status, refused.error, restarts], ["error", answer, 0]);
+  answer = null;
+  assert.equal((await packaged.download()).status, "ready", "what was downloaded is still there");
+  await packaged.install();
+  assert.deepEqual([installs, restarts], [["7 bytes", "7 bytes"], 1]);
+  await packaged.download();
+  fs.writeFileSync(path.join(directory, "updates", "OpenProgram-1.1.0-linux-amd64.deb"), "changed");
+  assert.match((await packaged.install()).error, /changed on disk/);
+  assert.equal(installs.length, 2, "a file that is not the release's is never installed");
 
   const failing = serviceIn(directory, {
     platform: "linux", versionStore: true, fetchImpl: githubStandIn(noShellFile).fetchImpl, readCurrentVersion: () => "1.0.0",
@@ -1468,7 +1505,7 @@ async function checkChannel(directory) {
   let outcome = { ok: true, outcome: "activated", detail: "done", applied: true };
   let applied = 0;
   const statePath = path.join(directory, "channel-state.json");
-  const make = (fetchImpl, options = {}) => new DesktopUpdateService({
+  const make = (fetchImpl, options = {}) => new UpdatesByHand({
     currentVersion: "1.0.0", arch: "x64", platform: "linux", statePath, now: () => 1_000,
     chooseSavePath: async () => null, openPath: async () => "", updateSourceKeys: [rawKey],
     versionStore: true, readCurrentVersion: () => "1.0.0", readRunningBuild: () => running,
@@ -1496,6 +1533,36 @@ async function checkChannel(directory) {
   assert.equal(done.status, "up-to-date");
   assert.equal(make(standIn(channel)).getState().status, "up-to-date");
   assert.equal((await make(standIn(channel)).check({ force: true })).status, "up-to-date", "the running sequence is current");
+
+  // An update whose checks after the switch took it back is offered again, for a click: it never installs itself twice.
+  {
+    const tries = { prepared: 0 };
+    let present = { sequence: 40, shell_compat: 1, shellCompat: { min: 1, max: 1 }, versions: ["old"] };
+    const options = {
+      statePath: path.join(directory, "returned-state.json"),
+      readRunningBuild: () => present,
+      applyVersionUpdate: async () => {
+        present = { ...present, sequence: 42, versions: ["old", "new"] };
+        return { ok: true, outcome: "activated", detail: "done", applied: true, result: { version: "new" } };
+      },
+    };
+    assert.equal((await (async () => {
+      const service = make(standIn(channel), options);
+      await service.check({ force: true });
+      return service.download();
+    })()).status, "up-to-date");
+    assert.equal((await make(standIn(channel), options).check({ force: true })).status, "up-to-date");
+    present = { ...present, sequence: 40, versions: ["old"] };
+    const service = make(standIn(channel), {
+      ...options,
+      prepareVersionUpdate: async () => { tries.prepared += 1; return { ok: true, outcome: "prepared", prepared: true, applied: false }; },
+    });
+    assert.equal((await service.check({ force: true })).status, "available");
+    await service.setAutoInstall("all");
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.deepEqual([service.getState().status, tries.prepared], ["available", 0]);
+    service.dispose();
+  }
 
   // Preview reads latest.json, which names every publish, and passes its channel to the updater.
   {
@@ -2042,7 +2109,7 @@ async function checkChromiumRequest() {
   // Through the service, a proxy that refuses the connection is a network error.
   const statePath = path.join(os.tmpdir(), `openprogram-proxy-${process.pid}.json`);
   try {
-    const state = await new DesktopUpdateService({
+    const state = await new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "x64",
       platform: "linux",
@@ -2096,7 +2163,7 @@ async function checkNonBlockingAndRunningBuildCache() {
     // runCheck emits "checking" synchronously before async state persistence and network fetch.
     const events = [];
     const statePath = path.join(root, "update-state.json");
-    const service = new DesktopUpdateService({
+    const service = new UpdatesByHand({
       currentVersion: "1.11.0",
       arch: "arm64",
       platform: "darwin",
@@ -2155,39 +2222,14 @@ async function checkSeamlessAndIdleUpdates() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openprogram-seamless-"));
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
-    // 1. inspectVersionSwitch across same, Python-only, Web-changed, Desktop-changed, and disconnected chains.
-    const vShell = "20261210T000000Z-000000000001";
     const vPyOnly = "20261210T010000Z-000000000002";
     const vWeb = "20261210T020000Z-000000000003";
     const vDesktopMid = "20261210T030000Z-000000000004";
-    const vAfterDesktop = "20261210T040000Z-000000000005";
-    const vOrphan = "20261210T050000Z-000000000006";
-    const writeManifest = (id, data) => {
-      const dir = path.join(root, "versions", id);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "version.json"), JSON.stringify({ id, ...data }));
-    };
-    writeManifest(vShell, { commit: "1".repeat(40), frontend_sha: "fe-a", components: ["python"], parent: null });
-    writeManifest(vPyOnly, { commit: "2".repeat(40), frontend_sha: "fe-a", components: ["python", "docs"], parent: vShell });
-    writeManifest(vWeb, { commit: "3".repeat(40), frontend_sha: "fe-b", components: ["web", "python"], parent: vPyOnly });
-    writeManifest(vDesktopMid, { commit: "4".repeat(40), frontend_sha: "fe-b", components: ["desktop", "python"], parent: vWeb });
-    writeManifest(vAfterDesktop, { commit: "5".repeat(40), frontend_sha: "fe-b", components: ["python"], parent: vDesktopMid });
-    writeManifest(vOrphan, { commit: "6".repeat(40), frontend_sha: "fe-a", components: ["python"], parent: "20261209T000000Z-999999999999" });
-
-    fs.writeFileSync(path.join(root, "current"), `version=${vShell}\n`);
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vShell), { relaunchDesktop: false, reloadWeb: false });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vPyOnly), { relaunchDesktop: false, reloadWeb: false });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vWeb), { relaunchDesktop: false, reloadWeb: true });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vDesktopMid), { relaunchDesktop: true, reloadWeb: true });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vAfterDesktop), { relaunchDesktop: true, reloadWeb: true });
-    // After hot-switching current -> vWeb (still on vShell Electron process), vAfterDesktop sees web unchanged if compared from vWeb,
-    // wait: vAfterDesktop has desktop in ancestor vDesktopMid -> still relaunchDesktop: true.
-    fs.writeFileSync(path.join(root, "current"), `version=${vWeb}\n`);
-    const vPyAfterWeb = "20261210T060000Z-000000000007";
-    writeManifest(vPyAfterWeb, { commit: "7".repeat(40), frontend_sha: "fe-b", components: ["python"], parent: vWeb });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vPyAfterWeb), { relaunchDesktop: false, reloadWeb: false });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, vOrphan), { relaunchDesktop: true, reloadWeb: true });
-    assert.deepEqual(inspectVersionSwitch(root, vShell, "missing-id"), { relaunchDesktop: true, reloadWeb: true });
+    // What the updater says about each, from comparing its files (versions/impact.py).
+    const WORKER = { restarts_app: false, restarts_worker: true, small: true };
+    const PAGES = { restarts_app: false, restarts_worker: false, small: true };
+    const CORE = { restarts_app: false, restarts_worker: true, small: false };
+    const APP = { restarts_app: true, restarts_worker: true, small: false };
 
     // Helper channel envelope factory.
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -2218,8 +2260,7 @@ async function checkSeamlessAndIdleUpdates() {
     let currentVer = "1.0.0";
     let relaunches = 0;
     let pictures = 0;
-    let switchPlan = { relaunchDesktop: false, reloadWeb: false };
-    const hotService = new DesktopUpdateService({
+    const hotService = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2229,14 +2270,13 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => currentVer,
       readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly, impact: WORKER },
       }),
       applyVersionUpdate: async () => {
         currentVer = "1.0.1";
-        return { ok: true, outcome: "activated", applied: true, result: { version: vPyOnly } };
+        return { ok: true, outcome: "activated", applied: true, result: { version: vPyOnly, impact: WORKER } };
       },
-      inspectVersionSwitch: () => switchPlan,
-      onHotSwitch: async (info) => { hotCalls.push(info); },
+      onHotSwitch: async () => { hotCalls.push(1); },
       pictureWindow: async () => { pictures += 1; },
       relaunchApp: () => { relaunches += 1; },
       fetchImpl: makeChannelFetch(11, "1.0.1"),
@@ -2247,17 +2287,17 @@ async function checkSeamlessAndIdleUpdates() {
     const prepPy = await hotService.download();
     assert.equal(prepPy.status, "ready");
     assert.equal(prepPy.requiresRestart, false);
+    assert.equal(prepPy.restart, "worker");
     const afterHot = await hotService.install();
     assert.equal(relaunches, 0, "Python-only switch skips Electron relaunch");
     assert.equal(pictures, 0, "Python-only switch skips window screenshot");
-    assert.deepEqual(hotCalls, [{ versionId: vPyOnly, reloadWeb: false }]);
+    assert.deepEqual(hotCalls, [1]);
     assert.equal(afterHot.currentVersion, "1.0.1");
     hotService.dispose();
 
-    // Web-change hot switch requests reloadWeb: true and still avoids relaunchApp.
-    switchPlan = { relaunchDesktop: false, reloadWeb: true };
+    // Only pages changed: nothing starts again, also when the switch is asked for by hand.
     hotCalls.length = 0;
-    const webService = new DesktopUpdateService({
+    const webService = new UpdatesByHand({
       currentVersion: "1.0.1",
       arch: "arm64",
       platform: "darwin",
@@ -2267,11 +2307,10 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => "1.0.2",
       readRunningBuild: () => ({ sequence: 11, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vWeb },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vWeb, impact: PAGES },
       }),
-      applyVersionUpdate: async () => ({ ok: true, outcome: "activated", applied: true, result: { version: vWeb } }),
-      inspectVersionSwitch: () => switchPlan,
-      onHotSwitch: async (info) => { hotCalls.push(info); },
+      applyVersionUpdate: async () => ({ ok: true, outcome: "activated", applied: true, result: { version: vWeb, impact: PAGES } }),
+      onHotSwitch: async () => { hotCalls.push(1); },
       pictureWindow: async () => { pictures += 1; },
       relaunchApp: () => { relaunches += 1; },
       fetchImpl: makeChannelFetch(12, "1.0.2"),
@@ -2283,13 +2322,12 @@ async function checkSeamlessAndIdleUpdates() {
     await webService.install();
     assert.equal(relaunches, 0);
     assert.equal(pictures, 0);
-    assert.deepEqual(hotCalls, [{ versionId: vWeb, reloadWeb: true }]);
+    assert.deepEqual(hotCalls, [1]);
     webService.dispose();
 
     // Desktop change falls back to pictureWindow + relaunchApp.
-    switchPlan = { relaunchDesktop: true, reloadWeb: true };
     hotCalls.length = 0;
-    const deskService = new DesktopUpdateService({
+    const deskService = new UpdatesByHand({
       currentVersion: "1.0.2",
       arch: "arm64",
       platform: "darwin",
@@ -2299,11 +2337,10 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => "1.0.3",
       readRunningBuild: () => ({ sequence: 12, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vDesktopMid },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vDesktopMid, impact: APP },
       }),
-      applyVersionUpdate: async () => ({ ok: true, outcome: "activated", applied: true, result: { version: vDesktopMid } }),
-      inspectVersionSwitch: () => switchPlan,
-      onHotSwitch: async (info) => { hotCalls.push(info); },
+      applyVersionUpdate: async () => ({ ok: true, outcome: "activated", applied: true, result: { version: vDesktopMid, impact: APP } }),
+      onHotSwitch: async () => { hotCalls.push(1); },
       pictureWindow: async () => { pictures += 1; },
       relaunchApp: () => { relaunches += 1; },
       fetchImpl: makeChannelFetch(13, "1.0.3"),
@@ -2323,7 +2360,7 @@ async function checkSeamlessAndIdleUpdates() {
     let rendererBusy = true;
     let workerIdle = false;
     let idleInstalls = 0;
-    const idleService = new DesktopUpdateService({
+    const idleService = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2333,13 +2370,12 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => "1.0.1",
       readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly, impact: WORKER },
       }),
       applyVersionUpdate: async () => {
         idleInstalls += 1;
-        return { ok: true, outcome: "activated", applied: true, result: { version: vPyOnly } };
+        return { ok: true, outcome: "activated", applied: true, result: { version: vPyOnly, impact: WORKER } };
       },
-      inspectVersionSwitch: () => ({ relaunchDesktop: false, reloadWeb: false }),
       onHotSwitch: async () => {},
       isBusy: () => rendererBusy,
       checkWorkerIdle: async () => workerIdle,
@@ -2383,7 +2419,7 @@ async function checkSeamlessAndIdleUpdates() {
 
     // cancelScheduledInstall stops a queued update and setUpdateChannel clears it.
     let cancelInstalls = 0;
-    const cancelService = new DesktopUpdateService({
+    const cancelService = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2393,10 +2429,9 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => "1.0.1",
       readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly, impact: WORKER },
       }),
       applyVersionUpdate: async () => { cancelInstalls += 1; return { ok: true, outcome: "activated", applied: true }; },
-      inspectVersionSwitch: () => ({ relaunchDesktop: false, reloadWeb: false }),
       onHotSwitch: async () => {},
       isBusy: () => true,
       checkWorkerIdle: async () => true,
@@ -2416,38 +2451,77 @@ async function checkSeamlessAndIdleUpdates() {
     assert.equal(cancelInstalls, 0);
     cancelService.dispose();
 
-    // 4. setAutoApplyWhenIdle persists and automatically downloads + installs when idle.
-    let autoApplied = 0;
-    const autoStatePath = path.join(root, "auto-state.json");
-    const autoService = new DesktopUpdateService({
-      currentVersion: "1.0.0",
-      arch: "arm64",
-      platform: "darwin",
-      statePath: autoStatePath,
-      updateSourceKeys: [rawKey],
-      versionStore: true,
-      readCurrentVersion: () => "1.0.1",
-      readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
-      prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
-      }),
-      applyVersionUpdate: async () => { autoApplied += 1; return { ok: true, outcome: "activated", applied: true }; },
-      inspectVersionSwitch: () => ({ relaunchDesktop: false, reloadWeb: false }),
-      onHotSwitch: async () => {},
-      isBusy: () => false,
-      checkWorkerIdle: async () => true,
-      idleGraceMs: 20,
-      idlePollMs: 20,
-      fetchImpl: makeChannelFetch(11, "1.0.1"),
-      chooseSavePath: async () => null,
-      openPath: async () => "",
-    });
-    autoService.setAutoApplyWhenIdle(true);
-    assert.equal(readStateFile(autoStatePath).autoApplyWhenIdle, true);
-    await autoService.check();
-    await wait(100);
-    assert.equal(autoApplied, 1, "autoApplyWhenIdle downloads and installs automatically when idle");
-    autoService.dispose();
+    // 4. What installs itself, and when: small updates by default, the rest by choice.
+    const automatic = async (name, { impact, untested, mode, sinceInput = () => 3600, working = false, prepare, state } = {}) => {
+      const statePath = path.join(root, `auto-${name}.json`);
+      if (state) saveStateFileAtomic(statePath, { schema: 1, ...state });
+      const seen = { installs: 0, prepares: 0, states: [], statePath };
+      let version = "1.0.0";
+      seen.service = new DesktopUpdateService({
+        currentVersion: "1.0.0", arch: "arm64", platform: "darwin", statePath, updateSourceKeys: [rawKey], versionStore: true,
+        readCurrentVersion: () => version,
+        readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
+        prepareVersionUpdate: prepare || (async () => {
+          seen.prepares += 1;
+          return { ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly, impact, untested } };
+        }),
+        applyVersionUpdate: async () => {
+          seen.installs += 1;
+          version = "1.0.1";
+          return { ok: true, outcome: "activated", applied: true, result: { version: vPyOnly, impact } };
+        },
+        onHotSwitch: async () => {}, relaunchApp: () => { seen.relaunched = true; },
+        isBusy: () => working, checkWorkerIdle: async () => !working, secondsSinceInput: sinceInput,
+        idleGraceMs: 10, idlePollMs: 10, emit: (next) => seen.states.push(next),
+        fetchImpl: makeChannelFetch(11, "1.0.1"), chooseSavePath: async () => null, openPath: async () => "",
+      });
+      if (mode) seen.service.setAutoInstall(mode);
+      await seen.service.check();
+      await wait(80);
+      return seen;
+    };
+    const shown = (seen) => seen.states.filter((next) => !next.quiet && ["downloading", "ready", "installing"].includes(next.status));
+    let seen = await automatic("pages", { impact: PAGES, sinceInput: () => 0, working: true });
+    assert.equal(seen.installs, 1, "new pages go in while the computer is used and a task runs");
+    assert.deepEqual(shown(seen).filter((next) => next.status !== "installing"), [], "and nothing asks for attention");
+    seen.service.dispose();
+    let idleSeconds = 5;
+    seen = await automatic("worker", { impact: WORKER, sinceInput: () => idleSeconds });
+    assert.equal(seen.installs, 0, "a worker restart waits until nobody touches the computer");
+    idleSeconds = 61;
+    await wait(80);
+    assert.equal(seen.installs, 1);
+    seen.service.dispose();
+    for (const [name, impact] of [["core", CORE], ["app", APP], ["unknown", undefined]]) {
+      seen = await automatic(name, { impact });
+      assert.equal(seen.prepares, 1, "it is downloaded and tried already");
+      assert.equal(seen.installs, 0, `${name}: the owner chooses the moment`);
+      assert.equal(seen.service.getState().status, "ready");
+      assert.equal(seen.service.getState().quiet, false, "and is told that it is ready");
+      seen.service.setAutoInstall("all");
+      await wait(80);
+      assert.equal(seen.installs, 1, `${name}: unless they chose all updates`);
+      assert.equal(Boolean(seen.relaunched), name !== "core");
+      seen.service.dispose();
+    }
+    seen = await automatic("off", { impact: PAGES, mode: "off" });
+    assert.deepEqual([seen.prepares, seen.installs, seen.service.getState().status], [0, 0, "available"]);
+    assert.equal(readStateFile(seen.statePath).autoInstall, "off");
+    assert.throws(() => seen.service.setAutoInstall("sometimes"));
+    seen.service.dispose();
+    seen = await automatic("earlier-switch", { impact: CORE, state: { autoApplyWhenIdle: true } });
+    assert.equal(seen.installs, 1, "the switch an earlier App had for all updates keeps its meaning");
+    seen.service.dispose();
+    // One that fails without being asked for is offered for a click, once, instead of failing every hour.
+    let tries = 0;
+    seen = await automatic("fails", { prepare: async () => { tries += 1; return { ok: false, detail: "the trial failed" }; } });
+    assert.deepEqual([tries, seen.service.getState().status, seen.service.getState().error], [1, "available", null]);
+    await seen.service.check();
+    await wait(40);
+    assert.equal(tries, 1);
+    assert.equal((await seen.service.download()).status, "error", "a click says what went wrong");
+    assert.equal(tries, 2);
+    seen.service.dispose();
 
     // 5. Channel switching mid-check and mid-download discards stale results cleanly.
     const sealPayload = (payload) => {
@@ -2469,7 +2543,7 @@ async function checkSeamlessAndIdleUpdates() {
     };
     let releaseStableCheck;
     const stableCheckGate = new Promise((resolve) => { releaseStableCheck = resolve; });
-    const midCheckSvc = new DesktopUpdateService({
+    const midCheckSvc = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2506,7 +2580,7 @@ async function checkSeamlessAndIdleUpdates() {
     let releaseStableDl;
     const stableDlGate = new Promise((resolve) => { releaseStableDl = resolve; });
     const dlChannels = [];
-    const midDlSvc = new DesktopUpdateService({
+    const midDlSvc = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2550,7 +2624,7 @@ async function checkSeamlessAndIdleUpdates() {
 
     // 6. needNewShell on non-writable Windows (canReplace=false, channel.json asset=null) falls back to installer.
     const winRelease = releaseWith("1.0.2", ["OpenProgram-1.0.2-win-x64.exe"]);
-    const nonWritableWin = new DesktopUpdateService({
+    const nonWritableWin = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "x64",
       platform: "win32",
@@ -2585,7 +2659,7 @@ async function checkSeamlessAndIdleUpdates() {
     let releaseIdleCheck;
     const idleCheckGate = new Promise((resolve) => { releaseIdleCheck = resolve; });
     let disposedInstalls = 0;
-    const disposedSvc = new DesktopUpdateService({
+    const disposedSvc = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2595,7 +2669,7 @@ async function checkSeamlessAndIdleUpdates() {
       readCurrentVersion: () => "1.0.0",
       readRunningBuild: () => ({ sequence: 10, shell_compat: 1, shellCompat: { min: 1, max: 2 } }),
       prepareVersionUpdate: async () => ({
-        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly },
+        ok: true, outcome: "prepared", prepared: true, applied: false, result: { version: vPyOnly, impact: WORKER },
       }),
       applyVersionUpdate: async () => { disposedInstalls += 1; return { ok: true, applied: true }; },
       isBusy: () => false,
@@ -2616,7 +2690,7 @@ async function checkSeamlessAndIdleUpdates() {
     assert.equal(disposedInstalls, 0, "dispose() prevents in-flight checkWorkerIdle from triggering install()");
 
     // 8. HTTP 403/429 error from fullUpdate/layer classifies as rate-limited, not network.
-    const rateLimitedSvc = new DesktopUpdateService({
+    const rateLimitedSvc = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",
@@ -2658,7 +2732,7 @@ async function checkSeamlessAndIdleUpdates() {
     };
     const key = `1.1.0#${relMeta.sequence}`;
     const seenApply = [];
-    const swapSvc = new DesktopUpdateService({
+    const swapSvc = new UpdatesByHand({
       currentVersion: "1.0.0",
       arch: "arm64",
       platform: "darwin",

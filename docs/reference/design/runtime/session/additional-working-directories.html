@@ -9,6 +9,8 @@
 <tr><th scope="row">Conversation storage</th><td><code translate="no">projects/&lt;id&gt;/chats/</code></td><td>Unchanged</td></tr>
 <tr><th scope="row">acceptEdits fence allowlist</th><td>Yes</td><td>Added</td></tr>
 <tr><th scope="row">Told to the model</th><td>Working directory</td><td>“Also writable: /a, /b”</td></tr>
+<tr><th scope="row"><a href="../../ui/workspace/review-pane.html#working-folders">Review</a>, Unstaged and Staged</th><td>Yes</td><td>Yes, opened from its own Git chip</td></tr>
+<tr><th scope="row"><a href="../../ui/chat/chat-attachments.html#now-parts">Files</a></th><td>Shown, and sent by <code translate="no">send_file</code></td><td>Shown</td></tr>
 <tr><th scope="row">Stored in</th><td>Project binding</td><td><code translate="no">SessionRunConfig</code>, session metadata</td></tr>
 <tr><th scope="row">Change mid-session</th><td>Frozen on the first turn; <a href="operations.html#main-project-binding">move or repair only</a></td><td>Any time, from the next turn</td></tr>
 </tbody>
@@ -31,7 +33,7 @@
 <thead><tr><th scope="col">Stage</th><th scope="col">Code</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Pick</th><td><code translate="no">WorkingDirChips</code>, <code translate="no">POST /api/pick-folder</code></td><td>Recent projects, or “Choose folder…” in the native picker</td></tr>
-<tr><th scope="row">Send</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>Whole list. A draft has no id yet, so the list rides on its first <code translate="no">chat</code> frame</td></tr>
+<tr><th scope="row">Send</th><td><code translate="no">set_working_dirs {session_id, dirs}</code></td><td>Whole list. A draft has no id yet, so the list rides on its first <code translate="no">chat</code> frame. A <code translate="no">chat</code> frame sets the list only for a caller who may use <code translate="no">set_working_dirs</code>; from anyone else it is ignored and the message still runs</td></tr>
 <tr><th scope="row">Validate and save</th><td><code translate="no">handle_set_working_dirs</code> in <code translate="no">websocket_actions/session/run_config.py</code></td><td>Each <code translate="no">expanduser()</code> must be a directory; one bad entry rejects the frame with a reason. Stores the expanded path, not the realpath. Broadcasts <code translate="no">working_dirs</code></td></tr>
 <tr><th scope="row">Persist</th><td><code translate="no">save_session_run_config</code></td><td><code translate="no">None</code> leaves the list unchanged, so a chat frame never clears it</td></tr>
 <tr><th scope="row">Reload</th><td><code translate="no">session_loaded.data.settings</code></td><td>Restores the list after a refresh or client switch</td></tr>
@@ -55,7 +57,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Because</th></tr></thead>
 <tbody>
-<tr><th scope="row">Only the fence and the prompt</th><td>Wiring into cwd or storage breaks the table above</td></tr>
+<tr><th scope="row">Never the cwd or the storage</th><td>Both belong to the main directory; everything else in the table above reads the list</td></tr>
 <tr><th scope="row">Fence and prompt cwd share <code translate="no">current_worktree_path()</code></th><td>Otherwise the model thinks it can write, the fence blocks, and approvals loop</td></tr>
 <tr><th scope="row">Whole-list replacement</th><td>Idempotent; no “already added” cases and no partial write</td></tr>
 <tr><th scope="row">Schemaless session metadata</th><td>Old sessions read an empty list, no migration</td></tr>
@@ -71,8 +73,10 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_config.py</code></th><td>Round trip, “None leaves it unchanged”, <code translate="no">_as_str_list</code> sanitizing</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/security/test_permission_rules.py</code></th><td><code translate="no">_path_is_safe</code>: inside, outside, and inside the ContextVar cwd</td></tr>
+<tr><th scope="row"><code translate="no">tests/unit/webui/chat/test_chat_settings_permission.py</code></th><td>A message cannot change the list, the permission mode or Sandbox for a caller without the right to</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/webui/chat/test_ws_working_dirs.py</code></th><td>Valid write and broadcast, whole-frame rejection, <code translate="no">session_loaded</code> round trip</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_main_workdir.py</code></th><td>Freeze, missing-directory resolution, relocate node, and editing additional directories after the freeze</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/webui/files/test_turn_files_ws.py</code>, <code translate="no">tests/unit/attachments/test_chat_attachments_two_way.py</code></th><td>Review of an additional directory, and its files shown to that session alone</td></tr>
 </tbody>
 </table>
 </details>

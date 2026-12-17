@@ -382,6 +382,15 @@ test("native transfer preserves launcher, file view and isolated application his
   assert.throws(() => transfer({...source, pageHistory:{entries:[{...source}],index:0}}), /Nested page history/);
 });
 
+test("a Review tab moved to another window keeps what it was opened for", async () => {
+  const { createRequire } = await import("node:module");
+  const { validateTransferPayload } = createRequire(import.meta.url)("../../../desktop/main/web-views/tab-transfer-validation.js");
+  const opened = { reviewSessionId: "A", reviewMsgId: "m1", reviewScope: "unstaged", reviewPath: "/library/a.ts", reviewFolder: "/library" };
+  const tab = { id: "r:A:m1", kind: "builtin", title: "", page: "review", ...opened };
+  const [moved] = validateTransferPayload({ id: "main" }, { tabs: [tab], source: { kind: "tab" }, chats: [] }).payload.tabs;
+  assert.deepEqual(Object.fromEntries(Object.keys(opened).map((field) => [field, moved[field]])), opened);
+});
+
 test("passive sidebar file-tree seeding does not replace a session or its history", () => {
   reset(); state().openNewTabPage(); state().openSessionTab("sidebar-owner", "Owner");
   const before = structuredClone(active());

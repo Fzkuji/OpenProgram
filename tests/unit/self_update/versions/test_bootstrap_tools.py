@@ -213,3 +213,23 @@ def test_taking_back_a_refused_start_removes_only_that_one(layout):
     layout.attempts("v-a").write_text("100\n200\n300\n")
     store.forget_last_attempt(layout, "v-a")
     assert layout.attempts("v-a").read_text().split() == ["100", "200"]
+
+
+def test_a_damaged_pointer_that_never_moved_is_rebuilt_where_it_is_read(layout, monkeypatch):
+    """A new installation has no ``current.prev``; pressing Update must still work."""
+    make_version(layout, "20260101T000000Z-aaaaaaaaaaaa")
+    make_version(layout, "20260201T000000Z-bbbbbbbbbbbb")
+    point_at(layout, "20260201T000000Z-bbbbbbbbbbbb")
+    layout.previous_pointer.unlink(missing_ok=True)
+    layout.pointer.write_bytes(b"\x00\x00")
+    monkeypatch.setenv("PATH", "")  # No Git: there is no history here to ask.
+    assert pointer.read_or_recover(layout).version == "20260201T000000Z-bbbbbbbbbbbb"
+
+
+def test_rebuild_leaves_a_pointer_another_process_already_repaired(layout, monkeypatch):
+    make_version(layout, "20260101T000000Z-aaaaaaaaaaaa")
+    make_version(layout, "20260201T000000Z-bbbbbbbbbbbb")
+    point_at(layout, "20260101T000000Z-aaaaaaaaaaaa")
+    monkeypatch.setattr(versions_tool, "_git", lambda _root: None)
+    assert versions_tool.main(["--root", str(layout.root), "rebuild-pointer"]) == 0
+    assert pointer.read(layout).version == "20260101T000000Z-aaaaaaaaaaaa"

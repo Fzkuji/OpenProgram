@@ -218,6 +218,20 @@
 </tbody>
 </table>
 
+<h3 id="stop-program">Stopping a Program</h3>
+
+<p>A Program runs in a process of its own (<code translate="no">conversation/process_runner.py</code>), because code in the middle of a long computation looks at no signal.</p>
+
+<table class="stack">
+<thead><tr><th scope="col">Step</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><th scope="row">The stop arrives</th><td>The Worker tells the process at once. Inside, it is the Program's own stop: no further model request or tool call starts, and a command being waited for is stopped. <code translate="no">check_cancelled()</code> in the Program's code raises.</td></tr>
+<tr><th scope="row">Two seconds later</th><td>A process still at work, in the middle of a model's answer for instance, is killed with its process group.</td></tr>
+<tr><th scope="row">Which process</th><td>Stopping the turn ends every process it has. A call given up alone (its time is over, or the code that made it has ended) ends only its own.</td></tr>
+<tr><th scope="row">What the process left open</th><td>The Worker closes the records: <code translate="no">cancelled</code> after a stop, <code translate="no">error</code> for a process that died by itself. An end already on record stays.</td></tr>
+</tbody>
+</table>
+
 <h3 id="stop-why">Why this design</h3>
 <table class="stack">
 <thead><tr><th scope="col">Topic</th><th scope="col">Why</th></tr></thead>

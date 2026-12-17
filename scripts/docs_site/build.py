@@ -9,6 +9,7 @@ Run:  python -m scripts.docs_site.build
 
 from __future__ import annotations
 
+import hashlib
 import html as _html
 import json
 import os
@@ -64,6 +65,13 @@ def _public_url(path: str = "") -> str:
 
 def _public_docs_url(path: str = "") -> str:
     return _public_url("docs/" + path.lstrip("/"))
+
+
+def _write(path: Path, text: str) -> None:
+    """Write one text file of the site, with the same bytes on every platform."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
 
 _SLUG_DEDUP: dict[str, int] = {}
 
@@ -478,7 +486,7 @@ def render_tabbar(tabs, active_key: str, base: str) -> str:
 
 
 
-def render_nav(sections, current_out: Path, base: str, *, collapsible: bool = False) -> str:
+def render_nav(sections, current_out: Path | None, base: str, *, collapsible: bool = False) -> str:
     """Render product groups or native disclosures for the design catalog."""
     def navlink(p) -> str:
         href = base + str(p.out).replace("\\", "/")
@@ -530,6 +538,33 @@ def render_nav(sections, current_out: Path, base: str, *, collapsible: bool = Fa
             out.append(section_html(sec, sec.title.split(" · ")[-1], sec.title_zh.split(" · ")[-1]))
         out.append("</details>")
     return "\n".join(out)
+
+
+# ── what every page shares ──────────────────────────────────────────────────
+
+def shared_id(tabs) -> str:
+    """Name what every page of this build shares; all of them carry it.
+
+    site.js moves to another page by swapping that page's own parts and keeps
+    the rest: styles, scripts, header, sidebar. When the page it fetched has
+    another id, it loads that page in full instead of mixing two builds. The
+    id therefore covers what is kept: each tab's page without any text of its
+    own, and the files in assets/. A page's text is left out, so editing one
+    page changes no other.
+    """
+    digest = hashlib.sha256()
+    for tab in tabs:
+        shell = render_page(
+            title="", body_html="", toc_html="", base=DEPLOY_BASE,
+            nav_html=render_nav(tab.sections, None, DEPLOY_BASE, collapsible=tab.key == "design"),
+            tabbar_html=render_tabbar(tabs, "", DEPLOY_BASE),
+        )
+        digest.update(hashlib.sha256(shell.encode("utf-8")).digest())
+    assets = OUT_ROOT / "assets"
+    for path in sorted((p for p in assets.rglob("*") if p.is_file()), key=lambda p: p.parts):
+        digest.update(path.relative_to(assets).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()[:12]
 
 
 # ── format gate ─────────────────────────────────────────────────────────────
@@ -620,11 +655,11 @@ def _build_into_out_root() -> int:
 
     # assets
     out_assets = OUT_ROOT / "assets"
-    shutil.copytree(ASSETS_SRC, out_assets)
-    (out_assets / "pygments-light.css").write_text(
-        _pyg_css("default"), encoding="utf-8")
-    (out_assets / "pygments-dark.css").write_text(
-        _pyg_css("github-dark"), encoding="utf-8")
+    # A hidden file (.DS_Store) would change the id in every page.
+    shutil.copytree(ASSETS_SRC, out_assets, ignore=shutil.ignore_patterns(".*"))
+    _write(out_assets / "pygments-light.css", _pyg_css("default"))
+    _write(out_assets / "pygments-dark.css", _pyg_css("github-dark"))
+    build_id = shared_id(tabs)
 
     # copy image/static assets referenced by docs (svg/png/jpg/gif/webp/avif,
     # and the landing page's tour video), preserving their relative path so
@@ -681,9 +716,8 @@ def _build_into_out_root() -> int:
             else:
                 # The gate has already let only a declared prototype reach here.
                 raw_rel = p.out.with_suffix("").with_suffix(".raw.html")
-                raw_path = OUT_ROOT / raw_rel
-                raw_path.parent.mkdir(parents=True, exist_ok=True)
-                raw_path.write_text(add_raw_readability(relink_internal(html_text, p.out.parent)) + _ESC_FORWARD, encoding="utf-8")
+                _write(OUT_ROOT / raw_rel,
+                       add_raw_readability(relink_internal(html_text, p.out.parent)) + _ESC_FORWARD)
                 body = embed_html(DEPLOY_BASE + str(raw_rel).replace("\\", "/"))
                 toc = ""
 
@@ -691,16 +725,15 @@ def _build_into_out_root() -> int:
         nav_html = render_nav(tab.sections, p.out, base, collapsible=tab.key == "design")
         tabbar_html = render_tabbar(tabs, tab.key, base)
 
-        # breadcrumb + prev/next + last-updated
+        # breadcrumb + prev/next + the line site.js puts the page's date in
         chain = chain_of.get(p.out, [])
         breadcrumb = render_breadcrumb(chain, p.title, p.title_zh)
         i = idx_of.get(p.out)
         prev_p = seq[i - 1] if i and i > 0 else None
         next_p = seq[i + 1] if i is not None and i + 1 < len(seq) else None
         prevnext = render_prevnext(prev_p, next_p)
-        updated = git_mtime(p.src)
-        meta_html = (f'<div class="page-updated"><span data-i18n="updated">Last updated</span>'
-                     f' · {updated}</div>') if updated else ""
+        meta_html = (f'<div class="page-updated" data-page="{_html.escape(p.out.as_posix(), quote=True)}" hidden>'
+                     '<span data-i18n="updated">Last updated</span> · <time></time></div>')
 
         # bilingual: if a Chinese version exists, its URL lets the language
         # toggle jump straight to it (and vice-versa from the zh page).
@@ -727,15 +760,14 @@ def _build_into_out_root() -> int:
             alt_lang_canonical_url=zh_page_url,
             docs_root_url=_public_docs_url(),
             markdown_url=markdown_url, llms_url=llms_url,
-            article_class="doc" if document else "",
+            article_class="doc" if document else "", build_id=build_id,
         )
         out_path = OUT_ROOT / p.out
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(full, encoding="utf-8")
+        _write(out_path, full)
         if p.kind == "md":
             shutil.copy2(p.src, out_path.with_suffix(out_path.suffix + ".md"))
         elif document:
-            out_path.with_suffix(out_path.suffix + ".md").write_text(document.markdown, encoding="utf-8")
+            _write(out_path.with_suffix(out_path.suffix + ".md"), document.markdown)
         rendered += 1
 
         # Chinese version (same shell, Chinese body), if present.
@@ -757,9 +789,8 @@ def _build_into_out_root() -> int:
                 zh_toc = extract_toc(zh_body)
             else:
                 zh_raw_rel = p.zh_out.with_suffix(".raw.html")
-                zh_raw_path = OUT_ROOT / zh_raw_rel
-                zh_raw_path.parent.mkdir(parents=True, exist_ok=True)
-                zh_raw_path.write_text(add_raw_readability(relink_internal(zh_text, p.zh_out.parent)) + _ESC_FORWARD, encoding="utf-8")
+                _write(OUT_ROOT / zh_raw_rel,
+                       add_raw_readability(relink_internal(zh_text, p.zh_out.parent)) + _ESC_FORWARD)
                 zh_body = embed_html(DEPLOY_BASE + str(zh_raw_rel).replace("\\", "/"))
                 zh_toc = ""
             zh_back = DEPLOY_BASE + str(p.out).replace("\\", "/")
@@ -775,15 +806,14 @@ def _build_into_out_root() -> int:
                 docs_root_url=_public_docs_url(),
                 markdown_url=zh_page_url + ".md" if p.zh_src.suffix == ".md" or zh_document else "",
                 llms_url=llms_url,
-                article_class="doc" if zh_document else "",
+                article_class="doc" if zh_document else "", build_id=build_id,
             )
             zh_path = OUT_ROOT / p.zh_out
-            zh_path.parent.mkdir(parents=True, exist_ok=True)
-            zh_path.write_text(zh_full, encoding="utf-8")
+            _write(zh_path, zh_full)
             if p.zh_src.suffix == ".md":
                 shutil.copy2(p.zh_src, zh_path.with_suffix(zh_path.suffix + ".md"))
             elif zh_document:
-                zh_path.with_suffix(zh_path.suffix + ".md").write_text(zh_document.markdown, encoding="utf-8")
+                _write(zh_path.with_suffix(zh_path.suffix + ".md"), zh_document.markdown)
             rendered += 1
 
         search_records.append({
@@ -805,6 +835,7 @@ def _build_into_out_root() -> int:
             })
 
     searchmod.write_index(search_records, OUT_ROOT)
+    _write_page_dates(pages)
     _write_home(tabs)
     _copy_static_root()
     _write_sitemap()
@@ -838,15 +869,15 @@ def _write_redirects() -> None:
             raise ValueError(f"Missing documentation redirect target: {target}")
         url = DEPLOY_BASE + target
         escaped = _html.escape(url, quote=True)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(
+        _write(
+            output,
             '<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="robots" content="noindex">'
             f'<link rel="canonical" href="{escaped}">'
             '<title>Document moved</title>'
             f'<script src="{_html.escape(DEPLOY_BASE, quote=True)}assets/redirect.js"></script>'
             f'<p>This document has moved to <a href="{escaped}">its canonical page</a>.</p>'
-            '</html>', encoding="utf-8",
+            '</html>',
         )
 
 
@@ -870,7 +901,7 @@ def _copy_static_root() -> None:
             # Absolute links in these files carry the site address as a
             # placeholder, so it is written in one place only.
             text = path.read_text(encoding="utf-8")
-            dst.write_text(text.replace(SITE_URL_PLACEHOLDER, _public_url()), encoding="utf-8")
+            _write(dst, text.replace(SITE_URL_PLACEHOLDER, _public_url()))
         else:
             shutil.copy2(path, dst)
     shutil.copy2(REPO_ROOT / "apps" / "web" / "app" / "favicon.ico", OUT_ROOT / "favicon.ico")
@@ -878,7 +909,7 @@ def _copy_static_root() -> None:
     # root; the account's github.io address must not carry one.
     host = urlparse(SITE_URL).hostname or ""
     if not host.endswith(".github.io"):
-        (OUT_ROOT / "CNAME").write_text(host + "\n", encoding="utf-8")
+        _write(OUT_ROOT / "CNAME", host + "\n")
 
 
 SITE_URL_PLACEHOLDER = "{{SITE_URL}}"
@@ -896,7 +927,7 @@ def _write_sitemap() -> None:
         p.name for p in (DOCS_ROOT / "_static_root").glob("*") if p.is_file()
     }
     urls = []
-    for path in sorted(OUT_ROOT.rglob("*.html")):
+    for path in sorted(OUT_ROOT.rglob("*.html"), key=lambda path: path.parts):
         rel = path.relative_to(OUT_ROOT).as_posix()
         if rel.endswith(".raw.html") or rel in static_root:
             continue
@@ -917,12 +948,23 @@ def _write_sitemap() -> None:
 
     body = "\n".join(
         f"  <url><loc>{_html.escape(u)}</loc></url>" for u in urls)
-    (OUT_ROOT / "sitemap.xml").write_text(
+    _write(
+        OUT_ROOT / "sitemap.xml",
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         f"{body}\n</urlset>\n",
-        encoding="utf-8",
     )
+
+
+def _write_page_dates(pages) -> None:
+    """The date of each page's last commit, which site.js shows under the page.
+
+    A file of its own because the dates come from the Git history, not from
+    the page: an App's repository starts at the version that was installed,
+    so a build there dates the same unchanged pages differently.
+    """
+    dates = {p.out.as_posix(): date for p in pages if (date := git_mtime(p.src))}
+    _write(OUT_ROOT / "page-dates.json", json.dumps(dates, ensure_ascii=False, separators=(",", ":")))
 
 
 def _write_home(tabs) -> None:

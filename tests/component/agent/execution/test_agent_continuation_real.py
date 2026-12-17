@@ -1911,11 +1911,17 @@ def test_chat_function_continues_original_tool_call_with_selected_code(
             publish_pause=False,
             checkpoint_root=False,
         ):
-            token = call_state._current_tool_call_id.set(call_id)
+            # As for the tool of an Agent method: the method's node is the record of the call.
+            bound = [(variable, variable.set(value)) for variable, value in (
+                (call_state._current_tool_call_id, call_id),
+                (call_state._tool_call_identity_consumed, False),
+                (call_state._inside_tool_call_id, None),
+            )]
             try:
                 result = latest["function"](str(tmp_path))
             finally:
-                call_state._current_tool_call_id.reset(token)
+                for variable, token in bound:
+                    variable.reset(token)
         return AgentToolResult(content=[TextContent(text=result)])
 
     def factory(name):

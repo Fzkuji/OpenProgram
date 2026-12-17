@@ -227,9 +227,14 @@ class SubagentEnvelopeTracker:
         tool_name: str,
         *,
         canonical_name: str | None = None,
+        runs: str | None = None,
         is_known_read_only: bool = False,
     ) -> str | None:
-        """Return denial reason if *tool_name* (or resolved alias) is disallowed by this or any parent envelope."""
+        """Return denial reason if *tool_name* (or resolved alias) is disallowed by this or any parent envelope.
+
+        ``runs`` is the tool a call of this one runs (``program`` runs a Program): the call is
+        denied when either is, and allowed when either is on the allow list.
+        """
         names: list[str] = []
         raw_clean = str(tool_name or "").strip().lower()
         if raw_clean:
@@ -237,6 +242,9 @@ class SubagentEnvelopeTracker:
         can_clean = str(canonical_name or "").strip().lower()
         if can_clean and can_clean not in names:
             names.append(can_clean)
+        runs_clean = str(runs or "").strip().lower()
+        if runs_clean and runs_clean not in names:
+            names.append(runs_clean)
         if not names:
             return "empty tool name denied by subagent envelope"
 
@@ -256,6 +264,7 @@ class SubagentEnvelopeTracker:
             return self.parent.check_tool_allowed(
                 tool_name,
                 canonical_name=canonical_name,
+                runs=runs,
                 is_known_read_only=is_known_read_only,
             )
         return None

@@ -64,6 +64,12 @@ def test_collect_turns_walks_branch_and_attaches_calls(session):
     assert call["result"] == "tool output body"
 
 
+def test_collect_turns_leaves_out_what_ran_inside_a_call(session):
+    _append(session, "s1", "p1", role="tool", parent="n2", caller="n2", content="inner text",
+            function="report", within_tool_call_id="c1")
+    assert [call["name"] for call in collect_turns("s1", store=session)[1]["calls"]] == ["read_file"]
+
+
 def test_collect_turns_can_omit_tool_calls(session):
     turns = collect_turns("s1", include_tool_calls=False, store=session)
     assert all(t["calls"] == [] for t in turns)

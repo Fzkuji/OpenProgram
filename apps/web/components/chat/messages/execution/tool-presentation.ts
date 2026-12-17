@@ -240,6 +240,7 @@ export function presentTool(
         title: args.action === "input" ? text("Typed in terminal", "在终端输入") : text("Terminal", "终端"),
         target: firstLine(pick(args, "data", "action")) };
     case "execute_code":
+    case "ptc_execute":
       return { icon: "code-square", tone: "shell", title: text("Executed code", "执行代码"),
         target: pick(args, "language") ?? firstLine(pick(args, "code")) };
     case "edit":

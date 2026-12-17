@@ -106,7 +106,7 @@
 <tr><th scope="row">新 App</th><td>试运行之前，在 App 旁边的隐藏文件夹 <code translate="no">.&lt;App 名&gt;.update/</code> 里拼出新 App，和 App 在同一个盘，不管数据在哪个盘：重建链接，文件取自对象库，或从运行中的 App 复制并校验哈希，Windows 卸载程序一并带上</td></tr>
 <tr><th scope="row">它的检查</th><td>macOS <code translate="no">codesign --verify --deep --strict</code>、运行中 App 的团队和版本；Windows 与运行中 App 主体相同的 Authenticode，未签名的 App 要求 <code translate="no">NotSigned</code>；Linux 是可执行的 ELF 文件。之后移到那里的 <code translate="no">staged/</code>，记入 <code translate="no">&lt;runtime&gt;/shell/staged.json</code>；失败不改动任何东西</td></tr>
 <tr><th scope="row">链接</th><td>按 tree 解析，指向 tree 之外的一律拒绝，只写一层的一部分时也一样</td></tr>
-<tr><th scope="row">构建</th><td>用这个提交和预构建的前端构建版本，不跑 Web 构建。<code translate="no">version.json</code> 记录 <code translate="no">official: {commit, sequence, code_layer}</code></td></tr>
+<tr><th scope="row">构建</th><td>用这个提交和预构建的前端构建版本，不跑 Web 构建。早先版本已有的内容<a href="../runtime/self-update.zh.html#sharing">不再占一份磁盘空间</a>。<code translate="no">version.json</code> 记录 <code translate="no">official: {commit, sequence, code_layer}</code></td></tr>
 <tr><th scope="row">收尾</th><td>重放、试运行、保留或切换、回滚，见下文。成功后清理当前各层不再用到的对象；外壳的文件不留作对象，只留它的 tree</td></tr>
 <tr><th scope="row">带新外壳重启</th><td>重启以更新会退出 App；一个脱离的脚本（<code translate="no">sh</code>，Windows 上是 PowerShell）等 App 退出，在同一个盘上换上新 App，再打开它：macOS 用 <code translate="no">RENAME_SWAP</code> 一步互换，其他情况两次改名（第二次失败就撤回第一次）</td></tr>
 <tr><th scope="row">调换之后</th><td>Windows 上把卸载项的 <code translate="no">DisplayVersion</code>（HKCU，按 <code translate="no">InstallLocation</code>）改成新版本，各自单独 try。留下写着更新键的 <code translate="no">shell/activate</code>；新 App 启动时切换到准备好的版本</td></tr>
@@ -123,23 +123,38 @@
 <tr><th scope="row">官方线</th><td>每接受一次更新，在 <code translate="no">refs/heads/release</code> 上加一个本地提交。不需要 GitHub 的历史：只需要新的官方提交，以及 <code translate="no">local</code> 上它不包含的提交</td></tr>
 <tr><th scope="row">重放</th><td>所有者的提交是 <code translate="no">release..local</code>。从旧到新在 <code translate="no">work/official-&lt;release&gt;</code> 里 cherry-pick。冲突的提交存到 <code translate="no">unreplayable/&lt;release&gt;/</code>，其余继续。release 已包含的提交跳过。候选基于官方版本构建，没动过的 Web 包直接克隆</td></tr>
 <tr><th scope="row">失败</th><td>构建或试运行失败时保存最新的提交并尝试其余的，最多重试 5 次，然后直接试未修改的官方版本。磁盘不足不丢弃提交。切换失败不重试</td></tr>
-<tr><th scope="row">先准备，重启时切换</th><td>App 的<strong>下载更新</strong>运行 <code translate="no">openprogram upgrade --prepare --json</code>。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code> 并记下目标，App 于是显示<strong>重启以更新</strong>，什么都不切换。检查从不下载，下载由用户发起。worker 启动、看门狗和队列都不会推进被保留的更新</td></tr>
+<tr><th scope="row">先准备，重启时切换</th><td>检查到新版本时，App 运行 <code translate="no">openprogram upgrade --prepare --json</code>；关闭了自动安装时，由<strong>下载更新</strong>运行。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code>，记下目标和<a href="#tiers">它会重启什么</a>；这时什么都还没切换。worker 启动、看门狗和队列都不会推进被保留的更新</td></tr>
 <tr><th scope="row">重启以更新</th><td>先给主窗口截图（<code translate="no">update-snapshot.jpg</code>），再运行 <code translate="no">upgrade --json</code>；新版本的 worker 一报出身份它就返回，App 随即重启，并显示截图直到新界面加载。探测、对话检查、观察期和提交在这次更新自己的控制器里继续，<code translate="no">upgrade</code> 放手时启动它；那里失败照<a href="../runtime/self-update.zh.html#activation">激活</a>回退，并把结果告诉所有者</td></tr>
 <tr><th scope="row">被保留的更新</th><td>对同一目标再次准备什么都不做；更新的目标会先取消保留的那个。下一次 <code translate="no">upgrade --json</code> 在保留的更新仍是应安装的版本时（离线也一样）切换到它（新 worker 应答后结果为 <code translate="no">activated</code>）；如果 <code translate="no">local</code> 在这之后移动过，就取消它，按常规方式安装。任何需要更新槽的其他更新（包括 <code translate="no">self_update</code> 工具）都会先取消它。<code translate="no">upgrade --check --json</code> 在 <code translate="no">prepared</code> 下列出它</td></tr>
 </tbody>
 </table>
 
+<h2 id="tiers">一次更新重启什么</h2>
+<p>更新程序逐个比较运行中的版本和准备好的版本的文件（<code translate="no">self_update/versions/impact.py</code>）。版本号和构建标记不算改动。由改动到的最深一层决定，试运行之后判断一次，切换时再判断一次。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">改动了什么</th><th scope="col">会发生什么</th><th scope="col">默认什么时候装</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">pages</code><span class="arg">网页、文档、终端界面</span></th><td>什么都不重启。运行中的 worker 跟随 <code translate="no">current</code>（<code translate="no">versions/takeover.py</code>），直接提供新文件；运行中的任务照常进行</td><td>立即，使用电脑时也装</td></tr>
+<tr><th scope="row"><code translate="no">outer</code><span class="arg"><code translate="no">programs</code>、<code translate="no">extensions</code>、<code translate="no">operations</code>、<code translate="no">interfaces</code></span></th><td>重启 worker；窗口不关，会自己重新连上</td><td>没有任务运行，且一分钟没人碰电脑时，自动装</td></tr>
+<tr><th scope="row"><code translate="no">core</code><span class="arg">其他各层、依赖、数据迁移</span></th><td>重启 worker；窗口不关</td><td>由所有者选：<strong>立即更新</strong>或<strong>任务结束后更新</strong></td></tr>
+<tr><th scope="row"><code translate="no">app</code><span class="arg">App 自己的代码或外壳</span></th><td>App 重启到新版本</td><td>由所有者选：<strong>重启以更新</strong></td></tr>
+</tbody>
+</table>
+<p>打开着的页面保持它加载时的版本，脚本也仍从那一版取。页面被隐藏，或 30 秒没有输入时，换成新版本；有正在输入的文字就一直等，正在看对话较早的部分则等 10 分钟。</p>
+<p>无法比较的版本按 <code translate="no">app</code> 处理。worker 20 秒内没有接管新页面时，就重启它。</p>
+
 <h2 id="never-stuck">更新器坏了也能更新</h2>
-<p>上面每一步都在被替换的那个版本里运行：它的 <code translate="no">main.js</code> 和它的 Python 更新程序。那一版的更新程序出错时，修好它的新版本就到不了，以前只能手动重装。下面三条路不靠它：</p>
+<p>上面每一步都在被替换的那个版本里运行：它的 <code translate="no">main.js</code> 和它的 Python 更新程序。那一版的更新程序出错时，修好它的新版本就到不了，以前只能手动重装。下面四条路不靠它：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">路</th><th scope="col">做什么</th><th scope="col">什么时候</th></tr></thead>
 <tbody>
 <tr><th scope="row">新版本自己切换</th><td><strong>重启以更新</strong>用准备好的那个版本的 Python 运行 <code translate="no">upgrade</code>；它没有给出结果时，才退回当前版本的</td><td>每次重启以更新</td></tr>
-<tr><th scope="row">外壳的 App 更新<span class="arg"><code translate="no">shell/full-update.js</code>、<code translate="no">shell/layer.js</code></span></th><td>随 App 安装，不属于任何版本。用自带的一份更新格式读 App 层，复用运行中 App 没变的文件、分块和 <code translate="no">objects/</code>，只下其余部分。在 App 旁边拼好，按版本更新程序的方式校验。macOS 用 <code translate="no">renamex_np</code> 的 <code translate="no">RENAME_SWAP</code> 一步互换，磁盘不支持时两次改名；Windows 和 AppImage 用改名。deb 没有层</td><td>只在点击时：版本的更新程序下载或切换失败时，同一个“下载”或“重启以更新”接着做；没有版本能启动时，恢复页提供“下载”。不在后台下载。“重启以更新”时换上</td></tr>
+<tr><th scope="row">外壳的代码更新<span class="arg"><code translate="no">shell/code-update.js</code>、<code translate="no">official/rescue.py</code></span></th><td>取来新版本自己的更新程序，用本机任何一个能运行它的 Python 运行：都启动不了时下载一份底座，修好仓库和指针，再安装新版本。没改动过的安装即使试运行过不了也能装上，旧版本留作回退</td><td>当前版本的更新程序没有给出结果，或没有版本能启动时</td></tr>
+<tr><th scope="row">外壳的 App 更新<span class="arg"><code translate="no">shell/full-update.js</code>、<code translate="no">shell/layer.js</code></span></th><td>随 App 安装，不属于任何版本。用自带的一份更新格式读 App 层，复用运行中 App 没变的文件、分块和 <code translate="no">objects/</code>，只下其余部分。在 App 旁边拼好，按版本更新程序的方式校验。macOS 用 <code translate="no">renamex_np</code> 的 <code translate="no">RENAME_SWAP</code> 一步互换，磁盘不支持时两次改名；Windows 和 AppImage 用改名。deb 没有层</td><td>代码这条路带不来新版本，或新版本需要更新的外壳时。没有版本能启动时，恢复页提供“下载”。“重启以更新”时换上</td></tr>
 <tr><th scope="row">新 App 带来新代码</th><td>启动时 App 自带的版本比 <code translate="no">current</code> 新，就用它自带的 <code translate="no">install_seed.py --adopt</code> 并入版本库：代码接到官方线上，你的提交留在 <code translate="no">local</code>，随下一次更新重放；再像恢复页那样移动 <code translate="no">current</code>，旧版本留作回退</td><td>每个自带版本一次。失败照常启动旧版本，6 小时后再试，最多 3 次</td></tr>
 </tbody>
 </table>
-<p class="note">手动装上更新的 App 走的也是第三条：装上就是新代码，对话、设置和保留的版本都不动。</p>
+<p class="note">手动装上更新的 App 走的也是最后一条：装上就是新代码，对话、设置和保留的版本都不动。</p>
 
 <h2 id="publisher">发布</h2>
 <p>代码不经过 GitHub Actions。<code translate="no">scripts/publishing/publish-github.sh</code> 把 <code translate="no">dev</code> 压成一个提交同步到 <code translate="no">main</code>（<a href="github-publishing.zh.html">GitHub 发布</a>），再运行 <code translate="no">scripts/release/publish-updates.py run</code>。</p>
@@ -153,6 +168,7 @@
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">publish-updates.py plan</code></th><td>说明发布某个提交会做什么；被拒绝时退出码为 3。<code translate="no">publish-github.sh</code> 在推送前运行它</td></tr>
+<tr><th scope="row"><code translate="no">update-gate.py run</code></th><td>用 <code translate="no">scripts/testing/update_drill.py</code> 把真实的安装更新到某个提交：从最近两个发行版出发、只换页面、改外层代码，以及演练能制造的每一种故障，例如更新程序损坏、Python 或版本库损坏、下载或切换被强行终止。没通过的代码，<code translate="no">publish-github.sh --tag</code> 拒绝发布</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py run</code></th><td>发布 <code translate="no">latest.json</code>；带 <code translate="no">--release vX.Y.Z</code> 时同时发布 <code translate="no">channel.json</code></td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py announce vX.Y.Z</code></th><td>在 <code translate="no">channel.json</code> 中宣布带安装包发布。若 Release 为草稿、含失败标记或带标签的 <code translate="no">release.yml</code> 运行未达到 <code translate="no">completed</code>/<code translate="no">success</code>，会被 <code translate="no">installer_release_problem</code> 拒绝（<code translate="no">--allow-partial</code> 可覆盖）；在所有运行时层与每个可自替换 App（<code translate="no">release-manifest.json</code>）的外壳层就绪并兼容新旧已宣布代码前也一律拒绝。缺少层的平台继续用安装包</td></tr>
 <tr><th scope="row"><code translate="no">publish-updates.py upload-runtime-layer</code></th><td>Release 工作流按平台执行的步骤：从 base 构建运行时层，上传它的包和 <code translate="no">runtime-&lt;platform&gt;-&lt;base&gt;.json</code>。不移动指针，不需要密钥</td></tr>
@@ -207,7 +223,7 @@
 <tr><th scope="row">App 更新放在外壳里</th><td>外壳不随版本替换。和 Chrome 的更新器（Omaha、Keystone）独立于浏览器本身一样，版本里的更新程序坏了，这条路不受影响</td></tr>
 <tr><th scope="row">由新代码切换和并入</th><td>修好的更新逻辑当场作用在带来它的那次更新上，而不是再下一次；1.6.3 的“does not answer”正是旧版本自己的检查拦住了修好它的更新</td></tr>
 <tr><th scope="row">绝不下载整个 App</th><td>没有哪个常规 App 更新时让用户重新下载整个 App。兜底读的是和其他更新相同的层，只花改动的部分：重签名的 1.5.1 App 实测 21 MB</td></tr>
-<tr><th scope="row">只在点击时下载</th><td>什么时候下载由用户决定，和版本更新一样。兜底只需要点了能用；它由外壳运行，任何版本下点都能用</td></tr>
+<tr><th scope="row">发布前用真实安装演练</th><td>更新程序一旦出错，用户就收不到它的修复。单元测试替换掉的，恰好是出过错的部分：试运行自己的沙箱、启动器、旧版本的 Python</td></tr>
 <tr><th scope="row">一步互换</th><td>两次改名之间注销或断电，App 就不见了，只能重装。<code translate="no">RENAME_SWAP</code> 让任何时刻都有一个完整的 App</td></tr>
 <tr><th scope="row">装上新 App 就跑新代码</th><td>和所有常规 App 一样。以前在已有版本库上装新 App 仍跑旧代码，重装也修不好</td></tr>
 <tr><th scope="row">App 作为一层，重启时调换</th><td>和 Chrome、Sparkle 增量更新对同一个包的做法一样：签好名的 App 是更新单位，运行中的 App 已有的文件直接复用，调换是 App 关闭时的改名。签名在拼好的副本上检查，拼装出错到不了用户手里</td></tr>
@@ -276,7 +292,7 @@
 <tr><th scope="row">macOS、Windows、AppImage</th><td>能替换自己的版本库 App 从外壳层取新外壳（<a href="#client">见上文</a>），不用安装包</td></tr>
 <tr><th scope="row">macOS，其他情况</th><td>没有版本库的 App、本地构建（没有团队）、被转移或只读的 App：<code translate="no">-mac-&lt;arch&gt;.dmg</code>，再回退到 <code translate="no">-unsigned.dmg</code>，保存到用户选择的位置</td></tr>
 <tr><th scope="row">Windows，其他情况</th><td>不能替换自己的 App：<code translate="no">OpenProgram-&lt;version&gt;-win-&lt;arch&gt;.exe</code>，未签名构建的 App 用 <code translate="no">-unsigned.exe</code>，下载、校验后打开给用户</td></tr>
-<tr><th scope="row">Linux deb</th><td>只在发行版需要更新的外壳时。App 装在 <code translate="no">/opt</code> 下，自己写不了，所以它不替换任何东西：<code translate="no">.deb</code> 保存到用户选择的位置，用系统的软件包安装器打开，由它询问管理员密码</td></tr>
+<tr><th scope="row">Linux deb</th><td>只在发行版需要更新的外壳时。App 装在 <code translate="no">/opt</code> 下，自己写不了。它下载并校验 <code translate="no">.deb</code>；<strong>重启以更新</strong>用 <code translate="no">pkexec</code> 安装，由系统弹出密码框（<code translate="no">main/self-update/package-install.js</code>）。没有 <code translate="no">pkexec</code> 时，文件保存到用户选择的位置并打开</td></tr>
 <tr><th scope="row">Linux AppImage，其他情况</th><td>所在文件夹不可写时：<code translate="no">.AppImage</code> 保存到用户选择的位置</td></tr>
 </tbody>
 </table>
@@ -290,7 +306,7 @@
 <tr><th scope="row">已是最新</th><td>版本相同或更低。不提供稳定版降级</td></tr>
 <tr><th scope="row">有更新</th><td>版本、日期、纯文本说明摘要。完整说明只打开固定的 GitHub Release 页</td></tr>
 <tr><th scope="row">下载中</th><td>字节数和百分比，最快 250 ms 发布一次，保证有最终状态</td></tr>
-<tr><th scope="row">已就绪</th><td>已准备好，由 <code translate="no">readyVersion</code> 标明并用 <code translate="no">requiresRestart</code> 标明是否需要重启 Electron。仅 Python 或 Web 改动时提供<strong>立即更新</strong>（忙碌时提供<strong>任务结束后更新</strong>）；<code translate="no">desktop</code> 或外壳改动时提供<strong>重启以更新</strong>与菜单项 <strong>Restart to Update to X</strong>。排队等待空闲时侧栏显示 <strong>Wait</strong>。</td></tr>
+<tr><th scope="row">已就绪</th><td>已准备好，由 <code translate="no">readyVersion</code> 标明并用 <code translate="no">restart</code> 标明<a href="#tiers">它会重启什么</a>。不用重启 App 时提供<strong>立即更新</strong>（忙碌时还有<strong>任务结束后更新</strong>），否则提供<strong>重启以更新</strong>，菜单里也有。排队等待空闲时侧栏显示 <strong>Wait</strong>。会自己安装的更新标为 <code translate="no">quiet</code>，侧栏不提示</td></tr>
 <tr><th scope="row">可重试错误</th><td>保留已验证的 release metadata，重试不需要重新检查。<code translate="no">errorKind</code> 为 <code translate="no">rate-limited</code>、<code translate="no">network</code> 或 <code translate="no">failed</code></td></tr>
 <tr><th scope="row">未发布</th><td>有更新的版本，但没有这台电脑的文件。当前 App 继续可用</td></tr>
 </tbody>
@@ -298,8 +314,8 @@
 <p class="note">普通 Web 显示 CLI 指令。</p>
 
 <h2>调度</h2>
-<p>自动检查负责发现更新；开启<strong>空闲时自动更新</strong>（<code translate="no">autoApplyWhenIdle</code>）或选择<strong>任务结束后更新</strong>（<code translate="no">installWhenIdle</code>）时，可原地替换的 App 会自动下载并准备新版本。</p>
-<p>排队的更新会在所有窗口报告无活跃任务 3 秒后，确认 <code translate="no">/api/diagnostics</code> 的 <code translate="no">active_work.running</code> 为 false 时自动应用。当 <code translate="no">desktop</code> 未改动且无暂存外壳时，worker 原地热切而不重启 Electron。开发模式不自动检查。</p>
+<p><strong>自动安装更新</strong>（<code translate="no">autoInstall</code>）决定发现的更新自己走到哪一步。默认的<strong>小更新</strong>会准备好每个新版本，并自动安装 <code translate="no">pages</code> 和 <code translate="no">outer</code> 两类。<strong>全部</strong>连其余的也装；需要重启 App 的，要等 10 分钟没有输入。<strong>关闭</strong>只提示有更新。</p>
+<p>会重启东西的安装，要等所有窗口报告无活跃任务满 3 秒，并且 <code translate="no">/api/diagnostics</code> 的 <code translate="no">active_work.running</code> 为 false。准备失败过或在这里被换回过的版本，不再自动尝试，但一直可以点击安装。开发模式不自动检查。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">下次检查</th></tr></thead>
 <tbody>
@@ -310,7 +326,7 @@
 </table>
 <details>
 <summary><code translate="no">update-state.json</code></summary>
-<p>Schema 1。保存 <code translate="no">automaticChecks</code>、<code translate="no">autoApplyWhenIdle</code>、<code translate="no">lastAttemptAt</code>、<code translate="no">lastSuccessAt</code> 和最新已校验的发行版元数据。用临时文件加重命名写入；POSIX 设置权限，Windows 继承用户目录 ACL。</p>
+<p>Schema 1。保存 <code translate="no">automaticChecks</code>、<code translate="no">autoInstall</code>、<code translate="no">lastAttemptAt</code>、<code translate="no">lastSuccessAt</code> 和最新已校验的发行版元数据。用临时文件加重命名写入；POSIX 设置权限，Windows 继承用户目录 ACL。</p>
 <p>无效 JSON、未知 schema、未来时间戳、版本或架构不符、发行版缺失，都会规范化后重写。写入失败不得留下隐藏的内存设置变更。</p>
 </details>
 
@@ -320,7 +336,7 @@
 <tbody>
 <tr><th scope="row">GitHub 响应</th><td>不可信。HTTPS、固定主机、最多 5 次重定向且每跳校验、大小上限、30 秒请求超时、60 秒下载空闲超时。要求 <code translate="no">draft === false</code>、<code translate="no">prerelease === false</code>、tag 为 <code translate="no">vX.Y.Z</code>、资产名和 manifest 基名唯一、GitHub 大小等于 manifest 字节数。</td></tr>
 <tr><th scope="row">网络路径</th><td>走 Chromium 网络栈，因此使用系统代理。API 返回 403、429、5xx 或无响应时，改用 <code translate="no">releases/latest</code> 重定向加 <code translate="no">release-manifest.json</code>。仍失败时，用可选的 <code translate="no">update-source.json</code>，只有带内置密钥的 Ed25519 签名才生效</td></tr>
-<tr><th scope="row">渲染进程 IPC</th><td>只暴露状态、检查、布尔设置（<code translate="no">automaticChecks</code>、<code translate="no">autoApplyWhenIdle</code>）、通道选择、下载、安装、空闲排队（<code translate="no">installWhenIdle</code>、<code translate="no">cancelScheduledInstall</code>）、打开发行版、订阅。不接受 URL、路径、哈希、仓库或命令。公开状态去掉资产名、URL 和 SHA-256。关窗口不中止任何操作</td></tr>
+<tr><th scope="row">渲染进程 IPC</th><td>只暴露状态、检查、设置 <code translate="no">automaticChecks</code> 和 <code translate="no">autoInstall</code>、通道选择、下载、安装、空闲排队（<code translate="no">installWhenIdle</code>、<code translate="no">cancelScheduledInstall</code>）、打开发行版、订阅。不接受 URL、路径、哈希、仓库或命令。公开状态去掉资产名、URL 和 SHA-256。关窗口不中止任何操作</td></tr>
 <tr><th scope="row">下载文件</th><td>随机排他临时文件，处理短写，任何不符都删除。CLI 在新版本目录校验并拒绝归档路径穿越。启动器失败保留旧 <code translate="no">current</code></td></tr>
 <tr><th scope="row">新的 App 外壳</th><td>它的文件在指针签名覆盖的层里按哈希命名。拼好的 App 还要先通过平台自己的检查才放进暂存：macOS 上 <code translate="no">codesign --verify --deep --strict</code> 和运行中 App 的团队，Windows 上与运行中 App 主体相同的 Authenticode。调换脚本只用 <code translate="no">staged.json</code> 里、位于 App 自己的 <code translate="no">.&lt;App 名&gt;.update/staged/</code> 下的路径</td></tr>
 <tr><th scope="row">已签名的 Windows 线</th><td>已签名的 App 只接受 Authenticode 签名有效、且发布者与自己相同的安装器：同一张证书，或续期后主体名相同。发布者取自 App 自身的文件。读取失败、超时或 App 的签名已损坏时，比较前会再读一次；仍然读不到发布者，就拒绝该安装器</td></tr>
@@ -368,6 +384,7 @@
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/settings/sections/general-section.tsx"><code translate="no">general-section.tsx</code></a></th><td>设置页状态和 Web 回退</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/apps/web/components/sidebar/update-badge.tsx"><code translate="no">update-badge.tsx</code></a></th><td>发现更新后标志旁的 New：先下载更新，再重启以更新</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/interfaces/cli/commands/updates/upgrade.py"><code translate="no">commands/updates/upgrade.py</code></a></th><td>安装类型路由、Release 关卡、dry-run、JSON、执行安装器</td></tr>
+<tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/operations/self_update/official/command.py"><code translate="no">official/command.py</code></a></th><td>版本仓库安装上 <code translate="no">openprogram upgrade</code> 做什么、输出什么；新版本自行安装时也运行它</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/operations/self_update/github_release/github.py"><code translate="no">github_release/github.py</code></a></th><td>稳定版元数据、清单、不可变安装器获取</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/install-release.sh"><code translate="no">scripts/install-release.sh</code></a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/install-release.ps1"><code translate="no">.ps1</code></a></th><td>已发布的兼容入口；从同一标签取真正的安装器</td></tr>
 <tr><th scope="row"><a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/release/install-release.sh"><code translate="no">scripts/release/install-release.sh</code></a>、<a href="https://github.com/Fzkuji/OpenProgram/blob/main/scripts/release/install-release.ps1"><code translate="no">.ps1</code></a></th><td>下载、校验、冷启动、启动器暂存、原子激活</td></tr>
@@ -390,10 +407,11 @@
 <tbody>
 <tr><th scope="row">分层更新</th><td>已实现：按目录 tree 的格式、发布端、Release 工作流构建的运行时层、客户端、垃圾回收与重新打包、每小时的 <code translate="no">channel.json</code> 检查和发版规则。<code translate="no">pytest -q tests/unit/self_update/official/test_update_format.py tests/component/self_update/official/test_updates.py</code></td></tr>
 <tr><th scope="row">准备与重启</th><td>已实现。<code translate="no">pytest -q tests/component/self_update/official/test_prepare.py</code></td></tr>
+<tr><th scope="row">只重启改动的部分</th><td>已实现。<code translate="no">pytest -q tests/component/self_update/versions/test_impact.py tests/component/self_update/control/test_switch.py</code>；<code translate="no">scripts/testing/update_drill.py --change pages|outer|core</code> 更新一个真实安装，并测出多长时间没有应答</td></tr>
 <tr><th scope="row">Desktop 和托管 CLI 的安装包路径</th><td>已实现。<code translate="no">npm run check --workspace apps/desktop</code>；<code translate="no">pytest tests/component/config/test_formal_release_updates.py tests/component/config/test_distribution_release</code>。Windows 和 Linux 路径用替身测试</td></tr>
 <tr><th scope="row">第二阶段：外壳层</th><td>macOS、Windows x86_64 和 Linux AppImage 已实现，用替身测试过：假的包和 AppImage、从运行中 App 的文件拼装、代码已在本机时更新的外壳、暂存检查、调换脚本和顺序、announce 的拒绝。<code translate="no">pytest -q tests/component/self_update/official/test_updates.py</code>；<code translate="no">npm run check --workspace apps/desktop</code>。还没在真实签名安装、一次 Release 工作流运行或 Windows 注册表上跑过</td></tr>
 <tr><th scope="row">第三阶段：安装包由层组装</th><td>未做。安装包将由已发布的层组装</td></tr>
-<tr><th scope="row">已安装的客户端</th><td>待完成：已发布版本的真实安装通过 GitHub 接收更新、长时间运行和睡眠、真实代理、真实证书的 Authenticode、真实 macOS 和 Windows App 上的外壳调换</td></tr>
+<tr><th scope="row">已安装的客户端</th><td>待完成：已发布版本的真实安装通过 GitHub 接收更新、长时间运行和睡眠、真实代理、真实证书的 Authenticode、真实 macOS 和 Windows App 上的外壳调换、通过密码框安装 deb</td></tr>
 <tr><th scope="row">从 v0.6.6 或更早升级</th><td>v0.7.0 之前没有更新器：手动装一次当前 DMG。CLI 和服务端重新运行一次公开安装器</td></tr>
 </tbody>
 </table>

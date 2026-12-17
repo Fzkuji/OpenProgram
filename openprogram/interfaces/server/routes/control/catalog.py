@@ -15,6 +15,7 @@ INTERNAL_PREFIXES = (
 INTERNAL_COMMANDS = {
     'webtab_register', 'webtab_result', 'webtab_closed', 'webtab_popup',
     'set_permission', 'add_permission_rule', 'remove_permission_rule', 'apply_permission_preset',
+    'sandbox',
     'add_channel_account', 'remove_channel_account', 'start_channel_login',
     'add_binding', 'remove_binding', 'update_harness',
     'execution.wait.answer', 'revision.approve', 'follow_up_answer',

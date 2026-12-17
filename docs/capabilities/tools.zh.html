@@ -79,6 +79,7 @@
 <tr><th scope="row"><code translate="no">bash</code></th><td>运行 shell 命令，返回输出和退出码。等待结束后仍在运行就作为会话继续。</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>等待该会话的更多输出、中断它或向它输入</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>在全新的隔离子进程运行 Python。返回 stdout、stderr、退出码。退出码 0 才算成功；非零或超时是错误，部分输出保留。</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">持续运行的命令</h3>
 <p><code translate="no">bash</code> 最多等 <code translate="no">yield_time_ms</code>（最小 250，默认和最大 30000），然后返回 <code translate="no">Process exited with code N</code> 或 <code translate="no">Process running with session ID &lt;id&gt;</code> 和已有输出。不需要单独的启动步骤。</p>
@@ -195,7 +196,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">program</code></th><td>调用任何已注册的 <code translate="no">Agent</code> 方法</td></tr>
+<tr><th scope="row"><code translate="no">program</code></th><td>按名字运行已注册的<a href="installing-programs.zh.html">程序</a>，效果与直接调用相同；也可以列出全部程序和各自的参数</td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>并行询问 N 个模型再综合；默认从模型注册表每个服务商取一个，至少 2 个。未知引用、全部失败或综合失败时报错；部分失败或文本含 Error 仍算成功。</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>问 1 到 N 个带选项的问题。需要交互前端；缺少输入设施、数组无效和非交互环境返回工具错误。</td></tr>
 <tr><th scope="row"><code translate="no">chat_send</code></th><td>发到来源聊天渠道；其他地方隐藏。在<a href="../integrations/channels.zh.html#群聊行为">旁听群</a>里是唯一的发言方式；其他地方是长任务前的短消息。每轮最多 5 次。</td></tr>

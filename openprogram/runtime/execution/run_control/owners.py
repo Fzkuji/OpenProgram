@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .. import hooks
 from .tokens import (
@@ -221,6 +221,23 @@ def retire_execution_owner(execution_id: str) -> None:
     if current is owner:
         _owners.pop(execution_id, None)
     _drop_finished_grace_thread(execution_id)
+
+
+def release_execution_processes(execution_id: str) -> None:
+    """Let go of the processes registered for ``execution_id`` once they have all ended.
+
+    The turn that started them goes on and still owns the execution; a run
+    that was nothing but its process has lost its owner.
+    """
+    with _execution_cancel_lock:
+        owner = _owners.get(execution_id)
+        if owner is not None and owner.process is not None and owner.process.is_alive():
+            return  # another one has started since
+        if (owner is not None and not owner.retired
+                and owner.token is not None and not owner.token.retired):
+            owner.process = owner.stop_queue = None
+            return
+    retire_execution_owner(execution_id)
 
 
 def _drop_finished_grace_thread(execution_id: str) -> None:
@@ -501,6 +518,46 @@ def resume_cancel(execution_id: str) -> None:
         _ensure_grace_watch(execution_id)
     else:
         _try_finalize(execution_id)
+
+
+def close_open_records(
+    session_id: str, call_ids: Iterable[str], status: str, *,
+    error: str | None = None, reason_code: str | None = None,
+) -> list[str]:
+    """End the records of a call whose process is gone, and of all it had called.
+
+    A call writes its own end. One that was killed or crashed could not, and
+    what reads its record would take it for running until the next start of
+    the Worker. An end already on record stays, and so does a stop under way
+    (``_try_finalize`` ends those). ``error`` is stored as the call's result,
+    ``reason_code`` beside its status. Returns the ids that were closed.
+    """
+    from openprogram.runtime.context.session_database import default_db
+
+    store = default_db()
+    # The process wrote through a store of its own.
+    store.invalidate_cache(session_id)
+    present = {node.id for node in store.get_nodes(session_id)}
+    calls = [call_id for call_id in call_ids if call_id in present]
+    ended_at = time.time()
+
+    def end(node: Any) -> dict[str, Any] | None:
+        if _node_status(node) not in _ACTIVE_STATUSES:
+            return None
+        fields: dict[str, Any] = {"metadata": {
+            "status": status, "finished_at": ended_at,
+            "duration_seconds": max(0.0, ended_at - (node.created_at or ended_at)),
+        }}
+        if node.id in calls:
+            if error and node.output is None:
+                fields["output"] = {"error": error}
+            if reason_code:
+                fields["metadata"]["reason_code"] = reason_code
+        return fields
+
+    below = [node.id for call_id in calls for node in _caller_descendants(store, session_id, call_id)]
+    # The innermost first: no reader finds an ended call with an open one under it.
+    return [node_id for node_id in (*reversed(below), *calls) if store.merge_node(session_id, node_id, end)]
 
 
 def mark_execution_terminal(

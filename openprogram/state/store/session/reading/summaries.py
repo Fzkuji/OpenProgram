@@ -1,8 +1,8 @@
 """Which compaction summary a chain reads.
 
 A summary node (``metadata.covers_ids``) stands in for the turns it covers
-on any chain that holds them all. The rule lives with the store so the
-graph builder and the context render (``runtime.context.session_dag.nodes``) share it.
+on any chain that holds them all. The graph builder and ``render_context``
+(``visibility.py``) share the rule.
 """
 from __future__ import annotations
 

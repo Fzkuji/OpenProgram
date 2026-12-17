@@ -70,7 +70,7 @@ def _write_if_changed(path: Path, content: str) -> bool:
             return False
     except OSError:
         pass
-    path.write_text(content, encoding="utf-8")
+    path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
 
@@ -100,6 +100,13 @@ def _option_rows(parser: argparse.ArgumentParser, lang: str = "en") -> list[str]
     return rows
 
 
+def _usage(parser: argparse.ArgumentParser) -> str:
+    """``parser.format_usage()`` wrapped for 80 columns, whatever terminal the build runs in."""
+    formatter = parser.formatter_class(prog=parser.prog, width=78)
+    formatter.add_usage(parser.usage, parser._actions, parser._mutually_exclusive_groups)
+    return formatter.format_help().strip()
+
+
 def _subparsers_of(parser: argparse.ArgumentParser):
     for a in parser._actions:
         if isinstance(a, argparse._SubParsersAction):
@@ -115,7 +122,7 @@ def _render_command_page(name: str, parser: argparse.ArgumentParser, lang: str =
     desc = _prose(parser.description or description, lang)
     if desc:
         lines.append(desc + "\n")
-    lines.append(f"```text\n{parser.format_usage().strip()}\n```\n")
+    lines.append(f"```text\n{_usage(parser)}\n```\n")
 
     def append_options(command):
         opts = _option_rows(command, lang)
@@ -236,8 +243,10 @@ def generate_provider_registry(docs_root: Path = DOCS_ROOT) -> list[Path]:
              "Wire-level facts for every built-in provider, straight from its "
              "`provider.json`. For how to sign in and use each one, see "
              "[Providers](../models/providers.md).\n"]
-    # API-key env vars live in the connection entries, not provider.json.
-    from openprogram.models.auth.env_api_keys import env_vars_for
+    # API-key env vars live in the connection entries, not provider.json. A
+    # provider whose entry names none has no row: env_vars_for() would ask
+    # models.dev, and the page would depend on the network and on a cache.
+    from openprogram.models.auth.login.login_method_registry import provider_auth
 
     rows_by_provider = []
     for dirname, data in entries:
@@ -251,7 +260,7 @@ def generate_provider_registry(docs_root: Path = DOCS_ROOT) -> list[Path]:
             if ep.get("base_url"):
                 url_label = "Base URL" if ep_name == "default" else f"Base URL ({ep_name})"
                 rows.append((url_label, f"`{ep['base_url']}`"))
-        envs = env_vars_for(pid)
+        envs = provider_auth(pid).env_vars
         if envs:
             rows.append(("API-key env", ", ".join(f"`{e}`" for e in envs)))
         thinking = data.get("thinking")

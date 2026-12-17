@@ -812,7 +812,8 @@ async def _stream_in_conversation(
         from openprogram.runtime.agent.loop.tool_dispatch import SpeculativeReadPool
 
         if SpeculativeReadPool.is_enabled():
-            speculative_pool = SpeculativeReadPool(context.tools, cancel_event=cancel_event)
+            speculative_pool = SpeculativeReadPool(
+                context.tools, cancel_event=cancel_event, raise_if_stopped=config.raise_if_stopped)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
     _bandit_dec = None
     if stream_fn is None:

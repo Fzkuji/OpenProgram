@@ -49,7 +49,8 @@ export function ApplicationSection() {
   const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
   const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
   const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
-  const running = hasRunningTasks || hasBranchRuns || hasAppActive;
+  // An update that only brings new pages leaves what runs alone.
+  const running = (hasRunningTasks || hasBranchRuns || hasAppActive) && updateState?.restart !== "none";
   // In the browser or in a dev desktop App (where release auto-updates are
   // disabled), the server says which version runs.
   const host = useSettingsData<HostVersion>(!bridge?.updates || updaterUnavailable ? SYSTEM_VERSION_URL : null);
@@ -110,7 +111,7 @@ export function ApplicationSection() {
       case "downloading": return progressView!.label;
       case "downloaded": return text("Installer opened", "安装程序已打开");
       case "ready":
-        if (scheduledInstall) {
+        if (scheduledInstall && !updateState?.quiet) {
           return readyVersion
             ? text(
               `OpenProgram ${readyVersion} is ready. Waiting for running tasks to finish…`,
@@ -153,7 +154,19 @@ export function ApplicationSection() {
     updateState?.release?.status === "available"
     && (updateState.release.releaseNotes || updateState.release.publishedAt),
   );
+  const autoInstall = updateState?.autoInstall ?? "small";
+  const autoInstallHint = {
+    small: text(
+      "Updates that stop nothing install while you work; ones that restart the background service wait until you are away. Larger updates are downloaded and ask you.",
+      "不影响使用的更新随时安装；需要重启后台服务的，等你离开电脑时再装。较大的更新会先下载好，再由你决定。",
+    ),
+    all: text("Every update installs by itself while you are away and no task is running.", "所有更新都会在你离开电脑、且没有任务运行时自动安装。"),
+    off: text("Updates are only offered.", "只提示有更新，不自动下载和安装。"),
+  }[autoInstall];
   const statusHint = (() => {
+    if (updateState?.quiet && readyVersion && effectiveStatus !== "installing") {
+      return text("Installs by itself while you are away.", "会在你离开电脑时自动安装。");
+    }
     if (isDownloading && scheduledInstall) {
       return text(
         "Will apply automatically once running tasks finish.",
@@ -379,20 +392,23 @@ export function ApplicationSection() {
               onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutomaticChecks(checked)); }}
             />
           </SettingsRow>
-          {bridge.updates.setAutoApplyWhenIdle && (
-            <SettingsRow
-              label={text("Automatically update when idle", "空闲时自动更新")}
-              description={text(
-                "Downloads updates in the background and applies them once running tasks finish.",
-                "在后台下载更新，并在所有运行中的任务结束后自动应用。",
-              )}
-              htmlFor="auto-apply-when-idle"
-            >
-              <Switch
-                id="auto-apply-when-idle"
-                checked={updateState?.autoApplyWhenIdle ?? false}
-                onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutoApplyWhenIdle!(checked)); }}
-              />
+          {bridge.updates.setAutoInstall && (
+            <SettingsRow label={text("Install updates automatically", "自动安装更新")} description={autoInstallHint}>
+              <ToggleGroup
+                type="single"
+                variant="segmented"
+                value={autoInstall}
+                aria-label={text("Install updates automatically", "自动安装更新")}
+                onValueChange={(value) => {
+                  if (value === "small" || value === "all" || value === "off") {
+                    void runUpdateAction(() => bridge.updates.setAutoInstall!(value));
+                  }
+                }}
+              >
+                <ToggleGroupItem value="small">{text("Small updates", "小更新")}</ToggleGroupItem>
+                <ToggleGroupItem value="all">{text("All", "全部")}</ToggleGroupItem>
+                <ToggleGroupItem value="off">{text("Off", "关闭")}</ToggleGroupItem>
+              </ToggleGroup>
             </SettingsRow>
           )}
         </>

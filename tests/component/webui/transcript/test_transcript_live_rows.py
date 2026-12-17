@@ -252,6 +252,25 @@ def test_a_flat_call_sends_no_tree_because_a_read_draws_none(chat):
     assert not [c for c in _changes(chat) if c.get("list") == "callRoots"]
 
 
+def test_the_tree_of_a_program_that_code_ran_goes_out_under_the_codes_call(chat):
+    """The page draws one tree for each call of the reply, and code is the call the model made."""
+    _, reply = _open_reply(chat)
+    code = {"type": "tool", "tool": "ptc_execute", "tool_call_id": "c1", "input": "{}", "result": None, "is_error": False}
+    chat.sessions.update_node(chat.session_id, reply, extra={"blocks": [code], "stream_seq": 1})
+    for name in ("first", "second"):
+        chat.rows.add(name, "tool", "", chain=False, predecessor="", caller=reply, function="report",
+                      within_tool_call_id="c1", status="running")
+    chat.wait_published()
+    chat.timeline.clear()
+    publisher.current().notice_tree(
+        chat.session_id, reply, {"path": "second", "name": "report", "status": "running", "children": [{"path": "k1"}]}, "report")
+
+    [sent] = [change for change in _changes(chat) if change.get("list") == "callRoots"]
+    assert (sent["rowId"], sent["item"]["path"], sent["item"]["blockId"]) == (reply, f"{reply}_t_c1", "c1")
+    assert [(child["path"], len(child.get("children") or [])) for child in sent["item"]["children"]] == [
+        ("first", 0), ("second", 1)]
+
+
 def test_a_function_run_row_takes_tree_and_status_from_the_root(chat):
     rows = chat.rows
     rows.add("user-f", "user", "/run fn")

@@ -218,6 +218,20 @@
 </tbody>
 </table>
 
+<h3 id="stop-program">停止一个程序</h3>
+
+<p>程序在自己的进程里运行（<code translate="no">conversation/process_runner.py</code>），因为正在做长时间计算的代码不会去看任何信号。</p>
+
+<table class="stack">
+<thead><tr><th scope="col">步骤</th><th scope="col">发生什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">停止到达</th><td>Worker 立刻通知这个进程。在进程里，这就是程序自己的停止：不再开始新的模型请求或工具调用，正在等待的命令被停掉，程序代码里的 <code translate="no">check_cancelled()</code> 会抛出。</td></tr>
+<tr><th scope="row">两秒之后</th><td>仍在工作的进程（例如模型正回答到一半）连同它的进程组一起被杀掉。</td></tr>
+<tr><th scope="row">哪个进程</th><td>停止一轮会结束它的所有进程。只放弃一个调用时（它的时间到了，或者发起它的代码已经结束），只结束它自己的进程。</td></tr>
+<tr><th scope="row">进程没来得及关闭的记录</th><td>由 Worker 关闭：停止之后记为 <code translate="no">cancelled</code>，进程自己死掉则记为 <code translate="no">error</code>。已经写下的结束状态保持不变。</td></tr>
+</tbody>
+</table>
+
 <h3 id="stop-why">为什么这样设计</h3>
 <table class="stack">
 <thead><tr><th scope="col">项目</th><th scope="col">原因</th></tr></thead>

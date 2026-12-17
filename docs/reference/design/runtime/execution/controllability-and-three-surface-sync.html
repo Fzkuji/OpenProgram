@@ -1,5 +1,6 @@
 <title>Long runs across interfaces</title>
 <meta name="description" content="How the agent stays controllable during long runs, and how Web and terminal interfaces show the same state.">
+<meta name="covers" content="openprogram/runtime/permissions/attended.py openprogram/runtime/agent/questions.py">
 <h1>Long runs across interfaces</h1>
 
 <p>All interfaces reach one Worker (<code translate="no">WorkerLock</code>), one session store and one event bus. Every action goes through the Worker; no interface keeps its own unsynchronized state.</p>
@@ -38,6 +39,6 @@
 
 <h2 id="stop">Graceful stop</h2>
 
-<p><code translate="no">cancel_event</code> runs end to end; subprocesses stop through <code translate="no">request_graceful_stop</code> in <code translate="no">process_runner.py</code>.</p>
+<p>One stop reaches the turn and every Program process it has: <a href="control.html#stop-program">stopping a Program</a>.</p>
 
 <p class="next"><a href="control.html">Activity and control</a></p>

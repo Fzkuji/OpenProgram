@@ -3,10 +3,12 @@
 Nothing here touches what is running: the work happens in
 ``versions/.staging-<update>`` and, when the dependency set changed,
 ``bases/.staging-<id>``. A failure removes both and leaves the task's worktree.
+The one thing added to a base in use is the Tailscale sidecar, when it has none.
 
 A base is reused whenever the dependency set is the same, and the frontend
 bundle is cloned from the parent unless a change can alter it, so most builds
-cost a Python copy and a compile.
+cost a Python copy and a compile. Sealing then gives back the disk space of
+every file an earlier version already has (``sharing``).
 """
 from __future__ import annotations
 
@@ -128,6 +130,13 @@ def _base_environment(layout: Layout) -> dict[str, str]:
     if "RUSTUP_HOME" not in environment and rustup.is_dir():
         environment["RUSTUP_HOME"] = str(rustup)
     return environment
+
+
+def _note_use(*folders: Path) -> None:
+    """Say that a build uses these now: retention removes what no build has used for a while."""
+    for folder in folders:
+        if folder.is_dir():
+            os.utime(folder)
 
 
 def _run(
@@ -339,6 +348,7 @@ def _build_base(
         command = ["bash", str(worktree / "scripts/release/build-base.sh"), "--dest", str(staging)]
         if clone_from is not None:
             command += ["--clone-from", str(clone_from)]
+    _note_use(layout.toolchain / "cache" / "uv")
     _run(command, environment=environment, cwd=worktree, timeout=BASE_TIMEOUT, what="building the base")
     if not paths.base_python(staging).exists():
         raise BuildError("the base build produced no Python")
@@ -443,11 +453,15 @@ def _drop_junctions(root: Path) -> None:
 
 def _ensure_toolchain(layout: Layout, worktree: Path, environment: dict[str, str]) -> Path:
     """``node_modules`` for this lock file, fetched the first time it is needed."""
-    digest = toolchain_id(_read_bytes(worktree, "package-lock.json"))
-    toolchain = layout.toolchain / digest
-    if (toolchain / "node_modules").is_dir():
-        return toolchain
-    staging = layout.toolchain / f".staging-{digest}"
+    toolchain = layout.toolchain / toolchain_id(_read_bytes(worktree, "package-lock.json"))
+    _note_use(toolchain, layout.toolchain / "cache" / "npm")
+    if not (toolchain / "node_modules").is_dir():
+        _fetch_toolchain(toolchain, worktree, environment)
+    return toolchain
+
+
+def _fetch_toolchain(toolchain: Path, worktree: Path, environment: dict[str, str]) -> None:
+    staging = toolchain.with_name(f".staging-{toolchain.name}")
     removal.remove_tree(staging)
     staging.mkdir(parents=True)
     npm = shutil.which("npm", path=environment["PATH"])
@@ -469,7 +483,6 @@ def _ensure_toolchain(layout: Layout, worktree: Path, environment: dict[str, str
         raise BuildError("npm ci produced no node_modules")
     _drop_junctions(staging)
     _move_directory(staging, toolchain)
-    return toolchain
 
 
 def _stage_frontend(
@@ -511,39 +524,80 @@ def _copy_desktop(worktree: Path, commit: str, staging: Path) -> None:
 TAILNET = "openprogram-tailnet"
 
 
-def _stage_tailnet(worktree: Path, staging: Path, previous: Path | None, changed: list[str] | None,
-                   environment: dict[str, str], base: Path | None = None) -> None:
-    """Put the embedded Tailscale sidecar in the version's ``bin/``.
+def _looks_in_base(site: Path) -> bool:
+    """Whether this commit's code finds the sidecar in the base. Older code looks only in the version."""
+    lookup = site / "openprogram" / "host" / "security" / "remote_access.py"
+    try:
+        return "running_base(" in lookup.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
 
-    A base assembled from an update's runtime layer carries it in its ``bin/``
-    (its id covers ``apps/tailnet``), and that copy is used. Otherwise the
-    parent's copy is kept while ``apps/tailnet`` is unchanged; otherwise it
-    is built with Go. Without Go a changed sidecar falls back to the parent's
-    copy, and a version with neither runs without Open from anywhere.
-    """
-    name = TAILNET + (".exe" if os.name == "nt" else "")
-    target = staging / "bin" / name
-    kept = previous / "bin" / name if previous is not None else None
+
+def _find_tailnet(
+    worktree: Path, name: str, base: Path, parent: tuple[Path, ...], changed: list[str] | None,
+    environment: dict[str, str],
+) -> tuple[Path | None, bool]:
+    """A sidecar for this commit, and whether it comes from this commit's ``apps/tailnet``."""
+    if (base / "bin" / name).is_file():
+        return base / "bin" / name, True
+    kept = next((folder / "bin" / name for folder in parent if (folder / "bin" / name).is_file()), None)
     unchanged = changed is not None and not any(path.startswith("apps/tailnet/") for path in changed)
+    if kept is not None and unchanged:
+        return kept, True
     script = worktree / "scripts" / "release" / "build-tailnet.py"
-    if base is not None and (base / "bin" / name).is_file():
-        built = base / "bin" / name
-    elif kept is not None and kept.is_file() and unchanged:
-        built = kept
-    elif script.is_file() and shutil.which("go", path=environment.get("PATH")):
+    if script.is_file() and shutil.which("go", path=environment.get("PATH")):
         _run([sys.executable, "-I", str(script)], environment=environment, cwd=worktree,
              timeout=FRONTEND_TIMEOUT, what="building the Tailscale sidecar")
         found = list((worktree / "apps" / "tailnet" / "dist").glob(f"*/{name}"))
         if not found:
             raise BuildError("the Tailscale sidecar build produced no binary")
-        built = max(found, key=lambda path: path.stat().st_mtime)
-    elif kept is not None and kept.is_file():
-        built = kept
-    else:
-        return
+        return max(found, key=lambda path: path.stat().st_mtime), True
+    return kept, False
+
+
+def _place_tailnet(source: Path, target: Path) -> None:
+    """Put the sidecar at ``target`` in one step: a base is in use, and its copy is there for good."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(built, target)
-    target.chmod(0o755)
+    partial = target.with_name(f".{target.name}.{os.getpid()}")
+    try:
+        if not filesystem.clone_file(source, partial):
+            shutil.copy2(source, partial)
+        partial.chmod(0o755)
+        with open(partial, "rb+") as stream:
+            os.fsync(stream.fileno())
+        filesystem.replace_file(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def _stage_tailnet(
+    worktree: Path, staging: Path, base: Path, parent: tuple[Path, ...], changed: list[str] | None,
+    environment: dict[str, str], *, shared: bool,
+) -> None:
+    """See that the version has the embedded Tailscale sidecar: in its base, else in its own ``bin/``.
+
+    A base's id covers ``apps/tailnet``, so one copy in the base serves every
+    version on it. An update's runtime layer brings it along; any other base
+    gets it here once, from the ``parent`` (its version, then its base) while
+    ``apps/tailnet`` is unchanged, else built with Go.
+
+    The version has a copy of its own where the base cannot serve it: not
+    ``shared`` (see :func:`_build`), or a changed sidecar on a machine without
+    Go, which falls back to the parent's older one. With none at hand it runs
+    without Open from anywhere.
+    """
+    name = TAILNET + (".exe" if os.name == "nt" else "")
+    found, current = _find_tailnet(worktree, name, base, parent, changed, environment)
+    if found is None:
+        return
+    if shared and current:
+        try:
+            if found != base / "bin" / name:
+                _place_tailnet(found, base / "bin" / name)
+            return
+        except OSError:
+            pass  # A base that cannot be written to: the version has its own after all.
+    _place_tailnet(found, staging / "bin" / name)
 
 
 def _read_shell_compat(layout: Layout, worktree: Path) -> object:
@@ -717,8 +771,6 @@ def _build(
         _clone_tree(previous_bundle, bundle)  # type: ignore[arg-type]
 
     _copy_desktop(worktree, request.commit, staging)
-    previous_version = layout.version(str(parent["id"])) if parent is not None else None
-    _stage_tailnet(worktree, staging, previous_version, changed, environment, using_base)
     shell_compat = _read_shell_compat(layout, worktree)
 
     if new_base:
@@ -729,12 +781,23 @@ def _build(
         _move_directory(staged_base, final_base)
         _repoint_venv(venv, staged_base, final_base)
 
+    # A build without a parent is packed for other machines. One that has a base of
+    # this id keeps that base, sidecar or not, so the version brings its own.
+    _stage_tailnet(
+        worktree, staging, final_base,
+        (layout.version(str(parent["id"])), layout.base(str(parent["base"]))) if parent is not None else (),
+        changed, environment, shared=parent is not None and _looks_in_base(site),
+    )
+
     built_at = datetime.now(timezone.utc)
     version_id = paths.make_version_id(request.commit, built_at)
     final = layout.version(version_id)
     _settle_venv(venv, staging, final)
+    # Bytecode records its source as ``openprogram/…``, so a module that did not
+    # change compiles to the same file in every version. Importing puts the real
+    # path in, which is what tracebacks show.
     _run([str(venv_python), "-I", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash",
-          "-s", str(staging), "-p", str(final), str(site / "openprogram")],
+          "-s", str(site), str(site / "openprogram")],
          environment=environment, what="compiling the package")
 
     sealed = store.seal(layout, staging, {

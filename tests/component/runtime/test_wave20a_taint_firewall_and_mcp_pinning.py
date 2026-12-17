@@ -23,8 +23,8 @@ from openprogram.interfaces.server.routes.identity import security as _routes_se
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent, ToolCall
 from openprogram.runtime import program_host
 from openprogram.runtime.agent.loop.tool_dispatch import _rewrite_tool_result
-from openprogram.runtime.context.prompt_assembly import taint as runtime_taint
-from openprogram.runtime.context.prompt_assembly.taint import (
+from openprogram.runtime.security import taint as runtime_taint
+from openprogram.runtime.security.taint import (
     _SESSIONS as _TAINT_MEM_CACHE,
     clear_session_taint,
     inherit_session_taint,
@@ -53,7 +53,7 @@ from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint
 @pytest.fixture(autouse=True)
 def _keywords_mark_suspicious(monkeypatch):
     """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
-    from openprogram.runtime.context.prompt_assembly import taint as _taint
+    from openprogram.runtime.security import taint as _taint
 
     monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
 

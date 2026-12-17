@@ -28,6 +28,7 @@ from typing import Any, Mapping, Optional, TYPE_CHECKING
 
 from openprogram.runtime.conversation.session_settings import plan_mode as _plan_mode
 from openprogram.runtime.conversation.session_settings.session_config import fallback_value, reasoning_from_config, SessionRunConfig
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.approvals.approval import (
     wrap_with_approval as _wrap_with_approval,
 )
@@ -39,6 +40,7 @@ from openprogram.runtime.conversation.model_tools import (
     log_resolved_tools as _log_resolved_tools,
     resolve_tools as _resolve_tools,
 )
+from openprogram.runtime.conversation.turn_runtime.call_records import record_interrupted
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
 from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
 from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
@@ -311,6 +313,19 @@ def delegate_blocked(tools, unavailable: dict[str, str]):
     return [tool for tool in tools if tool.name not in blocked], unavailable
 
 
+def _running_named(tool, ready):
+    """``tool``; when its calls run another tool (``program`` runs a Program),
+    that one runs as ``ready`` makes it, like a direct call of it."""
+    import copy as _copy
+
+    found = tool_profiles.profile(tool.name)
+    if found is None or found.named_call is None:
+        return tool
+    tool = _copy.copy(tool)
+    tool._ready_named = ready
+    return tool
+
+
 def refused_while_unavailable(tool, why: str):
     """``tool`` as this turn sends it: listed as always, every call refused
     with ``why``. Not an approval: nothing is asked."""
@@ -452,21 +467,19 @@ def resolve_agent_runtime(
     program_host.host().install_turn_tools(tools)
     _log_resolved_tools(req, tools)
     if tools:
+        if assistant_msg_id is not None:
+            def as_program(tool):
+                return _wrap_agentic_runtime_block(tool, req, event_sink, assistant_msg_id)
+
+            # Inside the approval: a Program that is refused, or that the user
+            # declines, starts no process.
+            tools = [as_program(tool) if getattr(tool, "_is_agent_method", False)
+                     else _running_named(tool, as_program) for tool in tools]
         tools = [_wrap_with_approval(tool, req, event_sink) for tool in tools]
         tools = [refused_while_unavailable(tool, unavailable[tool.name]) if tool.name in unavailable else tool
                  for tool in tools]
         if verification is not None:
             tools = [verification.wrap_read(tool, req) if tool.name == "read" else tool for tool in tools]
-        if assistant_msg_id is not None:
-            wrapped = []
-            for tool in tools:
-                if getattr(tool, "_is_agent_method", False):
-                    wrapped.append(_wrap_agentic_runtime_block(
-                        tool, req, event_sink, assistant_msg_id,
-                    ))
-                else:
-                    wrapped.append(tool)
-            tools = wrapped
     from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
     owner = owns_conversation_contract(req)
     saved_system_prompt = None if saved_runtime_contract is None else saved_prompt(saved_runtime_contract, req)
@@ -601,7 +614,7 @@ def _continuation_agent_context(
         raise ValueError("Agent checkpoint resolved snapshot is invalid")
     if durable_model.get("id") != getattr(model, "id", None):
         raise ValueError("Agent checkpoint model no longer resolves")
-    from openprogram.runtime.context.session_dag.nodes import render_context
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import (
         render_dag_messages,
         resolve_session_directory,
@@ -1007,14 +1020,14 @@ def _restore_continuation_runtime(continuation, runtime_contract) -> None:
 def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
     """Build the loop's steering callback over the execution's durable steer queue.
 
-    Returns the callback and the map of delivered steering messages that the
-    drain publishes when each one's message_start arrives.
+    Returns the callback and the delivered steering messages, by the node each
+    was recorded as, that the drain publishes when their message_start arrives.
     """
     canonical_execution = bool((execution_context or {}).get("canonical_execution"))
     durable_steer_inputs = (execution_context or {}).get("steer_inputs")
     durable_steer_consumed_ids = (execution_context or {}).get("steer_consumed_ids")
 
-    delivered_steers: dict[int, dict] = {}
+    delivered_steers: dict[str, dict] = {}
 
     def _steer_images(payload: Mapping) -> list:
         # The text already names every file by path; the model also sees the
@@ -1091,7 +1104,7 @@ def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
                 else contextlib.nullcontext()
             )
             message = UserMessage(content=[TextContent(text=text), *_steer_images(payload)],
-                                  timestamp=int(timestamp * 1000))
+                                  timestamp=int(timestamp * 1000), recorded_as=message_id)
             if len(message.content) > 1:
                 # The pictures go back after the text in later requests
                 # too (``store.session.media``).
@@ -1141,7 +1154,7 @@ def _steering_source(req, *, model, db, assistant_msg_id, execution_context):
         req._steering_tail_id = message_id
         # The producer can run ahead of the event consumer. Publish only when
         # its message_start reaches the ordered event stream, after prior output.
-        delivered_steers[id(message)] = {
+        delivered_steers[message_id] = {
             "type":"user_message", "session_id":req.session_id, "msg_id":message_id,
             "content":text, "source":metadata["source"], "steering":True,
             "assistant_msg_id":assistant_msg_id, "command_id":command_id,
@@ -1376,6 +1389,28 @@ def _wake_on_stop(cancel_event: threading.Event, loop_cancel: asyncio.Event):
     return done
 
 
+def _stop_between_steps(cancel_event: threading.Event | None):
+    """What ends a turn before its next model request or tool call.
+
+    Its own stop, and a script's ``cancel_scope`` around it, which becomes its
+    own: the turn ends like one the user stopped, with what it had said. A
+    tool call it was started from is not asked, since a sub-agent may outlive
+    that call.
+    """
+    from openprogram.host.cancellation import scope_cancelled
+    from openprogram.models.providers.failures.errors import ExecCancelled
+    from openprogram.runtime.execution.run_control.wakeups import set_and_fire
+
+    def raise_if_stopped() -> None:
+        around = scope_cancelled()
+        if around and cancel_event is not None:
+            set_and_fire(cancel_event)
+        if around or (cancel_event is not None and cancel_event.is_set()):
+            raise ExecCancelled("cancelled")
+
+    return raise_if_stopped
+
+
 def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_fn):
     """Start agent_loop with the user's prompt, or resume the continuation's decision."""
     from openprogram.runtime.agent.loop import agent_loop, agent_loop_resume
@@ -1460,7 +1495,8 @@ async def _drain_events(
             _aiter_event_stream(ev_stream)) as _events:
         async for ev in _events:
             if getattr(ev, "type", None) == "message_start":
-                delivered = delivered_steers.pop(id(getattr(ev, "message", None)), None)
+                announced = getattr(ev, "message", None)
+                delivered = delivered_steers.pop(getattr(announced, "recorded_as", None), None)
                 if delivered is not None:
                     tally.reply.interrupt()
                     if ordered_blocks_out is not None:
@@ -1489,7 +1525,7 @@ def run_loop_blocking(
     cancel_event: Optional[threading.Event],
     stream_fn=None,
     assistant_msg_id: Optional[str] = None,
-    agentic_tool_names_out: Optional[set[str]] = None,
+    agentic_tool_names_out: Optional[dict[str, str]] = None,
     ordered_blocks_out: Optional[list[dict]] = None,
     execution_context: Optional[dict] = None,
     continuation=None,
@@ -1578,10 +1614,14 @@ def run_loop_blocking(
     finally:
         if _worktree_token is not None:
             reset_worktree(_worktree_token)
+    # The Programs, and the tool that runs the one its arguments name.
+    programs = {
+        tool.name: getattr(tool, "_dag_expose", None) or "io"
+        for tool in tools
+        if getattr(tool, "_is_agent_method", False) or getattr(tool, "_ready_named", None) is not None
+    }
     if agentic_tool_names_out is not None:
-        agentic_tool_names_out.update(
-            tool.name for tool in tools if getattr(tool, "_is_agent_method", False)
-        )
+        agentic_tool_names_out.update(programs)
     # One assembler (dag/overview.md §7). The tool-runtime block, the Layer 6
     # deferred-tool catalog and the plan-mode reminder are registered
     # components now — the dispatcher no longer hand-appends anything, so the
@@ -1615,6 +1655,7 @@ def run_loop_blocking(
 
     if continuation is not None:
         _restore_continuation_runtime(continuation, runtime_contract)
+        record_interrupted(db, req, assistant_msg_id, continuation, programs)
 
     get_steering_messages, delivered_steers = _steering_source(
         req, model=model, db=db, assistant_msg_id=assistant_msg_id,
@@ -1631,6 +1672,7 @@ def run_loop_blocking(
     )
     if config is not None:
         config.compact_turn = turn_compaction.get("compact_turn")
+        config.raise_if_stopped = _stop_between_steps(cancel_event)
 
     # Async drain that forwards each AgentEvent → on_event envelope.
     # ``turn_over`` is set when the drain's loop is done.

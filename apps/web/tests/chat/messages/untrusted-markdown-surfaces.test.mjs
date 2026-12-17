@@ -17,6 +17,7 @@ const mocks = {
     '@/lib/chat/history/chat-scroll': 'export const whenAreaScrollSettles=()=>{}; export const announceReaderSeek=()=>{};',
     '@/lib/files/files-shared': 'export const absRawFileUrl=()=>{throw Error("No file access expected")};',
     '@/lib/nav/shallow-nav': 'export const pushPath=()=>{};',
+    '@/components/files/file-type-icon': 'export const FileTypeIcon=()=>null;',
     'next/navigation': 'export const useRouter=()=>({push(){}});',
     'next/link': 'export default function Link(){return null;}',
     './attachment-preview': 'export const AttachmentPreview=()=>{throw Error("No attachment should render")};',

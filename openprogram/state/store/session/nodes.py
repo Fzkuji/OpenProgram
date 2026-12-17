@@ -28,8 +28,8 @@ nesting is expressed by ``caller``, chat order by ``predecessor``.
 
 This module is the schema the session store persists: the role
 constants, the ``Call`` node, and ``Graph``, the in-memory append-only
-container. What the context engine computes over a graph (render
-context, spines, fold history) lives in ``openprogram.runtime.context.session_dag.nodes``.
+container. Which nodes a call can see is computed over a graph in
+``openprogram.state.store.session.reading.visibility``.
 """
 
 from __future__ import annotations
@@ -170,6 +170,50 @@ class Call:
 Node = Call
 
 
+# A call and what the model saw of it
+#
+# The node of an ordinary tool's call holds what the model sent (``input``)
+# and what it read (``output``). An Agent method called as a tool writes its
+# node itself, with the arguments it ran with and the value it returned;
+# that can differ from what the model sent and read (defaults filled in, text
+# masked or hidden). The model's side then stands beside it.
+
+#: ``{"name", "input", "result"}``: the model's side of a call whose node is
+#: the tool's own record. ``result`` is missing until the model read one, and
+#: ``name`` is another than the node's when the model called the tool through
+#: one that runs the tool its arguments name (``program``).
+MODEL_CALL = "model_call"
+
+#: The call of the model a node was written in, when the node is not that
+#: call's record: an Agent an ordinary tool asked, a Program that code ran.
+#: The model read the call's result, not this.
+WITHIN_CALL = "within_tool_call_id"
+
+_AT_WORK = frozenset({"running", "pending", "streaming"})
+
+
+def call_as_read(node: Call) -> "tuple[str, Any, Any] | None":
+    """``(name, arguments, result)`` of a model's call as it made it and read it.
+
+    None for a node no model called for, and while the model has no result.
+    """
+    md = node.metadata or {}
+    if not node.is_code() or not md.get("tool_call_id"):
+        return None
+    seen = md.get(MODEL_CALL)
+    if isinstance(seen, dict):
+        return (seen.get("name") or node.name, seen.get("input", node.input), seen["result"]) if "result" in seen else None
+    if node.output is None and md.get("status") in _AT_WORK:
+        return None
+    return node.name, node.input, node.output
+
+
+def model_side(node: Call, **seen: Any) -> dict[str, Any]:
+    """The change of ``metadata`` that adds ``seen`` (``name``, ``input``,
+    ``result``) to what is recorded of the model's side of a call."""
+    return {MODEL_CALL: {**((node.metadata or {}).get(MODEL_CALL) or {}), **seen}}
+
+
 # Backward-compat factory functions
 #
 # Old code says ``UserMessage(content="...")`` / ``ModelCall(model=...)`` /
@@ -221,6 +265,13 @@ def FunctionCall(
         caller=caller,
         **kwargs,
     )
+
+
+def is_spawn_branch_root(meta: Optional[dict]) -> bool:
+    """Whether a node's metadata marks the first node of a spawned Agent's own branch."""
+    if not isinstance(meta, dict):
+        return False
+    return bool(meta.get("spawn_branch_root")) or meta.get("source") == "agent_spawn"
 
 
 # Graph container
@@ -377,6 +428,11 @@ __all__ = [
     "ROLE_LLM",
     "ROLE_CODE",
     "VALID_ROLES",
+    "MODEL_CALL",
+    "WITHIN_CALL",
+    "call_as_read",
+    "model_side",
+    "is_spawn_branch_root",
     # Backward-compat factory shims (return Call):
     "UserMessage",
     "ModelCall",

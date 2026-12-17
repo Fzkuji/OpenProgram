@@ -64,7 +64,7 @@ def _chain_calls(graph: Any, head_id: Optional[str]) -> list:
     without the ones a rewind retracted."""
     if not head_id or head_id not in graph.nodes:
         return []
-    from openprogram.runtime.context.session_dag.nodes import render_path
+    from openprogram.state.store.session.reading.visibility import render_path
     gone = set(getattr(graph, "retracted", ()) or ())
     return [graph.nodes[nid] for nid in render_path(graph, head_id)
             if nid not in gone and graph.nodes[nid].is_code()]
@@ -151,7 +151,7 @@ def file_lists(calls: Iterable, covers: Iterable[str], previous: Optional[dict])
 def _previous_files(graph: Any, covers: Iterable[str]) -> Optional[dict]:
     """The path lists of the summary this one absorbs: the newest summary
     whose turns this one covers too."""
-    from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
+    from openprogram.state.store.session.reading.summaries import summary_covers_ids
     covered = set(covers)
     best = None
     for node in graph.nodes.values():

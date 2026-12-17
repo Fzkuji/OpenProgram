@@ -14,18 +14,17 @@ def _result_base(session_id: str, assistant_msg_id: str) -> dict[str, Any]:
     }
 
 
-def _persist_status(session_log, node, *, reverted: bool, result: dict) -> bool:
+def _persist_status(store, session_id: str, assistant_msg_id: str, *, reverted: bool, result: dict) -> bool:
+    """Put the outcome on the reply, beside what others wrote on it while the files were restored."""
+    stamp = {
+        "reverted": reverted,
+        "reverted_at": time.time() if reverted else None,
+        "reapplied_at": None if reverted else time.time(),
+        "reverted_paths": list(result.get("restored_paths") or []),
+        "history_transaction_id": result.get("transaction_id"),
+    }
     try:
-        node.metadata = {
-            **(node.metadata or {}),
-            "reverted": reverted,
-            "reverted_at": time.time() if reverted else None,
-            "reapplied_at": None if reverted else time.time(),
-            "reverted_paths": list(result.get("restored_paths") or []),
-            "history_transaction_id": result.get("transaction_id"),
-        }
-        session_log.write_history(node.seq, node.role, node.id, node.to_dict())
-        return True
+        return store.merge_node(session_id, assistant_msg_id, lambda _node: {"metadata": stamp})
     except Exception:
         return False
 
@@ -50,12 +49,9 @@ def _apply(
         )}
 
     store = default_store()
-    pair = store._open(session_id)
-    if pair is None:
+    if store.get_session(session_id) is None:
         return {**base, "status": "error", "error": f"unknown session {session_id!r}"}
-    session_log, index = pair
-    node = index.nodes_by_id.get(assistant_msg_id)
-    if node is None:
+    if store.get_node(session_id, assistant_msg_id) is None:
         return {**base, "status": "error", "error": (
             f"unknown assistant turn {assistant_msg_id!r}"
         )}
@@ -99,7 +95,7 @@ def _apply(
     if result.get("status") != "committed":
         return payload
     payload["metadata_stamped"] = _persist_status(
-        session_log, node, reverted=direction == "revert", result=result,
+        store, session_id, assistant_msg_id, reverted=direction == "revert", result=result,
     )
     return payload
 

@@ -6,10 +6,12 @@
 // change through a self-update.
 const fs = require("node:fs");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
 const SCHEMA = "1";
 const LOCK_BREAK_MS = 10_000;
 const LOCK_WAIT_MS = 15_000;
+const REBUILD_MS = 120_000;
 const WINDOWS_RETRIES = 20;
 const WINDOWS_RETRY_MS = 50;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -178,15 +180,50 @@ function withLock(root, action) {
   }
 }
 
-/** The pointer, restored from `current.prev` when `current` is damaged. */
+/** Have the installed tool choose among the sealed versions, as the launcher does. */
+function rebuild(root, platform = process.platform) {
+  const tool = path.join(root, "bootstrap", "versions.py");
+  const bases = path.join(root, "bases");
+  let reason = "no Python here starts";
+  for (const base of fs.existsSync(tool) && fs.existsSync(bases) ? fs.readdirSync(bases).sort().reverse() : []) {
+    const python = platform === "win32"
+      ? path.join(bases, base, "python", "python.exe")
+      : path.join(bases, base, "python", "bin", "python3");
+    if (!validId(base) || !fs.existsSync(python)) continue;
+    const done = spawnSync(python, ["-I", "-B", tool, "--root", root, "rebuild-pointer"], {
+      encoding: "utf8", timeout: REBUILD_MS, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
+    });
+    if (done.status === 0) return;
+    reason = String(done.stderr || done.error?.message || `code ${done.status}`).trim().slice(-300);
+  }
+  throw new PointerError(`the pointer could not be rebuilt: ${reason}`);
+}
+
+/**
+ * The pointer; a damaged one comes back from `current.prev`, or else from the
+ * versions here: an installation that never moved has no `current.prev`.
+ */
 function readOrRecover(root) {
   try {
     return read(root);
   } catch (error) {
     if (!(error instanceof PointerError)) throw error;
   }
-  const previous = parse(readFile(path.join(root, "current.prev")));
-  withLock(root, () => writeDurably(path.join(root, "current"), render(previous)));
+  let previous = null;
+  try {
+    previous = parse(readFile(path.join(root, "current.prev")));
+  } catch {
+    rebuild(root);
+  }
+  if (previous) {
+    withLock(root, () => {
+      try {
+        read(root); // Another process repaired it meanwhile.
+      } catch {
+        writeDurably(path.join(root, "current"), render(previous));
+      }
+    });
+  }
   return read(root);
 }
 

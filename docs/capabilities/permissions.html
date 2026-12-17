@@ -33,7 +33,7 @@
 <ol>
 <li><strong>Who is speaking.</strong> Anyone but the owner is <a href="#what-identity-limits">limited</a>, whatever the mode. Never fires for you.</li>
 <li><strong>Read-only references.</strong> A write into a <a href="references.html">reference</a> you did not mark writable is refused, whatever the mode.</li>
-<li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow.</li>
+<li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow. When a Program is run with the <code translate="no">program</code> tool, a rule can name either of them.</li>
 <li><strong>The mode.</strong></li>
 </ol>
 <p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it. That happens only under Manual, Plan, an Auto fallback or an ask rule.</p>

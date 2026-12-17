@@ -9,6 +9,7 @@ from typing import Any
 from openprogram.programs._host.runtime import ToolReturn, _allowed_tool_names, all_tools, function
 from openprogram.runtime.ptc import PTCToolBroker, run_ptc_code
 from openprogram.runtime.ptc.protocol import MAX_BATCH_CONCURRENCY, MAX_OPS
+from openprogram.runtime.tool_calls.call import current_call
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def _request_namespace(raw: dict[str, Any]) -> SimpleNamespace:
 def _resolve_active_permission_request() -> Any:
     """Resolve the active turn's live PermissionRequest, or None when outside a turn."""
     try:
-        from openprogram.runtime.conversation.turn_admission._turn_request import get_turn_request
+        from openprogram.runtime.agent.turns.request import get_turn_request
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.permissions.approvals.lifecycle import current_permission_request
         from openprogram.runtime.permissions.session_facts import facts
@@ -66,7 +67,7 @@ def _resolve_active_permission_request() -> Any:
         if job_payload and isinstance(job_payload.get("turn_request"), dict):
             return current_permission_request(_request_namespace(job_payload["turn_request"]))
     except Exception:
-        _log.debug("ptc_execute permission resolution skipped", exc_info=True)
+        _log.warning("no permission request for this code: every call it makes is refused", exc_info=True)
     return None
 
 
@@ -90,19 +91,22 @@ def _build_ptc_tools_map(
     *,
     active_req: Any = None,
 ) -> dict[str, Any]:
-    allow_set = (
-        {str(n) for n in allowed_tools if str(n) != "ptc_execute"}
-        if allowed_tools is not None
-        else None
-    )
-    turn_allow = _active_turn_tool_allowlist(active_req)
-    if turn_allow is not None:
-        allow_set = turn_allow if allow_set is None else (allow_set & turn_allow)
-    return {
-        tool.name: tool
-        for tool in all_tools()
-        if tool.name != "ptc_execute" and (allow_set is None or tool.name in allow_set)
-    }
+    """The tools the code may call, by name: those of the Agent that runs it, or fewer.
+
+    They are the very tools that Agent calls, with everything its turn put
+    around them (approval, what is switched off, what a read is checked for).
+    Code run outside an Agent's call, as from the Functions panel, gets the
+    registered tools the request allows.
+    """
+    running = current_call()
+    if running is not None:
+        tools, allow_set = running.tools, None
+    else:
+        tools, allow_set = all_tools(), _active_turn_tool_allowlist(active_req)
+    if allowed_tools is not None:
+        asked = {str(n) for n in allowed_tools}
+        allow_set = asked if allow_set is None else (asked & allow_set)
+    return {tool.name: tool for tool in tools if allow_set is None or tool.name in allow_set}
 
 
 async def _ptc_execute_impl(
@@ -150,6 +154,8 @@ async def _ptc_execute_impl(
         "elapsed_ms": round(res.elapsed_ms, 2),
         "error": res.error,
     }
+    if broker.cut_short:
+        summary["stopped_calls"] = broker.cut_short
     return ToolReturn(
         text=json.dumps(summary, ensure_ascii=False, indent=2, default=str),
         is_error=not res.ok,
@@ -160,8 +166,13 @@ async def _ptc_execute_impl(
 @function(
     name="ptc_execute",
     description=(
-        "Execute Python code in an isolated subprocess that can batch or loop calls to registered "
-        "tools via `tools.call(name, **arguments)` / `tools.batch([...])` over fail-closed policy RPC."
+        "Run Python code that calls your other tools: to loop over many calls, to run several at once, or to "
+        "filter long results before you read them. In the code, `await tools.call(name, **arguments)` gives a "
+        "dict: `ok` and `text`, or `error` and `message` when the call was refused. "
+        "`await tools.batch(calls)` takes a list of `(name, arguments)` pairs, runs them side by side and gives "
+        "a list of such dicts. You see only what the code prints or returns. Wait for every call: one that still "
+        "runs when the code ends is stopped, and `stopped_calls` names its tool. A call that has to ask the user "
+        "is refused: make that one yourself. The code itself has no network and writes only inside `cwd`."
     ),
     toolset=["core"],
     unsafe_in=["plan"],
@@ -175,7 +186,16 @@ async def ptc_execute(
     timeout_s: float = 30.0,
     cwd: str | None = None,
 ) -> ToolReturn:
-    """Run programmatic tool-calling Python code via :class:`PTCToolBroker`."""
+    """Run programmatic tool-calling Python code via :class:`PTCToolBroker`.
+
+    Args:
+        code: Python source. `await` and `return` work at its top level.
+        allowed_tools: Names of the tools the code may call. Default: all of yours.
+        max_ops: Most calls the code may make. Default and limit: 100.
+        max_concurrency: Most calls that run at the same time. Default and limit: 8.
+        timeout_s: Seconds until the code is ended. Default: 30, limit: 300.
+        cwd: Directory the code runs in and may write to. Default: it may write to the temporary directory.
+    """
     return await _ptc_execute_impl(
         code,
         allowed_tools=allowed_tools,

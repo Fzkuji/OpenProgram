@@ -360,8 +360,14 @@ class _AgentSafePointHook:
         call = next(
             (item for item in self.journal.state.last.tool_calls if str(item.get("id")) == tool_call_id), {},
         )
+        from openprogram.runtime import program_host
+        from openprogram.runtime.permissions import tool_profiles
+
+        name, arguments = str(call.get("name") or ""), self.tool_arguments.get(tool_call_id, {})
+        other = tool_profiles.named_call(name, arguments)
+        tool = program_host.host().get(name) if other is None else other.tool
         self.journal.record_tool_started(
-            tool_call_id, str(call.get("name") or ""), self.tool_arguments.get(tool_call_id, {}),
+            tool_call_id, name, arguments, resumes=bool(getattr(tool, "_resumable", False)),
         )
         return False
 

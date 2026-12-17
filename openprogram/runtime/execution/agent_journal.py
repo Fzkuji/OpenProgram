@@ -99,8 +99,13 @@ class AgentJournal:
             "loaded_deferred_tools": list(loaded_deferred_tools),
         })
 
-    def record_tool_started(self, tool_call_id: str, tool_name: str, arguments: Mapping[str, Any]) -> None:
+    def record_tool_started(self, tool_call_id: str, tool_name: str, arguments: Mapping[str, Any],
+                            *, resumes: bool = False) -> None:
+        """``resumes``: the tool keeps its own record of the steps it finished,
+        and goes on from there when it runs again."""
         data: dict[str, Any] = {"tool_call_id": tool_call_id, "tool_name": tool_name}
+        if resumes:
+            data["resumes"] = True
         if tool_name in _FILE_EDIT_TOOLS and (target := _edit_target(arguments)):
             data.update(path=target, file_digest=_file_digest(target))
         self._append(TOOL_STARTED, data)
@@ -353,12 +358,13 @@ def manifest_fields(state: JournalState, pointer: Mapping[str, Any], *,
 def interrupted_outcome(step: ToolStep) -> str:
     """What to do about a tool that started and never reported back.
 
-    ``rerun`` when running it again is harmless or when nothing shows it
-    changed anything; otherwise ``report`` and let the model look.
+    ``rerun`` when running it again is harmless, goes on where it stopped, or
+    when nothing shows it changed anything; otherwise ``report`` and let the
+    model look.
     """
-    if step.tool_name in _READ_ONLY_TOOLS:
-        return "rerun"
     started = step.started or {}
+    if step.tool_name in _READ_ONLY_TOOLS or started.get("resumes"):
+        return "rerun"
     if step.tool_name in _FILE_EDIT_TOOLS and isinstance(started.get("path"), str):
         if _file_digest(started["path"]) == started.get("file_digest"):
             return "rerun"

@@ -314,7 +314,7 @@ def convert_call_result(result: CallToolResult,
         elif isinstance(block, MCPImageContent):
             out_content.append(ImageContent(
                 data=block.data,
-                media_type=block.mimeType or "image/png",
+                mime_type=block.mimeType or "image/png",
             ))
         elif isinstance(block, EmbeddedResource):
             ref = getattr(getattr(block, "resource", None), "uri", "?")
@@ -345,7 +345,7 @@ def convert_call_result(result: CallToolResult,
         details["structured_content"] = structured
     text_parts = [block.text for block in out_content if isinstance(block, TextContent) and block.text]
     if text_parts:
-        from openprogram.runtime.context.prompt_assembly.injection import format_untrusted_warning
+        from openprogram.runtime.security.injection import format_untrusted_warning
         notice = format_untrusted_warning(
             "\n".join(text_parts),
             source=f"MCP server '{server}' tool '{tool_name}'",

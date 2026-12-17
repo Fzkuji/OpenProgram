@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER
+from openprogram.state.store.session.nodes import ROLE_LLM, ROLE_USER, WITHIN_CALL, call_as_read
 
 ASKED_PREVIEW_CHARS = 200
 REPLY_PREVIEW_CHARS = 4000
@@ -572,10 +572,12 @@ def _child_steps(index: Any, reply: Any) -> list[Any]:
 
 
 def _is_step(node: Any) -> bool:
+    """A call the reply's model made, and not what ran inside one."""
     if node.role in (ROLE_USER, ROLE_LLM):
         return False
     metadata = _metadata(node)
-    return not (metadata.get("structural") or metadata.get("function") == "attach" or node.name == "attach")
+    return not (metadata.get("structural") or metadata.get("function") == "attach" or node.name == "attach"
+                or metadata.get(WITHIN_CALL))
 
 
 def _steps(index: Any, reply: Any) -> list[Any]:
@@ -588,12 +590,17 @@ def _step_failed(node: Any) -> bool:
 
 
 def _step_event(step: Any, started: float) -> dict[str, Any]:
-    inputs, inputs_clipped = _bounded(_parsed_input(step))
-    result = _output_text(step)
+    """The call as the model made it and read it, which is how the chat shows it too."""
+    seen = call_as_read(step)
+    if seen is None:
+        seen = step.name, step.input, None if _metadata(step).get("tool_call_id") else step.output
+    name, arguments, output = seen
+    inputs, inputs_clipped = _bounded(_parsed_input(arguments))
+    result = _output_text(output)
     clipped_result, result_clipped = _clip(result, EVENT_TEXT_CHARS) if result is not None else (None, False)
     return {
         "kind": "step", "at": _number(step.created_at) or started, "node_id": step.id,
-        "tool_call_id": _string(_metadata(step).get("tool_call_id")), "name": step.name or "",
+        "tool_call_id": _string(_metadata(step).get("tool_call_id")), "name": name or "",
         "input": inputs, "input_truncated": inputs_clipped,
         "result": clipped_result, "result_truncated": result_clipped or _spilled(step),
         "failed": _step_failed(step),
@@ -667,17 +674,19 @@ def _started_in_run(index: Any, job: Any, in_run: set[str]) -> bool:
     return False
 
 
-def _calling_step(index: Any, job: Any, steps: Mapping[str, Any]) -> Any:
-    """The run's step the job was started from: its own call, or the program
-    call whose helper started it."""
+def _calling_id(index: Any, job: Any, steps: Mapping[str, Any]) -> str | None:
+    """The id of the run's call the job was started from: its own call, or the
+    one whose program, or an Agent or program it ran, started it."""
     for caller in _caller_ids(job):
         seen: set[str] = set()
         cursor: str | None = caller
         while cursor and cursor not in seen:
             if cursor in steps:
-                return steps[cursor]
+                return _string(_metadata(steps[cursor]).get("tool_call_id"))
             seen.add(cursor)
             node = index.get(cursor)
+            if node is not None and (within := _string(_metadata(node).get(WITHIN_CALL))):
+                return within
             cursor = node.caller if node is not None else None
     return None
 
@@ -686,12 +695,12 @@ def _is_sub_agent_step(step: Any) -> bool:
     if step.name == "agent":
         return True
     # Conversations recorded while computer_use could hand a task to a new agent keep those calls.
-    inputs = _parsed_input(step)
+    inputs = _parsed_input(step.input)
     return step.name == "computer_use" and isinstance(inputs, Mapping) and inputs.get("context") == "fresh"
 
 
 def _prompt_matches(step: Any, job: Any) -> bool:
-    inputs = _parsed_input(step)
+    inputs = _parsed_input(step.input)
     if not isinstance(inputs, Mapping):
         return False
     prompt = getattr(job, "prompt", None) or ""
@@ -736,8 +745,7 @@ def _pair_sub_agents(
         event = _job_event(job, pairs.get(job.id), jobs, index, index_of, seen, 0, started)
         if event["tool_call_id"] is None:
             # Started inside a program's call: the task is that call's.
-            calling = _calling_step(index, job, by_id)
-            event["tool_call_id"] = _string(_metadata(calling).get("tool_call_id")) if calling is not None else None
+            event["tool_call_id"] = _calling_id(index, job, by_id)
         events.append(event)
     consumed = {step.id for step in pairs.values()}
     for step in free_steps.values():
@@ -825,10 +833,10 @@ def _own_chain_ids(index: Any, head: str, stop_at: str | None) -> set[str]:
 
 
 def _never_started_event(step: Any, started: float) -> dict[str, Any]:
-    inputs = _parsed_input(step)
+    inputs = _parsed_input(step.input)
     described = (inputs.get("prompt") or inputs.get("brief")) if isinstance(inputs, Mapping) else None
     brief, brief_clipped = _clip(described if isinstance(described, str) else "", EVENT_TEXT_CHARS)
-    error = _output_text(step)
+    error = _output_text(step.output)
     return {
         "kind": "subagent", "at": _number(step.created_at) or started, "ended_at": None, "job_id": None,
         "tool_call_id": _string(_metadata(step).get("tool_call_id")), "name": "Sub-agent", "agent_id": None, "context": None, "status": None, "never_started": True,
@@ -881,15 +889,13 @@ def _plain_text(value: Any) -> str:
     return ""
 
 
-def _output_text(node: Any) -> str | None:
-    value = node.output
+def _output_text(value: Any) -> str | None:
     if value is None or value == "":
         return None
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _parsed_input(node: Any) -> Any:
-    value = node.input
+def _parsed_input(value: Any) -> Any:
     if isinstance(value, str):
         try:
             return json.loads(value)

@@ -181,7 +181,8 @@ class AgentContinuation:
     resolved_snapshot: Mapping[str, Any]
     display: tuple[dict[str, Any], ...] = ()
     # A tool that started and never reported back, when it is not safe to
-    # repeat: this result tells the model so, and the first owner records it.
+    # repeat: this result tells the model so. The first owner puts it in the
+    # journal, and the turn puts it on record (``call_records``).
     interrupted_result: ToolResultMessage | None = None
     execution_store: Any = field(default=None, repr=False, compare=False)
 
@@ -218,18 +219,21 @@ class AgentContinuation:
             results = [ToolResultMessage.model_validate(item) for item in state.tool_results()]
         except Exception as exc:
             raise RuntimeContractError("checkpoint_schema_invalid", "journal message is invalid") from exc
-        interrupted = None
+        interrupted, display = None, state.display_blocks()
         unfinished = state.interrupted_step()
         if unfinished is not None and interrupted_outcome(unfinished[1]) == "report":
             interrupted = _interrupted_result(unfinished[1])
             results.append(interrupted)
+            for card in display:
+                if card.get("tool_call_id") == interrupted.tool_call_id:
+                    card.update(result=INTERRUPTED_TOOL_TEXT, is_error=True, outcome="interrupted")
         return cls(
             request=request, checkpoint=checkpoint, journal=state, pointer=dict(pointer),
             user_message_id=str(turn["user_message_id"]),
             assistant_message_id=str(turn["assistant_message_id"]),
             assistant_message=assistant, tool_results=tuple(results),
             resolved_snapshot=dict(snapshot),
-            display=tuple(state.display_blocks()),
+            display=tuple(display),
             interrupted_result=interrupted,
             execution_store=store,
         )

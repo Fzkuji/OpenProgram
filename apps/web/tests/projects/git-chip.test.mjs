@@ -39,6 +39,7 @@ registerHooks({
 
 const { window } = parseHTML('<html><body></body></html>');
 globalThis.window = window; globalThis.document = window.document;
+document.oninput = null; // React then hears input events
 globalThis.Event = window.Event; globalThis.CustomEvent = window.CustomEvent; globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -48,7 +49,7 @@ const STATUS = {
   is_repo: true, root: '/repo', repo_name: 'repo', branch: 'feature', head: 'abc', upstream: null,
   ahead: 0, behind: 0, changes: { files: 2, untracked: 1, conflicts: 0, insertions: 3, deletions: 1 },
   is_worktree: false, default_branch: 'main', has_remote: true, gh_available: true,
-  worktrees: [{ path: '/repo', branch: 'feature', is_main: true, is_current: true }],
+  worktrees: [{ path: '/repo', folder: '/repo', branch: 'feature', is_main: true, is_current: true }],
   branches: ['feature', 'main'],
 };
 
@@ -106,9 +107,18 @@ test('a dirty folder opens branches in a worktree; review and the agent hand-off
   assert.deepEqual(calls.find(([a]) => a === 'git_create_worktree'), ['git_create_worktree', { path: '/repo', branch: 'main' }]);
   assert.equal(calls.find(([a]) => a === 'git_switch_branch'), undefined);
   await act(async () => row('2 uncommitted files').dispatchEvent(new Event('click', { bubbles: true })));
-  assert.deepEqual(globalThis.gitReviews[0], ['s1', undefined, 'unstaged']);
+  assert.deepEqual(globalThis.gitReviews[0], ['s1', undefined, 'unstaged', undefined, undefined]);
   await act(async () => row('Commit & open PR').dispatchEvent(new Event('click', { bubbles: true })));
   assert.match(globalThis.gitDraft, /pull request/);
+  await unmount();
+});
+
+test("the changed files of a working folder open that folder's changes", async () => {
+  setup(() => STATUS);
+  const { host, unmount } = await mount([h(GitChip, { path: '/library', order: 1 })]);
+  const row = [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith('2 uncommitted files') && el.className.includes('cursor-pointer'));
+  await act(async () => row.dispatchEvent(new Event('click', { bubbles: true })));
+  assert.deepEqual(globalThis.gitReviews, [['s1', undefined, 'unstaged', undefined, '/library']]);
   await unmount();
 });
 
@@ -121,6 +131,25 @@ test('a clean folder switches in place', async () => {
   await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
   assert.deepEqual(calls.find(([a]) => a === 'git_switch_branch'), ['git_switch_branch', { path: '/repo', branch: 'main', create: false, carry: false }]);
   assert.equal(calls.find(([a]) => a === 'git_create_worktree'), undefined);
+  await unmount();
+});
+
+test('a branch checked out in another worktree opens this same folder there', async () => {
+  const used = [];
+  setup(() => ({ ...STATUS, worktrees: [
+    { path: '/repo', folder: '/repo/pkg', branch: 'feature', is_main: true, is_current: true },
+    { path: '/repo-worktrees/main', folder: '/repo-worktrees/main/pkg', branch: 'main', is_main: false, is_current: false },
+  ] }));
+  const { host, unmount } = await mount([h(GitChip, { path: '/repo/pkg', order: 0, onUseFolder: (path) => { used.push(path); } })]);
+  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  assert.match(row('main').getAttribute('data-tip'), /opens \/repo-worktrees\/main\/pkg$/, 'the tip names the folder that opens');
+  await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
+  const input = host.querySelector('.git-menu-input');
+  input.type ||= 'text'; // linkedom leaves a browser's default out, and React listens by it
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, 'main');
+  await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })));
+  await act(async () => input.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true }), { key: 'Enter' })));
+  assert.deepEqual(used, ['/repo-worktrees/main/pkg', '/repo-worktrees/main/pkg'], 'a click and Enter in the filter go to the same folder');
   await unmount();
 });
 

@@ -18,6 +18,7 @@ from openprogram.operations.self_update.control import switch, watchdog
 from openprogram.operations.self_update.control.maintenance import load_maintenance, maintenance_blocks
 from openprogram.operations.self_update.control.switch import CommitIncomplete, Failed, RebaseConflict, SwitchController
 from openprogram.operations.self_update.versions import pointer as pointers
+from openprogram.operations.self_update.versions.impact import Impact
 from openprogram.host._platform.runtime_layout import Layout
 
 OLD, NEW = "old-version", "new-version"
@@ -35,6 +36,7 @@ class Host:
 
     def __init__(self, layout: Layout) -> None:
         self.layout, self.calls, self.fail, self.tip, self.pid = layout, [], {}, BASE_SHA, 321
+        self.changed, self.follows_pointer = Impact("core", ("runtime",)), True
 
     def _do(self, name: str):
         self.calls.append(name)
@@ -62,6 +64,12 @@ class Host:
         self._do("trial")
         return {"isolation": "sandbox", "checks": ["data_copy"]}
 
+    def impact(self, version):
+        return self.changed
+
+    def takes_over(self):
+        return self.follows_pointer
+
     def wait_idle(self, until):
         self._do("wait_idle")
         return "wait_idle" not in self.fail
@@ -83,14 +91,14 @@ class Host:
         self._do("snapshot_databases")
         return "/backups/before-switch"
 
-    def is_up(self, record, commit):
-        self._do("is_up")
+    def is_up(self, record, commit, *, loaded=True):
+        self._do("is_up" if loaded else "serves")
         return self.pid
 
     def migrating(self, version):
         return False
 
-    def probe_candidate(self, record, version, commit, reference):
+    def probe_candidate(self, record, version, commit, reference, *, loaded=True):
         self._do("probe_candidate")
 
     def turn_check(self, record):
@@ -245,6 +253,75 @@ def test_a_destructive_migration_is_backed_up_and_named_after_rollback(machine: 
     assert machine.detail["backup"] == "/backups/before-switch"
 
 
+# What a switch restarts ----------------------------------------------------------
+
+
+def test_new_pages_are_taken_over_while_everything_goes_on(machine: Machine, monkeypatch) -> None:
+    machine.host.changed = Impact("pages", ("docs", "web"))
+    closed: list[bool] = []
+    machine.host.fail = {"serves": lambda: closed.append(machine.admission_closed()) and None,
+                         "wait_idle": AssertionError("a running task is no reason to wait")}
+
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED and closed == [False]
+    assert (machine.pointer.version, machine.pointer.last_good) == (NEW, NEW)
+    assert {"stop_worker", "start_worker", "request_checkpoint", "probation", "shell_handshake", "turn_check"}.isdisjoint(
+        machine.host.calls)
+    assert machine.detail["turn_check"] == "unchanged" and machine.detail["impact"]["level"] == "pages"
+
+
+def test_a_worker_that_does_not_follow_the_pointer_is_started_on_the_new_version(machine: Machine, monkeypatch) -> None:
+    monkeypatch.setattr(switch, "TAKEOVER_SECONDS", 0)
+    machine.host.changed = Impact("pages", ("web",))
+    machine.host.is_up = lambda record, commit, *, loaded=True: 654 if loaded else None
+
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED and machine.pointer.version == NEW
+    assert machine.host.calls.index("stop_worker") < machine.host.calls.index("start_worker")
+    assert "probation" in machine.host.calls
+    machine.assert_nothing_left_closed()
+
+
+def test_a_worker_from_before_this_is_restarted_also_for_new_pages(machine: Machine) -> None:
+    machine.host.changed, machine.host.follows_pointer = Impact("pages", ("web",)), False
+
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED and "stop_worker" in machine.host.calls
+
+
+def test_pages_that_do_not_serve_go_back(machine: Machine) -> None:
+    machine.host.changed = Impact("pages", ("web",))
+    machine.host.fail["probe_candidate"] = Failed("the pages do not load")
+
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.ROLLED_BACK and machine.pointer.version == OLD
+    machine.assert_nothing_left_closed()
+
+
+def test_a_controller_that_dies_after_new_pages_went_in_finishes_without_a_restart(machine: Machine) -> None:
+    machine.host.changed = Impact("pages", ("web",))
+    machine.host.fail["serves"] = Died()
+    with pytest.raises(Died):
+        machine.drive()
+    assert machine.pointer.version == NEW
+
+    host = machine.resumed_host()
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED and "start_worker" not in host.calls
+
+
+def test_only_an_app_whose_own_code_changed_is_asked_to_start_again(machine: Machine) -> None:
+    (machine.layout.version(NEW) / "version.json").write_text(json.dumps(
+        {"id": NEW, "base": BASE, "components": ["runtime", "desktop", "web", "docs", "python"]}))
+    machine.drive()
+    assert machine.phase is UpdatePhase.SUCCEEDED and "shell_handshake" not in machine.host.calls
+
+
 # The failure table -------------------------------------------------------------
 
 
@@ -392,8 +469,7 @@ def test_candidate_that_keeps_crashing_is_recorded_at_the_next_worker_start(mach
 
 @pytest.mark.parametrize("step", ["probe_candidate", "turn_check", "probation", "shell_handshake"])
 def test_failure_after_the_switch_goes_back(machine: Machine, step: str) -> None:
-    (machine.layout.version(NEW) / "version.json").write_text(json.dumps(
-        {"id": NEW, "base": BASE, "components": ["runtime", "desktop"]}))
+    machine.host.changed = Impact("app", ("app", "runtime"))
     machine.host.fail[step] = Failed(f"{step} regressed")
 
     machine.drive()
@@ -926,7 +1002,7 @@ def test_probe_candidate_passes_patient_flag(machine: Machine, monkeypatch) -> N
 
     monkeypatch.setattr(system_probe, "_probe_system", fake_probe)
     host = switch.LiveHost(machine.store, machine.layout)
-    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+    monkeypatch.setattr(host, "_target", lambda *_args, **_kwargs: None)
     host.probe_candidate(machine.store.load(UPDATE), "1.10.0", "1" * 40, {"doctor": {}})
     assert seen["patient"] is True and seen["timeout"] == 60
 
@@ -973,7 +1049,7 @@ def test_probe_candidate_waits_for_boot_complete_before_comparing(machine: Machi
     monkeypatch.setattr(system_probe, "_probe_system", lambda *_a, **_kw: next(responses))
     monkeypatch.setattr(switch.time, "sleep", lambda _s: None)
     host = switch.LiveHost(machine.store, machine.layout)
-    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+    monkeypatch.setattr(host, "_target", lambda *_args, **_kwargs: None)
 
     gate = host.probe_candidate(
         machine.store.load(UPDATE),
@@ -999,7 +1075,7 @@ def test_turn_check_returns_inconclusive_on_transient_probe_error_when_healthy(m
         lambda *_a, through_health=False, **_kw: health_calls.append(through_health) or {"system_gate": {}},
     )
     host = switch.LiveHost(machine.store, machine.layout)
-    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+    monkeypatch.setattr(host, "_target", lambda *_args, **_kwargs: None)
 
     assert host.turn_check(machine.store.load(UPDATE)) == "inconclusive"
     assert health_calls == [True]

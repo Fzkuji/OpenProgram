@@ -16,15 +16,19 @@ from dataclasses import dataclass, replace
 import logging
 import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 from typing import Callable
 
 from openprogram.host._platform.runtime_layout import Layout, valid_id
 from openprogram.host._platform.filesystem import sync_directory
+from openprogram.host._platform.process_ownership import no_window_creation_flags
 
 SCHEMA = 1
 LOCK_BREAK_SECONDS = 10.0
 LOCK_WAIT_SECONDS = 15.0
+REBUILD_SECONDS = 120.0
 _WINDOWS_RETRIES = 20
 _WINDOWS_RETRY_SECONDS = 0.05
 # Windows refuses to open, rename or delete a file another handle holds: the
@@ -149,13 +153,38 @@ def read(layout: Layout) -> Pointer:
 
 
 def read_or_recover(layout: Layout) -> Pointer:
-    """The pointer, restored from ``current.prev`` when ``current`` is damaged."""
+    """The pointer; a damaged one comes back from ``current.prev``, or else from the versions here.
+
+    An installation that never moved has no ``current.prev``.
+    """
     try:
         return read(layout)
     except PointerError:
+        pass
+    try:
         previous = parse(str(_retrying(lambda: layout.previous_pointer.read_text(encoding="ascii"))))
-    _write_new(layout, previous)
+    except (OSError, UnicodeDecodeError, PointerError):
+        _rebuild(layout)
+    else:
+        _restore(layout, previous)
     return read(layout)
+
+
+def _rebuild(layout: Layout) -> None:
+    """Have the installed tool choose among the sealed versions, as the launcher does."""
+    tool = layout.root / "bootstrap" / "versions.py"
+    if not tool.is_file():
+        raise PointerError("the pointer is damaged and this installation has no tool to rebuild it")
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(tool), "--root", str(layout.root), "rebuild-pointer"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            timeout=REBUILD_SECONDS, creationflags=no_window_creation_flags(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PointerError(f"the pointer could not be rebuilt: {exc}") from exc
+    if done.returncode != 0:
+        raise PointerError(f"the pointer could not be rebuilt: {done.stderr.strip()[-300:]}")
 
 
 def _replace(source: Path, target: Path) -> None:
@@ -230,9 +259,15 @@ def _release(layout: Layout, descriptor: int) -> None:
         _log.warning("the pointer lock could not be removed; it expires by age", exc_info=True)
 
 
-def _write_new(layout: Layout, pointer: Pointer) -> None:
+def _restore(layout: Layout, pointer: Pointer) -> None:
+    """Replace a damaged pointer, unless another process already did."""
     descriptor = _acquire(layout)
     try:
+        try:
+            read(layout)
+            return
+        except PointerError:
+            pass
         _write_durably(layout.pointer, render(pointer).encode("ascii"))
     finally:
         _release(layout, descriptor)

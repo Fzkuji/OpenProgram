@@ -9,6 +9,7 @@ from typing import Any
 
 from openprogram.host.errors import OpenProgramError
 from openprogram.runtime.context.scope import _current_context
+from openprogram.state.store.session.node_store import NodeStore
 
 UNSET = object()
 DELETE = object()
@@ -50,8 +51,8 @@ class Context(MutableMapping[str, Any]):
         self.head_id = (parent.head_id if parent is not None else None) if head_id is UNSET else head_id
         self._store_explicit = store is not UNSET or (parent is not None and parent._store_explicit)
         self._head_explicit = head_id is not UNSET or (parent is not None and parent._head_explicit)
-        if self.store is not None and not all(callable(getattr(self.store, name, None)) for name in ("load", "append", "update")):
-            raise TypeError("Context store must be a SessionNodeWriter.")
+        if self.store is not None and not isinstance(self.store, NodeStore):
+            raise TypeError("Context store must be a NodeStore.")
         self._blocks = deepcopy(parent._blocks) if parent is not None else {}
         self._providers = dict(parent._providers) if parent is not None else {}
         self._deleted = set(parent._deleted) if parent is not None else set()
@@ -122,45 +123,21 @@ class Context(MutableMapping[str, Any]):
     @contextmanager
     def bind(self):
         """Bind this context and restore the previous task binding."""
-        from openprogram.state.store import _store, SessionNodeWriter
+        from openprogram.state.store import _store
         from openprogram.runtime.context.scope import _call_id, _forced_predecessor
 
         with ExitStack() as stack:
             writer = _store.get()
             if self.store is not None:
-                if not isinstance(self.store, SessionNodeWriter):
-                    raise TypeError("Context store must be a SessionNodeWriter.")
-                if writer is not None and (
-                    writer is not self.store
-                    and (
-                        getattr(writer, "store", None) is not getattr(self.store, "store", None)
-                        or getattr(writer, "session_id", None) != getattr(self.store, "session_id", None)
-                    )
-                ):
-                    raise ValueError("Context store differs from the active session writer.")
                 if writer is None:
                     writer = self.store
                     token = _store.set(writer)
                     stack.callback(_store.reset, token)
+                elif not self.store.same_session(writer):
+                    raise ValueError("Context store differs from the active session writer.")
             if self.head_id is not None:
-                if writer is None:
+                if writer is None or not writer.has_node(self.head_id):
                     raise ValueError(f"Context head {self.head_id!r} does not exist.")
-                msg_exists = getattr(getattr(writer, "store", None), "message_exists", None)
-                sid = getattr(writer, "session_id", None)
-                head_ok: bool | None = None
-                if callable(msg_exists) and sid:
-                    try:
-                        if msg_exists(sid, self.head_id):
-                            head_ok = True
-                    except Exception:
-                        head_ok = None
-                if not head_ok:
-                    try:
-                        nodes = writer.load(frozen=False).nodes
-                    except TypeError:
-                        nodes = writer.load().nodes
-                    if self.head_id not in nodes:
-                        raise ValueError(f"Context head {self.head_id!r} does not exist.")
                 if not _call_id.get() and _forced_predecessor.get() != self.head_id:
                     token = _forced_predecessor.set(self.head_id)
                     stack.callback(_forced_predecessor.reset, token)

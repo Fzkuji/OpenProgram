@@ -5,17 +5,24 @@ import test from "node:test";
 // attention.ts reads the session store, the sidebar title helper and the
 // preload bridge. Each is replaced by a small stand-in the test drives.
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
+const store = (state) => `(() => { const listeners = new Set(); let state = ${state}; return {
+  getState: () => state,
+  setState(patch) { state = { ...state, ...patch }; for (const l of listeners) l(state); },
+  subscribe(l) { listeners.add(l); return () => listeners.delete(l); },
+}; })()`;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/lib/session-store") {
-      return { url: stub(`
-        const listeners = new Set();
-        let state = { runningTasks: {}, conversations: { s1: { title: "Fix the login bug" } } };
-        export const useSessionStore = {
-          getState: () => state,
-          setState(patch) { state = { ...state, ...patch }; for (const l of listeners) l(state); },
-          subscribe(l) { listeners.add(l); return () => listeners.delete(l); },
-        };`), shortCircuit: true };
+      return { url: stub(`export const useSessionStore = ${store(
+        `{ runningTasks: {}, conversations: { s1: { title: "Fix the login bug" } } }`)};`), shortCircuit: true };
+    }
+    if (specifier === "@/lib/chat/run/app-activity") {
+      return { url: stub(`export const useAppActivity = ${store("{ bySession: {} }")};`), shortCircuit: true };
+    }
+    if (specifier === "@/lib/chat/run/other-branch-runs") {
+      return { url: stub(`export const useOtherBranchRuns = ${store("{ runs: {} }")};
+        export const sessionsWithBranchRun = (runs) => Object.fromEntries(Object.values(runs).map((run) => [run.session_id, true]));`),
+        shortCircuit: true };
     }
     if (specifier === "@/components/sidebar/sessions/helpers") {
       return { url: stub(`export const displayTitle = (c) => (c.title || "").trim();`), shortCircuit: true };
@@ -44,6 +51,8 @@ globalThis.window = {
 };
 
 const { useSessionStore } = await import("@/lib/session-store");
+const { useAppActivity } = await import("@/lib/chat/run/app-activity");
+const { useOtherBranchRuns } = await import("@/lib/chat/run/other-branch-runs");
 const attention = await import("../../lib/desktop/attention.ts");
 
 test("a watched turn that completes notifies once, with the session title", () => {
@@ -65,6 +74,17 @@ test("a watched turn that completes notifies once, with the session title", () =
   assert.deepEqual(opened, ["s1"], "a clicked notification opens its session");
   stop();
   assert.equal(openListener, null);
+});
+
+test("a run on another branch and work in the background also keep the computer awake", () => {
+  const stop = attention.startAttentionBridge(() => {});
+  busy.length = 0;
+  useOtherBranchRuns.setState({ runs: { r1: { session_id: "s1" } } });
+  useOtherBranchRuns.setState({ runs: {} });
+  useAppActivity.setState({ bySession: { s1: [{}] } });
+  useAppActivity.setState({ bySession: {} });
+  assert.deepEqual(busy, [true, false, true, false]);
+  stop();
 });
 
 test("unwatched, cancelled and interrupted executions stay quiet", () => {

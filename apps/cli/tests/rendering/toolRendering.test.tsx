@@ -83,6 +83,7 @@ describe('line diff', () => {
 describe('tool views', () => {
   it('maps other providers’ tool names onto ours', () => {
     expect(toolKind('Bash')).toBe('bash');
+    expect(toolKind('ptc_execute')).toBe('bash');
     expect(toolKind('MultiEdit')).toBe('edit');
     expect(toolKind('TodoWrite')).toBe('todo');
     expect(toolKind('Task')).toBe('agent');

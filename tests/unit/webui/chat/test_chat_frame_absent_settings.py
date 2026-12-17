@@ -63,7 +63,8 @@ def _overrides():
 
 # A value each override takes, sent on its own.
 _SENT = {"thinking_effort": "high", "web_search": False, "permission_mode": "ask",
-         "sandbox_enabled": True, "service_tier": "priority", "surface": {"kind": "browser"},
+         "sandbox_enabled": True, "additional_working_dirs": ["/tmp"],
+         "service_tier": "priority", "surface": {"kind": "browser"},
          "turn_model": "anthropic/claude-x", "turn_effort": "high",
          "turn_permission_mode": "ask", "turn_no_web": True}
 

@@ -7,6 +7,8 @@ import importlib.metadata
 import json
 from typing import Any, Iterable, Mapping
 
+from openprogram.state import tokenizer as token_tables
+
 _log = logging.getLogger(__name__)
 
 
@@ -81,11 +83,11 @@ class TokenCounter:
 
         version = importlib.metadata.version("tiktoken")
         try:
-            encoding = tiktoken.encoding_for_model(requested_model)
+            encoding = token_tables.encoding(tiktoken.encoding_name_for_model(requested_model))
             resolution = "tiktoken_model_mapping"
             fallback_reason = None
         except KeyError:
-            encoding = tiktoken.get_encoding(fallback_encoding)
+            encoding = token_tables.encoding(fallback_encoding)
             resolution = "tiktoken_named_fallback"
             fallback_reason = "requested_model_not_in_tiktoken_mapping"
 
@@ -136,7 +138,7 @@ class TokenCounter:
             raise RuntimeError(
                 f"tiktoken version mismatch: trace={recorded}, installed={installed}"
             )
-        encoding = tiktoken.get_encoding(str(identity.get("encoding_name")))
+        encoding = token_tables.encoding(str(identity.get("encoding_name")))
         if identity.get("disallowed_special") == []:
             encoder = lambda text: list(  # noqa: E731
                 encoding.encode(text, disallowed_special=())

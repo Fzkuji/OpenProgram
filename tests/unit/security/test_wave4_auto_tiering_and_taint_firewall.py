@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from openprogram.models.providers.types import AgentTool, AgentToolResult, TextContent, ToolCall
 from openprogram.runtime.agent.loop.tool_dispatch import _rewrite_tool_result
 from openprogram.runtime.context.prompt_assembly.agents_md import _block
-from openprogram.runtime.context.prompt_assembly.injection import (
+from openprogram.runtime.security.injection import (
     detect_injection_patterns,
     neutralize_delimiter_tags,
 )
-from openprogram.runtime.context.prompt_assembly.taint import (
+from openprogram.runtime.security.taint import (
     TaintRecord,
     clear_session_taint,
     inspect_tool_output,
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.usefixtures("auto_reviews_by_model")
 @pytest.fixture(autouse=True)
 def _keywords_mark_suspicious(monkeypatch):
     """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
-    from openprogram.runtime.context.prompt_assembly import taint as _taint
+    from openprogram.runtime.security import taint as _taint
 
     monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
 

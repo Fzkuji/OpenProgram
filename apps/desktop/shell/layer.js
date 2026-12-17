@@ -146,7 +146,8 @@ function openPointer(blob, name, keys = RELEASE_PUBLIC_KEYS) {
     }
     layers[layer] = { manifest, where: { pack, offset, length }, version: ref.version || null };
   }
-  return { sequence: value.sequence, version: value.version, layers, packs };
+  if (!/^[0-9a-f]{40}$/.test(String(value.commit || ""))) fail("the update pointer names no commit");
+  return { sequence: value.sequence, version: value.version, commit: value.commit, layers, packs, blob };
 }
 
 /** `(offset, length)` of each piece of a file of `size` bytes; none below 1 MiB. */
@@ -359,6 +360,15 @@ class ObjectStore {
 
   read(digest) {
     return fs.readFileSync(this.path(digest));
+  }
+
+  /** Remove an object whose file lost its bytes (a power cut can do that), so it is fetched again. */
+  dropDamaged(digest) {
+    if (!this.has(digest) || sha256(this.read(digest)) === digest) return false;
+    const target = this.path(digest);
+    try { fs.chmodSync(target, 0o644); } catch {}
+    fs.rmSync(target, { force: true });
+    return true;
   }
 
   put(digest, data) {
@@ -713,6 +723,8 @@ function bytesToFetch(store, wanted) {
 function loadLayer(transport, store, name, ref) {
   return readLayer(name, ref.manifest, ref.where, async (wanted) => {
     await fetchObjects(transport, store, wanted);
+    const damaged = [...wanted].filter(([digest]) => store.dropDamaged(digest));
+    if (damaged.length) await fetchObjects(transport, store, new Map(damaged));
     return new Map([...wanted.keys()].map((digest) => [digest, store.read(digest)]));
   });
 }

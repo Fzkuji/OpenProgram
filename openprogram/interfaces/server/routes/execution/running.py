@@ -151,11 +151,10 @@ def _collect() -> list[dict]:
         _log.debug("cluster running chat turns not listed", exc_info=True)
 
     try:
-        # Import the loop package by name: it holds the table of running tool calls.
-        import importlib
-        _loop = importlib.import_module("openprogram.runtime.agent.loop")
-        with _loop.RUNNING_TOOL_CALLS_LOCK:
-            calls = {cid: dict(c) for cid, c in _loop.RUNNING_TOOL_CALLS.items()}
+        from openprogram.runtime.tool_calls import running as running_tool_calls
+
+        with running_tool_calls.RUNNING_TOOL_CALLS_LOCK:
+            calls = {cid: dict(c) for cid, c in running_tool_calls.RUNNING_TOOL_CALLS.items()}
         for cid, call in calls.items():
             items.append({
                 "kind": "tool",
@@ -168,12 +167,11 @@ def _collect() -> list[dict]:
                 "started_at": call.get("started_at"),
             })
         from openprogram.interfaces.server.owner_auth import multi_worker_enabled
-        from openprogram.runtime.agent.loop.tool_dispatch import list_cluster_running_tool_calls
         from openprogram.state.backend_adapter import distributed_coordination_enabled
 
         if distributed_coordination_enabled() or multi_worker_enabled():
             seen_tool_ids = {i.get("id") for i in items if i.get("kind") == "tool"}
-            for rec in list_cluster_running_tool_calls(include_local=False):
+            for rec in running_tool_calls.list_cluster_running_tool_calls(include_local=False):
                 cid = rec.get("id")
                 if not cid or cid in seen_tool_ids:
                     continue

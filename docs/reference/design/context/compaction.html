@@ -83,7 +83,7 @@
 </details>
 
 <h2 id="rendering-rule">Rendering rule</h2>
-<p><code translate="no">render_context</code> in <code translate="no">context/session_dag/nodes.py</code> decides what the model reads. With S the chain's summary and L its <code translate="no">covers_ids</code>: drop L and admit S at its position, as one user message (summary, then restored state); on Anthropic it joins the next user message.</p>
+<p><code translate="no">render_context</code> in <code translate="no">state/store/session/reading/visibility.py</code> decides what the model reads. With S the chain's summary and L its <code translate="no">covers_ids</code>: drop L and admit S at its position, as one user message (summary, then restored state); on Anthropic it joins the next user message.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
 <tbody>
@@ -353,7 +353,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Code</th></tr></thead>
 <tbody>
 <tr><th scope="row">Node shape and pipeline</th><td><code translate="no">runtime/context/compaction/persistence.py</code> (<code translate="no">insert_summary_node</code>, <code translate="no">covered_chain_ids</code>, <code translate="no">rendered_history</code>), <code translate="no">runtime/context/engine.py</code></td></tr>
-<tr><th scope="row">Which summary</th><td><code translate="no">state/store/session/reading/summaries.py</code>; <code translate="no">runtime/context/session_dag/nodes.py</code> (<code translate="no">render_context</code>); <code translate="no">state/store/session/graph/builder.py</code></td></tr>
+<tr><th scope="row">Which summary</th><td><code translate="no">state/store/session/reading/summaries.py</code>; <code translate="no">state/store/session/reading/visibility.py</code> (<code translate="no">render_context</code>); <code translate="no">state/store/session/graph/builder.py</code></td></tr>
 <tr><th scope="row">Overflow recovery, mid-turn compaction</th><td><code translate="no">runtime/agent/loop/runner.py</code>, <code translate="no">turn_runtime/turn_compaction.py</code></td></tr>
 <tr><th scope="row">Prompt, restore, fork</th><td><code translate="no">compaction/prompts.py</code>, <code translate="no">summarize.py</code>, <code translate="no">bounded_summary.py</code>, <code translate="no">restore.py</code>, <code translate="no">fork.py</code></td></tr>
 <tr><th scope="row">Model downshift</th><td><code translate="no">turn_runtime/loop_runner.py</code> (<code translate="no">_auto_compact_new_turn</code>)</td></tr>

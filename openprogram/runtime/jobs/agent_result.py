@@ -31,6 +31,7 @@ from decimal import Decimal
 from typing import Any, Callable, Optional
 
 from openprogram.runtime.jobs.types import Job, JobStatus
+from openprogram.state.store.session.nodes import WITHIN_CALL
 
 _log = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ def _tool_calls(job: Job) -> Optional[int]:
             return 0
         return sum(
             1 for m in db.get_messages(job.parent_session_id)
-            if m.get("role") == "tool" and str(m.get("caller") or "") in turns
+            if m.get("role") == "tool" and not m.get(WITHIN_CALL) and str(m.get("caller") or "") in turns
         )
     except Exception:
         _log.debug("tool calls of job %s not counted", job.id, exc_info=True)

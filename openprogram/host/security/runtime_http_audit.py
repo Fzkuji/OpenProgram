@@ -125,6 +125,13 @@ BOUNDARY_MANIFEST = (
         call_counts=(("socket.create_connection", 1),),
     ),
     BoundaryExclusion(
+        path="interfaces/server/frontend.py",
+        boundary_owner="owner-control-plane",
+        reason="the development Worker proxies its page to the live UI server, whose address it accepts only on loopback",
+        kinds=frozenset({"httpx.AsyncClient"}),
+        call_counts=(("httpx.AsyncClient", 1),),
+    ),
+    BoundaryExclusion(
         path="operations/self_update/trial/sandbox.py",
         boundary_owner="owner-control-plane",
         reason="the Linux trial relay joins a fixed loopback port to a Unix socket inside the trial's directory",
@@ -218,9 +225,10 @@ BOUNDARY_MANIFEST = (
     BoundaryExclusion(
         path="operations/worker/dev_instance.py",
         boundary_owner="owner-control-plane",
-        reason="`openprogram dev` probes the local instances' /healthz on a fixed numeric 127.0.0.1 port",
-        kinds=frozenset({"urllib.request.urlopen"}),
-        call_counts=(("urllib.request.urlopen", 1),),
+        reason="`openprogram dev` probes the local instances' /healthz on a fixed numeric 127.0.0.1 port, "
+               "and the live UI server it started, on loopback and past any proxy",
+        kinds=frozenset({"urllib.request.urlopen", "urllib.request.build_opener"}),
+        call_counts=(("urllib.request.build_opener", 1), ("urllib.request.urlopen", 1)),
     ),
     BoundaryExclusion(
         path="interfaces/standalone/server.py",

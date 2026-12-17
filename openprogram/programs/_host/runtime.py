@@ -839,9 +839,11 @@ def function(
                        args: dict[str, Any],
                        cancel_event,        # asyncio.Event | None
                        on_update_cb) -> AgentToolResult:  # callable | None
-        """Bind the provider id for the whole tool call and always clear it."""
+        """Bind the provider id for the whole tool call and always clear it.
+
+        The body may read the id; a node it adds is not the call's record."""
         tool_call_token = _current_tool_call_id.set(call_id)
-        identity_token = _tool_call_identity_consumed.set(False)
+        identity_token = _tool_call_identity_consumed.set(True)
         try:
             return await _execute_bound(call_id, args, cancel_event, on_update_cb)
         finally:

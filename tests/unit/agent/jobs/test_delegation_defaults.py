@@ -123,6 +123,20 @@ def test_every_result_has_reply_and_usage(monkeypatch):
     assert out.endswith("</agent>")
 
 
+def test_a_helpers_tool_calls_are_the_ones_its_model_made(monkeypatch, tmp_path):
+    """What ran inside a call is part of that call."""
+    from openprogram.state.store.session.session_store import SessionStore
+
+    store = SessionStore(tmp_path / "sessions")
+    store.create_session("s", "main")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)
+    store.append_message("s", {"id": "a1", "role": "assistant", "content": "done", "predecessor": "ROOT"})
+    for row_id, fields in (("a1_t_c1", {}), ("inside", {"within_tool_call_id": "c1"})):
+        store.append_message("s", {"id": row_id, "role": "tool", "content": "ok", "function": "report", "caller": "a1", **fields})
+
+    assert agent_result._tool_calls(_job("j1", parent_session_id="s", head_id="a1", started_at=1.0)) == 1
+
+
 def test_a_card_names_what_an_isolated_helper_changed(monkeypatch):
     from types import SimpleNamespace
 
@@ -185,6 +199,8 @@ def test_isolation_rule():
     assert delegation.isolation_for(writer, requested="", background=True) == ("worktree", True)
     assert delegation.isolation_for(writer, requested="", background=False) == ("", False)
     assert delegation.isolation_for(reader, requested="", background=True) == ("", False)
+    runs_code = _spec(tools={"mode": "selected", "allowed": ["read", "ptc_execute"]})
+    assert delegation.isolation_for(runs_code, requested="", background=True) == ("worktree", True)
     assert delegation.isolation_for(_spec(isolation="none"), requested="", background=True) == ("", False)
     assert delegation.isolation_for(reader, requested="worktree", background=False) == ("worktree", False)
 

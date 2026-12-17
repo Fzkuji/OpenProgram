@@ -21,8 +21,8 @@ from .scopes.state import (
     _restore_system,
     _update_function_call_exit,
 )
-from openprogram.host.cancellation import _current_cancel
-from openprogram.runtime.context.scope import default_expose
+from openprogram.host.cancellation import Cancelled, _current_cancel
+from openprogram.state.store.session.reading.visibility import default_expose
 import logging
 
 _log = logging.getLogger(__name__)
@@ -46,6 +46,10 @@ class _ToolCancellation:
 
     def is_set(self):
         return self.local.is_set() or bool(self.parent is not None and self.parent.is_set())
+
+
+def _out_of_time(name: str, seconds: float) -> str:
+    return f"function {name} timed out after {seconds}s"
 
 
 @dataclass
@@ -221,10 +225,7 @@ def register_method(self) -> None:
                     _update_function_call_exit(
                         pending_id=pending,
                         output=None,
-                        error=(
-                            f"function {name} timed out after "
-                            f"{exec_timeout}s"
-                        ),
+                        error=_out_of_time(name, exec_timeout),
                         status="error",
                         expose=self.expose,
                         started_at=None,
@@ -280,6 +281,8 @@ def register_method(self) -> None:
     # collapsed tool-call card.
     setattr(self._agent_tool, "_is_agent_method", True)
     setattr(self._agent_tool, "_resumable", self.resumable)
+    setattr(self._agent_tool, "_holds_loop",
+            exec_timeout is None and not inspect.iscoroutinefunction(wrapper))
     setattr(self._agent_tool, "_source_module", self._fn.__module__)
     setattr(self._agent_tool, "_python_callable", self._wrapper)
     setattr(self._agent_tool, "_dag_expose", self.expose)
@@ -367,7 +370,7 @@ def _make_async_wrapper(self, fn: Callable, sig: inspect.Signature) -> Callable:
             except asyncio.CancelledError:
                 signal = _current_cancel.get()
                 if isinstance(signal, _ToolCancellation) and signal.expired():
-                    raise TimeoutError(f"function {fn.__name__} timed out after {signal.timeout}s") from None
+                    raise TimeoutError(_out_of_time(fn.__name__, signal.timeout)) from None
                 raise
             return call.output
     wrapper._is_agent_method = True
@@ -382,11 +385,18 @@ def _make_sync_wrapper(self, fn: Callable, sig: inspect.Signature) -> Callable:
             return fn(*args, **kwargs)
         with ExitStack() as stack:
             call, new_args, new_kwargs = _call_setup(self, fn, sig, args, kwargs, stack)
-            if self.resumable:
-                from .durable_steps import invoke
-                call.output = invoke(fn, self.tool_name or fn.__name__, new_args, new_kwargs)
-            else:
-                call.output = fn(*new_args, **new_kwargs)
+            try:
+                if self.resumable:
+                    from .durable_steps import invoke
+                    call.output = invoke(fn, self.tool_name or fn.__name__, new_args, new_kwargs)
+                else:
+                    call.output = fn(*new_args, **new_kwargs)
+            except Cancelled:
+                signal = _current_cancel.get()
+                if isinstance(signal, _ToolCancellation) and signal.node_id == call.id and signal.expired():
+                    # Whoever waited for this body records the end too: either of them says this.
+                    raise TimeoutError(_out_of_time(self.tool_name or fn.__name__, signal.timeout)) from None
+                raise
             return call.output
     wrapper._is_agent_method = True
     return wrapper

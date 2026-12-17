@@ -11,6 +11,7 @@ export function requestReviewDiff(
     sessionId: string;
     assistantMsgId?: string;
     scope: ReviewScope;
+    folder?: string;
     category: ReviewCategory;
     query: string;
     sort: ReviewSort;
@@ -26,6 +27,7 @@ export function requestReviewDiff(
       session_id: values.sessionId,
       assistant_msg_id: values.assistantMsgId,
       scope: values.scope,
+      folder: values.folder,
       category: values.category,
       query: values.query,
       sort: values.sort,
@@ -36,6 +38,7 @@ export function requestReviewDiff(
     "review_file_diff_result",
     (value) => value.session_id === values.sessionId
       && value.scope === values.scope
+      && (value.folder ?? "") === (values.folder ?? "")
       && value.path === values.path
       && value.snapshot_id === values.snapshotId
       && value.category === values.category
@@ -57,6 +60,7 @@ export function requestRevertHunk(values: {
   sessionId: string;
   assistantMsgId?: string;
   scope: ReviewScope;
+  folder?: string;
   category: ReviewCategory;
   query: string;
   sort: ReviewSort;
@@ -71,6 +75,7 @@ export function requestRevertHunk(values: {
       session_id: values.sessionId,
       assistant_msg_id: values.assistantMsgId,
       scope: values.scope,
+      folder: values.folder,
       category: values.category,
       query: values.query,
       sort: values.sort,
@@ -90,6 +95,7 @@ export function requestRevertHunk(values: {
 export function requestStage(values: {
   sessionId: string;
   scope: ReviewScope;
+  folder?: string;
   category: ReviewCategory;
   query: string;
   sort: ReviewSort;
@@ -105,6 +111,7 @@ export function requestStage(values: {
     {
       session_id: values.sessionId,
       scope: values.scope,
+      folder: values.folder,
       category: values.category,
       query: values.query,
       sort: values.sort,
@@ -152,6 +159,7 @@ export async function requestAgentReview(values: {
   sessionId: string;
   assistantMsgId?: string;
   scope: ReviewScope;
+  folder?: string;
   category: ReviewCategory;
   query: string;
   sort: ReviewSort;
@@ -167,6 +175,7 @@ export async function requestAgentReview(values: {
       session_id: values.sessionId,
       assistant_msg_id: values.assistantMsgId,
       scope: values.scope,
+      folder: values.folder,
       category: values.category,
       query: values.query,
       sort: values.sort,

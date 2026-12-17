@@ -16,6 +16,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+from typing import Any, Iterable
 
 _MAX_HUNK_LINES = 5000
 _MAX_FILE_BYTES = 5_000_000
@@ -70,8 +71,21 @@ def reverse_hunk(
     return "".join(lines[:found] + restored + lines[found + width:])
 
 
-def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None) -> dict:
-    """Write the reverted file through the session project's document history."""
+def _project_holding(target: Path) -> tuple[Any, Path] | None:
+    """The innermost project on this computer the file is in, with its folder."""
+    from openprogram.state.store.project.project_store import folder_is_here, list_projects
+
+    rows = [(project, Path(project.path).expanduser().resolve())
+            for project in list_projects() if project.path and folder_is_here(project)]
+    return max((row for row in rows if target.is_relative_to(row[1])),
+               key=lambda row: len(row[1].parts), default=None)
+
+
+def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None,
+                       folders: Iterable[Path] = ()) -> dict:
+    """Write the reverted file through its project's document history: the
+    conversation's project, or for a file in another of its ``folders`` the
+    project that holds it."""
     old, new = hunk.get("old_lines"), hunk.get("new_lines")
     new_start, final_newline = hunk.get("new_start"), hunk.get("final_newline")
     if (not _valid_side(old) or not _valid_side(new) or not isinstance(new_start, int) or new_start < 0
@@ -88,6 +102,8 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
                 "error": "the project folder is on another machine"}
     root = Path(project.path).expanduser().resolve()
     target = Path(path).resolve()
+    if not target.is_relative_to(root) and any(target.is_relative_to(folder) for folder in folders):
+        project, root = _project_holding(target) or (project, root)
     if not target.is_relative_to(root) or target == root:
         return {"status": "error", "error_code": "OUTSIDE_PROJECT", "error": "the file is outside the project folder"}
     try:

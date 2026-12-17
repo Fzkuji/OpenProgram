@@ -263,10 +263,11 @@ def test_framework_invoke_blocks_permission_and_channel_config_endpoints(monkeyp
 def test_program_meta_tool_enforces_approval_in_plan_mode(tmp_path, monkeypatch):
     from openprogram import Agent
     from openprogram.programs._host import runtime as program_runtime
-    from openprogram.programs.tools.runtime import program as program_tool
+    from openprogram.programs.tools.runtime import program as _program  # noqa: F401 - registers the tool
     from openprogram.runtime.agent.turns import request as turn_request_mod
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import authority
+    from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
     from openprogram.state import paths
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
@@ -299,8 +300,9 @@ def test_program_meta_tool_enforces_approval_in_plan_mode(tmp_path, monkeypatch)
     )
     token = turn_request_mod.set_turn_request(req)
     try:
-        out = program_tool.execute(program="guarded_writer", args={"text": "hi"})
-        assert "blocked by mode" in out.lower()
+        guarded = wrap_with_approval(program_runtime.get("program"), req, lambda _event: None)
+        out = asyncio.run(guarded.execute("c1", {"program": "guarded_writer", "args": {"text": "hi"}}, None, None))
+        assert out.is_error and "blocked by mode" in out.content[0].text.lower()
         assert ran == []
     finally:
         turn_request_mod.reset_turn_request(token)

@@ -21,6 +21,9 @@ from __future__ import annotations
 from collections import Counter
 from typing import Optional
 
+from openprogram.interfaces.server.transcript.legacy import provider_call_id
+from openprogram.state.store.session.nodes import WITHIN_CALL
+
 
 # ---------------------------------------------------------------------------
 # Meta + messages
@@ -158,6 +161,10 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
                     # _msg_adapter writes the blob key as "caller".
                     caller_id = (extra.get("tool_use") or {}).get("caller")
             parent = parents.get(caller_id) if caller_id else None
+            if parent is not None and m.get(WITHIN_CALL):
+                # It ran inside one of the reply's calls and is drawn there
+                # (``transcript/children.py``), not as one more call.
+                continue
             if parent is not None:
                 tool_call = {
                     "tool_call_id": m.get("id", ""),
@@ -166,7 +173,7 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
                     "result": m.get("content", ""),
                     "is_error": bool(m.get("is_error")),
                 }
-                provider_id = _provider_call_id(m)
+                provider_id = provider_call_id(m)
                 calls = folded.get(parent["id"])
                 if calls is None:
                     # A reply's stored list can be the node cache's own
@@ -235,19 +242,6 @@ def _call_positions(calls: list) -> dict[str, list[int]]:
         if isinstance(call_id, str):
             positions.setdefault(call_id, []).append(index)
     return positions
-
-
-def _provider_call_id(tool_msg: dict) -> str | None:
-    extra = tool_msg.get("extra")
-    if isinstance(extra, str):
-        try:
-            import json as _json
-            extra = _json.loads(extra)
-        except Exception:  # noqa: BLE001
-            return None
-    if isinstance(extra, dict):
-        return (extra.get("tool_use") or {}).get("tool_call_id")
-    return None
 
 
 def _stringify_input(tool_msg: dict) -> str:

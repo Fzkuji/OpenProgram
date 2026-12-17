@@ -7,7 +7,7 @@ the one model it can reach is a fake.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -36,6 +36,10 @@ MIGRATION_SCALED_LIMIT_SECONDS = 30 * 60
 _SELF_TEST_MODULE = "openprogram.operations.self_update.trial.self_test"
 _REFUSED_TEST_ARGUMENTS = ("--timeout", "-n", "--numprocesses", "--dist", "--tx")
 _OUTPUT_LIMIT = 64 * 1024
+# What these judge is this computer (its browser, what the sandbox lets the App
+# do, the shape of one person's data) as much as the version. A release carries
+# on past them; the switch that follows keeps a copy of the data and goes back.
+ENVIRONMENT_CHECKS = frozenset({"browser_probe", "desktop_smoke", "schema_guard"})
 Verifier = Callable[[TrialInstance, Mapping[str, bool]], Mapping[str, Any]]
 
 
@@ -53,6 +57,8 @@ class TrialRequest:
     launcher: Path | None = None
     shell_executable: Path | None = None
     browser_python: Path | None = None
+    #: Checks whose failure is noted and does not end the trial; with any, doctor rows are only noted too.
+    advisory: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -64,6 +70,8 @@ class TrialResult:
     notes: list[str] = field(default_factory=list)
     evidence: Path | None = None
     checks: list[str] = field(default_factory=list)
+    #: The switch must copy the data first, because going back may not undo what was written.
+    backup: bool = False
 
 
 def plan_tests(store: SelfUpdateStore, record: UpdateRecord) -> list[dict]:
@@ -167,9 +175,14 @@ class _Run:
                      scaled_migration_seconds=scaled)
 
     def system_probe_check(self) -> None:
-        gate = probe_instance(self.record, self.candidate.target(self.baseline),
+        gate = probe_instance(self.record, self._judged(self.candidate.target(self.baseline)),
                               revision=self.manifest["commit"], timeout=60, require_loaded=True)
+        if gate.get("doctor_regressed"):
+            self.result.notes.append("Worse in doctor than before: " + ", ".join(gate["doctor_regressed"]) + ".")
         self._record("system_probe", gate=gate)
+
+    def _judged(self, target):
+        return replace(target, doctor_advisory=bool(self.request.advisory))
 
     def browser_check(self) -> None:
         from openprogram.host.resources import background_browser
@@ -358,10 +371,9 @@ class _Run:
 
     def _plant_update(self, store: SelfUpdateStore) -> str:
         """An update in flight, in the trial's own ``self-updates/``, written by this old code."""
-        from dataclasses import replace as _replace
         from ..types import UpdatePhase, VALID_TRANSITIONS
 
-        request = _replace(self.record.request, update_id="su_trial_inflight", created_at=time.time(), timeout_seconds=10)
+        request = replace(self.record.request, update_id="su_trial_inflight", created_at=time.time(), timeout_seconds=10)
         store.create(request)
         path = [UpdatePhase.PREPARING]
         frontier = [[UpdatePhase.PREPARING]]
@@ -376,7 +388,7 @@ class _Run:
     def updater_self_test(self) -> None:
         root, base_id = self._dummy_root()
         python = paths.venv_python(self.layout.version(self.request.candidate) / "venv")
-        wrap = lambda argv: sandbox.wrap_with_no_network(  # noqa: E731
+        wrap = lambda argv: sandbox.wrap_command(  # noqa: E731
             self.candidate.policy, argv, profile_path=self.workspace.profile,
             python=str(paths.base_python(self.layout.base(self.manifest["base"]))))
         base = wrap([str(python), "-I", "-B", "-m", _SELF_TEST_MODULE])
@@ -413,7 +425,8 @@ class _Run:
             old.start()
             old.wait_ready()
             read = rehearsal.rehearse(old, self.record, baseline=self.baseline, session_id=self.turn_session,
-                                      execution_id=self.turn_execution, reply=FINAL_ANSWER)
+                                      execution_id=self.turn_execution, reply=FINAL_ANSWER,
+                                      doctor_advisory=bool(self.request.advisory))
         finally:
             old.stop()
         self._record("rollback_rehearsal", **read)
@@ -444,12 +457,12 @@ class _Run:
             for name, step in steps:
                 try:
                     step()
-                except (TrialError, SystemProbeError) as exc:
-                    self.result.failed_check, self.result.reason = name, str(exc)[:2000]
-                    return self.result
                 except Exception as exc:  # noqa: BLE001 - a failed check, never a crashed controller
-                    self.result.failed_check = name
-                    self.result.reason = f"{type(exc).__name__}: {exc}"[:2000]
+                    said = str(exc) if isinstance(exc, (TrialError, SystemProbeError)) else f"{type(exc).__name__}: {exc}"
+                    if name in self.request.advisory:
+                        self._advise(name, said[:2000])
+                        continue
+                    self.result.failed_check, self.result.reason = name, said[:2000]
                     return self.result
             self.result.passed = True
             return self.result
@@ -459,6 +472,12 @@ class _Run:
             self.model.stop()
             self._keep_logs()
             self.workspace.finish(passed=self.result.passed)
+
+    def _advise(self, name: str, reason: str) -> None:
+        self.result.notes.append(f"{name} did not pass here and was left to the switch: {reason[:300]}")
+        self.result.backup = self.result.backup or name == "schema_guard"
+        if name not in self.result.checks:
+            self._record(name, "advisory", reason=reason)
 
     def _keep_logs(self) -> None:
         for log in self.workspace.directory.glob("*.log"):

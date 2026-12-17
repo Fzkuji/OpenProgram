@@ -1,0 +1,225 @@
+<title>核心边界</title>
+<meta name="description" content="Agent 运行时哪些部分固定，哪些可以在其上替换，以及两者之间的接口。">
+<h1>核心边界</h1>
+
+<p>Agent 与 Context、会话记录、工具调用必须经过的检查是固定的：改动其中一项就是改契约。决定一轮怎么运行的部分在它们上面，通过具名接口使用它们，所以重写上面的部分不会漏掉检查，也不会让已存会话失效。</p>
+
+<h2 id="fixed">固定部分</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">部分</th><th scope="col">保证</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="agent/unified-agent.zh.html">Agent 与 Context</a></th><td>配置化调用、历史选择、取消。<code translate="no">from openprogram import Agent, Context</code> 不加载任何循环、上下文引擎或控制面。</td></tr>
+<tr><th scope="row"><a href="dag/overview.zh.html">会话记录</a></th><td>只追加的节点（<code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>），由 <code translate="no">predecessor</code> 和 <code translate="no">caller</code> 相连：<code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
+<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>Agent 与 Context 读写会话的唯一途径：<code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
+<tr><th scope="row"><a href="#record">可见性</a></th><td>一次调用能看到哪些节点：<code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
+<tr><th scope="row"><a href="#tool-call">工具调用</a></th><td>每次调用外面的钩子、限制、审批和结果筛查：<code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="replaceable">可替换部分</h2>
+<table class="stack">
+<thead><tr><th scope="col">部分</th><th scope="col">接口</th><th scope="col">由谁选择</th></tr></thead>
+<tbody>
+<tr><th scope="row">上下文引擎</th><td><code translate="no">openprogram/runtime/context/engine.py</code> 里的 <code translate="no">ContextEngine</code>：<code translate="no">prepare</code>、<code translate="no">should_auto_compact</code>、<code translate="no">compact</code>、<code translate="no">after_turn</code></td><td>配置文件里的 <code translate="no">context.engine</code></td></tr>
+<tr><th scope="row">外部 Agent</th><td><code translate="no">openprogram/runtime/harnesses/__init__.py</code> 里的 <code translate="no">HarnessEngine.run_turn</code></td><td>对话所用的模型 provider（<code translate="no">codex-harness</code>、<code translate="no">claude-code-harness</code> 等）</td></tr>
+<tr><th scope="row">模型</th><td>provider 流的事件</td><td>模型设置、<code translate="no">stream_fn</code> 或 <code translate="no">Runtime(call=fn)</code></td></tr>
+<tr><th scope="row">工具与 Program</th><td><code translate="no">AgentTool</code>：名称、参数 schema、<code translate="no">execute</code></td><td>Agent 的工具</td></tr>
+<tr><th scope="row">Agent 循环</th><td>下面是 <code translate="no">GuardedToolCall</code>，上面是<a href="#loop-contract">循环必须保持的行为</a></td><td>只有一个实现，见<a href="#implementation-status">实现状态</a></td></tr>
+</tbody>
+</table>
+<p class="note">背后的导入方向见<a href="../repository/structure.zh.html#layers">层级顺序</a>。只有上层引擎才有的东西，Agent 通过 <code translate="no">EngineLink</code> 索取（<a href="README.zh.html#dependency-direction">依赖方向</a>）。</p>
+
+<h2 id="record">会话记录</h2>
+<table class="stack">
+<thead><tr><th scope="col">问题</th><th scope="col">由谁回答</th><th scope="col">不同引擎能否不同</th></tr></thead>
+<tbody>
+<tr><th scope="row">发生了什么？</th><td>会话日志里的节点和边</td><td>不能</td></tr>
+<tr><th scope="row">这次调用能看到什么？</th><td><code translate="no">render_context</code>：head 的 <code translate="no">predecessor</code> 链、链下的调用、每个函数的 <code translate="no">expose</code>、代替已压缩轮次的摘要</td><td>不能。它从已存的图读出。</td></tr>
+<tr><th scope="row">先前的一次调用写着什么？</th><td>模型发出的参数和它读到的文字，都是筛查之后的：<code translate="no">nodes.call_as_read</code>。程序实际运行用的参数和返回值留在它自己的节点上，供人查看和恢复。</td><td>不能</td></tr>
+<tr><th scope="row">写成什么样，放得下多少？</th><td>上下文引擎：消息、token 预算、何时压缩、摘要写什么</td><td>能</td></tr>
+</tbody>
+</table>
+<p class="note">压缩只追加一个摘要节点，不动任何边，也不动 head（<a href="../context/compaction.zh.html">压缩</a>）。</p>
+
+<h3 id="node-store"><code translate="no">NodeStore</code></h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">操作</th><th scope="col">契约</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">load</code></th><td>会话的图；除非 <code translate="no">frozen=False</code>，否则是副本</td></tr>
+<tr><th scope="row"><code translate="no">append</code></th><td>记录一个新节点。id 已存在时保持原样。</td></tr>
+<tr><th scope="row"><code translate="no">update</code>、<code translate="no">merge</code></th><td>在对话写锁内，依据节点当时的内容改它的字段</td></tr>
+<tr><th scope="row"><code translate="no">head_id</code>、<code translate="no">has_node</code>、<code translate="no">same_session</code></th><td>下一个顶层节点接在谁后面；某个节点是否存在；两个存储是不是同一会话</td></tr>
+<tr><th scope="row"><code translate="no">open_child</code></th><td>在本会话里向另一个 Agent 提问时，为它新开的会话的存储；由工具代码提问的也一样</td></tr>
+</tbody>
+</table>
+<p class="note">实现是 <code translate="no">SessionNodeWriter</code>。只有会话存储可以写整个节点：拿先前的副本整个写回，会丢掉别人在此期间补上的内容。</p>
+
+<h2 id="tool-call">一次工具调用</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="Agent 循环或 ptc_execute 运行的代码决定运行哪个调用、何时运行。随后由宿主询问钩子、准入、运行工具、筛查结果并收尾。询问、准入或运行阶段被拒绝时跳过工具，拒绝原因像结果一样经过筛查和收尾。">
+  <defs>
+    <marker id="cb-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker>
+    <marker id="cb-no" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head-no" d="M0 0L8 4L0 8z"/></marker>
+  </defs>
+  <text class="t-big" x="0" y="22">谁发起调用</text>
+  <text class="t-soft" x="0" y="46">Agent 循环或 ptc_execute 运行的代码：决定哪个调用、何时运行</text>
+  <line class="ln" x1="60" y1="58" x2="60" y2="92" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="620" y1="96" x2="620" y2="62" marker-end="url(#cb-a)"/>
+  <rect class="tile" x="0" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="140" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="280" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="420" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="560" y="98" width="120" height="84" rx="8"/>
+  <text class="t-big" x="12" y="124">询问</text>
+  <text class="t-soft" x="12" y="148">钩子</text>
+  <text class="t-big" x="152" y="124">准入</text>
+  <text class="t-soft" x="152" y="148">技能、限额、</text>
+  <text class="t-soft" x="152" y="168">参数、停止</text>
+  <text class="t-big" x="292" y="124">运行</text>
+  <text class="t-soft" x="292" y="148">先审批，</text>
+  <text class="t-soft" x="292" y="168">再运行工具</text>
+  <text class="t-big" x="432" y="124">筛查</text>
+  <text class="t-soft" x="432" y="148">插件、来源、</text>
+  <text class="t-soft" x="432" y="168">数据防泄漏</text>
+  <text class="t-big" x="572" y="124">收尾</text>
+  <text class="t-soft" x="572" y="148">钩子附注、</text>
+  <text class="t-soft" x="572" y="168">事件</text>
+  <line class="ln" x1="120" y1="140" x2="136" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="260" y1="140" x2="276" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="400" y1="140" x2="416" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="540" y1="140" x2="556" y2="140" marker-end="url(#cb-a)"/>
+  <path class="ln-no" d="M60 182V214H480V188" marker-end="url(#cb-no)"/>
+  <path class="ln-no" d="M200 182V214"/>
+  <path class="ln-no" d="M340 182V214"/>
+  <text class="t-no" x="60" y="240">被拒绝：工具不运行，拒绝原因成为结果</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>谁发起调用</strong><small>Agent 循环或 <code translate="no">ptc_execute</code> 运行的代码</small></li>
+  <li><strong>询问</strong><small>钩子</small></li>
+  <li><strong>准入</strong><small>技能、限额、参数、停止</small></li>
+  <li><strong>运行</strong><small>先审批，再运行工具</small><p class="refused">以上任一步被拒绝：工具不运行</p></li>
+  <li><strong>筛查</strong><small>插件、来源、数据防泄漏</small></li>
+  <li class="flow-end"><strong>收尾</strong><small>钩子附注、事件</small></li>
+</ol>
+</figure>
+
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">GuardedToolCall</code> 的步骤</th><th scope="col">做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">ask</code></th><td>发出 <code translate="no">tool.before</code>，收集各个门的回答。钩子可以改写一次输入，改写后再就新输入问一遍。</td></tr>
+<tr><th scope="row"><code translate="no">admit</code></th><td>依次检查：钩子的拒绝、停止或询问；当前技能点名的工具；子 Agent 的工具范围和额度；工具是否存在；参数 schema；停止信号</td></tr>
+<tr><th scope="row"><code translate="no">execute</code></th><td>只运行已准入的调用，且只运行一次。审批在工具自己的 <code translate="no">execute</code> 里（<a href="security/permission-decision.zh.html">权限判定</a>），所以谁来调用都有效。</td></tr>
+<tr><th scope="row"><code translate="no">screening.screen</code></th><td>先是改写结果的插件，再是来源记录，最后是数据防泄漏策略。模型或发起调用的代码在此之后才读到结果。</td></tr>
+<tr><th scope="row"><code translate="no">finish</code>、<code translate="no">report</code></th><td>附上钩子想让模型知道的内容，隐去钩子要隐藏的输出，发出 <code translate="no">tool.after</code> 和 <code translate="no">tool.failed</code></td></tr>
+</tbody>
+</table>
+<p class="note">没有钩子监听、不需要审批、也没有额度会漏记时，读操作可以在消息写完之前先开始（<code translate="no">admit_early</code>）。其余调用都等轮到自己。</p>
+
+<h3 id="callers">调用方</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">调用方</th><th scope="col">归它自己决定的</th></tr></thead>
+<tbody>
+<tr><th scope="row">Agent 循环，<code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>一条消息里哪些调用并行、读缓存、提前读、重试、重复失败、暂停点</td></tr>
+<tr><th scope="row">代码，<code translate="no">openprogram/runtime/ptc/broker.py</code></th><td><a href="#code">代码发起的调用</a></td></tr>
+</tbody>
+</table>
+<p class="note">一次调用里又发起的调用，模型只读外层结果。内层的警告和钩子附注挂到外层结果上，内层事件带 <code translate="no">parent_tool_call_id</code>，钩子在内层结束运行时整轮随之结束。</p>
+
+<h3 id="two-names">一次调用，两个名字</h3>
+<p><code translate="no">program</code> 工具运行参数里点名的程序。<code translate="no">ToolProfile.named_call</code> 说明那是哪一次调用，<code translate="no">GuardedToolCall.named</code> 保存它，所以同一次调用同时按两个名字接受检查。直接调用程序和经由 <code translate="no">program</code> 调用，结果相同。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">检查什么</th><th scope="col">怎么算</th></tr></thead>
+<tbody>
+<tr><th scope="row">钩子</th><td>先就 <code translate="no">program</code> 询问，再就程序询问。钩子改写后的程序参数，就是拿去审批和运行的参数。</td></tr>
+<tr><th scope="row">技能清单、子 Agent 限额</th><td>允许清单里有任一名字即可，拒绝任一名字就不运行。只计一次调用。</td></tr>
+<tr><th scope="row">权限</th><td><a href="security/permission-decision.zh.html#two-names">规则对两个名字都有效，模式看程序</a></td></tr>
+<tr><th scope="row">参数</th><td>询问任何人之前，也要符合程序自己的 schema</td></tr>
+<tr><th scope="row">停止、暂停、崩溃</th><td><a href="execution/control.zh.html#stop-program">与程序自己一样</a>，在它自己的进程里</td></tr>
+<tr><th scope="row">记录</th><td>只有一个节点，是程序自己的；模型发给 <code translate="no">program</code> 的参数和从它读到的结果记在旁边</td></tr>
+</tbody>
+</table>
+
+<details>
+<summary>不属于 Agent 调用的工具运行</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">运行</th><th scope="col">由什么约束</th></tr></thead>
+<tbody>
+<tr><th scope="row">外部 Agent 自己的工具</th><td>该 Agent 的引擎，按 OpenProgram 的权限模式和规则执行（<code translate="no">openprogram/runtime/harnesses/permissions.py</code>）。不询问 <code translate="no">tool.before</code>。</td></tr>
+<tr><th scope="row">外部 MCP 客户端调用的工具</th><td>白名单、等级和审批（<a href="../integrations/extensions/mcp-server.zh.html">MCP 服务器</a>）</td></tr>
+<tr><th scope="row">用户从表单启动的 Program</th><td>用户自己的操作。它内部的调用遵循该对话的权限。</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="code">代码发起的调用</h2>
+<p><code translate="no">ptc_execute</code> 在单独的进程里运行一段 Python，系统提供沙箱时就在沙箱内。这段代码用 <code translate="no">await tools.call(name, **arguments)</code> 和 <code translate="no">await tools.batch([(name, arguments), …])</code> 调用工具，只有它打印和返回的内容会到模型。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">启动一段代码</th><td>与 <code translate="no">execute_code</code> 同样判定，不是由所有者发起的轮次也一样。使用自动工具集时，模型通过 <code translate="no">tool_search</code> 找到它。</td></tr>
+<tr><th scope="row">工具</th><td>运行它的 Agent 的工具，外面的审批相同；可以再收窄（<code translate="no">allowed_tools</code>）。不含 <code translate="no">ptc_execute</code> 自己。</td></tr>
+<tr><th scope="row">自己打开的文件</th><td>只能写工作文件夹。读不到凭据和 OpenProgram 的状态文件夹，其中只有两样例外：运行它的 Python 和它自己的工作文件夹。</td></tr>
+<tr><th scope="row">需要回答的调用</th><td>拒绝，因为审批在工具开始之前完成，而代码已经开始。拒绝文字会让模型单独发起这次调用。</td></tr>
+<tr><th scope="row">停止</th><td>立即传到所有正在运行的工具</td></tr>
+<tr><th scope="row">暂停</th><td>等代码结束，因为代码不能从中间继续。其中本来可以暂停的程序会一直运行完。</td></tr>
+<tr><th scope="row">代码结束</th><td>无论怎样结束，它的调用随之结束：仍在运行的被停止，最多留两秒收尾，并在结果的 <code translate="no">stopped_calls</code> 里列出。代码正在等待的子 Agent 被取消。</td></tr>
+<tr><th scope="row">记录</th><td>只有一次调用，即模型发起的那一次。代码运行的程序画在它下面，不进入之后的任何请求。</td></tr>
+<tr><th scope="row">上限</th><td>每段代码 100 次调用，同时 8 个，每个结果 256 KiB 文本，默认 30 秒，最多 300 秒。一次请求最长 2 MiB，一次回答最长 32 MiB；超长的回答先去掉 <code translate="no">details</code>。</td></tr>
+</tbody>
+</table>
+<details>
+<summary>代码能读到的错误码</summary>
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">error</code></th><th scope="col">含义</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">unknown_tool</code>、<code translate="no">invalid_arguments</code></th><td>Agent 没有这个工具；参数不符合它的 schema</td></tr>
+<tr><th scope="row"><code translate="no">PTC_GATE_DENIED</code></th><td>钩子、当前技能或子 Agent 限额拒绝了调用</td></tr>
+<tr><th scope="row"><code translate="no">PTC_PERMISSION_&lt;code&gt;</code></th><td>权限判定自己的代码，例如 <code translate="no">RULE_ASK</code>；会向用户提问的工具是 <code translate="no">NEEDS_ANSWER</code></td></tr>
+<tr><th scope="row"><code translate="no">PTC_HOOK_STOPPED</code>、<code translate="no">PTC_STOPPED</code></th><td>钩子结束了运行；运行被停止，或代码已经结束</td></tr>
+<tr><th scope="row"><code translate="no">PTC_MAX_OPS_EXCEEDED</code></th><td>超过一段代码可发起的调用数</td></tr>
+<tr><th scope="row"><code translate="no">PTC_RESULT_TOO_LONG</code></th><td>调用已经执行，但仅文本就超过了一次回答的长度</td></tr>
+<tr><th scope="row"><code translate="no">RPC_ERROR</code></th><td>调用没有执行：参数太长，发不出去，或无法写成 JSON</td></tr>
+<tr><th scope="row"><code translate="no">PTC_UNSCOPED_DENIED</code></th><td>代码不在任何轮次里运行，无从得知它可以做什么</td></tr>
+<tr><th scope="row">其他名称</th><td>工具抛出的异常</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="loop-contract">循环必须保持的行为</h2>
+<p>任何驱动一轮的代码都要满足这些行为。<code translate="no">tests/contracts/agent/test_loop_behaviour.py</code> 直接测试它们，或指出负责测试的用例。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">调用</th><td>工具拿到的是调用方自己的对象。方法调用方法时，后者在记录里是前者的子节点。被拒绝的调用没有任何效果。模型的每次调用只有一条记录，不论由谁写。</td></tr>
+<tr><th scope="row">停止</th><td>由启动运行的一方说明什么算停止（<code translate="no">AgentLoopConfig.raise_if_stopped</code>）。停止之后不再运行工具，调用抛出异常。工具因自己启动的工作被取消而结束，算作失败，运行继续。</td></tr>
+<tr><th scope="row">放弃等待</th><td>会阻塞的工具在线程里运行（<code translate="no">openprogram/runtime/tool_calls/threads.py</code>）。不再有人等它时，线程会收到通知：停止、超时，或调用它的代码已经结束。</td></tr>
+<tr><th scope="row">Context</th><td>每次请求模型前重新读取 provider。<code translate="no">history</code> 函数决定一次调用读哪些节点。</td></tr>
+<tr><th scope="row">并发</th><td>并行的 Agent 各有独立记录。后台运行不会移动用户打开着的对话的 head。</td></tr>
+<tr><th scope="row">恢复</th><td>已完成的持久步骤在代码改动后不会重跑。无法按原样继续的运行保持暂停并说明原因。</td></tr>
+<tr><th scope="row">输出</th><td>流式发出的内容就是存下来的内容，顺序相同。运行中发来的消息显示在循环宣布它的位置，循环传递的是副本时也一样。</td></tr>
+</tbody>
+</table>
+
+<h2 id="contracts">契约测试</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">测试</th><th scope="col">保证</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tests/contracts/agent/test_core_boundary.py</code></th><td>Agent 与 Context 只走 <code translate="no">NodeStore</code>；可见性只依赖记录；调用方不自己运行工具，也不接管检查</td></tr>
+<tr><th scope="row"><code translate="no">tests/contracts/repository/test_runtime_layering.py</code></th><td>工具调用、权限、安全、上下文、执行和事件都不知道 Agent 的存在</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/runtime/test_standalone_embed.py</code></th><td><code translate="no">Agent</code> 和 <code translate="no">Context</code> 允许加载什么</td></tr>
+<tr><th scope="row"><code translate="no">tests/unit/runtime/test_tool_calls.py</code>、<code translate="no">test_ptc_tool_calls.py</code></th><td>一次调用的每个步骤，以及代码发起的调用走同样的步骤</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">以上全部</th><td>已在代码中，并由契约测试覆盖</td></tr>
+<tr><th scope="row">选择循环</th><td>没有。<code translate="no">loop/driver.py</code> 和 <code translate="no">turn_runtime/loop_runner.py</code> 直接按名称调用 <code translate="no">agent_loop</code>；设置、Agent 和会话都不能选别的循环，两个版本也不能并存运行。</td></tr>
+<tr><th scope="row">其他上下文引擎</th><td>只登记了 <code translate="no">default</code>。设置页不显示 <code translate="no">context.engine</code>，Agent 配置里也没有对应字段。</td></tr>
+<tr><th scope="row">核心之上的宿主代码</th><td>Job、Rewind、合并和自更新仍通过会话存储的私有部分读取会话</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="agent/unified-agent.zh.html">Agent 与 Context 契约</a></p>

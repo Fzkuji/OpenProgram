@@ -55,7 +55,7 @@
 <table class="stack">
 <thead><tr><th scope="col">情形</th><th scope="col">运行时</th><th scope="col">结果如何返回</th><th scope="col">停止和失败</th></tr></thead>
 <tbody>
-<tr><th scope="row">单个前台调用</th><td>调用方阻塞；attach 卡直接到最终状态</td><td>回复作为工具结果</td><td>停止会话会取消子 Agent 和父轮次；返回部分输出</td></tr>
+<tr><th scope="row">单个前台调用</th><td>调用方阻塞；attach 卡直接到最终状态</td><td>回复作为工具结果</td><td>停止会话会取消子 Agent 和父轮次；返回部分输出。放弃这次调用（超时，或发起它的代码已结束）只取消子 Agent。</td></tr>
 <tr><th scope="row">单个后台调用</th><td>调用方继续；显示运行中卡片</td><td>以统一结果形状的通知轮次告知；<code translate="no">read_conversation</code> 可提前读取</td><td>从界面取消或 <code translate="no">close_agent</code>；用户停止会告知调用方</td></tr>
 <tr><th scope="row">多个后台调用</th><td>按池宽运行，其余 <code translate="no">queued</code>，先进先出</td><td>各自返回；一轮内同时结束的合并为一条通知</td><td>各有状态和错误；父 Agent 自行处理部分结果</td></tr>
 <tr><th scope="row">长任务被取消</th><td>占用槽位直到 worker 退出</td><td>部分输出</td><td>30 秒后升级</td></tr>

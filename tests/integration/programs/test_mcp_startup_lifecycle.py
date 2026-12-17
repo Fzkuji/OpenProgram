@@ -27,7 +27,7 @@ def app_factory(monkeypatch):
     from openprogram.extensions.mcp import registry
 
     monkeypatch.setattr(server, "_recover_execution_control", _noop)
-    monkeypatch.setattr(server, "reconcile_interrupted_runs", lambda: 0)
+    monkeypatch.setattr(server, "reconcile_interrupted_runs", lambda **_kw: 0)
     monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
     monkeypatch.setattr(registry, "_clients", {})

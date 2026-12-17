@@ -32,7 +32,7 @@
 <tr><th scope="row">Header</th><td><code translate="no">Wall time</code>, exit or session line, <code translate="no">Output:</code>, plus <code translate="no">cwd=</code> and a non-local <code translate="no">backend=</code>. stdout and stderr are one stream.</td></tr>
 <tr><th scope="row">Nonzero exit, supervisor failure</th><td>Error result; a running session is not</td></tr>
 <tr><th scope="row"><code translate="no">is_sandbox_denial</code> matches a sandboxed command's output</th><td>Sandbox explanation appended</td></tr>
-<tr><th scope="row">Turn cancelled during the first wait</th><td>Stops the command (<code translate="no">check_cancelled</code>). A background session ignores later cancellations.</td></tr>
+<tr><th scope="row">Turn cancelled, or the call given up, during the first wait</th><td>Stops the command (<code translate="no">check_cancelled</code>). A background session ignores later cancellations.</td></tr>
 <tr><th scope="row">No trusted conversation (a script or test)</th><td>Runs once through <code translate="no">backend.run</code> with a ten-minute limit and the <code translate="no">exit_code=</code> format</td></tr>
 </tbody>
 </table>

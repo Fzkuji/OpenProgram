@@ -541,6 +541,42 @@ def test_reconcile_finishes_a_durable_cancellation_intent(store):
     assert store.get_session("s1")["status"] == "cancelled"
 
 
+def test_a_call_that_goes_on_after_a_restart_is_at_work_again(store):
+    """Its record was marked as cut off. It says what the call does now, also while the pass is still under way."""
+    import time
+    from openprogram.state.store.session.nodes import Call, ROLE_CODE
+    from openprogram.state.store import SessionNodeWriter, _store
+    from openprogram.runtime.agent.scopes.call import CallScope
+    from openprogram.runtime.execution.projections import dag as _exec_dag
+
+    ids = _two_turns(store)
+    writer = SessionNodeWriter(store, "s1")
+    for left in ("report", "lost"):
+        writer.append(Call(id=left, role=ROLE_CODE, name=left, caller=ids[-1], metadata={"status": "running"}))
+    worker_started = time.time()
+
+    def seen(record):
+        node = next(node for node in store.get_nodes("s1") if node.id == record)
+        return node.metadata["status"], node.output, node.metadata.get("error")
+
+    _exec_dag.reconcile_interrupted_runs(left_before=worker_started)
+    assert seen("report") == seen("lost") == (
+        "interrupted", "[interrupted] worker restarted mid-turn", "Worker restarted before this turn finished")
+
+    token = _store.set(writer)
+    try:
+        with CallScope("report", pending_id="report", capture_io=True) as call:
+            assert seen("report") == ("running", None, None)
+            _exec_dag.reconcile_interrupted_runs(left_before=worker_started)
+            assert seen("report") == ("running", None, None)
+            call.output = "the report"
+    finally:
+        _store.reset(token)
+
+    assert seen("report") == ("completed", "the report", None)
+    assert seen("lost")[0] == "interrupted"
+
+
 def test_reconcile_settles_zombie_goal_state(store):
     """An executing Goal becomes explicitly recoverable after restart."""
     from openprogram.runtime.execution.projections import dag as _exec_dag

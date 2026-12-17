@@ -41,7 +41,8 @@ from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_a
 # for external callers):
 #   preparation.py         — steps 1-2 (session/history/user persist)
 #   turn_context.py — step 3 (per-turn ContextVar bindings)
-#   stream_tap.py   — the tool-node-persisting on_event wrap
+#   stream_tap.py   — the on_event wrap that puts finished tool calls on record
+#   call_records.py — the record of a call the model made
 #   persistence.py  — phase-5 assistant persistence
 #   finalize.py     — phase-6 bookkeeping
 #   error_path.py   — the except branch
@@ -319,7 +320,7 @@ def execute_continuation(
         req=req, assistant_msg_id=assistant_msg_id, db=db,
         snapshot_project_baseline=False,
     )
-    _agentic_tool_names: set[str] = set()
+    _agentic_tool_names: dict[str, str] = {}
     _ordered_blocks: list[dict] = []
     from openprogram.runtime.conversation import bound_reply as _bound_reply_mod
     _bound_reply = _bound_reply_mod.attach(req, assistant_msg_id, resumed=True)
@@ -841,13 +842,13 @@ def _run_turn_once(
         else:
             loop_history = history
         # _agentic_tool_names is filled by _run_loop_blocking once it
-        # resolves the tool list — used below in step 5 to filter
-        # Agent method calls out of the assistant message's
-        # tool_calls/blocks (they render as their own runtime-block row
+        # resolves the tool list: the turn's Programs, with the ``expose``
+        # of each. Step 5 below filters their calls out of the assistant
+        # message's tool_calls (they render as their own runtime-block row
         # instead of as collapsed tool cards under the assistant bubble).
-        # The stream tap shares the same set so it can skip persisting
-        # those calls as collapsed role=tool entries.
-        _agentic_tool_names: set[str] = set()
+        # A Program records its call itself, so the stream tap, which
+        # shares the dict, adds to that record (``call_records``).
+        _agentic_tool_names: dict[str, str] = {}
         _ordered_blocks: list[dict] = []
         # Wrap on_event so we can sniff tool_execution_end envelopes
         # and write each completed tool row to the DB incrementally —

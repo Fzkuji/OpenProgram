@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[3]
 SCANNED = (
     "openprogram/programs",
     "openprogram/runtime/permissions",
+    "openprogram/runtime/tool_calls",
     "openprogram/runtime/agent/loop",
+    "openprogram/runtime/ptc",
     "openprogram/interfaces/mcp_server",
 )
 SOURCE = "openprogram/runtime/permissions/refusal.py"

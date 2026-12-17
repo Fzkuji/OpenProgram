@@ -334,7 +334,7 @@ def _spawned_heads(session_id: str, heads: list[str], nodes: dict | None = None)
     ``agent_spawn``) and its reply has no caller, so ``list_branches``
     reports the reply as a tip like any branch the user made.
     """
-    from openprogram.state.store.session.session_store.shared import _is_spawn_root
+    from openprogram.state.store.session.nodes import is_spawn_branch_root
     if nodes is None:
         nodes = _session_nodes(session_id)
     memo: dict[str, bool] = {}
@@ -351,7 +351,7 @@ def _spawned_heads(session_id: str, heads: list[str], nodes: dict | None = None)
             if node is None:
                 break
             path.append(key)
-            if _is_spawn_root(node.metadata or {}):
+            if is_spawn_branch_root(node.metadata or {}):
                 is_spawned = True
                 break
             key = node.predecessor

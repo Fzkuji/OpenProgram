@@ -109,7 +109,7 @@ def test_an_ordinary_append_still_advances(store):
 
 
 def test_render_context_ignores_a_running_sync_placeholder(store):
-    from openprogram.runtime.context.session_dag.nodes import render_context
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import render_dag_messages
 
     def rendered():

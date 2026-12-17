@@ -1,5 +1,6 @@
 """Steer/stop retain the current turn through the public chat/control entries."""
 import asyncio
+import json
 import threading
 
 import pytest
@@ -165,6 +166,42 @@ def test_multiple_steers_replayed_during_tool_batch_keep_order_and_tools(real_ag
     finally:
         h.tools.release["first"].set()
         h.provider.release.set()
+
+
+def test_a_steer_the_loop_hands_on_as_a_copy_is_shown_all_the_same(real_agent_chat, monkeypatch):
+    """The host knows its own message by the node it recorded, not by the object it handed over."""
+    from openprogram.runtime.conversation.turn_runtime import loop_runner
+
+    source = loop_runner._steering_source
+
+    def copying(*args, **kwargs):
+        take, delivered = source(*args, **kwargs)
+
+        async def copies():
+            return [message.model_copy(deep=True) for message in await take()]
+
+        return copies, delivered
+
+    monkeypatch.setattr(loop_runner, "_steering_source", copying)
+    h = real_agent_chat
+    h.provider.add_response(ScriptedText("before"), ScriptedToolCall("first", {}, "first-call"))
+    h.provider.add_response(ScriptedText("after"))
+    h.tools.blocked.add("first")
+    execution = _chat(h)
+    try:
+        _wait(lambda: "first" in h.tools.calls)
+        _steer(h, h.store.get_execution(execution.execution_id), "copied", "CORRECTION")
+        h.tools.release["first"].set()
+        _wait(lambda: h.store.get_execution(execution.execution_id).status.value == "completed")
+    finally:
+        h.tools.release["first"].set()
+        h.provider.release.set()
+
+    from openprogram.state.store.session.session_store import SessionStore
+    steer, reply = SessionStore(h.sessions.root_path).get_branch(h.session_id)[-2:]
+    shown = [(block["type"], block.get("message_id")) for block in json.loads(reply["extra"])["blocks"]]
+    assert steer["content"] == "CORRECTION"
+    assert shown == [("text", None), ("tool", None), ("steering", steer["id"]), ("text", None)]
 
 
 def test_steer_interrupts_a_tool_call_while_its_arguments_stream(real_agent_chat, monkeypatch):

@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import importlib.metadata
 import json
 import threading
 from typing import Any
@@ -75,10 +74,7 @@ def register(app):
         from openprogram.operations.self_update.github_release import availability
         from openprogram.operations.self_update.github_release.detect import detect_install_method, update_route
 
-        try:
-            current_version = importlib.metadata.version("openprogram")
-        except importlib.metadata.PackageNotFoundError:
-            current_version = "unknown"
+        current_version = availability.current_version()
         return JSONResponse(content={
             "currentVersion": current_version,
             "installType": detect_install_method().value,

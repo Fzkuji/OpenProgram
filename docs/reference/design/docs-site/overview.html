@@ -67,6 +67,20 @@ python -m scripts.docs_site.check_landing</code></pre>
 </tbody>
 </table>
 
+<h2 id="identical-rebuilds">Identical rebuilds</h2>
+<p>The same sources always build to the same bytes. Updates and locally built versions share files by content, so a page that changed on every build would be downloaded and stored again each time.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Input</th><th scope="col">Where it goes</th></tr></thead>
+<tbody>
+<tr><th scope="row">Shared parts</th><td>Every page carries one id in <code translate="no">data-build</code> (<code translate="no">build.shared_id</code>). It covers what <code translate="no">site.js</code> keeps when it moves to another page: the layout, every tab's sidebar and the files in <code translate="no">assets/</code>. Page text is left out. When a fetched page has another id, <code translate="no">site.js</code> loads it in full.</td></tr>
+<tr><th scope="row">Page text</th><td>Changes that page, its <code translate="no">.html.md</code> copy and <code translate="no">search-index.json</code>. A changed title is also in the sidebar, so it changes the id.</td></tr>
+<tr><th scope="row">Last commit date</th><td><code translate="no">page-dates.json</code>, which <code translate="no">site.js</code> reads to fill in the date line. The date comes from Git history, and an App's repository starts at the version that was installed, so the same page has another date there.</td></tr>
+<tr><th scope="row">Network, terminal, time</th><td>Not used. CLI usage is wrapped for 80 columns. The provider page names only key variables the connection entries declare, never ones from models.dev.</td></tr>
+<tr><th scope="row">Platform</th><td>Pages are sorted by path parts and lines end with <code translate="no">\n</code> everywhere. One exception: <code translate="no">sandbox.unavailable_policy</code> has another default on Windows, and the config page shows the one of the machine that built it.</td></tr>
+</tbody>
+</table>
+<p class="note">An open tab reads <code translate="no">search-index.json</code> and <code translate="no">page-dates.json</code> again after five minutes, as it does pages. A page the App redirects to the public site is opened there, even when both sites have the same id.</p>
+
 <details>
 <summary id="design-alternatives">Design alternatives</summary>
 <p>The in-repository Python renderer keeps native HTML, SVG and script content and fits the single-port worker. It uses <code translate="no">markdown-it-py</code>, <code translate="no">mdit-py-plugins</code> and Pygments, with no client framework, editor or CMS. This compares against this project's needs, not current external products.</p>
@@ -173,7 +187,7 @@ python -m scripts.docs_site.check_landing</code></pre>
 <ul>
 <li>A source-string catalogue (<code translate="no">reference_zh.json</code>) supplies Chinese; a missing translation fails generation.</li>
 <li>Both languages traverse every command depth with the same options, and write only when content changes. Removed command pages go in both.</li>
-<li>Reads schema defaults, never user configuration; no credentials.</li>
+<li>Reads schema defaults, never user configuration or the network; no credentials.</li>
 <li>Generators finish before discovery; failure aborts the build.</li>
 </ul>
 <p class="note">Acceptance: all reference pairs, recursive option parity, missing-translation failure, idempotence, stale-page removal, homepage language links, short names, links, language checks, visible language switching on the default local instance.</p>

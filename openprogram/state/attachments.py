@@ -9,8 +9,8 @@ attachment come from" is one question asked in two directions:
 
 * :func:`readable_roots` — bytes the LOCAL web UI may fetch back for
   display (``/api/file-raw``). Everything already reachable through the
-  files panel, plus the session workdirs and the inbound channel
-  attachment directories.
+  files panel, plus the session workdirs, the other folders the
+  conversation works in and the inbound channel attachment directories.
 * :func:`sendable_roots` — files the AGENT may hand back to the user
   (the ``send_file`` tool). Deliberately narrower: the session's own
   workdir and the project it is bound to. Nothing else, because this
@@ -189,6 +189,28 @@ def _conversation_workdir(session_id: str | None) -> list[Path]:
     return [WorkdirRoot(p)]
 
 
+def _working_folders(session_id: str | None) -> list[Path]:
+    """The other folders a conversation works in, beside its project's.
+
+    The user chose each, as they chose the project. One that holds the
+    home folder is guarded as that folder is (:class:`WorkdirRoot`).
+    """
+    if not session_id:
+        return []
+    try:
+        from openprogram.state.store.project.project_store import folder_is_here
+        folders = _session_meta(session_id).get("additional_working_dirs")
+        # They are on the machine of the project.
+        if not folders or not folder_is_here(_session_project(session_id)):
+            return []
+        home = Path.home().resolve()
+        paths = [Path(os.path.expanduser(str(folder))).resolve() for folder in folders]
+    except Exception:  # noqa: BLE001
+        return []
+    return [WorkdirRoot(p) if home.is_relative_to(p) else p
+            for p in paths if p != Path(p.anchor) and p.is_dir()]
+
+
 def _delivers_to_channel(session_id: str) -> bool:
     """Whether this conversation's replies also go to a chat platform:
     an owner chat bound to one (``channel``), or one that arrived from a
@@ -253,6 +275,7 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     roots.extend(_channel_attachment_dirs())
     roots.extend(_bound_project_dir(session_id))
     roots.extend(_conversation_workdir(session_id))
+    roots.extend(_working_folders(session_id))
     # A file an ``@name/...`` mention attached from a directory reference.
     from openprogram.state.directory_references import list_references
     roots.extend(Path(item.path) for item in list_references())
@@ -414,8 +437,9 @@ def sendable_roots(session_id: str | None = None) -> list[Path]:
     a chat platform, so it covers only the two places the agent's own
     work legitimately lands: the per-session workdir (its cwd, where
     ``write`` / ``image_generate`` / uploads put things) and the project
-    the session is bound to. Not the OpenProgram checkout, not the
-    inbound channel directories, not the rest of the state directory.
+    the session is bound to. Not the OpenProgram checkout, not the other
+    folders the conversation works in, not the inbound channel
+    directories, not the rest of the state directory.
 
     A conversation with no project also gets the folder it works in (a
     :class:`WorkdirRoot`, so dot-folders and secrets stay out), but only

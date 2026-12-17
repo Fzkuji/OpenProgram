@@ -25,8 +25,13 @@ def probe_guides():
                      required_for=lambda args: args.get("deep")),
         guides.Guide(f"{TOOL}.recover", "When a probe fails, retry once.", mode="on_error"),
     ])
+    from openprogram.programs._host import runtime as host_runtime
+
+    tools = set(host_runtime._registry)
     yield
     guides._registry.pop(TOOL, None)
+    for name in set(host_runtime._registry) - tools:
+        host_runtime.unregister(name)
 
 
 def _text(result) -> str:

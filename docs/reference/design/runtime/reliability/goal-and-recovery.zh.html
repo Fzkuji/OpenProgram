@@ -128,7 +128,7 @@
 <thead><tr><th scope="col">中断前</th><th scope="col">恢复后的事实</th><th scope="col">下一步</th></tr></thead>
 <tbody>
 <tr><th scope="row">意图已存，分发未记录</th><td><code translate="no">not_started</code>；成立的前提是每次分发都先记录</td><td>如仍需要，按当前权限重新调用</td></tr>
-<tr><th scope="row">分发已记录，无结果</th><td><code translate="no">outcome_unknown</code></td><td>可信只读工具可重读；支持去重时用原幂等键；其他写入先对账</td></tr>
+<tr><th scope="row">分发已记录，无结果</th><td><code translate="no">outcome_unknown</code></td><td>可信只读工具可重读；<a href="../../../api/agent.zh.html#durable-steps-and-code-selection">可恢复的程序</a>从最后完成的步骤之后继续；支持去重时用原幂等键；其他写入先对账</td></tr>
 <tr><th scope="row">结果已持久化</th><td><code translate="no">completed</code> 或 <code translate="no">error</code>，保留实际值</td><td>复用，不重跑</td></tr>
 <tr><th scope="row">外部任务存活</th><td><code translate="no">running_external</code> 加可验证句柄</td><td>重连、等待或取消；不重新提交</td></tr>
 <tr><th scope="row">非幂等写入，无法查询</th><td><code translate="no">outcome_unknown</code> 加操作详情</td><td>可读取和调查；用户确认风险后才能重试或放弃</td></tr>

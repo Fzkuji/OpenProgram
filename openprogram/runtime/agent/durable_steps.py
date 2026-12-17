@@ -26,6 +26,7 @@ import platform
 import sys
 from pathlib import Path
 import textwrap
+import threading
 import types
 
 from openprogram.host.errors import OpenProgramError
@@ -67,19 +68,10 @@ _JSON_RULE = ("a durable run stores it as JSON: dicts with string keys, lists, s
               "finite numbers, booleans and None")
 
 
-_agent_base_type: type | None = None
-
-
-def register_agent_base(cls: type) -> None:
-    """Register the Agent base class so snapshots can check/restore receivers without cycling."""
-    global _agent_base_type
-    _agent_base_type = cls
-
-
 def _agent_base() -> type:
-    if _agent_base_type is None:
-        raise RuntimeError("Agent base class has not been registered in durable_steps")
-    return _agent_base_type
+    """The class a durable method's receiver is an instance of."""
+    from openprogram.runtime.agent.core import Agent
+    return Agent
 
 
 def _json(value):
@@ -158,8 +150,7 @@ def _call_arguments(fn, args, kwargs):
     Returns ``(fn, args, kwargs, runtime)``; a run hashes ``args`` and
     ``kwargs`` (and a method's receiver state) to know the call again.
     """
-    if inspect.isfunction(fn) and args and _agent_base_type is not None \
-            and isinstance(args[0], _agent_base_type):
+    if inspect.isfunction(fn) and args and isinstance(args[0], _agent_base()):
         fn, args = types.MethodType(fn, args[0]), args[1:]
     if inspect.ismethod(fn):
         values = dict(inspect.signature(fn).bind(*args, **kwargs).arguments)
@@ -717,6 +708,8 @@ class _Execution:
     execution_id: str
     frames: list = field(default_factory=list)
     ancestors: tuple = ()
+    # Set at the boundary that finds the run cancelled (``_bound`` makes it a cancel scope).
+    stopped: threading.Event = field(default_factory=threading.Event)
 
     def save(self, kind, key, value):
         self.owner.validate()
@@ -734,6 +727,7 @@ class _Execution:
 
         stop = self.owner.stop_requested()
         if stop == "cancel":
+            self.stopped.set()
             raise Cancelled()
         if stop == "pause":
             raise FunctionSuspended()
@@ -744,9 +738,12 @@ _current = ContextVar("durable_function_execution", default=None)
 
 @contextmanager
 def _bound(context):
+    from openprogram.host.cancellation import cancel_scope
+
     token = _current.set(context)
     try:
-        yield
+        with cancel_scope(context.stopped):
+            yield
     finally:
         _current.reset(token)
 
@@ -1246,11 +1243,13 @@ def _literal_method_options(node):
     return result
 
 
+def function_node_id(execution_id, call_key):
+    """The session record of a durable call: the same one in every attempt."""
+    return "function_" + _digest({"execution": execution_id, "call": call_key})[:24]
+
+
 def current_function_node_id():
     context = _current.get()
     if context is None or context.frames:
         return None
-    return (
-        "function_"
-        + _digest({"execution": context.execution_id, "call": context.call_key})[:24]
-    )
+    return function_node_id(context.execution_id, context.call_key)

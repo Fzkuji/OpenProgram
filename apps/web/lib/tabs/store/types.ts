@@ -79,6 +79,8 @@ export interface CenterTab {
   reviewMsgId?: string;
   reviewScope?: "turn" | "unstaged" | "staged" | "branch";
   reviewPath?: string;
+  /** The working folder whose Unstaged and Staged changes it shows; none for the project's. */
+  reviewFolder?: string;
   /** How often the tab was opened, so that a click on the file it already
    *  stands for is an opening too. */
   reviewOpened?: number;
@@ -233,6 +235,7 @@ export interface CenterTabsState {
     assistantMsgId?: string,
     scope?: "turn" | "unstaged" | "staged" | "branch",
     path?: string,
+    folder?: string,
   ) => void;
   /** Create a distinct new-tab page with its own navigation history. */
   openNewTabPage: () => void;

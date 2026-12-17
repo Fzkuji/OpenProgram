@@ -55,7 +55,7 @@ def _summary(store, sid, node_id, covers, predecessor):
 
 
 def test_a_summary_of_retracted_turns_is_retracted_and_the_one_before_applies(store):
-    from openprogram.runtime.context.session_dag.nodes import active_summary_for_chain
+    from openprogram.state.store.session.reading.summaries import active_summary_for_chain
     from openprogram.state.store import SessionNodeWriter
 
     session = Session(store, "s")

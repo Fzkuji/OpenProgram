@@ -37,6 +37,14 @@ def doubles_a_set(x):
     return step("double", double, {x})
 
 
+def _ask(x):
+    return _ask.call(x)  # set by the test: a retained function holds no live object
+
+
+def asks(x):
+    return step("ask", _ask, x)
+
+
 def _durable(tmp_path, fn, *args, key="call"):
     """Run ``fn`` as a durable function on a function log in ``tmp_path``."""
     with subprocess_function_execution(tmp_path / "function.log", execution_id="run",
@@ -114,3 +122,37 @@ def test_workflow_and_parallel_are_exported_and_checked_outside_a_run():
     with pytest.raises(StepError, match="Parallel branch 'b': its inputs are not JSON"):
         parallel({"a": (record, (1,), {}), "b": (record, ({2},), {})})
     assert ran == []
+
+
+def test_a_cancel_that_a_step_finds_ends_the_agent_call_around_it(tmp_path, monkeypatch):
+    """The run was cancelled, so the tool that ran the step has not just failed."""
+    from openprogram import Agent, Cancelled, Runtime
+    from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, Model, TextContent, ToolCall
+
+    requests = []
+
+    async def stream(model, context, options=None):
+        requests.append(len(context.messages))
+        first = len(requests) == 1
+        reply = AssistantMessage(
+            content=[ToolCall(id="1", name="work", arguments={})] if first else [TextContent(text="an answer")],
+            api="completion", provider="callable", model="fake",
+            stop_reason="toolUse" if first else "stop", timestamp=0,
+        )
+        yield EventStart(partial=reply)
+        yield EventDone(reason=reply.stop_reason, message=reply)
+
+    def work() -> str:
+        """Work."""
+        function_log_at(tmp_path / "function.log").request("cancel", 0)
+        return str(step("double", double, 2))
+
+    def call(x):
+        runtime = Runtime(model="default", max_retries=1)
+        runtime.api_model = Model(id="fake", name="fake", api="completion", provider="callable", base_url="")
+        return Agent(tools=[work], runtime=runtime)(x, stream_fn=stream)
+
+    monkeypatch.setattr(_ask, "call", call, raising=False)
+    with pytest.raises(Cancelled):
+        _durable(tmp_path, asks, "go")
+    assert len(requests) == 1

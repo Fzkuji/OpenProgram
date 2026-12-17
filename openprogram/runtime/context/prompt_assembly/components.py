@@ -498,8 +498,8 @@ def _build_base(agent: Any) -> str:
 def product_docs_dir() -> Optional[Path]:
     """The documentation site this install ships, as the server's ``/docs``
     serves it; None when the build has none."""
-    import openprogram
-    site = Path(openprogram.__file__).resolve().parent / "interfaces" / "server" / "_frontend" / "docs"
+    from openprogram.host._platform.served_version import package_dir
+    site = package_dir() / "interfaces" / "server" / "_frontend" / "docs"
     return site if (site / "index.html.md").is_file() else None
 
 
@@ -1058,12 +1058,6 @@ register(ContextComponent("repo_map", "L1", 85, _build_repo_map))
 register(ContextComponent("plan_mode", "L1", 90, _build_plan_mode))
 
 
-# Prompt injection detection (defined in injection.py to keep agents_md cycle-free).
-from .injection import detect_injection_patterns
-
-
-
-
 # L2 (task-level, this-call-only) has no components assembled by
 # ``build_system_prompt`` (which assembles L0+L1 only); L2 components are
 # instead assembled explicitly via ``build_turn_sections()`` and sent alongside
@@ -1078,7 +1072,6 @@ __all__ = [
     "build_system_prompt",
     "current_assembly_context",
     "current_date_note",
-    "detect_injection_patterns",
     "prompt_parts",
     "prompt_sections",
     "register",

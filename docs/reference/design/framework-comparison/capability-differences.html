@@ -11,7 +11,7 @@
 <tr><th scope="row"><a href="#early-stop">Last-paragraph rule</a></th><td>ZCode, Hermes Agent, Alma</td><td>"Read your last paragraph" in the base prompt</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#verify">Verification mandate</a></th><td>KimiCode, Cline CLI, Alma</td><td>Verify the way the user gets it, in the base prompt</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#deferred">Names-only tool catalog</a></th><td>Oh My Pi, Grok Build, Claude Code</td><td>20 resident schemas</td><td>Done</td></tr>
-<tr><th scope="row"><a href="#ptc">Programmatic tool calling</a></th><td>DeepSeek Harness, Codex CLI, Alma, Pi, OpenCode v2</td><td>Absent</td><td>Not as the main surface</td></tr>
+<tr><th scope="row"><a href="#ptc">Programmatic tool calling</a></th><td>DeepSeek Harness, Codex CLI, Alma, Pi, OpenCode v2</td><td><code translate="no">ptc_execute</code>, loaded on demand</td><td>Not as the main surface</td></tr>
 <tr><th scope="row"><a href="#archive">Small output placeholder</a></th><td>Maka, Cline CLI, Alma</td><td>About 40k characters inline</td><td>Measure a lower cap</td></tr>
 <tr><th scope="row"><a href="#profile">One-shot profile</a></th><td>Cline CLI, Maka, Hermes Agent, MiniMax Code</td><td><code translate="no">-p</code> runs the chat composition</td><td>Keep one composition</td></tr>
 <tr><th scope="row"><a href="#critic">Critic agent and approval judge</a></th><td>GitHub Copilot CLI, Codex CLI, Antigravity CLI</td><td>Judge yes, critic no</td><td>No critic</td></tr>
@@ -74,7 +74,7 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>The model writes a program that calls tools; only the program's result enters context. DeepSeek Harness Code exposes one <code translate="no">run_code</code> tool and a generated TypeScript SDK of the rest. Codex CLI code mode reduces the surface to <code translate="no">exec</code> and <code translate="no">wait</code>. Alma's <code translate="no">run_script</code>, Pi's codemode and OpenCode v2's <code translate="no">execute</code> keep native tools and put scripts or MCP behind one entry</td></tr>
 <tr><th scope="row">Source</th><td>DeepSeek Harness <code translate="no">packages/core/tools/src/ptc.ts</code>; Codex CLI <code translate="no">codex-rs/features/src/lib.rs</code> (<code translate="no">code_mode</code>, under development, off by default); OpenCode <code translate="no">packages/core/src/tool.ts</code></td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">execute_code</code> runs Python with no tool bridge; Agent methods and workflows are written ahead of the turn, not by the model inside it</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">ptc_execute</code> runs Python that calls the Agent's tools, each call with the checks a direct one has (<a href="../runtime/core-boundary.html#code">core boundary</a>). Native tools stay; <code translate="no">tool_search</code> loads it</td></tr>
 <tr><th scope="row">Assessment</th><td>On this eval the full form lost: DeepSeek Harness Code was its most expensive profile ($1.32, 55.2%), with a 27.7k-character prompt. Only the narrow form, MCP or fan-out behind one tool, is worth comparing</td></tr>
 </tbody>
 </table>

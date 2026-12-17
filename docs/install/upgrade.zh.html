@@ -6,8 +6,8 @@
 <table class="stack" id="by-install">
 <thead><tr><th scope="col">安装方式</th><th scope="col">更新</th><th scope="col">回退</th></tr></thead>
 <tbody>
-<tr><th scope="row">macOS App</th><td data-label="更新">有新版本时，左上角 OpenProgram 名字旁出现 <strong>New</strong>。点它，再点<strong>下载更新</strong>；下载好后点<strong>重启以更新</strong>。想早点看：<strong>设置 → 版本与更新 → 应用信息 → 立即检查</strong>。App 所在文件夹不可写时改为<strong>下载并打开安装程序</strong>：保存 DMG，用 Command-Q 退出，把它拖到 Applications 里的旧版上并选<strong>替换</strong>。</td><td data-label="回退">从 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 下载那个版本的 DMG，用同样方式替换 App。</td></tr>
-<tr><th scope="row">Windows 或 Linux App</th><td data-label="更新">同样的按钮，新版本就地安装。某次发行需要更新的 App 时：<br>Windows 和 AppImage：点 <strong>New</strong>、<strong>下载更新</strong>，再点<strong>重启以更新</strong>。<br>deb：<code translate="no">sudo apt install ./OpenProgram-X.Y.Z-linux-amd64.deb</code></td><td data-label="回退"><strong>设置 → 版本与更新 → 回到此版本</strong>。<a href="#app-recovery">App 启动不了时</a>。</td></tr>
+<tr><th scope="row">macOS App</th><td data-label="更新">小更新会自动安装。较大的更新下载并检查好后，左上角 OpenProgram 名字旁出现 <strong>New</strong>：点它，再点<strong>立即更新</strong>或<strong>重启以更新</strong>。想早点看：<strong>设置 → 版本与更新 → 应用信息 → 立即检查</strong>。</td><td data-label="回退">从 <a href="https://github.com/Fzkuji/OpenProgram/releases">GitHub Releases</a> 下载那个版本的 DMG，用同样方式替换 App。</td></tr>
+<tr><th scope="row">Windows 或 Linux App</th><td data-label="更新">相同。deb 安装在更换 App 本身时，系统会要你输入密码。</td><td data-label="回退"><strong>设置 → 版本与更新 → 回到此版本</strong>。<a href="#app-recovery">App 启动不了时</a>。</td></tr>
 <tr><th scope="row">终端或服务器，所有系统</th><td data-label="更新"><code translate="no">openprogram upgrade</code>，然后 <code translate="no">openprogram worker restart</code></td><td data-label="回退">用确切版本号<a href="install.zh.html#exact-version">安装旧版本</a>，然后 <code translate="no">openprogram worker restart</code></td></tr>
 <tr><th scope="row">源码 checkout</th><td data-label="更新"><a href="development-checkout.zh.html"><code translate="no">openprogram dev deploy</code></a> 更新开发版，或 <a href="../server/upgrading.zh.html"><code translate="no">openprogram upgrade</code></a>。自动重启。</td><td data-label="回退"><a href="conversational-self-update.zh.html#undoing-a-change">撤销修改</a></td></tr>
 </tbody>
@@ -19,13 +19,14 @@ irm https://openprogram.io/install.ps1 | iex</code></pre>
 <details>
 <summary>App 更新器做了什么</summary>
 <ul>
-<li>macOS：选择架构匹配的完整 DMG，下载到你指定的位置，验证字节数和 SHA-256 后打开。应用外壳和完整 product runtime 一起替换。未签名安装包：<a href="install.zh.html#macos">仍要打开</a>。</li>
+<li>同一页的<strong>自动安装更新</strong>可选小更新、全部或关闭。新页面在你使用时就装上；会重启后台服务的，等你离开电脑且没有任务运行时再装。<a href="../reference/design/distribution/automatic-updates.zh.html#tiers">什么时候会重启什么</a></li>
+<li>既不能替换自己、又不能请求密码的 App，提供<strong>下载并打开安装程序</strong>：保存文件，核对大小和 SHA-256，然后打开。macOS 未签名安装包：<a href="install.zh.html#macos">仍要打开</a>。</li>
 <li>App 在启动 30 秒后检查更新，之后每小时一次。</li>
 <li><strong>设置 → 版本与更新 → 更新通道</strong>：<strong>正式版</strong>只收发布的版本；<strong>Preview</strong> 每次新构建都会收到，比正式版早。切回正式版后，App 保留当前版本，直到正式版超过它。</li>
-<li>Windows、Linux：在版本库里运行 <code translate="no">openprogram upgrade</code>；更新的 App 外壳随同一次更新到达，重启时换上。只有 deb 在发行版需要更新的外壳时取 App 文件。</li>
+<li>Windows、Linux：在版本库里运行 <code translate="no">openprogram upgrade</code>；更新的 App 外壳随同一次更新到达，重启时换上。deb 在系统要求输入密码后，自己安装新的 App 文件。</li>
 <li>Windows App 文件：验证 release metadata、文件长度和 SHA-256。已签名的 App 还要求同一发布者的有效 Authenticode 签名；只有未签名构建的 App 才接受未签名的安装程序。</li>
 <li>下载走系统代理，断线后接着下。GitHub API 拒绝或不响应时，App 通过 GitHub 网页找到发行版。</li>
-<li>App 自己的更新出错时，同一个“下载”改为更新 App 本身，只下改动的部分，“重启以更新”时换上。OpenProgram 无法启动时，恢复页也有“下载”。不点就不下载。</li>
+<li>已安装的更新程序出错或损坏时，App 会自己接着做：取来新版本自己的更新程序，或新 App 改动的部分。OpenProgram 无法启动时，恢复页提供“下载”。</li>
 <li>在旧 App 上装新 App，启动时就用它自带的新代码，旧版本留作回退。<a href="../reference/design/distribution/automatic-updates.zh.html#never-stuck">怎么做到的</a></li>
 </ul>
 </details>

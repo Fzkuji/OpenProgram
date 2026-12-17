@@ -70,6 +70,7 @@ def execute(req, tool_name, args):
 @pytest.mark.parametrize("tool_name,payload", [
     ("bash", {"command": "echo SYNTHETIC_AUDIT_CREDENTIAL_7c02"}),
     ("execute_code", {"code": "print('SYNTHETIC_AUDIT_CREDENTIAL_7c02')"}),
+    ("ptc_execute", {"code": "print('SYNTHETIC_AUDIT_CREDENTIAL_7c02')"}),
 ])
 def test_delegated_audit_never_records_argument_text(boundary, mode, tool_name, payload):
     from openprogram.runtime.permissions.modes import PermissionRules

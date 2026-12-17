@@ -467,7 +467,7 @@ def test_subprocess_timeout_reports_late_background_page_cleanup(
     monkeypatch.setattr(process_runner.mp, "get_context", lambda _kind: FakeContext())
 
     def kill_process_tree(_pid):
-        process_runner._active["s"].alive = False
+        process_runner._active["s"][0].process.alive = False
         release_open.set()
         return True
 

@@ -9,6 +9,15 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 
+def _session_directory():
+    """The folder of the session this code records in, where the media of its results are kept."""
+    from openprogram.runtime.context.session_dag.render import resolve_session_directory
+    from openprogram.state.store import _store
+
+    store = _store.get()
+    return resolve_session_directory(store, getattr(store, "session_id", None))
+
+
 @dataclass
 class _StreamCapture:
     """Blocks and counters the stream subscriber accumulates during one call."""
@@ -323,11 +332,10 @@ class _StreamForwarder:
             cb(tool_ev)
 
     def _on_tool_execution_end(self, ev: Any, cb: Any) -> None:
+        from openprogram.runtime.tool_calls.record import to_keep
+
         result = getattr(ev, "result", "")
-        try:
-            result_str = result if isinstance(result, str) else str(result)
-        except Exception:
-            result_str = ""
+        result_str, media = to_keep(result, _session_directory)
         call_id = getattr(ev, "tool_call_id", "") or ""
         occurrence_id = getattr(ev, "occurrence_id", None) or call_id
         if occurrence_id in self.hidden_tool_occurrences:
@@ -364,6 +372,7 @@ class _StreamForwarder:
             is_error=is_error,
             outcome=getattr(ev, "outcome", None),
             details=durable_details(getattr(result, "details", None)),
+            media=media,
         )
         group_id = (block or {}).get("group_id", "")
         result_ev = {

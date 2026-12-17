@@ -50,7 +50,7 @@ def test_async_timeout_cancels_request_and_closes_node():
     runtime._close_model_call_node = lambda node_id, **kwargs: closed.append(kwargs)
     try:
         with pytest.raises(LLMError) as error:
-            asyncio.run(runtime.async_exec("question", timeout_s=0.01))
+            asyncio.run(runtime.async_exec("question", timeout_s=1))
         assert error.value.reason == ErrorReason.TIMEOUT
         assert finished == [True]
         assert closed[-1]["status"] == "error"

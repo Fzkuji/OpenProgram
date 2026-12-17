@@ -97,18 +97,22 @@ export function ReviewTabPane({
   assistantMsgId,
   initialScope = "turn",
   initialPath,
+  initialFolder,
   opened,
 }: {
   sessionId: string;
   assistantMsgId?: string;
   initialScope?: ReviewScope;
   initialPath?: string;
+  /** A working folder of the chat: Unstaged and Staged are then its
+   *  changes instead of the project's. */
+  initialFolder?: string;
   /** Counts the tab's openings; with each one the pane starts over. */
   opened?: number;
 }) {
   const { text } = useTranslation();
   const source = `${sessionId}\u0000${assistantMsgId ?? ""}`;
-  const opening = `${initialScope}\u0000${initialPath ?? ""}\u0000${opened ?? ""}`;
+  const opening = `${initialScope}\u0000${initialPath ?? ""}\u0000${initialFolder ?? ""}\u0000${opened ?? ""}`;
   const [memory] = useState(() => {
     const kept = remembered.get(source);
     return kept?.opening === opening ? kept : undefined;
@@ -117,6 +121,9 @@ export function ReviewTabPane({
   // first load after a restore keeps showing what was remembered.
   const quiet = useRef({ reset: true, scope: !!memory });
   const [scope, setScope] = useState<ReviewScope>(memory?.scope ?? initialScope);
+  const [workingFolder, setWorkingFolder] = useState(initialFolder);
+  // This turn and Branch are the conversation's, in whatever folder.
+  const folder = scope === "unstaged" || scope === "staged" ? workingFolder : undefined;
   const [selectedPath, setSelectedPath] = useState(memory?.selectedPath ?? initialPath ?? "");
   const [fileCursor, setFileCursor] = useState<string | null>(null);
   const [diffCursor, setDiffCursor] = useState<string | null>(null);
@@ -191,9 +198,10 @@ export function ReviewTabPane({
     staleRecoveryRef.current = null;
     diffCursorRecoveryRef.current = null;
     setScope(initialScope);
+    setWorkingFolder(initialFolder);
     setSelectedPath(initialPath ?? "");
     listAgain();
-  }, [initialScope, initialPath, opened, sessionId, assistantMsgId, listAgain]);
+  }, [initialScope, initialPath, initialFolder, opened, sessionId, assistantMsgId, listAgain]);
 
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -244,6 +252,7 @@ const data = await requestReviewScope({
         sessionId,
         assistantMsgId,
         scope,
+        folder,
         category,
         query,
         sort,
@@ -314,7 +323,7 @@ const data = await requestReviewScope({
     return () => {
       controller.abort();
     };
-  }, [assistantMsgId, category, clearReviewForStale, fileCursor, query, refreshNonce, scope, sessionId, sort, text]);
+  }, [assistantMsgId, category, clearReviewForStale, fileCursor, folder, query, refreshNonce, scope, sessionId, sort, text]);
 
   useEffect(() => {
     if (!selectedPath || !scopeState.snapshot_id || scopeState.status !== "ready") {
@@ -335,6 +344,7 @@ const data = await requestReviewScope({
         sessionId,
         assistantMsgId,
         scope,
+        folder,
         category,
         query,
         sort,
@@ -401,6 +411,7 @@ const data = await requestReviewScope({
     assistantMsgId,
     category,
     diffCursor,
+    folder,
     query,
     scope,
     scopeState.snapshot_id,
@@ -455,8 +466,12 @@ const data = await requestReviewScope({
   };
   const filePages = scopeState.prev_cursor != null || scopeState.next_cursor != null;
   const unlisted: Record<string, string> = {
-    no_folder: text("This chat has no project folder on this computer", "这个对话在这台电脑上没有项目文件夹"),
-    no_repository: text("This project is not a Git repository", "这个项目不是 Git 仓库"),
+    no_folder: folder
+      ? text("This chat does not have this folder on this computer", "这个对话在这台电脑上没有这个文件夹")
+      : text("This chat has no project folder on this computer", "这个对话在这台电脑上没有项目文件夹"),
+    no_repository: folder
+      ? text("This folder is not a Git repository", "这个文件夹不是 Git 仓库")
+      : text("This project is not a Git repository", "这个项目不是 Git 仓库"),
     too_many_changes: text("Too many changes to show", "改动太多，无法显示"),
     git_refused: text("Git cannot read this repository", "Git 无法读取这个仓库"),
   };
@@ -474,7 +489,7 @@ const data = await requestReviewScope({
     const snapshotId = scopeState.snapshot_id;
     if (!selected || !snapshotId) return;
     const result = await requestRevertHunk({
-      sessionId, assistantMsgId, scope, category, query, sort,
+      sessionId, assistantMsgId, scope, folder, category, query, sort,
       path: selected.path, snapshotId, hunk,
     });
     const lines = hunkRange(`@@ -0 +${hunk.new_start},${Math.max(hunk.new_lines.length, 1)} @@`);
@@ -507,7 +522,7 @@ const data = await requestReviewScope({
     const snapshotId = scopeState.snapshot_id;
     if (!selected || !snapshotId || !staging) return;
     const result = await requestStage({
-      sessionId, scope, category, query, sort, path: selected.path, snapshotId, hunk,
+      sessionId, scope, folder, category, query, sort, path: selected.path, snapshotId, hunk,
     });
     if (result?.status === "conflict") {
       showToast(text("The index no longer matches this change; the diff was refreshed", "暂存区已和这处改动不一致，差异已刷新"));
@@ -536,9 +551,13 @@ const data = await requestReviewScope({
     [comments, scope, selected?.path],
   );
   const fileFindings = useMemo(
-    () => findings.filter((finding) => finding.scope === scope && finding.rel === selected?.rel),
-    [findings, scope, selected?.rel],
+    () => findings.filter((finding) => (
+      finding.scope === scope && finding.folder === folder && finding.rel === selected?.rel
+    )),
+    [findings, scope, folder, selected?.rel],
   );
+  // How a message names a file to the agent, which works in the project's folder.
+  const named = (rel: string) => (folder ? `${folder}/${rel}` : rel);
 
   const commentOnLine = (row: DiffLine, comment: string) => {
     if (!selected) return;
@@ -547,7 +566,7 @@ const data = await requestReviewScope({
       id: globalThis.crypto.randomUUID(),
       scope,
       path: selected.path,
-      rel: selected.rel,
+      rel: named(selected.rel),
       side,
       line,
       quote: row.text.slice(1),
@@ -559,13 +578,14 @@ const data = await requestReviewScope({
     if (sendFromTranscript(sessionId, reviewCommentsMessage(comments))) notes.clearComments(sessionId);
   };
   const fixFinding = (finding: ReviewFinding) => {
-    if (sendFromTranscript(sessionId, findingFixText(finding))) notes.removeFinding(sessionId, finding.id);
+    const message = findingFixText({ ...finding, rel: named(finding.rel) });
+    if (sendFromTranscript(sessionId, message)) notes.removeFinding(sessionId, finding.id);
   };
 
   /** Review with agent: the conversation's model reviews this scope. Its
-   *  findings replace the ones it gave this scope before. A failure only
-   *  makes the button usable again. While it runs the same button stops
-   *  it, and the server cancels the model request. */
+   *  findings replace the ones it gave this scope, of the same folder,
+   *  before. A failure only makes the button usable again. While it runs
+   *  the same button stops it, and the server cancels the model request. */
   const reviewWithAgent = async () => {
     const snapshotId = scopeState.snapshot_id;
     if (!snapshotId || reviewing) return;
@@ -573,15 +593,17 @@ const data = await requestReviewScope({
     const { reviewId, signal } = startReview(sessionId);
     try {
       const result = await requestAgentReview({
-        sessionId, assistantMsgId, scope: reviewed, category, query, sort, snapshotId, reviewId, signal,
+        sessionId, assistantMsgId, scope: reviewed, folder, category, query, sort, snapshotId, reviewId, signal,
       });
       if (signal.aborted || result?.status !== "ready" || !result.findings) return;
-      const kept = (useReviewNotes.getState().findings[sessionId] ?? []).filter((finding) => finding.scope !== reviewed);
+      const kept = (useReviewNotes.getState().findings[sessionId] ?? [])
+        .filter((finding) => finding.scope !== reviewed || finding.folder !== folder);
       notes.setFindings(sessionId, [
         ...kept,
         ...result.findings.map((finding) => ({
           id: globalThis.crypto.randomUUID(),
           scope: reviewed,
+          folder,
           rel: finding.path,
           line: finding.line,
           severity: finding.severity,
@@ -614,6 +636,9 @@ const data = await requestReviewScope({
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="sm" className="min-w-0 gap-1.5" aria-label={text("Review scope", "审阅范围")}>
               <span className={styles.scopeName}>{scopeLabels[scope]}</span>
+              {folder ? (
+                <span className={styles.scopeFolder} data-tip={folder}>{folder.split(/[\\/]/).filter(Boolean).pop()}</span>
+              ) : null}
               <span className={styles.totals}>
                 <i>+{scopeState.added ?? "—"}</i>
                 <em>−{scopeState.removed ?? "—"}</em>

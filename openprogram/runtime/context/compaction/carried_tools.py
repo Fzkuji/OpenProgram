@@ -15,6 +15,7 @@ import json
 from typing import Any, Iterable
 
 from openprogram.models.providers.shared.tool_loads import load_records, valid_tool_name
+from openprogram.state.store.session.nodes import call_as_read
 
 #: The summary node's metadata key: the names it carries, most recent first.
 CARRIED_TOOL_NAMES = "carried_tool_names"
@@ -26,11 +27,10 @@ CARRIED_WINDOW_SHARE = 0.05
 
 def _model_results(nodes: list[Any], reply_ids: set[str]) -> list[Any]:
     """The tool results of the replies in ``reply_ids``, as a request sends
-    them: a model's call (it has a tool call id) that is not hidden."""
+    them: a model's call it has the result of, that is not hidden."""
     return [
         node for node in nodes
-        if node.is_code() and node.caller in reply_ids
-        and (node.metadata or {}).get("tool_call_id")
+        if node.caller in reply_ids and call_as_read(node) is not None
         and ((node.metadata or {}).get("expose") or "io") != "hidden"
     ]
 
@@ -65,8 +65,9 @@ def carried_tool_names(nodes: Iterable[Any], covers_ids: Iterable[str],
         for entry in load_records((node.metadata or {}).get("details")):
             definitions.setdefault(entry["name"], entry["definition"])
             last_use[entry["name"]] = node.seq
-        if node.name in last_use:
-            last_use[node.name] = node.seq
+        called = call_as_read(node)[0]
+        if called in last_use:
+            last_use[called] = node.seq
     # Stable: tools loaded together keep their load order.
     ordered = sorted(last_use, key=lambda name: -last_use[name])
     if context_window <= 0:

@@ -259,7 +259,7 @@ causes infinite recursion). Use lower-level tools to do the work directly.
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">内容</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td><code translate="no">context/prompt_assembly/components.py</code> 的 <code translate="no">ContextComponent</code> 和三个注册表：九个核心成分、对话包的 <code translate="no">open_work</code>、Program 片段。对话和函数调用都用 <code translate="no">render_context</code>（<code translate="no">context/session_dag/nodes.py</code>）和 <code translate="no">render_dag_messages</code>：顶层 <code translate="no">frame_entry_seq=-1</code>，否则由 <code translate="no">render_range</code> 和 <code translate="no">expose</code> 决定可见范围</td></tr>
+<tr><th scope="row">已实现</th><td><code translate="no">context/prompt_assembly/components.py</code> 的 <code translate="no">ContextComponent</code> 和三个注册表：九个核心成分、对话包的 <code translate="no">open_work</code>、Program 片段。对话和函数调用都用 <code translate="no">render_context</code>（<code translate="no">state/store/session/reading/visibility.py</code>）和 <code translate="no">render_dag_messages</code>：顶层 <code translate="no">frame_entry_seq=-1</code>，否则由 <code translate="no">render_range</code> 和 <code translate="no">expose</code> 决定可见范围</td></tr>
 <tr><th scope="row">尚未</th><td>YAML 调用树：历史渲染为模型服务消息。处境块和输出契约，目前只有深度上限防止自递归。<code translate="no">cacheable</code> 字段。计算机使用引导和令牌预算提示。<code translate="no">fence_core</code>、空和失败提示行、<code translate="no">&lt;environment&gt;</code> 框架行</td></tr>
 </tbody>
 </table>

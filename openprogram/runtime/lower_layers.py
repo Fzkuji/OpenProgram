@@ -34,7 +34,9 @@ part):
   ending and pages, the scheduled tasks, the system-notification fallback
   and time limits;
 * ``runtime.harness_link`` — for ``conversation``: the outside agent a turn
-  runs in.
+  runs in;
+* ``runtime.evals_link`` — for ``execution``: the playbook distilled from a
+  speculative search.
 
 Each provider imports its runtime module when it is called, never here,
 so loading the runtime package stays cheap and a test that replaces a
@@ -686,11 +688,10 @@ def _local_exec(root: Any, cmd: str) -> dict[str, Any]:
 
 
 def _register_runtime_parts() -> None:
-    from openprogram.runtime import conversation_link, harness_link, scheduler_link
-    from openprogram.runtime.execution.speculative_search import register_speculative_distiller
+    from openprogram.runtime import conversation_link, evals_link, harness_link, scheduler_link
     from openprogram.runtime.verification.gates import register_speculative_repair_factory
 
-    register_speculative_distiller(_distill_speculative_run)
+    evals_link.register(distill_speculative_run=_distill_speculative_run)
     register_speculative_repair_factory(_make_speculative_repair_executor)
 
     conversation_link.register(

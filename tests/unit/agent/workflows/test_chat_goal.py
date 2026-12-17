@@ -34,6 +34,34 @@ def test_chat_runtime_keeps_goal_tool_membership_on_approval_resume(monkeypatch,
     validate_runtime_contract(initial, resumed)
 
 
+def test_the_goal_program_makes_its_goal_in_the_worker(monkeypatch, tmp_path):
+    """A Goal is bound to the turn it is made in and to the process that
+    continues it: a process of the Program's own would end with the call."""
+    import asyncio
+
+    import openprogram.programs  # noqa: F401 - registers the Program
+    from openprogram.programs._host.runtime import get
+    from openprogram.programs.tools.planning.goal import chat
+    from openprogram.runtime.agent.turns.request import TurnRequest
+    from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
+
+    db, made = SessionDB(tmp_path / "sessions"), []
+    db.create_session("s", "main")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr("openprogram.runtime.agent.scopes.state.current_session_id", lambda: "s")
+    monkeypatch.setattr(chat, "create", lambda _sid, prompt: made.append(prompt) or {"text": prompt})
+    monkeypatch.setattr("openprogram.runtime.conversation.process_runner.run_agent_method_in_subprocess",
+                        lambda **_call: pytest.fail("the Goal was to be made in a process of its own"))
+
+    tool = _wrap_agentic_runtime_block(
+        get("goal"), TurnRequest("s", "go", "main", "web"), lambda _event: None, "reply")
+    result = asyncio.run(tool.execute("call", {"prompt": "count the cats"}, None, None))
+
+    assert made == ["count the cats"]
+    assert not result.is_error
+
+
 def test_chat_runtime_keeps_saved_tools_when_live_catalog_grows(monkeypatch):
     from openprogram.runtime.conversation import turn_runtime as dispatcher
     from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract

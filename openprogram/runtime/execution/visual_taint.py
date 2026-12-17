@@ -5,8 +5,8 @@ from dataclasses import asdict, dataclass
 import re
 from typing import Any, Iterable
 
-from openprogram.runtime.context.prompt_assembly.injection import detect_injection_patterns
-from openprogram.runtime.context.prompt_assembly.taint import TaintRecord, record_taint
+from openprogram.runtime.security.injection import detect_injection_patterns
+from openprogram.runtime.security.taint import TaintRecord, record_taint
 from openprogram.state.safeguards.taint_ledger import contains_secret_material, extract_taint_fingerprints
 
 _CAPTCHA_RE = re.compile(
@@ -104,7 +104,7 @@ def taint_visual_observation(
     is_secret = bool(contains_secret_material(combined))
     fps = tuple(extract_taint_fingerprints(combined, origin=url or f"visual:{visual_id}"))
 
-    from openprogram.runtime.context.prompt_assembly.taint import _trust_of
+    from openprogram.runtime.security.taint import _trust_of
     trust, tier = _trust_of(patterns, is_secret)
 
     if session_id:

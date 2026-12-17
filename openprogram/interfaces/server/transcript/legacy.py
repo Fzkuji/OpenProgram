@@ -31,6 +31,11 @@ def parsed_extra(row: dict) -> dict | None:
     return extra if isinstance(extra, dict) else None
 
 
+def provider_call_id(row: dict) -> str | None:
+    """The id the model gave the call a tool row records."""
+    return ((parsed_extra(row) or {}).get("tool_use") or {}).get("tool_call_id")
+
+
 def read_attach(row: dict) -> dict | None:
     """An attach row's facts, hoisted to the row or left inside ``extra``."""
     attach = row.get("attach")

@@ -154,8 +154,9 @@
   repo-backups/                         git bundles, last 3
   work/&lt;task&gt;/                          linked worktree per task
   versions/&lt;id&gt;/, versions/.staging-&lt;update&gt;/
-  bases/&lt;base&gt;/                         Python, packages, Playwright, Node, npm, uv, Git
+  bases/&lt;base&gt;/                         Python, packages, Playwright, Node, npm, uv, Git, Tailscale sidecar
   toolchain/&lt;lock-sha&gt;/                 node_modules for Web and TUI builds
+  toolchain/cache/, build-home/         npm and uv caches; home folder of every build
   pristine-frontend/&lt;sha&gt;.zip           Web and docs bundle, shared by content
   identity/                             macOS helper; Windows and Linux launcher
   bin/                                  stable command launchers
@@ -165,11 +166,12 @@
   trials/&lt;update&gt;/                      temporary data, logs, sandbox profile
   unapplied/&lt;stamp&gt;/                    captured direct edits
   unreplayable/&lt;release&gt;/               saved patches
-  trash/                                versions being deleted
+  trash/                                what is being deleted
 
 versions/&lt;id&gt;/
   venv/          pyvenv.cfg home = bases/&lt;base&gt;/python, system site packages on
   desktop/       real Electron main process
+  bin/           Tailscale sidecar, only in a version its base cannot serve
   version.json   id, commit, base, shell_compat, built_by, built_at, components, parent, frontend_sha
   files.tsv      relative path, size, mtime_ns of every sealed file
   pristine.zip   every sealed file except the frontend bundle</pre>
@@ -180,7 +182,7 @@ versions/&lt;id&gt;/
 <tbody>
 <tr><th scope="row">Version id</th><td><code translate="no">&lt;UTC yyyymmddThhmmssZ&gt;-&lt;12 hex of the commit&gt;</code>; characters <code translate="no">[A-Za-z0-9._-]</code>, validated by every reader</td></tr>
 <tr><th scope="row">Base id</th><td><code translate="no">py&lt;major.minor&gt;-&lt;16 hex&gt;</code> of <code translate="no">uv.lock</code>, the dependency section of <code translate="no">pyproject.toml</code>, <code translate="no">product-runtime.json</code></td></tr>
-<tr><th scope="row">Sizes</th><td>Base about 1.5 GB, once per dependency set. Version about 160 MB, 136 MB of it the bundle: an APFS clone, a full NTFS copy.</td></tr>
+<tr><th scope="row">Sizes</th><td>Base about 1.5 GB, once per dependency set. Version about 160 MB, and 19 MB for the zip of a bundle that is new. Where the filesystem has clones, only what no earlier version has takes disk space: <a href="#sharing">Shared storage</a>.</td></tr>
 <tr><th scope="row">Identity</th><td><code translate="no">layout.current_runtime()</code> from <code translate="no">sys.prefix</code>. On Windows the venv's <code translate="no">pythonw.exe</code> starts the base interpreter as a child, so the process image path is never used.</td></tr>
 <tr><th scope="row"><code translate="no">refs/heads/local</code> (HEAD)</th><td>The line the current version is built from. Moves only at commit of a switch or when a manual pointer move is reconciled.</td></tr>
 <tr><th scope="row"><code translate="no">refs/heads/release</code></th><td>Official line</td></tr>
@@ -211,7 +213,7 @@ writer=controller</pre>
 </ol>
 <dl class="pairs">
 <dt>Implementations</dt><dd><code translate="no">versions/pointer.py</code>, JavaScript in the shell, C in the launcher, <code translate="no">bootstrap/versions.py</code>. No symlinks, no junctions.</dd>
-<dt>What a switch replaces</dt><dd>This one file, after the worker has stopped. <code translate="no">versions/</code> and <code translate="no">bases/</code> are never rewritten once sealed, so an interpreter or DLL that a process or a scanner still holds is never in the way of a switch; it only delays retention.</dd>
+<dt>What a switch replaces</dt><dd>This one file, after the worker has stopped. No file in <code translate="no">versions/</code> or <code translate="no">bases/</code> is rewritten once sealed, so an interpreter or DLL that a process or a scanner still holds is never in the way of a switch; it only delays retention.</dd>
 <dt>Writers</dt><dd>Controller, launcher guard, shell recovery page, <code translate="no">bootstrap/versions.py</code>, installer</dd>
 <dt>Missing or unparsable</dt><dd>Rebuilt, never reseeded: from <code translate="no">current.prev</code>, else <code translate="no">rebuild-pointer</code> picks the newest version whose commit is reachable from <code translate="no">local</code>, <code translate="no">writer=bootstrap</code>.</dd>
 <dt>Rollback conflict</dt><dd>Reread; <code translate="no">version</code> no longer the candidate means done. Still failing at the deadline: write <code translate="no">pending-rollback</code>, applied by the launcher.</dd>
@@ -232,12 +234,54 @@ writer=controller</pre>
 <li>Frontend: cloned if no <code translate="no">web</code>, <code translate="no">docs</code>, <code translate="no">tui</code> component changed; else <code translate="no">stage-release-assets</code> with <code translate="no">--node-modules &lt;toolchain&gt;</code>. A changed lock runs <code translate="no">npm ci --ignore-scripts</code>.</li>
 <li><code translate="no">desktop/</code> from <code translate="no">git archive</code> of <code translate="no">apps/desktop/main*</code>.</li>
 <li><code translate="no">apps/desktop/shell/compat.json</code> outside the shell's range aborts: “this change needs a new signed shell release”.</li>
+<li><code translate="no">openprogram-tailnet</code> into the base, unless it is there: cloned from the parent, or compiled when <code translate="no">apps/tailnet</code> changed.</li>
 </ol>
 <h3>Seal</h3>
-<ol start="9">
-<li><code translate="no">compileall --invalidation-mode unchecked-hash</code>.</li>
+<ol start="10">
+<li><code translate="no">compileall --invalidation-mode unchecked-hash</code>, with each source named <code translate="no">openprogram/…</code>.</li>
+<li><a href="#sharing">Share storage</a> with earlier versions.</li>
 <li><code translate="no">version.json</code>, <code translate="no">files.tsv</code>, <code translate="no">pristine.zip</code>; fsync everything; rename to <code translate="no">versions/&lt;id&gt;</code>.</li>
 </ol>
+
+<h2 id="sharing">Shared storage</h2>
+<p class="note">Most files of a new version are, byte for byte, files of an earlier one. Sealing makes each of them a copy-on-write clone of the earlier file (<code translate="no">versions/sharing.py</code>): both use the same disk blocks until one of them is written to, and then only that one gets blocks of its own.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Item</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Which files</th><td>Those with the same bytes at the same path in an earlier version, the parent asked first and then the newest. Each keeps its own mode and time.</td></tr>
+<tr><th scope="row">Bytecode</th><td>Names its source without the version's path, so a module that did not change compiles to the same file in every version. Importing it puts the real path in, which is what tracebacks show.</td></tr>
+<tr><th scope="row">Zips</th><td>A new <code translate="no">pristine.zip</code> or bundle zip begins as a clone of the earlier one: entries that still match their file stay listed, the other files are appended. It is an ordinary zip to <code translate="no">restore_version.py</code>. Once less than half of the earlier zip is of use, a new one is written.</td></tr>
+<tr><th scope="row">Tailscale sidecar</th><td>One copy in the base's <code translate="no">bin/</code> serves every version on it, with clones or without: the base id covers the sidecar's source. A version has its own in <code translate="no">bin/</code> if it comes with an App (a base already there may have none), if its code is older and looks only there, if Go is missing to build a changed sidecar, or if the base cannot be written to.</td></tr>
+<tr><th scope="row">Independence</th><td>Editing, restoring or removing a version changes no other, the one to return to included. Nothing counts who shares what: the filesystem frees a block when the last file using it goes.</td></tr>
+<tr><th scope="row">Filesystems</th><td>APFS, and on Linux Btrfs, XFS and others with clones; one try at each seal tells. On ext4 and NTFS every version is a full copy, and only retention limits the space.</td></tr>
+<tr><th scope="row">Stored whole</th><td>A version that an App's seed brings; later versions share with it. A build also writes full copies until it seals, so it needs room for a whole version.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead><tr><th scope="col">Measured</th><th scope="col">Disk space a version takes</th></tr></thead>
+<tbody>
+<tr><th scope="row">The first one</th><td>208 MB</td></tr>
+<tr><th scope="row">A one-line Python change</th><td>4.5 MB: 1.8 MB at the end of <code translate="no">pristine.zip</code>, 0.9 MB of <code translate="no">files.tsv</code>, the rest the filesystem's own records of 6,700 files. 175 MB without clones</td></tr>
+<tr><th scope="row">A one-line Web change</th><td>The part of the rebuilt bundle whose chunks the build renames, and the bundle's zip; a docs page that did not change builds to the same bytes and is shared</td></tr>
+<tr><th scope="row">30 versions from a developer's Mac</th><td>1.8 GB together, 6.3 GB without sharing. The 26 built there take 37 MB each (median), the 4 that came with an App about 215 MB each</td></tr>
+</tbody>
+</table>
+<p class="note">Comparing and cloning takes 3 to 4 s of a build, with 1 earlier version or with 29. <code translate="no">du</code> counts a shared block in every file that has it; the volume's free space shows what is really used.</p>
+
+<details>
+<summary>Why it works this way</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Decision</th><th scope="col">Reason</th></tr></thead>
+<tbody>
+<tr><th scope="row">Clones, not hard links</th><td>Hard links also work on ext4 and NTFS, but a link is the same file. A running version can be <a href="#direct-edits">edited in place</a>, and a link would carry the edit into every version with that file, the one to return to included.</td></tr>
+<tr><th scope="row">From earlier versions, not from <code translate="no">objects/</code></th><td>That store holds what official updates fetch and is pruned to the current layers after each one; local builds never pass through it. Keeping versions there would need a count of who uses what, and a second copy of everything where there are no clones.</td></tr>
+<tr><th scope="row"><code translate="no">pristine.zip</code> stays a zip</th><td>The <code translate="no">restore_version.py</code> that reads it is installed with the App and does not change with a version. It has to work with nothing but Python's standard library when the version itself does not start, so it cannot depend on a store that gets pruned.</td></tr>
+<tr><th scope="row">Contents compared, not recorded hashes</th><td>An earlier version may have been edited since it was sealed. Comparing the clone itself leaves no moment in which a file can change unseen.</td></tr>
+<tr><th scope="row">A seed is stored whole</th><td>It comes when someone installs a newer App, or when an update failed and the App itself was replaced. That path has to work when updates do not, and a person is waiting: sharing would save about 120 of its 225 MB and add 4 to 5 s.</td></tr>
+<tr><th scope="row">What it costs</th><td>A disk block that goes bad is bad in every version sharing it. A version's zips are separate blocks from its files, so the files can still be restored from them.</td></tr>
+</tbody>
+</table>
+</details>
 
 <h2 id="trial">Trial</h2>
 <table class="stack fixed">
@@ -300,7 +344,7 @@ writer=controller</pre>
 <tr><th scope="row"><code translate="no">verifying</code> 9</th><td><code translate="no">system_probe</code> under the regression rule; subsystems against step 2.</td></tr>
 <tr><th scope="row">10</th><td>Turn check: a real turn, the owner's default model, one read tool call, the single admitted job. Provider or network error: inconclusive, no rollback. The candidate's own code failing: rollback.</td></tr>
 <tr><th scope="row">11</th><td>Leave maintenance, remove <code translate="no">switching</code>; run held turns, resume tasks, tell the owner. A held turn is deleted only after it ran or its reply exists; three failures move it to <code translate="no">held/failed/</code>.</td></tr>
-<tr><th scope="row">12</th><td>Probation 120 s: same worker pid, no subsystem regression. If <code translate="no">desktop</code> changed, the open shell must run it: one that <code translate="no">shell.json</code> says already runs this version only has to show its own main-ready and window-loaded, any other is relaunched; within 30 s either way.</td></tr>
+<tr><th scope="row">12</th><td>Probation 120 s: same worker pid, no subsystem regression. If the App's own code changed, the open shell must run it: one that <code translate="no">shell.json</code> says already runs this version only has to show its own main-ready and window-loaded, any other is relaunched; within 30 s either way.</td></tr>
 <tr><th scope="row">13</th><td>Commit, each step idempotent: pointer with shifted good pairs and empty probation; <code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> and <code translate="no">refs/openprogram/version/&lt;id&gt;</code>; deliver. Deletion belongs to retention.</td></tr>
 </tbody>
 </table>
@@ -309,7 +353,8 @@ writer=controller</pre>
 <li>The Runtime HTTP doctor rows read the installed tree's inventory back from <code translate="no">&lt;state&gt;/cache/runtime-http/</code>, keyed by each source's path, size and time; only a changed tree is parsed again.</li>
 <li>A rollback that finds the open shell on the candidate's desktop code asks it to relaunch on the restored version.</li>
 </ul>
-<p class="note"><code translate="no">/api/diagnostics</code> reports <code translate="no">subsystems</code>: scheduler, always-on, each channel, job runner, as running, deferred or failed. Every switch is a worker restart; the hot level exists only for user Programs.</p>
+<p class="note"><code translate="no">/api/diagnostics</code> reports <code translate="no">subsystems</code>: scheduler, always-on, each channel, job runner, as running, deferred or failed. </p>
+<p>A version that only brings <a href="../distribution/automatic-updates.html#tiers">new pages</a> skips steps 1, 3 to 6, 8 and 10 to 12: nothing waits or stops, the pointer moves, the running worker serves the new files, one probe checks them, and the update commits.</p>
 
 <h2 id="rollback">Failures</h2>
 <table class="stack">
@@ -358,10 +403,12 @@ writer=controller</pre>
 
 <h2 id="retention">Retention</h2>
 <dl class="pairs">
-<dt>Kept</dt><dd><code translate="no">current</code>, <code translate="no">last_good</code>, <code translate="no">previous_good</code>; 5 most recent successful versions; each update's <code translate="no">controller_version</code> and <code translate="no">candidate_version</code> while non-terminal or queued; the version an open shell loaded (<code translate="no">shell.json</code>, live pid); versions whose <code translate="no">boot/&lt;id&gt;.attempts</code> was touched in 10 minutes; the frontend zips kept versions name</dd>
-<dt>Deletion</dt><dd>Rename to <code translate="no">trash/&lt;id&gt;</code>, then delete. A read-only file, such as a Git object on Windows, is made writable and tried again. Unreferenced bases go the same way.</dd>
+<dt>Kept</dt><dd><code translate="no">current</code>, <code translate="no">last_good</code>, <code translate="no">previous_good</code>; 5 most recent successful versions; the 3 newest of those no switch committed, for 7 days; each update's <code translate="no">controller_version</code> and <code translate="no">candidate_version</code> while non-terminal or queued; the version an open shell loaded (<code translate="no">shell.json</code>, live pid); versions whose <code translate="no">boot/&lt;id&gt;.attempts</code> was touched in 10 minutes; the frontend zips kept versions name</dd>
+<dt>Deletion</dt><dd>Rename to <code translate="no">trash/&lt;id&gt;</code>, then delete. Versions that share storage with it keep their files whole. A read-only file, such as a Git object on Windows, is made writable and tried again. Unreferenced bases go the same way.</dd>
 <dt>Left behind</dt><dd>A tree a running process holds, or a file that stays locked. The pass lists them in <code translate="no">Plan.remaining</code>, logs them, and the next pass tries again.</dd>
-<dt>When</dt><dd>After <code translate="no">succeeded</code> and at worker start, never while the slot is held. Failed candidates after 7 days, <code translate="no">work/&lt;task&gt;</code> from aborted updates after 14.</dd>
+<dt>After a failure</dt><dd>Removing a candidate keeps what explains its failure: reports in <code translate="no">&lt;state&gt;/self-updates/&lt;id&gt;/</code>, start records in <code translate="no">boot/</code>, trial logs in <code translate="no">trials/</code> for 7 days. The <code translate="no">work/&lt;task&gt;</code> of an aborted update goes after 14 days.</dd>
+<dt>Toolchain</dt><dd><code translate="no">node_modules</code> go 3 days after the last build that used them, the npm and uv caches after 30. <code translate="no">build-home</code> goes 30 days after it was made. A later build fetches again what it needs: the npm cache gives <code translate="no">node_modules</code> (1.2 GB) back in about 8 s.</dd>
+<dt>When</dt><dd>After an update ends, and in the background at worker start. Never while the slot is held.</dd>
 </dl>
 
 <h2 id="launcher">Launcher and shell</h2>
@@ -417,7 +464,7 @@ writer=controller</pre>
 </table>
 
 <h2 id="direct-edits">Direct edits to a running version</h2>
-<p class="note">At next start a <code translate="no">files.tsv</code> mismatch runs <code translate="no">bootstrap/restore_version.py &lt;version&gt;</code>. The owner is told once. Built-in applications are not hot-loaded when <code translate="no">layout.managed()</code>; developer checkouts keep hot loading.</p>
+<p class="note">At next start a <code translate="no">files.tsv</code> mismatch runs <code translate="no">bootstrap/restore_version.py &lt;version&gt;</code>. The owner is told once. An edit stays in the version it was made in, shared storage or not. Built-in applications are not hot-loaded when <code translate="no">layout.managed()</code>; developer checkouts keep hot loading.</p>
 <ol>
 <li>Compare hashes with <code translate="no">pristine.zip</code> and the frontend zip; only metadata differs: rewrite <code translate="no">files.tsv</code>, stop.</li>
 <li>Save changed and added files and a patch under <code translate="no">unapplied/&lt;stamp&gt;/</code>.</li>
@@ -479,8 +526,8 @@ writer=controller</pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Built</th><td>State machine and schema 2, queue, switch controller and launchers on all platforms, controller exit watch, watchdog, held turns, subsystems, sweep, every <code translate="no">self_update</code> action, version store, pointer, launcher, retention, trial engine, release fetch and replay through <code translate="no">openprogram upgrade</code>, thin shell loader, seed, seed adoption, the shell's App update, recovery page, handshake, relaunch, CLI seed installers</td></tr>
-<tr><th scope="row">Unverified</th><td>Windows: no part of the version store has run there. Its branches are tested through stand-ins and a cross-compiled launcher. <code translate="no">windows-desktop</code> runs the shell checks on Windows; <code translate="no">windows-core</code> runs the launcher test only.</td></tr>
+<tr><th scope="row">Built</th><td>State machine and schema 2, queue, switch controller and launchers on all platforms, controller exit watch, watchdog, held turns, subsystems, sweep, every <code translate="no">self_update</code> action, version store, shared storage, pointer, launcher, retention, trial engine, release fetch and replay through <code translate="no">openprogram upgrade</code>, thin shell loader, seed, seed adoption, the shell's App update, recovery page, handshake, relaunch, CLI seed installers</td></tr>
+<tr><th scope="row">Unverified</th><td>Windows: no part of the version store has run there. Its branches are tested through stand-ins and a cross-compiled launcher. <code translate="no">windows-desktop</code> runs the shell checks on Windows; <code translate="no">windows-core</code> runs the launcher test only. Linux: shared storage is tested through a stand-in for the clone call, on no real Btrfs or XFS.</td></tr>
 <tr><th scope="row">Not done</th><td>No Windows App or Windows update files are published: the one Release run that built them failed there. Linux thin Apps and signed update files are published; a switch on an installed copy is not yet observed. The macOS App is thin whenever a release is signed and has the update key; <code translate="no">OPENPROGRAM_RELEASE_MAC_THIN=false</code> keeps it full. macOS privacy-grant gate needs a human click.</td></tr>
 <tr><th scope="row">Kept for now</th><td><code translate="no">legacy_app</code>, <code translate="no">delivery/bootstrap.py</code>, the App path of <code translate="no">control/supervisor.py</code>, <code translate="no">repair/owner_repair.py</code>, <code translate="no">owner_terminal.py</code>, until published Apps are thin. <code translate="no">package_protocol.py</code> while <code translate="no">native_checks.py</code> and <code translate="no">ui_checks.py</code> read it.</td></tr>
 </tbody>

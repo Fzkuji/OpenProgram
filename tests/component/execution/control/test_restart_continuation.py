@@ -298,6 +298,8 @@ def test_owner_loss_tells_the_model_a_tool_was_interrupted(tmp_path, monkeypatch
     assert resumed.interrupted_result is not None
     assert resumed.tool_results[0].is_error
     assert "unknown whether it finished" in resumed.tool_results[0].content[0].text
+    [card] = [block for block in resumed.display if block.get("tool_call_id") == "tool-1"]
+    assert card["is_error"] and card["result"] == resumed.tool_results[0].content[0].text
 
 
 def test_startup_resumes_without_rerunning_an_interrupted_tool(tmp_path, monkeypatch):

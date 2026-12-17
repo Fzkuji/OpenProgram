@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from openprogram.state.store.session.files import session_log
+from openprogram.state.store.session.nodes import WITHIN_CALL
 
 from . import turn_index
 from .navigation import SINGLE
@@ -739,6 +740,16 @@ class TranscriptPublisher:
             if not tree.get("children"):
                 return []  # a flat call is already the reply's tool step; a read draws no tree for it
             item = _without_default_expose(tree if tree.get("name") else {**tree, "name": function})
+            ran = db.transcript_rows(view.session_id, [tree.get("path")])
+            if ran and (call_id := ran[0].get(WITHIN_CALL)):
+                # It ran inside a call of the reply and is drawn under that one, as in a read.
+                rows = TurnReader(db, view, [entry]).project(entry)["rows"]
+                roots = next((drawn.get("callRoots") for drawn in rows if drawn["id"] == row["id"]), None) or []
+                call = next((root for root in roots if root.get("tool_call_id") == call_id), None)
+                if call is None:
+                    return []
+                inside = call.get("children") or []
+                item = {**call, "children": [item if child["path"] == item["path"] else child for child in inside]}
             return [{"kind": "item_upsert", "turnId": entry.id, "rowId": row["id"], "list": "callRoots", "item": item}]
         fields = {"contextTree": tree, "function": function, **settled}
         for drawn in TurnReader(db, view, [entry]).project(entry)["rows"]:

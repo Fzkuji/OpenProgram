@@ -328,7 +328,7 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Needs or does</th></tr></thead>
 <tbody>
 <tr><th scope="row">Git half</th><td>On a folder inside a Git checkout: branch, and the folder's line counts. Crowded rows shorten names, hide branches, then show a half-coloured dot.</td></tr>
-<tr><th scope="row">Menu</th><td>Opens Review, counts files changed outside this folder, switches or creates branches, moves onto a worktree; a started chat adds it as an additional folder</td></tr>
+<tr><th scope="row">Menu</th><td>Opens Review on this folder, counts files changed outside it, switches or creates branches, moves onto a worktree; a started chat adds it as an additional folder</td></tr>
 <tr><th scope="row"><strong>Create pull request</strong></th><td><code translate="no">gh</code> signed in, non-default branch. Pushes and runs <code translate="no">gh pr create --fill</code>.</td></tr>
 <tr><th scope="row"><strong>Commit &amp; open PR with the agent</strong></th><td>With uncommitted changes; fills the composer, unsent</td></tr>
 <tr><th scope="row"><strong>View pull request</strong></th><td>Shows failed, running and passed CI counts, read on open</td></tr>
@@ -398,10 +398,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row">Scopes</th><td><strong>This turn</strong>, <strong>Unstaged</strong> (not yet staged, new files included), <strong>Staged</strong>, <strong>Branch</strong>, with diffs. <strong>N uncommitted files</strong> in the Git menu opens Unstaged. Both cover the project's folder, not the rest of a larger repository.</td></tr>
+<tr><th scope="row">Scopes</th><td><strong>This turn</strong>, <strong>Unstaged</strong> (not yet staged, new files included), <strong>Staged</strong>, <strong>Branch</strong>, with diffs. <strong>N uncommitted files</strong> in a folder's Git menu opens Unstaged on that folder: the project's, or one added to the chat, whose name then stands in the header. The rest of a larger repository is left out.</td></tr>
 <tr><th scope="row"><strong>Revert</strong> on a block</th><td>Restores those lines on disk if they still read as shown; otherwise refreshes. File History can undo it. Waits during a turn.</td></tr>
-<tr><th scope="row"><strong>Revert</strong> refuses</th><td>Outside the project, the Staged scope, files on another computer, blocks split across pages, whole added or deleted files</td></tr>
-<tr><th scope="row"><strong>Stage</strong>, <strong>Stage file</strong></th><td>In Unstaged: adds the block or file to the next commit. In Staged they read <strong>Unstage</strong>, <strong>Unstage file</strong>. Local Git projects only; not in an SSH conversation. Waits during a turn.</td></tr>
+<tr><th scope="row"><strong>Revert</strong> refuses</th><td>Files outside the project and the folders added to the chat, the Staged scope, files on another computer, blocks split across pages, whole added or deleted files</td></tr>
+<tr><th scope="row"><strong>Stage</strong>, <strong>Stage file</strong></th><td>In Unstaged: adds the block or file to the next commit. In Staged they read <strong>Unstage</strong>, <strong>Unstage file</strong>. Git folders on this computer only; not in an SSH conversation. Waits during a turn.</td></tr>
 <tr><th scope="row">Comment button on a line</th><td>The comment stays under its line, with <strong>Edit</strong> and <strong>Delete</strong>, and is kept for the conversation until sent. ⌘Enter saves, Escape cancels.</td></tr>
 <tr><th scope="row">Bottom bar</th><td><strong>N comments</strong>: <strong>Send to agent</strong> sends them all as one message (file, line, quoted line, comment); <strong>Discard</strong> drops them</td></tr>
 <tr><th scope="row"><strong>Review with agent</strong></th><td>The conversation's model reviews the shown scope. Findings appear under their lines with a severity: <strong>Fix</strong> asks the agent to fix one, <strong>Dismiss</strong> hides it. It is in the <strong>…</strong> menu at the right of the header, beside <strong>File type</strong>; the scope menu on the left shows the scope and its totals. While it runs the header shows <strong>Reviewing</strong> with the time so far and a stop button.</td></tr>

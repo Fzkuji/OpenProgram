@@ -104,6 +104,10 @@ class _ChatRequest:
     turn_model: str | None = None
     turn_effort: str | None = None
     turn_permission_mode: str | None = None
+    # The conversation's whole list of folders beside its project's. A draft
+    # has no id to set them on, so its first message brings them
+    # (additional-working-directories.html); ``None`` leaves the list alone.
+    additional_working_dirs: Any = None
     # ``openprogram --print --no-web``: no web tool and no provider search
     # this turn.
     turn_no_web: bool | None = None
@@ -122,13 +126,16 @@ class TurnOverride:
     ``read`` turns a sent value into the request's value, ``None`` again
     meaning unchanged. ``sticky`` settings are saved on the branch the
     message goes to and apply to its later turns too; the others apply to
-    this turn only.
+    this turn only. ``action`` names the WebSocket action that changes the
+    same setting: a message changes it only for a caller who may use that
+    action (:func:`_permitted_overrides`).
     """
 
     attribute: str
     key: str
     read: Callable[[Any], Any]
     sticky: bool
+    action: str | None = None
 
 
 def _permission_mode(value: Any) -> Any:
@@ -152,8 +159,10 @@ def _turn_model(value: Any) -> Any:
 TURN_OVERRIDES: tuple[TurnOverride, ...] = (
     TurnOverride("thinking_effort", "thinking_effort", lambda value: value or None, True),
     TurnOverride("web_search_flag", "web_search", bool, True),
-    TurnOverride("permission_mode", "permission_mode", _permission_mode, True),
-    TurnOverride("sandbox_flag", "sandbox_enabled", lambda value: value, True),
+    TurnOverride("permission_mode", "permission_mode", _permission_mode, True, "set_permission"),
+    TurnOverride("sandbox_flag", "sandbox_enabled", lambda value: value, True, "set_sandbox"),
+    TurnOverride("additional_working_dirs", "additional_working_dirs", lambda value: value, True,
+                 "set_working_dirs"),
     # Speed / priority tier from the composer's Fast control ("priority" =
     # Fast, "default" = standard).
     TurnOverride("service_tier", "service_tier", lambda value: value or None, True),
@@ -164,7 +173,7 @@ TURN_OVERRIDES: tuple[TurnOverride, ...] = (
     # / --permission-mode``): this turn only, whatever the branch has saved.
     TurnOverride("turn_model", "turn_model", _turn_model, False),
     TurnOverride("turn_effort", "turn_effort", lambda value: str(value) if value else None, False),
-    TurnOverride("turn_permission_mode", "turn_permission_mode", _permission_mode, False),
+    TurnOverride("turn_permission_mode", "turn_permission_mode", _permission_mode, False, "set_permission"),
     TurnOverride("turn_no_web", "turn_no_web", lambda value: True if value is True else None, False),
 )
 
@@ -177,6 +186,29 @@ def read_turn_overrides(cmd: dict) -> dict[str, Any]:
                              else override.read(cmd[override.key]))
         for override in TURN_OVERRIDES
     }
+
+
+def _permitted_overrides(ws, overrides: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """What the caller may change of ``overrides``, and whether the frame
+    asks for something its turn may not have.
+
+    Clients send the sticky settings with every message, whatever they are,
+    so one the caller may not change reads as left out and the message runs
+    with the conversation's own. A one-turn setting is sent only when someone
+    chose it: the turn does not run with another one in its place.
+    """
+    from openprogram.interfaces.server.rbac import authorize_ws_action
+
+    scope = getattr(ws, "scope", None)
+    permitted, refused = dict(overrides), False
+    for override in TURN_OVERRIDES:
+        if override.action is None or overrides[override.attribute] is None:
+            continue
+        if authorize_ws_action(scope, override.action)[0]:
+            continue
+        permitted[override.attribute] = None
+        refused = refused or not override.sticky
+    return permitted, refused
 
 
 async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
@@ -193,7 +225,15 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     # The Agent's configuration decides the tool set; a turn only narrows
     # it to a /skill's allowed-tools (later) or overlays web search.
     tools_flag = None
-    overrides = read_turn_overrides(cmd)
+    overrides, refused = _permitted_overrides(ws, read_turn_overrides(cmd))
+    if refused:
+        await _send_chat_error(
+            ws, session_id, "permission_mode_forbidden",
+            "Your access does not include choosing the permission mode. "
+            "Send the message without one to use the conversation's.",
+            retry_query=text,
+        )
+        return None
     response_format = None
     if cmd.get("response_format") is not None:
         from openprogram.models.providers.structured_output import (

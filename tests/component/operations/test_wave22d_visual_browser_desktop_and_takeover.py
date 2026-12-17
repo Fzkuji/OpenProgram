@@ -35,7 +35,7 @@ from openprogram.operations.visual_session_manager import (
 )
 from openprogram.programs import OPT_IN_TOOLS, agent_tools
 from openprogram.programs.tools.computer_use import sandbox_visual
-from openprogram.runtime.context.prompt_assembly.taint import session_taint
+from openprogram.runtime.security.taint import session_taint
 from openprogram.runtime.execution.attempts import AttemptStore
 from openprogram.runtime.execution.model import CapabilitySet
 from openprogram.runtime.execution.store import ExecutionStore
@@ -62,7 +62,7 @@ from openprogram.state.sandbox.visual_sessions import (
 @pytest.fixture(autouse=True)
 def _keywords_mark_suspicious(monkeypatch):
     """These cases cover the stricter setting (``security.injection_keywords_escalate`` on)."""
-    from openprogram.runtime.context.prompt_assembly import taint as _taint
+    from openprogram.runtime.security import taint as _taint
 
     monkeypatch.setattr(_taint, "keywords_escalate", lambda: True)
 

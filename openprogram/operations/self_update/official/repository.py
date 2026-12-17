@@ -27,7 +27,10 @@ import tempfile
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.architecture import interpreter_architecture
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.runtime_layout import Layout
+
+from ..versions.removal import remove_tree
 
 LOCAL_REF = "refs/heads/local"
 RELEASE_REF = "refs/heads/release"
@@ -187,6 +190,69 @@ def import_official(
     git_output(layout.repo, "update-ref", f"{OFFICIAL_REFS}{published}", commit)
     git_output(layout.repo, "update-ref", RELEASE_REF, commit)
     return commit
+
+
+def _readable(repository: Path) -> bool:
+    """Whether the local line is here with everything its newest commit needs."""
+    if not repository.is_dir():
+        return False
+    return (git(repository, "fsck", "--connectivity-only", "--no-dangling", LOCAL_REF).returncode == 0
+            and git(repository, "archive", "--format=tar", LOCAL_REF, raw=True).returncode == 0)
+
+
+def rebuild_if_damaged(layout: Layout, published_here: Iterable[str] = ()) -> str | None:
+    """Make ``repo/`` usable again when it is not; what was done, or ``None``.
+
+    Every update is built from this repository, so a damaged one would refuse
+    them all. The damaged one is kept under another name. Its newest readable
+    backup takes its place, with the owner's own commits; without one the line
+    starts empty and the next official commit is its first content.
+    ``published_here`` are GitHub's commits that versions on disk were made from.
+    """
+    if _readable(layout.repo):
+        return None
+    import time
+
+    if layout.repo.exists() or layout.repo.is_symlink():
+        replace_file(layout.repo, layout.repo.with_name(f"repo.damaged-{int(time.time())}"))
+    for bundle in sorted((layout.root / "repo-backups").glob("*.bundle"), reverse=True):
+        _start_repository(layout.repo)
+        restored = git(layout.repo, "fetch", "--quiet", "--no-tags", str(bundle), f"{LOCAL_REF}:{LOCAL_REF}")
+        if restored.returncode == 0 and _readable(layout.repo) and _restore_official_line(layout, published_here):
+            return f"its history was restored from the backup {bundle.name}"
+        remove_tree(layout.repo)
+    _start_repository(layout.repo)
+    moment = {"GIT_AUTHOR_NAME": COMMITTER[0], "GIT_AUTHOR_EMAIL": COMMITTER[1]}
+    empty = git_output(layout.repo, "mktree", input="")
+    root = git_output(layout.repo, "commit-tree", empty, "-m", "The history starts again here", env=moment)
+    for ref in (LOCAL_REF, RELEASE_REF):
+        git_output(layout.repo, "update-ref", ref, root)
+    return "its history starts again, because no backup of it could be read"
+
+
+def _start_repository(repository: Path) -> None:
+    repository.mkdir(parents=True)
+    git_output(repository, "init", "--quiet", "--bare", "--initial-branch=local", ".")
+
+
+def _restore_official_line(layout: Layout, published_here: Iterable[str]) -> bool:
+    """Find the official commits in a restored local line; a backup holds only that line."""
+    log = git_output(layout.repo, "log", "--first-parent", "--format=%H %(trailers:key=Official-Commit,valueonly,separator=%x20)",
+                     LOCAL_REF)
+    known = set(published_here)
+    newest = None
+    for line in log.splitlines():
+        commit, _, published = line.partition(" ")
+        published = published.strip()
+        if _COMMIT.fullmatch(published):
+            git_output(layout.repo, "update-ref", f"{OFFICIAL_REFS}{published}", commit)
+        elif commit not in known:
+            continue
+        newest = newest or commit
+    if newest is None:
+        return False
+    git_output(layout.repo, "update-ref", RELEASE_REF, newest)
+    return True
 
 
 def needs_new_shell(layout: Layout, name: str, shell_compat: object, base: str) -> str | None:

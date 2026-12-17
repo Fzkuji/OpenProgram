@@ -22,11 +22,8 @@ from openprogram.runtime.agent.loop.streaming import (
     _stream_assistant_response,
 )
 from openprogram.runtime.agent.loop.tool_dispatch import (
-    RUNNING_TOOL_CALLS,
-    RUNNING_TOOL_CALLS_LOCK,
     _attach_nested_agents_md,
     _rewrite_tool_result,
-    _tool_call_label,
     _execute_tool_calls,
 )
 from openprogram.runtime.agent.loop.entrypoints import (
@@ -37,8 +34,6 @@ from openprogram.runtime.agent.loop.entrypoints import (
 
 __all__ = [
     "MAX_INNER_ITERATIONS",
-    "RUNNING_TOOL_CALLS",
-    "RUNNING_TOOL_CALLS_LOCK",
     "RepetitiveOutputError",
     "_attach_nested_agents_md",
     "_cancel_response_stream",
@@ -48,7 +43,6 @@ __all__ = [
     "_inject_memory_prefetch",
     "_rewrite_tool_result",
     "_stream_assistant_response",
-    "_tool_call_label",
     "agent_loop",
     "agent_loop_continue",
     "agent_loop_resume",

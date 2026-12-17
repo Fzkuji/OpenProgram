@@ -156,6 +156,7 @@
 <tbody>
 <tr><th scope="row">会话文件夹 <code translate="no">projects/*/chats</code></th><td class="run">允许</td><td class="run">允许</td></tr>
 <tr><th scope="row">会话绑定的项目</th><td class="run">允许</td><td class="run">允许</td></tr>
+<tr><th scope="row">会话的<a href="../../runtime/session/additional-working-directories.zh.html">附加工作目录</a></th><td class="run">允许，仅该对话</td><td class="deny">拒绝</td></tr>
 <tr><th scope="row">OpenProgram 检出目录</th><td class="run">允许</td><td class="deny">拒绝</td></tr>
 <tr><th scope="row">频道 <code translate="no">attachments</code> 文件夹</th><td class="run">允许</td><td class="deny">拒绝</td></tr>
 <tr><th scope="row"><a href="../../runtime/session/directory-references.zh.html">目录引用</a>的文件夹</th><td class="run">允许</td><td class="deny">拒绝</td></tr>
@@ -164,6 +165,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">resolve_within</code> 先解析符号链接再检查包含关系，指向 <code translate="no">~/.ssh</code> 的链接不会通过。每个会话都自动绑定默认项目，所以只有非默认绑定才算作项目。频道目录只 glob 到 <code translate="no">attachments</code> 叶子，因为 <code translate="no">credentials.json</code> 就在它旁边。</p>
+<p class="note">包含主目录的附加目录按<a href="#no-project-folder">没有项目的对话所在文件夹</a>的规则受限；文件系统根目录永远不算。</p>
 <h3 id="no-project-folder">没有项目的对话</h3>
 <p>这样的对话在默认项目的文件夹里工作，常是主目录，所以它做的演示文稿落在那里。这个文件夹只以 <code translate="no">WorkdirRoot</code> 的身份算作根目录，而且只对存在、没有真实项目的对话。文件系统根目录永远不算，否则整块磁盘都成了根目录。规则如下：</p>
 <table class="stack fixed">

@@ -72,6 +72,20 @@ python -m scripts.docs_site.check_landing</code></pre>
 </tbody>
 </table>
 
+<h2 id="identical-rebuilds">重建结果一致</h2>
+<p>同一份源文件总是构建出相同的字节。更新和本地构建的版本按内容共用文件；每次构建都变的页面会被反复下载和保存。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">输入</th><th scope="col">去向</th></tr></thead>
+<tbody>
+<tr><th scope="row">共用部分</th><td>每个页面的 <code translate="no">data-build</code> 都带同一个标识（<code translate="no">build.shared_id</code>）。它覆盖 <code translate="no">site.js</code> 换页时保留的内容：布局、每个 Tab 的侧边栏和 <code translate="no">assets/</code> 里的文件，不含页面正文。取到的页面标识不同时，<code translate="no">site.js</code> 整页加载。</td></tr>
+<tr><th scope="row">页面正文</th><td>只改变该页、它的 <code translate="no">.html.md</code> 副本和 <code translate="no">search-index.json</code>。标题同时出现在侧边栏，所以改标题会改变标识。</td></tr>
+<tr><th scope="row">最后提交日期</th><td>写在 <code translate="no">page-dates.json</code>，由 <code translate="no">site.js</code> 读取并填入日期行。日期来自 Git 历史，而 App 的仓库从安装时的版本开始，同一页面在那里日期不同。</td></tr>
+<tr><th scope="row">网络、终端、时间</th><td>都不使用。CLI 用法按 80 列换行。供应商页只列连接条目声明的密钥变量，不取 models.dev 上的。</td></tr>
+<tr><th scope="row">平台</th><td>各平台都按路径分段排序，行尾都是 <code translate="no">\n</code>。一个例外：<code translate="no">sandbox.unavailable_policy</code> 在 Windows 上默认值不同，配置页显示构建机器上的那个。</td></tr>
+</tbody>
+</table>
+<p class="note">打开的标签页满五分钟后会重新读取 <code translate="no">search-index.json</code> 和 <code translate="no">page-dates.json</code>，与页面相同。App 跳转到公开站点的页面总在那里打开，即使两边标识相同。</p>
+
 <span id="方案比较"></span>
 <details>
 <summary id="design-alternatives">方案比较</summary>
@@ -179,7 +193,7 @@ python -m scripts.docs_site.check_landing</code></pre>
 <ul>
 <li>源字符串目录（<code translate="no">reference_zh.json</code>）提供中文；缺翻译时生成失败。</li>
 <li>两种语言遍历每一层命令、选项相同，只在内容变化时写入。删除的命令页两种语言都删。</li>
-<li>只读 schema 默认值，不读用户配置；不含凭据。</li>
+<li>只读 schema 默认值，不读用户配置，也不访问网络；不含凭据。</li>
 <li>生成器在发现页面前完成；失败则中止构建。</li>
 </ul>
 <p class="note">验收：所有参考配对、递归选项一致、缺翻译失败、幂等、清理过期页、首页语言链接、短名称、链接、语言检查，以及默认本地实例上可见的语言切换。</p>

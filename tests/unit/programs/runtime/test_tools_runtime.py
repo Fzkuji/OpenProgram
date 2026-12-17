@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
-from mcp.types import CallToolResult, TextContent as MCPTextContent
+from mcp.types import CallToolResult, ImageContent as MCPImageContent, TextContent as MCPTextContent
 
 from openprogram.models.providers.types import AgentToolResult
 from openprogram.host.backend import RunResult
@@ -310,6 +310,19 @@ def test_remote_mcp_error_flag_is_typed_not_stored_in_details() -> None:
 
     assert result.is_error is True
     assert result.details == {"mcp_server": "remote", "mcp_tool": "probe"}
+
+
+def test_a_picture_a_remote_tool_returns_reaches_the_model_as_one() -> None:
+    result = convert_call_result(
+        CallToolResult(content=[
+            MCPTextContent(type="text", text="the page"),
+            MCPImageContent(type="image", data="aGk=", mimeType="image/webp"),
+        ]),
+        server="remote",
+        tool_name="screenshot",
+    )
+
+    assert result.content == [TextContent(text="the page"), ImageContent(data="aGk=", mime_type="image/webp")]
 
 
 # ---------------------------------------------------------------------------
@@ -1461,7 +1474,7 @@ def test_dispatcher_wrappers_preserve_tool_dag_exposure(expose, live_permission)
     tool._is_agent_method = True
     tool._dag_expose = expose
     request = TurnRequest(session_id="exposure", user_text="", agent_id="main", source="web")
-    approved = wrap_with_approval(tool, request, lambda event: None, _live=live_permission)
-    wrapped = _wrap_agentic_runtime_block(approved, request, lambda event: None, "assistant")
-    assert getattr(approved, "_dag_expose", None) == expose
+    wrapped = _wrap_agentic_runtime_block(tool, request, lambda event: None, "assistant")
+    approved = wrap_with_approval(wrapped, request, lambda event: None, _live=live_permission)
     assert getattr(wrapped, "_dag_expose", None) == expose
+    assert getattr(approved, "_dag_expose", None) == expose

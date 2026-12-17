@@ -51,7 +51,8 @@ export type ToolKind =
 
 export function toolKind(tool: string): ToolKind {
   const name = tool.toLowerCase();
-  if (name === 'bash' || name === 'shell' || name === 'exec_command' || name === 'execute_code') return 'bash';
+  if (name === 'bash' || name === 'shell' || name === 'exec_command'
+    || name === 'execute_code' || name === 'ptc_execute') return 'bash';
   if (name === 'read' || name === 'notebookread') return 'read';
   if (name === 'edit' || name === 'multiedit' || name === 'str_replace') return 'edit';
   if (name === 'write') return 'write';

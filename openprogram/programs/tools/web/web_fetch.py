@@ -34,7 +34,7 @@ from openprogram.host.security.url_policy import URLPolicyError, normalize_origi
 from openprogram.programs.tools.web._owner_fetch import owner_open
 from openprogram.programs._authoring.helpers import read_bool_param, read_int_param, read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
-from openprogram.runtime.context.prompt_assembly.injection import format_untrusted_warning
+from openprogram.runtime.security.injection import format_untrusted_warning
 import logging
 
 _log = logging.getLogger(__name__)

@@ -85,7 +85,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">阶段</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">选取</th><td><code translate="no">render_context</code> 从 head 沿 predecessor 链回溯，按帧和 <code translate="no">expose</code> 规则纳入每轮的调用子树，不写任何东西。<code translate="no">render_dag_messages</code> 把选中的节点变成发给模型服务的消息；直接函数调用变成文本对。</td></tr>
+<tr><th scope="row">选取</th><td><code translate="no">render_context</code> 从 head 沿 predecessor 链回溯，按帧和 <code translate="no">expose</code> 规则纳入每轮的调用子树，不写任何东西。<code translate="no">render_dag_messages</code> 把选中的节点变成发给模型服务的消息：模型发起的调用按它发出和读到的样子送回，图片等媒体从对话文件夹读取；用户直接调用的函数变成文本对。</td></tr>
 <tr><th scope="row">已结束的轮次</th><td>按这一轮的请求当时发出的样子渲染：存下的轮次块（召回的记忆、运行说明）放在用户消息上，然后每次模型服务的响应是一条助手消息，用回复自己的 provider、api、model，后接这些调用的结果。这条消息含这次响应的推理、用模型服务给的消息 id 的文字，以及调用。</td></tr>
 <tr><th scope="row">推理</th><td>已结束轮次的推理项整个发回给写这条回复的模型（有摘要时才显示）；Chat Completions 的推理放回它来时的字段（<a href="../providers/requests/responses-reasoning-replay.zh.html#chat-completions">推理记录回放</a>）。换了模型就一项都不发：它用不了这些推理项，还会把摘要当成助手说过的话。</td></tr>
 <tr><th scope="row">响应标记</th><td>回复的有序块标出每次响应从哪里开始（<code translate="no">round_start</code>）；从检查点恢复的轮次从日志里取这些标记，每个决策一个。没有这些标记的回复（更早记录的、文字被转存的）每个调用单独一条消息，文字放最后。</td></tr>

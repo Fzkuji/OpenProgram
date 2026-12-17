@@ -101,6 +101,8 @@ class ReplayResult:
     saved: list[SavedCommit] = field(default_factory=list)
     already_in_release: list[OwnCommit] = field(default_factory=list)
     attempts: int = 0
+    # What the switch restarts (``versions.impact``), once that is known.
+    impact: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

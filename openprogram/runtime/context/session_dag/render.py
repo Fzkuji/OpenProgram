@@ -13,8 +13,13 @@ Mapping rules
 
     Call(role=user)     →  UserMessage(content)
     Call(role=llm)      →  AssistantMessage(content)
-    Call(role=code)     →  pair: UserMessage(call signature) +
-                                  AssistantMessage(result)
+    Call(role=code)     →  a call a model made: ToolCall in the reply
+                           that made it + ToolResultMessage, with the
+                           arguments it sent and the text it read
+                           (``nodes.call_as_read``)
+                        →  any other call, and a Program the model
+                           called while it is at work: UserMessage(call
+                           signature) + AssistantMessage(result)
                           unless metadata.expose == "hidden"
                           (those should already be excluded upstream
                           by render_context / dispatcher, but the
@@ -45,8 +50,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from openprogram.runtime.context.session_dag.nodes import summary_covers_ids
-from openprogram.state.store.session.nodes import Call, Graph
+from openprogram.state.store.session.reading.summaries import summary_covers_ids
+from openprogram.state.store.session.nodes import MODEL_CALL, Call, Graph, call_as_read
 
 
 def resolve_session_directory(store: Any, session_id: "str | None") -> "str | None":
@@ -170,29 +175,35 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         them (``docs/reference/design/context/overview.html``)."""
         if _result_text_cache is not None and node.id in _result_text_cache:
             return _result_text_cache[node.id]
-        rendered_text = _elide(_format_result(node.output), node)
+        if MODEL_CALL in (node.metadata or {}):
+            # The node holds what a Program returned; the model read this.
+            rendered_text = _text(call_as_read(node)[2])
+        else:
+            rendered_text = _elide(_format_result(node.output), node)
         if _result_text_cache is not None:
             _result_text_cache[node.id] = rendered_text
         return rendered_text
 
     def _tool_call(node: Call) -> ToolCall:
-        return ToolCall(id=(node.metadata or {})["tool_call_id"], name=node.name or "",
-                        arguments=_call_arguments(node.input))
+        name, arguments, _result = call_as_read(node)
+        return ToolCall(id=(node.metadata or {})["tool_call_id"], name=name or "",
+                        arguments=_call_arguments(arguments))
 
     def _tool_result(node: Call, ts: int) -> ToolResultMessage:
         # The node keeps the result's durable details (its load record,
         # ``shared.tool_loads``) beside its text; the message carries them
         # back, so a request built from history matches the one built in
         # the turn that ran the tool.
-        result_text = _result_text_for(node) if node.output is not None else ""
+        name, _arguments, result = call_as_read(node)
+        result_text = _result_text_for(node) if result is not None else ""
         media = (node.metadata or {}).get("media")
         # A result of media alone had no text block in its turn.
         text_blocks = [] if (media and not result_text) else [TextContent(type="text", text=result_text)]
-        from openprogram.runtime.context.session_dag.media_content import with_media
+        from openprogram.runtime.context.session_dag.media_content import GONE, with_media
         return ToolResultMessage(
             tool_call_id=(node.metadata or {})["tool_call_id"],
-            tool_name=node.name or "",
-            content=with_media(text_blocks, media, session_directory),
+            tool_name=name or "",
+            content=with_media(text_blocks, media, session_directory) or [TextContent(type="text", text=GONE)],
             details=(node.metadata or {}).get("details"),
             is_error=bool((node.metadata or {}).get("is_error")),
             timestamp=ts,
@@ -335,8 +346,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                             continue
                         code = calls.get(str(block.get("tool_call_id") or ""))
                         if code is None or code.id in sent_in_round:
-                            # No result to pair it with (an Agent method
-                            # call renders as its own row): leave it out.
+                            # No result to pair it with: leave it out.
                             continue
                         response.content.append(_tool_call(code))
                         called.append(code)
@@ -365,7 +375,6 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                 # A search the provider ran (serverToolUse). The reply's own
                 # block carries it; a local ToolCall here would be orphaned.
                 continue
-            tool_call_id = md.get("tool_call_id")
             imported = md.get("imported_from")
             if imported:
                 # A call made by another agent before the conversation was
@@ -380,7 +389,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                     text += f"\n[result]\n{_result_text_for(node)}"
                 last_assistant.content.append(TextContent(type="text", text=text))
                 continue
-            if tool_call_id:
+            if call_as_read(node) is not None:
                 # A model call whose reply has no response marks: a real
                 # ToolCall in an assistant message of its own + a
                 # ToolResultMessage. Providers reject an orphaned
@@ -392,8 +401,14 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                 messages.append(call_message)
                 messages.append(_tool_result(node, ts_ms))
                 continue
-            # Direct Agent method (no tool_call_id): render as a
-            # user→assistant text pair (the legacy convention).
+            unread = bool(md.get("tool_call_id"))
+            if unread and MODEL_CALL not in md:
+                # An ordinary tool still at work: there is nothing to say yet.
+                continue
+            # A Program: render as a user→assistant text pair (the legacy
+            # convention). What one returned to a model that has not read
+            # it (``call_as_read``) is not for another reader either: its
+            # result has not been screened.
             _flush_reply()
             call_text = _format_call_signature(node)
             doc = md.get("doc")
@@ -407,7 +422,7 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                 content=[TextContent(type="text", text=call_text)],
                 timestamp=ts_ms,
             ))
-            if node.output is not None:
+            if node.output is not None and not unread:
                 messages.append(_assistant(_result_text_for(node), ts_ms))
             elif ended:
                 messages.append(_assistant(ended, ts_ms))
@@ -476,7 +491,7 @@ def _model_calls_by_reply(graph: Graph, read_ids: list[str]) -> "dict[str, dict[
         if node is None or not node.is_code() or not node.caller:
             continue
         md = node.metadata or {}
-        if (not md.get("tool_call_id") or (md.get("expose") or "io") == "hidden"
+        if (call_as_read(node) is None or (md.get("expose") or "io") == "hidden"
                 or md.get("provider_executed") or md.get("imported_from")):
             continue
         calls.setdefault(node.caller, {}).setdefault(str(md["tool_call_id"]), node)

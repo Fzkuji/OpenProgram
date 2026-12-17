@@ -172,6 +172,35 @@ def test_create_worktree_lands_beside_the_repo(repo: Path) -> None:
         folder_git.create_worktree(str(repo), "feat/wt")
 
 
+def test_a_folder_inside_the_repository_opens_as_that_folder_in_another_checkout(repo: Path) -> None:
+    app = repo / "pkg" / "my app"
+    app.mkdir(parents=True)
+    (app / "b.txt").write_text("b\n")
+    _git(repo, "branch", "before-app")
+    _git(repo, "add", "pkg")
+    _git(repo, "commit", "-q", "-m", "add the app")
+
+    made = folder_git.create_worktree(str(app), "feat/app")
+    top = repo.parent / "proj-worktrees" / "feat-app"
+    assert (Path(made["path"]), Path(made["root"])) == (top / "pkg" / "my app", top)
+    assert (Path(made["path"]) / "b.txt").read_text() == "b\n"
+
+    def opens(folder: Path) -> dict:
+        rows = folder_git.folder_status(str(folder))["worktrees"]
+        return {row["branch"]: Path(row["folder"]) for row in rows}
+
+    # Each checkout's branch leads to the same folder there, and back.
+    assert opens(app)["feat/app"] == top / "pkg" / "my app"
+    assert opens(top / "pkg" / "my app")["main"] == app
+    # From the repository's top folder they lead to the top folder.
+    assert opens(repo)["feat/app"] == top
+
+    # A branch without the folder opens at the top of its checkout.
+    made = folder_git.create_worktree(str(app), "before-app")
+    assert Path(made["path"]) == Path(made["root"]) == repo.parent / "proj-worktrees" / "before-app"
+    assert opens(app)["before-app"] == Path(made["root"])
+
+
 def test_create_pr_refuses_without_remote_or_on_base(repo: Path, monkeypatch) -> None:
     monkeypatch.setattr(folder_git.shutil, "which", lambda name: None)
     with pytest.raises(folder_git.FolderGitError, match="GitHub CLI"):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openprogram"
-version = "1.15.5"
+version = "1.15.6"
 description = "OpenProgram: Self-Programming AI Agent Framework"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -293,6 +293,8 @@ include = ["openprogram", "openprogram.*"]
     "programs/_host/framework/interface_commands.json",
     # The keyboard action table every surface shares (state/user/keybindings.py).
     "state/user/keybinding_actions.json",
+    # The vocabulary of the tokenizer (state/tokenizer).
+    "state/tokenizer/o200k_base.tiktoken",
     "host/sandbox/shims/*.cjs",
     "host/sandbox/shims/*.py",
     "host/sandbox/shims/*.sh",

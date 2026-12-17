@@ -220,6 +220,9 @@ def test_install_config_hooks_registers_by_kind():
 
 @pytest.fixture()
 def _home(tmp_path, monkeypatch):
+    from openprogram.runtime.events.event_log import stop_async_writer
+
+    stop_async_writer()  # A server of an earlier test may still write in the background.
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     return tmp_path
 

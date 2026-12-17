@@ -15,7 +15,8 @@ the four things its menu can do:
   allows; git's own refusal is returned as the error.
 * :func:`create_worktree` — ``git worktree add`` for a branch in a
   sibling ``<repo>-worktrees/<branch>`` folder. Never touches the
-  source checkout's files.
+  source checkout's files. A folder inside the repository opens as
+  that folder of the new worktree.
 * :func:`create_pull_request` — push the current branch and open a PR
   with ``gh pr create --fill``. Requires the GitHub CLI, signed in.
 
@@ -225,6 +226,18 @@ def _worktrees(root: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _prefix(folder: str) -> str:
+    """Where the folder is in its checkout: "pkg/app/", or "" at the top."""
+    return _git(folder, "rev-parse", "--show-prefix")[1].removesuffix("\n")
+
+
+def _folder_in(checkout: str, prefix: str) -> str:
+    """The folder at ``prefix`` in another checkout of the repository, or
+    that checkout's top where its branch has no such folder."""
+    folder = Path(checkout, prefix)
+    return str(folder) if prefix and folder.is_dir() else checkout
+
+
 def _same_path(a: str, b: str) -> bool:
     try:
         return Path(a).resolve() == Path(b).resolve()
@@ -328,7 +341,8 @@ def folder_status(
 
     The folder can be inside a larger checkout. Branch, worktrees and pull
     request are the checkout's; ``changes`` counts the folder's own files, as
-    the Review pane lists them, and names the rest only as ``outside``.
+    the Review pane lists them, and names the rest only as ``outside``. Each
+    worktree's ``folder`` is what a project here opens as in it.
     """
     try:
         folder = _folder(path)
@@ -340,13 +354,14 @@ def folder_status(
     code, out, err = _git(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
     if code:
         return {"path": folder, "is_repo": True, "root": root, "error": err or "git status failed"}
-    info = _parse_status_v2(out, _git(folder, "rev-parse", "--show-prefix")[1].removesuffix("\n"))
+    prefix = _prefix(folder)
+    info = _parse_status_v2(out, prefix)
     insertions, deletions = _line_counts(folder, has_head=info["head"] is not None)
     if info["untracked"]:
         insertions += _untracked_lines(folder)
     common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].strip()
     repo_dir = str(Path(common).parent) if common.endswith("/.git") else root
-    worktrees = _worktrees(root)
+    worktrees = [{**row, "folder": _folder_in(row["path"], prefix)} for row in _worktrees(root)]
     status: dict[str, Any] = {
         "path": folder,
         "is_repo": True,
@@ -473,11 +488,13 @@ def default_worktree_path(root: str, branch: str) -> str:
 def create_worktree(path: object, branch: object) -> dict[str, Any]:
     """Add a worktree for ``branch`` (new from HEAD if it doesn't exist).
 
-    The folder lands next to the repository, never inside it, so the
+    The worktree lands next to the repository, never inside it, so the
     source checkout's files and uncommitted changes stay where they are.
-    Returns the new folder's status.
+    Returns the status of the folder that opens in it: the one at the same
+    place as ``path`` (:func:`_folder_in`).
     """
     root = _require_repo(path)
+    prefix = _prefix(_folder(path))
     name = _check_branch_name(root, branch)
     for row in _worktrees(root):
         if row.get("branch") == name:
@@ -492,7 +509,7 @@ def create_worktree(path: object, branch: object) -> dict[str, Any]:
             _git_ok(root, "worktree", "add", "--", str(target), name, timeout=120)
         else:
             _git_ok(root, "worktree", "add", "-b", name, "--", str(target), "HEAD", timeout=120)
-    return folder_status(str(target))
+    return folder_status(_folder_in(str(target), prefix))
 
 
 def create_pull_request(path: object, *, base: object = None) -> dict[str, Any]:

@@ -8,7 +8,7 @@ import re
 from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
-from openprogram.runtime.context.prompt_assembly.taint import TaintSummary, session_taint
+from openprogram.runtime.security.taint import TaintSummary, session_taint
 from openprogram.state.safeguards.taint_ledger import (
     TIER_RANK,
     TaintSinkPolicy,

@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from openprogram.state.store import operation_receipts
@@ -27,6 +28,7 @@ from .diff import _branch_file_diff
 from .diff import _resolve_diff_cursor
 from .diff import _review_turn_file_diff
 from .diff import _render_workspace_content_diff
+from .diff import _unlisted_scope
 from .diff import _workspace_file_diff
 from .diff import _workspace_scope
 from .diff import _workspace_sides
@@ -39,15 +41,37 @@ async def _run(fn) -> Any:
     return await loop.run_in_executor(None, fn)
 
 
-def _current_scope(session_id: str, scope: str, turn_id: str, *,
-                   category: str, query: str, sort: str) -> dict:
-    """The review scope as it is now, by its name."""
+def _working_folders(ws, session_id: str) -> list[Path]:
+    """The conversation's folders beside its project's, where this computer has them.
+
+    Only for a caller who may choose them. A message can bring a list of its
+    own, so for anyone else it is no sign that the owner opened a folder.
+    """
+    from openprogram.interfaces.server.rbac import authorize_ws_action
+    from openprogram.runtime.conversation.session_settings.session_config import load_session_run_config
+    from openprogram.state.store.project import project_store
+
+    allowed, _reason = authorize_ws_action(getattr(ws, "scope", None), "set_working_dirs")
+    # They are on the machine of the project.
+    if not allowed or not project_store.folder_is_here(project_store.project_for_session(session_id)):
+        return []
+    folders = load_session_run_config(session_id).additional_working_dirs
+    return [Path(folder).expanduser().resolve() for folder in folders]
+
+
+def _current_scope(ws, values: dict) -> dict:
+    """The review scope a request names, as it is now."""
+    session_id, scope = values["session_id"], values["scope"]
+    filters = {name: values[name] for name in ("category", "query", "sort")}
     if scope == "turn":
-        return _turn_scope(session_id, turn_id, category=category, query=query, sort=sort)
+        return _turn_scope(session_id, values["assistant_msg_id"], **filters)
     if scope == "branch":
-        return _branch_scope(session_id, category=category, query=query, sort=sort)
+        return _branch_scope(session_id, **filters)
     if scope in _WORKSPACE_SCOPES:
-        return _workspace_scope(session_id, segment=scope, category=category, query=query, sort=sort)
+        folder = Path(values["folder"]).expanduser().resolve() if values["folder"] else None
+        if folder and folder not in _working_folders(ws, session_id):
+            return _unlisted_scope(scope, "no_folder", "not a folder of this conversation")
+        return _workspace_scope(session_id, segment=scope, folder=folder, **filters)
     return {"status": "error", "error": f"unknown review scope {scope!r}"}
 
 
@@ -184,6 +208,8 @@ def _review_request_values(cmd: dict, *, include_path: bool = False) -> tuple[di
     values = {
         "session_id": text("session_id"),
         "scope": text("scope", "turn"),
+        # Unstaged and Staged: one of the conversation's folders beside its project's.
+        "folder": text("folder"),
         "assistant_msg_id": text("assistant_msg_id"),
         "cursor": text("cursor"),
         "category": text("category", "All"),
@@ -228,9 +254,7 @@ async def handle_review_scope(ws, cmd: dict) -> None:
         result = {"status": "error", "error": "session_id is required"}
     else:
         try:
-            result = await _run(lambda: _current_scope(
-                session_id, scope, turn_id, category=category, query=query, sort=sort,
-            ))
+            result = await _run(lambda: _current_scope(ws, values))
         except Exception as exc:
             result = {"status": "error", "error": str(exc)}
     result = _page_scope(result, cursor, limit, snapshot_id)
@@ -240,6 +264,7 @@ async def handle_review_scope(ws, cmd: dict) -> None:
     result = {
         **result,
         "scope": scope,
+        "folder": values["folder"],
         "category": category,
         "query": query,
         "sort": sort,
@@ -278,9 +303,7 @@ async def handle_review_file_diff(ws, cmd: dict) -> None:
         result = {"diff": "", "diff_state": "unavailable", "error": "session_id and path are required"}
     else:
         try:
-            current_scope = await _run(lambda: _current_scope(
-                session_id, scope, turn_id, category=category, query=query, sort=sort,
-            ))
+            current_scope = await _run(lambda: _current_scope(ws, values))
             saved_snapshot = _get_review_snapshot(snapshot_id)
             member = next(
                 (row for row in current_scope.get("files", []) if row.get("path") == path),
@@ -331,7 +354,7 @@ async def handle_review_file_diff(ws, cmd: dict) -> None:
         "data": {
             "session_id": session_id, "assistant_msg_id": turn_id,
             "request_id": values["request_id"],
-            "scope": scope, "path": path, "snapshot_id": snapshot_id,
+            "scope": scope, "folder": values["folder"], "path": path, "snapshot_id": snapshot_id,
             "category": category, "query": query, "sort": sort,
             **result, "action": "review_file_diff",
         },
@@ -491,10 +514,7 @@ async def handle_review_revert_hunk(ws, cmd: dict) -> None:
         result = {"status": "blocked", "error_code": "RUN_ACTIVE", "error": "run_active"}
     else:
         try:
-            category, query, sort = values["category"], values["query"], values["sort"]
-            current_scope = await _run(lambda: _current_scope(
-                session_id, scope, values["assistant_msg_id"], category=category, query=query, sort=sort,
-            ))
+            current_scope = await _run(lambda: _current_scope(ws, values))
             in_scope = any(row.get("path") == path for row in current_scope.get("files", []))
             if current_scope.get("status") != "ready" or current_scope.get("snapshot_id") != snapshot_id:
                 result = {"status": "error", "error_code": "STALE_SNAPSHOT", "error": "STALE_SNAPSHOT"}
@@ -504,6 +524,7 @@ async def handle_review_revert_hunk(ws, cmd: dict) -> None:
                 from .hunk import revert_review_hunk
                 result = await _run(lambda: revert_review_hunk(
                     session_id, path, hunk, cmd.get("idempotency_key") or None,
+                    _working_folders(ws, session_id),
                 ))
         except Exception as exc:
             result = {"status": "error", "error_code": "UNAVAILABLE", "error": str(exc)}
@@ -538,10 +559,7 @@ async def handle_review_stage(ws, cmd: dict) -> None:
         result = {"status": "blocked", "error_code": "RUN_ACTIVE", "error": "run_active"}
     else:
         try:
-            category, query, sort = values["category"], values["query"], values["sort"]
-            current_scope = await _run(lambda: _current_scope(
-                session_id, scope, "", category=category, query=query, sort=sort,
-            ))
+            current_scope = await _run(lambda: _current_scope(ws, values))
             member = next((row for row in current_scope.get("files", []) if row.get("path") == path), None)
             if current_scope.get("status") != "ready" or current_scope.get("snapshot_id") != snapshot_id:
                 result = {"status": "error", "error_code": "STALE_SNAPSHOT", "error": "STALE_SNAPSHOT"}
@@ -550,9 +568,8 @@ async def handle_review_stage(ws, cmd: dict) -> None:
             elif member is None:
                 result = {"status": "error", "error_code": "INVALID_REQUEST", "error": "path is not in review scope"}
             else:
-                from pathlib import Path as _Path
                 from .stage import stage_change
-                root = _Path(current_scope.get("root") or "")
+                root = Path(current_scope.get("root") or "")
                 snapshot = _get_review_snapshot(snapshot_id) or {}
                 content = snapshot.get("workspace", {}).get("candidates", {}).get(path) or {}
                 result = await _run(lambda: stage_change(
@@ -698,16 +715,12 @@ async def _review_agent(ws, cmd: dict) -> None:
     values, validation_error = _review_request_values(cmd)
     session_id = values["session_id"]
     scope = values["scope"]
-    turn_id = values["assistant_msg_id"]
     snapshot_id = values["snapshot_id"]
     if validation_error or scope not in _REVIEW_SCOPES or not session_id or not snapshot_id:
         result = {"status": "error", "error_code": "INVALID_REQUEST", "error": validation_error or "invalid request"}
     else:
         try:
-            category, query, sort = values["category"], values["query"], values["sort"]
-            current_scope = await _run(lambda: _current_scope(
-                session_id, scope, turn_id, category=category, query=query, sort=sort,
-            ))
+            current_scope = await _run(lambda: _current_scope(ws, values))
             saved = _get_review_snapshot(snapshot_id)
             if (current_scope.get("status") != "ready" or current_scope.get("snapshot_id") != snapshot_id
                     or saved is None):

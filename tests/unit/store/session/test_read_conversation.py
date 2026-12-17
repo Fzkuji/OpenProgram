@@ -82,6 +82,18 @@ def test_includes_calls_with_name_args_and_result(db, session):
     assert "42" in out
 
 
+def test_what_ran_inside_a_call_is_not_listed_beside_it(db, session):
+    """The call's result says what came of it."""
+    db.append_message(session, {
+        "id": "p1", "role": "tool", "content": "inner text", "function": "report", "caller": "a1",
+        "predecessor": None, "within_tool_call_id": "c1", "timestamp": time.time(),
+        "extra": json.dumps({"tool_use": {"name": "report", "arguments": {}}}),
+    })
+    out = render_session_transcript(session, store=db)
+    assert "[call] bash -> ok" in out
+    assert "report" not in out and "inner text" not in out
+
+
 def test_marks_failed_calls(db, session):
     out = render_session_transcript(session, store=db)
     assert "[call] bash -> FAILED" in out

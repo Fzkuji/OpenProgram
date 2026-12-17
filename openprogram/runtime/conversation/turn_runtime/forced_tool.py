@@ -73,12 +73,10 @@ def dispatch_forced_tool_call(
             "agentic tools can be forced via this path"
         )
 
-    # New path: forked subprocess so canonical execution cancellation can
-    # SIGKILL the
-    # entire process group in milliseconds. The child re-installs the
-    # session ContextVars and re-wraps the tool with
-    # _wrap_agentic_runtime_block; events are bridged back via an
-    # mp.Queue so WS clients see the same envelopes as before.
+    # In a process of its own, so that a stop always ends it
+    # (``process_runner``). The child re-installs the session ContextVars and
+    # re-wraps the tool with _wrap_agentic_runtime_block; events are bridged
+    # back via an mp.Queue so WS clients see the same envelopes as before.
     from openprogram.runtime.conversation.process_runner import (
         agentic_subprocess_limits,
         run_agent_method_in_subprocess,

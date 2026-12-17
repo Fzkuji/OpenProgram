@@ -80,6 +80,22 @@ function writePointer(root, values = {}) {
 
   fs.writeFileSync(path.join(root, "current"), "garbage");
   assert.equal(pointers.readOrRecover(root).version, "v2", "a damaged pointer comes back from current.prev");
+
+  // A new installation never moved, so it has no current.prev: the installed
+  // tool rebuilds the pointer, run by the base's Python (here a stand-in).
+  fs.rmSync(path.join(root, "current.prev"));
+  fs.writeFileSync(path.join(root, "current"), Buffer.from([0, 0]));
+  assert.throws(() => pointers.readOrRecover(root), pointers.PointerError, "nothing here can rebuild it");
+  if (process.platform !== "win32") {
+    const python = path.join(root, "bases", BASE, "python", "bin", "python3");
+    fs.mkdirSync(path.dirname(python), { recursive: true });
+    fs.mkdirSync(path.join(root, "bootstrap"), { recursive: true });
+    fs.writeFileSync(path.join(root, "bootstrap", "versions.py"), "");
+    fs.writeFileSync(python, `#!/bin/sh
+[ "$6" = rebuild-pointer ] && printf 'schema=1\\ngeneration=0\\nversion=v1\\nbase=${BASE}\\n' > "$5/current"
+`, { mode: 0o755 });
+    assert.equal(pointers.readOrRecover(root).version, "v1", "the pointer is rebuilt from the versions here");
+  }
 }
 
 // --- the three modes --------------------------------------------------------
@@ -1414,19 +1430,28 @@ function packLayer(name, meta, files) {
 }
 
 /** A stand-in for the `updates` release: a signed channel.json naming one App layer, and its pack served by range. */
-function layerStandIn(version, files, { platform = "linux-x86_64", sequence = 7, tamper = false, meta = {} } = {}) {
+function layerStandIn(version, files, {
+  platform = "linux-x86_64", sequence = 7, tamper = false, meta = {}, code = null, runtime = null, commit = "a".repeat(40),
+} = {}) {
   const crypto = require("node:crypto");
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
   const name = `shell-${platform}`;
-  const layer = packLayer(name, { platform, version, executable: "OpenProgram.AppImage", directories: [], ...meta }, files);
+  const layer = !files ? null : packLayer(name, { platform, version, executable: "OpenProgram.AppImage", directories: [], ...meta }, files);
   // Every file object altered, as a corrupted or forged pack would be; the trees stay readable.
   if (tamper) for (const [, offset, length] of layer.fileFrames) layer.bytes[offset + length - 2] ^= 0xff;
+  const published = { ...(files ? { [name]: layer } : {}) };
+  if (code) published.code = packLayer("code", { base: code.base }, code.files);
+  if (runtime) published[`runtime-${platform}`] = packLayer(`runtime-${platform}`, { base: runtime.base, platform }, runtime.files);
   const signed = `${JSON.stringify({
-    schema: 2, pointer: "channel", announce: true, sequence, version, build: "a".repeat(12), commit: "a".repeat(40),
+    schema: 2, pointer: "channel", announce: true, sequence, version, build: "a".repeat(12), commit,
     published_at: "2026-12-01T00:00:00Z", notes: "", shell_compat: 1,
-    layers: { [name]: { manifest: layer.manifest, pack: layer.pack, offset: layer.offset, length: layer.length, version } },
-    packs: { [layer.pack]: { bytes: layer.bytes.length, sha256: crypto.createHash("sha256").update(layer.bytes).digest("hex") } },
+    layers: Object.fromEntries(Object.entries(published).map(([key, item]) => [key, {
+      manifest: item.manifest, pack: item.pack, offset: item.offset, length: item.length, ...(key === name ? { version } : {}),
+    }])),
+    packs: Object.fromEntries(Object.values(published).map((item) => [item.pack, {
+      bytes: item.bytes.length, sha256: crypto.createHash("sha256").update(item.bytes).digest("hex"),
+    }])),
   })}\n`;
   const channel = JSON.stringify({ signed, signature: crypto.sign(null, Buffer.from(signed), privateKey).toString("hex") });
   const baseUrl = "http://127.0.0.1:9/updates";
@@ -1435,13 +1460,12 @@ function layerStandIn(version, files, { platform = "linux-x86_64", sequence = 7,
     const range = /^bytes=(\d+)-(\d+)$/.exec(options.headers?.Range || "");
     asked.push({ url, range: range ? [Number(range[1]), Number(range[2]) + 1] : null });
     if (url === `${baseUrl}/channel.json`) return new Response(channel);
-    if (url === `${baseUrl}/${layer.pack}` && range) {
-      return new Response(layer.bytes.subarray(Number(range[1]), Number(range[2]) + 1), { status: 206 });
-    }
+    const pack = range && Object.values(published).find((item) => url === `${baseUrl}/${item.pack}`);
+    if (pack) return new Response(pack.bytes.subarray(Number(range[1]), Number(range[2]) + 1), { status: 206 });
     return new Response("Not Found", { status: 404 });
   };
   const fetched = () => asked.filter((item) => item.range).reduce((sum, item) => sum + item.range[1] - item.range[0], 0);
-  return { fetchImpl, asked, fetched, keys: [key], baseUrl, layer };
+  return { fetchImpl, asked, fetched, keys: [key], baseUrl, layer, code: published.code };
 }
 
 async function checkFullUpdate() {
@@ -1504,7 +1528,9 @@ async function checkFullUpdate() {
   assert.equal(make("1.7.0", github).applyAtStart(), true);
   assert.equal(make("1.7.0", github).applyAtStart(), false);
   assert.equal(fs.existsSync(placed), false);
-  await assert.rejects(make("1.7.0", github).api.prepare(), /could not be put in place/);
+  await assert.rejects(make("1.7.0", github).api.prepare(() => {}, { automatic: true }), /could not be put in place/);
+  // A click tries it again: what was in the way may be gone.
+  assert.deepEqual(await make("1.7.0", github).api.prepare(), { version: "1.8.0", kind: "appimage" });
   assert.match(fs.readFileSync(path.join(root, "recovery.log"), "utf8"), /did not take its place/);
 
   // Assembled again from what is kept: nothing more is fetched. Once the new App runs, what is left goes.
@@ -1690,6 +1716,121 @@ async function checkRecoveryDownload() {
   await assert.rejects(async () => handlers["shell:recovery-app-update"]({ sender: {} }), /not a shell window/);
 }
 
+/**
+ * A release that changes only the code, on an installation whose own updater
+ * is broken: the new version's package is written here and installs itself.
+ */
+async function checkCodeUpdate() {
+  if (process.platform === "win32") return; // The stand-in for Python is a shell script.
+  const { spawn, spawnSync } = require("node:child_process");
+  const home = temporaryDirectory("thin-code-");
+  const root = path.join(home, "runtime");
+  const base = `py3.12-${"a".repeat(16)}`;
+  const version = (id, python, extra = {}) => {
+    const venv = path.join(root, "versions", id, "venv");
+    fs.mkdirSync(path.join(venv, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(venv, "lib", "python3.12", "site-packages", "openprogram"), { recursive: true });
+    fs.writeFileSync(path.join(venv, "lib", "python3.12", "site-packages", "openprogram", "same.py"), "SAME = 1\n");
+    fs.writeFileSync(path.join(venv, "bin", "python"), python, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, "versions", id, "version.json"), JSON.stringify({
+      id, base, commit: "b".repeat(40), parent: null, ...extra,
+    }));
+  };
+  // The running version's Python does not start at all; the one before it does, and stands in for the new updater.
+  const held = path.join(home, "self-updates");
+  version("20260102-new", "#!/bin/sh\nexit 1\n", { official: { commit: "c".repeat(40), sequence: 5 } });
+  version("20260101-old", `#!/bin/sh
+case "$*" in *--can-run) exit 0;; esac
+echo "$@" >> "${home}/ran"
+echo "\${PYTHONPATH:-none} \${OPENPROGRAM_APP_PATH:-none}" >> "${home}/env"
+echo 'OPENPROGRAM_PROGRESS {"phase":"building","downloaded":0,"total":0}' >&2
+case "$*" in
+  *--prepare*) mkdir -p "${held}/su_1"
+    echo '{"update_id":"su_1"}' > "${held}/active.json"
+    echo '{"phase":"ready","detail":{"held":true,"latest_version":"1.8.0"}}' > "${held}/su_1/state.json"
+    echo '{"ok":true,"prepared":true}';;
+  *) rm "${held}/active.json"; echo '{"ok":true,"applied":true}';;
+esac
+`);
+  fs.mkdirSync(path.join(root, "bases", base), { recursive: true });
+  fs.writeFileSync(path.join(root, "current"), `schema=1\ngeneration=1\nversion=20260102-new\nbase=${base}\nlast_good=20260101-old\nlast_good_base=${base}\n`);
+  const rescue = "source/openprogram/operations/self_update/official/rescue.py";
+  const files = () => [
+    { path: rescue, data: Buffer.from("print('new')\n") },
+    { path: "source/openprogram/same.py", data: Buffer.from("SAME = 1\n") },
+    { path: "source/docs/page.html", data: Buffer.from("<p>") },
+    { path: "frontend/index.html", data: Buffer.from("<html>") },
+  ];
+  const restarts = [];
+  const app = { getPath: () => home, exit() {} };
+  const make = (standIn) => fullUpdateModule.createFullUpdate({
+    app, root, shellVersion: "1.8.0", platform: "linux", arch: "x64", execPath: "/opt/OpenProgram/openprogram", appImage: "",
+    fetchImpl: standIn.fetchImpl, keys: standIn.keys, baseUrl: standIn.baseUrl, updateChannel: () => "stable",
+    restart: () => restarts.push(1),
+    codeUpdates: (options) => require("../shell/code-update").createCodeUpdate({
+      ...options, spawnImpl: spawn, run: spawnSync,
+      environment: { ...process.env, PYTHONPATH: "/old", OPENPROGRAM_APP_PATH: "/opt/OpenProgram" },
+    }),
+  });
+  const standIn = layerStandIn("1.8.0", null, { sequence: 6, code: { base, files: files() } });
+  const update = make(standIn);
+  assert.equal(update.api.canReplace(), false, "a deb: the App itself can't be replaced");
+  assert.deepEqual(await update.api.available(), { version: "1.8.0", installsInPlace: true });
+  assert.equal(await make(layerStandIn("1.8.0", null, { sequence: 5, code: { base, files: files() } })).api.available(), null,
+    "code this computer already has is no update");
+  const phases = [];
+  assert.deepEqual(await update.api.prepare((_done, _total, phase) => phases.push(phase)), { version: "1.8.0", kind: "code" });
+  assert.ok(phases.includes("downloading") && phases.includes("building"), "its progress is the new updater's");
+  const script = path.join(root, "updater", standIn.code.manifest.slice(0, 16), rescue);
+  assert.equal(fs.readFileSync(script, "utf8"), "print('new')\n");
+  assert.match(fs.readFileSync(path.join(home, "ran"), "utf8"), /^-I -B .*rescue\.py --prepare --json --from .*from\n$/);
+  assert.equal(fs.readFileSync(path.join(home, "env"), "utf8"), "none none\n", "nothing of the installed version or App reaches it");
+  assert.ok(fs.existsSync(path.join(path.dirname(script), "..", "..", "..", "..", "..", "from", "channel.json")));
+  assert.equal(fs.existsSync(path.join(root, "updater", standIn.code.manifest.slice(0, 16), "source", "docs")), false);
+  // It waits for a restart, also for the App started next.
+  assert.deepEqual(make(standIn).api.ready(), { version: "1.8.0", installsInPlace: true });
+  assert.deepEqual(await make(standIn).api.prepare(), { version: "1.8.0", kind: "code" }, "prepared once");
+  assert.equal(fs.readFileSync(path.join(home, "ran"), "utf8").trim().split("\n").length, 1);
+  assert.equal(await make(standIn).api.apply(), "");
+  assert.match(fs.readFileSync(path.join(home, "ran"), "utf8"), /--apply --json/);
+  await new Promise((resolve) => { setTimeout(resolve, 350); });
+  assert.deepEqual(restarts, [1], "the App starts again on it");
+  assert.equal(make(standIn).api.ready(), null);
+
+  // An object that lost its bytes is fetched again instead of failing every time.
+  const digest = layerModule.sha256(Buffer.from("print('new')\n"));
+  const object = path.join(root, "objects", digest.slice(0, 2), digest.slice(2));
+  fs.chmodSync(object, 0o644);
+  fs.writeFileSync(object, "");
+  await make(standIn).api.prepare();
+  assert.equal(fs.readFileSync(script, "utf8"), "print('new')\n");
+  // With no Python that starts, the reason is said and kept.
+  fs.writeFileSync(path.join(root, "versions", "20260101-old", "venv", "bin", "python"), "#!/bin/sh\nexit 1\n");
+  fs.rmSync(path.join(held, "active.json"));
+  await assert.rejects(make(standIn).api.prepare(), /no Python on this computer starts, and none is published for it/);
+  assert.match(fs.readFileSync(path.join(root, "recovery.log"), "utf8"), /no route brought the update in/);
+  // Where it is published, the runtime is fetched again and put in place of the damaged one.
+  const working = fs.readFileSync(path.join(home, "ran"), "utf8").trim().split("\n").length;
+  const python = Buffer.from(`#!/bin/sh
+case "$*" in *--can-run) exit 0;; esac
+echo "$@" >> "${home}/ran"
+echo '{"ok":true,"prepared":true}'
+`);
+  const damaged = path.join(root, "bases", base, "python", "bin", "python3");
+  fs.mkdirSync(path.dirname(damaged), { recursive: true });
+  fs.writeFileSync(damaged, "damaged", { mode: 0o755 });
+  const withRuntime = layerStandIn("1.8.0", null, {
+    sequence: 6, code: { base, files: files() },
+    runtime: { base, files: [{ path: "python/bin/python3", data: python, mode: 0o755 }] },
+  });
+  assert.deepEqual(await make(withRuntime).api.prepare(), { version: "1.8.0", kind: "code" });
+  assert.deepEqual(fs.readFileSync(damaged), python);
+  const ran = fs.readFileSync(path.join(home, "ran"), "utf8").trim().split("\n");
+  assert.equal(ran.length, working + 1);
+  assert.ok(ran.at(-1).endsWith(`--root ${root}`), "with no version's Python to run it, it is told which installation it is for");
+  assert.ok(fs.readdirSync(path.join(root, "trash")).some((name) => name.startsWith("base-damaged-")));
+}
+
 /** The swap scripts, for real, on this computer's shell. */
 function checkSwapScripts() {
   if (process.platform === "win32") return;
@@ -1732,6 +1873,7 @@ function checkSwapScripts() {
   checkSwapScripts();
   await checkAdopt();
   await checkFullUpdate();
+  await checkCodeUpdate();
   await checkLayerMatchesPublisher();
   await checkMacAssembly();
   await checkRecoveryDownload();

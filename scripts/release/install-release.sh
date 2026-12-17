@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-OPENPROGRAM_VERSION="${OPENPROGRAM_VERSION:-1.15.5}"
+OPENPROGRAM_VERSION="${OPENPROGRAM_VERSION:-1.15.6}"
 OPENPROGRAM_REPOSITORY="${OPENPROGRAM_REPOSITORY:-Fzkuji/OpenProgram}"
 state_root="${OPENPROGRAM_STATE_DIR:-$HOME/.openprogram}"
 runtime_root="$state_root/runtime/cli"
@@ -236,7 +236,7 @@ resolve_release_url() {
     case "$resolved_url" in
       # The same fixed hosts as _RELEASE_HOSTS in github_release/github.py. A signed
       # update source can add hosts for the fetcher; this script cannot check one.
-      https://github.com/*|https://release-assets.githubusercontent.com/*|https://openprogram.io/*) ;;
+      https://github.com/*|https://objects.githubusercontent.com/*|https://release-assets.githubusercontent.com/*|https://openprogram.io/*) ;;
       *) printf 'release URL is not allowed: %s\n' "$resolved_url" >&2; exit 1 ;;
     esac
     headers="$(mktemp "$header_directory/.openprogram-headers.XXXXXX")"

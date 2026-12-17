@@ -4,6 +4,10 @@ from __future__ import annotations
 import asyncio
 import threading
 
+import pytest
+
+from openprogram.host.cancellation import Cancelled, cancel_scope
+from openprogram.models.providers.failures.errors import raise_if_cancelled
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.types import (
     AgentTool,
@@ -362,3 +366,55 @@ def test_parallel_batch_commits_all_outcomes_when_pause_requested_and_tracks_rep
     finally:
         bg_mod.build_background_llm = orig_build
         _shutdown_prompt_gate_executor()
+
+
+def test_a_stop_that_ends_a_batch_keeps_the_reads_that_had_finished_on_record():
+    """One read finishes and the stop arrives before the read beside it starts."""
+    stop = threading.Event()
+    ran: list[str] = []
+    recorded: list[tuple[str, str, bool]] = []
+    ends: list[tuple[str, str]] = []
+
+    first_ran = asyncio.Event()
+
+    async def _read(call_id, args, signal=None, on_update=None):
+        ran.append(args["path"])
+        stop.set()
+        first_ran.set()
+        return AgentToolResult(content=[TextContent(text="first page")])
+
+    read_tool = AgentTool(
+        name="read", label="read", description="Read file", execute=_read,
+        parameters={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+    )
+    message = AssistantMessage(
+        role="assistant",
+        content=[
+            ToolCall(id="c1", name="read", arguments={"path": "a.txt"}),
+            ToolCall(id="c2", name="read", arguments={"path": "b.txt"}),
+        ],
+        api="openai-completions", provider="openai", model="gpt-5", usage=Usage(),
+        stop_reason="toolUse", timestamp=0,
+    )
+
+    async def _safe_point(kind, payload):
+        if kind == "tool.started" and payload["tool_call_id"] == "c2":
+            await first_ran.wait()
+        if kind == "tool.after":
+            recorded.append((payload["tool_call_id"], payload["outcome"], payload["defer_stop"]))
+        return False
+
+    class _Stream:
+        def push(self, event):
+            if event.type == "tool_execution_end":
+                ends.append((event.tool_call_id, event.outcome))
+
+    with cancel_scope(stop), pytest.raises(Cancelled):
+        asyncio.run(_dispatch_tool_calls(
+            [read_tool], message, cancel_event=None, ev_stream=_Stream(), safe_point_hook=_safe_point,
+            raise_if_stopped=raise_if_cancelled,
+        ))
+
+    assert ran == ["a.txt"]
+    assert sorted(ends) == [("c1", "completed"), ("c2", "cancelled")]
+    assert recorded == [("c1", "completed", True)]

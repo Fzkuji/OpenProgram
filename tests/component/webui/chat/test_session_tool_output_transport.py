@@ -165,6 +165,35 @@ def test_session_load_sends_a_nested_call_tree_with_capped_bodies(
     assert next(m for m in store.get_messages("session-1") if m["id"] == "tree-step")["content"] == large
 
 
+def _reply_that_ran_code(store, *, ended: bool) -> None:
+    """A second reply whose code ran the Program ``report``; its own call has a row once it has ended."""
+    call = {"type": "tool", "tool": "ptc_execute", "tool_call_id": "call-9", "input": "{}", "result": "printed", "is_error": False}
+    store.append_message("session-1", {
+        "id": "assistant-2", "role": "assistant", "content": "done", "predecessor": "assistant-1",
+        "extra": json.dumps({"blocks": [call]})})
+    store.append_message("session-1", {
+        "id": "inside", "role": "tool", "content": "the report", "function": "report", "caller": "assistant-2",
+        "within_tool_call_id": "call-9", "extra": json.dumps({"tool_use": {"name": "report", "arguments": {}}})})
+    if ended:
+        store.append_message("session-1", {
+            "id": "assistant-2_t_call-9", "role": "tool", "content": "printed", "function": "ptc_execute", "caller": "assistant-2",
+            "extra": json.dumps({"tool_use": {"name": "ptc_execute", "arguments": {}, "tool_call_id": "call-9"}})})
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "at work"])
+def test_what_ran_inside_a_call_is_drawn_under_that_call_and_is_no_call_of_the_reply(session_with_tool_outputs, ended):
+    store, _ = session_with_tool_outputs
+    _reply_that_ran_code(store, ended=ended)
+
+    reply = next(row for row in _turn_rows(WebWS()) if row["id"] == "assistant-2")
+
+    assert [(tool["id"], tool["tool"]) for tool in reply["tools"]] == [("call-9", "ptc_execute")]
+    [root] = reply["callRoots"]
+    assert (root["path"], root["name"], root["blockId"]) == ("assistant-2_t_call-9", "ptc_execute", "call-9")
+    assert [(child["path"], child["name"], child["output"]) for child in root["children"]] == [
+        ("inside", "report", "the report")]
+
+
 def _load_rows(ws) -> list[dict]:
     asyncio.run(ws_session.handle_load_session(ws, {"session_id": "session-1"}))
     return next(frame for frame in ws.frames if frame["type"] == "session_loaded")["data"]["messages"]
@@ -416,15 +445,14 @@ def test_get_full_tool_output_returns_original_content(
     ]
 
 
-def test_get_full_tool_output_finds_a_row_named_after_its_reply(
-    session_with_tool_outputs,
-):
-    """A block names the provider's call id; the row is ``<reply>_t_<id>``."""
+@pytest.mark.parametrize("row_id", ["assistant-1_t_call-9", "tool_5f3a"], ids=["an ordinary tool", "a Program"])
+def test_get_full_tool_output_finds_the_row_of_the_call_a_block_names(session_with_tool_outputs, row_id):
+    """A block names the provider's call id. The row is ``<reply>_t_<id>``, and a Program gives its own row an id."""
     store, large = session_with_tool_outputs
     store.append_message(
         "session-1",
         {
-            "id": "assistant-1_t_call-9",
+            "id": row_id,
             "role": "tool",
             "content": large,
             "function": "read",

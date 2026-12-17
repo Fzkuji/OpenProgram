@@ -19,7 +19,7 @@ import time
 import uuid
 from typing import Any
 
-from openprogram.state.store.session.nodes import Call, ROLE_USER, ROLE_LLM, ROLE_CODE
+from openprogram.state.store.session.nodes import MODEL_CALL, Call, ROLE_USER, ROLE_LLM, ROLE_CODE, call_as_read
 
 
 _USER_NATIVE = {"id", "role", "content", "timestamp"}
@@ -156,9 +156,14 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
         # _msg_to_node, which reads it from there). pop from meta so it
         # doesn't leak as a stray top-level field via base.update(meta).
         _tcid = meta.pop("tool_call_id", None)
+        called_as, arguments, result = node.name, node.input, node.output
+        if meta.pop(MODEL_CALL, None) is not None:
+            # A Program a model called. The row is the call as the model
+            # made it and read it; what the Program returned is on its node.
+            called_as, arguments, result = call_as_read(node) or (node.name, node.input, "")
         _tu = {
-            "name": node.name,
-            "arguments": node.input or {},
+            "name": called_as,
+            "arguments": arguments or {},
             "caller": node.caller or "",
         }
         if _tcid:
@@ -166,7 +171,6 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
         extra_blob = {"tool_use": _tu}
         if isinstance(meta.get("extra"), dict):
             extra_blob.update(meta.pop("extra"))
-        result = node.output
         # ``ensure_ascii=False`` so Chinese / non-ASCII characters in
         # tool output render naturally in chat instead of as ``\uXXXX``
         # escape sequences. Same for ``extra`` (which carries the
@@ -183,7 +187,7 @@ def _node_to_msg(node: Call, session_id: str) -> dict:
             "predecessor": conv_pred,
             "caller": node.caller or "",
             "timestamp": node.created_at,
-            "function": node.name,
+            "function": called_as,
             "extra": json.dumps(extra_blob, ensure_ascii=False, default=str),
         }
         base.update(meta)

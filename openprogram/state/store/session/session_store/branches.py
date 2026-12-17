@@ -81,7 +81,7 @@ class BranchesOperations:
             if pred:
                 return pred
             meta = node.metadata or {}
-            if shared._is_spawn_root(meta):
+            if shared.is_spawn_branch_root(meta):
                 return None          # spawn branch root — legal stop
             if meta.get("display") == "root":
                 return None          # the ROOT node itself

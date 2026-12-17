@@ -1,0 +1,172 @@
+"""What narrows the calls of a turn beyond their permission.
+
+A loaded skill may name the only tools its work uses (``allowed-tools``), and
+a sub-agent runs inside an envelope: tools it may use, and a budget of calls,
+tokens, time and money. Both hold for every call the turn makes, so they are
+checked on the host's side of a call and not by whoever makes it.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+from typing import Any
+
+from openprogram.models.providers.types import ToolCall
+from openprogram.runtime.permissions import refusal
+
+_log = logging.getLogger(__name__)
+
+#: Tools that only read, whatever their arguments, unless their profile says otherwise.
+READ_ONLY_TOOLS = frozenset({
+    "read",
+    "glob",
+    "grep",
+    "list",
+    "repo_code_graph",
+    "repo_index",
+    "lsp_definition",
+    "lsp_diagnostics",
+    "lsp_references",
+    "lsp_hover",
+    "lsp_symbols",
+    "lsp_call_hierarchy",
+    "dependency_docs",
+})
+
+
+def reads_only(tool: Any, args: Any) -> bool:
+    """Whether ``tool`` called with ``args`` changes nothing, so it may run beside other reads."""
+    if tool is None:
+        return False
+    name = getattr(tool, "name", "") or ""
+    try:
+        from openprogram.runtime.permissions import tool_profiles
+
+        profile = tool_profiles.profile(name)
+        if profile is not None and profile.reads_only is not None:
+            return bool(profile.reads_only(args if isinstance(args, dict) else {}))
+    except Exception:
+        _log.debug("reads_only check failed for tool %s", name, exc_info=True)
+    return name in READ_ONLY_TOOLS
+
+
+def resolve_current_session_id() -> str | None:
+    """The session a skill's tool list is kept under: loading a skill, checking a call and clearing it agree."""
+    with contextlib.suppress(Exception):
+        from openprogram.models.usage.context import current_usage_context
+
+        sid = str(current_usage_context().session_id or "").strip()
+        if sid:
+            return sid
+    with contextlib.suppress(Exception):
+        from openprogram.runtime.permissions import session_facts
+
+        sid = str(session_facts.facts().current_session_id() or "").strip()
+        return sid or None
+    return None
+
+
+def _envelope() -> Any:
+    """The envelope of the sub-agent this code runs in, if it runs in one."""
+    from openprogram.runtime.execution.run_control import get_current_execution_id
+    from openprogram.state.subagent_envelope import current_subagent_envelope, get_envelope_tracker
+
+    tracker = current_subagent_envelope()
+    if tracker is None:
+        execution_id = get_current_execution_id()
+        if execution_id:
+            tracker = get_envelope_tracker(str(execution_id))
+    return tracker
+
+
+def _canonical_name(tool: Any) -> str | None:
+    return str(getattr(tool, "name", "") or "").strip() if tool is not None else None
+
+
+def _outside_skill(tool: Any, tool_call: ToolCall, runs: str | None = None) -> str | None:
+    from openprogram.runtime.security.taint import check_active_skill_tool_allowed
+
+    return check_active_skill_tool_allowed(
+        resolve_current_session_id(), tool_call.name, canonical_name=_canonical_name(tool), runs=runs,
+    )
+
+
+def hold_to_limits(
+    tool: Any, tool_call: ToolCall, args: Any, *, checked: bool, runs: str | None = None,
+) -> None:
+    """Refuse a call the active skill or the envelope leaves out; count the rest against the envelope.
+
+    ``checked`` says ``args`` passed the tool's schema: only then can they
+    show that a call reads and nothing more. ``runs`` is the tool this call
+    runs: both names are looked up, and it stays one call.
+    """
+    why = _outside_skill(tool, tool_call, runs)
+    if why is not None:
+        raise refusal.hook(tool_call.name, tool_call.arguments, why, hook_name="skill_allowed_tools")
+    envelope = _envelope()
+    if envelope is None:
+        return
+    name = _canonical_name(tool)
+    why = envelope.check_tool_allowed(
+        tool_call.name,
+        canonical_name=name,
+        runs=runs,
+        is_known_read_only=checked and reads_only(tool, args),
+    )
+    if why is None:
+        why = envelope.try_consume_tool_call(name or tool_call.name)
+    if why is not None:
+        raise refusal.hook(tool_call.name, tool_call.arguments, why, hook_name="subagent_envelope")
+
+
+def leaves_read_uncounted(tool: Any, tool_call: ToolCall) -> bool:
+    """Whether skill and envelope let this read through and keep no count it would be missing from."""
+    if _outside_skill(tool, tool_call) is not None:
+        return False
+    envelope = _envelope()
+    if envelope is None:
+        return True
+    return (
+        envelope.check_tool_allowed(
+            tool_call.name, canonical_name=_canonical_name(tool), is_known_read_only=True,
+        ) is None
+        and envelope.check_budget() is None
+        and getattr(envelope.envelope, "max_tool_calls", None) is None
+    )
+
+
+def wants_approval(tool: Any, args: Any) -> bool:
+    """Whether the tool itself asks for approval of this call, by a flag or by looking at ``args``."""
+    for attribute in ("_requires_approval", "requires_approval"):
+        policy = getattr(tool, attribute, None)
+        if callable(policy):
+            answer = policy(**args) if isinstance(args, dict) else policy(args)
+            policy = answer[0] if isinstance(answer, tuple) and answer else answer
+        if policy:
+            return True
+    return False
+
+
+def refused_unasked(tool: Any, request: Any, call_id: str, args: Any) -> refusal.Refusal | None:
+    """What keeps a call from running when nobody can be asked about it, or ``None`` when it may run.
+
+    For a call made by code, or a read started before its message has ended.
+    Permission must already be ``allow``, and the tool must not show the user
+    a question of its own.
+    """
+    from openprogram.runtime.permissions.policy import permission_decision
+
+    decision = permission_decision(tool, request, args)
+    if decision.refusal is not None:
+        return decision.refusal
+    if decision.outcome != "allow":
+        return refusal.code_cannot_ask(
+            tool.name, args, layer=decision.layer, code=decision.code,
+            needs="Auto review" if decision.outcome == "auto" else "the user's approval",
+        )
+    manifest = getattr(tool, "_interaction_manifest", None)
+    if callable(manifest) and manifest(call_id, args) is not None:
+        return refusal.code_cannot_ask(
+            tool.name, args, layer="mode", code="NEEDS_ANSWER", needs="an answer from the user",
+        )
+    return None

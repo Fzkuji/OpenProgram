@@ -245,9 +245,9 @@ def test_cross_worker_broadcast_bridge_fanout_and_tenant_isolation(tmp_path) -> 
             ws_foreign_ws = _MockWS(workspace_id="ws_2", principal_id="api_2")
 
             with server_state._ws_lock:
-                old_conns = set(server_state._ws_connections)
+                old_conns = server_state._ws_connections
                 old_loop = server_state._loop
-                server_state._ws_connections = {ws_owner_alice, ws_owner_bob, ws_ws1_api, ws_foreign_ws}
+                server_state._ws_connections = [ws_owner_alice, ws_owner_bob, ws_ws1_api, ws_foreign_ws]
                 server_state._loop = asyncio.get_running_loop()
             try:
                 bridge_b = CrossWorkerBroadcastBridge(

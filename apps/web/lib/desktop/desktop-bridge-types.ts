@@ -273,14 +273,21 @@ export type DesktopUpdatePhase =
   | "quiescing"
   | "switching";
 
+/** "small": updates nobody notices. "all": the others too, when the computer is not in use. "off": only on a click. */
+export type DesktopAutoInstall = "small" | "all" | "off";
+
 export interface DesktopUpdateState {
   status:
     | "idle" | "checking" | "up-to-date" | "available" | "downloading" | "downloaded"
     | "ready" | "installing" | "not-published" | "error";
   currentVersion: string;
   automaticChecks: boolean;
-  /** Download updates and apply them automatically once running tasks finish. Older shells lack it. */
-  autoApplyWhenIdle?: boolean;
+  /** Which updates install by themselves. Older shells lack it. */
+  autoInstall?: DesktopAutoInstall;
+  /** The update goes on and installs by itself, without stopping anything: only Settings shows it. Older shells lack it. */
+  quiet?: boolean;
+  /** What installing the prepared update starts again: the App, only the worker, or nothing. Older shells lack it. */
+  restart?: "app" | "worker" | "none";
   /** True when an update is queued to install as soon as all running tasks finish. Older shells lack it. */
   scheduledInstall?: boolean;
   /** Stable takes releases; Preview takes every publish. Older shells lack it. */
@@ -326,7 +333,7 @@ export interface DesktopUpdateApi {
   check(): Promise<DesktopUpdateState | null>;
   setAutomaticChecks(enabled: boolean): Promise<DesktopUpdateState | null>;
   /** Older shells lack it. */
-  setAutoApplyWhenIdle?(enabled: boolean): Promise<DesktopUpdateState | null>;
+  setAutoInstall?(mode: DesktopAutoInstall): Promise<DesktopUpdateState | null>;
   /** Older shells lack it. */
   setChannel?(channel: "stable" | "preview"): Promise<DesktopUpdateState | null>;
   download(): Promise<DesktopUpdateState | null>;

@@ -1,9 +1,8 @@
 """Node-level write handle onto one session's DAG.
 
 The dispatcher binds a ``SessionNodeWriter`` into the ``_store``
-ContextVar for the duration of a turn, so deep code
-(``agent/runtime.py``, ``agent/call_state.py``,
-``agent/internals/_turn_lifecycle.py``) writes DAG nodes without
+ContextVar for the duration of a turn, so deep code (the call scopes, the
+model-call records, the execution projections) writes DAG nodes without
 threading ``(store, session_id)`` through every layer:
 
   * ``append(node)``               persist a fresh Call
@@ -12,17 +11,15 @@ threading ``(store, session_id)`` through every layer:
                                    is inside the write lock
   * ``load()``                     the session's DAG as a graph
 
-``SessionStore`` itself deals in whole sessions and message dicts; this
-is the by-node seam onto the same repo. It also carries the HEAD
-single-writer rule (context/compaction.md §5): ``advance_head=False``
-lets a spawned same-session turn write its nodes without stealing the
-session head.
-
-Node writes go through here and nowhere else — anything not listed
-above raises, so a new write path is noticed immediately.
+``NodeStore`` (``node_store.py``) names everything ``Agent`` and
+``Context`` may ask of it. ``SessionStore`` itself deals in whole sessions
+and message dicts; this is the by-node seam onto the same log. It also
+carries the HEAD single-writer rule: ``advance_head=False`` lets a spawned
+same-session turn write its nodes without stealing the session head.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any, TYPE_CHECKING
 
 from openprogram.state.store.session.nodes import Call
@@ -39,9 +36,9 @@ class SessionNodeWriter:
                  *, advance_head: bool = True):
         self.store = store
         self.session_id = session_id
-        # HEAD single-writer (context/compaction.md §5): a spawned
-        # sub-agent turn writes through a shim with advance_head=False
-        # so its conversation nodes never steal the session head.
+        # HEAD single-writer: a spawned sub-agent turn writes through a
+        # writer with advance_head=False, so its conversation nodes never
+        # steal the session head.
         self.advance_head = advance_head
 
     def append(self, node: Call, *, create_if_missing: bool = True) -> None:
@@ -150,12 +147,10 @@ class SessionNodeWriter:
     def update(self, node_id: str, **fields: Any) -> None:
         """In-place update of an existing node.
 
-        Used by ``Agent method`` exit (fill in output + metadata
-        after the function returns) and by error recovery in
-        ``_turn_lifecycle.fold_error_into_placeholder``. Updates land
-        on both the in-memory index and the on-disk history file
-        (rewritten in place — the file is named by seq+role+id, which
-        stays the same).
+        Used by ``Agent method`` exit (fill in output + metadata after
+        the function returns), by the model-call record and by error
+        recovery. The change lands on the in-memory index and is appended
+        to the session's log.
         """
         self.store.update_node(self.session_id, node_id, **fields)
 
@@ -164,6 +159,31 @@ class SessionNodeWriter:
         write lock: ``change(node)`` returns the fields to write, or None.
         For a node two writers each fill part of (``SessionStore.merge_node``)."""
         return self.store.merge_node(self.session_id, node_id, change)
+
+    def has_node(self, node_id: str) -> bool:
+        """Whether the session holds this node."""
+        return self.store.message_exists(self.session_id, node_id)
+
+    def head_id(self) -> str | None:
+        """The session's head: the node the next top-level node follows."""
+        pair = self.store._open(self.session_id)
+        return None if pair is None else pair[1].head_id
+
+    def same_session(self, other: object) -> bool:
+        """Whether ``other`` reads and writes this same session."""
+        return other is self or (
+            getattr(other, "store", None) is self.store
+            and getattr(other, "session_id", None) == self.session_id
+        )
+
+    def open_child(self, agent_id: str, *, caller: str) -> SessionNodeWriter:
+        """Create the session of an Agent started by node ``caller``; return its writer."""
+        child_id = uuid.uuid4().hex
+        self.store.create_session(
+            child_id, agent_id, source="agent",
+            parent_session_id=self.session_id, parent_call_id=caller,
+        )
+        return SessionNodeWriter(self.store, child_id)
 
 
 def load_unfrozen(writer: Any):

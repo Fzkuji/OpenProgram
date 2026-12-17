@@ -156,6 +156,7 @@
 <tbody>
 <tr><th scope="row">Conversation folders <code translate="no">projects/*/chats</code></th><td class="run">Allowed</td><td class="run">Allowed</td></tr>
 <tr><th scope="row">Project bound to the session</th><td class="run">Allowed</td><td class="run">Allowed</td></tr>
+<tr><th scope="row"><a href="../../runtime/session/additional-working-directories.html">Additional working directories</a> of the session</th><td class="run">Allowed, for that chat</td><td class="deny">Refused</td></tr>
 <tr><th scope="row">OpenProgram checkout</th><td class="run">Allowed</td><td class="deny">Refused</td></tr>
 <tr><th scope="row">Channel <code translate="no">attachments</code> folders</th><td class="run">Allowed</td><td class="deny">Refused</td></tr>
 <tr><th scope="row"><a href="../../runtime/session/directory-references.html">Directory reference</a> folders</th><td class="run">Allowed</td><td class="deny">Refused</td></tr>
@@ -164,6 +165,7 @@
 </tbody>
 </table>
 <p class="note"><code translate="no">resolve_within</code> resolves symlinks before testing containment, so a link to <code translate="no">~/.ssh</code> fails. Every session is auto-bound to the default project, so only non-default bindings count as a project. Channels are globbed down to the <code translate="no">attachments</code> leaf because <code translate="no">credentials.json</code> is a sibling.</p>
+<p class="note">An additional directory that holds the home folder is guarded as <a href="#no-project-folder">the folder of a chat with no project</a> is; the filesystem root is never one.</p>
 <h3 id="no-project-folder">A chat with no project</h3>
 <p>Such a chat works in the default project's folder, often the home directory, so a deck it builds lands there. That folder is a root only as a <code translate="no">WorkdirRoot</code>, for a conversation that exists and has no real project. A folder that is the filesystem root is never one, or the whole disk would be a root. The rules:</p>
 <table class="stack fixed">

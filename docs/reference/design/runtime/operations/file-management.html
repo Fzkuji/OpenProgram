@@ -309,8 +309,8 @@
 <thead><tr><th scope="col">Scope</th><th scope="col">Source</th><th scope="col">Contains</th><th scope="col">Recovery</th></tr></thead>
 <tbody>
 <tr><th scope="row">This turn</th><td>Committed change sets of an origin turn</td><td>Parent's change set plus owned children, each with its own producer turn, deduplicated, actors shown</td><td>Undo or Revert: exact receipts across the closure, terminal actors, matching digests</td></tr>
-<tr><th scope="row">Unstaged</th><td>Git working tree against the index, plus <code translate="no">git ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, honouring <code translate="no">.gitignore</code></td><td>No turn Undo; hunk Revert; Stage. Non-Git: unavailable.</td></tr>
-<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in the project's folder staged for the next commit</td><td>No turn Undo; Unstage. Non-Git: unavailable.</td></tr>
+<tr><th scope="row">Unstaged</th><td>Git working tree against the index, plus <code translate="no">git ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, or <a href="../../ui/workspace/review-pane.html#working-folders">the working folder it was opened on</a>, honouring <code translate="no">.gitignore</code></td><td>No turn Undo; hunk Revert; Stage. Non-Git: unavailable.</td></tr>
+<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in that folder staged for the next commit</td><td>No turn Undo; Unstage. Non-Git: unavailable.</td></tr>
 <tr><th scope="row">Branch</th><td>Active-lineage journal projection</td><td>All turns and explicit revert, rewind, reapply; no siblings or external writes</td><td>From a specific turn or checkpoint; no one-click branch Undo</td></tr>
 </tbody>
 </table>

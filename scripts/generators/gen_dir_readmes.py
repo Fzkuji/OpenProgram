@@ -21,8 +21,8 @@ Usage:
 What it does per directory:
 
 * Skips if a README.md already exists (idempotent — won't trample a
-  hand-written one). Two such hand-written READMEs currently live
-  under ``openprogram/runtime/context/`` and ``openprogram/state/memory/``.
+  hand-written one). One such hand-written README currently lives
+  under ``openprogram/state/memory/``.
 * Extracts the module docstring from ``__init__.py``.
 * Lists direct-child ``.py`` files with one-line summaries pulled
   from their own module docstrings.

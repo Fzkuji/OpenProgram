@@ -54,12 +54,12 @@ const {
 const { startUpdateDownloadBridge } = require("./main/self-update/download-bridge");
 const {
   clearRunningBuildCache,
-  inspectVersionSwitch,
   pointedVersion,
   readRunningBuild,
   versionRelease,
 } = require("./main/self-update/running-build");
 const { shellSwap } = require("./main/self-update/app-replace");
+const { packageInstaller } = require("./main/self-update/package-install");
 const { DesktopAttentionService } = require("./main/windows/attention-service");
 const {
   killWindowsProcessTree,
@@ -221,8 +221,8 @@ let menuRequiresRestart = true;
 let menuScheduledInstall = false;
 
 function broadcastUpdateState(state) {
-  // The menu offers the update action while a prepared version waits.
-  const nextVersion = state.readyVersion || null;
+  // The menu offers the update action while a prepared version waits for its owner.
+  const nextVersion = state.quiet ? null : state.readyVersion || null;
   const nextRequiresRestart = state.requiresRestart !== false;
   const nextScheduledInstall = Boolean(state.scheduledInstall);
   if (
@@ -290,6 +290,8 @@ function runVersionStoreUpdate(
 }
 
 const PROGRESS_LINE_PREFIX = "OPENPROGRAM_PROGRESS ";
+// An updater silent for this long has stopped; its longest silent step is a trial's migration.
+const UPDATER_SILENCE_MS = 45 * 60_000;
 
 async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null, signal = null) {
   if (signal?.aborted) throw new Error("aborted");
@@ -348,16 +350,32 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null,
       try { child.kill(); } catch { /* already exited */ }
       reject(new Error("aborted"));
     };
+    let silence = null;
+    const heard = () => {
+      clearTimeout(silence);
+      silence = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanupSignal();
+        closeBridge();
+        try { child.kill(); } catch { /* already exited */ }
+        reject(new Error("The update stopped answering."));
+      }, UPDATER_SILENCE_MS);
+      silence.unref?.();
+    };
     const cleanupSignal = () => {
+      clearTimeout(silence);
       signal?.removeEventListener?.("abort", onAbort);
     };
+    heard();
     if (signal?.aborted) {
       onAbort();
       return;
     }
     signal?.addEventListener?.("abort", onAbort, { once: true });
-    child.stdout.on("data", (data) => { output += data; });
+    child.stdout.on("data", (data) => { output += data; heard(); });
     child.stderr.on("data", (data) => {
+      heard();
       stderrBuffer += data;
       const lines = stderrBuffer.split("\n");
       stderrBuffer = lines.pop() ?? "";
@@ -446,6 +464,7 @@ function readPreparedVersionUpdate(release) {
     version: release.latestVersion || String(detail.latest_version || detail.target || ""),
     kind: "version",
     versionId: candidateVersion || null,
+    impact: detail.impact || null,
   };
 }
 
@@ -508,12 +527,11 @@ function initializeDesktopUpdates() {
     readRunningBuild: versionStore
       ? () => readRunningBuild(shellContext.runtimeRoot, shellContext.versionId, shellContext.shellCompat || null)
       : null,
-    inspectVersionSwitch: versionStore
-      ? (versionId) => inspectVersionSwitch(shellContext.runtimeRoot, shellContext.versionId, versionId)
-      : null,
     onHotSwitch: versionStore ? handleHotSwitch : null,
+    installPackage: packageInstaller({ appImage }),
     isBusy: () => Boolean(desktopAttention?.isBusy()),
     checkWorkerIdle,
+    secondsSinceInput: () => require("electron").powerMonitor.getSystemIdleTime(),
     shellSwap: versionStore ? desktopShellSwap(appImage) : null,
     // The App shell's own full update, which needs nothing from this version (shell/full-update.js).
     fullUpdate: shellContext?.fullUpdate || null,
@@ -612,37 +630,14 @@ async function checkWorkerIdle() {
   return true;
 }
 
-async function handleHotSwitch({ reloadWeb }) {
+/**
+ * The worker runs or serves another version now, and the App goes on. Open
+ * pages learn from the worker that there is a new build and change over when
+ * nobody would lose anything by it (apps/web/lib/net/ws/frontend-reload.ts).
+ */
+function handleHotSwitch() {
   invalidateWorkerStartUrlCache();
   clearRunningBuildCache();
-  if (!reloadWeb) return;
-  const freshStartUrl = await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
-  for (const ctx of windows.values()) {
-    if (!ctx || ctx.win.isDestroyed()) continue;
-    const currentUrl = ctx.win.webContents.getURL?.() || "";
-    try {
-      const parsed = new URL(currentUrl);
-      if (parsed.origin !== UI_ORIGIN) continue;
-      if (freshStartUrl) {
-        const target = new URL(freshStartUrl);
-        target.pathname = parsed.pathname;
-        target.search = parsed.search;
-        await ctx.win.webContents.session?.clearCache?.().catch(() => {});
-        if (ctx.win.isDestroyed()) continue;
-        if (parsed.pathname === target.pathname && parsed.search === target.search) {
-          await ctx.win.loadURL("about:blank").catch(() => {});
-          if (ctx.win.isDestroyed()) continue;
-        }
-        void ctx.win.loadURL(target.toString()).catch(() => {});
-      } else {
-        ctx.win.webContents.reloadIgnoringCache();
-      }
-    } catch {
-      if (freshStartUrl && isErrorPageUrl(currentUrl)) {
-        void ctx.win.loadURL(applyPendingOpenSession(ctx, freshStartUrl)).catch(() => {});
-      }
-    }
-  }
 }
 
 function ensureDesktopUpdates() {
@@ -683,9 +678,9 @@ function registerUpdateIpc() {
     if (!contextForSender(event)) return null;
     return ensureDesktopUpdates()?.cancelScheduledInstall() || null;
   });
-  ipcMain.handle("updates:set-auto-apply-when-idle", (event, enabled) => {
+  ipcMain.handle("updates:set-auto-install", (event, mode) => {
     if (!contextForSender(event)) return null;
-    return ensureDesktopUpdates()?.setAutoApplyWhenIdle(enabled) || null;
+    return ensureDesktopUpdates()?.setAutoInstall(mode) || null;
   });
   ipcMain.handle("updates:open-release", (event) => {
     if (!contextForSender(event)) return null;

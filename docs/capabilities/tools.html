@@ -80,6 +80,7 @@
 <tr><th scope="row"><code translate="no">bash</code></th><td>Run a shell command; returns output and exit code. Still running after its wait: keeps running as a session.</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>Wait for more output from that session, interrupt it, or type into it</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>Python snippet in a fresh isolated subprocess. Returns stdout, stderr, exit code. Success needs exit 0; nonzero or timeout is an error with partial output kept.</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>Python snippet that calls other tools, for many reads or searches in one step; only its output comes back. A call in it that needs your approval is refused, and the Agent has to make that one directly. At most 100 calls and 300 seconds (default 30).</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">Commands that keep running</h3>
 <p><code translate="no">bash</code> waits up to <code translate="no">yield_time_ms</code> (250 minimum, 30000 default and maximum), then returns either <code translate="no">Process exited with code N</code> or <code translate="no">Process running with session ID &lt;id&gt;</code> with the output so far. No separate start step.</p>
@@ -196,7 +197,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">program</code></th><td>Invoke any registered <code translate="no">Agent</code> method</td></tr>
+<tr><th scope="row"><code translate="no">program</code></th><td>Run a registered <a href="installing-programs.html">Program</a> by name, as a direct call of it would, or list them with what each one takes</td></tr>
 <tr><th scope="row"><code translate="no">mixture_of_agents</code></th><td>Ask N models in parallel, then synthesize; defaults take one per provider from the model registry, at least 2 needed. Error for unknown references, all references failing, or failed synthesis; success stands if some fail or its text says Error.</td></tr>
 <tr><th scope="row"><code translate="no">ask_user_question</code></th><td>Ask 1–N questions with options. Needs an interactive frontend; missing input infrastructure, invalid arrays and non-interactive contexts return tool errors.</td></tr>
 <tr><th scope="row"><code translate="no">chat_send</code></th><td>Post into the originating chat channel; hidden elsewhere. In an <a href="../integrations/channels.html#group-behavior">ambient group</a> the only way to speak; elsewhere a short note before long work. At most 5 per turn.</td></tr>

@@ -133,7 +133,7 @@ def build_session_graph(
     # a DAG, so ids are the only faithful record; the graph adds the
     # caller subtrees hanging off those turns (a covered turn folds
     # with its calls) and does no seq arithmetic at all.
-    # Each branch reads its own summary (context/session_dag/nodes.py
+    # Each branch reads its own summary (reading/summaries.py
     # ``active_summary_for_chain``): a summary folds its range when it is
     # the one in effect on some branch's chain; one no branch reads any more
     # (absorbed by a later summary of the same chain, or retracted by a

@@ -448,8 +448,7 @@ class ExecutionOperations:
         fn_label: str,
     ) -> None:
         """Abort before starting another attempt if deadline passed or run cancelled."""
-        from openprogram.host.cancellation import Cancelled as _CE, check_cancelled
-        from openprogram.models.providers.failures.errors import ErrorReason as _ER, ExecCancelled
+        from openprogram.models.providers.failures.errors import ErrorReason as _ER, raise_if_cancelled
 
         deadline = prep["deadline"]
         timeout_s = prep["timeout_s"]
@@ -469,10 +468,7 @@ class ExecutionOperations:
                 override_reason=_ER.TIMEOUT,
             ) from cause
 
-        try:
-            check_cancelled()
-        except _CE:
-            raise ExecCancelled("cancelled") from None
+        raise_if_cancelled()
 
     def _reserve_transport_retry(self, *, attempts_used: int) -> None:
         """Reserve a shared transport-recovery slot on retry attempts."""
@@ -759,8 +755,7 @@ class ExecutionOperations:
             effort=effort,
             execution_kind=execution_kind,
         )
-        from openprogram.host.cancellation import Cancelled as _CE, check_cancelled
-        from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
+        from openprogram.models.providers.failures.errors import ExecInterrupt, raise_if_cancelled
 
         opts = prep["opts"]
         call_input = prep["content"]
@@ -811,10 +806,7 @@ class ExecutionOperations:
                             chunk = min(0.25, rem)
                             time.sleep(chunk)
                             slept += chunk
-                            try:
-                                check_cancelled()
-                            except _CE:
-                                raise ExecCancelled("cancelled") from None
+                            raise_if_cancelled()
         finally:
             self._exit_exec_scope(
                 scope,

@@ -342,13 +342,12 @@ def test_steering_goes_to_the_running_turn(codex, monkeypatch):
 
     def source(req, **_kwargs):
         delivered = {}
-        message = SimpleNamespace()
 
         async def take():
             item = queue.pop(0)
-            delivered[id(message)] = {"type": "user_message", "msg_id": "steer1", "content": item["payload"]["message"],
-                                      "timestamp": 1.0, "command_id": item["command_id"], "steering": True}
-            return [message]
+            delivered["steer1"] = {"type": "user_message", "msg_id": "steer1", "content": item["payload"]["message"],
+                                   "timestamp": 1.0, "command_id": item["command_id"], "steering": True}
+            return [SimpleNamespace(recorded_as="steer1")]
         return take, delivered
 
     monkeypatch.setattr(loop_runner, "_steering_source", source)

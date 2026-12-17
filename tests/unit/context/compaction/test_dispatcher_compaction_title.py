@@ -469,10 +469,7 @@ def test_trigger_compaction_inserts_summary_and_keeps_head(
     # Stub the LLM summary call to avoid hitting a real provider
     async def _fake_gen(*args, **kwargs):
         return "compressed summary of earlier discussion"
-    monkeypatch.setattr(
-        "openprogram.runtime.context.compaction.summarize.Summarizer._llm_summary",
-        _fake_gen,
-    )
+    monkeypatch.setattr("openprogram.runtime.context.engine.default_engine.summarizer._llm_summary", _fake_gen)
 
     captured: list[dict] = []
     # keep_recent_tokens=200 → most of the seeded turns get summarized,

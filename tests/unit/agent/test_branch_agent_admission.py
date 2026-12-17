@@ -70,7 +70,7 @@ def test_branch_settings_route_targets_the_named_branch_and_clears_to_inherit(st
     route = endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")
 
     def save(session_id, body):
-        return route(session_id, None, body)
+        return route(session_id, SimpleNamespace(scope={}), body)
     # Clearing has one spelling: ``reset_fields``. A null value is refused.
     refused = asyncio.run(save("s", {"branch_id": a, "thinking_effort": None}))
     assert refused.status_code == 400

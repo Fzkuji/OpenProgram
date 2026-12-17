@@ -39,6 +39,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 - **`runtime_layout.py`** — Where everything lives under ``<state>/runtime``, and whether we run from it
 - **`screen_capture_audio.py`** — Audio-only ScreenCaptureKit streams on macOS, and the WAV their samples become
 - **`screen_windows.py`** — The windows on screen, front to back, with their frames: what a screenshot snaps to
+- **`served_version.py`** — Which sealed version this process serves files from
 - **`system_sound.py`** — The computer's sound, recorded in the worker and cut into chunks
 - **`terminal.py`** — Platform terminal
 - **`windows_ocr.py`** — Text in an image, read by the OCR engine Windows ships (``Windows.Media.Ocr``)

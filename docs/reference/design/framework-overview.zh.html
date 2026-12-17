@@ -92,15 +92,15 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row">开始</th><td>push <code translate="no">AgentEventToolStart</code></td></tr>
-<tr><th scope="row">发布</th><td><code translate="no">make_event("tool.before", ...)</code> 加 <code translate="no">emit</code>：同一事件服务旁观和门</td></tr>
-<tr><th scope="row">门</th><td><code translate="no">decide_tool_gate</code>。任一 deny 即拦，理由合并；抛错的 gate 按放行</td></tr>
-<tr><th scope="row">被拒</th><td><code translate="no">ToolGateDenied</code> 把理由作为错误结果交回模型</td></tr>
+<tr><th scope="row">门</th><td>同一个 <code translate="no">tool.before</code> 事件服务旁观和门。任一 deny 即拦，理由合并；抛错的 gate 按放行，<code translate="no">fail_closed</code> 的除外</td></tr>
+<tr><th scope="row">被拒</th><td>模型收到理由，作为错误结果</td></tr>
 <tr><th scope="row">子 agent</th><td>同样生效：它在 <code translate="no">permission_mode</code> 包装之外，<code translate="no">bypass</code> 关不掉</td></tr>
-<tr><th scope="row">执行</th><td><code translate="no">tool.execute(...)</code>，前后做 cwd 快照和文件 checkpoint</td></tr>
+<tr><th scope="row">执行</th><td><code translate="no">tool.execute(...)</code>：先审批，再运行工具。文件工具为改动的文件做 checkpoint</td></tr>
 <tr><th scope="row">结束</th><td>push <code translate="no">AgentEventToolEnd</code>，发 <code translate="no">tool.after</code></td></tr>
-<tr><th scope="row">回灌</th><td><code translate="no">ToolResultMessage</code>。每个工具后检查 steering，命中则跳过剩余工具</td></tr>
+<tr><th scope="row">回灌</th><td><code translate="no">ToolResultMessage</code>。整轮调用都结束后才读取 steering</td></tr>
 </tbody>
 </table>
+<p class="note">每项检查的顺序，以及还有谁会发起调用：<a href="runtime/core-boundary.zh.html#tool-call">核心边界</a>。</p>
 
 <h3 id="finalize">收尾</h3>
 <dl class="pairs">
@@ -113,8 +113,8 @@
 <table class="stack">
 <thead><tr><th scope="col">事件</th><th scope="col">谁发</th><th scope="col">谁收</th><th scope="col">备注</th></tr></thead><tbody>
 <tr><th scope="row"><code translate="no">user.prompt_submitted</code></th><td><code translate="no">turn_runtime/preparation.py</code></td><td>proactive 状态旁观</td><td>用户消息已提交</td></tr>
-<tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">agent/loop/tool_dispatch.py</code></td><td>tool_gate （同步）、旁观</td><td>唯一拦截点</td></tr>
-<tr><th scope="row"><code translate="no">tool.after</code></th><td><code translate="no">agent/loop/tool_dispatch.py</code></td><td>旁观</td><td>带 is_error</td></tr>
+<tr><th scope="row"><code translate="no">tool.before</code></th><td><code translate="no">tool_calls/call.py</code></td><td>tool_gate （同步）、旁观</td><td>唯一拦截点，代码发起的调用也经过它</td></tr>
+<tr><th scope="row"><code translate="no">tool.after</code></th><td><code translate="no">tool_calls/call.py</code></td><td>旁观</td><td>带 is_error</td></tr>
 <tr><th scope="row"><code translate="no">model.response_started</code></th><td><code translate="no">agent/loop/provider_lifecycle.py</code></td><td>旁观</td><td>模型流开始</td></tr>
 <tr><th scope="row"><code translate="no">model.response_completed</code></th><td><code translate="no">agent/loop/provider_lifecycle.py</code></td><td>proactive 收尾策略</td><td>收尾检查</td></tr>
 <tr><th scope="row"><code translate="no">subagent.started / .ended</code></th><td><code translate="no">jobs/runner/shared.py</code></td><td>旁观</td><td>origin 为 system；session 显式传递</td></tr>
@@ -140,6 +140,7 @@
 <tr><th scope="row">事件层</th><td><code translate="no">runtime/events/</code>（<code translate="no">bus.py</code>、<code translate="no">tool_gate.py</code>）、<code translate="no">runtime/agent/questions.py</code></td></tr>
 <tr><th scope="row">上下文引擎</th><td><code translate="no">runtime/context/</code>：<code translate="no">engine.py</code>、<code translate="no">render.py</code>、<code translate="no">compaction/</code>；finalize 在 <code translate="no">conversation/turn_runtime/finalize.py</code></td></tr>
 <tr><th scope="row">Agent 运行</th><td><code translate="no">runtime/agent/loop/</code>、<code translate="no">conversation/peer_agents/sub_agent_run.py</code>、<code translate="no">models/providers/streams/event_stream.py</code>、<code translate="no">agent_registry/gating.py</code></td></tr>
+<tr><th scope="row">工具调用</th><td><code translate="no">runtime/tool_calls/</code>、<code translate="no">runtime/ptc/</code>、<code translate="no">runtime/permissions/</code></td></tr>
 <tr><th scope="row">协作</th><td><code translate="no">programs/tools/agents/send_message/</code>、<code translate="no">programs/tools/agents/agent/</code></td></tr>
 </tbody>
 </table>
@@ -152,7 +153,7 @@
 <h3 id="event-layer">事件层</h3>
 <dl class="pairs">
 <dt>总线</dt><dd><code translate="no">EventBus.subscribe(handler, types=...)</code>、进程单例 <code translate="no">get_event_bus()</code></dd>
-<dt>Gate</dt><dd><code translate="no">register_tool_gate</code>、<code translate="no">decide_tool_gate</code>：取最严，fail-open，必须快（不许调 LLM 或慢 IO）</dd>
+<dt>Gate</dt><dd><code translate="no">register_tool_gate</code>、<code translate="no">decide_tool_gate</code>：取最严，默认 fail-open，必须快（不许调 LLM 或慢 IO）</dd>
 <dt>问询</dt><dd><code translate="no">QuestionRegistry</code>：进程级待答表，只认领一次，线程安全</dd>
 </dl>
 <h3 id="context-engine">上下文引擎</h3>
@@ -181,8 +182,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">范围</th><th scope="col">边界</th></tr></thead>
 <tbody>
-<tr><th scope="row">插件钩子</th><td><code translate="no">tool.before</code> 只能观察和拒绝，不能修改，也不能由插件否决。</td></tr>
-<tr><th scope="row">审批</th><td><code translate="no">Gate.ask</code> 尚未接审批注册表。critical fail-closed 分级等待规则层。</td></tr>
+<tr><th scope="row">插件的门</th><td><code translate="no">ctx.gate("tool.before", …)</code> 只能拒绝。命令钩子和 HTTP 钩子还能改写输入、隐藏输出或结束运行。</td></tr>
+<tr><th scope="row">审批</th><td>钩子回答 <code translate="no">ask</code> 时直接拒绝这次调用，不显示审批卡片。</td></tr>
 <tr><th scope="row">测试</th><td><code translate="no">process_user_turn</code>、<code translate="no">agent_loop</code> 若干路径没有覆盖测试。</td></tr>
 <tr><th scope="row">上下文引擎</th><td><code translate="no">ContextEngine.after_turn</code> 在抽象基类是桩，具体引擎上才真正工作。</td></tr>
 </tbody>

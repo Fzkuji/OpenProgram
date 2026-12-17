@@ -44,7 +44,7 @@ from typing import Optional, TYPE_CHECKING
 # see README). The top-level package re-exports the historical public
 # surface so ``from openprogram.state.store import SessionStore`` etc. keep
 # working unchanged after the physical regroup.
-from .session import SessionLog, SessionMemoryIndex, SessionNodeWriter
+from .session import NodeStore, SessionLog, SessionMemoryIndex, SessionNodeWriter
 # Provenance read-layer — the LLM-free seam memory maps from
 # (docs/design/memory/entity-session-cache.md §5).
 from .session import (
@@ -58,12 +58,11 @@ from .session import (
 if TYPE_CHECKING:
     pass
 
-# Dispatcher installs a per-turn (SessionStore, session_id) wrapper here
-# so deep code (Runtime.exec, ask_user, Agent method decorator) can
-# write DAG nodes via the same handle without threading args through
-# every layer. Default None = standalone, no persistence (still works,
-# just writes nothing).
-_store: ContextVar[Optional[SessionNodeWriter]] = ContextVar(
+# Dispatcher installs the turn's NodeStore here so deep code
+# (Runtime.exec, ask_user, Agent method decorator) can write DAG nodes via
+# the same handle without threading args through every layer. Default
+# None = standalone, no persistence (still works, just writes nothing).
+_store: ContextVar[Optional[NodeStore]] = ContextVar(
     "_store", default=None,
 )
 
@@ -98,6 +97,7 @@ def session_scope(store, session_id: str):
 
 
 __all__ = [
+    "NodeStore",
     "SessionLog",
     "SessionMemoryIndex",
     "SessionNodeWriter",

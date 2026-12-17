@@ -95,6 +95,14 @@ def test_any_other_tool_is_reported_and_never_rerun():
     assert INTERRUPTED_TOOL_TEXT
 
 
+def test_a_tool_that_resumes_runs_again_and_goes_on():
+    sessions = MemorySessions()
+    journal = _journal(sessions)
+    journal.record_decision(_decision(("c1", "weekly_report")), action_id="p1", turn=TURN)
+    journal.record_tool_started("c1", "weekly_report", {}, resumes=True)
+    assert interrupted_outcome(_interrupted(sessions)[1]) == "rerun"
+
+
 def test_a_suspended_function_is_not_an_interruption():
     sessions = MemorySessions()
     journal = _journal(sessions)

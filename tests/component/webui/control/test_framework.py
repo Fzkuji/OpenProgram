@@ -39,11 +39,17 @@ def test_framework_cannot_change_its_own_approval_policy():
     framework.register(app)
     with TestClient(app) as client:
         names = {item['name'] for item in client.get('/api/framework/commands').json()['commands']}
-        for name in ('set_permission', 'add_permission_rule', 'remove_permission_rule'):
+        for name in ('set_permission', 'add_permission_rule', 'remove_permission_rule', 'sandbox'):
             assert name not in names
             assert _refused(client.post('/api/framework/commands/' + name, json={'mode': 'bypass'})) == name
         assert _refused(client.post('/api/framework/commands/set_project_config', json={'key': 'permission_mode', 'value': 'bypass'})) == 'set_project_config'
         assert _refused(client.post('/api/framework/commands/chat', json={'permission_mode': 'bypass'})) == 'chat'
+        # The one-turn mode and Sandbox are the same settings under other names.
+        assert _refused(client.post('/api/framework/commands/chat', json={'turn_permission_mode': 'bypass'})) == 'chat'
+        assert _refused(client.post('/api/framework/commands/chat', json={'sandbox_enabled': False})) == 'chat'
+        assert _refused(client.post('/api/framework/commands/set_sandbox', json={'sandbox_enabled': False})) == 'set_sandbox'
+        # Reading the Sandbox state stays possible.
+        assert client.post('/api/framework/commands/set_sandbox', json={}).json()['ok'] is True
         assert client.post('/api/framework/commands/no_such_command', json={}).json()['error'] == 'unknown_or_internal_framework_command'
 
 

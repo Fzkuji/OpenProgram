@@ -53,22 +53,13 @@ _render_range_override: ContextVar[Optional[dict]] = ContextVar(
     '_render_range_override', default=None,
 )
 
-# The provider tool call running in this context. The agent loop and the
-# tool wrappers (``@function``, Agent methods) bind them around a call, so
-# a tool body can correlate what it emits with the block drawn for its call
-# (``task`` anchors its spawn card on the right timeline row). The raw id is
-# the provider's wire ``tool_call_id``, which a provider may reuse in a later
-# turn; the dispatcher also binds the qualified occurrence for DAG identity.
-# ``_tool_call_identity_consumed`` says a wrapper already took the identity
-# for its own node, so a nested call does not reuse it.
-_current_tool_call_id: ContextVar[Optional[str]] = ContextVar(
-    "_current_tool_call_id", default=None,
-)
-_current_tool_call_occurrence_id: ContextVar[Optional[str]] = ContextVar(
-    "_current_tool_call_occurrence_id", default=None,
-)
-_tool_call_identity_consumed: ContextVar[bool] = ContextVar(
-    "_tool_call_identity_consumed", default=False,
+# The provider tool call running in this context is bound by the host side of
+# a call, below the call core; these are the same ContextVar objects.
+from openprogram.runtime.tool_calls.identity import (  # noqa: E402
+    _current_tool_call_id,
+    _current_tool_call_occurrence_id,
+    _inside_tool_call_id,
+    _tool_call_identity_consumed,
 )
 
 # Self-recursion safety net. The primary guard against an agentic
@@ -226,10 +217,10 @@ def create_pending_call_node(
 
     ``caller`` / ``forced_predecessor`` default to the ambient ContextVars
     (``_call_id`` / ``_forced_predecessor``) so the wrapper needs no extra
-    args; the parent path passes them explicitly. ``store`` (a
-    SessionNodeWriter) is only needed to resolve the current head when this is
-    a top-level call with no forced predecessor — pass the parent's shim, or
-    let it default to the ambient ``_store``.
+    args; the parent path passes them explicitly. ``store`` (a NodeStore) is
+    only needed to resolve the current head when this is a top-level call
+    with no forced predecessor — pass the parent's, or let it default to the
+    ambient ``_store``.
 
     Returns the constructed ``Call`` (unappended), or ``None`` when
     ``expose='hidden'``.
@@ -237,7 +228,7 @@ def create_pending_call_node(
     if expose == "hidden":
         return None
 
-    from openprogram.state.store.session.nodes import Call, ROLE_CODE
+    from openprogram.state.store.session.nodes import Call, MODEL_CALL, ROLE_CODE, WITHIN_CALL
 
     if store is None:
         from openprogram.state.store import _store
@@ -258,13 +249,20 @@ def create_pending_call_node(
         "status": "running",
     }
     meta["task_id"] = execution_task_id()
-    active_tool_call_id = current_tool_call_id()
     active_occurrence_id = current_tool_call_occurrence_id()
-    if active_occurrence_id:
-        # Lets recovery and stream projections identify the same node even
-        # when the wrapper is entered after the provider event was emitted.
-        meta["tool_call_id"] = active_tool_call_id
+    inside = _inside_tool_call_id.get() or (
+        _answered_without_it(store, caller, current_tool_call_id()) if active_occurrence_id else None)
+    if inside:
+        meta[WITHIN_CALL] = inside
+    elif active_occurrence_id:
+        # This node is the record of a call a model made. Whoever runs the
+        # call adds what the model sent and, once it has a result, what it
+        # read (``nodes.call_as_read``). The ids let recovery and stream
+        # projections find the node even when the wrapper is entered after
+        # the provider event was emitted.
+        meta["tool_call_id"] = current_tool_call_id()
         meta["tool_call_occurrence_id"] = active_occurrence_id
+        meta[MODEL_CALL] = {}
     if retry_of:
         meta["retry_of"] = retry_of
     if render_range:
@@ -297,15 +295,11 @@ def create_pending_call_node(
                 if forced_predecessor:
                     meta["predecessor"] = forced_predecessor
             elif store is not None:
-                pair = store.store._open(store.session_id)
-                if pair is not None:
-                    _session_log, _idx = pair
-                    head = _idx.head_id
-                    # Fresh session (no head yet) → anchor at ROOT
-                    # explicitly, matching the chat convention, so the
-                    # first run and any retry of it group as fork
-                    # siblings instead of seq-stitched serial turns.
-                    meta["predecessor"] = head or "ROOT"
+                # Fresh session (no head yet) → anchor at ROOT explicitly,
+                # matching the chat convention, so the first run and any
+                # retry of it group as fork siblings instead of
+                # seq-stitched serial turns.
+                meta["predecessor"] = store.head_id() or "ROOT"
         except Exception:
             # Without a predecessor the run renders as a detached root, but the
             # call itself still runs.
@@ -324,6 +318,54 @@ def create_pending_call_node(
         caller=caller,
         metadata=meta,
     )
+
+
+def _answered_without_it(store, caller: str, tool_call_id: str) -> Optional[str]:
+    """``tool_call_id`` when the call has its record already, else None.
+
+    A stop can come while the process of a Program is still starting. The
+    call then has its answer, recorded by whoever ran it, and what the
+    Program still writes happened in that call.
+    """
+    from openprogram.state.store.session.nodes import MODEL_CALL, call_as_read
+
+    if store is None or not caller or not tool_call_id:
+        return None
+    for node in store.load(frozen=False).nodes.values():
+        metadata = node.metadata or {}
+        if (node.caller == caller and metadata.get("tool_call_id") == tool_call_id
+                and MODEL_CALL not in metadata and call_as_read(node) is not None):
+            return tool_call_id
+    return None
+
+
+def _at_work(held, node):
+    """What changes on a record the session already holds when its call starts.
+
+    ``held`` is the record as it is, ``node`` the one the call would add. A
+    call that goes on after a pause or a crash reads as running again. The
+    loop of an Agent may have put a call on record before the tool started,
+    with what the model sent: the record then becomes the tool's own, and
+    that stands beside it. A call the model has its answer of stays as it is.
+    """
+    from openprogram.state.store.session.nodes import MODEL_CALL, call_as_read, model_side
+
+    recorded, own = held.metadata or {}, node.metadata
+    change: dict = {}
+    metadata: dict = {}
+    if recorded.get("status") in {"paused", "interrupted"}:
+        change["output"] = None
+        metadata = {
+            "status": "running", "resumed_at": time.time(),
+            "error": None, "interrupted_at": None, "finished_at": None, "duration_seconds": None,
+        }
+    if MODEL_CALL in own and MODEL_CALL not in recorded and call_as_read(held) is None:
+        change.update(name=node.name, input=node.input)
+        metadata = {
+            **{key: value for key, value in own.items() if key == "expose" or key not in recorded},
+            **metadata, **model_side(held, name=held.name, input=held.input),
+        }
+    return {**change, "metadata": metadata} if metadata else None
 
 
 def _append_function_call_entry(
@@ -351,11 +393,17 @@ def _append_function_call_entry(
     ``pending_id``, threaded in via ``_forced_node_id``), the underlying
     ``store.append`` is idempotent on id — this call becomes a no-op and
     does not re-stamp head / predecessor.
+
+    A Program that keeps its steps goes on under the record it had before
+    the pause or the crash. The record is opened again (``_at_work``): it
+    reads as running while the Program works, and the end the Program writes
+    is the one it keeps (``_update_function_call_exit`` overwrites no ended
+    record).
     """
     if expose == "hidden":
         return
 
-    from openprogram.state.store import _store
+    from openprogram.state.store import NodeStore, _store
     store = _store.get()
     if store is None:
         return
@@ -383,7 +431,10 @@ def _append_function_call_entry(
         if structural:
             node.metadata["structural"] = True
         try:
-            store.append(node)
+            if isinstance(store, NodeStore) and store.has_node(pending_id):
+                store.merge(pending_id, lambda held: _at_work(held, node))
+            else:
+                store.append(node)
         except Exception as exc:
             # DAG persistence failure must never break the user's function call.
             _log.warning(

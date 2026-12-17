@@ -272,3 +272,16 @@ def test_a_windows_rename_reads_its_error_code_and_retries(layout, monkeypatch):
     pointers._replace(source, layout.root / "moved")
     assert (layout.root / "moved").read_text() == "x" and not source.exists()
     assert state["calls"] == 3 and state["flags"] == 0x1 | 0x8, "replace existing, write through"
+
+
+def test_a_repair_leaves_a_pointer_another_process_already_repaired(layout):
+    _seed(layout)
+    pointers._restore(layout, pointers.Pointer(generation=9, version="older", base=BASE))
+    assert pointers.read(layout).version == "v1"
+
+
+def test_a_damaged_pointer_without_a_tool_to_rebuild_it_is_reported(layout):
+    _seed(layout)
+    layout.pointer.write_bytes(b"\x00\x00")
+    with pytest.raises(pointers.PointerError, match="no tool"):
+        pointers.read_or_recover(layout)

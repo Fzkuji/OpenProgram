@@ -37,6 +37,13 @@ test("Review opens to the right of an unsplit chat", () => {
   assert.deepEqual([result, repeated, again].map(opened), [1, 2, 3]);
 });
 
+test("Review is opened for a working folder, and for the project's when none is named", () => {
+  const tab = (layout) => layout.tabs.find(({ id }) => id === "r:s1:branch");
+  const library = openReviewTabLayout([], [], "s1", undefined, "unstaged", undefined, "/library");
+  const project = openReviewTabLayout(library.tabs, library.groups, "s1", undefined, "unstaged");
+  assert.deepEqual([library, project].map((layout) => [tab(layout).reviewFolder, tab(layout).reviewOpened]), [["/library", 1], [undefined, 2]]);
+});
+
 test("Review never replaces an existing two-member split", () => {
   const tabs = [
     { id: "s:s1", kind: "session", title: "Chat", sessionId: "s1" },

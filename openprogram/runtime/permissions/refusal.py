@@ -95,7 +95,7 @@ def tool_result(item: Refusal | Retry, **kwargs):
 def describe(name: str, args: Any = None) -> str:
     """A tool call in plain words: its name and what it was pointed at."""
     if isinstance(args, dict):
-        for key in ("command", "file_path", "path", "url", "action"):
+        for key in ("command", "file_path", "path", "url", "action", "program"):
             value = args.get(key)
             if isinstance(value, str) and value.strip():
                 target = " ".join(value.split())
@@ -355,6 +355,14 @@ def auto(name: str, args: Any, code: str, reason: str, *, standalone_mcp: bool =
 
 def code_scope(what: str, why: str) -> Refused:
     return Refused(Refusal("mode", "CODE_CALL_SCOPE", what, why, _SELECTOR))
+
+
+def code_cannot_ask(name: str, args: Any, *, layer: Layer, code: str, needs: str) -> Refusal:
+    """A call made by the code ``ptc_execute`` runs: approvals are settled before a
+    tool starts, so nothing can be asked once the code is running."""
+    return Refusal(layer, code, describe(name, args),
+                   f"it needs {needs}, and a call made by code cannot wait for that",
+                   f"call {name} on its own instead of from code")
 
 
 # -- sandbox -------------------------------------------------------------------

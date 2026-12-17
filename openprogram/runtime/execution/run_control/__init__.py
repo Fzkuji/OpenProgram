@@ -34,9 +34,11 @@ from openprogram.runtime.execution.run_control.errors import (
     ExecutionSpawnRefused,
 )
 from openprogram.runtime.execution.run_control.owners import (
+    close_open_records,
     mark_execution_terminal,
     owner_is_alive,
     register_execution_owner,
+    release_execution_processes,
     resume_cancel,
     retire_execution_owner,
 )
@@ -52,6 +54,7 @@ __all__ = [
     "cancel_execution_for_reason",
     "cancel_session_executions",
     "child_execution_admission",
+    "close_open_records",
     "current_token",
     "get_current_execution_id",
     "get_current_session_id",
@@ -59,6 +62,7 @@ __all__ = [
     "mark_execution_terminal",
     "owner_is_alive",
     "register_execution_owner",
+    "release_execution_processes",
     "reset_current_execution_id",
     "reset_current_session_id",
     "resume_cancel",

@@ -101,6 +101,7 @@ def test_a_good_candidate_passes_and_nothing_live_changes(built):
     assert not (layout.trials / "su_trial_good").exists()
     log = (result.evidence / "candidate.log").read_text()
     assert "trial: background services" in log
+    assert "stopping..." in log and "Traceback" not in log, log[-3000:]
     for line in ("scheduler: running", "always-on Agents: running", "subscription catalog refresh running"):
         assert line not in log
     assert SECRET not in "".join(path.read_text(errors="replace") for path in result.evidence.iterdir())

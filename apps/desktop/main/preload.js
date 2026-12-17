@@ -318,8 +318,8 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     install: () => ipcRenderer.invoke("updates:install"),
     installWhenIdle: () => ipcRenderer.invoke("updates:install-when-idle"),
     cancelScheduledInstall: () => ipcRenderer.invoke("updates:cancel-scheduled-install"),
-    setAutoApplyWhenIdle: (enabled) =>
-      ipcRenderer.invoke("updates:set-auto-apply-when-idle", Boolean(enabled)),
+    setAutoInstall: (mode) =>
+      ipcRenderer.invoke("updates:set-auto-install", String(mode)),
     openRelease: () => ipcRenderer.invoke("updates:open-release"),
     onState: (cb) => subscribe("updates:state")(cb),
   },

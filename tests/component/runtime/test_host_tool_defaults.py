@@ -268,7 +268,8 @@ def test_program_entry_and_site_bindings_grant_default_tools(
         monkeypatch.setattr(
             program_tool, "_program_entries", lambda: {"demo_prog": fake_entry_tool}
         )
-        assert program_tool.execute(program="demo_prog") == "program-ok"
+        result = asyncio.run(program_tool.execute(program="demo_prog"))
+        assert result.content[0].text == "program-ok"
         assert observed_inside_program and observed_inside_program[0] > 0
         assert _host_default_toolset.get() is None
     finally:

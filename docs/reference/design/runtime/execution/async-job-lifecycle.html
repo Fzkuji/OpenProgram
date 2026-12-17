@@ -55,7 +55,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Case</th><th scope="col">While running</th><th scope="col">Result reaches caller</th><th scope="col">Stop and failure</th></tr></thead>
 <tbody>
-<tr><th scope="row">One foreground call</th><td>Caller blocks; the attach card goes straight to its final state</td><td>Reply as the tool result</td><td>Stopping the session cancels the child and the parent turn; partial output returns</td></tr>
+<tr><th scope="row">One foreground call</th><td>Caller blocks; the attach card goes straight to its final state</td><td>Reply as the tool result</td><td>Stopping the session cancels the child and the parent turn; partial output returns. A call given up (its time is out, or the code that made it ended) cancels the child alone.</td></tr>
 <tr><th scope="row">One background call</th><td>Caller continues; a running card shows</td><td>A notice turn in one result shape; <code translate="no">read_conversation</code> reads it earlier</td><td>Cancel from the UI or <code translate="no">close_agent</code>; a stop by the person is told to the caller</td></tr>
 <tr><th scope="row">Several background calls</th><td>Pool runs up to its width; the rest stay <code translate="no">queued</code>, first in first out</td><td>Each returns separately; finishing together during a turn produces one notice</td><td>Each has its own status and error; the parent decides on partial results</td></tr>
 <tr><th scope="row">Long job, cancelled</th><td>Slot held until the worker exits</td><td>Partial output</td><td>Escalates after 30 seconds</td></tr>

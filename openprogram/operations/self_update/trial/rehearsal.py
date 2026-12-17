@@ -5,6 +5,7 @@ conversation, because after a rollback that is what it will do first.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import time
@@ -110,9 +111,10 @@ def run_turn(endpoint, session_id: str, text: str, *, seconds: float) -> str:
 
 
 def rehearse(old: TrialInstance, record: UpdateRecord, *, baseline: Mapping[str, bool],
-             session_id: str, execution_id: str | None, reply: str) -> dict:
+             session_id: str, execution_id: str | None, reply: str, doctor_advisory: bool = False) -> dict:
     """``old`` must already be serving the migrated data; ``execution_id`` is the candidate's turn."""
-    probe_instance(record, old.target(doctor_baseline=baseline), timeout=60, require_loaded=False)
+    target = replace(old.target(doctor_baseline=baseline), doctor_advisory=doctor_advisory)
+    probe_instance(record, target, timeout=60, require_loaded=False)
     endpoint = instance_endpoint(old.workspace.state_dir)
     if execution_id is None:
         raise TrialError("the candidate's turn left no execution for the old version to read")

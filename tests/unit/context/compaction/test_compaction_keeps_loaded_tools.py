@@ -27,7 +27,7 @@ from openprogram.models.providers.types import Context, Model, Tool
 from openprogram.runtime.context.compaction.carried_tools import (
     CARRIED_TOOL_NAMES, carried_tool_names, carried_tools,
 )
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.compaction.persistence import SUMMARY_NODE_NAME
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_CODE, ROLE_LLM, ROLE_USER
@@ -168,7 +168,8 @@ def test_carried_names_are_most_recently_used_first_and_cut_to_the_window():
 
     code("tool_search", details=_loads("alpha", "beta"))
     code("tool_search", details=_loads("gamma"))
-    code("alpha")  # used after gamma was loaded
+    # Used after gamma was loaded; the record is the one of the Program that alpha ran.
+    code("report", model_call={"name": "alpha", "input": "{}", "result": "ok"})
     # A nested call's load is its own run's, not the conversation's.
     g.add(Call(role=ROLE_CODE, name="tool_search", caller=g.nodes[next(reversed(g.nodes))].id,
                input={}, output="ok", metadata={"tool_call_id": "nested", "details": _loads("delta")}))

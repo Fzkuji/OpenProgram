@@ -45,6 +45,7 @@ from openprogram.runtime.events.bus import get_event_bus, make_event
 from openprogram.runtime.events.hook_protocol import HookDirective, record_hook_directive
 from openprogram.runtime.jobs.runner.shared import _broadcast_job_status
 from openprogram.runtime.jobs.types import Job, JobStatus
+from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.runner import run_ptc_code
 from openprogram.state.abac_policy import get_abac_policy_engine, reset_abac_policy_engine
 from openprogram.state.code_index import RepoCodeIndex
@@ -339,15 +340,6 @@ def test_p0_p1_ptc_denies_openprogram_secrets_read(
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(fake_home_state))
     monkeypatch.delenv("OPENPROGRAM_PTC_ISOLATION", raising=False)
 
-    class _DummyBroker:
-        ops_used = 0
-
-        async def call(self, _n, _a):
-            return {}
-
-        async def call_batch(self, _c):
-            return []
-
     work = tmp_path / "ptc_work"
     work.mkdir()
     code = (
@@ -358,7 +350,7 @@ def test_p0_p1_ptc_denies_openprogram_secrets_read(
         "    secret_blocked = True\n"
         "return {'secret_blocked': secret_blocked}\n"
     )
-    res = asyncio.run(run_ptc_code(code, broker=_DummyBroker(), cwd=str(work)))
+    res = asyncio.run(run_ptc_code(code, broker=PTCToolBroker({}), cwd=str(work)))
     assert res.ok is True, res.stderr or res.error
     assert res.isolation_mode == "os_sandbox"
     assert res.return_value["secret_blocked"] is True

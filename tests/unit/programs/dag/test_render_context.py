@@ -1,4 +1,4 @@
-"""context.session_dag.nodes.render_context — pure-function helper that picks the
+"""``visibility.render_context`` — the pure function that picks the
 ids that should go into the next LLM call's ``reads``.
 
 Tests build small graphs manually and assert the algorithm's behavior
@@ -7,9 +7,10 @@ under various frame / expose / render_range configurations.
 
 from __future__ import annotations
 
+import pytest
 
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_USER, ROLE_LLM, ROLE_CODE
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 
 
 def _spine_tip(g: Graph) -> str | None:
@@ -194,6 +195,50 @@ def test_io_only_suppresses_its_own_internals():
     assert a_llm.id not in reads       # a is io → hide a's internals
     assert b.id in reads
     assert b_llm.id in reads           # b is full → keep b's internals
+
+
+def test_an_io_function_hides_all_that_happened_inside_it():
+    """Also a function it called and what that one asked: the caller has its result."""
+    g = Graph()
+    u = _user(g, "q")
+    outer = _code(g, "outer", expose="io")
+    inner = _code(g, "inner", expose="full", caller=outer.id)
+    _llm(g, "asked by inner", caller=inner.id)
+    _code(g, "below inner", expose="full", caller=inner.id)
+    after = _llm(g, "after")
+
+    assert render_context(g) == [u.id, outer.id, after.id]
+
+
+def test_what_ran_inside_a_call_of_the_model_is_hidden_whatever_it_exposes():
+    """An Agent a tool asked, a Program that code ran: the model read the call's result."""
+    g = Graph()
+    u = _user(g, "q")
+    reply = _llm(g, "reply")
+    call = _code(g, "lookup", caller=reply.id)
+    call.metadata["tool_call_id"] = "c1"
+    asked = _code(g, "Agent", expose="full", caller=reply.id)
+    asked.metadata["within_tool_call_id"] = "c1"
+    _llm(g, "asked inside", caller=asked.id)
+
+    assert render_context(g) == [u.id, reply.id, call.id]
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["called by the model", "run inside a call"])
+def test_a_function_at_work_sees_its_own_progress(marked):
+    """It is nobody's result yet, so what it did so far is not hidden from itself."""
+    g = Graph()
+    u = _user(g, "q")
+    reply = _llm(g, "reply")
+    entry = _code(g, "outer", expose="io", caller=reply.id)
+    if marked:
+        entry.metadata["within_tool_call_id"] = "c1"
+    done = _code(g, "done", expose="io", caller=entry.id)
+    _llm(g, "asked by done", caller=done.id)
+    helper = _code(g, "helper", expose="full", caller=entry.id)
+    asked = _llm(g, "asked by helper", caller=helper.id)
+
+    assert render_context(g, frame_entry_seq=entry.seq) == [u.id, reply.id, entry.id, done.id, helper.id, asked.id]
 
 
 # head_seq + frame combo

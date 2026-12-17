@@ -211,6 +211,11 @@ def rebuild_pointer(root: Path) -> int:
         "base": str(newest["base"]), "writer": "bootstrap",
     }
     with _Lock(root):
+        try:
+            read_pointer(root)
+            return 0  # Another process repaired it meanwhile.
+        except (OSError, UnicodeDecodeError, VersionsError):
+            pass
         _write_durably(root / "current", render_pointer(values).encode("ascii"))
     # The launcher runs this too, and its stdout may be a protocol stream.
     print(f"rebuilt the pointer: {newest['id']}", file=sys.stderr)

@@ -57,7 +57,8 @@ from openprogram.operations.self_update.official import publish, signing  # noqa
 from openprogram.operations.self_update.official import shell as shells  # noqa: E402
 from openprogram.operations.self_update.official.repository import ReleaseError, current_platform  # noqa: E402
 from openprogram.operations.self_update.versions import build as builder  # noqa: E402
-from openprogram.operations.self_update.versions import store  # noqa: E402
+from openprogram.operations.self_update.versions import retention, store  # noqa: E402
+from openprogram.operations.self_update.versions.removal import remove_tree  # noqa: E402
 from openprogram.host._platform import runtime_layout as paths  # noqa: E402
 
 OWNER, REPO = "Fzkuji", "OpenProgram"
@@ -156,6 +157,11 @@ def _frontend(commit: str) -> Path:
         for entry in layout.bases.iterdir():
             if entry.name != found["base"]:
                 shutil.rmtree(entry, ignore_errors=True)
+        for entry in layout.frontends.iterdir():
+            if entry.name != f"{found['frontend_sha']}.zip":
+                entry.unlink(missing_ok=True)
+        for name in retention.idle_toolchain(layout):
+            remove_tree(layout.toolchain / name)
     site = paths.site_packages(layout.version(str(found["id"])), str(found["base"]))
     return paths.frontend_bundle(site)
 

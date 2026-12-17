@@ -86,9 +86,9 @@ class Discovery:
             return {"channel": "", "latest_version": "", "announce": False}
         return {"channel": self.channel, "latest_version": self.latest_version, "announce": self.published.announce}
 
-    def hold(self) -> dict:
+    def hold(self, *, rescue: bool = False) -> dict:
         """The marks of an update prepared from this discovery and held for a restart."""
-        return {"held": True, "target": self.target, **self.about()}
+        return {"held": True, "target": self.target, **self.about(), **({"rescue": True} if rescue else {})}
 
 
 def _runtime_layout(layout: Layout | None) -> Layout:
@@ -162,7 +162,7 @@ def update(
     *, layout: Layout | None = None, transport: Transport | None = None, platform: str | None = None,
     trusted_keys: Iterable[str] | None = None, say: Callable[[str], None] | None = None,
     on_progress: Callable[[str, int, int], None] | None = None,
-    found: Discovery | None = None, hold: bool = False,
+    found: Discovery | None = None, hold: bool = False, rescue: bool = False,
     apply: Callable[[Plan, dict | None], replay.ReplayResult] | None = None,
 ) -> replay.ReplayResult:
     """Bring this installation to the published update, if it is behind.
@@ -218,7 +218,7 @@ def update(
         apply = lambda planned, marks: apply_plan(planned, hold=marks, on_progress=on_progress)  # noqa: E731
     if hold:
         with preparing_for_restart():
-            result = apply(plan, found.hold())
+            result = apply(plan, found.hold(rescue=rescue))
     else:
         result = apply(plan, None)
     if result.outcome in (replay.ACTIVATED, replay.UP_TO_DATE, "prepared"):

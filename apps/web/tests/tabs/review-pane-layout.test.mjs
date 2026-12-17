@@ -238,7 +238,8 @@ async function answer(view, request, data) {
 }
 const scopeAnswer = (request, extra) => ({
   session_id: request.payload.session_id, assistant_msg_id: request.payload.assistant_msg_id,
-  scope: request.payload.scope, category: request.payload.category, query: request.payload.query, sort: request.payload.sort,
+  scope: request.payload.scope, folder: request.payload.folder ?? "",
+  category: request.payload.category, query: request.payload.query, sort: request.payload.sort,
   ...extra,
 });
 const FILES = [
@@ -260,7 +261,7 @@ test("Review asks for the turn's first page of up to 100 files, without a snapsh
   const [request] = sentOf("review_scope");
   assert.equal(request.responseType, "review_scope_result");
   assert.deepEqual(request.payload, {
-    session_id: sessionId, assistant_msg_id: "assistant-1", scope: "turn",
+    session_id: sessionId, assistant_msg_id: "assistant-1", scope: "turn", folder: undefined,
     category: "All", query: "", sort: "path", cursor: null, limit: 100,
   });
   // The matcher accepts only this scope's answer.
@@ -343,13 +344,15 @@ test("A scope request with no reply, or whose listing ran out of time, says noth
 });
 
 test("A scope that cannot be listed says why instead of No changes", async () => {
-  for (const [reason, said] of [
+  for (const [reason, said, initialFolder] of [
     ["no_folder", "This chat has no project folder on this computer"],
     ["no_repository", "This project is not a Git repository"],
+    ["no_folder", "This chat does not have this folder on this computer", "/work/library"],
+    ["no_repository", "This folder is not a Git repository", "/work/library"],
     ["too_many_changes", "Too many changes to show"],
     ["git_refused", "Git cannot read this repository"],
   ]) {
-    const { view } = await mountPane({ initialScope: "unstaged" });
+    const { view } = await mountPane({ initialScope: "unstaged", initialFolder });
     const [scope] = sentOf("review_scope");
     await answer(view, scope, scopeAnswer(scope, { status: "unavailable", reason, error: "fatal: ...", files: [], file_count: 0 }));
     assert.equal(view.container.querySelector("aside").textContent, said);
@@ -371,8 +374,8 @@ const button = (view, label) => [...view.container.querySelectorAll("button")]
   .find((element) => element.getAttribute("aria-label") === label || element.textContent.trim() === label);
 const DIFF = "--- a/a.ts [index-to-worktree]\n+++ b/a.ts [index-to-worktree]\n@@ -1,2 +1,2 @@\n keep\n-old\n+new";
 
-async function readyPane(scopeName, extra = {}, diffAnswer = { diff: DIFF, diff_state: "available", line_count: 4 }) {
-  const mounted = await mountPane({ initialScope: scopeName });
+async function readyPane(scopeName, extra = {}, diffAnswer = { diff: DIFF, diff_state: "available", line_count: 4 }, props = {}) {
+  const mounted = await mountPane({ initialScope: scopeName, ...props });
   const [scope] = sentOf("review_scope");
   assert.equal(scope.payload.scope, scopeName);
   await answer(mounted.view, scope, scopeAnswer(scope, {
@@ -564,6 +567,81 @@ test("Line comments stay pinned under their line and go out together", async () 
   }]);
   assert.deepEqual(useReviewNotes.getState().comments[sessionId], []);
   assert.equal(view.container.querySelector("[data-note=comment]"), null);
+  await view.unmount();
+});
+
+// The same file name in the project and in a working folder of the chat.
+const LIBRARY = "/work/library";
+const IN_LIBRARY = { files: [{ path: `${LIBRARY}/a.ts`, rel: "a.ts", op: "modify", added: 1, removed: 1 }], file_count: 1 };
+
+test("Opened for a working folder, Unstaged and Staged are that folder's and say so; This turn and Branch stay the chat's", async () => {
+  const { view } = await readyPane("unstaged", { staging: true, ...IN_LIBRARY }, undefined, { initialFolder: LIBRARY });
+  const title = () => button(view, "Review scope").textContent;
+  const [scope] = sentOf("review_scope");
+  const [diff] = sentOf("review_file_diff");
+  for (const request of [scope, diff]) {
+    const reply = { ...request.payload };
+    assert.deepEqual([request.payload.folder, request.match(reply), request.match({ ...reply, folder: "" })], [LIBRARY, true, false]);
+  }
+  assert.match(title(), /^Unstaged.*library/);
+  assert.equal(button(view, "Review scope").querySelector("[data-tip]").dataset.tip, LIBRARY);
+  for (const [label, action] of [
+    ["Stage", "review_stage"], ["Stage file", "review_stage"], ["Revert", "review_revert_hunk"], ["Review with agent", "review_agent"],
+  ]) {
+    await view.act(async () => button(view, label).click());
+    const request = sentOf(action).at(-1);
+    assert.deepEqual([request.payload.folder, request.payload.path], [LIBRARY, action === "review_agent" ? undefined : `${LIBRARY}/a.ts`], label);
+    await answer(view, request, { status: "blocked" });
+  }
+  for (const [label, folder] of [["This turn", undefined], ["Staged", LIBRARY], ["Branch", undefined], ["Unstaged", LIBRARY]]) {
+    await view.act(async () => button(view, label).click());
+    assert.equal(sentOf("review_scope").at(-1).payload.folder, folder, label);
+    assert.equal(title().includes("library"), Boolean(folder), label);
+  }
+  await view.unmount();
+});
+
+test("Notes on a working folder's file name it by its full path and are not shown on the project's file of that name", async () => {
+  const { view, sessionId } = await readyPane("unstaged", IN_LIBRARY, undefined, { initialFolder: LIBRARY });
+  const notes = () => [...view.container.querySelectorAll("[data-note]")].map((card) => card.textContent);
+  const review = async (body) => {
+    await view.act(async () => button(view, "Review with agent").click());
+    await answer(view, sentOf("review_agent").at(-1), { status: "ready", findings: [{ path: "a.ts", line: 2, severity: "low", body }] });
+  };
+  let opened = 1;
+  const open = async (initialFolder, listed) => {
+    const before = sentOf("review_scope").length;
+    await view.rerender(createElement(ReviewTabPane, {
+      sessionId, assistantMsgId: "assistant-1", initialScope: "unstaged", initialFolder, opened: opened += 1,
+    }));
+    await settle(view);
+    assert.equal(sentOf("review_scope").length, before + 1, "one listing");
+    const scope = sentOf("review_scope").at(-1);
+    assert.equal(scope.payload.folder, initialFolder);
+    await answer(view, scope, scopeAnswer(scope, { status: "ready", snapshot_id: `snap-${opened}`, source: "git", ...listed }));
+    const diff = sentOf("review_file_diff").at(-1);
+    await answer(view, diff, { ...diff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
+  };
+  await review("In the library.");
+  const line = [...view.container.querySelectorAll("main div")].filter((element) => element.textContent.endsWith("new")).at(-1);
+  await view.act(() => line.dispatchEvent(new Event("mouseover", { bubbles: true })));
+  await view.act(async () => button(view, "Comment on this line").click());
+  const input = view.container.querySelector("textarea");
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "Why new?");
+  await view.act(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+  await view.act(() => input.closest("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(notes().length, 2);
+
+  await open(undefined, { files: FILES, file_count: 2 });
+  assert.deepEqual(notes(), [], "the project's a.ts has none");
+  await review("In the project.");
+  await open(LIBRARY, IN_LIBRARY);
+  assert.deepEqual(notes().map((note) => note.match(/In the \w+\.|Why new\?/)[0]).sort(), ["In the library.", "Why new?"]);
+
+  globalThis.__sentMessages = [];
+  await view.act(async () => button(view, "Fix").click());
+  await view.act(async () => button(view, "Send to agent").click());
+  assert.deepEqual(globalThis.__sentMessages.map(({ text }) => text.match(/`[^`]+` line \d+/)[0]), Array(2).fill("`/work/library/a.ts` line 2"));
   await view.unmount();
 });
 

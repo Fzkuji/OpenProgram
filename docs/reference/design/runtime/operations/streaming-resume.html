@@ -46,18 +46,19 @@
 <p class="note">Rows and live trees arrive as numbered <code translate="no">transcript_update</code> changes: a function run's tree as a <code translate="no">row_patch</code>, a model-issued call's tree in its reply's <code translate="no">callRoots</code>. A reloaded tab reads first and then follows the updates; a missed update or a text frame past the row's text makes it read once more.</p>
 
 <h2 id="worker-restart">Worker restart</h2>
-<p>A new worker has nothing running, so startup reconciles sessions on a background thread, archived ones included: those written since the last finished pass, and those that pass left open (<a href="../reliability/worker-memory.html#restart">the restart pass</a>). There is no age threshold.</p>
+<p>A new worker has nothing running, so startup reconciles sessions on a background thread, archived ones included: those written since the last finished pass, and those that pass left open (<a href="../reliability/worker-memory.html#restart">the restart pass</a>). Turns go on while it reads, so it only touches nodes opened before this worker started.</p>
 <table class="grid">
 <thead><tr><th scope="col">Node</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">running</code></th><td class="deny">Becomes <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>, from before the start</th><td class="deny">Becomes <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>, opened or taken up again since</th><td class="run">Left alone</td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>, owner dead</th><td class="deny">Becomes <code translate="no">cancelled</code></td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>, owner alive</th><td class="run">Cancellation resumes</td></tr>
 <tr><th scope="row">Has an open durable wait</th><td class="run">Stays resumable</td></tr>
 <tr><th scope="row">Execution still active</th><td class="run">Left to the execution</td></tr>
 </tbody>
 </table>
-<p class="note">Continuing an execution after a restart is the job of <code translate="no">openprogram/runtime/execution/recovery/restart.py</code>, within <code translate="no">execution.auto_resume_window_seconds</code>.</p>
+<p class="note">Continuing an execution after a restart is the job of <code translate="no">openprogram/runtime/execution/recovery/restart.py</code>, within <code translate="no">execution.auto_resume_window_seconds</code>. A <a href="../../../api/agent.html#durable-steps-and-code-selection">Program that keeps its steps</a> and goes on reads <code translate="no">running</code> again, in the node it had, and then shows its own end.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
 <table class="stack fixed">

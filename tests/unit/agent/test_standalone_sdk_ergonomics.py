@@ -244,7 +244,7 @@ def test_callable_tool_schema_nullability_literal_and_injected_params(monkeypatc
     assert props["opt_pipe"] == {"type": ["string", "null"]}
     assert props["multi"] == {"oneOf": [{"type": "string"}, {"type": "integer"}, {"type": "null"}]}
     assert props["mode"] == {"enum": ["fast", "accurate"]}
-    assert props["opt_lit"] == {"enum": ["a", "b", None]}
+    assert props["opt_lit"] == {"anyOf": [{"enum": ["a", "b"], "type": "string"}, {"type": "null"}]}
     assert props["note"] == {"type": ["string", "null"]}
     assert props["count"] == {"type": "integer"}
     assert "signal" not in props

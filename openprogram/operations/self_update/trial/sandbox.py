@@ -227,15 +227,21 @@ def record_isolation(evidence: Path) -> None:
     (evidence / "isolation.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def wrap_command(policy: TrialPolicy, argv: Sequence[str], *, profile_path: Path, python: str | None = None) -> list[str]:
-    """``argv`` as it runs under ``policy`` on this platform."""
+def wrap_command(policy: TrialPolicy, argv: Sequence[str], *, profile_path: Path, python: str | None = None,
+                 serves_worker: bool = False) -> list[str]:
+    """``argv`` as it runs under ``policy`` on this platform.
+
+    ``serves_worker`` names the one command the controller connects to. Others
+    run beside it in namespaces of their own, so they must leave its socket alone.
+    """
     if isolation_level() != "sandbox":
         return list(argv)
     if sys.platform == "darwin":
         profile_path.write_text(trial_profile(policy), encoding="utf-8")
         return ["/usr/bin/sandbox-exec", "-f", str(profile_path), *argv]
     relay = [python or sys.executable, "-I", "-B", str(install_relay(policy.directory)),
-             str(relay_directory(policy.directory)), str(policy.worker_port), str(policy.model_port), "--"]
+             str(relay_directory(policy.directory)), str(policy.worker_port if serves_worker else 0),
+             str(policy.model_port), "--"]
     return _bubblewrap_command(policy, argv, relay)
 
 
@@ -282,14 +288,15 @@ def unix(path):
     return connect
 
 directory, worker, model, _, *command = sys.argv[1:]
-inbound = socket.socket(socket.AF_UNIX)
-inbound.bind(os.path.join(directory, "worker.sock"))
-inbound.listen(64)
+if int(worker):
+    inbound = socket.socket(socket.AF_UNIX)
+    inbound.bind(os.path.join(directory, "worker.sock"))
+    inbound.listen(64)
+    threading.Thread(target=accept, args=(inbound, tcp(int(worker))), daemon=True).start()
 outbound = socket.socket()
 outbound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 outbound.bind(("127.0.0.1", int(model)))
 outbound.listen(64)
-threading.Thread(target=accept, args=(inbound, tcp(int(worker))), daemon=True).start()
 threading.Thread(target=accept, args=(outbound, unix(os.path.join(directory, "model.sock"))), daemon=True).start()
 raise SystemExit(subprocess.call(command))
 '''

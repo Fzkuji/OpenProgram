@@ -108,6 +108,7 @@ def run_agent_turn(agent, request, *, context=None, on_event=None, cancel_event=
                    execution_context=None):
     """Run one persistent session turn for ``agent``."""
     request = prepare_turn_request(agent, request)
+    cancel_event = threading.Event() if cancel_event is None else cancel_event
     with turn_scope(agent, request, context):
         return copy_context().run(engine_link.run_turn, request, on_event=on_event,
                                   cancel_event=cancel_event,
@@ -125,6 +126,7 @@ def resume_agent_turn(agent, continuation, *, context=None, on_event=None,
         else:
             continuation = copy(continuation)
             continuation.request = request
+    cancel_event = threading.Event() if cancel_event is None else cancel_event
     with turn_scope(agent, request, context):
         return copy_context().run(engine_link.resume_turn, continuation, on_event=on_event,
                                   cancel_event=cancel_event,

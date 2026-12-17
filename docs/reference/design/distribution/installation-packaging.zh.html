@@ -1,7 +1,7 @@
 <title>安装、打包、发布与升级</title>
 <meta name="description" content="谁用什么方式安装 OpenProgram，每个发行版包含什么，以及如何校验、升级和卸载。">
 <h1>安装、打包、发布与升级</h1>
-<p><strong>正式版本</strong>：v1.14.0 是这棵代码树构建的版本，也是最新打了标签的版本。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
+<p><strong>正式版本</strong>：v1.15.6 是这棵代码树构建的版本，也是最新打了标签的版本。每个平台和架构一份完整产品运行时。App 是<a href="#thin-shell">薄壳</a>加 seed；未签名的 macOS App 保持完整布局。CLI 只多启动器。检查、下载和平台交接见<a href="automatic-updates.zh.html">自动更新</a>。</p>
 
 <h2>谁拿到什么</h2>
 <table class="stack">
@@ -58,7 +58,7 @@
 <tr><th scope="row">更新之后</th><td>每组留一份安装记录：固定的版本、需要的共用组、借用的运行时版本。新版本改了固定版本，或运行时不再带它借用的包，这组就算过期、不再加载；服务器启动 30 秒后，过期的已装功能自动重新下载，在功能页显示为更新中；开始之前按钮写“更新”而不是“下载”</td></tr>
 <tr><th scope="row">其他下载</th><td>旧构建的 Office 包（约 900 MB）也算过期，新包装好后删掉；只有旧版 Playwright 能启动的 Chromium 也一样（由 Playwright 删掉）</td></tr>
 <tr><th scope="row">留下的部分</th><td>在 macOS arm64 上量的解包大小：Node 108 MB（Playwright 的驱动、Ink 终端界面、npx 启动的 MCP 服务器）、uv 46 MB（从源码构建版本）、Git 40 MB（macOS 上不弹命令行工具安装框；Windows 上 Git Bash 是智能体的 shell）、Python 和它的包约 200 MB。这些平时都会用到，所以都不做成下载</td></tr>
-<tr><th scope="row">Tailscale 边车</th><td>留在安装包里。它只在<strong>随处访问</strong>时运行，但解压 21 MB、压缩后 6.6 MB（zstd -19），不到 765 MB DMG 的 1%。移出它要改基础层编号、密封版本、更新对象和从源码构建四处，都列着它，只为这 1%</td></tr>
+<tr><th scope="row">Tailscale 边车</th><td>留在安装包里。它只在<strong>随处访问</strong>时运行，但解压 21 MB、压缩后 6.6 MB（zstd -19），不到 765 MB DMG 的 1%。移出它要改基础层编号、App 带来的版本、更新对象和从源码构建四处，都列着它，只为这 1%</td></tr>
 <tr><th scope="row">代码历史</th><td><code translate="no">repo.bundle</code> 只带发布的那一个提交（浅历史），约 87 MB；带全部历史时约 200 MB。安装时建空的裸仓库、写 <code translate="no">shallow</code>、再从 bundle 取回。改代码、提交、备份、撤销都只需要这个提交之后的历史</td></tr>
 <tr><th scope="row">可变数据</th><td><code translate="no">~/.openprogram</code>：配置、会话、缓存、用户添加的 Program。运行时保持只读</td></tr>
 <tr><th scope="row">开发覆盖层</th><td>可编辑源码、调试、本地 Web 和 Ink 构建、测试、显式配置的感知、OCR 或 Browser 后端。绝不是产品依赖，基础能力清单仍须通过</td></tr>

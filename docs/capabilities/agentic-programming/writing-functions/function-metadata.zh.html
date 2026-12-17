@@ -46,7 +46,7 @@ review_essay = _example_agent.review_essay</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">默认</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">expose</code></th><td>普通方法 <code translate="no">"full"</code>；显式工具 <code translate="no">"io"</code>（名称、输入、输出，内部 <code translate="no">llm()</code> 调用隐藏）</td></tr>
+<tr><th scope="row"><code translate="no">expose</code></th><td>普通方法 <code translate="no">"full"</code>；显式工具 <code translate="no">"io"</code>（名称、输入、输出，内部发生的都不显示）</td></tr>
 <tr><th scope="row"><code translate="no">render_range.callers</code></th><td><code translate="no">None</code>：本帧之前的节点不限。<code translate="no">0</code> 隔绝全部先前上下文。<code translate="no">N</code>：最近 N 个。</td></tr>
 <tr><th scope="row"><code translate="no">render_range.subcalls</code></th><td><code translate="no">-1</code>：本帧看到自己的全部进展。子调用内部由子调用的 <code translate="no">expose</code> 隐藏。<code translate="no">N</code> 用于限制长循环的提示词大小；<code translate="no">0</code> 隔绝本帧节点。</td></tr>
 <tr><th scope="row">顶层聊天回合</th><td><code translate="no">frame_entry_seq=-1</code>：所有节点都在帧内，与其他帧同一路径</td></tr>

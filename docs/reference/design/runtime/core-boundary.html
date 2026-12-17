@@ -1,0 +1,226 @@
+<title>Core boundary</title>
+<meta name="description" content="Which parts of the Agent runtime are fixed, which can be replaced on top of them, and the interfaces between the two.">
+<meta name="covers" content="openprogram/runtime/tool_calls/ openprogram/runtime/ptc/ openprogram/state/store/session/node_store.py openprogram/state/store/session/reading/visibility.py">
+<h1>Core boundary</h1>
+
+<p>Agent and Context, the session record, and what a tool call has to pass are fixed: changing one changes a contract. What decides how a turn runs sits on top and reaches them through named interfaces, so rewriting it can neither leave out a check nor break a stored session.</p>
+
+<h2 id="fixed">Fixed</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Part</th><th scope="col">Promise</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="agent/unified-agent.html">Agent and Context</a></th><td>Configured calls, history selection, cancellation. <code translate="no">from openprogram import Agent, Context</code> loads no loop, no context engine and no control plane.</td></tr>
+<tr><th scope="row"><a href="dag/overview.html">Session record</a></th><td>Append-only nodes (<code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>) joined by <code translate="no">predecessor</code> and <code translate="no">caller</code>: <code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
+<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>The only way Agent and Context read and write a session: <code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
+<tr><th scope="row"><a href="#record">Visibility</a></th><td>Which nodes a call can see: <code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
+<tr><th scope="row"><a href="#tool-call">Tool call</a></th><td>Hooks, limits, approval and screening around every call: <code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
+</tbody>
+</table>
+
+<h2 id="replaceable">Replaceable</h2>
+<table class="stack">
+<thead><tr><th scope="col">Part</th><th scope="col">Interface</th><th scope="col">Chosen by</th></tr></thead>
+<tbody>
+<tr><th scope="row">Context engine</th><td><code translate="no">ContextEngine</code> in <code translate="no">openprogram/runtime/context/engine.py</code>: <code translate="no">prepare</code>, <code translate="no">should_auto_compact</code>, <code translate="no">compact</code>, <code translate="no">after_turn</code></td><td><code translate="no">context.engine</code> in the configuration file</td></tr>
+<tr><th scope="row">Outside Agent</th><td><code translate="no">HarnessEngine.run_turn</code> in <code translate="no">openprogram/runtime/harnesses/__init__.py</code></td><td>The conversation's model provider (<code translate="no">codex-harness</code>, <code translate="no">claude-code-harness</code> and others)</td></tr>
+<tr><th scope="row">Model</th><td>The events of a provider stream</td><td>The model setting, <code translate="no">stream_fn</code>, or <code translate="no">Runtime(call=fn)</code></td></tr>
+<tr><th scope="row">Tools and Programs</th><td><code translate="no">AgentTool</code>: name, schema, <code translate="no">execute</code></td><td>The tools of the Agent</td></tr>
+<tr><th scope="row">Agent loop</th><td><code translate="no">GuardedToolCall</code> below it, the <a href="#loop-contract">behaviour a loop keeps</a> above it</td><td>One implementation; see <a href="#implementation-status">Implementation status</a></td></tr>
+</tbody>
+</table>
+<p class="note">The import direction behind this is the <a href="../repository/structure.html#layers">layer order</a>. Agent asks for what only the engine above it has through <code translate="no">EngineLink</code> (<a href="README.html#dependency-direction">Dependency direction</a>).</p>
+
+<h2 id="record">The record</h2>
+<table class="stack">
+<thead><tr><th scope="col">Question</th><th scope="col">Answered by</th><th scope="col">Can differ between engines</th></tr></thead>
+<tbody>
+<tr><th scope="row">What happened?</th><td>Nodes and edges in the session log</td><td>No</td></tr>
+<tr><th scope="row">What can this call see?</th><td><code translate="no">render_context</code>: the head's <code translate="no">predecessor</code> chain, the calls under it, each function's <code translate="no">expose</code>, the summary standing in for compacted turns</td><td>No. It is read from the stored graph.</td></tr>
+<tr><th scope="row">What does an earlier call say?</th><td>The arguments the model sent and the text it read, after screening: <code translate="no">nodes.call_as_read</code>. What a Program ran with and returned stays on its node, for people and for recovery.</td><td>No</td></tr>
+<tr><th scope="row">How does that read, and what fits?</th><td>The context engine: messages, token budget, when to compact and what the summary says</td><td>Yes</td></tr>
+</tbody>
+</table>
+<p class="note">Compaction appends a summary node. It moves no edge and no head (<a href="../context/compaction.html">Compaction</a>).</p>
+
+<h3 id="node-store"><code translate="no">NodeStore</code></h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Operation</th><th scope="col">Contract</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">load</code></th><td>The session's graph, as copies unless <code translate="no">frozen=False</code></td></tr>
+<tr><th scope="row"><code translate="no">append</code></th><td>Record a new node. An id already stored is left as it is.</td></tr>
+<tr><th scope="row"><code translate="no">update</code>, <code translate="no">merge</code></th><td>Change fields of one node inside the conversation's write lock, from what the node holds at that moment</td></tr>
+<tr><th scope="row"><code translate="no">head_id</code>, <code translate="no">has_node</code>, <code translate="no">same_session</code></th><td>The node the next top-level node follows; whether a node exists; whether two stores are one session</td></tr>
+<tr><th scope="row"><code translate="no">open_child</code></th><td>The store of a new session, for another Agent asked in this one, also by the code of a tool</td></tr>
+</tbody>
+</table>
+<p class="note"><code translate="no">SessionNodeWriter</code> implements it. Only the session store writes a whole node: one written from an earlier copy would drop what another writer added since.</p>
+
+<h2 id="tool-call">A tool call</h2>
+<figure>
+<svg class="fig-wide" viewBox="0 0 680 262" role="img" aria-label="The Agent loop, or code run by ptc_execute, decides which call runs and when. The host then asks the hooks, admits the call, runs the tool, screens the result and finishes. A refusal while asking, admitting or running skips the tool; the reason is then screened and finished like a result.">
+  <defs>
+    <marker id="cb-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker>
+    <marker id="cb-no" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head-no" d="M0 0L8 4L0 8z"/></marker>
+  </defs>
+  <text class="t-big" x="0" y="22">Who makes the call</text>
+  <text class="t-soft" x="0" y="46">Agent loop, or code run by ptc_execute: which call, and when</text>
+  <line class="ln" x1="60" y1="58" x2="60" y2="92" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="620" y1="96" x2="620" y2="62" marker-end="url(#cb-a)"/>
+  <rect class="tile" x="0" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="140" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="280" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="420" y="98" width="120" height="84" rx="8"/>
+  <rect class="tile" x="560" y="98" width="120" height="84" rx="8"/>
+  <text class="t-big" x="12" y="124">Ask</text>
+  <text class="t-soft" x="12" y="148">hooks</text>
+  <text class="t-big" x="152" y="124">Admit</text>
+  <text class="t-soft" x="152" y="148">skill, envelope,</text>
+  <text class="t-soft" x="152" y="168">schema, stop</text>
+  <text class="t-big" x="292" y="124">Run</text>
+  <text class="t-soft" x="292" y="148">approval,</text>
+  <text class="t-soft" x="292" y="168">then the tool</text>
+  <text class="t-big" x="432" y="124">Screen</text>
+  <text class="t-soft" x="432" y="148">plugins, taint,</text>
+  <text class="t-soft" x="432" y="168">DLP</text>
+  <text class="t-big" x="572" y="124">Finish</text>
+  <text class="t-soft" x="572" y="148">hook notes,</text>
+  <text class="t-soft" x="572" y="168">events</text>
+  <line class="ln" x1="120" y1="140" x2="136" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="260" y1="140" x2="276" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="400" y1="140" x2="416" y2="140" marker-end="url(#cb-a)"/>
+  <line class="ln" x1="540" y1="140" x2="556" y2="140" marker-end="url(#cb-a)"/>
+  <path class="ln-no" d="M60 182V214H480V188" marker-end="url(#cb-no)"/>
+  <path class="ln-no" d="M200 182V214"/>
+  <path class="ln-no" d="M340 182V214"/>
+  <text class="t-no" x="60" y="240">Refused: the tool does not run, and the reason becomes the result</text>
+</svg>
+<ol class="flow fig-narrow">
+  <li><strong>Who makes the call</strong><small>Agent loop, or code run by <code translate="no">ptc_execute</code></small></li>
+  <li><strong>Ask</strong><small>hooks</small></li>
+  <li><strong>Admit</strong><small>skill, envelope, schema, stop</small></li>
+  <li><strong>Run</strong><small>approval, then the tool</small><p class="refused">Refused in any step so far: the tool does not run</p></li>
+  <li><strong>Screen</strong><small>plugins, taint, DLP</small></li>
+  <li class="flow-end"><strong>Finish</strong><small>hook notes, events</small></li>
+</ol>
+</figure>
+
+<table class="stack fixed">
+<thead><tr><th scope="col">Step of <code translate="no">GuardedToolCall</code></th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">ask</code></th><td>Emits <code translate="no">tool.before</code> and collects what its gates answer. A hook may rewrite the input once; the gates are then asked about the rewritten input.</td></tr>
+<tr><th scope="row"><code translate="no">admit</code></th><td>In this order: a hook's denial, stop or ask; the tools the active skill names; the sub-agent's envelope and budget; whether the tool exists; its schema; the stop signal</td></tr>
+<tr><th scope="row"><code translate="no">execute</code></th><td>Only an admitted call, once. Approval is inside the tool's own <code translate="no">execute</code> (<a href="security/permission-decision.html">Permission decision</a>), so it holds whoever calls.</td></tr>
+<tr><th scope="row"><code translate="no">screening.screen</code></th><td>Plugins that rewrite results, then the taint record, then the data-loss policy. The model, or the code that asked, reads a result only after it.</td></tr>
+<tr><th scope="row"><code translate="no">finish</code>, <code translate="no">report</code></th><td>Attaches what the hooks want the model to know, hides what they hide, and emits <code translate="no">tool.after</code> and <code translate="no">tool.failed</code></td></tr>
+</tbody>
+</table>
+<p class="note">A read may start before its message has ended (<code translate="no">admit_early</code>) when no hook listens, it needs no approval, and no budget would miss it. Every other call waits for its turn.</p>
+
+<h3 id="callers">Callers</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Caller</th><th scope="col">What is its own</th></tr></thead>
+<tbody>
+<tr><th scope="row">Agent loop, <code translate="no">openprogram/runtime/agent/loop/tool_dispatch.py</code></th><td>Which calls of a message run side by side, the read cache, early reads, retries, repeated failures, pause points</td></tr>
+<tr><th scope="row">Code, <code translate="no">openprogram/runtime/ptc/broker.py</code></th><td><a href="#code">Calls made by code</a></td></tr>
+</tbody>
+</table>
+<p class="note">The model reads only the outer result of a call made inside another one. Inner warnings and hook notes are attached to that result, inner events carry <code translate="no">parent_tool_call_id</code>, and a hook that ends the run at an inner call ends it for the turn.</p>
+
+<h3 id="two-names">A call under two names</h3>
+<p>The <code translate="no">program</code> tool runs the Program its arguments name. <code translate="no">ToolProfile.named_call</code> says which call that is, and <code translate="no">GuardedToolCall.named</code> holds it, so one call answers to both names. A direct call of the Program and one through <code translate="no">program</code> come out the same.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Asked of the call</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><th scope="row">Hooks</th><td>Asked about <code translate="no">program</code>, then about the Program. Arguments a hook gives the Program are the ones approved and run.</td></tr>
+<tr><th scope="row">Skill list, envelope</th><td>Naming either on an allow list is enough, denying either refuses. It counts as one call.</td></tr>
+<tr><th scope="row">Permission</th><td><a href="security/permission-decision.html#two-names">Rules for either name, the mode for the Program</a></td></tr>
+<tr><th scope="row">Arguments</th><td>Fit the Program's schema too, before anyone is asked</td></tr>
+<tr><th scope="row">Stop, pause, crash</th><td><a href="execution/control.html#stop-program">As for the Program itself</a>, in its own process</td></tr>
+<tr><th scope="row">Record</th><td>One node, the Program's, with what the model sent to <code translate="no">program</code> and read from it beside</td></tr>
+</tbody>
+</table>
+
+<details>
+<summary>Tool runs that are not an Agent's call</summary>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Run</th><th scope="col">Held by</th></tr></thead>
+<tbody>
+<tr><th scope="row">The own tools of an outside Agent</th><td>That Agent's engine, which applies OpenProgram's permission modes and rules (<code translate="no">openprogram/runtime/harnesses/permissions.py</code>). <code translate="no">tool.before</code> is not asked.</td></tr>
+<tr><th scope="row">A tool an outside MCP client calls</th><td>Allowlist, tier and approval (<a href="../integrations/extensions/mcp-server.html">MCP server</a>)</td></tr>
+<tr><th scope="row">A Program the owner starts from its form</th><td>The owner's own action. The calls it makes inside follow the conversation's permissions.</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="code">Calls made by code</h2>
+<p><code translate="no">ptc_execute</code> runs a Python snippet in a process of its own, inside the operating system's sandbox where there is one. The snippet calls tools with <code translate="no">await tools.call(name, **arguments)</code> and <code translate="no">await tools.batch([(name, arguments), …])</code>, and only what it prints and returns reaches the model.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Starting a snippet</th><td>Decided like <code translate="no">execute_code</code>, also in turns the owner did not start. With the automatic tool set the model finds the tool through <code translate="no">tool_search</code>.</td></tr>
+<tr><th scope="row">Tools</th><td>Those of the Agent that runs it, with the same approval around them, or fewer (<code translate="no">allowed_tools</code>). Never <code translate="no">ptc_execute</code> itself.</td></tr>
+<tr><th scope="row">Files it opens itself</th><td>Writes only in the working folder. Cannot read credentials or OpenProgram's state folder, apart from two things in there: the Python it runs on and its own working folder.</td></tr>
+<tr><th scope="row">A call that needs an answer</th><td>Refused, because approvals are settled before a tool starts and the code has started. The refusal tells the model to make that call on its own.</td></tr>
+<tr><th scope="row">A stop</th><td>Reaches every tool at work at once</td></tr>
+<tr><th scope="row">A pause</th><td>Waits for the end of the code, which cannot go on in its middle. A Program in it that could pause runs through.</td></tr>
+<tr><th scope="row">The code ends</th><td>However it ends, its calls end too: those at work are stopped, have two seconds for it, and are named in <code translate="no">stopped_calls</code> of the result. A sub-agent the code waited for is cancelled.</td></tr>
+<tr><th scope="row">Record</th><td>One call, the model's. A Program the code ran is drawn under it and goes into no later request.</td></tr>
+<tr><th scope="row">Limits</th><td>100 calls per snippet, 8 at a time, 256 KiB of text per result, 30 seconds by default and 300 at most. A request may take 2 MiB and an answer 32 MiB; one that is longer loses its <code translate="no">details</code> first.</td></tr>
+</tbody>
+</table>
+<details>
+<summary>Error codes the code can read</summary>
+<table class="stack fixed">
+<thead><tr><th scope="col"><code translate="no">error</code></th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">unknown_tool</code>, <code translate="no">invalid_arguments</code></th><td>The Agent has no such tool; the arguments do not fit its schema</td></tr>
+<tr><th scope="row"><code translate="no">PTC_GATE_DENIED</code></th><td>A hook, the active skill or the envelope refuses the call</td></tr>
+<tr><th scope="row"><code translate="no">PTC_PERMISSION_&lt;code&gt;</code></th><td>The permission decision's own code, for example <code translate="no">RULE_ASK</code>; <code translate="no">NEEDS_ANSWER</code> for a tool that shows a question</td></tr>
+<tr><th scope="row"><code translate="no">PTC_HOOK_STOPPED</code>, <code translate="no">PTC_STOPPED</code></th><td>A hook ended the run; the run was stopped, or the code has ended</td></tr>
+<tr><th scope="row"><code translate="no">PTC_MAX_OPS_EXCEEDED</code></th><td>More calls than one snippet may make</td></tr>
+<tr><th scope="row"><code translate="no">PTC_RESULT_TOO_LONG</code></th><td>The call was made, and its text alone is longer than an answer may be</td></tr>
+<tr><th scope="row"><code translate="no">RPC_ERROR</code></th><td>The call was not made: its arguments are too long to send, or JSON has no form for them</td></tr>
+<tr><th scope="row"><code translate="no">PTC_UNSCOPED_DENIED</code></th><td>The code runs outside a turn, so nothing says what it may do</td></tr>
+<tr><th scope="row">Any other name</th><td>The exception the tool raised</td></tr>
+</tbody>
+</table>
+</details>
+
+<h2 id="loop-contract">What a loop keeps</h2>
+<p>These hold for any code that drives a turn. <code translate="no">tests/contracts/agent/test_loop_behaviour.py</code> tests them or names the test that does.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Area</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Calls</th><td>Tools reach the caller's own objects. A method called by another is its child in the record. A refused call has no effect. Each call of the model has one record, whoever writes it.</td></tr>
+<tr><th scope="row">Stop</th><td>Whoever starts a run says what stops it (<code translate="no">AgentLoopConfig.raise_if_stopped</code>). After a stop no further tool runs and the call raises. A tool that ends because work of its own was cancelled has failed, and the run goes on.</td></tr>
+<tr><th scope="row">Given up</th><td>A tool that blocks works in a thread (<code translate="no">openprogram/runtime/tool_calls/threads.py</code>) which is told when nobody waits for it any more: after a stop, a time-out, or the end of the code that called it.</td></tr>
+<tr><th scope="row">Context</th><td>Providers are read again before each model request. A <code translate="no">history</code> function picks the nodes a call reads.</td></tr>
+<tr><th scope="row">Concurrency</th><td>Agents in parallel keep separate records. A background run never moves the head of the conversation the owner has open.</td></tr>
+<tr><th scope="row">Recovery</th><td>A finished durable step is not run again after its code changed. A run that cannot continue as it was stays paused and says why.</td></tr>
+<tr><th scope="row">Output</th><td>What was streamed is what is stored, in the same order. A message sent while the turn runs is shown where the loop announces it, also when the loop hands on a copy.</td></tr>
+</tbody>
+</table>
+
+<h2 id="contracts">Contract tests</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Test</th><th scope="col">Keeps</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">tests/contracts/agent/test_core_boundary.py</code></th><td>Agent and Context on <code translate="no">NodeStore</code>; visibility on the record alone; no caller running a tool or taking over a check</td></tr>
+<tr><th scope="row"><code translate="no">tests/contracts/repository/test_runtime_layering.py</code></th><td>Tool calls, permissions, security, context, execution and events without knowledge of the Agent</td></tr>
+<tr><th scope="row"><code translate="no">tests/component/runtime/test_standalone_embed.py</code></th><td>What <code translate="no">Agent</code> and <code translate="no">Context</code> may load</td></tr>
+<tr><th scope="row"><code translate="no">tests/unit/runtime/test_tool_calls.py</code>, <code translate="no">test_ptc_tool_calls.py</code></th><td>Every step of a call, and the same steps for calls made by code</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Everything above</th><td>In the code and covered by the contract tests</td></tr>
+<tr><th scope="row">Choosing a loop</th><td>Absent. <code translate="no">agent_loop</code> is called by name in <code translate="no">loop/driver.py</code> and <code translate="no">turn_runtime/loop_runner.py</code>; no setting, Agent or session selects another, and two versions cannot run side by side.</td></tr>
+<tr><th scope="row">Other context engines</th><td>Only <code translate="no">default</code> is registered. Settings do not show <code translate="no">context.engine</code>, and an Agent profile has no field for it.</td></tr>
+<tr><th scope="row">Host code above the core</th><td>Jobs, rewind, merge and self-update still read a session through private parts of the session store</td></tr>
+</tbody>
+</table>
+
+<p class="next"><a href="agent/unified-agent.html">Agent and Context contract</a></p>

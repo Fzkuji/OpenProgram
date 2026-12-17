@@ -29,7 +29,8 @@ from openprogram.runtime.context.token_accounting.tokens import (
 
 # Defaults synthesised from Claude Code (min/max range + text-block gate),
 # Hermes (ratio-of-window + protect_last_n), and OpenClaw (small-window cap).
-# See openprogram/runtime/context/README.md §4 for the rationale per number.
+# What they do to a conversation: docs/reference/design/context/compaction.html
+# ("Pipeline", step 2).
 DEFAULT_KEEP_RECENT_TOKENS = 20_000     # legacy override; new path uses range
 DEFAULT_KEEP_MIN_TOKENS = 8_000         # tail floor: enough for ~5-6 turns
 DEFAULT_KEEP_MAX_TOKENS = 40_000        # tail ceiling: more is wasteful

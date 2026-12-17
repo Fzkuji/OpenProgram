@@ -19,6 +19,7 @@ from openprogram.runtime.ptc.broker import PTCToolBroker
 from openprogram.runtime.ptc.protocol import (
     MAX_FRAME_BYTES,
     MAX_OUTPUT_BYTES,
+    encode_reply,
     read_frame_fd,
     write_frame_fd,
 )
@@ -74,26 +75,10 @@ def _read_frame(fd: int):
     if not hdr:
         return None
     (length,) = _HEADER.unpack(hdr)
-    if length > _MAX_FRAME:
-        raise ValueError(f"frame {length} exceeds max {_MAX_FRAME}")
     body = _read_exact(fd, length)
     if len(body) < length:
         raise EOFError("truncated frame")
     return json.loads(body.decode("utf-8"))
-
-
-def _write_frame(fd: int, payload: dict) -> None:
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-    if len(body) > _MAX_FRAME:
-        raise ValueError(f"PTC frame too large: {len(body)} bytes > {_MAX_FRAME}")
-    wire = _HEADER.pack(len(body)) + body
-    view = memoryview(wire)
-    sent = 0
-    while sent < len(wire):
-        w = os.write(fd, view[sent:])
-        if w <= 0:
-            raise OSError("short write")
-        sent += w
 
 
 def _read_msg(fd: int):
@@ -112,47 +97,37 @@ def _read_msg(fd: int):
 
 
 def _write_msg(fd: int, payload: dict) -> None:
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8", "replace")
+    if len(body) > _MAX_FRAME:
+        raise ValueError(f"PTC frame too large: {len(body)} bytes > {_MAX_FRAME}")
     if _STDIO:
-        wire_obj = payload
-        body = json.dumps(wire_obj, ensure_ascii=False, separators=(",", ":"), default=str)
-        if len(body.encode("utf-8")) > _MAX_FRAME:
-            trimmed = dict(wire_obj)
-            trimmed["stdout"] = ""
-            trimmed["stderr"] = ""
-            body = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"), default=str)
-            if len(body.encode("utf-8")) > _MAX_FRAME:
-                body = json.dumps(
-                    {
-                        "op": str(payload.get("op") or "done"),
-                        "run_id": payload.get("run_id"),
-                        "ok": False,
-                        "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
-                        "stdout": "",
-                        "stderr": _clip(str(payload.get("stderr") or ""))[:1024],
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    default=str,
-                )
-        line = _STDIO_PREFIX + body + "\n"
         with _STDIO_WRITE_LOCK:
-            _REAL_OUT.write(line)
+            _REAL_OUT.write(_STDIO_PREFIX + body.decode("utf-8") + "\n")
             _REAL_OUT.flush()
         return
-    try:
-        _write_frame(fd, payload)
-    except ValueError:
-        _write_frame(
-            fd,
-            {
-                "op": str(payload.get("op") or "done"),
-                "run_id": payload.get("run_id"),
-                "ok": False,
-                "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
-                "stdout": "",
-                "stderr": _clip(str(payload.get("stderr") or ""))[:1024],
-            },
-        )
+    wire = _HEADER.pack(len(body)) + body
+    view = memoryview(wire)
+    sent = 0
+    while sent < len(wire):
+        w = os.write(fd, view[sent:])
+        if w <= 0:
+            raise OSError("short write")
+        sent += w
+
+
+def _write_done(fd: int, payload: dict) -> None:
+    # The end of a run always goes out: without the value when that is too long, at the worst with the reason only.
+    too_long = {
+        "op": "done",
+        "run_id": payload["run_id"],
+        "ok": False,
+        "error": f"PTCReturnTooLarge: payload exceeds frame limit ({_MAX_FRAME} bytes)",
+    }
+    for answer in (payload, {**too_long, "stdout": payload["stdout"], "stderr": payload["stderr"]}, too_long):
+        try:
+            return _write_msg(fd, answer)
+        except ValueError:
+            pass
 
 
 def _clip(text: str) -> str:
@@ -187,12 +162,16 @@ class _WarmToolsProxy:
         self._next_id += 1
         fut = self._loop.create_future()
         self._pending[req_id] = fut
-        async with self._write_lock:
-            await asyncio.to_thread(
-                _write_msg,
-                _REQ_FD,
-                {"id": req_id, "run_id": self._current_run_id, "op": op, **params},
-            )
+        try:
+            async with self._write_lock:
+                await asyncio.to_thread(
+                    _write_msg,
+                    _REQ_FD,
+                    {"id": req_id, "run_id": self._current_run_id, "op": op, **params},
+                )
+        except (TypeError, ValueError) as exc:  # it was not sent, so nothing will answer it
+            self._pending.pop(req_id, None)
+            return {"error": f"the call was not made: {type(exc).__name__}: {exc}"}
         return await fut
 
     async def call(self, name: str, **arguments):
@@ -205,7 +184,7 @@ class _WarmToolsProxy:
         items = [{"name": n, "arguments": dict(a or {})} for n, a in calls]
         frame = await self._rpc("call_batch", calls=items)
         if "error" in frame and "results" not in frame:
-            return [{"ok": False, "error": "RPC_ERROR", "message": str(frame["error"])}]
+            return [{"ok": False, "error": "RPC_ERROR", "message": str(frame["error"])} for _ in items]
         return frame.get("results") if "results" in frame else frame
 
     def _pump_inputs(self) -> None:
@@ -308,7 +287,11 @@ async def _main():
                     ns.clear()
                 gc.collect()
             async with proxy._write_lock:
-                await asyncio.to_thread(_write_msg, _REQ_FD, payload)
+                # What the snippet left running ends with it, as it does in a fresh interpreter.
+                # With the lock held, none of it is in the middle of writing a frame.
+                for task in asyncio.all_tasks() - {asyncio.current_task()}:
+                    task.cancel()
+                await asyncio.to_thread(_write_done, _REQ_FD, payload)
     finally:
         if not _STDIO and _REQ_FD >= 0:
             try:
@@ -391,19 +374,19 @@ class WarmSandboxPool:
         self._misses = 0
         self._recycles = 0
 
-    async def _send_reply(self, worker: _WarmWorker, payload: dict[str, Any]) -> None:
-        if worker.closed:
-            return
+    async def _send(self, worker: _WarmWorker, payload: dict[str, Any]) -> None:
         async with worker.write_lock:
-            with contextlib.suppress(OSError, Exception):
-                if worker.stdio_mode and worker.proc.stdin is not None:
-                    wire = (
-                        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
-                    ).encode("utf-8")
-                    worker.proc.stdin.write(wire)
-                    await worker.proc.stdin.drain()
-                elif worker.resp_w >= 0:
-                    await asyncio.to_thread(write_frame_fd, worker.resp_w, payload)
+            if worker.closed:  # its descriptors may be another file's by now
+                raise EOFError("warm PTC worker closed")
+            if worker.stdio_mode and worker.proc.stdin is not None:
+                worker.proc.stdin.write(encode_reply(payload) + b"\n")
+                await worker.proc.stdin.drain()
+            elif worker.resp_w >= 0:
+                await asyncio.to_thread(write_frame_fd, worker.resp_w, payload)
+
+    async def _send_reply(self, worker: _WarmWorker, payload: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            await self._send(worker, payload)
 
     async def _pump_worker(self, worker: _WarmWorker) -> None:
         try:
@@ -441,13 +424,12 @@ class WarmSandboxPool:
                     worker.pump_tasks.add(t)
                     t.add_done_callback(worker.pump_tasks.discard)
         except asyncio.CancelledError:
-            # The frame read runs in a thread that cancellation cannot stop; it only
-            # returns once the child's end of the pipe closes. Without a pump the worker
-            # can never be served again, so end it rather than leave the thread blocked
-            # (which also blocks the event loop's executor shutdown).
-            if worker.proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    worker.proc.kill()
+            # The loop is ending, as a turn's does with the turn. The frame read runs in a
+            # thread that cancellation cannot stop; it only returns once the child's end of
+            # the pipe closes. Without a pump the worker can never be served again, so end
+            # it rather than leave the thread blocked (which also blocks the event loop's
+            # executor shutdown).
+            await self._destroy_worker(worker)
             raise
         except Exception as exc:
             fut = worker.active_done_fut
@@ -464,9 +446,14 @@ class WarmSandboxPool:
         worker.closed = True
         from openprogram.runtime.ptc.runner import _cleanup_docker_container
 
+        if self._workers.get(worker.key) is worker:
+            self._workers.pop(worker.key)
+        pump = worker.pump_task
+        if pump is asyncio.current_task():  # it ends the worker when it is cancelled itself
+            pump = None
         try:
-            if worker.pump_task is not None and not worker.pump_task.done():
-                worker.pump_task.cancel()
+            if pump is not None and not pump.done():
+                pump.cancel()
             for t in list(worker.pump_tasks):
                 t.cancel()
             if worker.stdio_mode and worker.proc.stdin is not None:
@@ -477,8 +464,8 @@ class WarmSandboxPool:
                     worker.proc.kill()
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(worker.proc.wait(), timeout=1.0)
-            if worker.pump_task is not None:
-                await asyncio.gather(worker.pump_task, return_exceptions=True)
+            if pump is not None:
+                await asyncio.gather(pump, return_exceptions=True)
             if worker.pump_tasks:
                 await asyncio.gather(*worker.pump_tasks, return_exceptions=True)
         finally:
@@ -602,6 +589,19 @@ class WarmSandboxPool:
         worker.pump_task = asyncio.create_task(self._pump_worker(worker), name="ptc-warm-pump")
         return worker
 
+    async def _may_run_again(self, worker: _WarmWorker, memory_limit_mb: int) -> bool:
+        if worker.runs_count >= self.max_runs_per_worker:
+            return False
+        if memory_limit_mb <= 0 or sys.platform.startswith("linux"):
+            return True
+        rss_mb = await asyncio.to_thread(_check_worker_rss_mb, worker.proc.pid)
+        if rss_mb is None or rss_mb <= float(memory_limit_mb):
+            return True
+        _log.debug(
+            "recycling warm PTC worker pid=%s due to RSS %.1f MiB > %d MiB", worker.proc.pid, rss_mb, memory_limit_mb,
+        )
+        return False
+
     async def execute(
         self,
         code: str,
@@ -615,7 +615,6 @@ class WarmSandboxPool:
         memory_limit_mb: int,
         eff_mode: str,
         require_isolation: bool,
-        snapshot_on_failure: bool = False,
     ) -> dict[str, Any] | None:
         """Execute ``code`` in a pooled warm worker, or return ``None`` if cold fallback should run."""
         started = time.monotonic()
@@ -702,121 +701,38 @@ class WarmSandboxPool:
                     return None
 
                 run_id = uuid.uuid4().hex[:12]
-                loop = asyncio.get_running_loop()
-                done_fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+                done_fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
                 worker.active_run_id = run_id
                 worker.active_done_fut = done_fut
                 worker.active_dispatcher = dispatcher
-
                 dispatched = False
                 timed_out = False
-                recycle = False
+                reusable = False  # until a run has ended well: a stop may come at any wait below
                 result_frame: dict[str, Any] = {}
                 ipc_error: str | None = None
-                snap_dir: str | None = None
-                if snapshot_on_failure and cwd:
-                    def _take_snap() -> str | None:
-                        import shutil
-                        import tempfile
-                        from openprogram.host.backend.sandbox_snapshots import LocalCowSandboxDriver
-
-                        if not os.path.isdir(cwd):
-                            return None
-                        snap_parent = tempfile.mkdtemp(prefix="op_ptc_snap_")
-                        snap_candidate = os.path.join(snap_parent, "tree")
-                        try:
-                            LocalCowSandboxDriver().snapshot(cwd, snap_candidate)
-                            return snap_parent
-                        except Exception:
-                            shutil.rmtree(snap_parent, ignore_errors=True)
-                            return None
-
-                    with contextlib.suppress(Exception):
-                        snap_dir = await asyncio.to_thread(_take_snap)
                 try:
-                    run_cmd = {"op": "run", "run_id": run_id, "code": code}
-                    async with worker.write_lock:
-                        if worker.stdio_mode and worker.proc.stdin is not None:
-                            wire = (json.dumps(run_cmd, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-                            worker.proc.stdin.write(wire)
-                            await worker.proc.stdin.drain()
-                        else:
-                            await asyncio.to_thread(
-                                write_frame_fd,
-                                worker.resp_w,
-                                run_cmd,
-                            )
+                    await self._send(worker, {"op": "run", "run_id": run_id, "code": code})
                     dispatched = True
                     result_frame = await asyncio.wait_for(done_fut, timeout=max(0.1, float(timeout_s)))
                     worker.runs_count += 1
                     worker.last_used_at = self._clock()
-                    if worker.runs_count >= self.max_runs_per_worker:
-                        recycle = True
-                    elif memory_limit_mb > 0 and not sys.platform.startswith("linux"):
-                        rss_mb = await asyncio.to_thread(_check_worker_rss_mb, worker.proc.pid)
-                        if rss_mb is not None and rss_mb > float(memory_limit_mb):
-                            _log.debug(
-                                "recycling warm PTC worker pid=%s due to RSS %.1f MiB > %d MiB",
-                                worker.proc.pid,
-                                rss_mb,
-                                memory_limit_mb,
-                            )
-                            recycle = True
+                    reusable = await self._may_run_again(worker, memory_limit_mb)
                 except asyncio.TimeoutError:
                     timed_out = True
-                    recycle = True
-                except asyncio.CancelledError:
-                    recycle = True
-                    async with self._lock:
-                        if self._workers.get(key) is worker:
-                            self._workers.pop(key, None)
-                    await self._destroy_worker(worker)
-                    raise
                 except Exception as exc:
-                    recycle = True
-                    if not dispatched:
-                        async with self._lock:
-                            if self._workers.get(key) is worker:
-                                self._workers.pop(key, None)
-                        await self._destroy_worker(worker)
-                        return None
                     ipc_error = f"PTC IPC error ({type(exc).__name__}): {exc}"
                 finally:
                     worker.active_run_id = None
                     worker.active_done_fut = None
                     worker.active_dispatcher = None
-
-                try:
-                    should_rollback = bool(
-                        snap_dir
-                        and cwd
-                        and (timed_out or ipc_error or not bool(result_frame.get("ok")))
-                    )
-                    if should_rollback:
-                        recycle = True
-                    if recycle:
-                        async with self._lock:
-                            if self._workers.get(key) is worker:
-                                self._workers.pop(key, None)
-                                self._recycles += 1
+                    if dispatched:
+                        broker.stop_calls()
+                    if not reusable:
+                        self._recycles += 1
                         await self._destroy_worker(worker)
-
-                    elapsed_ms = (time.monotonic() - started) * 1000
-                    if should_rollback and snap_dir is not None:
-                        from openprogram.host.backend.sandbox_snapshots import LocalCowSandboxDriver
-
-                        snap_tree = os.path.join(snap_dir, "tree")
-                        with contextlib.suppress(Exception):
-                            await asyncio.to_thread(LocalCowSandboxDriver().restore, snap_tree, cwd)
-                finally:
-                    if snap_dir is not None:
-                        import shutil
-
-                        def _rm_snap(target: str = snap_dir) -> None:
-                            shutil.rmtree(target, ignore_errors=True)
-
-                        with contextlib.suppress(Exception):
-                            await asyncio.to_thread(_rm_snap)
+                if not dispatched:
+                    return None
+                elapsed_ms = (time.monotonic() - started) * 1000
                 if timed_out:
                     return {
                         "ok": False,

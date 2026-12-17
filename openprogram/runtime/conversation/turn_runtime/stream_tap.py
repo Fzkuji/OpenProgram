@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Mapping
 from dataclasses import dataclass
 
 from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_MEDIA_KEY, STORED_RESULT_KEY
+from openprogram.runtime.conversation.turn_runtime.call_records import record_call
 from openprogram.state.messages.reply_text import opening_separator, reply_text
 from openprogram.state.messages import task_blocks
 from openprogram.state.messages.attachment_markers import markers_as_names
@@ -117,15 +118,14 @@ def make_stream_tap(
     req: "TurnRequest",
     assistant_msg_id: str,
     placeholder_inserted: bool,
-    agentic_tool_names: set[str],
+    agentic_tool_names: "Mapping[str, str]",
 ) -> StreamTap:
     """Return the wrapped ``on_event`` used for the agent-loop run.
 
-    ``agentic_tool_names`` is the (shared, mutable) set the loop runner
-    fills once it resolves the tool list — Agent method calls are
-    rendered as a runtime-block row (persisted by the wrapper in
-    ``_wrap_agentic_runtime_block``), so the tap skips them here to
-    avoid duplicating the call in chat.
+    ``agentic_tool_names`` names the turn's Programs with the ``expose`` of
+    each; the loop runner fills it once it has resolved the tool list. A
+    Program writes the node of its call itself, so the tap adds the model's
+    side to it instead of writing a second one (``call_records``).
 
     Every ``stream_event`` frame of this reply gets a ``seq`` one higher
     than the last, and the persisted row records the ``stream_seq`` its
@@ -519,50 +519,19 @@ def make_stream_tap(
                 if not tid:
                     return
                 meta = _tool_args_by_id.get(tid, {})
-                # Agent method tool calls are rendered as a
-                # runtime-block row (persisted by the wrapper in
-                # _wrap_agentic_runtime_block) — don't ALSO persist
-                # them as collapsed role=tool entries, that would
-                # duplicate the call in chat.
-                _tname = meta.get("tool") or evt.get("tool") or ""
-                if _tname in agentic_tool_names:
-                    return
-                from openprogram.runtime.context.session_database import (
-                    default_db as _db,
-                )
-                from openprogram.state.store.session.nodes import Call, ROLE_CODE
-                from openprogram.state.store import SessionNodeWriter
-
-                _tool_name = (meta.get("tool")
-                              or evt.get("tool") or "")
-                _node_id = f"{assistant_msg_id}_t_{tid}"
-                _store = _db()
-                if _store.message_exists(req.session_id, _node_id):
-                    return
-                _node = Call(
-                    id=_node_id,
-                    created_at=time.time(),
-                    role=ROLE_CODE,
-                    name=_tool_name,
-                    input=meta.get("input") or {},
+                record_call(
+                    store, req, assistant_msg_id, tid,
+                    name=meta.get("tool") or evt.get("tool") or "",
+                    sent=meta.get("input") or {},
                     # What the model read, so every later request sends
                     # the same bytes; the frame's ``result`` is a preview.
-                    output=str(evt.get(STORED_RESULT_KEY, evt.get("result")) or ""),
-                    caller=assistant_msg_id,
-                    metadata={
-                        **_memory_stamp(req),
-                        "tool_call_id": tid,
-                        "is_error": bool(evt.get("is_error")),
-                        "outcome": evt.get("outcome"),
-                        **({"details": evt[STORED_DETAILS_KEY]}
-                           if evt.get(STORED_DETAILS_KEY) else {}),
-                        **({"media": evt[STORED_MEDIA_KEY]}
-                           if evt.get(STORED_MEDIA_KEY) else {}),
-                    },
+                    result=str(evt.get(STORED_RESULT_KEY, evt.get("result")) or ""),
+                    programs=agentic_tool_names,
+                    is_error=bool(evt.get("is_error")),
+                    outcome=evt.get("outcome"),
+                    details=evt.get(STORED_DETAILS_KEY),
+                    media=evt.get(STORED_MEDIA_KEY),
                 )
-                SessionNodeWriter(
-                    _store, req.session_id,
-                ).append(_node)
         except Exception:
             # Event-tap boundary: this runs inside the provider's stream
             # callback, so raising here would abort a turn that is

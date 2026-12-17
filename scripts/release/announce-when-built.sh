@@ -50,6 +50,21 @@ sys.stdout.write(done.stdout.strip())
 " "$run" "$repository")
 }
 
+_dispatch_site_workflow() {
+  (cd "$root" && "$python" -B -c "
+import subprocess, sys
+from openprogram.host.security import http_proxy
+repo = sys.argv[1]
+done = subprocess.run(
+    ['gh', 'workflow', 'run', 'docs-pages.yml', '-R', repo, '--ref', 'main'],
+    capture_output=True, text=True, env=http_proxy.subprocess_proxy_env(),
+)
+if done.returncode != 0:
+    sys.stderr.write(done.stderr)
+    raise SystemExit(done.returncode)
+" "$repository")
+}
+
 printf '%s started announce watcher for %s (run %s, pid %s)\n' "$(date '+%F %T')" "$tag" "$run" "$$"
 refused_at=""
 failed_logged=""
@@ -74,6 +89,11 @@ while test "$(date +%s)" -lt "$deadline"; do
     announce_out="$((cd "$root" && "$python" -B scripts/release/publish-updates.py announce "$tag") 2>&1)" || status=$?
     test -n "$announce_out" && printf '%s\n' "$announce_out"
     if test "$status" -eq 0; then
+      if _dispatch_site_workflow; then
+        printf '%s dispatched docs-pages.yml so the website resolves %s installers\n' "$(date '+%F %T')" "$tag"
+      else
+        printf '%s warning: failed to dispatch docs-pages.yml for %s\n' "$(date '+%F %T')" "$tag" >&2
+      fi
       notify "$tag 已发布，用户的 App 一小时内会提示更新"
       printf '%s X release post draft: .venv/bin/python scripts/publishing/draft_x_release_post.py %s --intent-url\n' "$(date '+%F %T')" "$tag"
       exit 0

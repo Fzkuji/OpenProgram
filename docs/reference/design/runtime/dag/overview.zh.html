@@ -95,6 +95,8 @@
 <tr><th scope="row"><code translate="no">predecessor</code></th><td>对话父节点 id</td></tr>
 <tr><th scope="row"><code translate="no">reads</code></th><td>此次 LLM 调用读取的节点，是引用，不是结构</td></tr>
 <tr><th scope="row"><code translate="no">metadata</code></th><td>Token 用量、模型、source、expose、<code translate="no">tool_call_id</code> 等；LLM 叶子字段对齐 <code translate="no">gen_ai.*</code></td></tr>
+<tr><th scope="row"><code translate="no">metadata.model_call</code></th><td>在模型调用的程序的节点上，该节点由程序自己写：模型发出的名称和参数，以及它读到的结果。<code translate="no">input</code> 和 <code translate="no">output</code> 是程序实际运行用的参数和返回值</td></tr>
+<tr><th scope="row"><code translate="no">metadata.within_tool_call_id</code></th><td>节点写于模型的哪次调用之内，而它并不是那次调用的记录：例如代码运行的程序</td></tr>
 <tr><th scope="row"><code translate="no">metadata.status</code></th><td>所有路径都用 <code translate="no">running</code>、<code translate="no">completed</code>、<code translate="no">error</code>、<code translate="no">cancelled</code>。错误节点带结构化类型和堆栈，用户取消写 <code translate="no">cancelled</code></td></tr>
 </tbody>
 </table>
@@ -235,8 +237,9 @@
 <tr><th scope="row">ROOT</th><td>从不展开：其 caller 子树会把所有兄弟分支带回来</td></tr>
 <tr><th scope="row">派生根（<code translate="no">metadata.spawn_branch_root</code>）</th><td>不经 <code translate="no">caller</code> 进入，所以 Goal 工作 Agent 读不到裁判。从派生分支内部渲染时仍可经主干看到</td></tr>
 <tr><th scope="row">顶层聊天（frame −1）</th><td>主干上每一轮完全可见</td></tr>
-<tr><th scope="row">函数内部（frame = 其 seq）</th><td>frame 前的历史加自身进度；其他函数内部按其 <code translate="no">expose</code>（默认 <code translate="no">io</code>）</td></tr>
-<tr><th scope="row">带 <code translate="no">metadata.tool_call_id</code> 的 code 节点</th><td>真实的 ToolCall/ToolResult 对，放入所属 llm 节点的 assistant 消息</td></tr>
+<tr><th scope="row">函数内部（frame = 其 seq）</th><td>frame 前的历史加自身进度；其他函数内部按其 <code translate="no">expose</code>（默认 <code translate="no">io</code>，即都不显示）</td></tr>
+<tr><th scope="row"><code translate="no">within_tool_call_id</code></th><td>它和它下面的一切都不渲染，不论 expose 是什么：模型读的是那次调用的结果。只有正在那里运行的代码能看到自己</td></tr>
+<tr><th scope="row">带 <code translate="no">metadata.tool_call_id</code> 的 code 节点</th><td>真实的 ToolCall/ToolResult 对，放入所属 llm 节点的 assistant 消息，内容是模型发出的调用和它读到的结果。还没有结果时，工具不渲染，程序只渲染调用本身</td></tr>
 <tr><th scope="row">不带的 code 节点</th><td>文本对</td></tr>
 <tr><th scope="row">聊天流</th><td>顶层 user 和 llm 按 seq，嵌套折叠</td></tr>
 <tr><th scope="row">调用树</th><td>沿 <code translate="no">caller</code> 展开，循环兄弟折叠为 ×N</td></tr>
@@ -334,7 +337,7 @@
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/nodes.py</code></th><td><code translate="no">Call</code>、<code translate="no">Graph</code>、role 常量</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/session_store/</code></th><td>追加不变量、<code translate="no">get_branch</code>、<code translate="no">spawn_branch</code>、<code translate="no">list_branches</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/files/spill.py</code></th><td>写路径溢出</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/nodes.py</code></th><td><code translate="no">render_context</code>、分段替换</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/reading/visibility.py</code></th><td><code translate="no">render_context</code>、分段替换</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/render.py</code></th><td><code translate="no">render_dag_messages</code></td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/prompt_assembly/components.py</code></th><td>系统提示词组装器</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/prompt_assembly/system_prompt_node.py</code></th><td><code translate="no">context/system_prompt</code> 记录、<code translate="no">context/*</code> 隐藏</td></tr>

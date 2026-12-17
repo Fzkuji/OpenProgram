@@ -81,7 +81,7 @@ def _with_code_nodes(db, session_id: str, head_id, node_ids: list) -> list:
     if not node_ids:
         return node_ids
     try:
-        from openprogram.runtime.context.session_dag.nodes import render_context
+        from openprogram.state.store.session.reading.visibility import render_context
         from openprogram.state.store.session.session_node_writer import SessionNodeWriter, load_unfrozen
 
         graph = load_unfrozen(SessionNodeWriter(db, session_id))

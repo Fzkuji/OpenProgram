@@ -128,7 +128,7 @@ async def clear_taint_session(request: Request, session_id: str):
     _, ok = _resolve_workspace(actor, rec.workspace_id)
     if not ok:
         return JSONResponse({"error": "forbidden"}, status_code=403)
-    from openprogram.runtime.context.prompt_assembly.taint import clear_session_taint
+    from openprogram.runtime.security.taint import clear_session_taint
 
     await asyncio.to_thread(clear_session_taint, session_id)
     return JSONResponse({"cleared": True, "session_id": session_id})

@@ -93,15 +93,7 @@ def persist_turn_file_summary(
                 else "unavailable"
             ),
         }
-        pair = store._open(session_id)
-        if pair is None:
-            return summary
-        session_log, index = pair
-        node = index.nodes_by_id.get(assistant_msg_id)
-        if node is None:
-            return summary
-        node.metadata = {**(node.metadata or {}), "turn_files": summary}
-        session_log.write_history(node.seq, node.role, node.id, node.to_dict())
+        store.merge_node_metadata(session_id, assistant_msg_id, {"turn_files": summary})
         return summary
     except Exception:
         _log.warning(
@@ -251,15 +243,8 @@ def commit_turn_to_shadow_git(
                        "turn %s", root, session_id, assistant_msg_id)
             return None
 
-        pair = store._open(session_id)
-        if pair is None:
-            return after
-        session_log, idx = pair
-        node = idx.nodes_by_id.get(assistant_msg_id)
-        if node is None:
-            return after
-        node.metadata = {
-            **(node.metadata or {}),
+        # Record the stamp so it survives a worker restart.
+        store.merge_node_metadata(session_id, assistant_msg_id, {
             "shadow_git": {
                 # The store's own resolved root, not the raw candidate:
                 # commit_turn relativized under it, so turn_file_diff
@@ -268,9 +253,7 @@ def commit_turn_to_shadow_git(
                 "repo": str(shadow.project_path),
                 "before": before, "after": after,
             },
-        }
-        # Record the stamp so it survives a worker restart.
-        session_log.write_history(node.seq, node.role, node.id, node.to_dict())
+        })
         return after
     except Exception:
         # The turn's diff falls back to the approximate difflib path. Say
@@ -551,19 +534,10 @@ def finalize_turn(
         if isinstance(_commit_sha, str) and len(_commit_sha) >= 7:
             try:
                 _proj = _pc._project_for(req.session_id)
-                _store2 = default_store()
-                _pair = _store2._open(req.session_id)
-                if _proj is not None and _pair is not None:
-                    _g, _idx = _pair
-                    _n = _idx.nodes_by_id.get(assistant_msg_id)
-                    if _n is not None:
-                        _n.metadata = {
-                            **(_n.metadata or {}),
-                            "project_commit": {
-                                "repo": _proj.path, "sha": _commit_sha,
-                            },
-                        }
-                        _g.write_history(_n.seq, _n.role, _n.id, _n.to_dict())
+                if _proj is not None:
+                    default_store().merge_node_metadata(req.session_id, assistant_msg_id, {
+                        "project_commit": {"repo": _proj.path, "sha": _commit_sha},
+                    })
             except Exception:
                 # Without the stamp a later revert_turn falls back to the
                 # file-snapshot restore instead of a git-aware undo.

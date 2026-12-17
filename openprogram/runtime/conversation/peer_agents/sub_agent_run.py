@@ -24,9 +24,12 @@ referencing all of them.
 """
 from __future__ import annotations
 
-import logging
 import asyncio
+from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass
+import logging
+import threading
 from typing import Any, Optional
 
 _log = logging.getLogger(__name__)
@@ -320,8 +323,11 @@ def run_agent_turn(
     from openprogram.host.worker.lock import WorkerLock
     from openprogram.state.trace_context import new_child_span
 
-    with new_child_span():
+    runner = get_runner()
+    job_id = job_id or mint_job_id()
+    with new_child_span(), _cancelled_with_its_caller(runner, job_id):
         return _run_agent_turn_locked(
+            runner=runner,
             session_id=session_id,
             prompt=prompt,
             agent_id=agent_id,
@@ -350,16 +356,56 @@ def run_agent_turn(
             job_id=job_id,
             worktree_id=worktree_id,
             tool_call_id=tool_call_id,
-            get_runner=get_runner,
             JobStatus=JobStatus,
             is_terminal=is_terminal,
-            mint_job_id=mint_job_id,
             WorkerLock=WorkerLock,
         )
 
 
+@contextmanager
+def _cancelled_with_its_caller(runner: Any, job_id: str):
+    """Cancel the sub-agent once the code that waits for it has been stopped.
+
+    The stop of a turn also reaches it through the tree of executions. That
+    one call was given up while its turn goes on (the code that made it has
+    ended, its Program ran out of time) is known only where it is waited for.
+    """
+    from openprogram.host.cancellation import Cancelled, check_cancelled, on_cancel
+
+    waiting = contextvars.copy_context()
+    once = threading.Lock()
+
+    def stopped() -> bool:
+        try:
+            waiting.copy().run(check_cancelled)
+        except Cancelled:
+            return True
+        except BaseException:  # noqa: BLE001 - the Worker is stopping: the next one goes on with the sub-agent
+            return False
+        return False
+
+    def cancel() -> None:
+        try:
+            runner.cancel_execution(
+                job_id, reason="the call that waited for it was stopped", reason_code="cancel.parent")
+        except Exception:
+            _log.warning("sub-agent %s not cancelled with its caller", job_id, exc_info=True)
+
+    def look() -> None:
+        if stopped() and once.acquire(blocking=False):
+            # Whoever stops the caller has more to tell than this one.
+            threading.Thread(target=cancel, daemon=True, name="cancel-sub-agent").start()
+
+    forget = on_cancel(look)
+    try:
+        yield
+    finally:
+        forget()
+
+
 def _run_agent_turn_locked(
     *,
+    runner: Any,
     session_id: str,
     prompt: str,
     agent_id: str,
@@ -385,18 +431,14 @@ def _run_agent_turn_locked(
     source: str,
     profile_snapshot: Optional[dict[str, Any]],
     response_format: Optional[dict[str, Any]],
-    job_id: Optional[str],
+    job_id: str,
     worktree_id: Optional[str],
     tool_call_id: Optional[str],
-    get_runner: Any,
     JobStatus: Any,
     is_terminal: Any,
-    mint_job_id: Any,
     WorkerLock: Any,
 ) -> AgentTurnResult:
-    runner = get_runner()
     borrow_current_claim = runner.can_borrow_current_claim(session_id)
-    job_id = job_id or mint_job_id()
     direct_lock = WorkerLock()
     owns_worker = False
     claim_scope = None
@@ -426,7 +468,7 @@ def _run_agent_turn_locked(
                 claim_scope = None
         if caller_session_id and caller_session_id != session_id:
             try:
-                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.runtime.security.taint import inherit_session_taint
 
                 inherit_session_taint(
                     caller_session_id,
@@ -512,7 +554,7 @@ def _run_agent_turn_locked(
         return AgentTurnResult(failed=True, error=f"job {job_id!r} not found")
     if caller_session_id and caller_session_id != session_id:
         try:
-            from openprogram.runtime.context.prompt_assembly.taint import propagate_child_taint_to_parent
+            from openprogram.runtime.security.taint import propagate_child_taint_to_parent
 
             propagate_child_taint_to_parent(
                 session_id,

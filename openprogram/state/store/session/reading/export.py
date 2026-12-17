@@ -9,7 +9,7 @@ to someone else.
 The DAG walk is the one ``transcript`` established: ``get_branch`` gives
 the conversational chain, tool/function nodes hang off their turn via
 ``caller`` (dag/overview.md), so they are grouped in one pass over
-``get_messages``.
+``get_messages``, without what ran inside a call.
 
 HTML output is a single self-contained file — inline ``<style>``, no
 scripts, no external fetches — that follows the reader's system theme
@@ -23,6 +23,7 @@ import time
 from typing import Any, Optional
 
 from openprogram.state.secrets.removal import remove_secret_values
+from openprogram.state.store.session.nodes import WITHIN_CALL, is_spawn_branch_root
 from openprogram.state.store.session.reading.text_clip import clip_with_count
 from openprogram.state.store.session.reading.transcript import tool_use
 
@@ -111,7 +112,7 @@ def _turn_label(msg: dict[str, Any]) -> str:
     role = str(msg.get("role") or "unknown")
     if (msg.get("function") or "") == "context/summary":
         return "compaction summary"
-    if msg.get("source") == "agent_spawn" or msg.get("spawn_branch_root"):
+    if is_spawn_branch_root(msg):
         return f"{role} (spawned sub-branch root)"
     return role
 
@@ -140,7 +141,7 @@ def collect_turns(
     calls_by_caller: dict[str, list[dict[str, Any]]] = {}
     if include_tool_calls:
         for msg in store.get_messages(session_id):
-            if msg.get("role") != "tool":
+            if msg.get("role") != "tool" or msg.get(WITHIN_CALL):
                 continue
             caller = msg.get("caller") or ""
             if caller:

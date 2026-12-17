@@ -74,7 +74,7 @@ def test_a_prepared_update_is_held_in_ready_and_nothing_switches(world) -> None:
     assert switch.controller_process(store, record) is None  # The lock was let go.
     assert official_update.describe_held(record) == {
         "version": NEW, "target": TARGET, "channel": "stable", "latest_version": TARGET,
-                                  "announce": True}
+        "announce": True, "impact": host.changed.to_dict()}
 
 
 def test_a_controller_watchdog_or_worker_start_leaves_a_held_update_alone(world, monkeypatch) -> None:
@@ -277,7 +277,7 @@ def test_upgrade_check_json_names_the_held_update(world, version_store, monkeypa
     assert upgrade._cmd_upgrade(_arguments(check=True)) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["prepared"] == {"version": NEW, "target": TARGET, "channel": "stable", "latest_version": TARGET,
-                                  "announce": True}
+                                  "announce": True, "impact": world[2].changed.to_dict()}
 
 
 def test_upgrade_prepare_json_emits_progress_on_stderr_and_keeps_stdout_json(
@@ -378,3 +378,29 @@ def test_apply_held_skips_discover_and_quiesces_interactively(world, version_sto
     assert upgrade._cmd_upgrade(_arguments(apply_held=True)) == 0
     assert seen_flags == [True]
     capsys.readouterr()
+
+
+@pytest.mark.parametrize("stopped", ["raised", "aborted"])
+def test_a_plain_upgrade_whose_updater_fails_lets_the_new_version_install_itself(world, monkeypatch, capsys, stopped) -> None:
+    from openprogram.operations.self_update.official import command, rescue
+
+    def apply(**kwargs):
+        if stopped == "raised":
+            raise TypeError("a bug of the installed version")
+        return replay.ReplayResult(outcome=replay.ABORTED, message="the trial failed"), {}
+
+    ran: list = []
+    monkeypatch.delenv("OPENPROGRAM_DESKTOP_MANAGED_UPDATES", raising=False)
+    monkeypatch.setattr(official_update, "apply_update", apply)
+    monkeypatch.setattr(fetch, "_runtime_layout", lambda layout: world[1])
+    monkeypatch.setattr(fetch, "discover", lambda **kwargs: _found())
+    monkeypatch.setattr(rescue, "run_new_code", lambda layout, published, transport, **kwargs: ran.append(published.version) or 0)
+
+    assert command.run(None, as_json=False) == 0
+    assert ran == [TARGET] and "now installs itself" in capsys.readouterr().out
+
+    # The new version's own run does not turn to itself again, and in the App the shell has this route.
+    assert command.run(None, as_json=False, rescue=True) == 1
+    monkeypatch.setenv("OPENPROGRAM_DESKTOP_MANAGED_UPDATES", "1")
+    assert command.run(None, as_json=False) == 1
+    assert ran == [TARGET]

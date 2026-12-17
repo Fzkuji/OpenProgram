@@ -49,13 +49,17 @@ class ProbeTarget:
     there. ``doctor_baseline`` applies the regression rule: it maps each doctor
     row of the instance before the change to whether it was OK, and only a row
     that was OK and no longer is fails the probe. ``None`` keeps the strict
-    rule that every row must be OK.
+    rule that every row must be OK. ``doctor_advisory`` turns the regression
+    rule into a report: such rows are listed as ``doctor_regressed`` in the
+    gate and fail nothing, because a row speaks about this computer (a
+    permission, a tool on PATH) as often as about the version.
     """
 
     port: int | None = None
     state_dir: Path | None = None
     token: str | None = None
     doctor_baseline: Mapping[str, bool] | None = None
+    doctor_advisory: bool = False
 
 
 def probe_system(record: UpdateRecord) -> dict:
@@ -356,10 +360,10 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
         with safe_client("runtime.local_probe", configured_origin=origin, security=security,
                          timeout=request_timeout(), overall_timeout=remaining()) as client:
             headers = {"Authorization": f"Bearer {token}", "Origin": origin}
-            def bounded_get(path, *, authenticated=True, params=None, limit=1_048_576):
+            def bounded_get(path, *, authenticated=True, params=None, limit=1_048_576, seconds=None):
                 request_headers = headers if authenticated else {}
                 with client.stream("GET", origin + path, headers=request_headers, params=params,
-                                   timeout=request_timeout(), follow_redirects=False) as response:
+                                   timeout=seconds or request_timeout(), follow_redirects=False) as response:
                     # The managed transport asks for gzip/deflate; the limit
                     # below bounds the decoded body either way.
                     if response.headers.get("content-encoding", "identity").lower() not in {
@@ -390,8 +394,8 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
             if not isinstance(value, str) or not hmac.compare_digest(value, expected) or read_active_web_access(target.state_dir) != access:
                 raise ValueError
 
-            def get(path):
-                response = bounded_get(path)
+            def get(path, **options):
+                response = bounded_get(path, **options)
                 if response.status_code != 200 or str(response.url) != origin + path:
                     raise ValueError
                 return response
@@ -420,6 +424,31 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 return pid, observed_revision
 
             doctor_rows: dict[str, bool] = {}
+            regressed: list[str] = []
+
+            def check_doctor(**options):
+                doctor = get("/api/doctor", **options).json()
+                rows = doctor.get("results")
+                if not isinstance(rows, list) or not rows:
+                    raise ValueError
+                doctor_rows.update({row["id"]: row.get("ok") is True for row in rows
+                                    if isinstance(row, dict) and isinstance(row.get("id"), str)})
+                if target.doctor_baseline is not None:
+                    regressed.extend(row_id for row_id, was_ok in target.doctor_baseline.items()
+                                     if was_ok and doctor_rows.get(row_id) is not True)
+                    if regressed and not target.doctor_advisory:
+                        raise ValueError
+                    return
+                if doctor.get("all_ok") is not True:
+                    raise ValueError
+                ids = [row.get("id") for row in rows if isinstance(row, dict)]
+                if (
+                    len(ids) != len(rows) or not all(isinstance(item, str) for item in ids)
+                    or len(set(ids)) != len(ids) or not {fn.__name__ for fn in CHECKS}.issubset(ids)
+                    or not all(row.get("ok") is True for row in rows)
+                ):
+                    raise ValueError
+
             stage = "identity"
             pid, observed_revision = identity()
             stage = "health"
@@ -431,27 +460,13 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 if not web.headers.get("content-type", "").startswith("text/html") or "/_next/" not in web.text:
                     raise ValueError
                 stage = "doctor"
-                doctor = get("/api/doctor").json()
-                rows = doctor.get("results")
-                if not isinstance(rows, list) or not rows:
-                    raise ValueError
-                doctor_rows = {row["id"]: row.get("ok") is True for row in rows
-                               if isinstance(row, dict) and isinstance(row.get("id"), str)}
-                if target.doctor_baseline is not None:
-                    current = {row.get("id"): row.get("ok") is True for row in rows if isinstance(row, dict)}
-                    if any(was_ok and current.get(row_id) is not True
-                           for row_id, was_ok in target.doctor_baseline.items()):
-                        raise ValueError
+                if target.doctor_advisory:
+                    try:  # Half of what is left, so a doctor that hangs cannot spend the other checks' time.
+                        check_doctor(seconds=remaining() / 2)
+                    except Exception:  # noqa: BLE001 - reported, never the verdict.
+                        regressed.append("doctor")
                 else:
-                    if doctor.get("all_ok") is not True:
-                        raise ValueError
-                    ids = [row.get("id") for row in rows if isinstance(row, dict)]
-                    if (
-                        len(ids) != len(rows) or not all(isinstance(item, str) for item in ids)
-                        or len(set(ids)) != len(ids) or not {fn.__name__ for fn in CHECKS}.issubset(ids)
-                        or not all(row.get("ok") is True for row in rows)
-                    ):
-                        raise ValueError
+                    check_doctor()
                 stage = "websocket"
                 # A preconnected numeric loopback socket prevents proxy/DNS routing;
                 # the existing library owns protocol framing and bounded close.
@@ -479,6 +494,8 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 "worker_pid": pid, "verified_at": time.time(),
                 "checks": {name: not through_health or name in {"runtime_revision", "owner_auth", "health"}
                            for name in SYSTEM_CHECKS}}
+        if regressed:
+            gate["doctor_regressed"] = regressed
         return gate if observation_entry is None else {"system_gate": gate, "observation": observation,
                                                        "doctor": doctor_rows}
     except Exception:

@@ -136,7 +136,7 @@ def test_spill_switch_off_writes_no_file(store, tmp_path, monkeypatch):
 
 
 def test_expose_default_reads_the_env(monkeypatch):
-    from openprogram.runtime.context.scope import default_expose
+    from openprogram.state.store.session.reading.visibility import default_expose
 
     monkeypatch.delenv("OPENPROGRAM_EXPOSE_DEFAULT", raising=False)
     assert default_expose() == "io"

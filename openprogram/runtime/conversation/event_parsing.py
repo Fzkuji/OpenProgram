@@ -11,14 +11,15 @@ shape transforms over what the agent loop emits.
     content blocks.
   * ``extract_usage`` — normalize the dozen variations of usage
     dict/object providers return into a single 4-key shape.
-  * ``shorten`` / ``stringify_tool_result`` — render tool output
-    payloads for the chat bubble; ``stored_tool_result`` is the whole
-    text a tool node keeps.
+  * ``shorten`` — a tool's output as its card in the chat shows it; the
+    whole text its record keeps is ``tool_calls.record.text_to_keep``.
 """
 from __future__ import annotations
 
 import json
 from typing import Optional, TYPE_CHECKING
+
+from openprogram.runtime.tool_calls.record import text_to_keep, to_keep
 
 if TYPE_CHECKING:
     from openprogram.runtime.agent.turns.request import TurnRequest
@@ -132,7 +133,7 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
         }
 
     if t == "tool_execution_end":
-        stored = stored_tool_result(getattr(ev, "result", ""))
+        stored, media = to_keep(getattr(ev, "result", ""), lambda: _session_directory(req))
         raw_details = getattr(getattr(ev, "result", None), "details", None)
         shown, truncated = card_text(stored, raw_details)
         event = {"type": "tool_result",
@@ -145,7 +146,6 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
             event["full_output"] = truncated
         if event["result"] != stored:
             event[STORED_RESULT_KEY] = stored
-        media = _stored_media(req, getattr(getattr(ev, "result", None), "content", None))
         if media:
             event[STORED_MEDIA_KEY] = media
         app = app_view(raw_details)
@@ -316,7 +316,7 @@ def card_text(stored: str, details) -> tuple[str, dict | None]:
 
 
 def shorten(value, limit: int = 4000) -> str:
-    s = stringify_tool_result(value)
+    s = text_to_keep(value)
     if len(s) <= limit:
         return s
     return s[:limit] + f"... (+{len(s) - limit} more)"
@@ -339,68 +339,12 @@ STORED_DETAILS_KEY = "stored_details"
 STORED_MEDIA_KEY = "stored_media"
 
 
-def _stored_media(req, content) -> list:
-    """Keep a tool result's media in its conversation's folder and return
-    their records, so later requests send them where the turn did."""
-    if not content or not any(getattr(block, "data", None) for block in content):
-        return []
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        from openprogram.state.store.session.files.media import records_for_blocks
+def _session_directory(req):
+    """The folder of the turn's conversation, where the media of its results are kept."""
+    from openprogram.runtime.context.session_dag.render import resolve_session_directory
+    from openprogram.runtime.context.session_database import default_db
 
-        session_dir = default_db()._session_dir(req.session_id)  # noqa: SLF001
-        return records_for_blocks(session_dir, content)
-    except Exception:  # noqa: BLE001 - the turn goes on without the copy
-        import logging
-        logging.getLogger(__name__).warning(
-            "tool result media not kept for session %s", getattr(req, "session_id", None), exc_info=True)
-        return []
-
-
-def stored_tool_result(value) -> str:
-    """The text a tool node keeps: the result exactly as the model read it.
-
-    Every later request renders history from this text, so it is never a
-    preview: a cut result would hide the rest from the model and change the
-    request bytes after the turn that ran the tool, which the provider then
-    reads again uncached. Size is bounded once, where the result is made:
-    the agent loop's bound to ``spill.result_cap()``
-    (``tool_dispatch._as_stored``), the model's ``tool_output_weight`` or
-    less (a smaller cap the tool declared, a small window). The bound also
-    makes the turn send this same single text. An old result is never
-    shortened; only compaction replaces it.
-    """
-    return stringify_tool_result(value)
-
-
-def stringify_tool_result(value) -> str:
-    """Turn whatever AgentEventToolEnd.result carries into a string
-    the UI can render directly.
-
-    AgentToolResult.content is a list of TextContent / ImageContent
-    blocks. Naïvely str()-ing produces a pydantic repr — pull the
-    actual text out of the blocks instead.
-    """
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    content = getattr(value, "content", None)
-    if content is not None:
-        parts: list[str] = []
-        try:
-            for block in content:
-                txt = getattr(block, "text", None)
-                if txt:
-                    parts.append(txt)
-        except TypeError:
-            parts = []
-        if parts:
-            return "\n".join(parts)
-    try:
-        return json.dumps(value, default=str)
-    except Exception:
-        return str(value)
+    return resolve_session_directory(default_db(), req.session_id)
 
 
 def progress_text(partial) -> str:

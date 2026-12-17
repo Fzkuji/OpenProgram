@@ -37,10 +37,9 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import sys
 import threading
 
-from openprogram.host._platform.filesystem import filesystem_path, replace_file, retry_sharing_violation
+from openprogram.host._platform.filesystem import clone_file, filesystem_path, replace_file, retry_sharing_violation
 
 from .repository import ReleaseError
 
@@ -664,29 +663,6 @@ def merge_ranges(
 # --- The local object store ----------------------------------------------------
 
 
-def _clone(source: Path, target: Path) -> bool:
-    """A copy-on-write clone of one file; ``False`` where the filesystem has none."""
-    try:
-        if sys.platform == "darwin":
-            import ctypes
-
-            libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
-            return libc.clonefile(os.fsencode(source), os.fsencode(target), 0) == 0
-        if sys.platform.startswith("linux"):
-            import fcntl
-
-            with open(source, "rb") as reader, open(target, "wb") as writer:
-                try:
-                    fcntl.ioctl(writer.fileno(), 0x40049409, reader.fileno())  # FICLONE
-                    return True
-                except OSError:
-                    pass
-            target.unlink(missing_ok=True)
-    except (OSError, AttributeError):
-        target.unlink(missing_ok=True)
-    return False
-
-
 def unlink_writable(path: Path) -> None:
     """Remove ``path``, clearing read-only attributes and riding out Windows sharing violations."""
     native = filesystem_path(path)
@@ -727,7 +703,7 @@ def place(source: Path, target: Path, mode: int, *, link: bool = False) -> None:
             return
         except OSError:
             pass
-    if not _clone(source, target):
+    if not clone_file(source, target):
         retry_sharing_violation(lambda: shutil.copyfile(native_source, native_target))
     retry_sharing_violation(lambda: os.chmod(native_target, mode))
 
@@ -748,6 +724,21 @@ class ObjectStore:
 
     def read(self, digest: str) -> bytes:
         return self.path(digest).read_bytes()
+
+    def drop_damaged(self, digest: str) -> bool:
+        """Remove an object whose file no longer holds its bytes, so it is fetched again.
+
+        A power cut can leave a file here with its name and without its
+        contents. Kept, it would fail this update at the same place each time.
+        """
+        path = self.path(digest)
+        try:
+            if sha256_file(path) == digest:
+                return False
+        except FileNotFoundError:
+            return False
+        unlink_writable(path)
+        return True
 
     def _temp_path(self, target: Path) -> Path:
         return target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -801,7 +792,7 @@ class ObjectStore:
                 return None
             os.makedirs(filesystem_path(target.parent), exist_ok=True)
             unlink_writable(temporary)
-            if not _clone(source, temporary):
+            if not clone_file(source, temporary):
                 retry_sharing_violation(lambda: shutil.copyfile(native_source, native_temp))
             if sha256_file(temporary) != digest:  # It changed while it was taken.
                 return None

@@ -195,7 +195,7 @@ def _auto_verdict(req: Any, norm: str, args: dict[str, Any]) -> tuple[str, str]:
     follows suspicious outside input, or what is high-risk (sudo, a recursive
     delete, a forced push). With ``tools.auto_mode_review`` = ``model`` a high-risk
     call is reviewed first and asked about only when the review does not pass it."""
-    from openprogram.runtime.context.prompt_assembly.taint import session_taint
+    from openprogram.runtime.security.taint import session_taint
     from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 
     session_id = getattr(req, "session_id", None)

@@ -60,6 +60,8 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@example.invalid")
     monkeypatch.setenv("CHECK_LOG", str(tmp_path / "check.log"))
     monkeypatch.delenv("CHECK_EXIT", raising=False)
+    # It would put this checkout's own check before the stand-in.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     repository = tmp_path / "repository"
     subprocess.run(["git", "init", "--quiet", "-b", "dev", str(repository)], check=True)
     for relative in ("scripts/git-hooks/pre-commit", "scripts/git-hooks/pre-push", "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):

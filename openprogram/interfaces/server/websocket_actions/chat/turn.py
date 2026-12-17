@@ -459,9 +459,7 @@ def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
             thinking_effort=req.thinking_effort,
             permission_mode=None if stored.get("permission_state") else req.permission_mode,
             service_tier=req.service_tier,
-            # 草稿会话（尚无 session_id）在首条消息落地额外工作目录的唯一通道
-            # （additional-working-directories.md §3.3）。None = 不动既有配置。
-            additional_working_dirs=req.cmd.get("additional_working_dirs"),
+            additional_working_dirs=req.additional_working_dirs,
             sandbox_enabled=req.sandbox_flag,
             **({"branch_id": req.side_branch_id} if req.side_branch_id else branch_guard(req.cmd)),
         )

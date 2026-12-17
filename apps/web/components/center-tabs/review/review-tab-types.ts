@@ -84,6 +84,8 @@ export type FindingSeverity = "low" | "medium" | "high";
 export interface ReviewFinding {
   id: string;
   scope: ReviewScope;
+  /** The working folder it is about; none for the project's. */
+  folder?: string;
   rel: string;
   line: number;
   severity: FindingSeverity;

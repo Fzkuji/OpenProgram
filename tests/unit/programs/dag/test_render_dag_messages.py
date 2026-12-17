@@ -6,6 +6,9 @@ resulting message list role/content shape.
 
 from __future__ import annotations
 
+import json
+
+import pytest
 
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_USER, ROLE_LLM, ROLE_CODE
 from openprogram.runtime.context.session_dag.render import render_dag_messages
@@ -160,6 +163,54 @@ def test_code_call_running_skips_assistant():
     ))
     msgs = render_dag_messages(g, [c.id])
     assert _roles(msgs) == ["user"]          # only the call sig
+
+
+def _program_call(g: Graph, **metadata) -> Call:
+    """A Program the model called through ``program``. Its record is what it ran with and returned."""
+    return g.add(Call(
+        role=ROLE_CODE, name="report", input={"topic": "a", "depth": 3}, output="a secret",
+        metadata={"tool_call_id": "c1", "expose": "io", **metadata}))
+
+
+def test_a_program_call_renders_as_the_model_made_it_and_read_it():
+    g = Graph()
+    sent = {"program": "report", "args": {"topic": "a"}}
+    call = _program_call(g, model_call={"name": "program", "input": json.dumps(sent), "result": "[redacted]"})
+
+    asked, answered = render_dag_messages(g, [call.id])
+    [tool_call] = asked.content
+    assert (tool_call.id, tool_call.name, tool_call.arguments) == ("c1", "program", sent)
+    assert (answered.tool_call_id, answered.tool_name, answered.content[0].text) == ("c1", "program", "[redacted]")
+
+
+@pytest.mark.parametrize("output, metadata", [
+    (None, {"status": "running", "model_call": {}}),
+    ("a secret", {"status": "completed", "model_call": {"name": "program", "input": "{}"}}),
+], ids=["at work", "returned"])
+def test_a_result_the_model_has_not_read_goes_to_no_other_reader(output, metadata):
+    """Between a Program's return and its answer the text has not been screened."""
+    g = Graph()
+    call = _program_call(g, **metadata)
+    call.output = output
+
+    messages = render_dag_messages(g, [call.id])
+    assert _roles(messages) == ["user"]
+    assert "report" in _texts(messages)[0] and "secret" not in _texts(messages)[0]
+
+
+def test_an_ordinary_call_at_work_says_nothing_yet():
+    g = Graph()
+    call = g.add(Call(role=ROLE_CODE, name="bash", input={"command": "ls"}, output=None,
+                      metadata={"tool_call_id": "c1", "status": "running"}))
+    assert render_dag_messages(g, [call.id]) == []
+
+
+def test_a_result_of_media_alone_says_so_once_its_files_are_gone():
+    g = Graph()
+    call = g.add(Call(role=ROLE_CODE, name="look", input={}, output="", metadata={
+        "tool_call_id": "c1", "media": [{"sha": "0" * 64, "mime": "image/png", "index": 0, "path": "/nowhere"}]}))
+    _asked, answered = render_dag_messages(g, [call.id])
+    assert [block.text for block in answered.content] == ["[the media of this message is no longer kept]"]
 
 
 def test_hidden_code_call_skipped_even_if_in_reads():

@@ -15,8 +15,13 @@
 <tr><th scope="row"><code translate="no">permissions/</code></th><td>What a tool call may do: <code translate="no">policy</code> (the one decision), <code translate="no">identity</code> (limits for non-owners), <code translate="no">refusal</code> (the one source of refusal text), approval, audit, <code translate="no">authority</code> (who is asking), <code translate="no">attended</code> mode (no questions when nobody is watching).</td></tr>
 <tr><th scope="row"><code translate="no">context/</code></th><td>The <code translate="no">Context</code> class (<code translate="no">model.py</code>) and what the model sees: rendering, compaction, system prompt, <code translate="no">session_database.py</code>.</td></tr>
 <tr><th scope="row"><code translate="no">execution/</code></th><td>Control plane for pause, cancel and recovery: execution store, revisions, waits, checkpoints.</td></tr>
-<tr><th scope="row"><code translate="no">events/</code></th><td>The event bus.</td></tr>
-<tr><th scope="row"><code translate="no">scheduler/</code>, <code translate="no">proactive/</code>, <code translate="no">commands/</code></th><td>Timed runs, proactive policies, slash commands.</td></tr>
+<tr><th scope="row"><code translate="no">tool_calls/</code></th><td>What every tool call goes through, whoever makes it: hooks, limits, screening of the result (<a href="core-boundary.html">core boundary</a>).</td></tr>
+<tr><th scope="row"><code translate="no">ptc/</code></th><td>The interpreter and the broker behind <code translate="no">ptc_execute</code>.</td></tr>
+<tr><th scope="row"><code translate="no">security/</code></th><td>What untrusted or secret content a session has read, and what a call may then send out.</td></tr>
+<tr><th scope="row"><code translate="no">events/</code></th><td>The event bus, hooks and proactive rules.</td></tr>
+<tr><th scope="row"><code translate="no">harnesses/</code></th><td>Outside coding agents that run a conversation's turns.</td></tr>
+<tr><th scope="row"><code translate="no">scheduler/</code>, <code translate="no">commands/</code></th><td>Timed runs, slash commands.</td></tr>
+<tr><th scope="row"><code translate="no">verification/</code>, <code translate="no">evals/</code></th><td>Checks after an edit and before a turn ends; evaluation of finished runs.</td></tr>
 </tbody>
 </table>
 
@@ -28,10 +33,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Layer</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Features</th><td><code translate="no">conversation</code>, <code translate="no">jobs</code>, <code translate="no">agent_registry</code>, <code translate="no">scheduler</code>, <code translate="no">proactive</code>, <code translate="no">commands</code> build on <code translate="no">agent</code></td></tr>
+<tr><th scope="row">Features</th><td><code translate="no">conversation</code>, <code translate="no">jobs</code>, <code translate="no">agent_registry</code>, <code translate="no">scheduler</code>, <code translate="no">harnesses</code> build on <code translate="no">agent</code></td></tr>
 <tr><th scope="row">Call core</th><td><code translate="no">agent</code> builds on the lower packages and never imports a feature</td></tr>
-<tr><th scope="row">Lower</th><td><code translate="no">execution</code>, <code translate="no">context</code>, <code translate="no">permissions</code>, <code translate="no">events</code> do not import <code translate="no">agent</code></td></tr>
-<tr><th scope="row">Checked by</th><td><code translate="no">tests/contracts/repository/test_runtime_layering.py</code>; imports that break the directions are a frozen list that may only shrink. <code translate="no">context</code> and <code translate="no">permissions</code> keep them in full.</td></tr>
+<tr><th scope="row">Lower</th><td><code translate="no">tool_calls</code>, <code translate="no">permissions</code>, <code translate="no">execution</code>, <code translate="no">context</code>, <code translate="no">security</code>, <code translate="no">events</code> do not import <code translate="no">agent</code></td></tr>
+<tr><th scope="row">Checked by</th><td><code translate="no">tests/contracts/repository/test_runtime_layering.py</code>, with no exceptions</td></tr>
 </tbody>
 </table>
 
@@ -145,7 +150,7 @@
 <tr><th scope="row"><code translate="no">openprogram/models/providers/catalog/registry.py</code></th><td><code translate="no">detect_provider</code>, built-in <code translate="no">PROVIDERS</code> table</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/runtime/factory.py</code></th><td><code translate="no">create_runtime</code>, built from that detection</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/agent/provider_runtimes/</code></th><td>Runtime subclasses of subscription and CLI-credential providers (<code translate="no">openai_codex.py</code>, <code translate="no">google_gemini_cli.py</code>), <code translate="no">PROVIDER_RUNTIMES</code>. Others run on the base Runtime; <code translate="no">openprogram/models/providers/adapters/&lt;vendor&gt;/</code> holds only model, auth and wire code.</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/nodes.py</code></th><td><code translate="no">render_context</code>: DAG to reads (the semantics of <code translate="no">render_range</code>)</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/state/store/session/reading/visibility.py</code></th><td><code translate="no">render_context</code>: DAG to reads (the semantics of <code translate="no">render_range</code>)</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/context/session_dag/render.py</code></th><td><code translate="no">render_dag_messages</code>: reads to provider messages</td></tr>
 </tbody>
 </table>

@@ -18,7 +18,7 @@ from openprogram.runtime.agent.loop.tool_cache import (
     SessionToolResultCache,
     is_mutating_tool,
 )
-from openprogram.runtime.agent.loop.tool_dispatch import _DEFAULT_PARALLEL_READ_ONLY_TOOLS
+from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS
 
 
 def _run_tool(name: str, args: dict[str, Any]) -> str:
@@ -198,7 +198,7 @@ def test_wave25b_warm_lsp_diagnostics_surfaced_with_errors_before_warnings(workt
 
 
 def test_wave25b_parallel_lsp_dispatch_and_cross_file_tool_cache_invalidation(worktree: Path) -> None:
-    assert {"lsp_definition", "lsp_diagnostics", "lsp_references", "repo_index"} <= _DEFAULT_PARALLEL_READ_ONLY_TOOLS
+    assert {"lsp_definition", "lsp_diagnostics", "lsp_references", "repo_index"} <= READ_ONLY_TOOLS
     assert is_mutating_tool("terminal_use")
     assert is_mutating_tool("execute_code")
     assert is_mutating_tool("ptc_execute")

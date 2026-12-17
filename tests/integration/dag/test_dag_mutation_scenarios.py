@@ -120,7 +120,7 @@ def test_prompt_after_compaction_is_summary_plus_tail(store):
     """The §3 substitution end to end: the model's next context is
     [ROOT, summary, kept tail…] — covered turns absent, summary at the
     segment's position, subsequent turns unaffected."""
-    from openprogram.runtime.context.session_dag.nodes import render_context
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.compaction.persistence import Persister, rendered_history
     from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 
@@ -146,7 +146,8 @@ def test_prompt_after_compaction_is_summary_plus_tail(store):
 
 
 def test_double_compaction_extends_coverage_and_keeps_one_active(store):
-    from openprogram.runtime.context.session_dag.nodes import active_summary_for_chain, render_context
+    from openprogram.state.store.session.reading.summaries import active_summary_for_chain
+    from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.compaction.persistence import Persister, rendered_history
     from openprogram.state.store.session.session_node_writer import SessionNodeWriter
 

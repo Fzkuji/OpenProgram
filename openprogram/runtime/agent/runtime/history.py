@@ -37,12 +37,15 @@ class HistoryOperations:
         id that an ``Agent method`` wrapper uses when it is the tool.
         This keeps ``tool_ref.ref_node_id`` valid during live rendering and
         after a reload without copying tool payloads into the stream.
+
+        Where the method's own node is there already, what the model sent is
+        added beside the arguments it runs with (``nodes.call_as_read``).
         """
         if not parent_node_id or not tool_call_id:
             return ""
         try:
             from openprogram.state.store import _store
-            from openprogram.state.store.session.nodes import Call, ROLE_CODE
+            from openprogram.state.store.session.nodes import Call, MODEL_CALL, ROLE_CODE, model_side
             from openprogram.runtime.agent.scopes.state import tool_node_id
 
             # ``hidden`` means no DAG node and therefore no persisted input or
@@ -67,6 +70,9 @@ class HistoryOperations:
                         else metadata.get("tool_call_id") == tool_call_id
                     )
                 ):
+                    if arguments is not None and "input" not in metadata.get(MODEL_CALL, {"input": None}):
+                        store.merge(node.id, lambda held: {
+                            "metadata": model_side(held, name=tool_name, input=arguments)})
                     return node.id
             node_id = tool_node_id(parent_node_id, identity)
             if node_id in graph.nodes:
@@ -105,50 +111,47 @@ class HistoryOperations:
         is_error: bool = False,
         outcome: str | None = None,
         details: dict | None = None,
+        media: list | None = None,
     ) -> None:
-        """Persist the terminal state of a streamed nested tool node.
+        """Put the end of a streamed call on its node: what the model read.
 
-        ``details`` are the result's durable details (``shared.tool_loads``),
-        kept in the node's metadata for rendering history."""
+        An ordinary tool's node holds it as its output. An Agent method's
+        node holds what the method returned, with the status the method wrote;
+        what the model read stands beside that (``nodes.call_as_read``). The
+        first end of a call is the one that stays.
+
+        ``details`` are the result's durable details (``shared.tool_loads``)
+        and ``media`` where its images are kept, for rendering history."""
         if not parent_node_id or not tool_call_id:
             return
         try:
             from openprogram.state.store import _store
+            from openprogram.state.store.session.nodes import MODEL_CALL, call_as_read, model_side
             from openprogram.runtime.agent.scopes.state import tool_node_id
+            from openprogram.runtime.tool_calls.record import status_at_end
 
             store = _store.get()
             if store is None:
                 return
             identity = str(occurrence_id or tool_call_id)
-            resolved_id = node_id or tool_node_id(parent_node_id, identity)
-            node = store.load().nodes.get(resolved_id)
-            if node is None:
-                return
-            current = node.metadata or {}
-            current_status = current.get("status")
-            # An Agent method wrapper may have already recorded the
-            # actual return value. Do not replace it with the provider's
-            # envelope after it became terminal.
-            if current_status in {"completed", "error", "cancelled"}:
-                return
-            status = (
-                "cancelled" if outcome == "cancelled"
-                else "error" if is_error or outcome == "failed"
-                else "pending" if outcome == "not_started"
-                else "completed"
-            )
-            output = result if status != "pending" else None
-            metadata = {
-                "status": status,
+            status = status_at_end(is_error, outcome)
+            end = {
                 "tool_call_id": tool_call_id,
                 "tool_call_occurrence_id": identity,
                 "outcome": outcome or status,
                 "is_error": bool(is_error),
-                "ended_at": time.time(),
+                **({"details": details} if details else {}),
+                **({"media": media} if media else {}),
             }
-            if details:
-                metadata["details"] = details
-            store.update(resolved_id, output=output, metadata=metadata)
+
+            def _ended(node):
+                if call_as_read(node) is not None:
+                    return None
+                if MODEL_CALL in (node.metadata or {}):
+                    return {"metadata": {**model_side(node, result=result), **end}}
+                return {"output": result, "metadata": {**end, "status": status, "ended_at": time.time()}}
+
+            store.merge(node_id or tool_node_id(parent_node_id, identity), _ended)
         except Exception:
             return
 
@@ -224,7 +227,7 @@ class HistoryOperations:
             return None
 
         try:
-            from openprogram.runtime.context.session_dag.nodes import render_context
+            from openprogram.state.store.session.reading.visibility import render_context
             from openprogram.runtime.context.session_dag.render import (
                 render_dag_messages,
                 resolve_session_directory,
@@ -329,13 +332,15 @@ class HistoryOperations:
         """
         try:
             from openprogram.state.store import _store
-            from openprogram.state.store.session.nodes import Call, ROLE_LLM
+            from openprogram.state.store.session.nodes import Call, ROLE_LLM, WITHIN_CALL
             from openprogram.runtime.context.scope import _call_id
+            from openprogram.runtime.tool_calls.identity import _inside_tool_call_id
 
             store = _store.get()
             if store is None:
                 return None
 
+            inside = _inside_tool_call_id.get()
             caller = _call_id.get() or ""
             predecessor = None
             if not caller:
@@ -343,8 +348,7 @@ class HistoryOperations:
                 context = Context.current()
                 predecessor = context.head_id if context is not None else None
                 if predecessor is None:
-                    pair = store.store._open(store.session_id)
-                    predecessor = pair[1].head_id if pair is not None else None
+                    predecessor = store.head_id()
                 predecessor = predecessor or "ROOT"
             node = Call(
                 role=ROLE_LLM,
@@ -360,6 +364,7 @@ class HistoryOperations:
                     "provider_request_count": 0,
                     "agent_iteration_count": 0,
                     **({"prompt_text": content_text[:8000]} if content_text else {}),
+                    **({WITHIN_CALL: inside} if inside else {}),
                 },
             )
             store.append(node)

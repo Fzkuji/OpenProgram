@@ -289,11 +289,16 @@ def test_wave24a_live_token_streaming_ws_forward_lease_and_relay_fallback(tmp_pa
     )
     assert ok is True
     assert seen_project_ids == ["proj_b"]
-    frame_types = [f["frame_type"] for f in page.frames]
+    stream = [f for f in page.frames if "frame_type" in f]
+    frame_types = [f["frame_type"] for f in stream]
     assert frame_types == ["start", "thinking", "delta", "tool_start", "tool_end", "delta", "diff", "done"]
-    deltas = "".join(f["content"] for f in page.frames if f["frame_type"] == "delta")
+    deltas = "".join(f["content"] for f in stream if f["frame_type"] == "delta")
     assert deltas == "Hello from B"
-    assert page.frames[-1]["reply_text"] == "Hello from B"
+    assert stream[-1]["reply_text"] == "Hello from B"
+    # The page also gets the frames of a chat on this computer, which draw the reply.
+    assert page.frames[0]["type"] == "chat_ack"
+    events = [f["data"]["event"] for f in page.frames if f["type"] == "chat_response" and "event" in f["data"]]
+    assert "".join(event["text"] for event in events if event["type"] == "text") == "Hello from B"
 
     # Mirror stream buffer on Node B also contains exact frames & SSE replay respects after_seq
     client_b = TestClient(app_b, base_url="http://127.0.0.1:18200")
@@ -356,8 +361,8 @@ def test_wave24a_live_token_streaming_ws_forward_lease_and_relay_fallback(tmp_pa
                 },
             )
             assert handled is True
-            assert [f["frame_type"] for f in relay_page.frames][-1] == "done"
-            assert "".join(f.get("content", "") for f in relay_page.frames if f["frame_type"] == "delta") == "Hello from B"
+            assert [f["frame_type"] for f in relay_page.frames if "frame_type" in f][-1] == "done"
+            assert "".join(f.get("content", "") for f in relay_page.frames if f.get("frame_type") == "delta") == "Hello from B"
         finally:
             await rpc_a.stop()
             await rpc_b.stop()

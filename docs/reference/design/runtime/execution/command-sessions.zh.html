@@ -31,7 +31,7 @@
 <tr><th scope="row">头部</th><td><code translate="no">Wall time</code>、退出或会话行、<code translate="no">Output:</code>，以及 <code translate="no">cwd=</code> 和非本地的 <code translate="no">backend=</code>。stdout 和 stderr 合为一个流。</td></tr>
 <tr><th scope="row">非零退出、supervisor 失败</th><td>错误结果；运行中的会话不是</td></tr>
 <tr><th scope="row">沙箱命令的输出匹配 <code translate="no">is_sandbox_denial</code></th><td>追加沙箱说明</td></tr>
-<tr><th scope="row">第一次等待期间取消轮次</th><td>停止命令（<code translate="no">check_cancelled</code>）。已转后台的会话不受之后取消影响。</td></tr>
+<tr><th scope="row">第一次等待期间取消轮次，或放弃这次调用</th><td>停止命令（<code translate="no">check_cancelled</code>）。已转后台的会话不受之后取消影响。</td></tr>
 <tr><th scope="row">没有可信会话（脚本或测试）</th><td>经 <code translate="no">backend.run</code> 运行一次，限时十分钟，用 <code translate="no">exit_code=</code> 格式</td></tr>
 </tbody>
 </table>

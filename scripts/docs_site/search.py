@@ -23,5 +23,5 @@ def plain_text(html: str, limit: int = 2000) -> str:
 def write_index(records: list[dict], out_dir: Path) -> None:
     (out_dir / "search-index.json").write_text(
         json.dumps(records, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )

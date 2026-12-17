@@ -872,7 +872,7 @@ def _agent_impl(
                 )
                 register_envelope_tracker(job_id, bg_tracker)
             try:
-                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.runtime.security.taint import inherit_session_taint
                 from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 
                 should_inherit = True
@@ -1015,7 +1015,7 @@ def _agent_impl(
                 else None
             )
             try:
-                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.runtime.security.taint import inherit_session_taint
                 from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 
                 should_inherit = True

@@ -309,7 +309,7 @@ function runShell(
 
   // The newest complete App, downloaded only when the person asks for it.
   const fullUpdate = fullUpdates({
-    app, root, shellVersion, stopWorker: () => stopWorker(root, platform),
+    app, root, shellVersion, stopWorker: () => stopWorker(root, platform), restart: () => restartShell(app),
   });
   const shellWindows = createShellWindows({
     app, BrowserWindow, ipcMain, clipboard, root, compat, shellVersion, seedDirectory, fullUpdate: fullUpdate.api,

@@ -34,7 +34,7 @@
 <thead class="sr"><tr><th scope="col">Section</th><th scope="col">Content</th></tr></thead>
 <tbody>
 <tr><th scope="row">Header</th><td>Repository name, tagged <code translate="no">worktree</code> on a linked worktree</td></tr>
-<tr><th scope="row">Changes</th><td>"N uncommitted files +N −N" opens Review in its Unstaged scope; inert before the first message. "N uncommitted files outside this folder" when the rest of the checkout has changes. Ahead/behind upstream when non-zero.</td></tr>
+<tr><th scope="row">Changes</th><td>"N uncommitted files +N −N" opens Review in its Unstaged scope, <a href="../workspace/review-pane.html#working-folders">on this pill's folder</a>; inert before the first message. "N uncommitted files outside this folder" when the rest of the checkout has changes. Ahead/behind upstream when non-zero.</td></tr>
 <tr><th scope="row">Branch</th><td>Filter and local branches, newest commit first, up to 50. Tags: <code translate="no">current</code>; <code translate="no">worktree</code>, which a click opens. A new name offers "Create branch" or "… in a new worktree"; Enter does the same.</td></tr>
 <tr><th scope="row">Pull request</th><td>See below</td></tr>
 </tbody>
@@ -51,7 +51,7 @@
 </table>
 
 <h3>Moving a slot to a worktree</h3>
-<p>Created at <code translate="no">&lt;repo&gt;-worktrees/&lt;branch&gt;</code>, beside the repository, so the source folder's files stay put. No separate worktree list.</p>
+<p>Created at <code translate="no">&lt;repo&gt;-worktrees/&lt;branch&gt;</code>, beside the repository, so the source folder's files stay put. No separate worktree list. A folder inside the repository opens as that same folder of the worktree, whether the worktree is new or was there before; where the branch has no such folder, the worktree's top opens.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Slot</th><th scope="col">Result</th></tr></thead>
 <tbody>
@@ -93,9 +93,9 @@
 <table class="stack">
 <thead><tr><th scope="col">Action</th><th scope="col">Reply</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td><code translate="no">status --porcelain=v2 --branch</code> of the checkout, <code translate="no">diff --numstat HEAD</code> of the folder, <code translate="no">worktree list</code>, default branch, <code translate="no">origin</code>, <code translate="no">gh</code>; with <code translate="no">include_branches</code>, <code translate="no">include_pr</code>: branches, <code translate="no">gh pr view</code></td></tr>
+<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td><code translate="no">status --porcelain=v2 --branch</code> of the checkout, <code translate="no">diff --numstat HEAD</code> of the folder, <code translate="no">worktree list</code> with this folder's place in each, default branch, <code translate="no">origin</code>, <code translate="no">gh</code>; with <code translate="no">include_branches</code>, <code translate="no">include_pr</code>: branches, <code translate="no">gh pr view</code></td></tr>
 <tr><th scope="row"><code translate="no">git_switch_branch</code></th><td><code translate="no">git_switch_branch_result</code></td><td><code translate="no">git switch [-c] &lt;branch&gt;</code>; with <code translate="no">carry</code>, stash around it. Refusal: <code translate="no">code</code> (<code translate="no">overwrite</code> with <code translate="no">files</code>, or <code translate="no">stash_conflict</code>), <code translate="no">detail</code></td></tr>
-<tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code></td></tr>
+<tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code>; the reply is the status of the folder that opens</td></tr>
 <tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>Push, <code translate="no">gh pr create --fill</code>, returns the URL or the open PR</td></tr>
 </tbody>
 </table>

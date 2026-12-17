@@ -24,6 +24,11 @@
 //
 // The new App then brings in the version it carries (seed.js adopt), so the
 // person runs the new code without having reinstalled anything.
+//
+// A release without a newer App, and an App that can't replace itself (a deb,
+// a read-only folder), take the release's code instead: the new version
+// installs itself (code-update.js). Either way the same few functions answer,
+// so whatever asks for the update need not know which route it takes.
 
 const childProcess = require("node:child_process");
 const crypto = require("node:crypto");
@@ -31,6 +36,7 @@ const crypto = require("node:crypto");
 const fs = process.versions.electron ? require("original-fs") : require("node:fs");
 const path = require("node:path");
 const { Readable } = require("node:stream");
+const { createCodeUpdate } = require("./code-update");
 const layers = require("./layer");
 const store = require("./store");
 
@@ -425,6 +431,7 @@ function createFullUpdate({
   now = Date.now, pid = process.pid, keys = layers.RELEASE_PUBLIC_KEYS, baseUrl = layers.UPDATES_URL,
   stopWorker = async () => {},
   updateChannel = () => readJson(path.join(app.getPath("userData"), "update-state.json"))?.updateChannel,
+  restart = null, codeUpdates = createCodeUpdate,
 } = {}) {
   const directory = path.join(root, "full-update");
   const stateFile = path.join(directory, "state.json");
@@ -446,6 +453,12 @@ function createFullUpdate({
       log(`could not save its state: ${error.message}`);
     }
   };
+
+  const code = codeUpdates({
+    root, platform, arch, objects, log,
+    transport: (onBytes) => layers.createTransport(fetchImpl, { baseUrl, ...(onBytes ? { onBytes } : {}) }),
+    pointerName: () => layers.pointerName(updateChannel()),
+  });
 
   function tool(command, args, what, options) {
     const done = run(command, args, options);
@@ -526,9 +539,9 @@ function createFullUpdate({
     return record;
   }
 
-  /** The published App layer when it is newer than this App, else null. */
-  async function latest() {
-    if (!where || !layers.layerPlatform(platform, arch)) return null;
+  /** The signed pointer, unless it is older than one this computer has seen; null when none is published now. */
+  async function published() {
+    if (!layers.layerPlatform(platform, arch)) return null;
     const transport = layers.createTransport(fetchImpl, { baseUrl });
     const pointer = await layers.readPointer(transport, layers.pointerName(updateChannel()), keys);
     if (!pointer) return null;
@@ -538,9 +551,19 @@ function createFullUpdate({
     if (Number.isSafeInteger(seen) && pointer.sequence < seen) {
       throw new Error(`the published update ${pointer.sequence} is older than ${seen}, which this computer has already seen`);
     }
-    const ref = pointer.layers[layerName];
+    return pointer;
+  }
+
+  /** The published App layer when it is newer than this App and can take its place, else null. */
+  function newerApp(pointer) {
+    const ref = where ? pointer?.layers[layerName] : null;
     if (!ref || compareVersions(ref.version, shellVersion) <= 0) return null;
     return { ref, version: ref.version };
+  }
+
+  /** The update that waits for a restart, by either route, or null. */
+  function prepared() {
+    return staged() || code.ready(load().code);
   }
 
   function cleanUp() {
@@ -579,135 +602,164 @@ function createFullUpdate({
   }
 
   /**
-   * Assemble the newest App beside this one from what is here and what is
-   * missing; resolves to { version, kind } once it is ready to swap in.
-   * `onProgress(downloaded, total)` counts only the bytes fetched.
+   * Make the published release ready for a restart; resolves to
+   * { version, kind }. The App is replaced where a newer one is published and
+   * this one can be; where not, or when that fails, the release's code
+   * installs itself. `onProgress(downloaded, total)` counts only the bytes
+   * fetched. `automatic` marks an update nobody clicked for: it does not try
+   * an App again that starts could not put in place.
    */
-  async function prepare(onProgress = () => {}) {
+  async function prepare(onProgress = () => {}, { automatic = false } = {}) {
     if (preparing) return preparing;
     preparing = (async () => {
-      if (!where) throw new Error("this App's folder can't be written, so it can't replace itself");
-      const found = await latest();
-      if (!found) throw new Error("there is no newer OpenProgram App to install");
-      const ready = staged();
-      if (ready && ready.manifest === found.ref.manifest) return { version: ready.version, kind: ready.kind };
-      if ((load().failed || []).includes(found.version)) {
-        throw new Error(`OpenProgram ${found.version} could not be put in place on this computer`);
-      }
-      const trees = layers.createTransport(fetchImpl, { baseUrl });
-      const layer = await layers.loadLayer(trees, objects, layerName, found.ref);
-      if (layer.meta.version !== found.version || `shell-${layer.meta.platform}` !== layerName) {
-        throw new Error(`the App layer is not ${found.version} for this computer`);
-      }
-      const single = where.kind === "appimage";
-      if (single && !(layer.entries.length === 1 && layer.entries[0].path === "OpenProgram.AppImage")) {
-        throw new Error("the Linux App layer holds more than the AppImage");
-      }
-      if (where.kind === "mac" && !macTeam(where.target)) {
-        throw new Error("this App has no developer signature, so a new one can't be checked against it");
-      }
-      log(`assembling OpenProgram ${found.version} from ${layerName}`);
-
-      // What is here already: objects kept before, and the running App's files.
-      const files = layer.entries.filter((entry) => entry.symlink === null);
-      const local = new Map();
-      const sizes = new Map();
-      const wanted = new Map();
-      for (const entry of files) {
-        for (const [digest, size] of layers.parts(entry)) sizes.set(digest, size);
-        if (objects.has(entry.sha256)) continue;
-        const source = single ? where.target : path.join(where.target, ...entry.path.split("/"));
-        if (likely(source, entry)) {
-          if (!entry.chunks.length) {
-            local.set(entry.sha256, source);
-            continue;
-          }
-          await takePieces(entry, source);
+      const pointer = await published();
+      if (!pointer) throw new Error("no update is published right now");
+      const found = newerApp(pointer);
+      const fresh = code.newer(pointer);
+      if (!found && !fresh) throw new Error("this computer already has the newest OpenProgram");
+      // An App that starts could not put in place comes second: its code may still arrive the other way.
+      const givenUp = found && (load().failed || []).includes(found.version);
+      const routes = [];
+      if (found && !(givenUp && automatic)) routes.push(() => prepareApp(found, onProgress));
+      if (fresh) routes[givenUp ? "unshift" : "push"](() => prepareCode(pointer, onProgress));
+      let first = new Error(`OpenProgram ${found?.version} could not be put in place on this computer`);
+      for (const route of routes) {
+        try {
+          return await route();
+        } catch (error) {
+          log(error.message);
+          if (route === routes[0]) first = error;
         }
-        for (const [digest] of layers.parts(entry)) if (!objects.has(digest)) wanted.set(digest, layer.objects.get(digest));
       }
-
-      // Only the rest is fetched.
-      const total = layers.bytesToFetch(objects, wanted);
-      let downloaded = 0;
-      onProgress(0, total, total > 0 ? "downloading" : "staging_app");
-      const transport = layers.createTransport(fetchImpl, {
-        baseUrl, onBytes: (count) => {
-          downloaded += count;
-          onProgress(Math.min(downloaded, total), total, "downloading");
-        },
-      });
-      await layers.fetchObjects(transport, objects, wanted, sizes);
-      for (const entry of files) {
-        if (entry.chunks.length && !(await objects.join(entry))) throw new Error(`${entry.path} is incomplete`);
-      }
-      onProgress(total, total, "staging_app");
-
-      const base = stagingRoot(where.target);
-      const work = path.join(base, `.work-${pid}`);
-      removeSyncWithRetry(work);
-      const target = path.join(work, path.basename(where.target));
-      const destination = (entry) => (single ? target : path.join(target, ...entry.path.split("/")));
-      try {
-        const stale = [];
-        for (const entry of layer.entries) {
-          const into = destination(entry);
-          fs.mkdirSync(path.dirname(into), { recursive: true });
-          if (entry.symlink !== null) {
-            fs.symlinkSync(entry.symlink, into);
-            continue;
-          }
-          if (objects.has(entry.sha256)) {
-            await placeFile(objects.path(entry.sha256), into, entry.mode);
-            continue;
-          }
-          try {
-            await placeFile(local.get(entry.sha256), into, entry.mode);
-            // A running file that changed since it was looked at is fetched instead.
-            if (await hashFile(into) !== entry.sha256) stale.push(entry);
-          } catch {
-            if (!layer.objects.has(entry.sha256)) throw new Error(`${entry.path} could not be staged`);
-            stale.push(entry);
-          }
-        }
-        if (stale.length) {
-          await layers.fetchObjects(transport, objects,
-            new Map(stale.map((entry) => [entry.sha256, layer.objects.get(entry.sha256)])), sizes);
-          for (const entry of stale) await placeFile(objects.path(entry.sha256), destination(entry), entry.mode);
-        }
-        for (const folder of layer.meta.directories || []) {
-          if (typeof folder === "string" && folder && !folder.split("/").includes("..")) {
-            fs.mkdirSync(path.join(target, ...folder.split("/")), { recursive: true });
-          }
-        }
-        if (where.kind === "windows") {
-          // The uninstaller is written by the installer, not the build; the App keeps its own.
-          for (const name of fs.readdirSync(where.target)) {
-            if (/^Uninstall .*\.exe$/i.test(name) && !fs.existsSync(path.join(target, name))) {
-              fs.copyFileSync(path.join(where.target, name), path.join(target, name));
-            }
-          }
-        }
-        verify(target, layer.meta);
-        const final = path.join(base, path.basename(where.target));
-        removeSyncWithRetry(final);
-        renameSyncWithRetry(target, final);
-        save({
-          ...load(),
-          staged: { version: found.version, kind: where.kind, path: final, manifest: found.ref.manifest,
-            executable: String(layer.meta.executable || ""), at: now() },
-          starts: [],
-        });
-      } finally {
-        try { removeSyncWithRetry(work); } catch {}
-      }
-      log(`OpenProgram ${found.version} is ready to put in place (${downloaded} bytes downloaded)`);
-      return { version: found.version, kind: where.kind };
+      throw first;
     })().catch((error) => {
-      log(error.message);
+      log(`no route brought the update in: ${error.message}`);
       throw error;
     }).finally(() => { preparing = null; });
     return preparing;
+  }
+
+  async function prepareCode(pointer, onProgress) {
+    const kept = code.ready(load().code);
+    if (kept && kept.version === pointer.version) return { version: kept.version, kind: "code" };
+    const record = await code.prepare(pointer, onProgress);
+    save({ ...load(), code: record });
+    return { version: record.version, kind: "code", ...(record.untested ? { untested: record.untested } : {}) };
+  }
+
+  /** Assemble the newest App beside this one from what is here and what is missing. */
+  async function prepareApp(found, onProgress) {
+    const ready = staged();
+    if (ready && ready.manifest === found.ref.manifest) return { version: ready.version, kind: ready.kind };
+    const trees = layers.createTransport(fetchImpl, { baseUrl });
+    const layer = await layers.loadLayer(trees, objects, layerName, found.ref);
+    if (layer.meta.version !== found.version || `shell-${layer.meta.platform}` !== layerName) {
+      throw new Error(`the App layer is not ${found.version} for this computer`);
+    }
+    const single = where.kind === "appimage";
+    if (single && !(layer.entries.length === 1 && layer.entries[0].path === "OpenProgram.AppImage")) {
+      throw new Error("the Linux App layer holds more than the AppImage");
+    }
+    if (where.kind === "mac" && !macTeam(where.target)) {
+      throw new Error("this App has no developer signature, so a new one can't be checked against it");
+    }
+    log(`assembling OpenProgram ${found.version} from ${layerName}`);
+
+    // What is here already: objects kept before, and the running App's files.
+    const files = layer.entries.filter((entry) => entry.symlink === null);
+    const local = new Map();
+    const sizes = new Map();
+    const wanted = new Map();
+    for (const entry of files) {
+      for (const [digest, size] of layers.parts(entry)) sizes.set(digest, size);
+      if (objects.has(entry.sha256)) continue;
+      const source = single ? where.target : path.join(where.target, ...entry.path.split("/"));
+      if (likely(source, entry)) {
+        if (!entry.chunks.length) {
+          local.set(entry.sha256, source);
+          continue;
+        }
+        await takePieces(entry, source);
+      }
+      for (const [digest] of layers.parts(entry)) if (!objects.has(digest)) wanted.set(digest, layer.objects.get(digest));
+    }
+
+    // Only the rest is fetched.
+    const total = layers.bytesToFetch(objects, wanted);
+    let downloaded = 0;
+    onProgress(0, total, total > 0 ? "downloading" : "staging_app");
+    const transport = layers.createTransport(fetchImpl, {
+      baseUrl, onBytes: (count) => {
+        downloaded += count;
+        onProgress(Math.min(downloaded, total), total, "downloading");
+      },
+    });
+    await layers.fetchObjects(transport, objects, wanted, sizes);
+    for (const entry of files) {
+      if (entry.chunks.length && !(await objects.join(entry))) throw new Error(`${entry.path} is incomplete`);
+    }
+    onProgress(total, total, "staging_app");
+
+    const base = stagingRoot(where.target);
+    const work = path.join(base, `.work-${pid}`);
+    removeSyncWithRetry(work);
+    const target = path.join(work, path.basename(where.target));
+    const destination = (entry) => (single ? target : path.join(target, ...entry.path.split("/")));
+    try {
+      const stale = [];
+      for (const entry of layer.entries) {
+        const into = destination(entry);
+        fs.mkdirSync(path.dirname(into), { recursive: true });
+        if (entry.symlink !== null) {
+          fs.symlinkSync(entry.symlink, into);
+          continue;
+        }
+        if (objects.has(entry.sha256)) {
+          await placeFile(objects.path(entry.sha256), into, entry.mode);
+          continue;
+        }
+        try {
+          await placeFile(local.get(entry.sha256), into, entry.mode);
+          // A running file that changed since it was looked at is fetched instead.
+          if (await hashFile(into) !== entry.sha256) stale.push(entry);
+        } catch {
+          if (!layer.objects.has(entry.sha256)) throw new Error(`${entry.path} could not be staged`);
+          stale.push(entry);
+        }
+      }
+      if (stale.length) {
+        await layers.fetchObjects(transport, objects,
+          new Map(stale.map((entry) => [entry.sha256, layer.objects.get(entry.sha256)])), sizes);
+        for (const entry of stale) await placeFile(objects.path(entry.sha256), destination(entry), entry.mode);
+      }
+      for (const folder of layer.meta.directories || []) {
+        if (typeof folder === "string" && folder && !folder.split("/").includes("..")) {
+          fs.mkdirSync(path.join(target, ...folder.split("/")), { recursive: true });
+        }
+      }
+      if (where.kind === "windows") {
+        // The uninstaller is written by the installer, not the build; the App keeps its own.
+        for (const name of fs.readdirSync(where.target)) {
+          if (/^Uninstall .*\.exe$/i.test(name) && !fs.existsSync(path.join(target, name))) {
+            fs.copyFileSync(path.join(where.target, name), path.join(target, name));
+          }
+        }
+      }
+      verify(target, layer.meta);
+      const final = path.join(base, path.basename(where.target));
+      removeSyncWithRetry(final);
+      renameSyncWithRetry(target, final);
+      save({
+        ...load(),
+        staged: { version: found.version, kind: where.kind, path: final, manifest: found.ref.manifest,
+          executable: String(layer.meta.executable || ""), at: now() },
+        starts: [],
+      });
+    } finally {
+      try { removeSyncWithRetry(work); } catch {}
+    }
+    log(`OpenProgram ${found.version} is ready to put in place (${downloaded} bytes downloaded)`);
+    return { version: found.version, kind: where.kind };
   }
 
   /** Swap in the staged App once this process exits; `reopen` starts it afterwards. */
@@ -782,7 +834,7 @@ function createFullUpdate({
     if (applying) return applying;
     applying = (async () => {
       const record = staged();
-      if (!record) throw new Error("no new OpenProgram App is ready");
+      if (!record) return applyCode();
       try {
         await stopWorker();
       } catch (error) {
@@ -800,20 +852,45 @@ function createFullUpdate({
     return applying;
   }
 
+  /** Switch to the code that waits, then start this App again on it. */
+  async function applyCode() {
+    const record = code.ready(load().code);
+    if (!record) throw new Error("no update is ready; download it again");
+    try {
+      await code.apply(record);
+    } finally {
+      const { code: _done, ...rest } = load();
+      save(rest);
+    }
+    setTimeout(() => {
+      if (restart) return restart();
+      app.releaseSingleInstanceLock?.();
+      app.relaunch();
+      return app.exit(0);
+    }, 300);
+    return "";
+  }
+
   return {
     applyAtStart,
     /** What a version's main.js gets as `context.fullUpdate`. */
     api: {
       /** Whether this App can put a new one in its own place (not a deb, not read-only, not run from its disk image). */
       canReplace: () => Boolean(where),
-      /** The newer App this one could put in place, as { version, installsInPlace }, or null. */
+      /** The published release when this App can bring it in by either route, as { version, installsInPlace }, or null. */
       async available() {
-        const found = await latest();
-        return found ? { version: found.version, installsInPlace: true } : null;
+        try {
+          const pointer = await published();
+          const version = newerApp(pointer)?.version || code.newer(pointer)?.version;
+          return version ? { version, installsInPlace: true } : null;
+        } catch (error) {
+          log(`could not look for an update: ${error.message}`);
+          throw error;
+        }
       },
       prepare,
       ready: () => {
-        const record = staged();
+        const record = prepared();
         return record ? { version: record.version, installsInPlace: true } : null;
       },
       apply,

@@ -80,7 +80,7 @@ def test_a_card_taken_back_by_the_mode_counts_as_allowed(monkeypatch):
 
 
 def test_after_suspicious_input_auto_reviews_a_fetch_and_asks_about_an_upload():
-    from openprogram.runtime.context.prompt_assembly.taint import TaintSummary
+    from openprogram.runtime.security.taint import TaintSummary
     from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 
     taint = SimpleNamespace(suspicious=True, tainted=True)
@@ -95,7 +95,7 @@ def test_after_suspicious_input_auto_reviews_a_fetch_and_asks_about_an_upload():
 
 def test_injection_like_wording_alone_does_not_mark_a_conversation_suspicious(monkeypatch):
     """A page about agents is full of the wording list; reading one changes no permission."""
-    from openprogram.runtime.context.prompt_assembly import taint
+    from openprogram.runtime.security import taint
 
     page = "Abstract: when the system prompt: says you are now a planner, exfiltration is studied..."
     monkeypatch.setattr(taint, "keywords_escalate", lambda: False)

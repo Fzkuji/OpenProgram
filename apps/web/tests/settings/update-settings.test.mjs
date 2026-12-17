@@ -328,22 +328,45 @@ test("scheduled idle update shows waiting status and Cancel auto-update button",
   await view.unmount();
 });
 
-test("auto-update when idle toggle invokes setAutoApplyWhenIdle", async () => {
-  const bridge = installBridge(updateState({ autoApplyWhenIdle: false }), {
-    setAutoApplyWhenIdle: async (enabled) => {
-      bridge.calls.push(["autoApply", enabled]);
-      return updateState({ autoApplyWhenIdle: enabled });
+test("the choice of automatic updates is shown and changed", async () => {
+  const bridge = installBridge(updateState({ autoInstall: "small" }), {
+    setAutoInstall: async (mode) => {
+      bridge.calls.push(["autoInstall", mode]);
+      return updateState({ autoInstall: mode });
     },
   });
   const view = await mount();
-  const toggle = view.container.querySelector("#auto-apply-when-idle");
-  assert.ok(toggle);
-  await view.act(async () => {
-    toggle.click();
-    await flush();
-  });
-  assert.deepEqual(bridge.calls, [["autoApply", true]]);
+  const group = view.container.querySelector('[aria-label="Install updates automatically"]');
+  const chosen = () => group.querySelector("[data-state=on]").textContent;
+  assert.equal(chosen(), "Small updates");
+  await view.act(async () => { button(group, "All").click(); await flush(); });
+  assert.deepEqual(bridge.calls, [["autoInstall", "all"]]);
+  assert.equal(chosen(), "All");
   await view.unmount();
+});
+
+test("an App without the choice does not offer it", async () => {
+  installBridge(updateState());
+  const view = await mount();
+  assert.equal(view.container.querySelector('[aria-label="Install updates automatically"]'), null);
+  await view.unmount();
+});
+
+test("new pages go in while a task runs, without a warning about it", async () => {
+  const { useSessionStore } = await import("@/lib/session-store");
+  useSessionStore.setState({ runningTasks: { s1: { runId: "r1" } } });
+  try {
+    installBridge(updateState({
+      status: "ready", readyVersion: "1.5.0", requiresRestart: false, restart: "none", installsInPlace: true,
+      release: { status: "available", latestVersion: "1.5.0", publishedAt: "", releaseNotes: "" },
+    }), { install: async () => null, installWhenIdle: async () => null });
+    const view = await mount();
+    assert.ok(!view.container.textContent.includes("A task is running now"));
+    assert.deepEqual(actionButtons(view.container).map((el) => el.textContent), ["Update now"]);
+    await view.unmount();
+  } finally {
+    useSessionStore.setState({ runningTasks: {} });
+  }
 });
 
 test("available update while tasks are running keeps Download update as the single primary action", async () => {

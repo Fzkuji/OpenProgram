@@ -25,6 +25,16 @@ Arguments = Mapping[str, Any]
 
 
 @dataclass(frozen=True)
+class NamedCall:
+    """The call of another tool that a call runs: ``program`` runs the Program it names."""
+
+    tool: Any
+    arguments: dict[str, Any]
+    #: The argument of the outer call that holds ``arguments``.
+    held_in: str
+
+
+@dataclass(frozen=True)
 class ToolProfile:
     """The questions about a call that only its tool can answer; ``None`` has no answer."""
 
@@ -52,6 +62,9 @@ class ToolProfile:
     #: Whether a resolved tool is this tool's own read-only implementation
     #: (not a replacement under the same name).
     inspects: Callable[[Any], bool] | None = None
+    #: The call of another tool that this one runs, or ``None`` when it runs
+    #: none. What holds for a call of either tool holds for this one.
+    named_call: Callable[[Arguments], NamedCall | None] | None = None
 
 
 _profiles: dict[str, ToolProfile] = {}
@@ -71,6 +84,20 @@ def profile(name: str) -> ToolProfile | None:
     return found
 
 
+def named_call(name: str, args: Any) -> NamedCall | None:
+    """The call of another tool that a call of ``name`` with ``args`` runs, or ``None``."""
+    found = profile(name)
+    if found is None or found.named_call is None:
+        return None
+    return found.named_call(args if isinstance(args, Mapping) else {})
+
+
+def call_names(name: str, args: Any) -> tuple[str, ...]:
+    """The names a call is known under: its tool's, then that of the tool it runs."""
+    other = named_call(name, args)
+    return (name,) if other is None else (name, other.tool.name)
+
+
 def _load_programs_once() -> bool:
     """Load the Programs if nothing has yet; whether this call loaded them."""
     global _loading_attempted
@@ -84,4 +111,4 @@ def _load_programs_once() -> bool:
     return True
 
 
-__all__ = ["Arguments", "ToolProfile", "profile", "register"]
+__all__ = ["Arguments", "NamedCall", "ToolProfile", "call_names", "named_call", "profile", "register"]

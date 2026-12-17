@@ -1483,7 +1483,7 @@ class WorkflowEngine:
             now = time.time()
             ws_clean = str(workspace_id or "default").strip() or "default"
             try:
-                from openprogram.runtime.context.prompt_assembly.taint import inherit_session_taint
+                from openprogram.runtime.security.taint import inherit_session_taint
                 from openprogram.state.facts.execution import current_session_id
                 from openprogram.state.safeguards.taint_ledger import get_taint_ledger
 

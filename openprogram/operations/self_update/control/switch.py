@@ -27,9 +27,11 @@ from typing import Any, Iterator
 from ..store import SelfUpdateStore, is_candidate_worker
 from ..types import ConcurrentUpdateError, UpdatePhase, UpdateRecord, is_held, is_terminal
 from openprogram.host._platform import runtime_layout as paths
+from ..versions import impact as impacts
 from ..versions import pointer as pointers
 from ..versions import store as sealed
 from openprogram.host._platform.runtime_layout import Layout
+from openprogram.host._platform.served_version import needed_by_worker
 from .held_turns import count as count_held
 from .maintenance import enter_maintenance, leave_maintenance
 from .rollback_intent import RECOVERY_SECONDS, begin_rollback
@@ -53,13 +55,21 @@ INTERACTIVE_QUIESCE_SECONDS = 15
 QUIESCE_LIMIT_SECONDS = 1800
 #: How long the running version gets to answer before it is replaced.
 OLD_PROBE_SECONDS = 300
+#: The same for a release, which goes on without an answer.
+RELEASE_OLD_PROBE_SECONDS = 60
 MAINTENANCE_SECONDS = 2400
 START_SECONDS = 120
+#: How long a running worker gets to take a version over before it is started on it instead.
+TAKEOVER_SECONDS = 20
 MIGRATION_LIMIT_SECONDS = 1800
-POINTER_PROBATION_SECONDS = 600
+# Longer than every check after the switch together can take.
+POINTER_PROBATION_SECONDS = 1200
 VERIFY_LIMIT_SECONDS = RECOVERY_SECONDS  # 390 s
 PROBATION_SECONDS = 120
 PROBATION_POLL_SECONDS = 5.0
+# A restart of the worker during probation is not the version failing; more than these are.
+PROBATION_RESTARTS = 2
+COMMIT_ATTEMPTS = 5
 ROLLBACK_WRITE_SECONDS = 30
 MAX_REBASES = 3
 _ERROR_LIMIT = 2000
@@ -111,6 +121,23 @@ WINDOWS_NOTE = ("Windows is unverified for this update path, and has no OS sandb
 def owns(record: UpdateRecord) -> bool:
     """Whether this update runs under the ``versions`` backend."""
     return bool(record.request.controller_version)
+
+
+def installs_release(record: UpdateRecord) -> bool:
+    """Whether this update installs an official release or a kept version, not a change made here.
+
+    The owner cannot repair a release, so a check that fails for a reason of
+    this computer would refuse every release for good. Such an update ends
+    only over what shows that the version does not serve; everything else is
+    written down (``recovery.log``, the trial's notes) and the switch, which
+    goes back by itself, decides.
+    """
+    return record.request.kind in ("official", "undo_to")
+
+
+def is_rescue(record: UpdateRecord) -> bool:
+    """Whether the new version installs itself because the running one could not install it."""
+    return record.state.detail.get("rescue") is True
 
 
 def candidate_version(record: UpdateRecord) -> str:
@@ -244,14 +271,12 @@ class LiveHost:
         return built.version
 
     def trial(self, record: UpdateRecord, version: str) -> dict:
-        from ..trial.engine import TrialRequest, plan_tests, run_trial
+        from ..trial.engine import ENVIRONMENT_CHECKS, TrialRequest, plan_tests, run_trial
         from ..trial.verifier import run_verifier
-
-        live = self._target()
 
         def verify(instance, baseline) -> dict:
             current = self.store.load(record.request.update_id)
-            return run_verifier(self.store, current, instance, live=live, host_pid=instance.process.pid,
+            return run_verifier(self.store, current, instance, live=self._target(), host_pid=instance.process.pid,
                                 doctor_baseline=baseline)
 
         # The verifier is a Job in the conversation that asked for the change;
@@ -264,11 +289,29 @@ class LiveHost:
             worktree=self.worktree(record), tests=plan_tests(self.store, record) if conversational else (),
             verifier=verify if conversational else None,
             shell_executable=shell,
+            advisory=ENVIRONMENT_CHECKS if installs_release(record) else frozenset(),
         ))
+        report = {"isolation": result.isolation, "checks": list(result.checks), "notes": list(result.notes),
+                  "evidence": str(result.evidence) if result.evidence else None}
+        if result.backup:
+            report["backup"] = True
         if not result.passed:
-            raise Failed(f"{result.failed_check}: {result.reason}")
-        return {"isolation": result.isolation, "checks": list(result.checks), "notes": list(result.notes),
-                "evidence": str(result.evidence) if result.evidence else None}
+            reason = f"{result.failed_check}: {result.reason}"
+            if not is_rescue(record):
+                raise Failed(reason)
+            # The last route in: the switch itself, which goes back, is the check.
+            report.update(untested=reason, backup=True)
+        return report
+
+    def impact(self, version: str) -> impacts.Impact:
+        """What switching the worker and the App that run now to ``version`` restarts."""
+        shell = self._running_shell()
+        return impacts.between(self.layout, pointers.read_or_recover(self.layout).version, version,
+                               shell=None if shell is None else str(shell.get("versionId") or ""))
+
+    def takes_over(self) -> bool:
+        """Whether the running worker follows the pointer by itself; one that does says what it serves."""
+        return bool(needed_by_worker(self.layout))
 
     # Tasks ----------------------------------------------------------------
 
@@ -284,12 +327,19 @@ class LiveHost:
 
     # Probes ---------------------------------------------------------------
 
-    def _target(self, baseline: dict[str, bool] | None = None):
+    def _target(self, baseline: dict[str, bool] | None = None, *, advisory: bool = False):
         from openprogram.host.security.backend_endpoint import read_active_web_access
         from ..verification.system_probe import ProbeTarget
 
         return ProbeTarget(port=read_active_web_access(self.state_dir).port, state_dir=self.state_dir,
-                           doctor_baseline={} if baseline is None else baseline)
+                           doctor_baseline={} if baseline is None else baseline, doctor_advisory=advisory)
+
+    def _report_doctor(self, record: UpdateRecord, gate: dict) -> dict:
+        """Write down the rows that got worse, and give back the gate in its stored form."""
+        regressed = gate.pop("doctor_regressed", None)
+        if regressed:
+            self.note_recovery(f"{record.request.update_id}: worse in doctor after the switch: {', '.join(regressed)}")
+        return gate
 
     def _subsystems(self, observation: dict) -> dict:
         body = json.loads(observation["body"])
@@ -302,26 +352,40 @@ class LiveHost:
         One probe reads it all: the doctor rows it checks are the baseline.
         The old version is waited on, not timed: it is the one being
         replaced, often for being slow, and a slow answer is still one a
-        rollback can return to.
+        rollback can return to. A release does not need it to answer at all: a
+        version that stopped working is the one that most needs replacing.
         """
+        from openprogram.host.security.backend_endpoint import OwnerAuthError
         from ..verification.system_probe import SystemProbeError, _probe_system
 
-        target = self._target()
+        seconds = OLD_PROBE_SECONDS if not installs_release(record) else RELEASE_OLD_PROBE_SECONDS
         try:
-            probe = _probe_system(record, None, OLD_PROBE_SECONDS, "/api/diagnostics", 1_048_576,
+            target = self._target()
+            probe = _probe_system(record, None, seconds, "/api/diagnostics", 1_048_576,
                                   target=target, patient=True)
-        except SystemProbeError as exc:
-            if str(exc).rsplit(": ", 1)[-1] in {"owner_auth", "identity", "health"}:
+        except (SystemProbeError, OwnerAuthError, OSError, ValueError) as exc:
+            if not isinstance(exc, SystemProbeError) or str(exc).rsplit(": ", 1)[-1] in {"owner_auth", "identity", "health"}:
+                if installs_release(record):
+                    return self._unanswered(record, exc)
                 raise Failed(f"the running version does not answer, so a rollback would have nothing to return to: {exc}") from exc
             probe = _probe_system(record, None, OLD_PROBE_SECONDS, "/api/diagnostics", 1_048_576,
                                   target=target, through_health=True, patient=True)
         return {"gate": probe["system_gate"], "doctor": probe["doctor"],
                 "subsystems": self._subsystems(probe["observation"])}
 
+    def _unanswered(self, record: UpdateRecord, error: Exception) -> dict:
+        """The reference when the running version answers nothing: who it is, from its manifest."""
+        self.note_recovery(f"{record.request.update_id}: updating a version that does not answer: {error}")
+        manifest = sealed.read_manifest(self.layout, pointers.read_or_recover(self.layout).version)
+        gate = {"schema": 1, "candidate_sha": str(manifest["commit"]), "attempt": record.state.attempt,
+                "worker_pid": 0, "verified_at": time.time(), "checks": {}}
+        return {"gate": gate, "doctor": {}, "subsystems": {}, "unanswered": str(error)[:_ERROR_LIMIT]}
+
     def stop_worker(self) -> None:
         from openprogram.operations.worker.lifecycle import stop_worker
 
-        if stop_worker(prefer_service=True) != 0:
+        # A service that cannot be asked to stop leaves the process itself.
+        if stop_worker(prefer_service=True) != 0 and stop_worker(prefer_service=False) != 0:
             raise Failed("the worker did not stop")
 
     def start_worker(self) -> None:
@@ -356,15 +420,20 @@ class LiveHost:
             relative = source.relative_to(self.state_dir)
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
+            damaged = False
             origin = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
             try:
                 copy = sqlite3.connect(destination, timeout=30)
                 try:
                     origin.backup(copy)
+                except sqlite3.DatabaseError:
+                    damaged = True  # A damaged database is kept as the file it is.
                 finally:
                     copy.close()
             finally:
                 origin.close()
+            if damaged:
+                shutil.copy2(source, destination)
             for suffix in ("-wal", "-shm"):
                 sidecar = Path(f"{destination}{suffix}")
                 filesystem.retry_sharing_violation(lambda p=sidecar: p.unlink(missing_ok=True))
@@ -373,13 +442,13 @@ class LiveHost:
             shutil.copy2(config, target / "config.json")
         return str(target)
 
-    def is_up(self, record: UpdateRecord, commit: str) -> int | None:
-        """The candidate worker's pid once it answers with this identity."""
+    def is_up(self, record: UpdateRecord, commit: str, *, loaded: bool = True) -> int | None:
+        """The worker's pid once it answers with this identity; with ``loaded``, only one started on it."""
         from openprogram.host.security.backend_endpoint import OwnerAuthError
         from ..verification.system_probe import SystemProbeError, _probe_system
 
         try:
-            gate = _probe_system(record, commit, 20, require_loaded=True, target=self._target(), through_health=True)
+            gate = _probe_system(record, commit, 20, require_loaded=loaded, target=self._target(), through_health=True)
         except (SystemProbeError, OwnerAuthError, OSError, ValueError):
             return None  # A worker still starting has not written its access file yet.
         return gate["worker_pid"]
@@ -388,11 +457,13 @@ class LiveHost:
         """Whether a store is still migrating: its marker names a process that still runs."""
         return sealed.migrating_process(self.layout.migrating(version)) is not None
 
-    def probe_candidate(self, record: UpdateRecord, version: str, commit: str, reference: dict) -> dict:
-        """Observe the candidate under the regression rule."""
-        from ..verification.system_probe import _probe_system
+    def probe_candidate(self, record: UpdateRecord, version: str, commit: str, reference: dict, *,
+                        loaded: bool = True) -> dict:
+        """Observe the candidate under the regression rule; of a release only what keeps it from serving counts."""
+        from ..verification.system_probe import SystemProbeError, _probe_system
 
-        target = self._target(reference.get("doctor") or {})
+        release = installs_release(record)
+        answer_by = time.monotonic() + START_SECONDS
         expected = [
             name for name, value in (reference.get("subsystems") or {}).items()
             if not str(name).startswith("channel:")
@@ -402,8 +473,14 @@ class LiveHost:
         deadline = time.monotonic() + 60.0
         probe: dict[str, Any]
         while True:
-            probe = _probe_system(record, commit, 60, "/api/diagnostics", 1_048_576, require_loaded=True,
-                                  target=target, patient=True)
+            try:
+                probe = _probe_system(record, commit, 60, "/api/diagnostics", 1_048_576, require_loaded=loaded,
+                                      target=self._target(reference.get("doctor") or {}, advisory=release), patient=True)
+            except SystemProbeError:
+                if not release or time.monotonic() >= answer_by:
+                    raise
+                time.sleep(1.0)
+                continue
             body = json.loads(probe["observation"]["body"])
             if body.get("runtime_version") not in (None, version):
                 raise Failed(f"the running version is {body.get('runtime_version')}, not {version}")
@@ -415,8 +492,13 @@ class LiveHost:
             if (body.get("boot_complete") is not False and not pending_subsystems) or time.monotonic() >= deadline:
                 break
             time.sleep(0.5)
-        self.compare_subsystems(reference, current)
-        return probe["system_gate"]
+        try:
+            self.compare_subsystems(reference, current)
+        except Failed as exc:
+            if not release:
+                raise
+            self.note_recovery(f"{record.request.update_id}: {exc}")
+        return self._report_doctor(record, probe["system_gate"])
 
     @staticmethod
     def compare_subsystems(reference: dict, current: dict) -> None:
@@ -429,9 +511,19 @@ class LiveHost:
                     raise Failed(f"{name} stopped running after the switch")
 
     def probe_restored(self, record: UpdateRecord, revision: str, reference: dict) -> dict:
-        from ..verification.system_probe import probe_instance
+        """Wait for the previous version to answer again. It was just started, so the first refusals say nothing."""
+        from openprogram.host.security.backend_endpoint import OwnerAuthError
+        from ..verification.system_probe import SystemProbeError, probe_instance
 
-        return probe_instance(record, self._target(reference.get("doctor") or {}), revision=revision, timeout=60)
+        deadline = time.monotonic() + START_SECONDS
+        while True:
+            try:
+                target = self._target(reference.get("doctor") or {}, advisory=True)
+                return self._report_doctor(record, probe_instance(record, target, revision=revision, timeout=60))
+            except (SystemProbeError, OwnerAuthError, OSError, ValueError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(1.0)
 
     def turn_check(self, record: UpdateRecord) -> str:
         """A real Agent turn on the candidate, run by its worker."""
@@ -448,17 +540,39 @@ class LiveHost:
         return "ok" if outcome == "ok" else "inconclusive"
 
     def probation(self, record: UpdateRecord, version: str, commit: str, pid: int, reference: dict, until: float) -> None:
-        """Hold the candidate under watch until ``until``."""
-        from ..verification.system_probe import _probe_system
+        """Hold the candidate under watch until ``until``.
 
-        while time.time() < until:
+        A release may miss answers (a busy computer, one that slept) and may
+        have its worker restarted by its owner; it fails by staying silent or
+        by restarting again and again.
+        """
+        from openprogram.host.security.backend_endpoint import OwnerAuthError
+        from ..verification.system_probe import SystemProbeError, _probe_system
+
+        release = installs_release(record)
+        restarts, silent_since = 0, None
+        while time.time() < until or silent_since is not None:
             if pointers.read(self.layout).version != version:
                 raise Failed("the pointer left the candidate during probation")
-            probe = _probe_system(record, commit, 30, "/api/diagnostics", 1_048_576, require_loaded=True,
-                                  target=self._target(), through_health=True)
+            try:
+                probe = _probe_system(record, commit, 30, "/api/diagnostics", 1_048_576, require_loaded=True,
+                                      target=self._target(), through_health=True)
+            except (SystemProbeError, OwnerAuthError, OSError, ValueError) as exc:
+                if not release:
+                    raise
+                silent_since = silent_since or time.monotonic()
+                if time.monotonic() - silent_since >= START_SECONDS:
+                    raise Failed(f"the new version stopped answering: {exc}") from exc
+                time.sleep(PROBATION_POLL_SECONDS)
+                continue
+            silent_since = None
             if probe["system_gate"]["worker_pid"] != pid:
-                raise Failed("the worker restarted during probation")
-            self.compare_subsystems(reference, self._subsystems(probe["observation"]))
+                restarts += 1
+                if not release or restarts > PROBATION_RESTARTS:
+                    raise Failed("the worker restarted during probation")
+                pid = probe["system_gate"]["worker_pid"]
+            if not release:
+                self.compare_subsystems(reference, self._subsystems(probe["observation"]))
             time.sleep(min(PROBATION_POLL_SECONDS, max(0.0, until - time.time())))
 
     def _running_shell(self) -> dict | None:
@@ -499,7 +613,8 @@ class LiveHost:
             return  # A CLI install, or the App is closed: nothing to relaunch.
         ready = self.layout.boot / f"{version}.desktop-ready"
         if shell.get("versionId") == version:
-            self._await_handshake(ready, failed, shell["pid"])
+            self._await_handshake(ready, failed, shell["pid"],
+                                  START_SECONDS if installs_release(record) else SHELL_HANDSHAKE_SECONDS)
             return
         ready.unlink(missing_ok=True)
         request = self.layout.root / SHELL_RELAUNCH
@@ -522,11 +637,15 @@ class LiveHost:
                 time.sleep(0.5)
         finally:
             filesystem.retry_sharing_violation(lambda: request.unlink(missing_ok=True))
+        if installs_release(record):
+            # An App that did not relaunch in time runs its previous code until its next start, which tries this one.
+            self.note_recovery(f"{record.request.update_id}: the open App did not start again in time")
+            return
         raise Failed(f"the desktop shell did not load the new version within {int(SHELL_HANDSHAKE_SECONDS)} seconds")
 
-    def _await_handshake(self, ready: Path, failed: Path, pid: int) -> None:
+    def _await_handshake(self, ready: Path, failed: Path, pid: int, seconds: float) -> None:
         """Wait for the handshake of the shell ``pid``, which already runs this version."""
-        deadline = time.monotonic() + SHELL_HANDSHAKE_SECONDS
+        deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if failed.exists():
                 raise Failed("the desktop shell could not load the new version")
@@ -537,7 +656,7 @@ class LiveHost:
             if handshake.get("pid") == pid and handshake.get("main_ready") and handshake.get("window_loaded"):
                 return
             time.sleep(0.5)
-        raise Failed(f"the desktop shell did not load the new version within {int(SHELL_HANDSHAKE_SECONDS)} seconds")
+        raise Failed(f"the desktop shell did not load the new version within {int(seconds)} seconds")
 
     def release_shell(self, version: str) -> None:
         """After a rollback, a shell running ``version``'s desktop code starts again on the restored one."""
@@ -646,7 +765,8 @@ class SwitchController:
             result = self.host.trial(record, candidate_version(record))
         except Exception as exc:  # noqa: BLE001 - any failure leaves the live instance untouched.
             raise Failed(f"the trial failed: {exc}") from exc
-        self._move(UpdatePhase.READY, trial=result if isinstance(result, dict) else {})
+        self._move(UpdatePhase.READY, trial=result if isinstance(result, dict) else {},
+                   impact=self.host.impact(candidate_version(record)).to_dict())
 
     def _ready(self) -> None:
         record = self._record()
@@ -678,7 +798,12 @@ class SwitchController:
         record = self._record()
         if self.on_progress is not None:
             self.on_progress("quiescing", 0, 0)
-        if self.interactive:
+        # What runs may have changed since the trial, so this is what decides.
+        impact = self.host.impact(candidate_version(record))
+        in_place = not impact.restarts_worker and self.host.takes_over()
+        if in_place:
+            pass  # Nothing stops, so nothing has to be waited for or paused.
+        elif self.interactive:
             self.host.request_checkpoint(record)
             if not self._idle(time.time() + INTERACTIVE_QUIESCE_SECONDS):
                 _log.warning("tasks still running on interactive restart; checkpointed for resume")
@@ -692,8 +817,8 @@ class SwitchController:
         reference = self.host.probe_old(record)
         present = pointers.read_or_recover(self.layout)
         self._note(update=self.update_id, reference=reference, from_version=present.version,
-                   from_base=present.base, generation=present.generation)
-        self._move(UpdatePhase.ACTIVATING, previous_system_gate=reference["gate"])
+                   from_base=present.base, generation=present.generation, impact=impact.to_dict(), in_place=in_place)
+        self._move(UpdatePhase.ACTIVATING, impact=impact.to_dict(), previous_system_gate=reference["gate"])
 
     def _idle(self, until: float) -> bool:
         """Wait for quiet in slices, so a cancelled update stops waiting."""
@@ -719,12 +844,15 @@ class SwitchController:
             self._switch_pointer(record, version, journal)
             if self._record().state.phase is not UpdatePhase.ACTIVATING:
                 return
-        elif self.host.is_up(record, candidate_commit(record)) is None:
+        elif not journal.get("in_place") and self.host.is_up(record, candidate_commit(record)) is None:
             # Died between moving the pointer and starting the worker.
             self.host.start_worker()
         self._await_candidate(record, version)
 
     def _switch_pointer(self, record: UpdateRecord, version: str, journal: dict) -> None:
+        if journal.get("in_place"):
+            self._move_pointer(version, journal)
+            return
         if journal.get("stopped"):
             # Died after stopping the worker and before moving the pointer:
             # the old worker must be back to checkpoint what is left.
@@ -739,11 +867,10 @@ class SwitchController:
         self.host.stop_worker()
         changes: dict[str, Any] = {}
         manifest = sealed.read_manifest(self.layout, version)
-        if manifest.get("destructive_migration"):
+        if manifest.get("destructive_migration") or (record.state.detail.get("trial") or {}).get("backup"):
             changes["backup"] = self.host.snapshot_databases(self.update_id)
         try:
-            pointers.activate(self.layout, int(journal["generation"]), version=version, base=str(manifest["base"]),
-                              update_id=self._probation_id(), deadline=int(time.time() + POINTER_PROBATION_SECONDS))
+            self._move_pointer(version, journal)
         except (pointers.PointerConflict, pointers.PointerError, OSError) as exc:
             self.host.start_worker()
             self._reopen_admission()
@@ -754,11 +881,29 @@ class SwitchController:
             self._note(**changes)
         self.host.start_worker()
 
+    def _move_pointer(self, version: str, journal: dict) -> None:
+        pointers.activate(self.layout, int(journal["generation"]), version=version,
+                          base=str(sealed.read_manifest(self.layout, version)["base"]),
+                          update_id=self._probation_id(), deadline=int(time.time() + POINTER_PROBATION_SECONDS))
+
     def _probation_id(self) -> str:
         return paths.require_id(self.update_id, "update id")
 
     def _await_candidate(self, record: UpdateRecord, version: str) -> None:
         commit = candidate_commit(record)
+        if self._journal().get("in_place"):
+            pid = self._await_takeover(record, commit)
+            if pid is not None:
+                self._note(pid=pid, verify_started=time.time())
+                self._move(UpdatePhase.VERIFYING, pid=pid)
+                return
+            # It should have followed the pointer; starting it again always does.
+            self._note(in_place=False)
+            self._close_admission(deadline=time.time() + MAINTENANCE_SECONDS)
+            self.host.request_checkpoint(record)
+            self.host.wait_idle(time.time() + INTERACTIVE_QUIESCE_SECONDS)
+            self.host.stop_worker()
+            self.host.start_worker()
         started = time.monotonic()
         limit = started + START_SECONDS
         hard = started + MIGRATION_LIMIT_SECONDS
@@ -777,6 +922,15 @@ class SwitchController:
         self._note(pid=pid, verify_started=time.time())
         self._move(UpdatePhase.VERIFYING, pid=pid, **self._backup_detail())
 
+    def _await_takeover(self, record: UpdateRecord, commit: str) -> int | None:
+        """The running worker's pid once it serves the new version, or ``None`` when it does not in time."""
+        deadline = time.monotonic() + TAKEOVER_SECONDS
+        while True:
+            pid = self.host.is_up(record, commit, loaded=False)
+            if pid is not None or time.monotonic() >= deadline:
+                return pid
+            time.sleep(0.2)
+
     def _backup_detail(self) -> dict:
         backup = self._journal().get("backup")
         return {"backup": backup} if backup else {}
@@ -790,7 +944,15 @@ class SwitchController:
             return
         reference = journal["reference"]
         started = float(journal.get("verify_started") or record.state.updated_at)
-        deadline = started + VERIFY_LIMIT_SECONDS
+        # A computer that slept through this has not shown anything about a release.
+        deadline = started + VERIFY_LIMIT_SECONDS if not installs_release(record) else float("inf")
+        if journal.get("in_place"):
+            # The code is the one that has been running; what is new is only read, and the trial read it.
+            self.host.probe_candidate(record, version, commit, reference, loaded=False)
+            journal = self._note(turn_check="unchanged")
+            self._handshake(record, version, journal)
+            self._commit(record, version, commit, journal)
+            return
         if not journal.get("probed"):
             self._within(deadline)
             self.host.probe_candidate(record, version, commit, reference)
@@ -804,9 +966,13 @@ class SwitchController:
             journal = self._note(admission_open=True, held_turns=held, probation_started=time.time())
         self.host.probation(record, version, commit, int(journal["pid"]), reference,
                             float(journal["probation_started"]) + PROBATION_SECONDS)
-        if "desktop" in (sealed.read_manifest(self.layout, version).get("components") or ()):
-            self.host.shell_handshake(record, version)
+        self._handshake(record, version, journal)
         self._commit(record, version, commit, journal)
+
+    def _handshake(self, record: UpdateRecord, version: str, journal: dict) -> None:
+        """Only an App whose own code changed starts again."""
+        if (journal.get("impact") or {}).get("restarts_app"):
+            self.host.shell_handshake(record, version)
 
     @staticmethod
     def _within(deadline: float) -> None:
@@ -818,7 +984,7 @@ class SwitchController:
         present = pointers.read(self.layout)
         if present.version != version:
             raise Failed("the pointer left the candidate before commit")
-        journal = self._note(committing=True)
+        journal = self._note(committing=True, commits=int(journal.get("commits") or 0) + 1)
         base = str(record.state.detail.get("base_sha") or record.request.base_sha)
         try:
             if present.probation:
@@ -829,7 +995,10 @@ class SwitchController:
                 self.host.move_local(commit, base, version)
             self.host.backup_repo()
         except Exception as exc:  # noqa: BLE001 - each step repeats harmlessly on resume.
-            raise CommitIncomplete(str(exc)) from exc
+            if not installs_release(record) or journal["commits"] < COMMIT_ATTEMPTS:
+                raise CommitIncomplete(str(exc)) from exc
+            # The version runs and passed. What cannot be recorded must not hold the next update back.
+            self.host.note_recovery(f"{self.update_id}: installed, but its history was not written: {exc}")
         self._end_success(journal)
 
     def _end_success(self, journal: dict) -> None:

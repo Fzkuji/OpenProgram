@@ -479,11 +479,19 @@ def _workspace_changes(root: Path, segment: str) -> tuple[list[dict], dict, dict
     return files, basis, {"workspace": {"root": str(root), **identity, "candidates": candidate_states}}
 
 
+def _unlisted_scope(segment: str, reason: str | None, error: str) -> dict:
+    return {
+        "status": "unavailable", "scope": segment, "source": "git",
+        "files": [], "file_count": 0, "reason": reason, "error": error,
+    }
+
+
 def _workspace_scope(
-    session_id: str, *, segment: str = "unstaged",
+    session_id: str, *, segment: str = "unstaged", folder: Path | None = None,
     category: str = "All", query: str = "", sort: str = "path",
 ) -> dict:
-    """Uncommitted changes in the project's folder, one side at a time.
+    """Uncommitted changes in one folder, the project's or the conversation's
+    other ``folder``, one side at a time.
 
     ``segment`` "unstaged" lists the working tree against the index (with
     untracked files); "staged" lists the index against HEAD. The folder can
@@ -496,10 +504,10 @@ def _workspace_scope(
     """
     if segment not in {"unstaged", "staged"}:
         raise ValueError(f"unknown workspace segment {segment!r}")
-    root = _project_root(session_id)
+    root = folder or _project_root(session_id)
     if root is None or not root.is_dir():
-        reason, error = "no_folder", "the project's folder is not on this computer"
-    elif not any((folder / ".git").exists() for folder in (root, *root.parents)):
+        reason, error = "no_folder", "the folder is not on this computer"
+    elif not any((place / ".git").exists() for place in (root, *root.parents)):
         reason, error = "no_repository", "workspace is not a Git repository"
     else:
         try:
@@ -522,10 +530,7 @@ def _workspace_scope(
                 _snapshot_basis=basis,
                 _snapshot_store=contents,
             )
-    return {
-        "status": "unavailable", "scope": segment, "source": "git",
-        "files": [], "file_count": 0, "reason": reason, "error": error,
-    }
+    return _unlisted_scope(segment, reason, error)
 
 
 def _render_diff(
@@ -763,14 +768,13 @@ def _workspace_file_diff(
     snapshot_id: str,
     cursor: int = 0,
 ) -> dict:
-    root = _project_root(session_id)
     snapshot = _get_review_snapshot(snapshot_id)
-    if root is None or snapshot is None:
+    if snapshot is None:
         return {"diff": "", "diff_state": "unavailable", "error": "workspace unavailable"}
-    root = Path(os.path.abspath(root))
-    segment = snapshot.get("scope")
-    if segment not in {"unstaged", "staged"} or snapshot.get("owner", {}).get("session_id") != session_id:
+    segment, owner = snapshot.get("scope"), snapshot.get("owner", {})
+    if segment not in {"unstaged", "staged"} or owner.get("session_id") != session_id:
         return {"diff": "", "diff_state": "unavailable", "error": "STALE_SNAPSHOT"}
+    root = Path(owner["root"])
     candidate = Path(os.path.abspath(path))
     try:
         rel = str(candidate.relative_to(root))
@@ -779,6 +783,7 @@ def _workspace_file_diff(
     scope = _workspace_scope(
         session_id,
         segment=segment,
+        folder=root,
         category=snapshot.get("category", "All"),
         query=snapshot.get("query", ""),
         sort=snapshot.get("sort", "path"),

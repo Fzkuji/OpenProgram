@@ -23,6 +23,8 @@ import os
 from contextvars import ContextVar, Token
 from typing import Any, Callable, Optional
 
+from openprogram.state.store.session.nodes import MODEL_CALL
+
 # How big a node that is not a tool result may be before it is spilled
 # when recorded (a summary or a program's return value; a tool result is
 # bounded where it is made, ``bound_text``, and a person's or a model's
@@ -161,12 +163,14 @@ def bounded_when_made(node: Any) -> bool:
     agent loop bounded when it was made (``bound_text``, through
     ``tool_dispatch._as_stored``). Its text is what the turn sent, so it
     is neither spilled when recorded nor cut when rendered: a later
-    request sends it as the turn did.
+    request sends it as the turn did. What a Program returned is not that
+    text (``nodes.MODEL_CALL``) and can be of any size.
     """
     md = getattr(node, "metadata", None) or {}
     is_code = getattr(node, "is_code", None)
     return bool(callable(is_code) and is_code() and md.get("tool_call_id")
-                and not md.get("imported_from") and not md.get("provider_executed"))
+                and not md.get("imported_from") and not md.get("provider_executed")
+                and MODEL_CALL not in md)
 
 
 def never_cut(node: Any) -> bool:

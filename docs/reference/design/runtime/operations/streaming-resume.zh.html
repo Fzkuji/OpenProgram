@@ -46,18 +46,19 @@
 <p class="note">行和实时树以编号的 <code translate="no">transcript_update</code> 变化到达：函数运行的树是 <code translate="no">row_patch</code>，模型调用的树在其回复的 <code translate="no">callRoots</code> 里。重新加载的标签页先读取，再跟随更新；漏掉一次更新，或文字帧超过行里已有的文字，就再读一次。</p>
 
 <h2 id="worker-restart">Worker 重启</h2>
-<p>新 worker 没有在运行的工作，所以启动时在后台线程核对会话，包括已归档的：上一次完成的对账之后有写入的，以及那次对账结束时仍未结束的（<a href="../reliability/worker-memory.zh.html#restart">重启对账</a>）。没有时间阈值。</p>
+<p>新 worker 没有在运行的工作，所以启动时在后台线程核对会话，包括已归档的：上一次完成的对账之后有写入的，以及那次对账结束时仍未结束的（<a href="../reliability/worker-memory.zh.html#restart">重启对账</a>）。核对期间已有轮次在继续，所以只处理这个 worker 启动之前打开的节点。</p>
 <table class="grid">
 <thead><tr><th scope="col">节点</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">running</code></th><td class="deny">变为 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>，启动之前留下的</th><td class="deny">变为 <code translate="no">interrupted</code></td></tr>
+<tr><th scope="row"><code translate="no">running</code>，启动之后打开或重新开始的</th><td class="run">不动</td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>，所有者已退出</th><td class="deny">变为 <code translate="no">cancelled</code></td></tr>
 <tr><th scope="row"><code translate="no">cancelling</code>，所有者存活</th><td class="run">继续取消</td></tr>
 <tr><th scope="row">有未结束的持久等待</th><td class="run">保持可恢复</td></tr>
 <tr><th scope="row">execution 仍在活动</th><td class="run">交给 execution</td></tr>
 </tbody>
 </table>
-<p class="note">重启后继续某个 execution 由 <code translate="no">openprogram/runtime/execution/recovery/restart.py</code> 负责，受 <code translate="no">execution.auto_resume_window_seconds</code> 限制。</p>
+<p class="note">重启后继续某个 execution 由 <code translate="no">openprogram/runtime/execution/recovery/restart.py</code> 负责，受 <code translate="no">execution.auto_resume_window_seconds</code> 限制。<a href="../../../api/agent.zh.html#durable-steps-and-code-selection">保留步骤的程序</a>接着运行时，原来的节点重新显示 <code translate="no">running</code>，结束后显示它自己的结果。</p>
 
 <h2 id="implementation-status">实现状态</h2>
 <table class="stack fixed">

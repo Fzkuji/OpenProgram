@@ -12,7 +12,7 @@
 <tr><th scope="row"><a href="../interfaces/sdk.html"><code translate="no">OpenProgram</code> <code translate="no">AsyncOpenProgram</code></a></th><td><code translate="no">interfaces/sdk/</code></td><td>Drives a running Worker: conversations, and every other resource by namespace</td></tr>
 </tbody>
 </table>
-<p class="note">Paths are under <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/"><code translate="no">openprogram/</code></a>. The session context is a flat DAG of user messages, LLM calls and function calls: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/context/README.md">architecture</a>.</p>
+<p class="note">Paths are under <a href="https://github.com/Fzkuji/OpenProgram/tree/main/openprogram/"><code translate="no">openprogram/</code></a>. The session context is a flat DAG of user messages, LLM calls and function calls: <a href="design/runtime/dag/overview.html">architecture</a>.</p>
 <h2>Imports</h2>
 <pre translate="no"><code>from openprogram import Agent, Context, agent, agent_async, run_scope, Runtime, create_runtime
 from openprogram import App, JsonSchemaOutput, Cancelled, check_cancelled, cancel_scope

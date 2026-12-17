@@ -9,7 +9,6 @@ there is exactly one copy of each ContextVar.
 from __future__ import annotations
 
 import inspect
-import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -33,20 +32,6 @@ _call_id: ContextVar[Optional[str]] = ContextVar(
 _forced_predecessor: ContextVar[Optional[str]] = ContextVar(
     '_forced_predecessor', default=None,
 )
-
-_VALID_EXPOSE = ("io", "llm", "full", "hidden")
-
-
-def default_expose() -> str:
-    """What ``expose`` means when a decorator doesn't say.
-
-    ``OPENPROGRAM_EXPOSE_DEFAULT`` (io|llm|full|hidden) moves it, for
-    ablating how much of a function's internals the caller's context
-    should see. An unrecognised value falls back to ``"io"`` rather than
-    raising — a bad env var must not break every import in the process.
-    """
-    val = (os.environ.get("OPENPROGRAM_EXPOSE_DEFAULT") or "").strip().lower()
-    return val if val in _VALID_EXPOSE else "io"
 
 
 @dataclass(frozen=True)
@@ -128,6 +113,5 @@ __all__ = [
     "ProgramEntry",
     "current_context",
     "current_site",
-    "default_expose",
     "memory_readable",
 ]

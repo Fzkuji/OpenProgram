@@ -36,6 +36,8 @@
 <li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
 </ul>
 <p>所有 ask 都经过 <code translate="no">_ask_or_nobody</code>：<code translate="no">can_approve(req)</code> 为假时结果是 <code translate="no">deny</code>，代码 <code translate="no">NO_ONE_TO_APPROVE</code>；由其他 Agent 启动的助手则是 <code translate="no">HELPER_CANNOT_ASK</code>。不会为执行时必被拒绝的轮次发布卡片；<code translate="no">APPROVAL_LOCAL_OWNER_REQUIRED</code> 仍是恢复时的防御性断言。</p>
+<p>程序在自己的进程里运行。模型调用程序时，判定包在这个进程外面：被拒绝或被用户否决的调用不会启动进程。</p>
+<p id="two-names">对 <code translate="no">program</code> 工具的调用，要就 <code translate="no">program</code> 和它点名的程序各判定一次（<a href="../core-boundary.zh.html#two-names">原因</a>）。对其中任一个的拒绝或询问都有效；对其中任一个的允许规则就放行这次调用。规则之外只看程序：它的 <code translate="no">unsafe_in</code>，以及当前模式对它的处理。卡片写明程序的名字，并给出完整调用。</p>
 
 <details>
 <summary>Decision 的字段</summary>
@@ -114,6 +116,7 @@
 <tr><th scope="row"><code translate="no">RULE_DENY</code></th><td>rule</td><td><code translate="no">your deny rule "&lt;rule&gt;" matches</code></td><td>全局、项目或对话的权限规则</td></tr>
 <tr><th scope="row"><code translate="no">HELPER_CANNOT_ASK</code></th><td>rule、mode 或 sandbox</td><td><code translate="no">this needs approval (&lt;rule or mode&gt;), and a sub-agent running in the background has no one to ask</code></td><td>助手不做这一步继续，并在最终回复里写明需要什么；由调用方去做或去问</td></tr>
 <tr><th scope="row"><code translate="no">NO_ONE_TO_APPROVE</code></th><td>rule、mode 或 sandbox</td><td><code translate="no">this needs approval (&lt;rule or mode&gt;) and this &lt;source&gt; turn has no one to approve it</code></td><td>取决于是什么要求审批。保留外发：把完整草稿写进最终消息或报告，所有者可在 Agent 的常驻标签页取消勾选。ask 规则：由所有者修改或移除指明的规则。离开沙箱：把底部模式设为 Bypass permissions，或关闭 Sandbox 开关。其他情况：把底部模式设为 Bypass permissions，或添加指明的 allow 规则</td></tr>
+<tr><th scope="row"><code translate="no">RULE_ASK</code>、<code translate="no">MODE_APPROVAL</code> 等询问类代码，或 <code translate="no">NEEDS_ANSWER</code>，当调用来自模型写的程序</th><td>rule 或 mode</td><td><code translate="no">it needs &lt;approval, review or an answer&gt;, and a call made by code cannot wait for that</code></td><td>单独调用该工具，不在程序里调用</td></tr>
 <tr><th scope="row"><code translate="no">PLAN_MODE_DENY</code></th><td>mode</td><td><code translate="no">the conversation is in Plan mode, which only reads</code></td><td>消息框底部的模式选择器</td></tr>
 <tr><th scope="row"><code translate="no">TOOL_UNAVAILABLE</code></th><td>setting</td><td><code translate="no">&lt;why this turn cannot use it&gt;</code>. 不是审批：对话这个纪元的工具数组保留着、但这一轮用不了的工具（没有渠道、没人回答、memory 关闭）。消息旁的一节列出它们，见缓存前缀设计</td><td>不用它，换别的办法</td></tr>
 <tr><th scope="row"><code translate="no">APPROVAL_DENIED</code></th><td>mode 或 rule</td><td><code translate="no">you declined it</code>，有附言时带上</td><td>再次询问，或更改模式</td></tr>

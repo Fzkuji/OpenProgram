@@ -30,6 +30,8 @@ import time
 from contextlib import contextmanager
 from typing import Optional
 
+from openprogram.state.store.session.nodes import WITHIN_CALL
+
 from .. import hooks
 import logging
 
@@ -50,6 +52,24 @@ def _without_control_subtrees(nodes: list) -> list:
 
 
 # Tree reconstruction
+
+def _kids_by_caller(nodes: list) -> dict[str, list]:
+    """Each node's children, by the sub-call edge.
+
+    What ran inside a call of the model (``nodes.WITHIN_CALL``) is stored
+    under the model's node and shown under that call, once the call has a node.
+    """
+    calls = {
+        (n.caller, n.metadata["tool_call_id"]): n.id
+        for n in nodes if n.is_code() and (n.metadata or {}).get("tool_call_id")
+    }
+    kids: dict[str, list] = {}
+    for n in nodes:
+        if n.caller:
+            within = (n.metadata or {}).get(WITHIN_CALL)
+            kids.setdefault(calls.get((n.caller, within), n.caller), []).append(n)
+    return kids
+
 
 def _exec_tnode(n, kids: dict[str, list]) -> dict | None:
     """Turn one DAG node into the TNode dict the Execution DAG renders,
@@ -186,10 +206,7 @@ def build_exec_dag_by_id(session_id: str,
     root = by_id.get(root_node_id)
     if root is None:
         return None
-    kids: dict[str, list] = {}
-    for n in nodes:
-        if n.caller:
-            kids.setdefault(n.caller, []).append(n)
+    kids = _kids_by_caller(nodes)
     return _exec_tnode(root, kids)
 
 
@@ -204,10 +221,7 @@ def build_exec_dags_by_id(session_id: str, root_node_ids: list[str]) -> dict[str
         return {}
     nodes = sorted(nodes_list, key=lambda n: n.seq)
     by_id = {n.id: n for n in nodes}
-    kids: dict[str, list] = {}
-    for n in nodes:
-        if n.caller:
-            kids.setdefault(n.caller, []).append(n)
+    kids = _kids_by_caller(nodes)
     return {root: _exec_tnode(by_id[root], kids) for root in root_node_ids if root in by_id}
 
 
@@ -235,10 +249,7 @@ def build_exec_dag(session_id: str, func_name: str,
         return None
     nodes = sorted(nodes_list, key=lambda n: n.seq)
     by_id = {n.id: n for n in nodes}
-    kids: dict[str, list] = {}
-    for n in nodes:
-        if n.caller:
-            kids.setdefault(n.caller, []).append(n)
+    kids = _kids_by_caller(nodes)
 
     # Root: the func_name code call this run's user turn triggered.
     # Last match wins so a re-run picks the most recent invocation.
@@ -822,7 +833,7 @@ def _has_open_work(nodes) -> bool:
     return False
 
 
-def reconcile_interrupted_runs() -> int:
+def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
     """Finish durable cancellations and mark abandoned runs interrupted.
 
     Two writers stamp ``status="running"``:
@@ -835,8 +846,10 @@ def reconcile_interrupted_runs() -> int:
     (SIGKILL, crash, restart), the node is frozen at ``running`` and
     the UI spins forever waiting on a terminal event nobody will fire.
 
-    Call once on worker startup: a fresh worker has nothing running,
-    so any ``running`` node is a zombie from a dead process. We tag
+    Call once on worker startup: what was opened before this worker came up
+    (``left_before``, its start) and still reads ``running`` is a zombie from
+    a dead process. The pass runs beside the turns that go on meanwhile, so
+    what was opened or taken up again since is left alone. We tag
     these as ``interrupted`` rather than ``error`` so the UI can
     distinguish "the model / network blew up" (red) from "the worker
     got restarted mid-turn" (amber). We also stuff a short marker
@@ -923,6 +936,8 @@ def reconcile_interrupted_runs() -> int:
                 if status not in {"running", "cancelling"}:
                     continue
                 if _is_imported_node(meta):
+                    continue
+                if left_before is not None and (meta.get("resumed_at") or node.created_at or 0) >= left_before:
                     continue
                 if status == "cancelling":
                     try:

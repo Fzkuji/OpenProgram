@@ -216,6 +216,13 @@ class ProvidersOperations:
         try:
             session.replace_messages(history)
             final = await session.run(current)
+        except BaseException:
+            # A call that was stopped has no answer, but what it did and what
+            # it used by then belong on its record.
+            self._freeze_stream_blocks(None, capture)
+            self._record_usage(next((message for message in reversed(session.messages[len(history):])
+                                     if getattr(message, "role", None) == "assistant"), None))
+            raise
         finally:
             if _frame_token is not None:
                 try:
@@ -491,15 +498,8 @@ class ProvidersOperations:
                     deadline = model_call_budget["deadline"]
                     if deadline is not None and time.monotonic() >= deadline:
                         raise TimeoutError("structured output model-call deadline expired")
-                    from openprogram.host.cancellation import (
-                        Cancelled as _CE,
-                        check_cancelled,
-                    )
-                    try:
-                        check_cancelled()
-                    except _CE:
-                        from openprogram.models.providers.failures.errors import ExecCancelled
-                        raise ExecCancelled("cancelled") from None
+                    from openprogram.models.providers.failures.errors import raise_if_cancelled
+                    raise_if_cancelled()
                 # A new trailing tool-result round permits the next normal
                 # Agent turn. Credit it once: retries see the same call ids
                 # and must still consume the shared failure allowance. A note
@@ -595,6 +595,7 @@ class ProvidersOperations:
         dated=False,
     ):
         """Gate the tools and open the AgentSession that runs this call."""
+        from openprogram.models.providers.failures.errors import raise_if_cancelled
         from openprogram.runtime.agent.loop.session import AgentSession
         # Inner tools go through the SAME gate as the outer agent loop.
         # Without this a program spawned from a turn handed its agent raw
@@ -628,6 +629,8 @@ class ProvidersOperations:
             transform_context=context_transform,
             recall=recall,
             dated=dated,
+            # The call is part of the code that makes it, and ends with it.
+            raise_if_stopped=raise_if_cancelled,
         )
         return session, session_max_iterations
 
@@ -743,20 +746,24 @@ class ProvidersOperations:
             if message == f"ValueError: {TOO_LARGE}":
                 error.retryable = False
             raise error
-    def _session_result(self, final, structured_format):
-        """Record the call's usage and return its text or validated structured output."""
-        if final.usage is not None:
-            # `final.usage.input` is already net of cache reads (see
+    def _record_usage(self, reply):
+        """Keep what the call's last response used as ``last_usage``."""
+        usage = getattr(reply, "usage", None)
+        if usage is not None:
+            # `usage.input` is already net of cache reads (see
             # shared.openai_responses — we subtract cached_tokens). Surface
             # cache separately so the UI doesn't flicker on prompt-cache hits.
             self.last_usage = {
-                "input_tokens": final.usage.input,
-                "output_tokens": final.usage.output,
-                "total_tokens": final.usage.total_tokens,
-                "cache_read": getattr(final.usage, "cache_read", 0) or 0,
-                "cache_create": getattr(final.usage, "cache_write", 0) or 0,
+                "input_tokens": usage.input,
+                "output_tokens": usage.output,
+                "total_tokens": usage.total_tokens,
+                "cache_read": getattr(usage, "cache_read", 0) or 0,
+                "cache_create": getattr(usage, "cache_write", 0) or 0,
                 "breakdown": getattr(self, "_pending_breakdown", None),
             }
+    def _session_result(self, final, structured_format):
+        """Record the call's usage and return its text or validated structured output."""
+        self._record_usage(final)
         if structured_format is not None:
             if final.structured_output_mode is None:
                 raise RuntimeError(

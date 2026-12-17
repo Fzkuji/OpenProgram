@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.state.files.unchanged import Unchanged
+
 from . import _fast_json
 
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
@@ -110,20 +112,30 @@ def claude_app_dir() -> Path:
     return claude_app_dirs()[0]
 
 
+def _read_app_meta(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return meta if isinstance(meta, dict) and meta.get("cliSessionId") else None
+
+
+#: One conversation of the Claude app, as its list file says.
+_app_meta = Unchanged(_read_app_meta)
+
+
 def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], archived: set[str]) -> list[Item]:
     dirs = [Path(app_dir)] if isinstance(app_dir, (str, Path)) else [Path(p) for p in app_dir]
     best: dict[str, tuple[float, dict[str, Any]]] = {}
     for folder in dirs:
         for meta_path in (folder / "claude-code-sessions").glob("*/*/local_*.json"):
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                meta = _app_meta(meta_path)
+            except OSError:
                 continue
-            if not isinstance(meta, dict):
+            if meta is None:
                 continue
-            cli_id = str(meta.get("cliSessionId") or "")
-            if not cli_id:
-                continue
+            cli_id = str(meta["cliSessionId"])
             recency = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(meta_path))
             known = best.get(cli_id)
             if known is None or recency > known[0]:
@@ -231,30 +243,35 @@ def _hermes_items(homes: Optional[list[Path]]) -> list[Item]:
             for c in found]
 
 
+def _read_entrypoint(path: Path) -> Optional[str]:
+    with open(path, "rb") as fh:
+        for _, line in zip(range(200), fh):
+            try:
+                record = _fast_json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if (isinstance(record, dict) and record.get("entrypoint")
+                    and record.get("sessionId", path.stem) == path.stem):
+                return str(record["entrypoint"])
+    return None
+
+
 #: A transcript's ``entrypoint``, by path: once written it never changes.
 _entrypoints: dict[str, str] = {}
+#: One not written yet is looked for again when the transcript grew.
+_look_for_entrypoint = Unchanged(_read_entrypoint)
 
 
 def _entrypoint(path: Path) -> Optional[str]:
     """The ``entrypoint`` of the session's own records: a fork's copied records carry its parent's."""
     key = str(path)
     if key not in _entrypoints:
-        found = None
         try:
-            with open(path, "rb") as fh:
-                for _, line in zip(range(200), fh):
-                    try:
-                        record = _fast_json.loads(line)
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if (isinstance(record, dict) and record.get("entrypoint")
-                            and record.get("sessionId", path.stem) == path.stem):
-                        found = str(record["entrypoint"])
-                        break
+            found = _look_for_entrypoint(path)
         except OSError:
             return None
         if found is None:
-            return None  # not written yet: read again next time
+            return None
         _entrypoints[key] = found
     return _entrypoints[key]
 

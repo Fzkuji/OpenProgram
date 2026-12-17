@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 from openprogram.state.store.session.nodes import Call, Graph, ROLE_USER, ROLE_LLM, ROLE_CODE
-from openprogram.runtime.context.session_dag.nodes import active_summary_for_chain, render_context, summary_covers_ids
+from openprogram.state.store.session.reading.summaries import active_summary_for_chain, summary_covers_ids
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.compaction.persistence import (
     Persister,
     SUMMARY_NODE_NAME,

@@ -25,11 +25,6 @@ def _asset_version() -> str:
 
 ASSET_VER = _asset_version()
 
-# Per-build stamp: lets an open SPA tab detect that the site was rebuilt
-# underneath it (fetched page carries a different stamp → full reload).
-import time as _time
-BUILD_STAMP = str(int(_time.time()))
-
 # Inline SVG icons (stroke follows currentColor, so they theme for free).
 _IC_MENU = (
     '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"'
@@ -101,6 +96,7 @@ def render_page(
     markdown_url: str = "",
     llms_url: str = "",
     article_class: str = "",
+    build_id: str = "",
 ) -> str:
     """Assemble one full HTML document.
 
@@ -109,6 +105,8 @@ def render_page(
     page_lang — this page's own content language ("zh"/"en").
     alt_lang_url — URL of the other-language version of THIS page, if any; the
     language toggle navigates there.
+    build_id — names what every page shares (build.shared_id). An open tab that
+    fetches a page with another id loads it in full (site.js).
     """
     safe_title = _html.escape(title)
     canonical = (
@@ -181,7 +179,7 @@ def render_page(
     if not toc_html:
         layout_cls += " no-toc"
     return f"""<!DOCTYPE html>
-<html lang="{page_lang}" data-base="{base}" data-page-lang="{page_lang}" data-build="{BUILD_STAMP}"{alt_attr}>
+<html lang="{page_lang}" data-base="{base}" data-page-lang="{page_lang}" data-build="{build_id}"{alt_attr}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

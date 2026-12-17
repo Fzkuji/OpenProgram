@@ -12,6 +12,7 @@ import socket
 import struct
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -27,6 +28,7 @@ DEFAULT_LAN_MCAST_GROUP_V6 = "ff02::fb"
 DEFAULT_LAN_PORT = 18199
 _MAX_BEACON_BYTES = 2048
 _MAX_DISCOVERED_PEERS = 256
+_MAX_WAITING_BEACONS = 32
 _MAX_CLOCK_SKEW_S = 120.0
 _DEFAULT_CAPABILITIES = ("turn_stream", "relay_e2ee", "file_mesh", "gpu_inference")
 
@@ -441,25 +443,58 @@ class MeshLanDiscoveryService:
             tr, self._transport = self._transport, None
             tr6 = getattr(self, "_transport_v6", None)
             self._transport_v6 = None
-        if tr is not None:
+        for transport in (tr, tr6):
+            if transport is None:
+                continue
             with contextlib.suppress(Exception):
-                tr.close()
-        if tr6 is not None:
+                # Closing only asks the event loop, which may be gone already.
+                transport.get_protocol().close()
             with contextlib.suppress(Exception):
-                tr6.close()
+                transport.close()
 
 
 class _LanBeaconProtocol(asyncio.DatagramProtocol):
+    """Hands each beacon to a thread of its own.
+
+    Recording one reads and writes the peer store, which must not hold up the
+    server's event loop. Any computer of the network can send beacons, so only
+    ``_MAX_WAITING_BEACONS`` wait at a time; a peer sends its next one soon.
+    """
+
     def __init__(self, service: MeshLanDiscoveryService, coord: MeshCoordinator) -> None:
         self._service = service
         self._coord = coord
+        self._room = threading.BoundedSemaphore(_MAX_WAITING_BEACONS)
+        self._lock = threading.Lock()
+        self._worker: ThreadPoolExecutor | None = None
+        self._closed = False
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        source_ip = str(addr[0]) if addr else ""
+        if len(data) > _MAX_BEACON_BYTES or not self._room.acquire(blocking=False):
+            return
+        with self._lock:
+            if self._closed:
+                return
+            if self._worker is None:  # The first beacon makes the thread.
+                self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lan-beacons")
+            self._worker.submit(self._record, data, str(addr[0]) if addr else "")
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._worker is not None:
+                self._worker.shutdown(wait=False, cancel_futures=True)
+
+    def _record(self, data: bytes, source_ip: str) -> None:
         try:
             self._service.process_beacon(data, source_ip, coord=self._coord)
         except Exception:
             _log.debug("LAN beacon parse ignored from %s", source_ip, exc_info=True)
+        finally:
+            self._room.release()
 
 
 _DEFAULT_LAN_DISCOVERY: MeshLanDiscoveryService | None = None

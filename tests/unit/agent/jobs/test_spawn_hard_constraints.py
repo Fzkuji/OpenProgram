@@ -153,10 +153,11 @@ def _gate(tool_names, outer_req):
 
 def test_inner_tools_are_gated_by_the_outer_hard_constraints(owner_authority):
     outer = _request("mcp", owner_authority)
-    gated = _gate(["bash", "worktree_create", "read"], outer)
+    runs_something = ("bash", "execute_code", "ptc_execute", "worktree_create")
+    gated = _gate([*runs_something, "read"], outer)
 
     by_name = {t.name: t for t in gated}
-    for blocked in ("bash", "worktree_create"):
+    for blocked in runs_something:
         result = _run(by_name[blocked], {"command": "id"})
         assert result.details["reason_code"] == "IDENTITY_SCOPE", blocked
         assert "RAN" not in _text(result), blocked

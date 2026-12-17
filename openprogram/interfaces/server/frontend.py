@@ -12,14 +12,16 @@ or older than the ``web/`` sources. Node is a build-time dependency only;
 a machine with a prebuilt ``out/`` never needs npm.
 
 ``export_id`` names the export on disk; pages compare it on every WebSocket
-connect, and ``watch_frontend`` reports when a hot self-update replaces it
-under the running worker, so open pages can reload onto the new export.
+connect, and ``watch_frontend`` reports when an update replaces it under the
+running worker, so open pages change over. Until a page does, the scripts it
+still asks for come from the version it was loaded from.
 """
 from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
+import hashlib
 import os
 import shutil
 import stat as stat_mod
@@ -154,8 +156,10 @@ def web_dir() -> Path:
 
 
 def packaged_out_dir() -> Path:
-    """Static export installed as package data in release wheels."""
-    return Path(__file__).resolve().with_name("_frontend")
+    """Static export installed as package data, in the version being served."""
+    from openprogram.host._platform.served_version import package_dir
+
+    return package_dir() / "interfaces" / "server" / "_frontend"
 
 
 def repo_out_dir() -> Path:
@@ -170,24 +174,46 @@ def out_dir() -> Path:
     return repo_out_dir()
 
 
+_export_id_cache: tuple[tuple, str] | None = None
+
+
 def export_id() -> str:
-    """Identity of the served export; empty while none is in place."""
+    """Identity of the served export; empty while none is in place.
+
+    It is the content of ``chat.html``, which names the build and its scripts:
+    a version whose pages are the same ones gives the same id, and no page
+    reloads for it.
+    """
+    global _export_id_cache
     upstream = dev_live_upstream()
     if upstream is not None:
         return f"live:{upstream.url}:{upstream.started_at}"
+    page = out_dir() / "chat.html"
     try:
-        stat = (out_dir() / "chat.html").stat()
+        stat = page.stat()
+        key = (str(page), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        cached = _export_id_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        identity = hashlib.sha256(page.read_bytes()).hexdigest()[:32]
     except OSError:
         return ""
-    return f"{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_size}"
+    _export_id_cache = (key, identity)
+    return identity
+
+
+def _present_export() -> str:
+    """``export_id`` after taking over a version that changed only files read from disk."""
+    from openprogram.operations.self_update.versions import takeover
+
+    taken = takeover.follow()
+    if taken is not None:
+        worker_print(f"web: serving version {taken} without a restart")
+    return export_id()
 
 
 async def watch_frontend(stop: asyncio.Event, on_change, *, interval: float = 2.0) -> None:
-    """Call ``on_change(export_id)`` each time the served export is replaced.
-
-    Pages hold hashed chunk names from the export they loaded; a replaced
-    export no longer has them, so the page has to reload.
-    """
+    """Call ``on_change(export_id)`` each time the served export is replaced, so open pages change over."""
     last = export_id()
     while not stop.is_set():
         try:
@@ -195,7 +221,7 @@ async def watch_frontend(stop: asyncio.Event, on_change, *, interval: float = 2.
             return
         except asyncio.TimeoutError:
             pass
-        current = await asyncio.to_thread(export_id)
+        current = await asyncio.to_thread(_present_export)
         if not current:
             continue  # Mid-swap: keep comparing against the last complete export.
         if last and current != last:
@@ -403,8 +429,19 @@ def mount_frontend(app) -> None:
 
     app.add_middleware(_MimeAwareGZipMiddleware, minimum_size=500, compresslevel=1)
 
-    out = out_dir()
-    out_resolved = out.resolve()
+    # The served export's folder, per version taken over while running.
+    _roots: dict[Path, tuple[Path, Path]] = {}
+
+    def _root() -> tuple[Path, Path]:
+        packaged = packaged_out_dir()
+        known = _roots.get(packaged)
+        if known is None:
+            out = out_dir()
+            known = _roots[packaged] = (out, out.resolve())
+        return known
+
+    _root()
+
     mimetypes.add_type("font/woff2", ".woff2")
     _cache_extensions = frozenset({".js", ".css", ".json", ".svg", ".txt", ".map"})
     _cache_min_bytes = 500
@@ -414,7 +451,7 @@ def mount_frontend(app) -> None:
     _static_cache: OrderedDict[tuple[str, int, int, str], tuple[bytes, str]] = OrderedDict()
     _static_cache_bytes = 0
     _path_cache_lock = threading.Lock()
-    _path_cache: OrderedDict[str, Path] = OrderedDict()
+    _path_cache: OrderedDict[tuple[Path, str], Path] = OrderedDict()
     _path_cache_max = 512
 
     def _compress_static_file(path: Path) -> bytes:
@@ -435,7 +472,18 @@ def mount_frontend(app) -> None:
             return None
         return st if stat_mod.S_ISREG(st.st_mode) else None
 
-    def _spa_fallback_path(rel: str) -> tuple[Path | None, os.stat_result | None]:
+    def _from_another_version(rel: str) -> tuple[Path | None, os.stat_result | None]:
+        """A script of a page that was loaded before an update; its name is its content's hash."""
+        from openprogram.operations.self_update.versions import takeover
+
+        for export in takeover.other_exports():
+            candidate = export / rel
+            st = _stat_reg(candidate)
+            if st is not None and candidate.resolve().is_relative_to(export.resolve()):
+                return candidate, st
+        return None, None
+
+    def _spa_fallback_path(out: Path, rel: str) -> tuple[Path | None, os.stat_result | None]:
         # /skills/foo → skills.html, /settings/providers/x →
         # settings/providers.html … nearest ancestor page, then the chat
         # shell (the app's home), then the export root.
@@ -454,28 +502,30 @@ def mount_frontend(app) -> None:
         return None, None
 
     def _resolve_target_sync(rel: str) -> tuple[Path | None, os.stat_result | None]:
+        out, out_resolved = _root()
+        key = (out, rel)
         with _path_cache_lock:
-            cached = _path_cache.get(rel)
+            cached = _path_cache.get(key)
             if cached is not None:
-                _path_cache.move_to_end(rel)
+                _path_cache.move_to_end(key)
         if cached is not None:
             st = _stat_reg(cached)
             if st is not None:
                 return cached, st
             with _path_cache_lock:
-                _path_cache.pop(rel, None)
+                _path_cache.pop(key, None)
 
         target = (out / rel) if rel else (out / "index.html")
         try:
             resolved = target.resolve()
             resolved.relative_to(out_resolved)  # path-traversal guard
         except (OSError, ValueError):
-            return _spa_fallback_path("")
+            return _spa_fallback_path(out, "")
 
         def _cache_hit(path: Path, st: os.stat_result) -> tuple[Path, os.stat_result]:
             with _path_cache_lock:
-                _path_cache[rel] = path
-                _path_cache.move_to_end(rel)
+                _path_cache[key] = path
+                _path_cache.move_to_end(key)
                 while len(_path_cache) > _path_cache_max:
                     _path_cache.popitem(last=False)
             return path, st
@@ -492,13 +542,17 @@ def mount_frontend(app) -> None:
                 idx_st = _stat_reg(idx)
                 if idx_st is not None:
                     return _cache_hit(idx, idx_st)
+        if rel.startswith("_next/static/"):
+            other, other_st = _from_another_version(rel)
+            # Never the app's page in place of a script: the page that asked would run it.
+            return _cache_hit(other, other_st) if other is not None else (None, None)
         # extensionless page path → its exported .html
         if not resolved.suffix:
             html = resolved.with_suffix(".html")
             html_st = _stat_reg(html)
             if html_st is not None:
                 return _cache_hit(html, html_st)
-        return _spa_fallback_path(rel)
+        return _spa_fallback_path(out, rel)
 
     async def _file_response(
         path: Path,
@@ -716,6 +770,8 @@ def mount_frontend(app) -> None:
             if proxied is not None:
                 return proxied
         path, st = await asyncio.to_thread(_resolve_target_sync, rel)
+        if path is None and rel.startswith("_next/static/"):
+            return PlainTextResponse("not found", status_code=404)
         if path is None:
             return PlainTextResponse(
                 "frontend not built — run `npx next build` in web/ or restart the worker",

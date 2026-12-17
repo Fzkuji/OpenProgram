@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.runtime.context.session_dag.nodes import active_summary_for_chain, render_context
+from openprogram.state.store.session.reading.summaries import active_summary_for_chain
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.state.store.session.nodes import Call, Graph
 
 
@@ -40,7 +41,7 @@ def _summary(g: Graph, sid: str, covers: list[str]) -> Call:
 
 
 def _chain(g: Graph, tip: str) -> list[str]:
-    from openprogram.runtime.context.session_dag.nodes import render_spine
+    from openprogram.state.store.session.reading.visibility import render_spine
     return render_spine(g, tip)
 
 

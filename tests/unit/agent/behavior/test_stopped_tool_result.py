@@ -6,6 +6,7 @@ output it had produced first (OpenCode), and no conversation id.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -24,9 +25,11 @@ class _Events:
         self.pushed.append(event)
 
 
-def _ended_result(stop: BaseException) -> str:
+def _ended_result(stop: BaseException, turn_stop: threading.Event | None = None) -> str:
     async def execute(call_id, args, cancel, on_update):
         on_update(AgentToolResult(content=[TextContent(text="building…\n")], details={}))
+        if turn_stop is not None:
+            turn_stop.set()
         raise stop
 
     tool = AgentTool(name="build", description="", parameters={"type": "object", "properties": {}},
@@ -36,14 +39,14 @@ def _ended_result(stop: BaseException) -> str:
                                stop_reason="toolUse", timestamp=int(time.time() * 1000))
     events = _Events()
     with pytest.raises(type(stop)):
-        asyncio.run(_execute_tool_calls([tool], message, None, events))
+        asyncio.run(_execute_tool_calls([tool], message, turn_stop, events))
     ended = [e for e in events.pushed if getattr(e, "type", None) == "tool_execution_end"]
     assert ended and ended[-1].outcome == "cancelled"
     return ended[-1].result.content[0].text
 
 
 def test_a_stopped_call_keeps_its_output_and_says_how_long_it_ran() -> None:
-    text = _ended_result(Cancelled("Execution stopped (cancel.user)"))
+    text = _ended_result(Cancelled("Execution stopped (cancel.user)"), threading.Event())
 
     assert text.startswith("building…\n\nStopped by the user after ")
     assert text.endswith("s.")

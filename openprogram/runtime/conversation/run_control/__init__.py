@@ -140,9 +140,10 @@ def check_cancelled() -> None:
 
 
 def _cancel_waker(callback):
-    """Run ``callback`` when a stop reaching this context is fired: the bound
-    tool cancel event (and the turn's event it wraps), the turn's token, or
-    the Worker beginning to stop. Returns the unregister."""
+    """Run ``callback`` when a stop reaching this context is fired: an event
+    bound with ``cancel_scope``, the bound tool cancel event (and the turn's
+    event it wraps), the turn's token, or the Worker beginning to stop.
+    Returns the unregister."""
     from openprogram.host._platform import changes
     from openprogram.runtime.execution.run_control import wakeups
     from openprogram.runtime.execution.run_control.tokens import TURN_ENDED_TOPIC
@@ -152,6 +153,7 @@ def _cancel_waker(callback):
     while event is not None and len(signals) < 8:
         signals.append(event)
         event = getattr(event, "parent", None)
+    signals.extend(_cancellation._scope_cancels.get())
     token = _active_token()
     if token is not None:
         signals.append(token.event)

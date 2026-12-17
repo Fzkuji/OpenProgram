@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from openprogram.state.store.session.nodes import Call, Graph
-from openprogram.runtime.context.session_dag.nodes import render_context
+from openprogram.state.store.session.reading.visibility import render_context
 from openprogram.runtime.context.session_dag.render import render_dag_messages
 from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
 

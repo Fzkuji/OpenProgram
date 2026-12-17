@@ -29,9 +29,12 @@ def make_layout(root: Path, *, tools: bool = False) -> Layout:
 
 def make_version(
     layout: Layout, version_id: str, *, base: str = BASE, commit: str | None = None,
-    extra: dict | None = None, frontend: str = "<html>frontend</html>\n",
+    extra: dict | None = None, frontend: str = "<html>frontend</html>\n", files: dict[str, bytes] | None = None,
 ) -> Path:
-    """Seal a small version whose ``python`` prints what it was started with."""
+    """Seal a small version whose ``python`` prints what it was started with.
+
+    ``files`` adds more to the package, by path inside ``openprogram/``.
+    """
     staging = layout.versions / f".staging-{version_id}"
     site = paths.site_packages(staging, base)
     package = site / "openprogram"
@@ -39,6 +42,9 @@ def make_version(
     (package / "__init__.py").write_text(f'VERSION = "{version_id}"\n')
     (package / "module.py").write_text("value = 1\n")
     (package / "__pycache__" / "module.cpython-312.pyc").write_bytes(b"bytecode")
+    for name, content in (files or {}).items():
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_bytes(content)
     bundle = paths.frontend_bundle(site)
     bundle.mkdir(parents=True)
     (bundle / "index.html").write_text(frontend)
