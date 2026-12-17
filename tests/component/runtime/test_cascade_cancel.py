@@ -48,7 +48,6 @@ def store_fixture(tmp_path, monkeypatch):
             "id": f"a_{sid}", "role": "assistant", "content": "ok",
             "timestamp": 0, "predecessor": f"u_{sid}",
         })
-        s.commit_turn(sid, "init")
     return s
 
 

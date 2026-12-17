@@ -82,7 +82,7 @@ class SessionNodeWriter:
             except BaseException:
                 node.seq = orig_seq
                 raise
-            seq = idx.append(node, predecessor=predecessor, caller=caller)
+            idx.append(node, predecessor=predecessor, caller=caller)
             activity_at = _time.time()
             # A background append must not write its stale page selection
             # back over a concurrent checkout. Merge only this append's
@@ -96,11 +96,7 @@ class SessionNodeWriter:
                 from .branch_config import carry_branch
                 carry_branch(durable, predecessor, node.id)
             durable["updated_at"] = activity_at
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = durable
-                    idx.head_id = durable.get("head_id")
-                session_log.write_meta(durable)
+            self.store._store_meta(session_log, idx, durable)
         # Registry too — same as SessionStore.append_message: updated_at
         # is the sidebar's recency-sort key. The webui dispatcher appends
         # through THIS shim, so skipping the registry here left every web

@@ -55,11 +55,6 @@ def test_lru_evicts_oldest_touched(db):
 def test_evicted_session_rebuilds_losslessly(db):
     _append(db, "a", "n0", content="alpha")
     _append(db, "a", "n1", content="beta", parent="n0")
-    # Persist the head pointer the way a real turn does (the dispatcher
-    # calls update_session(head_id=...) / commit_turn at turn end, which
-    # is what writes head_id into meta.json — append_message advances head
-    # only in memory, deferring the meta write to the turn boundary).
-    db.set_head("a", "n1")
     # Push a out of the cache (cap=2): opening b then c evicts a.
     _append(db, "b", "n0")
     _append(db, "c", "n0")

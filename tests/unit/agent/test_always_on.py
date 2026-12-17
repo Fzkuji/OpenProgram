@@ -63,9 +63,6 @@ class FakeDb:
     def get_messages(self, sid):
         return list(self.messages.get(sid, [])) + list(self.off_chain.get(sid, []))
 
-    def commit_turn(self, sid, message):
-        return "commit"
-
     def mark_merged(self, sid, heads):
         self.merged.setdefault(sid, []).extend(heads)
 

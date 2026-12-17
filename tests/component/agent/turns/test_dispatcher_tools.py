@@ -883,16 +883,14 @@ def test_self_update_prepare_forces_one_shot_approval_in_bypass(
     assert persisted == []
 
 
-@pytest.mark.parametrize("turn_committed", [False, True])
-def test_dispatcher_releases_self_update_only_after_durable_turn_and_idle_status(
+def test_dispatcher_releases_self_update_after_durable_turn_and_idle_status(
     tmp_db: SessionDB,
     captured,
     collector,
     monkeypatch: pytest.MonkeyPatch,
-    turn_committed: bool,
 ) -> None:
     monkeypatch.setattr(D, "_load_agent_profile", _stub_profile_with_tools([]))
-    monkeypatch.setattr(D, "finalize_turn", lambda **_kwargs: turn_committed)
+    monkeypatch.setattr(D, "finalize_turn", lambda **_kwargs: None)
     released: list[tuple[str, str]] = []
     monkeypatch.setattr(
         D.maintenance,
@@ -924,8 +922,7 @@ def test_dispatcher_releases_self_update_only_after_durable_turn_and_idle_status
             on_event=collector,
         )
 
-    expected = [("c1", result.assistant_msg_id)] if turn_committed else []
-    assert released == expected
+    assert released == [("c1", result.assistant_msg_id)]
 
 
 def test_dispatcher_does_not_release_when_assistant_persistence_fails(
@@ -1325,8 +1322,7 @@ def test_full_result_artifacts_survive_reused_provider_ids(
     assert second_path.read_text() == "B" * 5000
 
 
-@pytest.mark.parametrize("turn_committed", [True, False])
-def test_resumed_turn_releases_its_prepared_update(monkeypatch, turn_committed):
+def test_resumed_turn_releases_its_prepared_update(monkeypatch):
     # A self_update prepare approved from its card finishes in the resumed turn.
     from types import SimpleNamespace
 
@@ -1358,7 +1354,7 @@ def test_resumed_turn_releases_its_prepared_update(monkeypatch, turn_committed):
     monkeypatch.setattr(T, "_run_loop_blocking", lambda **kwargs: ("done", {}, []))
     monkeypatch.setattr(persistence, "persist_assistant_message",
                         lambda **kwargs: ({"id": "a1"}, [], [], {}))
-    monkeypatch.setattr(finalize, "finalize_turn", lambda **kwargs: turn_committed)
+    monkeypatch.setattr(finalize, "finalize_turn", lambda **kwargs: None)
     monkeypatch.setattr(turn_writer.TurnWriter, "head_for_finalize", lambda self, _id: "a1")
     released: list[tuple[str, str]] = []
     monkeypatch.setattr(T.maintenance, "turn_committed",
@@ -1372,7 +1368,7 @@ def test_resumed_turn_releases_its_prepared_update(monkeypatch, turn_committed):
     T.execute_continuation.__wrapped__(continuation)
 
     assert store.statuses == ["done"]
-    assert released == ([("c1", "a1")] if turn_committed else [])
+    assert released == [("c1", "a1")]
 
 
 @pytest.mark.parametrize("takes_images", [True, False])

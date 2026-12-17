@@ -16,7 +16,6 @@ Tests:
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
 
@@ -41,7 +40,6 @@ def parent_store(tmp_path, monkeypatch):
         "id": "a1", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u1",
     })
-    s.commit_turn("p1", "initial parent turn")
     return s
 
 

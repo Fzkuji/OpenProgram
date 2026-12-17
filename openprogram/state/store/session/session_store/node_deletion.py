@@ -64,6 +64,7 @@ class NodeDeletionOperations:
                 raise NodeDeletionError(f"unknown session {session_id!r}")
             session_log, idx = pair
             with self._head_file_lock(session_log):
+                self._absorb_foreign_writes(session_log, idx)
                 return self._delete_locked(session_id, session_log, idx, targets)
 
     def _delete_locked(self, session_id, session_log, idx, targets) -> dict:
@@ -119,10 +120,8 @@ class NodeDeletionOperations:
         old_head = idx.head_id
         new_head = survivor_above(old_head) if old_head in doomed else old_head
 
-        # Branch records as they are on disk: the cached copy may miss a
-        # write another process made (``_meta_for_write``).
-        durable = session_log.read_meta()
-        branches = dict(durable.get("branches") or {})
+        meta = session_log.read_meta()
+        branches = dict(meta.get("branches") or {})
         branch_moves = []
         for nid in doomed:
             if nid not in branches:
@@ -159,16 +158,13 @@ class NodeDeletionOperations:
         for row in reparented:
             session_log.patch_node(row["id"], {"predecessor": row["new"]})
 
-        meta = dict(idx.meta)
-        shared.take_durable_branch_records(meta, durable)
         meta["branches"] = branches
         meta["head_id"] = new_head
         self._commit_rebuild(session_log, idx, meta)
         if new_head is None and old_head in doomed:
             tips = self.list_branches(session_id)
             if tips:
-                meta = dict(idx.meta)
-                shared.take_durable_branch_records(meta, session_log.read_meta())
+                meta = session_log.read_meta()
                 meta["head_id"] = tips[0]["head_msg_id"]
                 journal["head"]["new"] = meta["head_id"]
                 shared.atomic_write_text(
@@ -198,6 +194,7 @@ class NodeDeletionOperations:
                 raise NodeDeletionError(f"unknown session {session_id!r}")
             session_log, idx = pair
             with self._head_file_lock(session_log):
+                self._absorb_foreign_writes(session_log, idx)
                 for payload in journal.get("nodes") or []:
                     if payload.get("id") not in idx.nodes_by_id:
                         session_log.write_history(payload.get("seq", -1), payload.get("role", ""),
@@ -206,14 +203,11 @@ class NodeDeletionOperations:
                     node = idx.nodes_by_id.get(row["id"])
                     if node is not None and node.predecessor == row["new"]:
                         session_log.patch_node(row["id"], {"predecessor": row["old"]})
-                meta = dict(idx.meta)
-                meta["head_id"] = idx.head_id
+                meta = session_log.read_meta()
                 head = journal.get("head") or {}
-                if meta["head_id"] == head.get("new"):
+                if meta.get("head_id") == head.get("new"):
                     meta["head_id"] = head.get("old")
-                durable = session_log.read_meta()
-                shared.take_durable_branch_records(meta, durable)
-                branches = dict(durable.get("branches") or {})
+                branches = dict(meta.get("branches") or {})
                 for move in journal.get("branch_moves") or []:
                     to = move.get("to")
                     if to and branches.get(to) == move.get("entry"):

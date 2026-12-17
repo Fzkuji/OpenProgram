@@ -93,7 +93,6 @@ def test_runner_cancel_before_pickup(store_fixture, fake_worker, monkeypatch):
         "id": "a2", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u2",
     })
-    store_fixture.commit_turn("p2", "init")
 
     from openprogram.runtime.jobs import get_runner, JobStatus
     runner = get_runner()

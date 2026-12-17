@@ -986,6 +986,14 @@ class SessionLog:
                 _meta_cache.popitem(last=False)
 
     def _read_meta_fast(self) -> tuple[tuple, dict]:
+        """The fields, and the fingerprint they are at least as new as.
+
+        It is taken before the read: a record appended meanwhile changes the
+        size, so the next read looks again. Taken afterwards it would vouch
+        for a record the read missed, and every later reader, a writer under
+        the session lock too, would be handed the old fields as the current
+        ones.
+        """
         fingerprint = self.stat_fingerprint()
         with self._fold_lock:
             folded = self._folded
@@ -1057,7 +1065,7 @@ class SessionLog:
                     "newest": newest,
                     "meta": meta,
                 })
-        return self.stat_fingerprint(), meta
+        return fingerprint, meta
 
     def read_meta(self) -> dict:
         fingerprint = self.stat_fingerprint()

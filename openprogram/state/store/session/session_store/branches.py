@@ -179,11 +179,7 @@ class BranchesOperations:
         with self._head_file_lock(session_log):
             meta = session_log.read_meta()
             advance_branch(meta, session_id, head_id, idx.nodes_by_id)
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = head_id
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         self._mark_search_dirty(session_id)
 
 
@@ -292,11 +288,7 @@ class BranchesOperations:
                             move_branch_record(updated, move[0], move[1], owner=owner)
                     if meta_update:
                         updated.update(meta_update)
-                    session_log.write_meta(updated)
-                    with idx._persist_lock:
-                        with idx._lock:
-                            idx.head_id = new_head_id
-                            idx.meta = updated
+                    self._store_meta(session_log, idx, updated)
                     if updated.get("agent_id") != durable.get("agent_id"):
                         self._update_index_entry(session_id, agent_id=updated.get("agent_id"))
                         self._schedule_index_flush()
@@ -591,11 +583,7 @@ class BranchesOperations:
             meta = session_log.read_meta()
             branch_id = reserve_task_branch(meta, session_id, task_id=task_id, msg_id=msg_id,
                                             agent_id=agent_id, label=label)
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         return branch_id
 
 
@@ -612,11 +600,7 @@ class BranchesOperations:
             meta = session_log.read_meta()
             if not point_branch(meta, branch_id, expected_head=expected_head, head=head):
                 return False
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         return True
 
 
@@ -644,11 +628,7 @@ class BranchesOperations:
             meta = session_log.read_meta()
             if not set_branch_fields(meta, branch_id, fields):
                 return False
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         return True
 
 
@@ -928,6 +908,5 @@ class BranchesOperations:
                 meta["head_id"] = root_pred
             return True, None
 
-        self._update_meta(session_log, idx, _apply,
-                          keys=("branches", "branch_refs", "head_id"))
+        self._update_meta(session_log, idx, _apply)
         return len(to_delete)

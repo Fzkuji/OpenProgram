@@ -1,5 +1,4 @@
 from openprogram.state.store.session.files.session_log import SessionLog
-import json
 import threading
 from pathlib import Path
 
@@ -75,13 +74,9 @@ def test_cached_open_waits_for_local_meta_publish(tmp_path: Path, monkeypatch) -
         original_mark_synced()
 
     monkeypatch.setattr(git, "mark_synced", delayed_mark_synced)
-    with idx._lock:
-        idx.meta["merged_heads"] = ["head-a"]
-    writer = threading.Thread(target=store._persist_meta, args=(git, idx))
+    writer = threading.Thread(target=store.mark_merged, args=("s1", ["head-a"]))
     writer.start()
     assert published.wait(timeout=30)
-    with idx._lock:
-        idx.meta["merged_heads"].append("head-b")
     reader = threading.Thread(target=store._open, args=("s1",))
     reader.start()
     release_sync.set()
@@ -90,7 +85,8 @@ def test_cached_open_waits_for_local_meta_publish(tmp_path: Path, monkeypatch) -
     assert not writer.is_alive()
     assert not reader.is_alive()
 
-    store._persist_meta(git, idx)
+    assert store._open("s1")[1] is idx
+    store.mark_merged("s1", ["head-b"])
     assert store.merged_heads("s1") == {"head-a", "head-b"}
     reloaded = SessionStore(tmp_path / "sessions")
     assert reloaded.merged_heads("s1") == {"head-a", "head-b"}

@@ -342,7 +342,6 @@ def _create(store, item: Item, session: ExternalSession, agent_id: str, open_tur
         if _provider(item):
             _link(store, session_id, item, session, last)
     store.update_session(session_id, updated_at=item.updated_at or session.updated_at or time.time())
-    store.commit_turn(session_id, f"sync from {AGENT_LABELS[item.agent]}")
     return session_id
 
 
@@ -523,7 +522,6 @@ def _append(store, session_id: str, item: Item, session: ExternalSession, entry:
             # The session has these turns: the engine hands it only what follows.
             _write_records(store, session_id, item.id, tip, last, provider=provider)
         store.update_session(session_id, updated_at=item.updated_at or time.time())
-        store.commit_turn(session_id, f"sync from {AGENT_LABELS[item.agent]}")
     return len([i for i in indices if i >= done])
 
 

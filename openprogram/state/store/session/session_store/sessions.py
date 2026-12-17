@@ -112,18 +112,22 @@ class SessionsOperations:
         if project_id:
             extra["project_id"] = project_id
 
-        idx.set_meta(
-            id=session_id,
-            agent_id=agent_id,
-            title=title,
-            source=source or "",
-            created_at=created_at,
-            updated_at=updated_at,
-            **extra,
-        )
         from ..branch_config import sync_active_config
-        sync_active_config(idx.meta, session_id)
-        self._persist_meta(session_log, idx)
+
+        def _apply(meta: dict):
+            meta.update(
+                id=session_id,
+                agent_id=agent_id,
+                title=title,
+                source=source or "",
+                created_at=created_at,
+                updated_at=updated_at,
+                **extra,
+            )
+            sync_active_config(meta, session_id)
+            return True, None
+
+        self._update_meta(session_log, idx, _apply)
 
         # Write registry entry.
         _explicit = {"agent_id", "title", "source", "created_at",
@@ -394,11 +398,7 @@ class SessionsOperations:
             active = meta.get("active_branch_id")
             if not active or "config" not in (meta.get("branch_refs") or {}).get(active, {}):
                 sync_active_config(meta, session_id)
-                with idx._persist_lock:
-                    with idx._lock:
-                        idx.meta = meta
-                        idx.head_id = meta.get("head_id")
-                    session_log.write_meta(meta)
+                self._store_meta(session_log, idx, meta)
         return self.get_session(session_id)
 
 
@@ -439,11 +439,7 @@ class SessionsOperations:
                             live = None
                     if live is not None:
                         live_log, live_idx = live
-                        with live_idx._persist_lock:
-                            with live_idx._lock:
-                                live_idx.meta = meta
-                                live_idx.head_id = meta.get("head_id")
-                            live_log.write_meta(meta)
+                        self._store_meta(live_log, live_idx, meta)
                     else:
                         session_log.write_meta(meta)
                 index_fields = {k: v for k, v in clean.items() if k in self._INDEX_FIELDS}
@@ -466,11 +462,7 @@ class SessionsOperations:
             meta.update(clean)
             if any(key in clean for key in BRANCH_CONFIG_FIELDS):
                 sync_active_config(meta, session_id)
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         # Sync registry.
         index_fields = {k: v for k, v in clean.items()
                         if k in self._INDEX_FIELDS}
@@ -506,11 +498,7 @@ class SessionsOperations:
             meta = session_log.read_meta()
             check_branch(meta, guards.get("expected_branch_id", BRANCH_UNSET))
             selected = write_branch_config(meta, session_id, branch_id, values)
-            with idx._persist_lock:
-                with idx._lock:
-                    idx.meta = meta
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            self._store_meta(session_log, idx, meta)
         if selected:
             index_fields = {k: v for k, v in values.items() if k in self._INDEX_FIELDS and v is not None}
             if "harness" in values or "model_override" in values:
@@ -556,33 +544,28 @@ class SessionsOperations:
             return None
         session_log, idx = pair
         with self._head_file_lock(session_log):
-            with idx._persist_lock:
-                meta = session_log.read_meta()
-                from ..branch_config import (
-                    BRANCH_CONFIG_FIELDS, BRANCH_UNSET, check_branch, config_for_branch,
-                    sync_active_config, write_branch_config,
-                )
-                check_branch(meta, guards.get("expected_branch_id", BRANCH_UNSET))
-                # ``branch_id`` names the branch a branch setting belongs to,
-                # whatever is selected; omitted is the selected one.
-                branch_id = guards.get("branch_id")
-                named = (field in BRANCH_CONFIG_FIELDS and branch_id
-                         and branch_id != meta.get("active_branch_id"))
-                current = (config_for_branch(meta, branch_id) if named else meta).get(field)
-                value = update(current if isinstance(current, dict) else {})
-                if value is None:
-                    return None
-                if named:
-                    write_branch_config(meta, session_id, branch_id, {field: dict(value)})
-                else:
-                    meta[field] = dict(value)
-                    if field in BRANCH_CONFIG_FIELDS:
-                        sync_active_config(meta, session_id)
-                with idx._lock:
-                    idx.meta.clear()
-                    idx.meta.update(meta)
-                    idx.head_id = meta.get("head_id")
-                session_log.write_meta(meta)
+            meta = session_log.read_meta()
+            from ..branch_config import (
+                BRANCH_CONFIG_FIELDS, BRANCH_UNSET, check_branch, config_for_branch,
+                sync_active_config, write_branch_config,
+            )
+            check_branch(meta, guards.get("expected_branch_id", BRANCH_UNSET))
+            # ``branch_id`` names the branch a branch setting belongs to,
+            # whatever is selected; omitted is the selected one.
+            branch_id = guards.get("branch_id")
+            named = (field in BRANCH_CONFIG_FIELDS and branch_id
+                     and branch_id != meta.get("active_branch_id"))
+            current = (config_for_branch(meta, branch_id) if named else meta).get(field)
+            value = update(current if isinstance(current, dict) else {})
+            if value is None:
+                return None
+            if named:
+                write_branch_config(meta, session_id, branch_id, {field: dict(value)})
+            else:
+                meta[field] = dict(value)
+                if field in BRANCH_CONFIG_FIELDS:
+                    sync_active_config(meta, session_id)
+            self._store_meta(session_log, idx, meta)
         return value
 
 
@@ -601,22 +584,17 @@ class SessionsOperations:
         pair = self._open(session_id)
         if pair is None:
             return False
-        git, idx = pair
-        with self._head_file_lock(git):
-            with idx._persist_lock:
-                meta = git.read_meta()
-                if field not in meta or not when(meta):
-                    return False
-                del meta[field]
-                from ..branch_config import BRANCH_CONFIG_FIELDS, sync_active_config
-                if field in BRANCH_CONFIG_FIELDS:
-                    sync_active_config(meta, session_id)
-                with idx._lock:
-                    idx.meta.clear()
-                    idx.meta.update(meta)
-                    idx.head_id = meta.get("head_id")
-                git.write_meta(meta)
-        return True
+        from ..branch_config import BRANCH_CONFIG_FIELDS, sync_active_config
+
+        def _apply(meta: dict):
+            if field not in meta or not when(meta):
+                return False, False
+            del meta[field]
+            if field in BRANCH_CONFIG_FIELDS:
+                sync_active_config(meta, session_id)
+            return True, True
+
+        return self._update_meta(*pair, _apply)
 
 
     def read_disk_meta(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:

@@ -259,27 +259,13 @@ class StorageOperations:
                 return False
             # Rebuild IN PLACE (reset + repopulate the SAME index
             # object): callers across a multi-step operation hold
-            # (log, idx) from an earlier _open — swapping the
-            # cached object would orphan their reference, and a
-            # later step that re-opens (e.g. commit_turn) would
-            # persist the rebuilt object's stale head over their
-            # in-memory update.
+            # (log, idx) from an earlier _open, and swapping the
+            # cached object would leave them with an orphan.
             # A foreign atomic write can finish during this load.
             # Keep the pre-read stamp so the next read detects it.
             fingerprint = session_log.stat_fingerprint()
             disk_meta = session_log.read_meta()
             disk_nodes = session_log.list_history()
-            # A concurrent reader can land here between
-            # create_session's set_meta() and its _persist_meta()
-            # — the repo exists (some other write initialized it)
-            # but its fields are still empty on disk. Blindly
-            # rebuilding then resets the index and throws away the
-            # just-populated in-memory meta (source/channel/peer_*
-            # silently vanished). Disk with nothing in it is never
-            # a more truthful view than populated memory, so skip
-            # the rebuild instead of destroying state.
-            if not disk_meta and not disk_nodes and (idx.meta or idx.head_id):
-                return False
             idx.rebuild(
                 disk_nodes,
                 disk_meta,
@@ -322,74 +308,31 @@ class StorageOperations:
             yield
 
 
-    def _persist_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex) -> None:
-        """Sync the in-memory meta back to the session log. Called whenever
-        title / head_id / extra change. Branch records are not written
-        from the cache (``_meta_for_write``); ``_update_meta`` writes them."""
-        with self._head_file_lock(session_log):
-            with idx._persist_lock:
-                session_log.write_meta(self._meta_for_write(session_log, idx))
+    def _store_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, meta: dict) -> None:
+        """Write the session's fields and give the cached index the same.
 
-
-    def _meta_for_write(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex,
-                        durable: shared.Optional[dict] = None) -> dict:
-        """The cached meta to write back whole, with the branch records
-        as they are on disk.
-
-        The caller holds the session write lock and ``idx._persist_lock``.
-        Branch records (``BRANCH_RECORD_KEYS``) are written only on the
-        record read inside that lock (``_update_meta`` and the other
-        read-modify-write paths), so the durable copy is never older than
-        the cached one; taking it here
-        keeps a cache that missed another process's write (or a write
-        that landed after this one's caller read it) from putting an
-        old copy of the records back. A caller that has just changed the
-        records on the record it read inside the lock passes it as
-        ``durable``.
+        ``meta`` is what the caller read from the log inside the session
+        write lock it still holds, with its own change made on it. The
+        cached copy is never written: it may have missed a write, and would
+        put the old value of every field back.
         """
-        if durable is None:
-            durable = session_log.read_meta()
-        with idx._lock:
-            shared.take_durable_branch_records(idx.meta, durable)
-            meta = dict(idx.meta)
-            meta["head_id"] = idx.head_id
-        return meta
+        with idx._persist_lock:
+            session_log.write_meta(meta)
+            idx.take_meta(meta)
 
 
-    def _update_meta(
-        self,
-        session_log: shared.SessionLog,
-        idx: shared.SessionMemoryIndex,
-        mutate,
-        *,
-        keys: tuple[str, ...] = ("branches",),
-    ) -> shared.Any:
-        """Read-modify-write the durable session meta under the write lock.
+    def _update_meta(self, session_log: shared.SessionLog, idx: shared.SessionMemoryIndex, mutate) -> shared.Any:
+        """Read-modify-write the session's fields under the write lock.
 
-        ``mutate(meta)`` changes the fields it owns in the meta read from
-        disk inside the lock and returns ``(write, value)``; nothing is
-        written when ``write`` is false. The written ``keys`` are then
-        copied into the cached meta (``head_id`` moves the cached head),
-        leaving the rest of the cache alone. Every branch-record writer
-        goes through here, so a writer never replaces a record with a
-        copy it read earlier.
+        ``mutate(meta)`` changes the fields it owns and returns
+        ``(write, value)``; nothing is written when ``write`` is false.
         """
         with self._head_file_lock(session_log):
-            with idx._persist_lock:
-                meta = session_log.read_meta()
-                write, value = mutate(meta)
-                if not write:
-                    return value
-                session_log.write_meta(meta)
-                with idx._lock:
-                    for key in keys:
-                        if key == "head_id":
-                            idx.head_id = meta.get("head_id")
-                        if key in meta:
-                            idx.meta[key] = meta[key]
-                        else:
-                            idx.meta.pop(key, None)
-                return value
+            meta = session_log.read_meta()
+            write, value = mutate(meta)
+            if write:
+                self._store_meta(session_log, idx, meta)
+            return value
 
 
     def session_workdir(self, session_id: str) -> shared.Optional[shared.Path]:
@@ -401,16 +344,3 @@ class StorageOperations:
         session_log, _ = pair
         session_log._ensure_init()
         return session_log.workdir_path
-
-
-    def commit_turn(self, session_id: str, message: str) -> shared.Optional[str]:
-        """Make the session's fields durable at a turn boundary. Nodes are
-        already durable; ``message`` names the boundary for callers' logs."""
-        pair = self._open(session_id)
-        if not pair:
-            return None
-        session_log, idx = pair
-        with self._head_file_lock(session_log):
-            with idx._persist_lock:
-                session_log.write_meta(self._meta_for_write(session_log, idx))
-            return None

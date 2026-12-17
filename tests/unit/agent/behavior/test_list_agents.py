@@ -28,7 +28,6 @@ def two_sessions(tmp_path, monkeypatch):
     s.append_message("p1", {"id": "a1", "role": "assistant",
                             "content": "answer one", "timestamp": 1,
                             "predecessor": "u1"})
-    s.commit_turn("p1", "t1")
 
     s.create_session("p2", "research", title="second")
     s.append_message("p2", {"id": "u2", "role": "user", "content": "hello two",
@@ -36,7 +35,6 @@ def two_sessions(tmp_path, monkeypatch):
     s.append_message("p2", {"id": "a2", "role": "assistant",
                             "content": "answer two", "timestamp": 1,
                             "predecessor": "u2"})
-    s.commit_turn("p2", "t2")
 
     from openprogram.runtime.execution.run_control import binding as run_control_binding
     tok = run_control_binding._current_session_id.set("p1")
@@ -83,7 +81,6 @@ def test_list_agents_stats_kilochars(two_sessions):
     s = two_sessions
     s.append_message("p1", {"id": "u3", "role": "user", "content": "x" * 3000,
                             "timestamp": 2, "predecessor": "a1"})
-    s.commit_turn("p1", "t3")
     out = list_agents()
     p1_branch = next(ln for ln in out.splitlines()
                      if ln.strip().startswith("- to=p1:"))
@@ -149,7 +146,6 @@ def test_list_agents_preview_comes_from_each_branch_itself(two_sessions):
                             "timestamp": 3, "predecessor": "hu"})
     s.append_message("p1", {"id": "mu", "role": "user", "content": "main branch latest",
                             "timestamp": 4, "predecessor": "a1"})
-    s.commit_turn("p1", "t4")
     out = list_agents()
     lines = out.splitlines()
     helper = next(i for i, ln in enumerate(lines) if "to=p1:hu_reply" in ln)

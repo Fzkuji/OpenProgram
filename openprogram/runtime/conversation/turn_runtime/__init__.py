@@ -384,7 +384,7 @@ def execute_continuation(
     )
     _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
     writer = TurnWriter(db, req)
-    turn_committed = finalize_turn(
+    finalize_turn(
         db=db,
         req=req,
         session=session,
@@ -402,8 +402,7 @@ def execute_continuation(
                               own_msg_id=user_msg_id)
     # A turn resumed after an approval (self_update prepare's own card among
     # them) ends here, not in _process_turn_once.
-    if turn_committed:
-        _release_prepared_update(req.session_id, assistant_msg_id)
+    _release_prepared_update(req.session_id, assistant_msg_id)
     _run_slot.finishing(req.session_id, user_msg_id)
     on_event({"type": "chat_response", "data": {
         "type": "result", "session_id": req.session_id,
@@ -977,7 +976,7 @@ def _run_turn_once(
     #    6.4 usage-feedback step is skipped, matching the old inline
     #    try/except fall-through.
     _fin_profile, _fin_ctx_win = _resolve_finalize_context(req)
-    turn_committed = finalize_turn(
+    finalize_turn(
         db=db,
         req=req,
         session=session,
@@ -1012,7 +1011,7 @@ def _run_turn_once(
                 "failed to mark session %s finished", req.session_id, exc_info=True,
             )
 
-        if turn_committed and session_finished:
+        if session_finished:
             _release_prepared_update(req.session_id, assistant_msg_id)
 
         if not getattr(req, "background", False):

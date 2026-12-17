@@ -38,14 +38,12 @@ def two_sessions(tmp_path, monkeypatch):
                             "timestamp": 0, "predecessor": None})
     s.append_message("p1", {"id": "a1", "role": "assistant", "content": "ok",
                             "timestamp": 0, "predecessor": "u1"})
-    s.commit_turn("p1", "init")
 
     s.create_session("t1", "main", title="target")
     s.append_message("t1", {"id": "u2", "role": "user", "content": "yo",
                             "timestamp": 0, "predecessor": None})
     s.append_message("t1", {"id": "b1", "role": "assistant", "content": "sup",
                             "timestamp": 0, "predecessor": "u2"})
-    s.commit_turn("t1", "init")
 
     from openprogram.runtime.execution.run_control import binding as run_control_binding
     from openprogram.state import store as store_mod
@@ -256,7 +254,6 @@ def test_same_session_send_waits_for_a_busy_branch(two_sessions, monkeypatch):
     s.append_message("p1", {"id": "x2", "role": "assistant", "content": "side reply",
                             "timestamp": 0, "predecessor": "x1"})
     s.set_head("p1", "a1")
-    s.commit_turn("p1", "side branch")
     worker = Job(id="w1", parent_session_id="p1", prompt="work", agent_id="main",
                  status=JobStatus.RUNNING, target_branch_head_id="x2")
     save_job("p1", worker)
@@ -269,7 +266,6 @@ def test_same_session_send_waits_for_a_busy_branch(two_sessions, monkeypatch):
     s.append_message("p1", {"id": "x4", "role": "assistant", "content": "done",
                             "timestamp": 0, "predecessor": "x3"})
     s.set_head("p1", "a1")
-    s.commit_turn("p1", "worker done")
     worker.status, worker.head_id = JobStatus.COMPLETED, "x4"
     save_job("p1", worker)
     assert inbox.drain("p1") == 1
@@ -349,7 +345,6 @@ def test_a_queued_cross_session_message_continues_the_branch_it_was_sent_to(
     s.append_message("t1", {"id": "b9", "role": "assistant", "content": "another version",
                             "timestamp": 0, "predecessor": "u2"})
     s.set_head("t1", "b9")
-    s.commit_turn("t1", "another branch selected")
     from openprogram.runtime.conversation import run_control
     run_control.unregister_cancel_event("t1", busy_target)
     assert inbox.drain("t1") == 1
@@ -363,7 +358,6 @@ def test_an_agent_name_reaches_its_one_conversation(two_sessions, monkeypatch):
     two_sessions.create_session("butler1", "butler", title="Morning watch")
     two_sessions.append_message("butler1", {"id": "u9", "role": "user", "content": "watch",
                                             "timestamp": 0, "predecessor": None})
-    two_sessions.commit_turn("butler1", "init")
     monkeypatch.setattr(manager, "list_all", lambda: [manager.AgentSpec(id="butler", name="Butler")])
     calls = _capture_async(monkeypatch)
     out = _send_message_impl("check the build", to="BUTLER")
@@ -465,7 +459,6 @@ def test_a_running_helper_addressed_by_its_reply_is_steered_not_run_twice(two_se
     s.append_message("p1", {"id": "j_help_user_reply", "role": "assistant", "content": "",
                             "timestamp": 0, "predecessor": "j_help_user"})
     s.set_head("p1", "a1")
-    s.commit_turn("p1", "helper started")
     helper = Job(id="j_help", parent_session_id="p1", prompt="find it", agent_id="explorer",
                  status=JobStatus.RUNNING, creates_agent=True, wait=False, caller_session_id="p1")
     save_job("p1", helper)

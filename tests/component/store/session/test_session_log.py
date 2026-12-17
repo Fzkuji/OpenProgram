@@ -512,3 +512,24 @@ def test_session_node_writer_append_is_idempotent_without_duplicate_node_put(tmp
         assert len(after_second) == 1
     finally:
         store.close()
+
+
+def test_fields_written_while_another_thread_reads_them_are_not_hidden(tmp_path, monkeypatch):
+    """A read that a write overtook must not become what everyone reads next."""
+    log = SessionLog(tmp_path / "conversation")
+    log.write_meta({"head_id": "first"})
+    session_log._meta_cache.clear()
+    read_appended, overtaken = session_log.read_appended, []
+
+    def read_then_lose_the_processor(*args, **kwargs):
+        found = read_appended(*args, **kwargs)
+        if not overtaken:
+            overtaken.append(True)
+            SessionLog(log.path)._append("meta.patch", {"set": {"head_id": "second"}}, durable=True)
+        return found
+
+    monkeypatch.setattr(session_log, "read_appended", read_then_lose_the_processor)
+    assert log.read_meta() == {"head_id": "first"}  # what stood when the read began
+    assert overtaken
+    assert log.read_meta() == {"head_id": "second"}
+    assert SessionLog(log.path).read_meta() == {"head_id": "second"}

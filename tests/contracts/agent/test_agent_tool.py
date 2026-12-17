@@ -60,7 +60,6 @@ def store(tmp_path, monkeypatch):
             "predecessor": "u1",
         },
     )
-    s.commit_turn("p1", "init")
     try:
         yield s
     finally:

@@ -7,7 +7,7 @@
 <table class="stack" id="proposed-and-built">
 <thead><tr><th scope="col"></th><th scope="col">Proposed</th><th scope="col">Built today</th></tr></thead>
 <tbody>
-<tr><th scope="row">Session record</th><td>One Git repository per conversation, one commit per turn</td><td>No repository. <code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>; <code translate="no">commit_turn</code> makes the session's fields durable.</td></tr>
+<tr><th scope="row">Session record</th><td>One Git repository per conversation, one commit per turn</td><td>No repository. <code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>; every write is durable as it is made.</td></tr>
 <tr><th scope="row">Valid session</th><td><code translate="no">meta.json</code> exists and parses</td><td><code translate="no">main.jsonl</code> or <code translate="no">agents/</code> exists</td></tr>
 <tr><th scope="row">Location index</th><td><code translate="no">locations.json</code></td><td><code translate="no">.chats-locations.json</code> at the store root, beside <code translate="no">.chats-index.json</code></td></tr>
 <tr><th scope="row">Agent file history</th><td>Commits in the user's repository</td><td>Shadow Git at <code translate="no">~/.openprogram/shadow-git/&lt;project-hash&gt;/</code>, leaving the user's <code translate="no">.git</code> alone. Project-Git auto-commit exists but is deprecated and off by default.</td></tr>

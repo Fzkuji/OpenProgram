@@ -33,7 +33,6 @@ def store(tmp_path, monkeypatch, request):
         "id": "a1", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u1",
     })
-    s.commit_turn("p1", "parent init")
 
     # Two peer sessions with their own assistant replies.
     for sid, reply, label in [
@@ -49,7 +48,6 @@ def store(tmp_path, monkeypatch, request):
             "id": f"a_{sid}", "role": "assistant", "content": reply,
             "timestamp": time.time(), "predecessor": f"u_{sid}",
         })
-        s.commit_turn(sid, f"{label} turn")
     return s
 
 
@@ -182,7 +180,6 @@ def test_same_session_two_branches_merge(store, fake_dispatcher):
         "content": "alternate reply",
         "timestamp": 0, "predecessor": "u_peer_a_alt",
     })
-    store.commit_turn("peer_a", "sibling branch")
 
     out = process_merge_turn(
         target_session_id="p1",

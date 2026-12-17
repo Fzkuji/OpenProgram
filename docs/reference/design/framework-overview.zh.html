@@ -106,7 +106,7 @@
 <dl class="pairs">
 <dt>失败</dt><dd>错误折进占位行或独立错误节点，<code translate="no">head_id</code> 移到失败的一轮</dd>
 <dt>成功</dt><dd><code translate="no">persist_assistant_message</code>，然后 <code translate="no">finalize_turn</code>：更新 head 和 token；回填 ContextCommit 输出；<code translate="no">after_turn</code> 回灌 provider 用量；影子 Git 按轮提交和项目自动提交（<code translate="no">commit_turn_changes</code>）；自动标题、用量、快照淘汰；会话状态</dd>
-<dt>DAG</dt><dd>用户节点、助手占位、工具结果和 Agent 方法节点都进同一个 <code translate="no">SessionNodeWriter</code>。<code translate="no">commit_turn</code> 把会话字段落盘：只追加，没有可变镜像文件，并发 agent 不会冲突</dd>
+<dt>DAG</dt><dd>用户节点、助手占位、工具结果和 Agent 方法节点都进同一个 <code translate="no">SessionNodeWriter</code>。节点和会话字段写入时即落盘：只追加，没有可变镜像文件，并发 agent 不会冲突</dd>
 </dl>
 
 <h2 id="events">事件</h2>
@@ -148,7 +148,7 @@
 <dl class="pairs">
 <dt>日志</dt><dd>每会话一份追加日志；<code translate="no">_open(sid)</code> 返回 <code translate="no">(SessionLog, SessionMemoryIndex)</code>，LRU 缓存，索引可从日志重建</dd>
 <dt>分支</dt><dd>稳定分支身份加当前消息位置。<code translate="no">get_branch(sid[, head])</code> 沿 predecessor 链回走；Rewind 后不同分支引用可以停在同一位置。每个引用保留独立配置，项目文件仍共享</dd>
-<dt>提交</dt><dd>轮次边界 <code translate="no">commit_turn(sid, msg)</code>。事件：<code translate="no">sessions.listed</code>、<code translate="no">branches.listed</code></dd>
+<dt>事件</dt><dd><code translate="no">sessions.listed</code>、<code translate="no">branches.listed</code></dd>
 </dl>
 <h3 id="event-layer">事件层</h3>
 <dl class="pairs">

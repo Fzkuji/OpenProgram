@@ -62,7 +62,6 @@ def cross_session_store(tmp_path, monkeypatch):
             "timestamp": 2,
             "predecessor": user_id,
         })
-        store.commit_turn(session_id, "initial turn")
 
     import openprogram.runtime.jobs.runner as runner_module
 
@@ -163,7 +162,6 @@ def test_cross_session_async_spawn_finalizes_both_session_provenance(
         # Model the dispatcher's ``advance_head=False`` policy while keeping
         # the deterministic fake independent of dispatcher/provider setup.
         store.set_head(session_id, head_before)
-        store.commit_turn(session_id, "deterministic remote agent turn")
         from openprogram.state.store.session.context_commit.store import save_commit
         from openprogram.state.store.session.context_commit.types import (
             CURRENT_RULES_VERSION,
@@ -366,7 +364,6 @@ def test_cross_session_sync_spawn_persists_target_pointer(
             "predecessor": "target_a",
         })
         store.set_head("target", target_head_before)
-        store.commit_turn("target", "deterministic sync result")
         return AgentTurnResult(
             head_id="target_sync_a",
             final_text="sync result",
@@ -429,7 +426,6 @@ def test_cross_session_sync_failure_persists_errored_pointer(
             "is_error": True,
         })
         store.set_head("target", target_head_before)
-        store.commit_turn("target", "deterministic failed result")
         return AgentTurnResult(
             head_id="target_failed_a",
             failed=True,
@@ -483,7 +479,6 @@ def test_same_session_attach_keeps_return_edge_without_remote_markers(
         "predecessor": "source_a",
     })
     store.set_head("source", source_head)
-    store.commit_turn("source", "local result")
 
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import (
         AgentTurnResult,

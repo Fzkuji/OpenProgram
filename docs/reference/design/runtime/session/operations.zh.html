@@ -18,7 +18,7 @@
 <tr id="archiving"><th scope="row"><code translate="no">set_archived</code></th><td>元数据上的布尔值</td><td>同一布尔值</td><td><code translate="no">session_updated</code>；未知 id 返回 <code translate="no">False</code></td></tr>
 </tbody>
 </table>
-<p class="note">注册表写入都经临时文件加 rename，退出时刷新。SIGKILL 后从日志重建，最多丢 5 秒的预览。<code translate="no">commit_turn</code> 在轮次边界保证字段持久。帧由 WebSocket handler 发出。</p>
+<p class="note">注册表写入都经临时文件加 rename，退出时刷新。SIGKILL 后从日志重建，最多丢 5 秒的预览。帧由 WebSocket handler 发出。</p>
 <p class="note">归档不删除、不移动、不追加，<code translate="no">updated_at</code> 不变，取消归档后回到原位（<a href="storage-consistency.zh.html">存储一致性</a>）；<code translate="no">get_messages</code> 继续可用。</p>
 
 <details>

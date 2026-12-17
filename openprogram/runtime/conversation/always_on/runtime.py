@@ -1409,7 +1409,6 @@ def post_report_message(session_id: str, agent_id: str, row: dict[str, Any]) -> 
         "report_title": row.get("title") or "",
         **({"report_source": source} if source else {}),
     })
-    db.commit_turn(session_id, f"always-on report: {row.get('title') or ''}"[:120])
     return message_id
 
 

@@ -326,9 +326,6 @@ class _Reports:
         self.posted.append((session_id, message))
         self.index[message["id"]] = message
 
-    def commit_turn(self, session_id, message):
-        return "commit"
-
     def add(self, *, age: float, status: str = "sending", title: str = "Found") -> dict:
         deliveries = [{"channel": "telegram", "account_id": "a", "peer_id": "1", "status": status}]
         row = store.add_report("chat", title=title, body="body", deliveries=deliveries)

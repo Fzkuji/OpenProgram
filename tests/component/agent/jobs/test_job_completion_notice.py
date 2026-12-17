@@ -43,7 +43,6 @@ def store(tmp_path, monkeypatch):
                             "timestamp": 0, "predecessor": None})
     s.append_message("p1", {"id": "a1", "role": "assistant", "content": "started a scout",
                             "timestamp": 0, "predecessor": "u1"})
-    s.commit_turn("p1", "init")
     try:
         yield s
     finally:
@@ -85,7 +84,6 @@ def test_background_agent_reports_back_once_with_only_its_report(store, monkeypa
         store.append_message(request.session_id, {
             "id": "child_head", "role": "assistant", "content": "the log is clean",
             "predecessor": "child_tool", "timestamp": time.time()})
-        store.commit_turn(request.session_id, "child turn")
         return AgentTurnResult(head_id="child_head", final_text="the log is clean")
 
     monkeypatch.setattr(

@@ -251,3 +251,12 @@ def test_failure_is_swallowed(store):
     with patch("openprogram.state.project_commit._project_for",
                side_effect=RuntimeError("boom")):
         assert commit_turn_to_shadow_git("s", "m", "x") is None
+
+
+@pytest.mark.parametrize("text,summary", [
+    ("", "turn"), (None, "turn"), (" \n\t", "turn"), ("  first line\nsecond line", "first line"), ("x" * 80, "x" * 60),
+])
+def test_a_turn_without_text_still_names_its_record(text, summary):
+    from openprogram.runtime.conversation.turn_runtime.finalize import _turn_summary
+
+    assert _turn_summary(text) == summary

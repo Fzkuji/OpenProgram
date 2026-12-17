@@ -18,7 +18,7 @@
 <tr id="archiving"><th scope="row"><code translate="no">set_archived</code></th><td>A metadata boolean</td><td>Same boolean</td><td><code translate="no">session_updated</code>; returns <code translate="no">False</code> for an unknown id</td></tr>
 </tbody>
 </table>
-<p class="note">Registry writes go through a temporary file and rename, and flush on exit. After SIGKILL it rebuilds from logs, losing at most 5 seconds of preview. <code translate="no">commit_turn</code> makes the fields durable at the turn boundary. Frames come from the WebSocket handler.</p>
+<p class="note">Registry writes go through a temporary file and rename, and flush on exit. After SIGKILL it rebuilds from logs, losing at most 5 seconds of preview. Frames come from the WebSocket handler.</p>
 <p class="note">Archiving deletes, moves and appends nothing, so <code translate="no">updated_at</code> holds and an unarchived session returns to its place (<a href="storage-consistency.html">storage consistency</a>); <code translate="no">get_messages</code> keeps working.</p>
 
 <details>

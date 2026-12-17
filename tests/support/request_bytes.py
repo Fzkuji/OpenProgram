@@ -151,7 +151,9 @@ class TurnBench:
         self.monkeypatch.setattr(D, "_run_loop_blocking", run)
         result = D.process_user_turn(turn_request.TurnRequest(
             session_id=session_id, user_text=text, agent_id="main",
-            **{"source": "tui", "authority_tier": "owner", "permission_mode": "bypass", **request}))
+            # Named, or a new conversation starts with the model last used.
+            **{"model_override": f"{self.model.provider}/{self.model.id}",
+               "source": "tui", "authority_tier": "owner", "permission_mode": "bypass", **request}))
         assert not result.failed, result.error
         return result
 

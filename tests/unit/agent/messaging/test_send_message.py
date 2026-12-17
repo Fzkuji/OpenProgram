@@ -45,7 +45,6 @@ def test_resolve_parent_falls_back_to_head(tmp_path, monkeypatch):
                             "timestamp": 0, "predecessor": None})
     s.append_message("px", {"id": "ax", "role": "assistant", "content": "ok",
                             "timestamp": 0, "predecessor": "ux"})
-    s.commit_turn("px", "init")
 
     from openprogram.runtime.execution.run_control import binding as run_control_binding
     from openprogram.state import store as store_mod
@@ -85,7 +84,6 @@ def parent_turn(tmp_path, monkeypatch):
                             "timestamp": 0, "predecessor": "ROOT"})
     s.append_message("p1", {"id": "a0", "role": "assistant", "content": "older reply",
                             "timestamp": 0, "predecessor": "u0"})
-    s.commit_turn("p1", "init")
 
     # Bind parent session + turn on the ContextVars send_message reads.
     from openprogram.runtime.execution.run_control import binding as run_control_binding
@@ -229,7 +227,6 @@ def test_existing_stale_head_lands_on_current_tip(parent_turn):
                             "timestamp": 0, "predecessor": "a0"})
     s.append_message("p1", {"id": "a2", "role": "assistant", "content": "later reply",
                             "timestamp": 0, "predecessor": "u2"})
-    s.commit_turn("p1", "advance")
 
     out = _send_message_impl("more", to="p1:a0")  # stale head
     assert out.startswith("[delivered]")
@@ -246,7 +243,6 @@ def test_existing_shared_ancestor_errors_with_candidates(parent_turn):
                             "timestamp": 0, "predecessor": "a0"})
     s.append_message("p1", {"id": "b2", "role": "assistant", "content": "y",
                             "timestamp": 0, "predecessor": "a0"})
-    s.commit_turn("p1", "split")
     out = _send_message_impl("hi", to="p1:u0")
     assert "shared ancestor" in out
     assert "p1:b1" in out and "p1:b2" in out
@@ -316,7 +312,6 @@ def test_name_addressing_ambiguous_lists_candidates(parent_turn):
                                       "timestamp": 0, "predecessor": None})
     parent_turn.append_message("p2", {"id": "a9", "role": "assistant", "content": "y",
                                       "timestamp": 0, "predecessor": "u9"})
-    parent_turn.commit_turn("p2", "init")
     parent_turn.set_branch_name("p2", "a9", "research")
     out = _send_message_impl("hi", to="research")
     assert "matches several branches" in out

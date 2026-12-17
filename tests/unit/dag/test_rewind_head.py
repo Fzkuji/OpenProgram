@@ -14,8 +14,6 @@ yields head=None (empty session), never a rewound node.
 """
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
@@ -45,16 +43,14 @@ def _build_two_turns(store: SessionStore, sid: str) -> None:
                     predecessor=pred or None, metadata=meta)
         seq = idx.append(node, predecessor=pred, caller="")
         git.write_history(seq, node.role, node.id, node.to_dict())
-        idx.set_meta(updated_at=time.time())
         if head is not None:
-            idx.set_head(head)
+            store.set_head("s1", head)
 
     add("ROOT", ROLE_USER, display="root")
     add("u1", ROLE_USER, pred="ROOT", head="u1")
     add("u1_reply", ROLE_LLM, pred="u1", head="u1_reply")
     add("u2", ROLE_USER, pred="u1_reply", head="u2")
     add("u2_reply", ROLE_LLM, pred="u2", head="u2_reply")
-    store._persist_meta(git, idx)
 
 
 def _head_is_rewound(store: SessionStore, sid: str) -> bool:

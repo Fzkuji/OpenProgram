@@ -61,7 +61,6 @@ from ..files.atomic_file import atomic_write_text, read_text_with_retry  # noqa:
 from ..files.session_log import RUN_ROWS_RECORD, SessionLog, report_foreign_change  # noqa: F401
 from ..files.session_state_file import SessionStateFile  # noqa: F401
 from ..memory_index import SessionMemoryIndex  # noqa: F401
-from ..branch_config import BRANCH_RECORD_KEYS, take_durable_branch_records  # noqa: F401
 from ..files.placement import (  # noqa: F401
     INDEX_FILE,
     LOCATIONS_FILE,

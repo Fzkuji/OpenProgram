@@ -464,11 +464,6 @@ def rewind_to(
     if result is not None and result.get("status") == "committed" and not result.get("replayed"):
         forget_read_baselines(session_id)
         if result.get("head_changed"):
-            try:
-                store.commit_turn(session_id, "rewind")
-            except Exception:
-                # The rewind already moved the head; only the commit marker is missing.
-                _log.warning("rewind not committed for session %s", session_id, exc_info=True)
             from openprogram.runtime.conversation import turn_hooks
             turn_hooks.conversation_moved(session_id)
     return response

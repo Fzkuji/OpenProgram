@@ -42,7 +42,6 @@ def _child_append(root: str, sid: str, tag: str, queue) -> None:
             mid = f"{tag}-{i}"
             store.append_message(sid, {"id": mid, "role": "user", "content": mid,
                                        "predecessor": head or "r0", "agent_id": "main"})
-            store.commit_turn(sid, "turn")
             store.update_session(sid, model=mid)
         queue.put("ok")
     except BaseException:  # noqa: BLE001 - reported to the parent
@@ -90,7 +89,6 @@ def test_two_processes_and_two_threads_append_to_one_conversation(store):
                 mid = f"{tag}-{i}"
                 store.append_message(sid, {"id": mid, "role": "user", "content": mid,
                                            "predecessor": head or "r0", "agent_id": "main"})
-                store.commit_turn(sid, "turn")
                 store.update_session(sid, model=mid)
         except BaseException:  # noqa: BLE001
             errors.append(traceback.format_exc())

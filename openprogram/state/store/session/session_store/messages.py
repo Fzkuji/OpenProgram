@@ -132,9 +132,8 @@ class MessagesOperations:
             if session_log.path != old_path:
                 idx.rebuild(session_log.list_history(), session_log.read_meta(),
                                        shared._node_conv_predecessor, shared._node_caller)
-            if after_head:
-                # Another process may have moved the head while this one waited.
-                self._absorb_foreign_writes(session_log, idx)
+            # Another writer may have moved the head while this one waited.
+            self._absorb_foreign_writes(session_log, idx)
             # Idempotent — skip if id already known.
             if node.id in idx.nodes_by_id:
                 return
@@ -157,30 +156,15 @@ class MessagesOperations:
         # moves go through set_head (context/compaction.md §5).
             advanced = (advance_head and not caller
                         and (idx.head_id is None or predecessor == idx.head_id))
-            durable = None
-            if advanced or not caller:
-                # The branch records move on the record as it is on disk,
-                # read inside this lock; the cache takes the result.
-                from ..branch_config import BRANCH_CONFIG_FIELDS, advance_branch, carry_branch
-                durable = session_log.read_meta()
-                if advanced:
-                    advance_branch(durable, session_id, node.id, idx.nodes_by_id)
-                else:
-                    carry_branch(durable, predecessor, node.id)
-                with idx._lock:
-                    for key in (*shared.BRANCH_RECORD_KEYS,
-                                *(BRANCH_CONFIG_FIELDS if advanced else ())):
-                        if key in durable:
-                            idx.meta[key] = durable[key]
-                        else:
-                            idx.meta.pop(key, None)
-                if advanced:
-                    idx.set_head(node.id)
+            from ..branch_config import advance_branch, carry_branch
+            meta = session_log.read_meta()
+            if advanced:
+                advance_branch(meta, session_id, node.id, idx.nodes_by_id)
+            elif not caller:
+                carry_branch(meta, predecessor, node.id)
             activity_at = shared.time.time()
-            idx.set_meta(updated_at=activity_at)
-            # Persist activity time while the same session lock is held.
-            with idx._persist_lock:
-                session_log.write_meta(self._meta_for_write(session_log, idx, durable))
+            meta["updated_at"] = activity_at
+            self._store_meta(session_log, idx, meta)
         # Registry: every appended message bumps updated_at（最新一次聊天
         # 时间，侧栏排序键）；user 消息顺带刷新 preview（debounced to disk）。
         fields: dict[str, shared.Any] = {"updated_at": activity_at}

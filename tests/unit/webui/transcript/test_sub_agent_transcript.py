@@ -82,7 +82,6 @@ def store(tmp_path, monkeypatch):
     add("j_a_user_reply", "assistant", "found it", "j_a_user", 4)
     add("j_b_user", "user", "[message from p1:a1] To reply...\n\nand more?", "j_a_user_reply", 5)
     add("j_b_user_reply", "assistant", "here is more", "j_b_user", 6)
-    s.commit_turn("p1", "init")
     return s
 
 
@@ -152,7 +151,6 @@ def test_the_expanded_view_shows_tools_and_thinking_after_open(store):
         {"type": "text", "text": "found it"},
     ]
     store.update_node("p1", "j_a_user_reply", blocks=blocks, status="done")
-    store.commit_turn("p1", "trace")
 
     reply = _read_rows("p1", "j_a_user_reply")["j_a_user_reply"]
     assert [block["type"] for block in reply["blocks"]] == ["thinking", "tool", "text"]
@@ -166,7 +164,6 @@ def test_the_expanded_view_shows_tools_and_thinking_after_open(store):
 ])
 def test_the_expanded_view_shows_how_a_turn_ended(store, stored, shown):
     store.update_node("p1", "j_b_user_reply", status=stored)
-    store.commit_turn("p1", "ended")
 
     assert _read_rows("p1", "j_a_user_reply")["j_b_user_reply"]["status"] == shown
 
@@ -175,7 +172,6 @@ def test_a_later_turn_appears_in_the_view_already_read(store):
     assert "j_c_user" not in _read_rows("p1", "j_a_user_reply")
     _append(store, "j_c_user", "user", "j_b_user_reply", 7, content="third")
     _append(store, "j_c_user_reply", "assistant", "j_c_user", 8, content="third reply")
-    store.commit_turn("p1", "more")
 
     rows = _read_rows("p1", "j_a_user_reply")
     assert list(rows)[-2:] == ["j_c_user", "j_c_user_reply"]
@@ -227,7 +223,6 @@ def test_an_inheriting_agent_draws_no_step_row_on_the_replies_it_copied(store):
     _attach(store, "own-card", "a1", "j_i", 12)
     _attach(store, "sibling-card", "a1", "j_s", 13)
     _attach(store, "child-card", "j_i_user_reply", "j_child", 14)
-    store.commit_turn("p1", "inherit")
 
     rows = _read_rows("p1", "j_i_user_reply")
     assert list(rows) == ["u1", "a1", "j_i_user", "j_i_user_reply"]
@@ -239,7 +234,6 @@ def test_an_agent_inheriting_from_an_agent_starts_at_its_own_prompt(store):
     """Inherited rows are the caller's even when the caller is an agent too."""
     _inherit_turn(store, "j_i", "j_a_user_reply", 10)
     _attach(store, "own-card", "j_a_user_reply", "j_i", 12)
-    store.commit_turn("p1", "nested")
 
     assert _attached_jobs(_read_rows("p1", "j_i_user_reply")["j_a_user_reply"]) == []
 
@@ -247,7 +241,6 @@ def test_an_agent_inheriting_from_an_agent_starts_at_its_own_prompt(store):
 def test_a_later_turn_of_an_agent_keeps_the_step_rows_it_started(store):
     _attach(store, "first-child", "j_a_user_reply", "j_child1", 7)
     _attach(store, "later-child", "j_b_user_reply", "j_child2", 8)
-    store.commit_turn("p1", "children")
 
     rows = _read_rows("p1", "j_a_user_reply")
     assert _attached_jobs(rows["j_a_user_reply"]) == ["j_child1"]
@@ -261,7 +254,6 @@ def test_the_conversation_keeps_its_step_rows_when_an_agent_inherits(store):
 
     _inherit_turn(store, "j_i", "a1", 10)
     _attach(store, "own-card", "a1", "j_i", 12)
-    store.commit_turn("p1", "inherit")
     forget_views()
     db = default_db()
     _read_rows("p1", "j_i_user_reply")
@@ -335,7 +327,6 @@ def test_the_way_back_passes_through_an_agent_notice(store):
                                 "display": "runtime", "source": "job_followup"})
     store.append_message("p1", {"id": "a3", "role": "assistant", "content": "ok",
                                 "timestamp": 8, "predecessor": "n1"})
-    store.commit_turn("p1", "notice")
     tips = {b["head_msg_id"] for b in store.list_branches("p1")}
     assert "a3" in tips and "a1" not in tips
 

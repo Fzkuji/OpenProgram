@@ -66,14 +66,12 @@ def parent_turn(tmp_path, monkeypatch):
                             "timestamp": 0, "predecessor": "ROOT"})
     s.append_message("p1", {"id": "a0", "role": "assistant", "content": "older reply",
                             "timestamp": 0, "predecessor": "u0"})
-    s.commit_turn("p1", "init")
     # A second session as a cross-session target.
     s.create_session("p2", "main", title="other")
     s.append_message("p2", {"id": "u9", "role": "user", "content": "x",
                             "timestamp": 0, "predecessor": None})
     s.append_message("p2", {"id": "a9", "role": "assistant", "content": "y",
                             "timestamp": 0, "predecessor": "u9"})
-    s.commit_turn("p2", "init")
 
     from openprogram.runtime.execution.run_control import binding as run_control_binding
     from openprogram.state import store as store_mod
@@ -310,7 +308,6 @@ def _merged_spawn(store, *, head="sp_head", name="fox-research"):
     store.append_message("p1", {"id": "fu_a", "role": "assistant",
                                 "content": "noted", "timestamp": 3,
                                 "predecessor": "fu_u"})
-    store.commit_turn("p1", "spawn merged")
     return head
 
 

@@ -728,7 +728,6 @@ def write_attach_pointer_for_spawn(
                 "agent_id": chosen_agent,
                 "extra": _json.dumps({"attach": attach}, default=str),
             }, advance_head=False)
-        store.commit_turn(session_id, f"agent tool spawn: {label or chosen_agent}")
         # Hide the spawned sub-branch from the Branches panel — its
         # content is now reachable from main via the attach pointer.
         # Same retirement the async runner does on completion (see
@@ -813,9 +812,6 @@ def write_attach_placeholder_for_spawn(
             "agent_id": chosen_agent,
             "extra": _json.dumps({"attach": attach}, default=str),
         }, advance_head=False)
-        store.commit_turn(
-            session_id, f"agent tool spawn (async): {label or chosen_agent}",
-        )
         return attach_node_id
     except Exception:
         _log.warning("spawn placeholder not written in session %s", session_id, exc_info=True)

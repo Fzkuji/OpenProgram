@@ -55,7 +55,7 @@ def monitor():
     run_nodes(index, "r3", tip, T0 + 3 * HOUR, reply="")
     tip = run_nodes(index, "r4", "r3", T0 + 4 * HOUR)
     tip = run_nodes(index, "r5", tip, T0 + 5 * HOUR, reply="The Nano tier is back in stock.")
-    index.set_head("ask_reply")
+    index.take_meta({"head_id": "ask_reply"})
     return index
 
 
@@ -76,8 +76,8 @@ def test_a_turn_names_its_task_and_an_older_run_takes_its_lines():
 
 def test_the_branch_record_names_the_task_when_no_turn_does():
     index = monitor()
-    index.set_meta(branch_refs={"branch_task": {"branch_id": "branch_task", "scheduled_task_id": "other",
-                                                "head_id": "r5_reply", "status": "active"}})
+    index.take_meta({**index.meta, "head_id": index.head_id, "branch_refs": {"branch_task": {
+        "branch_id": "branch_task", "scheduled_task_id": "other", "head_id": "r5_reply", "status": "active"}}})
     unnamed = [RunAnchor(anchor.execution_id, anchor.user_message_id, Turn(source=anchor.turn.source)) for anchor in ANCHORS]
     assert set(run_tasks(index, unnamed).values()) == {"other"}
 

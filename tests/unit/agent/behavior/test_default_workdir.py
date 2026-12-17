@@ -43,7 +43,6 @@ def store(tmp_path, monkeypatch):
         "id": "u1", "role": "user", "content": "hi",
         "timestamp": 0, "predecessor": None,
     })
-    s.commit_turn("sess1", "init")
     return s
 
 

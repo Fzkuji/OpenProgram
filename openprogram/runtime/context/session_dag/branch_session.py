@@ -563,10 +563,6 @@ def branch_session(
     _carry_artifacts(store, session_id, new_session_id)
     store.set_head(new_session_id, id_map[msg_id])
     store.update_session(new_session_id, status="idle")
-    try:
-        store.commit_turn(new_session_id, f"branch from {session_id} at {msg_id}")
-    except Exception:  # noqa: BLE001 — the history files are written; a commit is bookkeeping
-        _log.warning("branch %s: git commit skipped", new_session_id, exc_info=True)
     return new_session_id
 
 

@@ -954,7 +954,6 @@ def test_stopped_job_keeps_the_reply_row_it_wrote_as_its_branch_tip(
             "id": f"{wrote}_user_reply", "role": "assistant",
             "content": "partial", "timestamp": 1, "predecessor": "a1",
         })
-        store_fixture.commit_turn("p1", "partial reply")
         silent = runner.spawn_job(
             session_id="p1", prompt="stopped before writing", agent_id="main",
             defer_dispatch=True,

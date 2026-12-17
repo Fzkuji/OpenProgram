@@ -501,14 +501,6 @@ def process_merge_turn(
             # Cosmetic: merged heads still show as branch tips.
             _log.warning("merged heads not marked in session %s", sid, exc_info=True)
 
-    try:
-        store.commit_turn(
-            target_session_id,
-            f"merge: {' + '.join(p['label'] for p in peers)}",
-        )
-    except Exception:
-        # The merge turn is already stored; only the commit marker is missing.
-        _log.warning("merge turn not committed in session %s", target_session_id, exc_info=True)
 
     return MergeTurnResult(
         target_session_id=target_session_id,

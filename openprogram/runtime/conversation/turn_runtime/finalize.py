@@ -286,11 +286,10 @@ def finalize_turn(
     ctx_win: Optional[int],
     on_event,
     head_id: Optional[str] = None,
-) -> bool:
-    """Run the phase-6 turn-finalization bookkeeping. All side effects;
-    returns whether the session's final fields were saved. Every other sub-step is
-    best-effort — the conversation
-    persists regardless, and the next turn re-derives anything skipped.
+) -> None:
+    """Run the phase-6 turn-finalization bookkeeping. All side effects. It
+    raises when the session's final fields were not saved; every other
+    sub-step is best-effort, and the next turn re-derives anything skipped.
 
     ``agent_profile`` / ``ctx_win`` are pre-resolved by the caller (under
     its test-patch seam) for the 6.4 usage-feedback step; when either is
@@ -497,22 +496,6 @@ def finalize_turn(
     # before the next model call; clients invoke ``trigger_compaction``
     # for a manual compact. after_turn only feeds usage back.
 
-    # 6.8. Save the session's fields at the turn boundary. Messages reached
-    # the log as they were written; this records the head and meta.
-    turn_committed = False
-    try:
-        from openprogram.state.store import default_store
-        _store = default_store()
-        if _store is db or hasattr(db, "commit_turn"):
-            _msg = _turn_summary(req.user_text)
-            db.commit_turn(req.session_id, f"turn: {_msg}")
-            turn_committed = True
-    except Exception:
-        # The messages are in the log either way; the next turn saves the
-        # fields. A repeat means this session's log can no longer be written.
-        _log.warning("session fields not saved for %s", req.session_id,
-                     exc_info=True)
-
     # 6.9. Project auto-commit (entity layer, half 2): if this session is
     # bound to a real project directory and the agent edited files there,
     # commit them to the project's own git as an attributable agent
@@ -535,6 +518,7 @@ def finalize_turn(
             try:
                 _proj = _pc._project_for(req.session_id)
                 if _proj is not None:
+                    from openprogram.state.store import default_store
                     default_store().merge_node_metadata(req.session_id, assistant_msg_id, {
                         "project_commit": {"repo": _proj.path, "sha": _commit_sha},
                     })
@@ -562,7 +546,6 @@ def finalize_turn(
     # generous (gc.MAX_TURNS); we run it every turn-end since it's a cheap
     # mtime sort + rmtree of only the excess. Best-effort.
     _evict_old_snapshots(req.session_id)
-    return turn_committed
 
 
 def _evict_old_snapshots(session_id: str) -> None:
@@ -589,27 +572,14 @@ def finalize_error_turn(
 ) -> None:
     """Terminate a turn that raised, so failure is a recorded state.
 
-    An error node is a legitimate terminal node: it is committed like any
-    other turn and stays on the branch as head. The success-path steps that
+    An error node is a legitimate terminal node: it stays on the branch as
+    head. The success-path steps that
     depend on a completed assistant reply (context-commit backfill, usage
     feedback, auto-title) are meaningless here and skipped; the steps that
-    keep the record whole — git commit, project commit, shadow git, snapshot
-    eviction — all run. A retry then forks from this node's predecessor and
+    keep the record whole — project commit, shadow git, snapshot eviction —
+    all run. A retry then forks from this node's predecessor and
     the failed line stays visible without entering the retry's context.
     """
-    _msg = _turn_summary(req.user_text)
-
-    # Git commit the failed turn — the hole in the timeline this closes is
-    # the entire point of finalizing on the error path.
-    try:
-        if hasattr(db, "commit_turn"):
-            db.commit_turn(req.session_id, f"turn (error): {_msg}")
-    except Exception:
-        _log.warning(
-            "git commit failed for errored turn in session %s",
-            req.session_id, exc_info=True,
-        )
-
     # Project auto-commit: the agent may well have edited files before
     # failing, and those edits are just as real as a successful turn's.
     try:

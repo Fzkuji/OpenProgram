@@ -119,7 +119,7 @@ def monitor():
     )
     t += HOUR
     add(index, Call(id="u_waiting", role="user", created_at=t, predecessor="a_paused", output="Last one."))
-    index.set_head("u_waiting")
+    index.take_meta({**index.meta, "head_id": "u_waiting"})
     return index
 
 
@@ -222,7 +222,7 @@ def test_lists_message_runs_and_execution_runs_newest_first():
 def test_older_message_only_branch_needs_no_execution_rows():
     empty = ExecutionReads((), lambda _: [], lambda _: None)
     index = monitor()
-    index.set_head("a_ran")
+    index.take_meta({**index.meta, "head_id": "a_ran"})
     page = list_runs(index, SESSION, empty)
     assert [row["id"] for row in page["runs"]] == ["a_ran", "a_never", "report_ecbfda0a8aa1", "a_empty"]
     assert page["runs"][0]["started_at"] == T0 + 3 * HOUR
@@ -462,7 +462,7 @@ def test_an_unchanged_branch_is_not_walked_again(monkeypatch):
     list_runs(index, SESSION, reads, offset=5)
     assert len(calls) == 1
     add(index, Call(id="a_waiting", role="llm", created_at=T0 + 7 * HOUR, predecessor="u_waiting", output="ok"))
-    index.set_head("a_waiting")
+    index.take_meta({**index.meta, "head_id": "a_waiting"})
     list_runs(index, SESSION, reads)
     assert len(calls) == 2
 

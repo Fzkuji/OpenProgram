@@ -336,7 +336,6 @@ def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str,
         if last:
             store.set_head(session_id, last)
         store.update_session(session_id, updated_at=session.updated_at or time.time())
-        store.commit_turn(session_id, f"import from {AGENT_LABELS[session.agent]}")
 
     # What the sync keeps about a conversation it follows (its engine link, where its
     # file was read to) stays with the entry when the same conversation is written again.

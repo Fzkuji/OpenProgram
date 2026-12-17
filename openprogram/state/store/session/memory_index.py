@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 from openprogram.state.store.session.nodes import ROLE_CODE, Call
 
@@ -90,13 +90,11 @@ class SessionMemoryIndex:
                 self.children_by_caller.setdefault(caller, []).append(node.id)
             return node.seq
 
-    def set_head(self, head_id: Optional[str]) -> None:
+    def take_meta(self, meta: dict) -> None:
+        """Hold the session's fields as they were just read from or written to the log."""
         with self._lock:
-            self.head_id = head_id
-
-    def set_meta(self, **fields: Any) -> None:
-        with self._lock:
-            self.meta.update(fields)
+            self.meta = meta
+            self.head_id = self._conversation_head(meta.get("head_id") or meta.get("last_node_id"))
 
     def metadata_patched(self, node: Call) -> None:
         """Count a metadata patch to a compaction summary as a change of shape."""
@@ -228,9 +226,7 @@ class SessionMemoryIndex:
                 predecessor=get_predecessor(payload),
                 caller=get_caller(payload),
             )
-        fresh.meta = dict(meta or {})
-        fresh.head_id = fresh._conversation_head(
-            fresh.meta.get("head_id") or fresh.meta.get("last_node_id"))
+        fresh.take_meta(dict(meta or {}))
         # A lock-free reader sees the old index or the new one, never a
         # part-filled one.
         with self._lock:

@@ -66,8 +66,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">做法</th></tr></thead>
 <tbody>
-<tr><th scope="row">唯一合并点</th><td><code translate="no">_update_meta</code> 在会话写锁内读 <code translate="no">meta.json</code>，应用写入者的改动并写盘，再只把写过的键复制进缓存。没有写入者用早先读到的副本整条替换记录。</td></tr>
-<tr><th scope="row">整份缓存写入</th><td><code translate="no">_persist_meta</code>、<code translate="no">commit_turn</code>、追加和删除节点写缓存时，<code translate="no">branches</code>、<code translate="no">branch_refs</code>、<code translate="no">active_branch_id</code> 取盘上的（<code translate="no">_meta_for_write</code>），漏掉别的写入者的缓存不会把旧记录写回去。追加在锁内读到的盘上那份上移动分支记录。</td></tr>
+<tr><th scope="row">唯一合并点</th><td>会话字段的每个写入者（不只是分支记录）都在会话写锁内从日志读出字段，只改自己的，再交给 <code translate="no">_store_meta</code>：由它写入，并让缓存索引取同一份。</td></tr>
+<tr><th scope="row">缓存从不写回</th><td>缓存可能漏掉别的写入者，所以只用来读。追加等锁期间被暂停的目标、改过的标题或设置保持原样。追加也先纳入其他进程的消息，再判断自己是否移动 head。</td></tr>
 <tr><th scope="row">切换与回退</th><td>切换分支和回退只说明要做的改动，不带整张表的副本：<code translate="no">compare_and_set_head</code> 在锁内读到的记录上应用 <code translate="no">branch_checkout</code>（<code translate="no">apply_checkout</code>）和 <code translate="no">branch_record_moves</code>。更新里整份的 <code translate="no">branches</code>、<code translate="no">branch_refs</code>、<code translate="no">active_branch_id</code> 一律丢弃，包括这条规则之前记进意图日志的。</td></tr>
 <tr><th scope="row">名字只有一处</th><td>所有读取者，包括分支列表，不论分支是否选中，都从分支末端的记录取名字（<code translate="no">branch_record</code>）。末端记录总是优先于暂存副本；后台运行带着未选中分支往前走时，记录一起带走。</td></tr>
 <tr><th scope="row">记录跟着末端走</th><td>分支每加一条消息，同一次写入就移动它的记录：选中分支在 <code translate="no">advance_branch</code> 里用 <code translate="no">follow_line</code>，其他分支用 <code translate="no">carry_branch</code> 和 <code translate="no">point_branch</code>。新末端上已有的记录合并进来，以它自己的字段为准。</td></tr>

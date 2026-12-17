@@ -548,24 +548,3 @@ def move_branch_record(meta: dict, source: str | None, target: str | None, *,
         named.pop(target, None)
     meta["branches"] = named
     return True
-
-
-#: The session fields that hold branch records. They are changed only on
-#: the session record read inside the session write lock, never written
-#: back from a copy read earlier (the cache, or a read before the lock).
-BRANCH_RECORD_KEYS = ("branches", "branch_refs", "active_branch_id")
-
-
-def take_durable_branch_records(meta: dict, durable: dict) -> None:
-    """Put the branch records of ``durable`` (the record on disk, read
-    inside the lock) into ``meta`` before ``meta`` is written whole.
-
-    A session with no record on disk yet keeps the ones in ``meta``.
-    """
-    if not durable:
-        return
-    for key in BRANCH_RECORD_KEYS:
-        if key in durable:
-            meta[key] = durable[key]
-        else:
-            meta.pop(key, None)

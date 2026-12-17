@@ -20,13 +20,12 @@ import multiprocessing
 import os
 import threading
 import traceback
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
 
-from tests.component.runtime.test_always_on_crash_matrix import _KILLED, _die_after, _die_before, _kill
+from tests.component.runtime.test_always_on_crash_matrix import _KILLED, _die_after, _die_before
 from tests.support.waiting import wait_until
 
 _NEVER_KILLED_S = 20
@@ -50,14 +49,12 @@ def world(tmp_path, monkeypatch):
         {"id": "a1", "role": "assistant", "content": "ok", "timestamp": 0, "predecessor": "u1"},
     ):
         store.append_message("p1", message)
-    store.commit_turn("p1", "init")
     store.create_session("p2", "main", title="other")
     for message in (
         {"id": "u9", "role": "user", "content": "x", "timestamp": 0, "predecessor": None},
         {"id": "a9", "role": "assistant", "content": "y", "timestamp": 0, "predecessor": "u9"},
     ):
         store.append_message("p2", message)
-    store.commit_turn("p2", "init")
     store.close()
 
     def model_turn(*, request, cancel_event, **_kwargs):

@@ -461,7 +461,6 @@ def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent
         store.set_head(session_id, last)
         _link(store, session_id, thread, last)
     store.update_session(session_id, updated_at=thread.updated_at or session.updated_at or time.time())
-    store.commit_turn(session_id, "sync from Codex")
     return session_id
 
 
@@ -509,7 +508,6 @@ def _append(store, session_id: str, thread: codex_threads.Thread, session: Exter
         if last != tip:
             _write_records(store, session_id, thread.id, tip, last)
         store.update_session(session_id, updated_at=thread.updated_at or time.time())
-        store.commit_turn(session_id, "sync from Codex")
     return len([i for i in indices if i >= done])
 
 

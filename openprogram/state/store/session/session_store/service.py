@@ -345,7 +345,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
             meta["merged_heads"] = cur
             return changed, None
 
-        self._update_meta(session_log, idx, _apply, keys=("merged_heads",))
+        self._update_meta(session_log, idx, _apply)
         self._mark_search_dirty(session_id)
 
 
@@ -445,8 +445,7 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
 
         Used to retire attach-pointer rows that have been consumed by
         a merge: the pointer is a side-channel reference, not part of
-        the conv chain, so dropping it doesn't orphan anything. Caller
-        is responsible for ``commit_turn`` at the turn boundary.
+        the conv chain, so dropping it doesn't orphan anything.
         """
         pair = self._open(session_id)
         if pair is None:
@@ -471,7 +470,6 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
                         del idx.children_by_caller[parent]
         session_log.delete_nodes([node_id])
         self.delete_branch_name(session_id, node_id)
-        self._persist_meta(session_log, idx)
         return True
 
 

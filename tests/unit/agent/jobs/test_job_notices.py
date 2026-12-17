@@ -30,7 +30,6 @@ def session(tmp_path, monkeypatch):
     s.create_session("p1", "main", title="caller")
     s.append_message("p1", {"id": "u1", "role": "user", "content": "hi",
                             "timestamp": 0, "predecessor": None})
-    s.commit_turn("p1", "init")
     monkeypatch.setattr(notices, "_due", set())
     monkeypatch.setattr(notices, "_seeded", True)
     return s

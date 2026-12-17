@@ -141,7 +141,6 @@ def _seed_session(db, session_id):
         "id": "a1", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u1",
     })
-    db.commit_turn(session_id, "init")
 
 
 def test_followup_can_create_the_next_wave_of_agents(tmp_db, monkeypatch):

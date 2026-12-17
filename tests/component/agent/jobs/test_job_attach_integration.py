@@ -48,7 +48,6 @@ def isolated_store(tmp_path, monkeypatch):
         "id": "a1", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u1",
     })
-    s.commit_turn("p1", "init")
     try:
         yield s
     finally:
@@ -85,7 +84,6 @@ def test_runner_updates_attach_card_on_completion(isolated_store, monkeypatch):
         "timestamp": time.time(),
         "extra": json.dumps(attach_extra, default=str),
     })
-    isolated_store.commit_turn("p1", "spawn async placeholder")
 
     # 2. Fake the canonical Agent turn runner so the worker finishes in milliseconds.
     def fake_run(*, request, cancel_event, **_kwargs):
@@ -96,7 +94,6 @@ def test_runner_updates_attach_card_on_completion(isolated_store, monkeypatch):
             "content": "final answer",
             "predecessor": request.branch_from, "timestamp": time.time(),
         })
-        isolated_store.commit_turn(request.session_id, "fake turn")
         return AgentTurnResult(
             head_id="head_alpha", final_text="final answer",
             failed=False, error=None,
@@ -162,7 +159,6 @@ def test_attach_card_carries_the_subagent_name(isolated_store, monkeypatch):
         "timestamp": time.time(),
         "extra": json.dumps({"attach": {"status": "running"}}, default=str),
     })
-    isolated_store.commit_turn("p1", "spawn async placeholder")
 
     def fake_run(*, request, cancel_event, **_kwargs):
         from openprogram.runtime.conversation.peer_agents.sub_agent_run import AgentTurnResult
@@ -170,7 +166,6 @@ def test_attach_card_carries_the_subagent_name(isolated_store, monkeypatch):
             "id": "head_named", "role": "assistant", "content": "done",
             "predecessor": request.branch_from, "timestamp": time.time(),
         })
-        isolated_store.commit_turn(request.session_id, "fake turn")
         return AgentTurnResult(head_id="head_named", final_text="done")
 
     monkeypatch.setattr(
@@ -235,7 +230,6 @@ def test_attach_write_refreshes_context_stats(
         "timestamp": time.time(),
         "extra": json.dumps({"attach": {"status": "running"}}, default=str),
     })
-    isolated_store.commit_turn("p1", "spawn async placeholder")
 
     from openprogram.runtime.jobs.types import Job, JobStatus
     runner_mod.get_runner()._update_attach_card(Job(

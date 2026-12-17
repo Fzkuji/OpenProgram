@@ -106,7 +106,7 @@
 <dl class="pairs">
 <dt>Failure</dt><dd>The error folds into the placeholder row or a standalone error node; <code translate="no">head_id</code> moves to the failed turn</dd>
 <dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; ContextCommit output backfill; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction; session status</dd>
-<dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. <code translate="no">commit_turn</code> makes session fields durable: append-only, no mutable mirror file, so concurrent agents never collide</dd>
+<dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Nodes and session fields are durable as they are written: append-only, no mutable mirror file, so concurrent agents never collide</dd>
 </dl>
 
 <h2 id="events">Events</h2>
@@ -148,7 +148,7 @@
 <dl class="pairs">
 <dt>Log</dt><dd>One append-only log per session; <code translate="no">_open(sid)</code> returns <code translate="no">(SessionLog, SessionMemoryIndex)</code>, LRU cached, index rebuildable from the log</dd>
 <dt>Branch</dt><dd>Stable branch identity plus its current head. <code translate="no">get_branch(sid[, head])</code> walks the predecessor chain; separate branch references may share a head after Rewind. Each reference keeps independent configuration; project files remain shared</dd>
-<dt>Commit</dt><dd><code translate="no">commit_turn(sid, msg)</code> at turn boundary. Events: <code translate="no">sessions.listed</code>, <code translate="no">branches.listed</code></dd>
+<dt>Events</dt><dd> <code translate="no">sessions.listed</code>, <code translate="no">branches.listed</code></dd>
 </dl>
 <h3 id="event-layer">Event layer</h3>
 <dl class="pairs">

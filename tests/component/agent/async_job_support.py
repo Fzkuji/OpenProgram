@@ -51,7 +51,6 @@ def store_fixture(tmp_path, monkeypatch):
         "id": "a1", "role": "assistant", "content": "ok",
         "timestamp": 0, "predecessor": "u1",
     })
-    s.commit_turn("p1", "init")
     return s
 
 @pytest.fixture

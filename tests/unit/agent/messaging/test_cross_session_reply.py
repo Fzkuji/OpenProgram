@@ -104,7 +104,6 @@ def _card(db, session_id: str, *, current: bool) -> None:
         "content": "B's answer", "predecessor": None, "timestamp": 0.0,
         "extra": json.dumps({"attach": {"session_id": "B", "job_id": "t_x", "status": "completed"}}),
     }, advance_head=False)
-    db.commit_turn(session_id, "old card")
 
 
 @pytest.mark.parametrize("caller", [None, "A"])

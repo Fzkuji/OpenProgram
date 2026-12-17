@@ -240,7 +240,6 @@ def _notify_sender(entry: dict[str, Any], content: str) -> None:
             "predecessor": head_before,
             "timestamp": time.time(),
         }, advance_head=False)
-        store.commit_turn(sender, "send_message: inbox notice")
     except Exception:
         # Best-effort notice: the inbox operation itself already succeeded.
         _log.warning("inbox notice not recorded in sender session %s", entry.get("sender_session_id"), exc_info=True)

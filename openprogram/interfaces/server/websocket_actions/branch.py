@@ -503,15 +503,6 @@ def _attach_branch(session_id: str, target_head: str, anchor_arg: str | None,
         # supposed to appear), not necessarily the source session.
         head_before = anchor_sess.get("head_id")
         db.append_message(anchor_session_id, attach_msg, advance_head=False)
-        try:
-            db.commit_turn(
-                anchor_session_id,
-                f"attach branch: {target_label or target_head[:8]}",
-            )
-        except Exception:
-            # The attach row landed; the turn commit is bookkeeping.
-            _log.warning(
-                "attach turn not committed in session %s", anchor_session_id, exc_info=True)
         # Manual attach consumes the source branch — its content is
         # now embedded into the anchor lane, so the sub-branch should
         # disappear from the Branches panel (same semantics as merge

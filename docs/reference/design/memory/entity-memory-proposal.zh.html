@@ -6,7 +6,7 @@
 <table class="stack" id="proposed-and-built">
 <thead><tr><th scope="col"></th><th scope="col">提案</th><th scope="col">现状</th></tr></thead>
 <tbody>
-<tr><th scope="row">会话记录</th><td>每个对话一个 Git 仓库，每轮一个提交</td><td>没有仓库。<code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>；<code translate="no">commit_turn</code> 让会话字段持久化。</td></tr>
+<tr><th scope="row">会话记录</th><td>每个对话一个 Git 仓库，每轮一个提交</td><td>没有仓库。<code translate="no">&lt;state&gt;/projects/&lt;project-id&gt;/chats/&lt;session-id&gt;/main.jsonl</code>；每次写入即落盘。</td></tr>
 <tr><th scope="row">有效会话</th><td><code translate="no">meta.json</code> 存在且可解析</td><td><code translate="no">main.jsonl</code> 或 <code translate="no">agents/</code> 存在</td></tr>
 <tr><th scope="row">位置索引</th><td><code translate="no">locations.json</code></td><td>存储根下的 <code translate="no">.chats-locations.json</code>，旁边是 <code translate="no">.chats-index.json</code></td></tr>
 <tr><th scope="row">Agent 文件历史</th><td>提交进用户的仓库</td><td>影子 Git，位于 <code translate="no">~/.openprogram/shadow-git/&lt;project-hash&gt;/</code>，不碰用户的 <code translate="no">.git</code>。Project-Git 自动提交已有代码，但已弃用，默认关闭。</td></tr>

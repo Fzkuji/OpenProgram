@@ -199,7 +199,6 @@ def run_spawn_async(
                 output=detail,
                 metadata=metadata,
             )
-            db.commit_turn(session_id, "spawn agent async failed")
         except Exception:
             # The placeholder card stays 'running' for a job that never started.
             _log.warning("spawn placeholder %s not failed in session %s", attach_node_id, session_id, exc_info=True)
@@ -242,7 +241,6 @@ def run_spawn_async(
             }, default=str),
         }
         store.append_message(session_id, attach_msg, advance_head=False)
-        store.commit_turn(session_id, f"spawn agent async: {label or chosen_agent}")
     except Exception as e:  # noqa: BLE001
         _fail_staged_attach(f"async spawn failed to stage: {type(e).__name__}: {e}")
         interface_link.broadcast_chat_response(session_id, msg_id, {
@@ -313,8 +311,7 @@ def run_spawn_async(
                 fields["output"] = "(running)"
             return fields
 
-        if SessionNodeWriter(db, session_id).merge(attach_node_id, stitch):
-            db.commit_turn(session_id, f"job: stitch {job_id}")
+        SessionNodeWriter(db, session_id).merge(attach_node_id, stitch)
     except Exception:
         # The job runs; the placeholder card just lacks its job id (no Cancel).
         _log.warning("job id not stitched onto placeholder in session %s", session_id, exc_info=True)
