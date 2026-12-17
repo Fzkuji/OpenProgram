@@ -56,6 +56,7 @@
 </ul>
 <p>运行时内部的各部分也有顺序：<code translate="no">agent_registry</code> &lt; <code translate="no">jobs</code> &lt; <code translate="no">conversation</code> &lt; <code translate="no">scheduler</code> &lt; <code translate="no">harnesses</code>，以及 <code translate="no">context</code> &lt; <code translate="no">execution</code> &lt; <code translate="no">permissions</code>。低的部分经过由 <code translate="no">runtime/lower_layers.py</code> 填入的连接模块用到高的部分：Job 用 <code translate="no">conversation_link</code>，对话用 <code translate="no">scheduler_link</code> 和 <code translate="no">harness_link</code>。</p>
 <p><code translate="no">models</code> 内部的部分按 <code translate="no">auth</code> &lt; <code translate="no">providers</code> &lt; <code translate="no">usage</code> &lt; <code translate="no">listing</code> &lt; <code translate="no">gateway</code> 排序：凭据、用凭据发请求的适配器、对已发请求的记账、界面展示的内容。下面的部分只通过自己的端口（<code translate="no">auth.provider_port</code>、<code translate="no">providers.usage_port</code>）用到上面的部分，由 <code translate="no">models/lower_layers.py</code> 填入。</p>
+<p>导入的东西必须存在。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/repository/test_imports_resolve.py">第三个合约测试</a>读取包里的每一处导入，包括函数和 <code translate="no">try</code> 里的：模块挪走后，这些地方启动时不报错，外面再有一个宽泛的 <code translate="no">except</code>，背后的功能就会没有任何提示地失效。</p>
 
 <h2 id="packages">Python 核心与打包</h2>
 <table class="stack fixed">

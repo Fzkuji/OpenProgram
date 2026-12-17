@@ -534,12 +534,19 @@ def _engine_for(audio: bytes) -> tuple[str, str, VoiceSettings]:
     return engine, model_for(engine, settings), settings
 
 
-def transcribe(audio: bytes) -> dict[str, str]:
+def _normalize_language(language: str | None) -> str:
+    """Normalize an explicit language code (e.g. ``EN`` or ``zh-CN``), else ``auto``."""
+    code = (language or "").strip().lower().split("-", 1)[0].split("_", 1)[0]
+    return code if re.fullmatch(r"[a-z]{2,3}", code) else "auto"
+
+
+def transcribe(audio: bytes, *, language: str | None = None) -> dict[str, str]:
     """Text of one recorded phrase, with the engine and model that made it."""
     if not audio:
         return {"text": "", "engine": "", "model": ""}
     engine, model, settings = _engine_for(audio)
-    text = _RUNNERS[engine](audio, model=model, language=settings.language)
+    resolved_language = settings.language if language is None else _normalize_language(language)
+    text = _RUNNERS[engine](audio, model=model, language=resolved_language)
     return {"text": text, "engine": engine, "model": model}
 
 
@@ -556,6 +563,5 @@ def transcribe_segments(audio: bytes, language: str = "auto") -> dict[str, Any]:
     if not audio:
         return {"segments": [], "engine": "", "model": ""}
     engine, model, _settings = _engine_for(audio)
-    language = language if re.fullmatch(r"[a-z]{2,3}", language or "") else "auto"
-    segments = _SEGMENT_RUNNERS[engine](audio, model=model, language=language)
+    segments = _SEGMENT_RUNNERS[engine](audio, model=model, language=_normalize_language(language))
     return {"segments": segments, "engine": engine, "model": model}

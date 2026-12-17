@@ -13,6 +13,7 @@
 
 - 稳定版就是用户拿到的那个正式版：从 Release 的 DMG 装一次，之后只在 App 里更新。本地不构建、不安装、不改动它，也不在它的对话里改代码去“升级”它。
 - 一个功能完成并提交后运行 `scripts/local-instances/refresh-dev-instance.sh`（或 `.venv/bin/openprogram dev deploy`），只更新开发版（运行时和 `OpenProgram Dev.app`）；可以在稳定版的对话里运行。改动做完就停在开发版，不再往稳定版推。
+- 调试 Web UI 样式或前端交互时，可先运行 `.venv/bin/openprogram dev live start` 开启开发版热更新代理：`127.0.0.1:18200` 与 `OpenProgram Dev.app` 会直接透传 `apps/web/` 的 Next.js HMR，改动毫秒级生效且无需打包或重启 Worker；完成后运行 `.venv/bin/openprogram dev live stop` 切回静态包，并仍按常规提交后执行 `.venv/bin/openprogram dev deploy`。
 - 用户可见的 App 只有 `/Applications/OpenProgram.app`（稳定版）和 `/Applications/OpenProgram Dev.app`（开发版，由开发版部署安装，见 `scripts/local-instances/install-dev-app.sh`）；日常测试和可视验收用开发版 App 或浏览器（`.venv/bin/openprogram --profile dev web auth-url --base-url http://127.0.0.1:18200` 取登录链接），不占用稳定版。禁止运行 `node_modules/electron`、`npm run dev --workspace apps/desktop` 或临时 E2E Electron 作为用户可见 App。
 - 禁止在 `post-commit` 中自动刷新开发版；禁止从旧 worktree 或旧环境单独执行 `openprogram worker restart`。
 - 本地只保留这两份可见 App；更新时覆盖现有内容，不创建按 commit 命名的 App 副本。
@@ -64,6 +65,7 @@
 
 - 在 `apps/web/` 改动或新增界面前，先查看 `apps/web/components/ui/`，并阅读 `docs/reference/design/ui/visual-system/component-methodology.html`（配合 `surface-system.html` 与 `design-tokens.html`）。
 - 严格按顺序选型：复用现有共享原语 → 就地扩展共享原语 → 从 shadcn `radix-nova` 安装并统一 token 后接入 `apps/web/components/ui/` → 确无合适交互模型时再在 `apps/web/components/ui/` 自研，并在被第二个功能复用时沉淀回共享库。
+- 折叠/展开抽屉、内联详情面板与会改变宽度的切换按钮文案，默认优先使用 `apps/web/components/ui/disclosure-motion.tsx` 的 `MotionDrawer` 与 `MorphLabel`（配合 `motion.css` 的 `--motion-disclosure-open` / `--ease-disclosure` 与 `.op-disclosure-chev`），统一保持双轨道 WAAPI 顺滑展开、收起先行淡出与半途反向连贯体验。
 - 业务功能代码禁止直接导入 `@radix-ui/*`，禁止手写原生 `<select>`、自绘遮罩层、按钮或菜单行样式，禁止引入第二套通用 UI 组件库。
 - 改动 Web UI 后运行 `npm --prefix apps/web run check` 及相关单测，不得绕过 design-tokens、`radix-nova`、menu-rows 或 secondary-rail 守卫。
 

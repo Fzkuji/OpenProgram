@@ -278,8 +278,8 @@
 <thead><tr><th scope="col">Scope</th><th scope="col">Source</th><th scope="col">Contains</th><th scope="col">Undo</th></tr></thead>
 <tbody>
 <tr><th scope="row">This turn</th><td>Mutation journal of the turn</td><td>Primary change set; linked child sets grouped by actual producer</td><td>When every record is recoverable and unchanged since</td></tr>
-<tr><th scope="row">Unstaged</th><td>Git working tree against the index, and <code translate="no">ls-files --others --exclude-standard</code></td><td>Changes not yet staged, untracked files included, respecting <code translate="no">.gitignore</code>; non-Git shows unavailable</td><td>None; Stage</td></tr>
-<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes staged for the next commit</td><td>None; Unstage</td></tr>
+<tr><th scope="row">Unstaged</th><td>Git working tree against the index, and <code translate="no">ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, untracked files included, respecting <code translate="no">.gitignore</code>; a project outside Git is named as that</td><td>None; Stage</td></tr>
+<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in the project's folder staged for the next commit</td><td>None; Unstage</td></tr>
 <tr><th scope="row">Branch</th><td>Mutation projection of the active lineage</td><td>Completed turns and explicit reverts, restores and reapplies; no sibling branches, ordinary Bash or external writes</td><td>From a specific turn or checkpoint only</td></tr>
 </tbody>
 </table>

@@ -31,6 +31,10 @@ test("Review opens to the right of an unsplit chat", () => {
     repeated.tabs.find((tab) => tab.id === "r:s1:a1").reviewPath,
     "/repo/b.py",
   );
+  // Opened again for the same file, the tab is told so: the pane may have moved on.
+  const opened = (layout) => layout.tabs.find((tab) => tab.id === "r:s1:a1").reviewOpened;
+  const again = openReviewTabLayout(repeated.tabs, repeated.groups, "s1", "a1", "turn", "/repo/b.py");
+  assert.deepEqual([result, repeated, again].map(opened), [1, 2, 3]);
 });
 
 test("Review never replaces an existing two-member split", () => {

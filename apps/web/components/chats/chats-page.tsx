@@ -23,6 +23,7 @@ import { CheckSquare, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown,
 import { ManageEmptyState, ManageIconButton } from "@/components/ui/manage-page";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
@@ -37,6 +38,7 @@ import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
+import { parseSessionLink } from "@/lib/session-link";
 import {
   type BucketKey,
   activityTs,
@@ -95,7 +97,7 @@ interface ServerChatHit {
   timestamp?: number;
   channel?: string | null;
   harness?: string | null;
-  match_kind?: "title" | "message";
+  match_kind?: "title" | "message" | "link";
 }
 
 export function ChatsPage({
@@ -270,6 +272,11 @@ export function ChatsPage({
 
   const untitled = t("sidebar.untitled");
 
+  const linkRef = useMemo(() => {
+    const trimmed = query.trim();
+    return trimmed ? parseSessionLink(trimmed) : null;
+  }, [query]);
+
   // Per-bucket counts for the nav badges (always computed against the
   // search-filtered list so the counts agree with what's visible).
   const searched = useMemo(() => {
@@ -277,7 +284,12 @@ export function ChatsPage({
     const byId = new Map<string, ConvSummary>();
     for (const c of Object.values(conversations) as ConvSummary[]) {
       if (include && !include(c)) continue;
-      if (!q || `${channelBrand(c.channel)} ${labelFor(c, untitled)}`.toLowerCase().includes(q) || serverHitMap.has(c.id)) {
+      if (
+        !q ||
+        `${channelBrand(c.channel)} ${labelFor(c, untitled)} ${c.id}`.toLowerCase().includes(q) ||
+        (linkRef !== null && c.id.toLowerCase() === linkRef.sessionId.toLowerCase()) ||
+        serverHitMap.has(c.id)
+      ) {
         byId.set(c.id, c);
       }
     }
@@ -389,6 +401,10 @@ export function ChatsPage({
     const hit = query.trim().length >= 2 ? serverHitMap.get(c.id) : undefined;
     if (hit?.message_id) {
       openSessionAtMessage(c.id, hit.message_id);
+      return;
+    }
+    if (linkRef?.explicitLink && linkRef.messageId && c.id === linkRef.sessionId) {
+      openSessionAtMessage(c.id, linkRef.messageId);
       return;
     }
     useCenterTabs.getState().openSessionTab(c.id, labelFor(c, untitled));
@@ -653,13 +669,13 @@ export function ChatsPage({
                         >
                           <ChevronRight
                             aria-hidden="true"
-                            className={cn("size-4 text-text-muted transition-transform duration-150", open && "rotate-90")}
+                            className={cn("size-4 text-text-muted op-disclosure-chev", open && "rotate-90")}
                           />
                           {bucketLabel(b, locale, fixedLabels)}
                           <span className="font-normal text-text-muted">{rows.length}</span>
                         </button>
                       </h4>
-                      {open && (
+                      <MotionDrawer open={open}>
                         <ChatCard id={panelId}>
                           {shown.map((c) => (
                             <ChatRow
@@ -687,13 +703,15 @@ export function ChatsPage({
                               <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
                                 {all ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
                               </span>
-                              {all
-                                ? text("Show fewer", "收起")
-                                : text(`Show all ${rows.length}`, `显示全部 ${rows.length} 个`)}
+                              <MorphLabel
+                                text={all
+                                  ? text("Show fewer", "收起")
+                                  : text(`Show all ${rows.length}`, `显示全部 ${rows.length} 个`)}
+                              />
                             </button>
                           )}
                         </ChatCard>
-                      )}
+                      </MotionDrawer>
                     </section>
                   );
                 })}

@@ -95,6 +95,46 @@ describe("renderMd (assistant bubbles)", () => {
   test("sanitizeHtml on its own keeps text and safe markup", () => {
     assert.equal(sanitizeHtml("<p>ok <em>fine</em></p>"), "<p>ok <em>fine</em></p>");
   });
+
+  test("strips layout-hijacking class, style, and id attributes from raw HTML while keeping markdown classes", () => {
+    const html = renderMd([
+      '<header class="sticky top-0 z-40 bg-background" id="chatArea" style="position:fixed;inset:0"><div class="flex max-w-7xl">text</div></header>',
+      "",
+      "```html",
+      '<div class="sticky">code</div>',
+      "```",
+      "",
+      "> [!NOTE]",
+      "> keep callout",
+      "",
+      "| a | b |",
+      "|:---|---:|",
+      "| L | R |",
+      "",
+      "ref[^1]",
+      "",
+      "[^1]: note",
+    ].join("\n"));
+    const host = dom(html);
+    const header = host.querySelector("header");
+    assert.ok(header);
+    assert.ok(!header.getAttribute("class"));
+    assert.ok(!header.getAttribute("style"));
+    assert.equal(header.getAttribute("id"), null);
+    assert.ok(!header.querySelector("div")?.getAttribute("class"));
+    assert.equal(html.includes("top-0"), false);
+    assert.equal(html.includes("position:fixed"), false);
+
+    const code = host.querySelector("pre > code");
+    assert.ok(code?.classList.contains("language-html"));
+    assert.ok(host.querySelector(".callout"));
+    const tds = [...host.querySelectorAll("td")];
+    assert.equal(tds[0]?.getAttribute("align"), "left");
+    assert.equal(tds[1]?.getAttribute("align"), "right");
+    assert.match(sanitizeHtml('<table><tr><td style="text-align:center">c</td></tr></table>'), /text-align:\s*center/i);
+    assert.ok(host.querySelector('#footnote-1'));
+    assert.ok(host.querySelector('#footnote-ref-1'));
+  });
 });
 
 describe("renderMarkdown (chat bubble wrapper)", () => {
@@ -124,6 +164,28 @@ describe("renderMarkdown (chat bubble wrapper)", () => {
       assert.equal(host.querySelector(".md-code-svg-preview svg"), null);
       btn.click();
       assert.equal(host.querySelector(".md-code-svg-preview")?.hidden, true);
+    } finally {
+      host.remove();
+    }
+  });
+
+  test("adds Preview toggle to ```html code blocks and mounts sandboxed .op-visual preview", () => {
+    const host = dom(renderMarkdown('```html\n<div class="card"><b>Hi</b></div>\n```'));
+    const card = host.querySelector(".md-code");
+    const btn = host.querySelector(".md-code-html-toggle");
+    assert.ok(btn);
+    document.body.append(host);
+    try {
+      btn.click();
+      const box = host.querySelector(".md-code-html-preview");
+      assert.ok(box);
+      assert.equal(card?.dataset.html, "preview");
+      assert.equal(btn.getAttribute("aria-pressed"), "true");
+      assert.ok(box.querySelector(".op-visual > .op-visual-source")?.textContent.includes('<div class="card">'));
+      btn.click();
+      assert.equal(box.hidden, true);
+      assert.equal(card?.dataset.html, undefined);
+      assert.equal(btn.getAttribute("aria-pressed"), "false");
     } finally {
       host.remove();
     }

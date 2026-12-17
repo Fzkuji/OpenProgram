@@ -15,19 +15,20 @@ import shutil
 import stat
 import sys
 
-from openprogram.host._platform.filesystem import is_link_metadata
+from openprogram.host._platform.filesystem import filesystem_path, is_link_metadata
 
 
 def _make_writable(path: str) -> None:
     """Clear what refuses a delete: the read-only bit on Windows, a missing owner write bit on POSIX."""
+    native = filesystem_path(path)
     try:
-        info = os.lstat(path)
+        info = os.lstat(native)
         if is_link_metadata(info):
             return  # chmod would reach through a link or junction to a tree that is not ours.
         wanted = stat.S_IMODE(info.st_mode) | stat.S_IWUSR
         if stat.S_ISDIR(info.st_mode):
             wanted |= stat.S_IRUSR | stat.S_IXUSR
-        os.chmod(path, wanted)
+        os.chmod(native, wanted)
     except OSError:
         pass
 
@@ -37,12 +38,12 @@ def remove_tree(path: Path | str) -> list[str]:
 
     An empty list means it is gone. A missing ``path`` is gone too.
     """
-    root = os.fspath(path)
+    root = filesystem_path(path)
     refused: list[str] = []
     retried: set[str] = set()
 
     def handle(function, name, error) -> None:
-        name = os.fspath(name)
+        name = filesystem_path(name)
         if isinstance(error, FileNotFoundError):
             return
         if not isinstance(error, PermissionError) or name in retried:

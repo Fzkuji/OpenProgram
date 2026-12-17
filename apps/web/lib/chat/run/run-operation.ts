@@ -6,9 +6,22 @@
  * `op_id` that Stop names. A turn that compacts its own context mid-run
  * carries `phase: "compact"` while it does.
  */
-import type { RunningTask } from "@/lib/session-store/types";
+import type { ChatMsg, RunningTask } from "@/lib/session-store/types";
+import { isLive } from "../transcript/row-status";
 
 type Text = (english: string, chinese: string) => string;
+
+/** Whether `msg` is a live assistant placeholder that has not streamed any
+ *  content yet (so it draws its own inline ThinkingStatus / operation label
+ *  and the list must not stack a second OperationStatusIndicator beneath it). */
+export function isEmptyStreamingAssistant(msg: ChatMsg | null | undefined): boolean {
+  if (!msg || msg.role !== "assistant" || msg.rowKind !== "assistant") return false;
+  if (!isLive(msg.status)) return false;
+  if (msg.content && msg.content.trim().length > 0) return false;
+  if (msg.blocks?.length || msg.attachCards?.length || msg.callRoots?.length) return false;
+  if (msg.retryStatus || msg.goalVerification) return false;
+  return true;
+}
 
 /** The context is being compacted: /compact, or a turn's own compaction. */
 export function isCompacting(task: RunningTask | null | undefined): boolean {

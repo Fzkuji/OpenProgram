@@ -1,42 +1,95 @@
 .attachmentStrip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  align-items: flex-start;
+  gap: 8px;
+  align-items: center;
   box-sizing: border-box;
-  max-height: 112px;
+  max-height: 124px;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 8px 10px 4px;
+  padding: 10px 10px 4px;
+}
+
+.imageTile {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-secondary);
+  box-shadow: var(--composer-shadow);
+  transition: box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+
+.imageTile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 10%, transparent);
+  pointer-events: none;
+}
+
+.imageTile:hover {
+  box-shadow: var(--composer-shadow-focus);
+  transform: translateY(-1px);
+}
+
+.imagePreview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.imageThumbImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .attachmentItem {
+  position: relative;
   width: 212px;
   max-width: 100%;
-  height: 46px;
+  height: 56px;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 5px 7px;
+  gap: 10px;
+  padding: 8px 22px 8px 10px;
   background: var(--bg-secondary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--border) 48%, transparent);
+  border-radius: var(--radius-xl);
   min-width: 0;
   box-sizing: border-box;
+  box-shadow: var(--composer-shadow);
+  transition: box-shadow var(--motion-medium) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
+}
+
+.attachmentItem:hover {
+  box-shadow: var(--composer-shadow-focus);
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
 }
 
 .attachmentItemPending {
   border-color: color-mix(in srgb, var(--text-muted) 45%, var(--border));
+  opacity: 0.72;
 }
 
 .attachmentItemError {
-  border-color: var(--accent-red, #b2767b);
+  border-color: var(--accent-red);
 }
 
 .preview {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
   height: 100%;
@@ -49,51 +102,26 @@
 }
 
 .preview:focus-visible,
+.imagePreview:focus-visible,
+.tileRemove:focus-visible,
 .remove:focus-visible {
-  outline: 2px solid var(--accent, #285bbb);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.thumb,
-.formatIcon {
-  width: 32px;
-  height: 32px;
-  flex: 0 0 32px;
-  border-radius: 5px;
-  overflow: hidden;
+.iconWell {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
   display: grid;
   place-items: center;
 }
 
-.thumb {
-  background: var(--bg-tertiary, #eff1f5);
-}
-
-.thumbImg {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  display: block;
-}
-
-.formatIcon {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary, #ced7ee);
-  font-size: var(--fs-2xs);
-  font-weight: 650;
-  letter-spacing: 0.02em;
-}
-
-.formatIconPdf {
-  background: color-mix(in srgb, var(--accent-red, #c45) 18%, var(--bg-tertiary));
-}
-
-.formatIconSheet {
-  background: color-mix(in srgb, #3a7 18%, var(--bg-tertiary));
-}
-
-.formatIconFolder {
-  background: color-mix(in srgb, #ca8 22%, var(--bg-tertiary));
+.folderIcon {
+  color: var(--folder-color, var(--text-secondary));
+  flex-shrink: 0;
 }
 
 .copy {
@@ -104,41 +132,79 @@
 .name {
   display: block;
   font-size: var(--fs-sm);
+  font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 20px;
+  line-height: 1.3;
 }
 
 .meta {
   display: block;
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 18px;
+  line-height: 1.25;
 }
 
 .attachmentItemError .meta {
-  color: var(--accent-red, #f0b4bc);
+  color: var(--accent-red);
 }
 
 .attachmentItemPending .meta {
-  color: color-mix(in srgb, var(--text-muted) 70%, #d4c597);
+  color: color-mix(in srgb, var(--text-muted) 80%, var(--accent-amber, var(--text-secondary)));
+}
+
+.tileRemove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: var(--ui-button-h-xs);
+  height: var(--ui-button-h-xs);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.removeIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--bg-elevated, var(--bg-secondary));
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  box-shadow: var(--composer-shadow);
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+
+.tileRemove:hover .removeIcon {
+  background: var(--bg-primary);
+  color: var(--text-bright);
 }
 
 .remove {
-  width: 18px;
-  flex: 0 0 18px;
+  width: var(--ui-button-h-xs);
+  flex: 0 0 var(--ui-button-h-xs);
   height: var(--ui-button-h-xs);
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--text-muted);
   font-size: var(--fs-title);
-  line-height: 24px;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -148,8 +214,11 @@
 
 .errorNote {
   flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--fs-xs);
-  color: var(--accent-red, #e4b6bc);
+  color: var(--accent-red);
   margin: 2px 4px 0;
 }
 

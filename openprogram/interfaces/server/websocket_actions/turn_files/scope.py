@@ -19,6 +19,7 @@ from .shared import _REVIEW_REGISTRY_LOCK
 from .shared import _setting
 from .shared import _valid_turn_id
 from .diff_shared import _net_stats
+from .diff_shared import _operation
 from .diff_shared import _same_state
 
 
@@ -362,6 +363,7 @@ def _scope_payload(scope: str, source: str, files: list[dict], **extra) -> dict:
     }
     if not _remember_review_snapshot(payload["snapshot_id"], snapshot_entry):
         payload["status"] = "unavailable"
+        payload["reason"] = "too_many_changes"
         payload["error"] = "REVIEW_SNAPSHOT_LIMIT"
     return payload
 
@@ -602,16 +604,10 @@ def _turn_scope(
             lineage["after"],
             stats_budget,
         )
-        before_kind = lineage["before"].get("kind")
-        after_kind = lineage["after"].get("kind")
         files.append({
             "path": lineage["path"],
             "rel": _relative(lineage["path"], root),
-            "op": (
-                "add" if before_kind == "absent" and after_kind == "regular"
-                else "delete" if before_kind == "regular" and after_kind == "absent"
-                else "modify"
-            ),
+            "op": _operation(lineage["before"], lineage["after"]),
             "added": added,
             "removed": removed,
             "binary": binary,
@@ -748,17 +744,10 @@ def _branch_scope(
             lineage["after"],
             stats_budget,
         )
-        before_kind = lineage["before"].get("kind")
-        after_kind = lineage["after"].get("kind")
-        operation = (
-            "add" if before_kind == "absent" and after_kind == "regular"
-            else "delete" if before_kind == "regular" and after_kind == "absent"
-            else "modify"
-        )
         files.append({
             "path": lineage["path"],
             "rel": _relative(lineage["path"], root),
-            "op": operation,
+            "op": _operation(lineage["before"], lineage["after"]),
             "added": added,
             "removed": removed,
             "binary": binary,

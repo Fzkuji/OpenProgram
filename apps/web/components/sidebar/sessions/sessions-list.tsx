@@ -26,6 +26,7 @@
  */
 
 import { copyText } from "@/lib/clipboard";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { holdOrder } from "./held-order";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -1019,7 +1020,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
               collapsed={folded}
               onToggle={() => toggleGroupCollapse(key)}
             />
-            {!folded && sec.items.map((item) => activityRow(item.conv, item.state))}
+            <MotionDrawer open={!folded} innerClassName="flex flex-col gap-px" slidePx={6} scaleFrom={0.99}>
+              {sec.items.map((item) => activityRow(item.conv, item.state))}
+            </MotionDrawer>
           </div>
         );
       })}
@@ -1228,16 +1231,18 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
               onToggle={() => toggleGroupCollapse(sec.key)}
               actions={i === 0 ? listActions : undefined}
             />
-            {(!collapsible || !folded) && shownSecItems.map(renderRow)}
-            {(!collapsible || !folded) && flatRemaining > 0 ? (
-              <button
-                type="button"
-                onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
-                className="px-[16px] py-[4px] text-left text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer"
-              >
-                {text(`Show ${flatRemaining} more…`, `显示其余 ${flatRemaining} 个…`)}
-              </button>
-            ) : null}
+            <MotionDrawer open={!collapsible || !folded} innerClassName="flex flex-col gap-px" slidePx={6} scaleFrom={0.99}>
+              {shownSecItems.map(renderRow)}
+              {flatRemaining > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
+                  className="px-[16px] py-[4px] text-left text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer"
+                >
+                  {text(`Show ${flatRemaining} more…`, `显示其余 ${flatRemaining} 个…`)}
+                </button>
+              ) : null}
+            </MotionDrawer>
           </div>
         );
       })}

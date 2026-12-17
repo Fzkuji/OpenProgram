@@ -10,7 +10,21 @@ registerHooks({
       "../../state/use-composer-settings": `export const useBoundComposerSettings = () => globalThis.permissionHarness.settings;
         export const useBoundSetComposerSettings = () => globalThis.permissionHarness.apply;`,
       "@/lib/session-store/session-scope": "export const useSessionScope = f => f({sid: globalThis.permissionHarness.sid});",
-      "@/lib/session-store": "export const useSessionStore = f => f({transcriptReadStatus: globalThis.permissionHarness.readStatus ?? {}});",
+      "@/lib/session-store": `
+        const listeners = new Set();
+        const getState = () => ({
+          transcriptReadStatus: globalThis.permissionHarness.readStatus ?? {},
+          composerSettingsBySession: { [globalThis.permissionHarness.sid]: globalThis.permissionHarness.settings ?? {} },
+        });
+        export const useSessionStore = Object.assign(
+          f => f(getState()),
+          {
+            getState,
+            subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+            notify: () => { const s = getState(); for (const fn of [...listeners]) fn(s); },
+          },
+        );
+      `,
       "@/lib/net/ws/ws-request": "export const wsRequest = (...args) => globalThis.permissionHarness.request(...args);",
       "@/lib/i18n": "export const useTranslation = () => ({text: en => en});",
       "../../state/use-session-agent-settings": "export const useSessionAgentSettings = () => globalThis.permissionHarness.agentSettings ?? {};",
@@ -287,6 +301,8 @@ test("defers initial set_permission read while session load is in flight", async
     seedSessionPermissionLoaded("session-loading", null);
     h.settings = { permission_mode: "bypass", permission_version: 5 };
     h.readStatus = { "session-loading": "ready" };
+    const { useSessionStore } = await import("@/lib/session-store");
+    await act(async () => useSessionStore.notify());
     await act(async () => root.render(createElement(Probe)));
     assert.equal(requests.length, 0, "seeded session_loaded skips set_permission completely");
     assert.equal(hook.mode, "bypass");

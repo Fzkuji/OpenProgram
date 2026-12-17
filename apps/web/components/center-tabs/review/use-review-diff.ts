@@ -64,7 +64,7 @@ export function requestRevertHunk(values: {
   snapshotId: string;
   hunk: ReviewHunk;
 }): Promise<RevertHunkResult | null> {
-  const { new_start, old_lines, new_lines } = values.hunk;
+  const { new_start, old_lines, new_lines, final_newline } = values.hunk;
   return wsRequest<RevertHunkResult>(
     "review_revert_hunk",
     {
@@ -76,7 +76,7 @@ export function requestRevertHunk(values: {
       sort: values.sort,
       path: values.path,
       snapshot_id: values.snapshotId,
-      hunk: { new_start, old_lines, new_lines },
+      hunk: { new_start, old_lines, new_lines, ...(final_newline ? { final_newline } : {}) },
       idempotency_key: globalThis.crypto.randomUUID(),
     },
     "review_revert_hunk_result",

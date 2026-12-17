@@ -20,6 +20,7 @@ import local from "./harnesses.module.css";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CopyButton } from "@/components/ui/copy-button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { HoverTip } from "@/components/ui/tooltip";
 import { formatBytes } from "@/lib/files/archive";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
@@ -178,79 +179,83 @@ export function SessionList({
                 <span className={local.folderCount}>{g.sessions.length}</span>
               </button>
             </div>
-            {open && shown.map((s) => {
-              const key = sessionKey(s);
-              return (
-                <Fragment key={key}>
-                  <div
-                    className={`${local.session} grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] max-[560px]:grid-cols-[auto_minmax(0,1fr)_auto_auto]`}
-                    data-selecting={selecting || undefined}
-                  >
-                    {selecting && (
-                      <HoverTip label={why(s)} disabled={!!s.deletable}>
-                        <span className="inline-flex" tabIndex={s.deletable ? -1 : 0}>
-                          <Checkbox
-                            checked={selected.has(key)}
-                            disabled={!s.deletable}
-                            onCheckedChange={(on) => onSelect([key], on === true)}
-                            aria-label={text(`Select ${s.title || "session"}`, `选择 ${s.title || "会话"}`)}
-                          />
-                        </span>
-                      </HoverTip>
-                    )}
-                    <ProviderIcon id={ICON[s.agent] ?? s.agent} size={20} />
-                    <button
-                      type="button"
-                      className={local.sessionMain}
-                      aria-expanded={expanded === key}
-                      onClick={() => (selecting && s.deletable
-                        ? onSelect([key], !selected.has(key))
-                        : setExpanded(expanded === key ? null : key))}
+            <MotionDrawer open={open} innerClassName="flex flex-col">
+              {shown.map((s) => {
+                const key = sessionKey(s);
+                return (
+                  <Fragment key={key}>
+                    <div
+                      className={`${local.session} grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] max-[560px]:grid-cols-[auto_minmax(0,1fr)_auto_auto]`}
+                      data-selecting={selecting || undefined}
                     >
-                      <div className={local.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</div>
-                      <div className={local.sessionMeta}>
-                        {[s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), ago(s.last_ts)].filter(Boolean).join(" · ")}
-                      </div>
-                    </button>
-                    <div className={`${local.sessionNum} max-[560px]:hidden`}>
-                      {fmtNum(s.total_tokens)}
-                      <div className={local.sessionMeta}>{text(`${s.calls.toLocaleString()} calls`, `${s.calls.toLocaleString()} 次调用`)}</div>
-                    </div>
-                    <div className={local.sessionNum}>{cost(s.cost, s.unpriced_calls)}</div>
-                    <div className="flex items-center gap-[2px]">
-                      {s.resume ? (
-                        <CopyButton value={s.resume} label={text("Copy the command that continues it", "复制继续这个会话的命令")} size="icon-sm" />
-                      ) : (
-                        // the Antigravity app has no command that continues a conversation
-                        <span className="w-[var(--ui-button-h-sm)]" />
-                      )}
-                      {s.deletable ? (
-                        <HoverTip label={text("Move to Trash", "移到回收站")}>
-                          <Button variant="ghost" size="icon-sm" aria-label={text("Move to Trash", "移到回收站")} onClick={() => onDelete([s])}>
-                            <Trash2 />
-                          </Button>
-                        </HoverTip>
-                      ) : (
-                        // a disabled button takes no pointer: the tip sits on a focusable wrapper
-                        <HoverTip label={why(s)}>
-                          <span tabIndex={0} className="inline-flex">
-                            <Button variant="ghost" size="icon-sm" disabled aria-label={text("Move to Trash", "移到回收站")}>
-                              <Trash2 />
-                            </Button>
+                      {selecting && (
+                        <HoverTip label={why(s)} disabled={!!s.deletable}>
+                          <span className="inline-flex" tabIndex={s.deletable ? -1 : 0}>
+                            <Checkbox
+                              checked={selected.has(key)}
+                              disabled={!s.deletable}
+                              onCheckedChange={(on) => onSelect([key], on === true)}
+                              aria-label={text(`Select ${s.title || "session"}`, `选择 ${s.title || "会话"}`)}
+                            />
                           </span>
                         </HoverTip>
                       )}
+                      <ProviderIcon id={ICON[s.agent] ?? s.agent} size={20} />
+                      <button
+                        type="button"
+                        className={local.sessionMain}
+                        aria-expanded={expanded === key}
+                        onClick={() => (selecting && s.deletable
+                          ? onSelect([key], !selected.has(key))
+                          : setExpanded(expanded === key ? null : key))}
+                      >
+                        <div className={local.sessionTitle}>{s.title || text("Untitled session", "未命名会话")}</div>
+                        <div className={local.sessionMeta}>
+                          {[s.branch, s.models.slice(0, 2).join(", "), clientName(s.client), ago(s.last_ts)].filter(Boolean).join(" · ")}
+                        </div>
+                      </button>
+                      <div className={`${local.sessionNum} max-[560px]:hidden`}>
+                        {fmtNum(s.total_tokens)}
+                        <div className={local.sessionMeta}>{text(`${s.calls.toLocaleString()} calls`, `${s.calls.toLocaleString()} 次调用`)}</div>
+                      </div>
+                      <div className={local.sessionNum}>{cost(s.cost, s.unpriced_calls)}</div>
+                      <div className="flex items-center gap-[2px]">
+                        {s.resume ? (
+                          <CopyButton value={s.resume} label={text("Copy the command that continues it", "复制继续这个会话的命令")} size="icon-sm" />
+                        ) : (
+                          // the Antigravity app has no command that continues a conversation
+                          <span className="w-[var(--ui-button-h-sm)]" />
+                        )}
+                        {s.deletable ? (
+                          <HoverTip label={text("Move to Trash", "移到回收站")}>
+                            <Button variant="ghost" size="icon-sm" aria-label={text("Move to Trash", "移到回收站")} onClick={() => onDelete([s])}>
+                              <Trash2 />
+                            </Button>
+                          </HoverTip>
+                        ) : (
+                          // a disabled button takes no pointer: the tip sits on a focusable wrapper
+                          <HoverTip label={why(s)}>
+                            <span tabIndex={0} className="inline-flex">
+                              <Button variant="ghost" size="icon-sm" disabled aria-label={text("Move to Trash", "移到回收站")}>
+                                <Trash2 />
+                              </Button>
+                            </span>
+                          </HoverTip>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  {expanded === key && <SessionDetail session={s} />}
-                </Fragment>
-              );
-            })}
-            {open && shown.length < g.sessions.length && (
-              <Button variant="ghost" size="sm" className="self-start" onClick={() => setFull((f) => new Set(f).add(g.cwd))}>
-                {text(`Show all ${g.sessions.length}`, `显示全部 ${g.sessions.length} 个`)}
-              </Button>
-            )}
+                    <MotionDrawer open={expanded === key} slidePx={6} scaleFrom={0.99}>
+                      <SessionDetail session={s} />
+                    </MotionDrawer>
+                  </Fragment>
+                );
+              })}
+              {shown.length < g.sessions.length && (
+                <Button variant="ghost" size="sm" className="self-start" onClick={() => setFull((f) => new Set(f).add(g.cwd))}>
+                  {text(`Show all ${g.sessions.length}`, `显示全部 ${g.sessions.length} 个`)}
+                </Button>
+              )}
+            </MotionDrawer>
           </div>
         );
       })}

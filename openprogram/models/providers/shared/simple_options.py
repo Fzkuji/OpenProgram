@@ -9,7 +9,9 @@ Mirrors simple-options.ts
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import inspect
+import re
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from openprogram.models.providers.types import Model, SimpleStreamOptions, StreamOptions, ThinkingBudgets, ThinkingLevel
@@ -111,3 +113,81 @@ def fit_thinking_budget_and_max_tokens(
     if eff_budget < int(min_budget):
         return eff_max, 0
     return eff_max, eff_budget
+
+
+_CLAUDE_VERSION_RE = re.compile(
+    r"(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?",
+    re.IGNORECASE,
+)
+
+
+def claude_supports_adaptive_thinking(model_id: str | None) -> bool:
+    """Return True for Claude models using adaptive thinking + output effort.
+
+    Covers Opus 4.6+, Sonnet 4.6+, and Claude 5.x+ (Fable, Mythos, Opus/Sonnet/Haiku 5+).
+    Older 4.x models (Opus 4.5, Sonnet 4.5, Haiku 4.5) use ``budget_tokens``.
+    """
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if not m:
+        return False
+    family = m.group(1).lower()
+    major = int(m.group(2))
+    minor = int(m.group(3) or 0)
+    if major >= 5:
+        return True
+    if major == 4 and family in ("opus", "sonnet"):
+        return minor >= 6
+    return False
+
+
+def claude_sampling_refused(model_id: str | None) -> bool:
+    """Return True for Claude models whose API rejects ``temperature`` with HTTP 400."""
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if not m:
+        return False
+    family = m.group(1).lower()
+    major = int(m.group(2))
+    minor = int(m.group(3) or 0)
+    if family in ("fable", "mythos"):
+        return major >= 5
+    if family == "opus":
+        return (major == 4 and minor >= 7) or major >= 5
+    if family == "sonnet":
+        return major >= 5
+    if family == "haiku":
+        return major > 5 or (major == 5 and minor >= 5)
+    return False
+
+
+async def apply_on_payload(callback: Any, payload: Any, model: Any) -> Any:
+    """Invoke a caller's ``on_payload`` hook safely across 1-arg and 2-arg signatures.
+
+    ``StreamOptions.on_payload`` is documented as ``(payload, model) -> payload | None``
+    (sync or async); legacy callers/tests sometimes pass a 1-arg ``(payload)``
+    callback. Supports both without masking ``TypeError`` raised inside the hook.
+    """
+    if callback is None:
+        return payload
+    argc = 2
+    try:
+        sig = inspect.signature(callback)
+        params = sig.parameters.values()
+        has_varargs = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+        if not has_varargs:
+            pos = sum(
+                1
+                for p in params
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            )
+            argc = min(2, pos)
+    except (ValueError, TypeError):
+        argc = 2
+    if argc >= 2:
+        modified = callback(payload, model)
+    elif argc == 1:
+        modified = callback(payload)
+    else:
+        modified = callback()
+    if inspect.isawaitable(modified):
+        modified = await modified
+    return modified if modified is not None else payload

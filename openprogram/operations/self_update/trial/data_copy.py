@@ -81,8 +81,19 @@ class CopyReport:
         return [item.name for item in self.databases if item.sampled]
 
 
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
 def is_database(path: Path) -> bool:
     return path.suffix.lower() in DATABASE_SUFFIXES
+
+
+def _is_sqlite_database(path: Path) -> bool:
+    try:
+        with open(path, "rb") as stream:
+            return stream.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
+    except OSError:
+        return False
 
 
 def _backup(source: Path, target: Path) -> None:
@@ -212,7 +223,7 @@ def _copy_entry(source: Path, target: Path) -> None:
             _copy_entry(child, target / child.name)
     elif source.is_file() and not source.name.endswith(_SKIPPED_SUFFIXES):
         target.parent.mkdir(parents=True, exist_ok=True)
-        if is_database(source):
+        if is_database(source) and _is_sqlite_database(source):
             _backup(source, target)
         else:
             shutil.copy2(source, target)

@@ -120,6 +120,15 @@ def test_both_mode_restores_to_the_prompt_and_reports_line_counts(seeded, store)
     assert a.read_text() == "one\n"
 
 
+def test_a_plan_counts_a_newline_put_back_at_the_end(store, tmp_path):
+    target = tmp_path / "a.py"
+    target.write_bytes(b"one\ntwo\n")
+    session = Session(store, "s")
+    session.turn_edits((target, "one\ntwo"))
+    (row,) = plan_rewind("s", "u1")["files"]
+    assert (row["action"], row["additions"], row["deletions"]) == ("restore", 1, 1)
+
+
 def test_plan_writes_nothing(seeded):
     session, a = seeded
     a.write_text("by hand\n")

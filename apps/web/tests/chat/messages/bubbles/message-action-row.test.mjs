@@ -105,6 +105,16 @@ test('the timestamp stays on a user message', async () => {
   } finally { await view.close(); }
 });
 
+test('hideTimestamp omits the inline timestamp while keeping action buttons', async () => {
+  reset();
+  const view = await mount({msg: user, onEdit: () => {}, hideTimestamp: true});
+  try {
+    assert.equal(view.host.querySelector('.message-timestamp'), null);
+    assert.ok(view.button('Copy'));
+    assert.ok(view.button('Edit message'));
+  } finally { await view.close(); }
+});
+
 test('a reply has Copy and Regenerate, and Pin as chapter once its turn is known', async () => {
   reset();
   const view = await mount({msg: reply});

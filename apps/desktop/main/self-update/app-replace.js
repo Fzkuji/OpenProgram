@@ -151,7 +151,15 @@ if ($Swapped) {
         ForEach-Object { Set-ItemProperty -LiteralPath $_.PSPath -Name DisplayVersion -Value $Version }
     } catch { }
   }
-  try { if ($Marker) { [System.IO.File]::WriteAllText($Marker, $Key) } } catch { }
+  try {
+    if ($Marker) {
+      $MarkerDir = Split-Path -Parent $Marker
+      if ($MarkerDir -and -not (Test-Path -LiteralPath $MarkerDir)) { New-Item -ItemType Directory -Path $MarkerDir -Force | Out-Null }
+      $MarkerTmp = "$Marker.tmp-$PID"
+      [System.IO.File]::WriteAllText($MarkerTmp, $Key)
+      Move-Item -LiteralPath $MarkerTmp -Destination $Marker -Force
+    }
+  } catch { }
   Remove-Item -LiteralPath (Split-Path -Parent (Split-Path -Parent $New)) -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $Old -Recurse -Force -ErrorAction SilentlyContinue
 }

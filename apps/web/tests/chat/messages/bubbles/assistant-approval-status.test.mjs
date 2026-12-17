@@ -44,7 +44,8 @@ await build({
       a.path.includes('use-row-tasks') ? 'export const useRowTasks=()=>({segments:[],legacy:[],earlierAnchor:{}});' :
       a.path.includes('/task-block') ? 'export const TaskBlock=()=>null;' :
       a.path.includes('transcript-view-scope') ? 'export const useRowSessionId=(own)=>own??globalThis.approvalState.currentSessionId;' :
-      a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"});' :
+      a.path.includes('run-operation') ? 'export const operationStatusText=()=>null, isEmptyStreamingAssistant=()=>false;' :
+      a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
       'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],

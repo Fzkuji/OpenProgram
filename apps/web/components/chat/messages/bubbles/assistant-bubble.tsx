@@ -57,6 +57,7 @@ import { AssistantFileCards, sentFilePath } from "../attachments/assistant-file-
 import { ProseFileLinks } from "./prose-file-links";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
 import { ThinkingStatus } from "../execution/thinking-status";
+import { isEmptyStreamingAssistant, operationStatusText } from "@/lib/chat/run/run-operation";
 import { UserBubble } from "./user-bubble";
 import { PendingSteers } from "./pending-steers";
 import { CitationSources } from "./web-sources";
@@ -288,7 +289,7 @@ export function useReplyLive(msg: ChatMsg, sessionId: string | undefined) {
 
 function TypingIndicator() {
   return (
-    <div className="pending-body">
+    <div className="pending-body" role="status" aria-live="polite">
       <ThinkingStatus />
     </div>
   );
@@ -331,6 +332,14 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   const answered = msg.status === "error" && followed;
   const quotaCause = msg.status === "error" && msg.errorCause?.cause === "quota_exhausted" ? msg.errorCause : null;
   const { text } = useTranslation();
+  const operationText = useSessionStore((s) =>
+    !embedded && bubbleSessionId ? operationStatusText(s.runningTasks?.[bubbleSessionId], text) : null,
+  );
+  // While an operation (e.g. mid-turn compaction) is running and this reply
+  // placeholder is still empty, MessageList renders OperationStatusIndicator
+  // (.message.compaction-row) with the exact same height as CompactionCard;
+  // hide the empty assistant shell so neither height nor spacing shifts.
+  const yieldToOperation = Boolean(operationText && isEmptyStreamingAssistant(msg));
   const stoppedAs = !msg.goalVerification && isStopped(msg.status) ? msg.status : undefined;
   // Set while drawing the blocks: whether the last row took the stopped tag.
   let stopTagged = false;
@@ -389,6 +398,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // Nothing but that error, or a stop before any output: the row is left
   // out, so the two messages follow one another. The reader's own stop is
   // never noted, so a reply they stopped before any output leaves no row.
+  if (yieldToOperation) return null;
   if ((answered || stoppedAs === "cancelled" || (stoppedAs && followed)) && !hasContent && !tools.length && !msg.blocks?.length
       && !msg.attachCards?.length && !msg.callRoots?.length) return null;
   return (
@@ -634,7 +644,8 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 ? <MarkdownText text={contentText} streaming={streaming} /> : null}
               {streaming && !hasContent && !waitingApproval && !verdict && !msg.retryStatus
                 && msg.rowKind === "assistant" && runtimeChildren.length === 0
-                && !msg.attachCards?.length && !msg.callRoots?.length ? <TypingIndicator /> : null}
+                && !msg.attachCards?.length && !msg.callRoots?.length
+                ? <TypingIndicator /> : null}
             </>
           )}
           {msg.status === "error" && !msg.goalVerification && !answered ? (() => {

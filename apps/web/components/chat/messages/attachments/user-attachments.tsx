@@ -19,53 +19,286 @@
  * typed text clean. The mentions are read out of ``msg.content`` by
  * ``parseAttachments`` in lib/chat/transcript/message-attachments.ts.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Folder } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { formatBytes } from "@/lib/files/archive";
 import { absRawFileUrl } from "@/lib/files/files-shared";
 import { isImageAttachment, type ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
+import { FileTypeIcon } from "@/components/files/file-type-icon";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { AttachmentPreview } from "./attachment-preview";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
-function FileGlyph() {
-  return (
-    <svg
-      className="user-attach-glyph"
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-    </svg>
-  );
+const COLLAPSED_GRID_LIMIT = 4;
+
+function isFolderAttachment(a: ParsedAttachment): boolean {
+  const lower = a.meta.trim().toLowerCase();
+  return lower.startsWith("folder") || lower.startsWith("文件夹");
 }
 
-/** Attachment chips. A chip with a path opens the real file in a
- *  preview overlay; images render as a thumbnail off the raw endpoint
- *  instead of a file glyph. A path-less chip (upload still in flight,
- *  legacy inlined `<file>` block, oversize file that was never stored)
- *  stays a plain label — there is nothing to open. */
+function formatAttachMeta(
+  meta: string,
+  text: (en: string, zh: string) => string,
+): string {
+  if (!meta) return text("File", "文件");
+  return meta
+    .split(" · ")
+    .map((part) => {
+      const trimmed = part.trim();
+      const kb = /^(\d+(?:\.\d+)?)\s*KB$/i.exec(trimmed);
+      if (kb) return formatBytes(Math.round(Number(kb[1]) * 1024));
+      if (trimmed.toLowerCase() === "folder") return text("Folder", "文件夹");
+      if (/^[a-z0-9]{1,8}$/i.test(trimmed)) return trimmed.toUpperCase();
+      return trimmed;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function AttachIcon({
+  attachment,
+  size,
+}: {
+  attachment: ParsedAttachment;
+  size: 14 | 20;
+}) {
+  if (isFolderAttachment(attachment)) {
+    return <Folder size={size} className="user-attach-folder-icon" aria-hidden="true" />;
+  }
+  return <FileTypeIcon name={attachment.filename} size={size} />;
+}
+
+/** Attachment chips / macOS-style detached gallery + Finder file cards.
+ *  Compact mode (default) stays slim inside queued/rail/editor surfaces;
+ *  detached mode renders borderless rounded photos without resting filenames
+ *  and subtle Finder-style file cards for UserBubble. */
 export function AttachmentChips({
   items,
   sessionId: ownerSessionId,
   pendingPreviews,
+  variant = "compact",
 }: {
   items: ParsedAttachment[];
   sessionId?: string | null;
   pendingPreviews?: ReadonlyMap<string, string>;
+  variant?: "compact" | "detached";
 }) {
   const { text } = useTranslation();
   const rowSessionId = useRowSessionId();
   const sessionId = ownerSessionId === undefined ? rowSessionId : ownerSessionId;
   const [open, setOpen] = useState<ParsedAttachment | null>(null);
+  const [brokenImages, setBrokenImages] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedGallery, setExpandedGallery] = useState(false);
+
   if (items.length === 0) return null;
+
+  const markBroken = (key: string) => {
+    setBrokenImages((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const previewModal = open ? (
+    <AttachmentPreview
+      sessionId={sessionId}
+      path={open.path}
+      filename={open.filename}
+      onClose={() => setOpen(null)}
+    />
+  ) : null;
+
+  if (variant === "detached") {
+    const images: { item: ParsedAttachment; key: string; src: string }[] = [];
+    const files: { item: ParsedAttachment; key: string }[] = [];
+
+    items.forEach((a, i) => {
+      const key = `${a.filename}-${i}`;
+      const isImage = isImageAttachment(a) && !brokenImages.has(key);
+      const src = a.path
+        ? absRawFileUrl(a.path, sessionId ?? undefined)
+        : pendingPreviews?.get(a.filename);
+      if (isImage && src) {
+        images.push({ item: a, key, src });
+      } else {
+        files.push({ item: a, key });
+      }
+    });
+
+    const wrapHoverTip = (
+      title: string,
+      detail: string,
+      node: ReactNode,
+      key: string,
+    ) => (
+      <HoverTip
+        key={key}
+        label={<TipBody title={title} detail={detail} />}
+        side="top"
+      >
+        {node as React.ReactElement}
+      </HoverTip>
+    );
+
+    const visibleImages = images.length > COLLAPSED_GRID_LIMIT && !expandedGallery
+      ? images.slice(0, COLLAPSED_GRID_LIMIT)
+      : images;
+    const hiddenCount = images.length - visibleImages.length;
+
+    return (
+      <div className="user-attachments-detached">
+        {images.length === 1 ? (() => {
+          const only = images[0];
+          const metaLabel = formatAttachMeta(only.item.meta, text);
+          const media = (
+            <img
+              className="user-attach-photo-img"
+              src={only.src}
+              alt={only.item.filename}
+              onError={() => markBroken(only.key)}
+            />
+          );
+          if (!only.item.path) {
+            return wrapHoverTip(
+              only.item.filename,
+              metaLabel,
+              <span className="user-attach-photo-single" aria-label={`${only.item.filename} · ${metaLabel}`}>
+                {media}
+              </span>,
+              only.key,
+            );
+          }
+          return wrapHoverTip(
+            only.item.filename,
+            `${metaLabel} · ${text("Click to preview", "点击预览")}`,
+            <button
+              type="button"
+              className="user-attach-photo-single"
+              aria-label={`${only.item.filename} · ${metaLabel}`}
+              onClick={() => setOpen(only.item)}
+            >
+              {media}
+            </button>,
+            only.key,
+          );
+        })() : null}
+
+        {images.length > 1 ? (
+          <div
+            className={
+              "user-attach-photo-grid "
+              + (images.length === 2
+                ? "is-count-2"
+                : images.length === 3
+                  ? "is-count-3"
+                  : "is-count-4")
+            }
+          >
+            {visibleImages.map((entry, idx) => {
+              const isMoreTile = hiddenCount > 0 && idx === COLLAPSED_GRID_LIMIT - 1;
+              const isHero = images.length === 3 && idx === 0;
+              const metaLabel = formatAttachMeta(entry.item.meta, text);
+              const tileClass = "user-attach-photo-tile" + (isHero ? " is-hero" : "");
+              const tipTitle = isMoreTile
+                ? text(`Show ${hiddenCount} more images`, `展开其余 ${hiddenCount} 张图片`)
+                : entry.item.filename;
+              const tipDetail = isMoreTile
+                ? text(`${images.length} images total`, `共 ${images.length} 张图片`)
+                : `${metaLabel} · ${text("Click to preview", "点击预览")}`;
+              const thumb = (
+                <>
+                  <img
+                    src={entry.src}
+                    alt={entry.item.filename}
+                    onError={() => markBroken(entry.key)}
+                  />
+                  {isMoreTile ? (
+                    <span className="user-attach-more" aria-hidden="true">+{hiddenCount}</span>
+                  ) : null}
+                </>
+              );
+              if (!entry.item.path && !isMoreTile) {
+                return wrapHoverTip(
+                  tipTitle,
+                  metaLabel,
+                  <span className={tileClass} aria-label={`${entry.item.filename} · ${metaLabel}`}>
+                    {thumb}
+                  </span>,
+                  entry.key,
+                );
+              }
+              return wrapHoverTip(
+                tipTitle,
+                tipDetail,
+                <button
+                  type="button"
+                  className={tileClass}
+                  aria-label={isMoreTile
+                    ? text(`Show ${hiddenCount} more images`, `展开其余 ${hiddenCount} 张图片`)
+                    : `${entry.item.filename} · ${metaLabel}`}
+                  onClick={() => {
+                    if (isMoreTile) setExpandedGallery(true);
+                    else setOpen(entry.item);
+                  }}
+                >
+                  {thumb}
+                </button>,
+                entry.key,
+              );
+            })}
+          </div>
+        ) : null}
+
+        {files.length > 0 ? (
+          <div className="user-attach-files">
+            {files.map(({ item: a, key }) => {
+              const metaLabel = formatAttachMeta(a.meta, text);
+              const tipDetail = a.sourcePath || a.path || metaLabel;
+              const inner = (
+                <>
+                  <span className="user-attach-file-icon" aria-hidden="true">
+                    <AttachIcon attachment={a} size={20} />
+                  </span>
+                  <span className="user-attach-file-copy">
+                    <span className="user-attach-file-name">{a.filename}</span>
+                    <span className="user-attach-file-meta">{metaLabel}</span>
+                  </span>
+                </>
+              );
+              if (!a.path) {
+                return wrapHoverTip(
+                  a.filename,
+                  metaLabel,
+                  <span className="user-attach-file-card">{inner}</span>,
+                  key,
+                );
+              }
+              return wrapHoverTip(
+                a.filename,
+                tipDetail,
+                <button
+                  type="button"
+                  className="user-attach-file-card"
+                  aria-label={`${a.filename} · ${metaLabel}`}
+                  onClick={() => setOpen(a)}
+                >
+                  {inner}
+                </button>,
+                key,
+              );
+            })}
+          </div>
+        ) : null}
+
+        {previewModal}
+      </div>
+    );
+  }
+
   return (
     <div className="user-attachments">
       {items.map((a, i) => {
@@ -79,7 +312,7 @@ export function AttachmentChips({
               {previewUrl ? (
                 <img className="user-attach-thumb" src={previewUrl} alt={a.filename} />
               ) : (
-                <FileGlyph />
+                <AttachIcon attachment={a} size={14} />
               )}
               <span className="user-attach-name">{a.filename}</span>
               <span className="user-attach-meta">{label}</span>
@@ -87,38 +320,35 @@ export function AttachmentChips({
           );
         }
         return (
-          <button
+          <HoverTip
             key={key}
-            type="button"
-            className={
-              "user-attach-chip user-attach-open"
-              + (isImage ? " user-attach-image" : "")
-            }
-            title={`${a.filename} — ${a.sourcePath || a.path}`}
-            onClick={() => setOpen(a)}
+            label={<TipBody title={a.filename} detail={a.sourcePath || a.path} />}
+            side="top"
           >
-            {isImage ? (
-              <img
-                className="user-attach-thumb"
-                src={absRawFileUrl(a.path, sessionId ?? undefined)}
-                alt={a.filename}
-              />
-            ) : (
-              <FileGlyph />
-            )}
-            <span className="user-attach-name">{a.filename}</span>
-            <span className="user-attach-meta">{label}</span>
-          </button>
+            <button
+              type="button"
+              className={
+                "user-attach-chip user-attach-open"
+                + (isImage ? " user-attach-image" : "")
+              }
+              onClick={() => setOpen(a)}
+            >
+              {isImage ? (
+                <img
+                  className="user-attach-thumb"
+                  src={absRawFileUrl(a.path, sessionId ?? undefined)}
+                  alt={a.filename}
+                />
+              ) : (
+                <AttachIcon attachment={a} size={14} />
+              )}
+              <span className="user-attach-name">{a.filename}</span>
+              <span className="user-attach-meta">{label}</span>
+            </button>
+          </HoverTip>
         );
       })}
-      {open ? (
-        <AttachmentPreview
-          sessionId={sessionId}
-          path={open.path}
-          filename={open.filename}
-          onClose={() => setOpen(null)}
-        />
-      ) : null}
+      {previewModal}
     </div>
   );
 }

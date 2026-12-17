@@ -311,18 +311,27 @@ async def bandit_stream_simple(
 
             if is_last:
                 text_chunks: list[str] = []
-                async for ev in deliver_fn(cand_model, context, opts):
-                    if getattr(ev, "type", None) == "text_delta":
-                        delta = getattr(ev, "delta", "")
-                        if isinstance(delta, str):
-                            text_chunks.append(delta)
-                    elif getattr(ev, "type", None) == "done":
-                        final_msg = getattr(ev, "message", None)
-                        final_ok = True
-                    elif getattr(ev, "type", None) == "error":
-                        final_msg = getattr(ev, "error", None)
-                        final_ok = False
-                    yield ev
+                last_stream = deliver_fn(cand_model, context, opts)
+                last_exhausted = False
+                try:
+                    async for ev in last_stream:
+                        if getattr(ev, "type", None) == "text_delta":
+                            delta = getattr(ev, "delta", "")
+                            if isinstance(delta, str):
+                                text_chunks.append(delta)
+                        elif getattr(ev, "type", None) == "done":
+                            final_msg = getattr(ev, "message", None)
+                            final_ok = True
+                        elif getattr(ev, "type", None) == "error":
+                            final_msg = getattr(ev, "error", None)
+                            final_ok = False
+                        yield ev
+                    last_exhausted = True
+                finally:
+                    if not last_exhausted:
+                        from openprogram.models.providers.streams.event_stream import close_stream
+
+                        await close_stream(last_stream)
                 total_cost += _extract_cost_usd(final_msg, arm, decision.est_tokens)
                 out_text = _extract_event_text(type("_W", (), {"message": final_msg})()) if final_msg else "".join(text_chunks)
                 ver = verify_draft_response(
@@ -344,8 +353,10 @@ async def bandit_stream_simple(
             draft_msg: AssistantMessage | None = None
             draft_ok = False
             draft_exc: BaseException | None = None
+            draft_stream = deliver_fn(cand_model, context, opts)
+            draft_exhausted = False
             try:
-                async for ev in deliver_fn(cand_model, context, opts):
+                async for ev in draft_stream:
                     if len(buffered) >= _MAX_DRAFT_BUFFER_EVENTS:
                         draft_ok = False
                         escalation_reason = "draft_buffer_event_limit"
@@ -363,9 +374,16 @@ async def bandit_stream_simple(
                     elif getattr(ev, "type", None) == "error":
                         draft_msg = getattr(ev, "error", None)
                         draft_ok = False
+                else:
+                    draft_exhausted = True
             except Exception as exc:
                 draft_exc = exc
                 draft_ok = False
+            finally:
+                if not draft_exhausted:
+                    from openprogram.models.providers.streams.event_stream import close_stream
+
+                    await close_stream(draft_stream)
 
             total_cost += _extract_cost_usd(draft_msg, arm, decision.est_tokens)
             draft_text = "".join(text_chunks)

@@ -35,7 +35,28 @@ const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction"])
 
 const SAFE_URL = /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);|#|\/(?!\/)|[^:/?#\s\x00-\x1f]+(?:\/|\.[a-z0-9_-]{1,16}(?:[/?#]|$)))/i;
 
-/** Strip anything executable out of parsed markdown.
+/** Classes emitted by our own markdown / memory extensions; raw HTML classes
+ *  (including arbitrary Tailwind utilities like `sticky`, `fixed`, `z-40`,
+ *  `flex`) are stripped so pasted/imported HTML cannot hijack chat layout. */
+const ALLOWED_CLASSES = new Set([
+  "md-math",
+  "callout",
+  "callout-title",
+  "callout-content",
+  "footnotes",
+  "sr-only",
+  "footnote-ref",
+  "footnote-backref",
+  "wikilink",
+]);
+const SAFE_CODE_CLASS = /^language-[a-z0-9_+-]+$/i;
+const SAFE_TABLE_ALIGN = /^\s*text-align\s*:\s*(?:left|right|center|justify)\s*;?\s*$/i;
+const SAFE_FOOTNOTE_ID = /^(?:fn|fnref|footnote|footnote-ref|footnote-label)(?:-[\w-]+)?$/i;
+const SAFE_BLOCK_ID = /^\^[A-Za-z0-9][A-Za-z0-9-]*$/;
+
+/** Strip anything executable out of parsed markdown, as well as author-supplied
+ *  `style`, layout `class` utilities, and arbitrary `id`s that could overlap or
+ *  break the host transcript viewport.
  *
  *  marked does NOT sanitize: raw HTML in the source passes straight to
  *  the DOM. Tool, file, MCP, and channel content can all reach this path.
@@ -59,6 +80,34 @@ export function sanitizeHtml(html: string): string {
         }
         if (URL_ATTRS.has(name) && !SAFE_URL.test(attr.value.trim())) {
           el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "style") {
+          if (!((el.tagName === "TD" || el.tagName === "TH") && SAFE_TABLE_ALIGN.test(attr.value))) {
+            el.removeAttribute(attr.name);
+          }
+          continue;
+        }
+        if (name === "class") {
+          if (el.getAttribute("data-origin") === "person" && el.getAttribute("data-slot") === "badge") {
+            continue;
+          }
+          const kept = attr.value
+            .split(/\s+/)
+            .filter((tok) => tok && (ALLOWED_CLASSES.has(tok) || (el.tagName === "CODE" && SAFE_CODE_CLASS.test(tok))));
+          if (kept.length === 0) {
+            el.removeAttribute(attr.name);
+          } else {
+            el.setAttribute("class", kept.join(" "));
+          }
+          continue;
+        }
+        if (name === "id") {
+          const keepsFootnoteId = SAFE_FOOTNOTE_ID.test(attr.value);
+          const keepsBlockId = el.hasAttribute("data-block-id") && SAFE_BLOCK_ID.test(attr.value);
+          if (!keepsFootnoteId && !keepsBlockId) {
+            el.removeAttribute(attr.name);
+          }
         }
       }
     }

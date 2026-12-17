@@ -282,9 +282,9 @@
 <p>One manifest per turn, under <code translate="no">CheckpointStore</code> (<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>). Each file entry:</p>
 <dl class="pairs">
 <dt><code translate="no">path</code>, <code translate="no">operation</code></dt><dd><code translate="no">create</code>, <code translate="no">modify</code>, <code translate="no">delete</code>, <code translate="no">rename</code></dd>
-<dt><code translate="no">before</code>, <code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> or <code translate="no">{kind: "absent"}</code></dd>
+<dt><code translate="no">before</code>, <code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> or <code translate="no">{kind: "absent"}</code>. On a paired computer the kinds are <code translate="no">mesh_file</code> and <code translate="no">mesh_absent</code>.</dd>
 <dt><code translate="no">status</code></dt><dd>Prepared, committed or aborted, with <code translate="no">prepared_at</code>, <code translate="no">committed_at</code></dd>
-<dt><code translate="no">stats</code>, <code translate="no">diff_state</code></dt><dd>Lines added and removed, binary; available, large, binary or timeout</dd>
+<dt><code translate="no">stats</code>, <code translate="no">diff_state</code></dt><dd>Lines added and removed, a changed line end included; binary; available, large, binary or timeout</dd>
 <dt><code translate="no">recoverability</code></dt><dd>Exact or unavailable, with <code translate="no">unavailable_reason</code></dd>
 <dt><code translate="no">mutation_sequence</code></dt><dd>Durable and monotonic; multi-turn folding uses this, not DAG order</dd>
 </dl>
@@ -309,8 +309,8 @@
 <thead><tr><th scope="col">Scope</th><th scope="col">Source</th><th scope="col">Contains</th><th scope="col">Recovery</th></tr></thead>
 <tbody>
 <tr><th scope="row">This turn</th><td>Committed change sets of an origin turn</td><td>Parent's change set plus owned children, each with its own producer turn, deduplicated, actors shown</td><td>Undo or Revert: exact receipts across the closure, terminal actors, matching digests</td></tr>
-<tr><th scope="row">Unstaged</th><td>Git working tree against the index, plus <code translate="no">git ls-files --others --exclude-standard</code></td><td>Changes not yet staged, honouring <code translate="no">.gitignore</code></td><td>No turn Undo; hunk Revert; Stage. Non-Git: unavailable.</td></tr>
-<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes staged for the next commit</td><td>No turn Undo; Unstage. Non-Git: unavailable.</td></tr>
+<tr><th scope="row">Unstaged</th><td>Git working tree against the index, plus <code translate="no">git ls-files --others --exclude-standard</code></td><td>Changes not yet staged in the project's folder, honouring <code translate="no">.gitignore</code></td><td>No turn Undo; hunk Revert; Stage. Non-Git: unavailable.</td></tr>
+<tr><th scope="row">Staged</th><td>Git index against HEAD</td><td>Changes in the project's folder staged for the next commit</td><td>No turn Undo; Unstage. Non-Git: unavailable.</td></tr>
 <tr><th scope="row">Branch</th><td>Active-lineage journal projection</td><td>All turns and explicit revert, rewind, reapply; no siblings or external writes</td><td>From a specific turn or checkpoint; no one-click branch Undo</td></tr>
 </tbody>
 </table>

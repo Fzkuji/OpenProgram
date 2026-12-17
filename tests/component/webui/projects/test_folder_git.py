@@ -42,7 +42,7 @@ def test_status_counts_tracked_lines_and_untracked_files(repo: Path) -> None:
     status = folder_git.folder_status(str(repo), include_branches=True)
     assert status["branch"] == "main"
     assert status["changes"] == {
-        "files": 3, "untracked": 2, "conflicts": 0, "insertions": 3, "deletions": 1,
+        "files": 3, "untracked": 2, "conflicts": 0, "insertions": 3, "deletions": 1, "outside": 0,
     }
     assert status["branches"] == ["main"]
     assert status["is_worktree"] is False
@@ -54,6 +54,47 @@ def test_subfolder_reports_its_repository(repo: Path) -> None:
     sub.mkdir()
     status = folder_git.folder_status(str(sub))
     assert status["root"] == str(repo.resolve()) or Path(status["root"]).resolve() == repo.resolve()
+
+
+def test_changes_are_counted_for_the_folder_as_review_lists_them(repo: Path, monkeypatch) -> None:
+    from openprogram.interfaces.server.websocket_actions import turn_files
+
+    pkg = repo / "pkg"
+    for name in ("pkg/b.txt", "pkg/goes.txt", "comes.txt", "pkg2/c.txt"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(f"{name}\ntwo\nthree\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "more files")
+    (pkg / "b.txt").write_text("TWO\n")
+    (pkg / "new" / "deep").mkdir(parents=True)
+    (pkg / "new" / "1.txt").write_text("x\ny\n")
+    (pkg / "new" / "deep" / "2.txt").write_text("x\n")
+    (repo / "a.txt").write_text("outside\n")
+    (repo / "pkg2" / "c.txt").write_text("a name that only begins like the folder's\n")
+    (repo / "untracked.txt").write_text("outside\n")
+
+    def counts() -> dict:
+        return folder_git.folder_status(str(pkg))["changes"]
+
+    assert counts() == {
+        "files": 3, "untracked": 2, "conflicts": 0, "insertions": 4, "deletions": 3, "outside": 3,
+    }
+    monkeypatch.setattr(turn_files, "_project_root", lambda _session_id: pkg)
+    listed = turn_files._workspace_scope("session", segment="unstaged")
+    assert (counts()["files"], counts()["insertions"], counts()["deletions"]) == (
+        listed["file_count"], listed["added"], listed["removed"],
+    )
+
+    # A file moved over the folder's edge is one change on each side of it.
+    _git(repo, "mv", "pkg/goes.txt", "gone.txt")
+    assert (counts()["files"], counts()["outside"]) == (4, 4)
+    _git(repo, "mv", "comes.txt", "pkg/come.txt")
+    assert (counts()["files"], counts()["outside"]) == (5, 5)
+    # Both sides of a move inside the folder are its own.
+    _git(repo, "mv", "pkg/come.txt", "pkg/come again.txt")
+    _git(repo, "commit", "-q", "-m", "moved")
+    _git(repo, "mv", "pkg/come again.txt", "pkg/come.txt")
+    assert (counts()["files"], counts()["outside"]) == (4, 3)
 
 
 def test_switch_branch_creates_and_switches(repo: Path) -> None:

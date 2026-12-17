@@ -26,7 +26,6 @@ interface SandboxState {
 
 export function useSandboxToggle(sessionId: string | null, persisted = true) {
   const branchId = useSessionScope((s) => s.settings.active_branch_id ?? null);
-  const readStatus = useSessionStore((s) => (sessionId ? s.transcriptReadStatus[sessionId] : undefined));
   const rawSandbox = useSessionScope((s) => s.settings.sandbox);
   const snapshotSandbox = sessionId ? readSessionUiSnapshot(sessionId)?.sandbox : undefined;
   const sandbox = typeof rawSandbox === "boolean"
@@ -72,13 +71,31 @@ export function useSandboxToggle(sessionId: string | null, persisted = true) {
     setReason(hit?.reason ?? null);
     // Provisional drafts already own a local choice; a seeded saved session already
     // received its authoritative sandbox flag and availability inside session_loaded.
-    if (sessionId && persisted && readStatus !== "loading" && !(hit && typeof rawSandboxRef.current === "boolean")) {
+    const maybeRequest = () => {
+      if (!sessionId || !persisted || controller.signal.aborted) return;
+      const seededHit = readSeededSandboxState(sessionId, branchId);
+      const storeSandbox = useSessionStore.getState?.().composerSettingsBySession?.[sessionId]?.sandbox;
+      const hasSandbox = typeof rawSandboxRef.current === "boolean" || typeof storeSandbox === "boolean";
+      if (seededHit && hasSandbox) return;
       void wsRequest<SandboxState>("set_sandbox", { session_id: sessionId, ...branchTarget(branchId) },
         "sandbox_changed", { requestId: true, signal: controller.signal },
       ).then((d) => { if (!controller.signal.aborted) apply(d); });
+    };
+    let unsubscribe: (() => void) | undefined;
+    if (sessionId && persisted && !(hit && typeof rawSandboxRef.current === "boolean")) {
+      if (useSessionStore.getState?.().transcriptReadStatus?.[sessionId] === "loading" && typeof useSessionStore.subscribe === "function") {
+        unsubscribe = useSessionStore.subscribe((s) => {
+          if (s.transcriptReadStatus?.[sessionId] === "loading") return;
+          unsubscribe?.();
+          unsubscribe = undefined;
+          maybeRequest();
+        });
+      } else {
+        maybeRequest();
+      }
     }
-    return () => { controller.abort(); operation.current?.abort(); };
-  }, [sessionId, branchId, persisted, readStatus, apply]);
+    return () => { unsubscribe?.(); controller.abort(); operation.current?.abort(); };
+  }, [sessionId, branchId, persisted, apply]);
 
   const toggleSandbox = useCallback(() => {
     if (!available || busy.current) return;

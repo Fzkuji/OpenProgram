@@ -79,6 +79,9 @@ export interface CenterTab {
   reviewMsgId?: string;
   reviewScope?: "turn" | "unstaged" | "staged" | "branch";
   reviewPath?: string;
+  /** How often the tab was opened, so that a click on the file it already
+   *  stands for is an opening too. */
+  reviewOpened?: number;
   /** Unsaved-changes marker — strip shows ● instead of ✕. Set via
    *  setTabDirty by whoever owns the tab's content (file editor). */
   dirty?: boolean;

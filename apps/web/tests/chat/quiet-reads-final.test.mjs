@@ -85,7 +85,7 @@ test("a document read: gone closes, a 4xx is final, a transfer failure is asked 
 
 test("review says no changes only when the server listed an empty scope", () => {
   assert.equal(reviewScopeIsEmpty({ loading: false, status: "ready", files: [] }), true);
-  assert.equal(reviewScopeIsEmpty({ loading: false, status: "unavailable", files: [] }), true);
+  assert.equal(reviewScopeIsEmpty({ loading: false, status: "unavailable", files: [] }), false);
   assert.equal(reviewScopeIsEmpty({ loading: false, status: "error", files: [] }), false);
   assert.equal(reviewScopeIsEmpty({ loading: false, status: "stale", files: [] }), false);
   assert.equal(reviewScopeIsEmpty({ loading: true, status: "ready", files: [] }), false);

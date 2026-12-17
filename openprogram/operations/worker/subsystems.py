@@ -14,6 +14,7 @@ FAILED = "failed"
 
 _lock = threading.Lock()
 _state: dict[str, dict[str, str]] = {}
+_boot_complete = False
 
 
 def record(name: str, status: str, error: str = "") -> None:
@@ -29,9 +30,33 @@ def snapshot() -> dict[str, dict[str, str]]:
         return {name: dict(entry) for name, entry in _state.items()}
 
 
+def mark_boot_complete() -> None:
+    """Record that startup subsystems finished initializing."""
+    global _boot_complete
+    with _lock:
+        _boot_complete = True
+
+
+def is_boot_complete() -> bool:
+    """Whether startup subsystems have finished initializing."""
+    with _lock:
+        return _boot_complete
+
+
 def clear() -> None:
+    global _boot_complete
     with _lock:
         _state.clear()
+        _boot_complete = False
 
 
-__all__ = ["DEFERRED", "FAILED", "RUNNING", "clear", "record", "snapshot"]
+__all__ = [
+    "DEFERRED",
+    "FAILED",
+    "RUNNING",
+    "clear",
+    "is_boot_complete",
+    "mark_boot_complete",
+    "record",
+    "snapshot",
+]

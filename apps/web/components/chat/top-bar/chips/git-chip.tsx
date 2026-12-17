@@ -6,13 +6,14 @@
  * Rendered inside its folder's pill (FOLDER_PILL: the project chip, or one
  * working folder chip) as the right-hand segment when that folder is
  * inside a Git checkout. The segment shows the branch (last path segment)
- * and the uncommitted +N −N as a diff badge, which the row's tightest
- * squeeze level reduces to a half-green, half-red dot; its menu:
+ * and the folder's uncommitted +N −N as a diff badge, which the row's
+ * tightest squeeze level reduces to a half-green, half-red dot; its menu:
  *
- *   * opens the uncommitted changes in Review (workspace scope),
- *   * switches or creates a branch — in place when the folder is clean,
+ *   * opens the folder's uncommitted changes in Review (workspace scope),
+ *     and says how many more files the checkout has changed around it,
+ *   * switches or creates a branch — in place when the checkout is clean,
  *     in a new worktree beside the repository when it has uncommitted
- *     changes, so nothing in the folder moves (`onUseFolder` decides
+ *     changes, so nothing in the checkout moves (`onUseFolder` decides
  *     what moving onto a worktree means: a draft re-points its project,
  *     a working folder is replaced, a frozen main folder adds the
  *     worktree as an extra working folder),
@@ -81,7 +82,11 @@ export interface GitFolderStatus {
   upstream?: string | null;
   ahead?: number;
   behind?: number;
-  changes?: { files: number; untracked: number; conflicts: number; insertions: number; deletions: number };
+  /** The folder's own files, as Review lists them; `outside` counts the
+   *  changed files elsewhere in the checkout. */
+  changes?: {
+    files: number; untracked: number; conflicts: number; insertions: number; deletions: number; outside?: number;
+  };
   is_worktree?: boolean;
   worktrees?: GitWorktree[];
   default_branch?: string | null;
@@ -277,9 +282,10 @@ export function GitChip({
     setBusy(null);
   }
 
-  // Clean folder: switch in place. Uncommitted changes: open the branch in
-  // a worktree beside the repository instead, so nothing here moves.
-  const dirty = (status?.changes?.files ?? 0) > 0;
+  // Clean checkout: switch in place. Uncommitted changes, also outside this
+  // folder: open the branch in a worktree beside the repository instead, so
+  // nothing here moves.
+  const dirty = Boolean(status?.changes?.files || status?.changes?.outside);
   const canWorktree = Boolean(onUseFolder);
   const mode: BranchMode = canWorktree && dirty ? "worktree" : "switch";
 
@@ -347,6 +353,12 @@ export function GitChip({
           : null;
   const openPr = status.pr && String(status.pr.state ?? "").toUpperCase() === "OPEN" ? status.pr : null;
   const hasLines = Boolean(changes.insertions || changes.deletions);
+  const changedHere = changes.files
+    ? text(`${changes.files} uncommitted ${changes.files === 1 ? "file" : "files"}`, `${changes.files} 个未提交文件`)
+    : null;
+  const changedOutside = changes.outside
+    ? text(`${changes.outside} uncommitted ${changes.outside === 1 ? "file" : "files"} outside this folder`, `这个目录之外有 ${changes.outside} 个未提交文件`)
+    : null;
 
   return (
     <>
@@ -359,12 +371,11 @@ export function GitChip({
             title={`${status.repo_name ?? baseName(path)} · ${branchLabel}`}
             detail={
               <>
-                {changes.files
-                  ? text(
-                      `${changes.files} uncommitted ${changes.files === 1 ? "file" : "files"}${hasLines ? ` · +${changes.insertions} −${changes.deletions}` : ""}`,
-                      `${changes.files} 个未提交文件${hasLines ? ` · +${changes.insertions} −${changes.deletions}` : ""}`,
-                    )
-                  : text("No uncommitted changes", "没有未提交的修改")}
+                {changedHere}
+                {changedHere && hasLines ? ` · +${changes.insertions} −${changes.deletions}` : null}
+                {changedHere && changedOutside ? <br /> : null}
+                {changedOutside}
+                {dirty ? null : text("No uncommitted changes", "没有未提交的修改")}
                 {status.is_worktree ? <><br />{text(`Worktree · ${status.root}`, `Worktree · ${status.root}`)}</> : null}
                 <br />
                 {text("Click for branches, worktrees and pull requests", "点击切换分支、worktree 或创建 PR")}
@@ -418,9 +429,7 @@ export function GitChip({
               onClick={() => sessionId && (openReviewTab(sessionId, undefined, "unstaged"), setOpen(false))}
             >
               <SolarIcon name="file-text" size={16} fit="fill" className="opacity-70" />
-              <span className="min-w-0 flex-1 truncate">
-                {text(`${changes.files} uncommitted ${changes.files === 1 ? "file" : "files"}`, `${changes.files} 个未提交文件`)}
-              </span>
+              <span className="min-w-0 flex-1 truncate">{changedHere}</span>
               {hasLines ? (
                 <span className="diff-badge">
                   <span className="is-add"><span>+</span>{changes.insertions}</span>
@@ -428,9 +437,10 @@ export function GitChip({
                 </span>
               ) : null}
             </div>
-          ) : (
-            <div className="git-menu-note">{text("No uncommitted changes", "没有未提交的修改")}</div>
-          )}
+          ) : null}
+          {changedOutside || !dirty ? (
+            <div className="git-menu-note">{changedOutside ?? text("No uncommitted changes", "没有未提交的修改")}</div>
+          ) : null}
           {status.upstream && (status.ahead || status.behind) ? (
             <div className="git-menu-note">
               {text(`${status.ahead} ahead, ${status.behind} behind ${status.upstream}`, `比 ${status.upstream} 领先 ${status.ahead}、落后 ${status.behind}`)}
@@ -441,7 +451,7 @@ export function GitChip({
           <div className={GROUP_LABEL}>
             <span className="min-w-0 flex-1 truncate">{text("Branch", "分支")}</span>
             {mode === "worktree" ? (
-              <span className="shrink-0" data-tip={text("This folder has uncommitted changes, so a branch opens in a new folder beside the repository; nothing here moves.", "这里有未提交的修改，所以分支会在仓库旁边的新目录里打开，这个目录的文件保持不动。")}>
+              <span className="shrink-0" data-tip={text("The repository has uncommitted changes, so a branch opens in a new folder beside it; nothing here moves.", "仓库里有未提交的修改，所以分支会在仓库旁边的新目录里打开，这里的文件保持不动。")}>
                 {text("opens in a new worktree", "在新 worktree 里打开")}
               </span>
             ) : null}
@@ -534,7 +544,7 @@ export function GitChip({
               <span className="min-w-0 flex-1 truncate">{text("Fix failing checks with the agent…", "让 agent 修复未通过的检查…")}</span>
             </div>
           ) : null}
-          {changes.files && !openPr ? (
+          {dirty && !openPr ? (
             <div className={itemCls(false)} onClick={askAgentForPr}>
               <SolarIcon name="chat-round-dots" size={16} fit="fill" className="opacity-70" />
               <span className="min-w-0 flex-1 truncate">{text("Commit & open PR with the agent…", "让 agent 提交并创建 PR…")}</span>

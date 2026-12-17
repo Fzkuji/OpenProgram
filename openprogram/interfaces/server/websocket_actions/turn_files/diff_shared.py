@@ -1,8 +1,10 @@
 """Bounded diff primitives shared by scope and diff implementations."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 import difflib
 import hashlib
+import io
 import os
 import stat
 from pathlib import Path
@@ -37,12 +39,46 @@ def _validate_directory_path(path: Path) -> None:
             raise OSError("unsafe recovery directory")
 
 
+# The journal has names of its own for a file on a paired computer
+# (``mesh://``); its bytes are kept like those of a file on this one.
+_FILE_KINDS = frozenset({"regular", "mesh_file"})
+_ABSENT_KINDS = frozenset({"absent", "mesh_absent"})
+
+
 def _same_state(first: dict, second: dict) -> bool:
     if first.get("kind") != second.get("kind"):
         return False
-    if first.get("kind") == "regular":
+    if first.get("kind") in _FILE_KINDS:
         return first.get("digest") == second.get("digest")
-    return first.get("kind") == "absent"
+    return first.get("kind") in _ABSENT_KINDS
+
+
+def _operation(before: dict, after: dict) -> str:
+    """What the change from one recorded state to another did to the file."""
+    if before.get("kind") in _ABSENT_KINDS and after.get("kind") in _FILE_KINDS:
+        return "add"
+    if before.get("kind") in _FILE_KINDS and after.get("kind") in _ABSENT_KINDS:
+        return "delete"
+    return "modify"
+
+
+def _file_lines(content: bytes) -> list[bytes]:
+    """A file's lines, each with its end. Only a newline ends a line, as in
+    Git; ``str.splitlines`` also breaks at a form feed or a lone CR."""
+    return list(io.BytesIO(content))
+
+
+def _shown_lines(content: bytes) -> list[str]:
+    return [line.decode("utf-8", errors="replace") for line in _file_lines(content)]
+
+
+def _unified_diff(before: bytes, after: bytes, fromfile: str, tofile: str) -> Iterator[str]:
+    """The lines of a unified diff as Git writes them. A last line without a
+    newline and the note that says so are one item, so no page parts them."""
+    for line in difflib.unified_diff(
+        _shown_lines(before), _shown_lines(after), fromfile=fromfile, tofile=tofile, n=3,
+    ):
+        yield line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n"
 
 
 def _open_directory_no_symlinks(path: Path) -> int:
@@ -68,9 +104,9 @@ def _open_directory_no_symlinks(path: Path) -> int:
 
 
 def _state_bytes(session_dir: Path, turn_id: str, state: dict) -> tuple[bytes, str]:
-    if state.get("kind") == "absent":
+    if state.get("kind") in _ABSENT_KINDS:
         return b"", "available"
-    if state.get("kind") != "regular" or not state.get("blob_ref"):
+    if state.get("kind") not in _FILE_KINDS or not state.get("blob_ref"):
         raise OSError("recorded state is unavailable")
     from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir
 
@@ -167,8 +203,8 @@ def _net_stats(
     if cost > budget[0]:
         return None, None, False, "timeout"
     budget[0] -= cost
-    before_lines = before_raw.decode("utf-8", errors="replace").splitlines()
-    after_lines = after_raw.decode("utf-8", errors="replace").splitlines()
+    before_lines = _shown_lines(before_raw)
+    after_lines = _shown_lines(after_raw)
     if len(before_lines) + len(after_lines) > 5_000:
         return None, None, False, "timeout"
     added = removed = 0
@@ -182,4 +218,7 @@ def _net_stats(
     return added, removed, False, "available"
 
 
-__all__ = ["_net_stats", "_open_directory_no_symlinks", "_same_state", "_state_bytes"]
+__all__ = [
+    "_file_lines", "_net_stats", "_open_directory_no_symlinks", "_operation",
+    "_same_state", "_state_bytes", "_unified_diff",
+]

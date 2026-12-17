@@ -19,6 +19,7 @@ with the whole conversation, and its events come back a frame each.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections import OrderedDict
@@ -169,7 +170,7 @@ class ResponsesSocket:
                 response_id = (event.get("response") or {}).get("id")
                 if response_id:
                     self.ids.append(response_id)
-            elif kind == "response.completed":
+            elif kind in ("response.completed", "response.incomplete"):
                 output = (event.get("response") or {}).get("output") or []
             await self.send(data)
         if response_id and output is not None:
@@ -201,7 +202,7 @@ class ResponsesSocket:
             if kind == "response.created":
                 response_id = event["response"]["id"]
                 self.ids.append(response_id)
-            elif kind == "response.completed":
+            elif kind in ("response.completed", "response.incomplete"):
                 output = event["response"].get("output") or []
             await self.send(data)
         if response_id and output is not None:
@@ -240,6 +241,7 @@ async def serve(websocket, harness: str, relay: Optional[Relay] = None) -> None:
         await websocket.close(code=1008)
 
     reader = asyncio.create_task(read())
+    task: asyncio.Task[Any] | None = None
     try:
         while True:
             raw = queued.pop(0) if queued else await inbox.get()
@@ -271,6 +273,8 @@ async def serve(websocket, harness: str, relay: Optional[Relay] = None) -> None:
                 done, _ = await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
                 if getter not in done:
                     getter.cancel()
+                    with contextlib.suppress(BaseException):
+                        await getter
                     break
                 incoming = getter.result()
                 if incoming is None:
@@ -292,15 +296,20 @@ async def serve(websocket, harness: str, relay: Optional[Relay] = None) -> None:
                     await socket.send(interrupt_reply("response.interrupt.failed", wanted))
                     continue
                 task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError):
                     await task
-                except asyncio.CancelledError:
-                    pass
                 await socket.send(interrupt_reply("response.interrupt.accepted", wanted))
                 await socket.send(json.dumps({"type": "response.incomplete", "response": {
                     "id": wanted, "object": "response", "status": "incomplete",
                     "incomplete_details": {"reason": "interrupted"}, "output": []}}))
             if not task.cancelled():
                 await task
+            task = None
     finally:
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
         reader.cancel()
+        with contextlib.suppress(BaseException):
+            await reader

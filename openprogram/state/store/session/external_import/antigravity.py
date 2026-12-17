@@ -409,11 +409,22 @@ def _fold(turns: list[Turn], subagents: list[Conversation]) -> None:
                                       timestamp=began))
 
 
+_MARKDOWN_ARTIFACT_EXTS = {".md", ".markdown", ".mdx"}
+_HTML_ARTIFACT_EXTS = {".html", ".htm"}
+_BINARY_ARTIFACT_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp",
+    ".pdf", ".zip", ".tar", ".gz", ".mp4", ".mov", ".webm", ".mp3", ".wav",
+}
+
+
 def _artifacts(folder: Path, turns: list[Turn]) -> None:
     """Each document Antigravity wrote for the person, as it reads now, after the last call
     that wrote it."""
     for meta in sorted(folder.glob("*.metadata.json")):
         path = meta.with_name(meta.name[: -len(".metadata.json")])
+        suffix = path.suffix.lower()
+        if suffix in _BINARY_ARTIFACT_EXTS:
+            continue
         try:
             if not path.is_file() or path.stat().st_size > ARTIFACT_BYTES:
                 continue
@@ -432,7 +443,14 @@ def _artifacts(folder: Path, turns: list[Turn]) -> None:
         if last is None:
             continue
         turn, k = last
-        turn.blocks.insert(k + 1, {"type": "text", "text": f"**{path.name}**\n\n{text}"})
+        if suffix in _MARKDOWN_ARTIFACT_EXTS:
+            body = f"**{path.name}**\n\n{text}"
+        else:
+            longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+            fence = "`" * max(3, longest + 1)
+            lang = "visual" if suffix in _HTML_ARTIFACT_EXTS else re.sub(r"[^a-z0-9_+-]", "", suffix.lstrip("."))
+            body = f"**{path.name}**\n\n{fence}{lang}\n{text}\n{fence}"
+        turn.blocks.insert(k + 1, {"type": "text", "text": body})
 
 
 def parse(conversation: Conversation) -> ExternalSession:

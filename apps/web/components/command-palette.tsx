@@ -53,6 +53,7 @@ import { listSessionProjects } from "@/lib/projects/list-projects";
 import { formatRelativeTime } from "@/lib/format-utils/format";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
+import { parseSessionLink } from "@/lib/session-link";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import {
   COMMAND_PALETTE_OPEN_EVENT,
@@ -80,7 +81,7 @@ interface ServerSearchHit {
   updated_at?: number;
   timestamp?: number;
   channel?: string | null;
-  match_kind?: "title" | "message";
+  match_kind?: "title" | "message" | "link";
 }
 
 interface PaletteProject {
@@ -284,6 +285,8 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
     [enrichedConversations, search],
   );
 
+  const parsedLink = useMemo(() => parseSessionLink(trimmedSearch), [trimmedSearch]);
+
   const allExtraServerHits = useMemo(() => {
     if (
       trimmedSearch.length < 2 ||
@@ -293,10 +296,22 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       return [];
     }
     const localIds = new Set(allMatchedSessions.map((s) => s.id));
-    return serverSearch.results.filter(
-      (h) => h.session_id && (!localIds.has(h.session_id) || h.match_kind === "message"),
-    );
-  }, [trimmedSearch, serverSearch, allMatchedSessions]);
+    return serverSearch.results
+      .filter((h) => {
+        if (!h.session_id) return false;
+        if (!localIds.has(h.session_id)) return true;
+        if (h.match_kind === "message") return true;
+        if (h.match_kind === "link" && h.message_id) {
+          const handledLocally =
+            Boolean(parsedLink?.explicitLink) &&
+            parsedLink?.sessionId === h.session_id &&
+            parsedLink?.messageId === h.message_id;
+          return !handledLocally;
+        }
+        return false;
+      })
+      .sort((a, b) => (a.match_kind === "link" ? 0 : 1) - (b.match_kind === "link" ? 0 : 1));
+  }, [trimmedSearch, serverSearch, allMatchedSessions, parsedLink]);
 
   const allMatchedProjects = useMemo(
     () =>
@@ -495,8 +510,8 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           onKeyDown={handleInputKeyDown}
           aria-label={text("Search", "搜索")}
           placeholder={text(
-            "Search sessions, projects, programs, or pages…",
-            "搜索会话、项目、程序或页面…",
+            "Search sessions, paste a link, projects, programs, or pages…",
+            "搜索会话、粘贴链接、项目、程序或页面…",
           )}
         />
 
@@ -562,11 +577,19 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                 const statusWord = statusLabel(tone);
                 const projectLabel = visibleProjectLabel(conv.id, conv.project);
                 const harnessLabel = agentName(conv.harness);
+                const revealMsgId =
+                  parsedLink?.explicitLink && parsedLink.messageId && conv.id === parsedLink.sessionId
+                    ? parsedLink.messageId
+                    : undefined;
                 return (
                   <CommandItem
                     key={conv.id}
                     value={`session:${conv.id}`}
-                    onSelect={() => run(() => openSession(conv.id))}
+                    onSelect={() =>
+                      run(() =>
+                        revealMsgId ? openSessionAtMessage(conv.id, revealMsgId) : openSession(conv.id),
+                      )
+                    }
                   >
                     {conv.channel ? (
                       <ChannelLogo channel={conv.channel} size={16} />
@@ -593,6 +616,9 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
                         ) : null}
                         {harnessLabel ? (
                           <span className={MENU_TAG}>{harnessLabel}</span>
+                        ) : null}
+                        {conv.archived ? (
+                          <span className={MENU_TAG}>{text("Archived", "已归档")}</span>
                         ) : null}
                       </span>
                       {trimmedSearch && conv.preview ? (

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from .prompt_checkpoints import PromptCheckpoints, writers_after
+from .store import text_lines
 
 STATS_BUDGET_SECONDS = 3.0
 STATS_MAX_BYTES = 1024 * 1024
@@ -93,7 +94,7 @@ def _line_counts(current: dict, target: dict, path: str) -> tuple[int, int] | No
         data = Path(source).read_bytes()
         if b"\0" in data:
             return None
-        return data.decode("utf-8", errors="replace").splitlines()
+        return text_lines(data)
 
     try:
         now = read(current, path)

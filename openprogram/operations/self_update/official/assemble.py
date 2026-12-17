@@ -38,7 +38,7 @@ import shutil
 import threading
 
 from openprogram.host._platform import runtime_layout as paths
-from openprogram.host._platform.filesystem import replace_file, retry_sharing_violation
+from openprogram.host._platform.filesystem import filesystem_path, replace_file, retry_sharing_violation
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.operations.self_update.versions import pointer as pointers
 from openprogram.operations.self_update.versions import store as sealed
@@ -587,7 +587,7 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
     try:
         stale = []
         for entry in layer.entries:
-            destination = where(entry)
+            destination = Path(filesystem_path(where(entry)))
             if entry.symlink is not None:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.unlink(missing_ok=True)
@@ -608,14 +608,16 @@ def stage_shell(layout: Layout, update: Plan, transport: Transport) -> Path | No
             for entry in stale:
                 objects.place(store.path(entry.sha256), where(entry), entry.mode)
         for directory in layer.meta.get("directories") or []:
-            (target / objects.safe_path(directory)).mkdir(parents=True, exist_ok=True)
+            Path(filesystem_path(target / objects.safe_path(directory))).mkdir(parents=True, exist_ok=True)
         if app.system == "windows":
             # The uninstaller is written by the installer, not the build; the App keeps its own.
             for uninstaller in app.root.glob("Uninstall *.exe"):
                 dest_uninstaller = target / uninstaller.name
+                src_fs = filesystem_path(uninstaller)
+                dest_fs = filesystem_path(dest_uninstaller)
                 if not dest_uninstaller.exists():
-                    retry_sharing_violation(lambda src=uninstaller, dst=dest_uninstaller: shutil.copy2(src, dst))
-                    retry_sharing_violation(lambda dst=dest_uninstaller: os.chmod(dst, 0o755))
+                    retry_sharing_violation(lambda src=src_fs, dst=dest_fs: shutil.copy2(src, dst))
+                    retry_sharing_violation(lambda dst=dest_fs: os.chmod(dst, 0o755))
         shells.verify(target, app, layer.meta)
         final = shells.staged_target(app)
         remaining = remove_tree(final)

@@ -185,9 +185,11 @@
 <tr><th scope="row"><code translate="no">--motion-fast</code></th><td>120ms</td><td>悬停、按下、颜色和边框变化</td></tr>
 <tr><th scope="row"><code translate="no">--motion-medium</code></th><td>160ms</td><td>展开、淡入淡出、小幅移动</td></tr>
 <tr><th scope="row"><code translate="no">--motion-slow</code></th><td>240ms</td><td>面板、抽屉、大幅移动</td></tr>
+<tr><th scope="row"><code translate="no">--motion-disclosure-open</code></th><td>360ms</td><td>双轨道 WAAPI 披露抽屉、联动箭头与文案宽度过渡展开（<code translate="no">components/ui/disclosure-motion.tsx</code>）</td></tr>
+<tr><th scope="row"><code translate="no">--motion-disclosure-close</code></th><td>340ms</td><td>双轨道 WAAPI 披露抽屉收起（内层在 230ms 先行淡出，避免边框被硬裁切）</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">transition: opacity var(--motion-medium) var(--ease-standard)</code>。<code translate="no">--ease-standard</code> 是唯一缓动。多选一槽里的面有自己的滑动（见表面系统）。循环动画和弹簧曲线保持自己的时序。脚本等待过渡时，超时不短于所等档位。</p>
+<p class="note"><code translate="no">transition: opacity var(--motion-medium) var(--ease-standard)</code>。<code translate="no">--ease-standard</code> 是默认 CSS 缓动；<code translate="no">--ease-disclosure</code>（<code translate="no">cubic-bezier(0.22, 1, 0.36, 1)</code>）驱动 <code translate="no">MotionDrawer</code>、<code translate="no">MorphLabel</code> 以及同步旋转的披露箭头（<code translate="no">.op-disclosure-chev</code>）。多选一槽里的面有自己的滑动（见表面系统）。循环动画和弹簧曲线保持自己的时序。脚本等待过渡时，超时不短于所等档位。</p>
 
 <h2 id="shadows">阴影</h2>
 <table class="stack fixed">

@@ -31,6 +31,7 @@ const lineKey = (side: "old" | "new", line: number) => `${side}:${line}`;
 
 export function ReviewDiff({
   diff,
+  continued,
   op,
   onRevertHunk,
   staging,
@@ -44,6 +45,8 @@ export function ReviewDiff({
   onFixFinding,
 }: {
   diff: string;
+  /** The page begins inside a hunk of the page before it. */
+  continued?: boolean;
   op?: string;
   /** Resolves once the revert finished, whatever its outcome. */
   onRevertHunk?: (hunk: ReviewHunk) => Promise<void>;
@@ -62,7 +65,7 @@ export function ReviewDiff({
 }) {
   const { text } = useTranslation();
   const rows = useMemo(() => reviewRows(diff), [diff]);
-  const hunks = useMemo(() => reviewHunks(diff, op), [diff, op]);
+  const hunks = useMemo(() => reviewHunks(diff, op, continued), [diff, op, continued]);
   const [hovered, setHovered] = useState(-1);
   const [commenting, setCommenting] = useState(-1);
   const [draft, setDraft] = useState("");

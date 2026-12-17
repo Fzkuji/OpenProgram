@@ -316,3 +316,65 @@ def test_the_runner_reads_any_wav_as_16_khz_mono(tmp_path):
     # A tenth of a second, half the full scale, in one channel.
     assert len(samples) == 1600 and samples.dtype.name == "float32"
     assert abs(float(samples.mean()) - 0.5) < 1e-3
+
+
+def test_transcribe_normalizes_language_and_auto_omits_http_language_and_prompt(monkeypatch, no_local):
+    monkeypatch.setattr(voice, "_provider_key", lambda pid: f"{pid}-key")
+    sent = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"text": "hello"}
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(self, url, *, headers, data, files):
+            sent.append((url, dict(data)))
+            return Response()
+
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda *_a, **_k: FakeClient())
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="groq", language="zh")):
+        assert voice.transcribe(b"RIFF", language="auto")["text"] == "hello"
+        assert voice.transcribe(b"RIFF", language="EN")["text"] == "hello"
+        assert voice.transcribe(b"RIFF", language="zh-CN")["text"] == "hello"
+    assert sent[0] == (
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        {"model": "whisper-large-v3-turbo", "response_format": "json"},
+    )
+    assert sent[1][1] == {"model": "whisper-large-v3-turbo", "response_format": "json", "language": "en"}
+    assert sent[2][1] == {
+        "model": "whisper-large-v3-turbo",
+        "response_format": "json",
+        "language": "zh",
+        "prompt": voice._LANGUAGE_PROMPTS["zh"],
+    }
+
+
+def test_local_engine_auto_passes_auto_without_prompt(monkeypatch, tmp_path):
+    model = tmp_path / "ggml-m.bin"
+    model.write_bytes(b"x")
+    monkeypatch.setattr(voice, "local_cli", lambda: "/usr/bin/whisper-cli")
+    monkeypatch.setattr(voice, "local_model_path", lambda name: model)
+    seen = {}
+
+    def fake_run(argv, **_):
+        seen["argv"] = argv
+
+        class Done:
+            returncode = 0
+            stdout = "hello\n"
+            stderr = ""
+        return Done()
+
+    monkeypatch.setattr(voice.subprocess, "run", fake_run)
+    with patch("openprogram.state.user.config.read_config", return_value=_cfg(engine="local", language="zh")):
+        assert voice.transcribe(b"RIFF", language="auto")["text"] == "hello"
+    assert seen["argv"][seen["argv"].index("-l") + 1] == "auto"
+    assert "--prompt" not in seen["argv"]

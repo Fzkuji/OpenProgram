@@ -622,3 +622,73 @@ def test_gateway_outbound_sanitizes_tool_call_ids_across_all_protocols(client, p
     finally:
         if prev_codex is not None:
             register_api_provider(codex_api, prev_codex)
+
+
+def test_anthropic_disabled_thinking_and_signature_only_thinking_end(client, provider, monkeypatch) -> None:
+    from openprogram.models.gateway import messages as gw_messages
+    from openprogram.models.providers.settings import thinking_spec
+    from openprogram.models.providers.types import EventDone, EventThinkingEnd
+
+    monkeypatch.setattr(thinking_spec, "off_wire_value", lambda *_a, **_kw: "off")
+    provider.replies.append([("text", "ok")])
+    resp = client.post("/gateway/anthropic/v1/messages", json={
+        "model": REF,
+        "max_tokens": 100,
+        "thinking": {"type": "disabled"},
+        "output_config": {"effort": "high"},
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert resp.status_code == 200
+    assert provider.calls[0][1].reasoning == "off"
+
+    # Non-redacted ThinkingContent with signature and no preceding thinking_delta keeps signature.
+    model = provider.calls[0][0]  # unused; build direct scripted call
+    from openprogram.models.gateway import conversion
+    real_model = conversion.resolve_model(REF)
+
+    class _SigOnlyCall:
+        def __init__(self, m):
+            self.model = m
+
+        async def events(self):
+            thinking = ThinkingContent(thinking="", thinking_signature="sig-only")
+            partial = AssistantMessage(
+                content=[thinking], api=self.model.api, provider=self.model.provider,
+                model=self.model.id, stop_reason="stop", timestamp=0,
+            )
+            yield EventThinkingEnd(content_index=0, content="", partial=partial)
+            yield EventDone(reason="stop", message=partial)
+
+    import asyncio
+
+    async def _collect() -> bytes:
+        chunks = []
+        async for chunk in gw_messages.stream_events(_SigOnlyCall(real_model)):
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    events = _sse(asyncio.run(_collect()).decode("utf-8"))
+    sig_deltas = [p["delta"] for name, p in events if name == "content_block_delta" and p["delta"].get("type") == "signature_delta"]
+    assert len(sig_deltas) == 1 and sig_deltas[0]["signature"].startswith("opgw1.")
+    assert model is not None
+
+
+def test_chat_completions_tolerates_malformed_tool_calls_and_bool_max_tokens(client, provider) -> None:
+    provider.replies.append([("text", "ok")])
+    resp = client.post("/gateway/openai/v1/chat/completions", json={
+        "model": REF,
+        "max_tokens": True,
+        "messages": [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                "junk",
+                {"function": "bad"},
+                {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": '{"x": 1}'}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "done"},
+        ],
+    })
+    assert resp.status_code == 200
+    ctx, options = provider.calls[0]
+    assert options.max_tokens is None
+    assert len(ctx.messages[1].content) == 1 and ctx.messages[1].content[0].arguments == {"x": 1}

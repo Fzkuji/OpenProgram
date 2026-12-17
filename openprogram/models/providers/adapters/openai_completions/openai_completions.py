@@ -79,6 +79,8 @@ from ...streams.stream_idle import (
 from ...failures.errors import classify_error
 from ...streams.json_parse import parse_partial_json
 from ...streams.stream_retry import PROVIDER_STREAM_MAX_ATTEMPTS, stream_backoff_seconds
+from ...request_hygiene.sanitize_unicode import sanitize_surrogates
+from ...shared.simple_options import apply_on_payload
 from ...shared.transform_messages import (
     sanitize_tool_call_id as _sanitize_tool_call_id,
     transform_messages as _transform_messages,
@@ -187,7 +189,7 @@ def _replay_reasoning(entry: dict[str, Any], msg: AssistantMessage, model: Model
         field = blocks[0].reasoning_field
         if field not in _REASONING_FIELDS:
             field = "reasoning_content"
-        entry[field] = "\n".join(b.thinking for b in blocks)
+        entry[field] = "\n".join(sanitize_surrogates(b.thinking) for b in blocks)
     if _requires_reasoning_content(model):
         entry.setdefault("reasoning_content", "")
 
@@ -198,7 +200,7 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
 
     if context.system_prompt:
         role = "developer" if _uses_developer_role(model) else "system"
-        result.append({"role": role, "content": context.system_prompt})
+        result.append({"role": role, "content": sanitize_surrogates(context.system_prompt)})
 
     # Tool messages carry text only, so a run's images and audio follow it as
     # one user message, each kind only when the model accepts it.
@@ -217,13 +219,13 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
         if isinstance(msg, UserMessage):
             if isinstance(msg.content, str):
                 if msg.content.strip():
-                    result.append({"role": "user", "content": msg.content})
+                    result.append({"role": "user", "content": sanitize_surrogates(msg.content)})
             else:
                 content_blocks: list[dict[str, Any]] = []
                 for block in msg.content:
                     if isinstance(block, TextContent):
                         if block.text.strip():
-                            content_blocks.append({"type": "text", "text": block.text})
+                            content_blocks.append({"type": "text", "text": sanitize_surrogates(block.text)})
                     elif isinstance(block, ImageContent):
                         content_blocks.append({
                             "type": "image_url",
@@ -237,7 +239,7 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
         elif isinstance(msg, AssistantMessage):
             tool_calls = [c for c in msg.content if isinstance(c, ToolCall)]
             text_parts = [c for c in msg.content if isinstance(c, TextContent)]
-            text = " ".join(t.text for t in text_parts) if text_parts else None
+            text = " ".join(sanitize_surrogates(t.text) for t in text_parts) if text_parts else None
 
             if tool_calls:
                 tc_list = [
@@ -246,7 +248,7 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
                         "type": "function",
                         "function": {
                             "name": tc.name,
-                            "arguments": json.dumps(tc.arguments),
+                            "arguments": sanitize_surrogates(json.dumps(tc.arguments or {})),
                         },
                     }
                     for tc in tool_calls
@@ -254,14 +256,19 @@ def _build_messages(context: Context, model: Model) -> list[dict[str, Any]]:
                 entry: dict[str, Any] = {"role": "assistant", "tool_calls": tc_list}
                 if text:
                     entry["content"] = text
+                _replay_reasoning(entry, msg, model)
+                result.append(entry)
             else:
                 entry = {"role": "assistant", "content": text or ""}
-            _replay_reasoning(entry, msg, model)
-            result.append(entry)
+                _replay_reasoning(entry, msg, model)
+                if (text or "").strip() or any(
+                    str(entry.get(k) or "").strip() for k in _REASONING_FIELDS
+                ):
+                    result.append(entry)
 
         elif isinstance(msg, ToolResultMessage):
             content_text = " ".join(
-                b.text for b in msg.content if isinstance(b, TextContent)
+                sanitize_surrogates(b.text) for b in msg.content if isinstance(b, TextContent)
             )
             result.append({
                 "role": "tool",
@@ -437,7 +444,23 @@ async def stream_simple(
         else:
             params["max_tokens"] = opts.max_tokens
 
-    if opts.temperature is not None:
+    prov_low = str(getattr(model, "provider", None) or "").strip().lower()
+    url_low = str(configured_url or getattr(model, "base_url", None) or "").strip().lower()
+    is_openai_ep = prov_low == "openai" or "api.openai.com" in url_low
+
+    # Non-reasoning models reject the reasoning_effort parameter.
+    if opts.reasoning and getattr(model, "reasoning", False):
+        from openprogram.models.providers.settings.thinking_spec import translate_reasoning
+        effort = translate_reasoning(
+            model.provider or "openai", model.id, opts.reasoning)
+        if effort is not None:
+            params["reasoning_effort"] = effort
+
+    if opts.temperature is not None and not (
+        getattr(model, "reasoning", False)
+        and is_openai_ep
+        and params.get("reasoning_effort") != "none"
+    ):
         params["temperature"] = opts.temperature
     if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
         # xAI's chat API refuses any stop ("does not support parameter
@@ -476,14 +499,6 @@ async def stream_simple(
         if opts.get("parallel_tool_calls") is False:
             params["parallel_tool_calls"] = False
 
-    # Non-reasoning models reject the reasoning_effort parameter.
-    if opts.reasoning and getattr(model, "reasoning", False):
-        from openprogram.models.providers.settings.thinking_spec import translate_reasoning
-        effort = translate_reasoning(
-            model.provider or "openai", model.id, opts.reasoning)
-        if effort is not None:
-            params["reasoning_effort"] = effort
-
     # Per-request speed / priority tier ("priority" = the Fast mode,
     # "flex" = cheaper-slower). The Responses path already forwards
     # this; mirror it here so Chat Completions honours the same knob.
@@ -494,8 +509,6 @@ async def stream_simple(
     # Prompt-cache routing & extended retention for OpenAI / OpenRouter / vLLM / SGLang.
     import os as _os
 
-    prov_low = str(getattr(model, "provider", None) or "").strip().lower()
-    url_low = str(configured_url or getattr(model, "base_url", None) or "").strip().lower()
     raw_cache_ret = opts.get("cache_retention")
     if raw_cache_ret:
         eff_cache_ret = str(raw_cache_ret).strip().lower()
@@ -503,7 +516,6 @@ async def stream_simple(
         eff_cache_ret = "long"
     else:
         eff_cache_ret = "short"
-    is_openai_ep = prov_low == "openai" or "api.openai.com" in url_low
     if eff_cache_ret != "none" and (is_openai_ep or prov_low in {"openrouter", "vllm", "sglang"}):
         sess_key = opts.get("session_id")
         if not sess_key:
@@ -549,11 +561,7 @@ async def stream_simple(
     # The caller's last word on the body (the Anthropic adapter's hook too):
     # the gateway names a model's upstream at OpenRouter here
     if opts.get("on_payload"):
-        modified = opts["on_payload"](params, model)
-        if hasattr(modified, "__await__"):
-            modified = await modified
-        if modified is not None:
-            params = modified
+        params = await apply_on_payload(opts["on_payload"], params, model)
 
     from ...recording.capture import COMPLETIONS, capture_request
     capture_request(model, params, wire=COMPLETIONS)
@@ -568,6 +576,48 @@ async def stream_simple(
         # Set while the endpoint is unreachable and retries are spent: the
         # request waits for the network instead of failing the turn.
         network_wait: dict[str, float] | None = None
+        blocks_finalized = False
+
+        def _finalize_open_blocks():
+            nonlocal blocks_finalized
+            if blocks_finalized:
+                return []
+            blocks_finalized = True
+            end_events: list[AssistantMessageEvent] = []
+            if thinking_index >= 0 and text_index == -1:
+                end_events.append(EventThinkingEnd(
+                    type="thinking_end",
+                    content_index=thinking_index,
+                    content=content_blocks[thinking_index].thinking,
+                    partial=partial,
+                ))
+            if text_index >= 0:
+                end_events.append(EventTextEnd(
+                    type="text_end",
+                    content_index=text_index,
+                    content=content_blocks[text_index].text,
+                    partial=partial,
+                ))
+            for idx_key, idx in tool_indices.items():
+                raw = tool_arg_buffers.get(idx_key, "{}")
+                parsed = parse_partial_json(raw)
+                if not isinstance(parsed, dict):
+                    parsed = {}
+                tc = content_blocks[idx]
+                content_blocks[idx] = ToolCall(
+                    type="toolCall",
+                    id=tc.id,
+                    name=tc.name,
+                    arguments=parsed,
+                )
+                end_events.append(EventToolCallEnd(
+                    type="toolcall_end",
+                    content_index=idx,
+                    tool_call=content_blocks[idx],
+                    partial=partial.model_copy(update={"content": list(content_blocks)}),
+                ))
+            return end_events
+
         while True:
             try:
                 # Response headers or a chunk that never come end the
@@ -691,42 +741,9 @@ async def stream_simple(
                                     )
 
                         if chunk_finish_reason:
-                            # Finalize thinking
-                            if thinking_index >= 0 and text_index == -1:
-                                yield EventThinkingEnd(
-                                    type="thinking_end",
-                                    content_index=thinking_index,
-                                    content=content_blocks[thinking_index].thinking,
-                                    partial=partial,
-                                )
-
-                            # Finalize text block
-                            if text_index >= 0:
-                                yield EventTextEnd(
-                                    type="text_end",
-                                    content_index=text_index,
-                                    content=content_blocks[text_index].text,
-                                    partial=partial,
-                                )
-
-                            # Finalize tool calls
-                            for idx_key, idx in tool_indices.items():
-                                raw = tool_arg_buffers.get(idx_key, "{}")
-                                parsed = parse_partial_json(raw) or {}
-                                tc = content_blocks[idx]
-                                content_blocks[idx] = ToolCall(
-                                    type="toolCall",
-                                    id=tc.id,
-                                    name=tc.name,
-                                    arguments=parsed,
-                                )
-                                partial = partial.model_copy(update={"content": list(content_blocks)})
-                                yield EventToolCallEnd(
-                                    type="toolcall_end",
-                                    content_index=idx,
-                                    tool_call=content_blocks[idx],
-                                    partial=partial,
-                                )
+                            for ev in _finalize_open_blocks():
+                                partial = ev.partial
+                                yield ev
 
                             # finish_reason is the end of choices. Do not wait
                             # forever for [DONE] — that left Grok turns running
@@ -841,6 +858,7 @@ async def stream_simple(
                 thinking_index = -1
                 tool_indices = {}
                 tool_arg_buffers = {}
+                blocks_finalized = False
                 usage = Usage()
                 actual_tier = None
                 finish_reason = None
@@ -848,6 +866,10 @@ async def stream_simple(
                 partial = AssistantMessage.empty(model)
                 yield retry_event
                 await _sleep_unless_aborted(sleep_s, _user_cancelled)
+
+        for ev in _finalize_open_blocks():
+            partial = ev.partial
+            yield ev
 
         # Build final message
         stop_reason_map = {
@@ -871,8 +893,10 @@ async def stream_simple(
         if _user_cancelled():
             stop_reason = "aborted"
 
+        from ...catalog.models import calculate_cost
         usage.requested_service_tier = opts.get("service_tier")
         usage.service_tier = actual_tier
+        calculate_cost(model, usage)
         final = AssistantMessage(
             role="assistant",
             content=content_blocks,

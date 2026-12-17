@@ -864,7 +864,10 @@ function checkWindowsSwapScript() {
   const after = script.indexOf("if ($Swapped) {");
   assert.ok(swapped > 0 && swapped < rollback && rollback < after, "the rollback guards the renames alone");
   assert.ok(script.indexOf("DisplayVersion") > after, "the uninstall entry is written after the swap");
-  assert.match(script.slice(after), /try \{ if \(\$Marker\) \{ \[System\.IO\.File\]::WriteAllText\(\$Marker, \$Key\) \} \} catch \{ \}/);
+  assert.match(
+    script.slice(after),
+    /if \(\$Marker\) \{[\s\S]*Move-Item -LiteralPath \$MarkerTmp -Destination \$Marker -Force[\s\S]*\}/,
+  );
   assert.equal(script.slice(after).includes("-Destination $App"), false, "nothing after the swap moves the App");
   assert.match(script, /if \(Get-Process -Id \$AppPid -ErrorAction SilentlyContinue\) \{ exit 1 \}/);
   assert.match(script, /Test-Path -LiteralPath \$New/);
@@ -2638,6 +2641,77 @@ async function checkSeamlessAndIdleUpdates() {
     assert.equal(rateErr.status, "error");
     assert.equal(rateErr.errorKind, "rate-limited");
     rateLimitedSvc.dispose();
+
+    // 9. resumeAfterShellSwap preserves versionId and serializes with concurrent install().
+    let releaseSwapInstall;
+    const swapInstallGate = new Promise((resolve) => { releaseSwapInstall = resolve; });
+    const swapStatePath = path.join(root, "swap-resume.json");
+    const rel = releaseWith("1.1.0", ["OpenProgram-1.1.0-mac-arm64.dmg"]);
+    const relMeta = {
+      status: "available",
+      latestVersion: "1.1.0",
+      publishedAt: "2026-08-15T00:00:00Z",
+      htmlUrl: rel.release.html_url,
+      asset: { name: "OpenProgram-1.1.0-mac-arm64.dmg", size: 123, url: "https://example.com/dmg" },
+      channel: "updates",
+      sequence: 10,
+    };
+    const key = `1.1.0#${relMeta.sequence}`;
+    const seenApply = [];
+    const swapSvc = new DesktopUpdateService({
+      currentVersion: "1.0.0",
+      arch: "arm64",
+      platform: "darwin",
+      statePath: swapStatePath,
+      versionStore: true,
+      readPreparedUpdate: () => ({ version: "1.1.0", kind: "version", versionId: "20261216-abc" }),
+      shellSwap: {
+        id: "/Applications/OpenProgram.app@1.1.0",
+        isNewer: () => false,
+        staged: () => null,
+        takeActivation: () => key,
+      },
+      applyVersionUpdate: async (_channel, opts) => {
+        seenApply.push(opts);
+        await swapInstallGate;
+        return { ok: true, applied: true, result: { version: "20261216-abc" } };
+      },
+      prepareVersionUpdate: async () => ({ ok: true, prepared: true }),
+      relaunchApp: () => {},
+      onHotSwitch: async () => {},
+      fetchImpl: githubStandIn(rel).fetchImpl,
+      chooseSavePath: async () => null,
+      openPath: async () => "",
+    });
+    swapSvc.persisted.release = relMeta;
+    const swapPromise = swapSvc.resumeAfterShellSwap();
+    const inFlightPromise = swapSvc.installPromise;
+    assert.ok(inFlightPromise, "resumeAfterShellSwap tracks installPromise while installing");
+    const concurrentPromise = swapSvc.install();
+    releaseSwapInstall();
+    await Promise.all([swapPromise, concurrentPromise]);
+    assert.equal(seenApply.length, 1, "concurrent install() reuses in-flight swap without double-applying");
+    assert.equal(seenApply[0].versionId, "20261216-abc");
+    swapSvc.dispose();
+
+    // 10. Download bridge strips decoded content-encoding content-length and streams full decoded body.
+    const { startUpdateDownloadBridge } = require("../../main/self-update/download-bridge");
+    const bridge = await startUpdateDownloadBridge({
+      allowLocal: true,
+      fetchImpl: async () => new Response("hello world", {
+        status: 200,
+        headers: { "content-length": "5", "content-encoding": "gzip", "content-type": "application/json" },
+      }),
+    });
+    try {
+      const bridgeRes = await fetch(`${bridge.url}/latest.json`, {
+        headers: { authorization: `Bearer ${bridge.token}` },
+      });
+      assert.equal(bridgeRes.status, 200);
+      assert.equal(await bridgeRes.text(), "hello world");
+    } finally {
+      await bridge.close();
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

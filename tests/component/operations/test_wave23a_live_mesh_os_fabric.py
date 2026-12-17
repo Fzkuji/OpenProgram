@@ -23,6 +23,7 @@ from openprogram.models.auth.tenant_resolver import (
     reset_tenant_resolver_state,
     select_tenant_deployment,
 )
+from openprogram.operations.mesh import remote_ops
 from openprogram.operations.mesh.continuity import MeshContinuityHub, reset_mesh_continuity_hub
 from openprogram.operations.mesh.coordinator import MeshCoordinator, reset_mesh_coordinator
 from openprogram.operations.mesh.llm_mesh_bridge import (
@@ -35,6 +36,7 @@ from openprogram.operations.mesh.relay_tunnel import MeshRelayBroker, reset_mesh
 from openprogram.operations.mesh.remote_ops import handoff_session
 from openprogram.operations.mesh.telemetry import NodeTelemetrySnapshot, publish_local_telemetry
 from openprogram.programs.tools.files import (
+    apply_patch as file_apply_patch,
     edit as file_edit,
     glob as file_glob,
     grep as file_grep,
@@ -54,7 +56,9 @@ from openprogram.state.provider_pools import (
     reset_tenant_provider_pool_store,
 )
 from openprogram.state.secrets.vault import get_secret_vault, reset_secret_vault
+from openprogram.state.store import SessionNodeWriter, _current_turn_id, _store
 from openprogram.state.store.session.session_store import SessionStore
+from openprogram.state.store.snapshot.checkpoint import CheckpointStore
 
 
 def _auth_state(port: int = 18100) -> OwnerAuthState:
@@ -501,30 +505,30 @@ def test_wave23a_live_e2ee_nat_relay_rpc_bootstrap_and_sync(tmp_path: Path):
         ss_b.close()
 
 
-def test_wave23a_native_mesh_uri_file_tools(tmp_path: Path):
+class _SyncTestClientTransport(httpx.BaseTransport):
+    """Carries a backend's requests into a paired node's in-memory app."""
+
+    def __init__(self, tc: TestClient) -> None:
+        self._tc = tc
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        resp = self._tc.request(
+            request.method,
+            request.url.raw_path.decode("ascii"),
+            content=request.content,
+            headers=dict(request.headers),
+        )
+        return httpx.Response(status_code=resp.status_code, headers=resp.headers, content=resp.content)
+
+
+@pytest.fixture
+def mesh_files(tmp_path: Path):
+    """The file tools bound to a paired node: the project's ``mesh://`` root and its folder over there."""
     st_a, st_b, _coord_a, _coord_b, _app_a, app_b = _pair_nodes(tmp_path)
     nid_b = st_b.get_identity().node_id
     repo_b = tmp_path / "repo_b_files"
     repo_b.mkdir()
-    (repo_b / "src").mkdir()
-    (repo_b / "src" / "main.py").write_text("VALUE = 1\n# needle marker\n", encoding="utf-8")
-    (repo_b / "README.md").write_text("# Remote Repo\n", encoding="utf-8")
     pid = _reg_proj(st_b, "remote_repo", repo_b, repo_fp="fp_files_1")
-
-    class _SyncTestClientTransport(httpx.BaseTransport):
-        def __init__(self, tc: TestClient) -> None:
-            self._tc = tc
-
-        def handle_request(self, request: httpx.Request) -> httpx.Response:
-            resp = self._tc.request(
-                request.method,
-                request.url.raw_path.decode("ascii"),
-                content=request.content,
-                headers=dict(request.headers),
-            )
-            return httpx.Response(status_code=resp.status_code, headers=resp.headers, content=resp.content)
-
-    # Bind in-memory sync TestClient transport into mesh:// URI backend factory for isolated multi-node test
     with TestClient(app_b, base_url="http://127.0.0.1:18200") as tc_b:
         transport_b = _SyncTestClientTransport(tc_b)
         set_mesh_backend_factory(
@@ -537,46 +541,149 @@ def test_wave23a_native_mesh_uri_file_tools(tmp_path: Path):
                 transport=transport_b,
             )
         )
+        yield f"mesh://{nid_b}/{pid}", repo_b
 
-        main_uri = f"mesh://{nid_b}/{pid}/src/main.py"
-        root_uri = f"mesh://{nid_b}/{pid}"
 
-        def _call_tool(tool: Any, **kwargs: Any) -> str:
-            if hasattr(tool, "execute") and callable(tool.execute):
-                res = asyncio.run(tool.execute("tc_wave23a", kwargs, None, None))
-                return "".join(str(getattr(c, "text", "") or "") for c in (getattr(res, "content", None) or ()))
-            return str(tool(**kwargs))
+def _call_tool(tool: Any, **kwargs: Any) -> str:
+    if hasattr(tool, "execute") and callable(tool.execute):
+        res = asyncio.run(tool.execute("tc_wave23a", kwargs, None, None))
+        return "".join(str(getattr(c, "text", "") or "") for c in (getattr(res, "content", None) or ()))
+    return str(tool(**kwargs))
 
-        # Read-before-edit gate: edit before reading must be refused
-        stale_err = _call_tool(file_edit.edit, file_path=main_uri, old_string="VALUE = 1", new_string="VALUE = 2")
-        assert "read" in stale_err.lower()
 
-        # Read -> Edit -> Read round-trip succeeds seamlessly via mesh:// URI
-        read_out = _call_tool(file_read.execute, file_path=main_uri)
-        assert "VALUE = 1" in read_out
-        edit_out = _call_tool(file_edit.edit, file_path=main_uri, old_string="VALUE = 1", new_string="VALUE = 42")
-        assert edit_out.startswith("Edited ")
-        assert (repo_b / "src" / "main.py").read_text(encoding="utf-8") == "VALUE = 42\n# needle marker\n"
+def test_wave23a_native_mesh_uri_file_tools(mesh_files):
+    root_uri, repo_b = mesh_files
+    (repo_b / "src").mkdir()
+    (repo_b / "src" / "main.py").write_text("VALUE = 1\n# needle marker\n", encoding="utf-8")
+    (repo_b / "README.md").write_text("# Remote Repo\n", encoding="utf-8")
+    main_uri = f"{root_uri}/src/main.py"
 
-        # Write new file via mesh:// URI
-        new_uri = f"mesh://{nid_b}/{pid}/src/new_module.py"
-        write_out = _call_tool(file_write.execute, file_path=new_uri, content="def ping():\n    return 'pong'\n")
-        assert write_out.startswith("Wrote ")
-        assert (repo_b / "src" / "new_module.py").exists()
+    # Read-before-edit gate: edit before reading must be refused
+    stale_err = _call_tool(file_edit.edit, file_path=main_uri, old_string="VALUE = 1", new_string="VALUE = 2")
+    assert "read" in stale_err.lower()
 
-        # List, Glob, and Grep work directly over mesh:// URIs
-        ls_out = _call_tool(file_list.list_dir, path=f"mesh://{nid_b}/{pid}/src")
-        assert "main.py" in ls_out and "new_module.py" in ls_out
+    # Read -> Edit -> Read round-trip succeeds seamlessly via mesh:// URI
+    read_out = _call_tool(file_read.execute, file_path=main_uri)
+    assert "VALUE = 1" in read_out
+    edit_out = _call_tool(file_edit.edit, file_path=main_uri, old_string="VALUE = 1", new_string="VALUE = 42")
+    assert edit_out.startswith("Edited ")
+    assert (repo_b / "src" / "main.py").read_text(encoding="utf-8") == "VALUE = 42\n# needle marker\n"
 
-        glob_out = _call_tool(file_glob.glob_tool, pattern="**/*.py", path=root_uri)
-        assert main_uri in glob_out and new_uri in glob_out
+    # Write new file via mesh:// URI
+    new_uri = f"{root_uri}/src/new_module.py"
+    write_out = _call_tool(file_write.execute, file_path=new_uri, content="def ping():\n    return 'pong'\n")
+    assert write_out.startswith("Wrote ")
+    assert (repo_b / "src" / "new_module.py").exists()
 
-        grep_out = _call_tool(file_grep.grep, pattern="needle", path=root_uri, output_mode="content")
-        assert f"{main_uri}:2:# needle marker" in grep_out
+    # List, Glob, and Grep work directly over mesh:// URIs
+    ls_out = _call_tool(file_list.list_dir, path=f"{root_uri}/src")
+    assert "main.py" in ls_out and "new_module.py" in ls_out
 
-        # Path traversal over mesh:// URI is strictly blocked
-        trav = _call_tool(file_read.execute, file_path=f"mesh://{nid_b}/{pid}/../secrets.txt")
-        assert trav.startswith("Error")
+    glob_out = _call_tool(file_glob.glob_tool, pattern="**/*.py", path=root_uri)
+    assert main_uri in glob_out and new_uri in glob_out
+
+    grep_out = _call_tool(file_grep.grep, pattern="needle", path=root_uri, output_mode="content")
+    assert f"{main_uri}:2:# needle marker" in grep_out
+
+    # Path traversal over mesh:// URI is strictly blocked
+    trav = _call_tool(file_read.execute, file_path=f"{root_uri}/../secrets.txt")
+    assert trav.startswith("Error")
+
+
+def _patch(*lines: str) -> str:
+    return "\n".join(["*** Begin Patch", *lines, "*** End Patch"])
+
+
+def _texts(folder: Path) -> dict[str, str]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+        for path in folder.rglob("*") if path.is_file()
+    }
+
+
+def test_wave23a_one_patch_adds_updates_and_deletes_files_on_the_paired_computer(mesh_files):
+    root_uri, repo_b = mesh_files
+    before = {"main.py": "a = 1\nb = 2\n", "old.py": "old\n"}
+    for name, content in before.items():
+        (repo_b / name).write_text(content, encoding="utf-8", newline="\n")
+    patch = _patch(
+        f"*** Add File: {root_uri}/src/new.py", "+x = 1",
+        f"*** Update File: {root_uri}/main.py", "@@", " a = 1", "-b = 2", "+b = 20",
+        f"*** Delete File: {root_uri}/old.py",
+    )
+
+    # Nothing changes over there until the files it changes have been read.
+    refused = _call_tool(file_apply_patch.execute, patch=patch)
+    assert refused.startswith("Error: read ") and _texts(repo_b) == before
+
+    for name in before:
+        _call_tool(file_read.execute, file_path=f"{root_uri}/{name}")
+    assert _call_tool(file_apply_patch.execute, patch=patch).splitlines() == [
+        f"Added {root_uri}/src/new.py",
+        f"Updated {root_uri}/main.py",
+        f"Deleted {root_uri}/old.py",
+    ]
+    assert _texts(repo_b) == {"src/new.py": "x = 1\n", "main.py": "a = 1\nb = 20\n"}
+
+
+def test_wave23a_a_patch_over_the_peers_write_limit_changes_nothing(mesh_files, monkeypatch):
+    """The tool checks the limit the receiving computer enforces, before the first file is written."""
+    root_uri, repo_b = mesh_files
+    monkeypatch.setattr(remote_ops, "_MAX_WRITE_BYTES", 64)
+
+    at_limit = _patch(f"*** Add File: {root_uri}/fits.txt", "+" + "x" * 63)
+    assert _call_tool(file_apply_patch.execute, patch=at_limit) == f"Added {root_uri}/fits.txt"
+    assert (repo_b / "fits.txt").stat().st_size == 64
+
+    too_long = _patch(
+        f"*** Add File: {root_uri}/small.txt", "+small",
+        f"*** Add File: {root_uri}/long.txt", "+" + "x" * 64,
+        f"*** Update File: {root_uri}/fits.txt", "@@", "-" + "x" * 63, "+" + "y" * 64,
+    )
+    assert _call_tool(file_apply_patch.execute, patch=too_long).splitlines() == [
+        f"Error: {root_uri}/long.txt exceeds max write size 64 bytes",
+        f"Error: {root_uri}/fits.txt exceeds max write size 64 bytes",
+    ]
+    assert _texts(repo_b) == {"fits.txt": "x" * 63 + "\n"}
+
+
+def test_wave23a_a_patch_that_fails_halfway_leaves_no_change_to_undo(mesh_files, tmp_path, monkeypatch):
+    root_uri, repo_b = mesh_files
+    before = {"main.py": "a = 1\n", "old.py": "old\n"}
+    for name, content in before.items():
+        (repo_b / name).write_text(content, encoding="utf-8", newline="\n")
+        _call_tool(file_read.execute, file_path=f"{root_uri}/{name}")
+    write_file = MeshExecutionBackend.write_file
+
+    def _loses_the_peer(self, rel_path: str, content: str, **kwargs: Any) -> dict[str, Any]:
+        if rel_path == "last.py":
+            raise ConnectionError("peer went away")
+        return write_file(self, rel_path, content, **kwargs)
+
+    monkeypatch.setattr(MeshExecutionBackend, "write_file", _loses_the_peer)
+    sessions = SessionStore(root_path=tmp_path / "sessions")
+    sessions._open("s1", create_if_missing=True)
+    bound = _store.set(SessionNodeWriter(sessions, "s1")), _current_turn_id.set("turn")
+    try:
+        result = _call_tool(file_apply_patch.execute, patch=_patch(
+            f"*** Update File: {root_uri}/main.py", "@@", "-a = 1", "+a = 2",
+            f"*** Delete File: {root_uri}/old.py",
+            f"*** Add File: {root_uri}/first.py", "+first",
+            f"*** Add File: {root_uri}/last.py", "+last",
+        ))
+    finally:
+        _store.reset(bound[0])
+        _current_turn_id.reset(bound[1])
+
+    assert result == "Error: mesh patch failed and rolled back cleanly: peer went away"
+    assert _texts(repo_b) == before
+    # What the turn recorded agrees: a change still listed would block its Undo.
+    journal = {row["path"].rsplit("/", 1)[-1]: row
+               for row in CheckpointStore(sessions._session_dir("s1")).list_file_history("turn")}
+    assert set(journal) == {"main.py", "old.py", "first.py", "last.py"}
+    for name, row in journal.items():
+        assert (row["before"]["kind"], row["before"].get("digest")) == (
+            row["after"]["kind"], row["after"].get("digest")), name
 
 
 def test_wave23a_persistent_replicated_continuity_hub(tmp_path: Path):

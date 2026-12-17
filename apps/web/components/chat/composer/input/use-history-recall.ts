@@ -79,7 +79,11 @@ export function useHistoryRecall(
   current.current = { owner, input };
   const caretFrame = useRef<number | null>(null);
   useEffect(() => {
-    setRecall({ owner, index: -1, draft: "", value: "" });
+    setRecall((prev) =>
+      prev.index === -1 && prev.draft === "" && prev.value === ""
+        ? prev
+        : { owner, index: -1, draft: "", value: "" },
+    );
     return () => {
       if (caretFrame.current !== null) cancelAnimationFrame(caretFrame.current);
     };

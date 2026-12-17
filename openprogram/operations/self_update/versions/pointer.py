@@ -153,7 +153,7 @@ def read_or_recover(layout: Layout) -> Pointer:
     try:
         return read(layout)
     except PointerError:
-        previous = parse(layout.previous_pointer.read_text(encoding="ascii"))
+        previous = parse(str(_retrying(lambda: layout.previous_pointer.read_text(encoding="ascii"))))
     _write_new(layout, previous)
     return read(layout)
 
@@ -267,7 +267,7 @@ def compare_and_set(layout: Layout, expected_generation: int, *, writer: str, en
         # Ending probation is not a move: restoring ``current.prev`` afterwards
         # must not bring back an expired probation and read as a failed switch.
         kept = render(replace(following, generation=present.generation)).encode("ascii") if ending_probation \
-            else layout.pointer.read_bytes()
+            else _retrying(lambda: layout.pointer.read_bytes())
         _write_durably(layout.previous_pointer, kept)
         _write_durably(layout.pointer, data.encode("ascii"))
     finally:

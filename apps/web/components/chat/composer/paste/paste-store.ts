@@ -146,6 +146,12 @@ class PasteStore {
     return undefined;
   }
 
+  /** Number of stored paste entries (hydrates lazily on first read). */
+  get size(): number {
+    this.ensureHydrated();
+    return this.map.size;
+  }
+
   /** Ordered by id so the chip row is stable. */
   list(): PastedEntry[] {
     this.ensureHydrated();

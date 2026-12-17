@@ -298,13 +298,13 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           className="chat-messages"
           style={{ minWidth: 0, minHeight: "100%" }}
         >
-          <SelectionQuote key={sessionId} sessionId={sessionId} />
+          <SelectionQuote key={`quote-${sessionId}`} sessionId={sessionId} />
           <BranchedFromBanner sessionId={sessionId} />
           <AgentBranchBanner sessionId={sessionId} />
           <WorktreeBranchMarker sessionId={sessionId} />
           {ids.length > 0 ? (
             <MessageRail
-              key={sessionId ?? tabId}
+              key={`rail-${sessionId ?? tabId}`}
               sessionId={sessionId}
               areaRef={areaRef}
               containerRef={columnRef}
@@ -346,7 +346,7 @@ export const PeerSessionPane = memo(function PeerSessionPane({
           ) : showPending ? (
             botView ? <BotTyping /> : <PendingReplyIndicator timestamp={runStartedAt} />
           ) : null}
-          <DecisionOutputs key={sessionId} sessionId={sessionId} placed={placedDecisions} />
+          <DecisionOutputs key={`decisions-${sessionId}`} sessionId={sessionId} placed={placedDecisions} />
           <SystemAccessWaits key={`sys-${sessionId}`} sessionId={sessionId} />
         </div>
       </div>

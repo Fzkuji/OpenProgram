@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import io
 import json
 import logging
 import os
@@ -88,6 +89,12 @@ def _has_nul(path: Path) -> bool:
         return b"\0" in handle.read(8192)
 
 
+def text_lines(content: bytes) -> list[str]:
+    """A file's lines as a diff shows them, each with its end: a change of
+    line ends is a change of those lines. Only a newline ends a line."""
+    return list(io.StringIO(content.decode("utf-8", errors="replace")))
+
+
 def _line_stats(before: Path | None, after: Path | None) -> tuple[dict, str]:
     paths = [path for path in (before, after) if path is not None]
     if any(path.stat().st_size > _STATS_MAX_BYTES for path in paths):
@@ -99,8 +106,8 @@ def _line_stats(before: Path | None, after: Path | None) -> tuple[dict, str]:
     raw_after = after.read_bytes() if after is not None else b""
     if b"\0" in raw_before or b"\0" in raw_after:
         return {"added": None, "removed": None, "binary": True}, "binary"
-    old = raw_before.decode("utf-8", errors="replace").splitlines()
-    new = raw_after.decode("utf-8", errors="replace").splitlines()
+    old = text_lines(raw_before)
+    new = text_lines(raw_after)
     added = 0
     removed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(

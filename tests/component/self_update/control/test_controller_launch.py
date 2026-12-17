@@ -107,6 +107,36 @@ def test_windows_creates_a_task_that_restarts_on_failure(tmp_path: Path, monkeyp
     assert [argv[1] for argv in seen] == ["/Create", "/Run"]
 
 
+def test_windows_task_definition_without_env_has_no_leading_ampersand_and_quotes_cmd(tmp_path: Path) -> None:
+    xml = launcher_windows._definition([r"C:\Program Files\OpenProgram\py.exe", "-m", "x"], {}, tmp_path / "out log.txt")
+
+    assert '<Arguments>/c ""C:\\Program Files\\OpenProgram\\py.exe"' in xml
+    assert "/c &amp;" not in xml
+
+
+def test_windows_controller_launch_falls_back_to_spawn_detached_when_schtasks_refuses(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    store = _store(tmp_path, controller_version="old-one")
+    seen: list[tuple] = []
+
+    monkeypatch.setattr(controller.sys, "platform", "win32")
+    monkeypatch.setattr(
+        controller,
+        "_adapter",
+        lambda: SimpleNamespace(
+            submit_controller=lambda *_a, **_kw: (_ for _ in ()).throw(controller.ControllerLaunchError("拒绝访问")),
+        ),
+    )
+    monkeypatch.setattr(controller, "spawn_detached", lambda argv, env, log: seen.append((argv, env, log)))
+
+    controller.launch_controller("su_launch", store=store)
+
+    assert len(seen) == 1
+    assert "su_launch" in seen[0][0]
+    assert seen[0][2] == store.root / "su_launch" / "supervisor.log"
+
+
 def test_subsystems_report_what_started() -> None:
     subsystems.clear()
     subsystems.record("scheduler", subsystems.RUNNING)
@@ -123,5 +153,28 @@ def test_a_subsystem_that_stopped_is_a_regression() -> None:
 
     reference = {"subsystems": {"scheduler": {"status": "running"}, "channel:x": {"status": "failed"}}}
     LiveHost.compare_subsystems(reference, {"scheduler": {"status": "running"}})
+    # Channel subsystems connect to external networks asynchronously and do not count as regressions.
+    LiveHost.compare_subsystems(
+        {"subsystems": {"scheduler": {"status": "running"}, "channel:wechat": {"status": "running"}}},
+        {"scheduler": {"status": "running"}, "channel:wechat": {"status": "failed"}},
+    )
     with pytest.raises(Failed):
         LiveHost.compare_subsystems(reference, {"scheduler": {"status": "failed"}})
+
+
+def test_windows_controller_env_script_escapes_percent_signs(tmp_path: Path, monkeypatch) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(launcher_windows.subprocess, "run",
+                        lambda argv, **_: seen.append(argv) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+
+    launcher_windows.submit_controller(
+        "ai.test",
+        ["C:\\py.exe", "-m", "x"],
+        {"PATH": "C:\\bin;%SystemRoot%\\System32"},
+        tmp_path / "supervisor.log",
+    )
+
+    env_script = (tmp_path / "controller-env.cmd").read_text(encoding="utf-8")
+    assert 'set "PATH=C:\\bin;%%SystemRoot%%\\System32"' in env_script
+    xml = (tmp_path / "controller-task.xml").read_text(encoding="utf-16")
+    assert "controller-env.cmd" in xml and "C:\\py.exe" in xml

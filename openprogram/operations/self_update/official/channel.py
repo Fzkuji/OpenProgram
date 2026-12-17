@@ -46,12 +46,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from urllib.parse import urlparse
 
-from openprogram.host._platform.filesystem import write_json_atomic
+from openprogram.host._platform.filesystem import retry_sharing_violation, write_json_atomic
 from openprogram.host._platform.runtime_layout import Layout
 
 from . import signing
@@ -385,10 +386,11 @@ class HttpTransport(Transport):
         from openprogram.operations.self_update.github_release import github
 
         protocols = "=http,https" if self.local else "=https"
+        revoke_flag = ["--ssl-revoke-best-effort"] if sys.platform == "win32" else []
         try:
             return subprocess.run(
-                ["curl", "--disable", "--proto", protocols, "--silent", "--show-error", "--connect-timeout", "8",
-                 "--speed-limit", "1024", "--speed-time", "60", *arguments],
+                ["curl", "--disable", "--proto", protocols, *revoke_flag, "--silent", "--show-error",
+                 "--connect-timeout", "8", "--speed-limit", "1024", "--speed-time", "60", *arguments],
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=github._curl_environment(),
             )
         except FileNotFoundError as exc:
@@ -431,7 +433,7 @@ class HttpTransport(Transport):
                         stream.write(chunk)
                         written += len(chunk)
                 if exceeded:
-                    target.unlink(missing_ok=True)
+                    retry_sharing_violation(lambda: target.unlink(missing_ok=True))
                     return status_text, b"", "response exceeded requested byte range"
                 return status_text, b"", ""
             collected = bytearray()
@@ -439,13 +441,15 @@ class HttpTransport(Transport):
                 if max_bytes is not None and len(collected) + len(chunk) > max_bytes:
                     return status_text, b"", "response exceeded size limit"
                 collected.extend(chunk)
+            if 200 <= response.status < 300 and response.length is not None and response.length > 0:
+                return "", b"", "connection truncated"
             detail = bytes(collected).decode("utf-8", "replace").strip() if not 200 <= response.status < 300 else ""
             return status_text, bytes(collected), detail
         except (OSError, http.client.HTTPException, TimeoutError) as exc:
             if target is not None and status_text == "206" and target.is_file() and target.stat().st_size > 0:
                 return status_text, b"", str(exc) or "connection interrupted"
             if target is not None:
-                target.unlink(missing_ok=True)
+                retry_sharing_violation(lambda: target.unlink(missing_ok=True))
             return status_text, b"", str(exc) or "bridge request failed"
         finally:
             connection.close()
@@ -536,7 +540,7 @@ class HttpTransport(Transport):
             chunks += 1
             remaining = size - received
             dest = target if received == 0 else piece
-            dest.unlink(missing_ok=True)
+            retry_sharing_violation(lambda p=dest: p.unlink(missing_ok=True))
             byte_range = f"{span.start + received}-{span.end - 1}"
             target_url = ""
             if self._bridge_url is not None:
@@ -553,11 +557,12 @@ class HttpTransport(Transport):
                 status = done.stdout.decode("ascii", "replace").strip()
                 err_text = done.stderr.decode("utf-8", "replace").strip()
             got = dest.stat().st_size if dest.is_file() else 0
-            if status == "206" and 0 < got <= remaining:
+            full_entity_from_start = status == "200" and received == 0 and span.start == 0
+            if (status == "206" or full_entity_from_start) and 0 < got <= remaining:
                 if dest != target:
                     with open(target, "ab") as out, open(piece, "rb") as src:
                         shutil.copyfileobj(src, out, 1 << 20)
-                    piece.unlink(missing_ok=True)
+                    retry_sharing_violation(lambda: piece.unlink(missing_ok=True))
                 received += got
                 failures = 0
                 if received == size:
@@ -567,7 +572,7 @@ class HttpTransport(Transport):
                 problem = err_text or "connection interrupted"
                 time.sleep(0.5)
                 continue
-            dest.unlink(missing_ok=True)
+            retry_sharing_violation(lambda p=dest: p.unlink(missing_ok=True))
             problem = (f"HTTP {status}" if status not in ("206", "") else err_text) or "it did not finish"
             if status in _REFRESH_URL_STATUSES:
                 # The CDN address expired or rotated behind a redirect: resolve GitHub's target again.
@@ -580,8 +585,8 @@ class HttpTransport(Transport):
             failures += 1
             if failures < self.ATTEMPTS:
                 time.sleep(min(failures, 2))
-        piece.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
+        retry_sharing_violation(lambda: piece.unlink(missing_ok=True))
+        retry_sharing_violation(lambda: target.unlink(missing_ok=True))
         raise ReleaseError(f"{pack} could not be downloaded: {problem}")
 
     def spans(

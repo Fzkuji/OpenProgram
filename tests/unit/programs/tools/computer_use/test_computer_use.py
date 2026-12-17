@@ -784,6 +784,15 @@ def test_a_stopped_recording_reports_its_file_and_transcript(monkeypatch, tmp_pa
     monkeypatch.setattr(voice, "transcribe", broken)
     assert window_answers._clip_text(_clip(0.3, tmp_path), transcribe=True).endswith("Not transcribed: No speech engine is set up.")
 
+    langs = []
+    monkeypatch.setattr(
+        voice, "transcribe",
+        lambda data, *, language=None: langs.append(language) or {"text": "hello", "engine": "local", "model": "m"},
+    )
+    assert "hello" in window_answers._clip_text(_clip(0.3, tmp_path), transcribe=True)
+    assert "hello" in window_answers._clip_text(_clip(0.3, tmp_path), transcribe=True, language="en")
+    assert langs == ["auto", "en"]
+
 
 def test_audio_actions_reach_the_backend_without_a_state_read(fake):
     computer = fake()
@@ -947,6 +956,59 @@ def test_windows_on_other_spaces_are_found_once_per_set_of_window_ids(monkeypatc
                  "kCGWindowBounds": {"Width": 300, "Height": 200}})
     assert computer._other_space_windows("root", []) == ["window 11"]
     assert sky.searches == [{11}, {11, 99}]
+
+
+def test_list_windows_and_show_window_report_other_space_vs_showing(monkeypatch):
+    computer = macos.MacComputer()
+    app = SimpleNamespace(
+        processIdentifier=lambda: 7,
+        localizedName=lambda: "Stickies",
+        isHidden=lambda: False,
+    )
+    win_showing = "note-showing"
+    win_other = "note-other-space"
+    attrs = {
+        ("root", "AXFocusedWindow"): win_showing,
+        ("root", "AXMainWindow"): win_showing,
+        (win_showing, "AXTitle"): "On Desktop",
+        (win_showing, "AXMinimized"): False,
+        (win_showing, "AXSubrole"): "AXStandardWindow",
+        (win_other, "AXTitle"): "Other Space",
+        (win_other, "AXMinimized"): False,
+        (win_other, "AXSubrole"): "AXStandardWindow",
+    }
+    onscreen_ids = {95343}
+
+    class _CgShow:
+        kCGWindowListOptionOnScreenOnly = kCGNullWindowID = 0
+
+        @staticmethod
+        def CGWindowListCopyWindowInfo(option, window):
+            return [{"kCGWindowNumber": wid, "kCGWindowOwnerPID": 7} for wid in onscreen_ids]
+
+    class _AxShow:
+        @staticmethod
+        def AXUIElementCreateApplication(pid):
+            return "root"
+
+    monkeypatch.setattr(mac_frameworks, "_unlocked", lambda: None)
+    monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, _AxShow, _CgShow, None))
+    monkeypatch.setattr(computer, "resolve_app", lambda query, launch=False: app)
+    monkeypatch.setattr(computer, "_await_answer", lambda a: None)
+    monkeypatch.setattr(computer, "_windows", lambda root: [win_showing, win_other])
+    monkeypatch.setattr(computer, "_attr", lambda elem, name: attrs.get((elem, name)))
+    monkeypatch.setattr(computer, "_frame", lambda elem: (8.0, 138.0, 300.0, 200.0))
+    monkeypatch.setattr(computer, "_ax_window_id", lambda elem: 95343 if elem == win_showing else 95344)
+
+    listed = computer.list_windows("Stickies")
+    assert '0: "On Desktop" window_id 95343' in listed
+    assert '[main, focused]' in listed
+    assert '1: "Other Space" window_id 95344, 300x200 at (8, 138) [on another Space]' in listed
+
+    assert str(computer._do_show_window(app, 7, None, {"window_id": 95343})) == "the window is already showing"
+    assert "on another Space and stays there" in str(
+        computer._do_show_window(app, 7, None, {"window_id": 95344})
+    )
 
 
 def test_a_step_reports_its_screen_point_for_the_agent_cursor(monkeypatch):

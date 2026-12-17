@@ -4,13 +4,45 @@
      fast    120ms  hover, press, colour and border changes
      medium  160ms  reveals, fades, small movements
      slow    240ms  panels, drawers, larger movements
+   Disclosure motion (components/ui/disclosure-motion.tsx) uses a slower
+   decelerating curve (--ease-disclosure) for dual-track WAAPI height +
+   inner glide/fade drawers and morphing toggle labels.
    Looping animations (spinners, pulses) and spring curves written as
    their own cubic-bezier keep their timing. */
 :root {
   --motion-fast: 120ms;
   --motion-medium: 160ms;
   --motion-slow: 240ms;
+  --motion-disclosure-open: 360ms;
+  --motion-disclosure-close: 340ms;
   --ease-standard: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-disclosure: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Shared dual-track WAAPI disclosure primitives (components/ui/disclosure-motion.tsx). */
+.op-motion-drawer {
+  overflow: hidden;
+  will-change: height;
+}
+.op-motion-drawer-inner {
+  display: flow-root;
+  transform-origin: top center;
+  will-change: opacity, transform;
+}
+.op-morph-label {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.op-morph-label-inner {
+  display: inline-block;
+  flex-shrink: 0;
+  width: max-content;
+  white-space: nowrap;
+}
+.op-disclosure-chev {
+  transition: transform var(--motion-disclosure-open) var(--ease-disclosure);
 }
 
 
@@ -33,5 +65,8 @@
 @media (prefers-reduced-motion: reduce) {
   [data-section-enter] {
     animation: none;
+  }
+  .op-disclosure-chev {
+    transition: none;
   }
 }

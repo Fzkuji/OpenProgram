@@ -167,11 +167,25 @@ function readGoalFromRuntime(sid: string | null): GoalState | null {
 
 export function useSessionGoal(sessionId: string | null): GoalState | null {
   const [snapshot, setSnapshot] = useState(() => ({ sessionId, goal: readGoalFromRuntime(sessionId) }));
-  useEffect(() => setSnapshot({ sessionId, goal: readGoalFromRuntime(sessionId) }), [sessionId]);
+  useEffect(() => {
+    const goal = readGoalFromRuntime(sessionId);
+    setSnapshot((prev) =>
+      (prev.sessionId === sessionId && prev.goal === goal) || (prev.goal === null && goal === null)
+        ? prev
+        : { sessionId, goal },
+    );
+  }, [sessionId]);
   useEffect(() => {
     const onGoalState = (event: Event) => {
       const detail = (event as CustomEvent).detail as { session_id?: string; goal?: GoalState | null } | undefined;
-      if (detail?.session_id === sessionId) setSnapshot({ sessionId, goal: detail.goal ?? null });
+      if (detail?.session_id === sessionId) {
+        const nextGoal = detail.goal ?? null;
+        setSnapshot((prev) =>
+          (prev.sessionId === sessionId && prev.goal === nextGoal) || (prev.goal === null && nextGoal === null)
+            ? prev
+            : { sessionId, goal: nextGoal },
+        );
+      }
     };
     const onWsMessage = (event: Event) => {
       const detail = (event as CustomEvent).detail as

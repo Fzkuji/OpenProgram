@@ -71,18 +71,33 @@
 </table>
 <dl class="pairs">
 <dt>Why Unstaged and Staged</dt><dd>One "Workspace" diff mixed two segments a reader treats differently: what is about to be committed and what is not. Two scopes give each its own action (Stage, Unstage) and keep Revert on the side it writes, the working file.</dd>
-<dt>Git chip</dt><dd>"N uncommitted files" opens Unstaged: the changes not yet in a commit or the index are the ones a person usually checks first.</dd>
-<dt>Snapshot</dt><dd>Each scope is a pinned snapshot (HEAD, index blobs, working file identity). Stage, Unstage and Revert run only against the snapshot on screen; a newer one refuses and the pane reloads.</dd>
+<dt>Git chip</dt><dd>"N uncommitted files" opens Unstaged: the changes not yet in a commit or the index are the ones a person usually checks first. Both cover the project's folder; <a href="../composer/git-folder-pills.html">the chip's menu</a> says how many files changed elsewhere in the repository.</dd>
+<dt>Snapshot</dt><dd>Each scope is a pinned snapshot (HEAD, index blobs, working file identity, the commit checked out in a changed submodule). Stage, Unstage and Revert run only against the snapshot on screen; a newer one refuses and the pane reloads.</dd>
 </dl>
+
+<h3 id="special-cases">Special cases</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Case</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Project inside a repository</th><td>When the project is a folder inside a larger Git repository, Unstaged and Staged show what changed in that folder, with paths counted from it. Changes elsewhere in the repository are left out.</td></tr>
+<tr><th scope="row">No commit yet</th><td>In a new repository Staged lists the files in the index as added, and Stage and Unstage work.</td></tr>
+<tr><th scope="row">Submodule</th><td>Listed like a file, with "Submodule" where a file has its diff. Stage takes the commit checked out in it.</td></tr>
+<tr><th scope="row">File on a paired computer</th><td>This turn and Branch list it as added, modified or deleted, with its line counts and its diff. Its blocks have no Revert, which writes files on this computer only.</td></tr>
+<tr><th scope="row">Last line without a newline</th><td>The diff says so under that line, as Git does. Its block can be staged, unstaged and reverted like any other, the newline included.</td></tr>
+<tr><th scope="row">CRLF line ends</th><td>Revert keeps the file's line ends, also where Git stores the file with LF. In This turn and Branch, a change of line ends alone is a change of those lines, and the card under the answer counts them.</td></tr>
+<tr><th scope="row">Cannot be listed</th><td>The reason stands where the files or the diff would be: the chat has no project folder on this computer, the project is not a Git repository, there are too many changes to show (over 10,000 files, or 16 MB of contents), or Git cannot read the repository. A listing that ran out of time says nothing and is read again.</td></tr>
+<tr><th scope="row">Opened again</th><td>A file clicked in the chat while the tab is open, or the same scope chosen again, lists the scope once more and shows that file, or the first one when none is named. A tab that is only brought back to the front stands where it was left. "No textual changes" is said only of a diff that has been read and is empty.</td></tr>
+</tbody>
+</table>
 
 <h2 id="staging">Stage and Unstage</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Block</th><td><code translate="no">git apply --cached</code> with that one block; Unstage adds <code translate="no">--reverse</code>. Git checks the block's context against the index, so a block the index no longer matches is a conflict and nothing changes.</td></tr>
-<tr><th scope="row">File</th><td><code translate="no">git add --all</code> or <code translate="no">git restore --staged</code>, with the old path of a rename too</td></tr>
-<tr><th scope="row">Only whole blocks</th><td>A block cut by a page edge or ending without a newline has no Stage; a new or deleted file stages as a file</td></tr>
-<tr><th scope="row">Where</th><td>Only for a local Git project. Not a Git repository, or a conversation in an SSH environment: no Stage buttons, the same places the Git chip is absent, because the index there is not the one the agent works on.</td></tr>
+<tr><th scope="row">Block</th><td><code translate="no">git apply --cached</code> with that one block; Unstage adds <code translate="no">--reverse</code>. The lines go in with the bytes the snapshot holds, not the text on screen, so CRLF that Git keeps, text that is not UTF-8 and a missing final newline stay as they are. Git checks the block's context against the index, so a block the index no longer matches is a conflict and nothing changes.</td></tr>
+<tr><th scope="row">File</th><td><code translate="no">git add --all</code> or <code translate="no">git reset</code> on exactly that name (<code translate="no">[id].tsx</code> is not a pattern), with the old path of a rename too. A copy goes without the file it was copied from.</td></tr>
+<tr><th scope="row">Only whole blocks</th><td>A block cut by a page edge has no Stage and no Revert. A new or deleted file stages as a file. So does a file Git converts when adding it (a clean filter such as Git LFS, another encoding): its blocks are refused.</td></tr>
+<tr><th scope="row">Where</th><td>Only for a local project in a Git repository. Not in a repository, or a conversation in an SSH environment: no Stage buttons, the same places the Git chip is absent, because the index there is not the one the agent works on.</td></tr>
 <tr><th scope="row">During a turn</th><td>Waits, like Revert</td></tr>
 <tr><th scope="row">After</th><td>The scope reloads and the Git chip refreshes</td></tr>
 </tbody>

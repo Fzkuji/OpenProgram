@@ -151,6 +151,10 @@ class LocalBackend(Backend):
                 proc.returncode, proc.stdout, proc.stderr, sandboxed=sandboxed,
             ):
                 rule = "network"
+            elif sandbox_error == "denied" and _sandbox.is_host_service_denial(
+                proc.returncode, proc.stdout, proc.stderr, sandboxed=sandboxed,
+            ):
+                rule = "host_services"
             elif sandbox_error == "denied":
                 hit = _sandbox.match_deny_read(
                     f"{command}\n{proc.stdout}\n{proc.stderr}",

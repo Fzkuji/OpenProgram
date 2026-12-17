@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -150,7 +151,9 @@ def classify(exc: BaseException) -> Outcome:
             reason = exc.reason
         else:
             reason, _ = classify_error(exc, error_text=getattr(exc, "error_text", "") or "")
-        if reason == ErrorReason.RATE_LIMIT and "overloaded" not in low:
+        if reason == ErrorReason.RATE_LIMIT:
+            if "overloaded" in low:
+                return Outcome("server", None, retry_after, text=text)
             return Outcome("rate_limit", None, retry_after, text=text)
         if reason == ErrorReason.AUTHENTICATION:
             return Outcome("auth", None, text=text)
@@ -485,10 +488,19 @@ class _TenantPoolRun:
 
             if resolved is None:
                 if not self.byok_only and not self.started and get_store().get(self.provider).credentials:
-                    async for event in _Run(
+                    from ..streams.event_stream import close_stream
+
+                    run_events = _Run(
                         self.provider, self.model, self.model_id, self.opts, self.attempt
-                    ).events():
-                        yield event
+                    ).events()
+                    run_exhausted = False
+                    try:
+                        async for event in run_events:
+                            yield event
+                        run_exhausted = True
+                    finally:
+                        if not run_exhausted:
+                            await close_stream(run_events)
                     return
                 if last_error_event is not None and last_exc is None:
                     yield last_error_event
@@ -564,50 +576,60 @@ class _TenantPoolRun:
             )
             shown = False
             failed_over = False
+            inner_stream = self.attempt(eff_opts)
+            inner_exhausted = False
             try:
-                async for event in self.attempt(eff_opts):
-                    kind = _kind_of(event)
-                    final = _final_of(event)
-                    if kind == "start":
-                        if self.started:
-                            continue
-                        self.started = True
-                    elif kind not in {"retry", "error"}:
-                        shown = True
-                    if kind == "error" and final is not None and not shown and not _cancelled(self.opts):
-                        outcome = _classify_stream_error_event(final)
-                        if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
-                            _record_tenant_failure(dep.deployment_id, outcome)
-                            self.tried.add(dep.deployment_id)
-                            last_error_event = event
-                            last_exc = None
-                            last_cred_label = cred.display_label()
-                            last_outcome = outcome
-                            failed_over = True
-                            break
-                    if final is not None:
-                        try:
-                            final.credential_id = sent_lease.credential_id
-                            final.billing_mode = resolved.billing_mode
-                            final.markup_bps = int(resolved.markup_bps)
-                        except (AttributeError, ValueError):
-                            pass
-                        if kind == "done":
-                            from ..failures.circuit_breaker import get_circuit_breaker
+                try:
+                    async for event in inner_stream:
+                        kind = _kind_of(event)
+                        final = _final_of(event)
+                        if kind == "start":
+                            if self.started:
+                                continue
+                            self.started = True
+                        elif kind not in {"retry", "error"}:
+                            shown = True
+                        if kind == "error" and final is not None and not shown and not _cancelled(self.opts):
+                            outcome = _classify_stream_error_event(final)
+                            if outcome.kind in {"rate_limit", "quota", "auth", "model", "server", "network"}:
+                                _record_tenant_failure(dep.deployment_id, outcome)
+                                self.tried.add(dep.deployment_id)
+                                last_error_event = event
+                                last_exc = None
+                                last_cred_label = cred.display_label()
+                                last_outcome = outcome
+                                failed_over = True
+                                break
+                        if final is not None:
+                            try:
+                                final.credential_id = sent_lease.credential_id
+                                final.billing_mode = resolved.billing_mode
+                                final.markup_bps = int(resolved.markup_bps)
+                            except (AttributeError, ValueError):
+                                pass
+                            if kind == "done":
+                                from ..failures.circuit_breaker import get_circuit_breaker
 
-                            get_circuit_breaker().record_success(self.provider, self.model_id)
-                            tracker.clear_cooldown(dep.deployment_id)
-                            u = getattr(final, "usage", None)
-                            if u is not None:
-                                toks = int(getattr(u, "total_tokens", 0) or 0) or (
-                                    int(getattr(u, "input", 0) or 0)
-                                    + int(getattr(u, "output", 0) or 0)
-                                    + int(getattr(u, "cache_read", 0) or 0)
-                                    + int(getattr(u, "cache_write", 0) or 0)
-                                )
-                                if toks > 0:
-                                    tracker.record_tokens(dep.deployment_id, toks)
-                    yield event
+                                get_circuit_breaker().record_success(self.provider, self.model_id)
+                                tracker.clear_cooldown(dep.deployment_id)
+                                u = getattr(final, "usage", None)
+                                if u is not None:
+                                    toks = int(getattr(u, "total_tokens", 0) or 0) or (
+                                        int(getattr(u, "input", 0) or 0)
+                                        + int(getattr(u, "output", 0) or 0)
+                                        + int(getattr(u, "cache_read", 0) or 0)
+                                        + int(getattr(u, "cache_write", 0) or 0)
+                                    )
+                                    if toks > 0:
+                                        tracker.record_tokens(dep.deployment_id, toks)
+                        yield event
+                    else:
+                        inner_exhausted = True
+                finally:
+                    if not inner_exhausted:
+                        from ..streams.event_stream import close_stream
+
+                        await close_stream(inner_stream)
                 if not failed_over:
                     return
             except Exception as exc:
@@ -772,26 +794,35 @@ class _Run:
         while True:
             cred, lease, inner = self.cred, self.lease, self.inner
             shown = False
+            inner_exhausted = False
             try:
-                async for event in inner:
-                    kind = _kind_of(event)
-                    if kind == "start":
-                        if self.started:
-                            continue
-                        self.started = True
-                    elif kind != "retry":
-                        shown = True
-                    final = _final_of(event)
-                    if final is not None:
-                        try:
-                            final.credential_id = lease.credential_id
-                        except (AttributeError, ValueError):
-                            pass
-                        if kind == "done":
-                            from ..failures.circuit_breaker import get_circuit_breaker
-                            get_circuit_breaker().record_success(self.provider, self.model_id)
-                            await asyncio.to_thread(succeeded, self.provider, cred.id)
-                    yield event
+                try:
+                    async for event in inner:
+                        kind = _kind_of(event)
+                        if kind == "start":
+                            if self.started:
+                                continue
+                            self.started = True
+                        elif kind != "retry":
+                            shown = True
+                        final = _final_of(event)
+                        if final is not None:
+                            try:
+                                final.credential_id = lease.credential_id
+                            except (AttributeError, ValueError):
+                                pass
+                            if kind == "done":
+                                from ..failures.circuit_breaker import get_circuit_breaker
+                                get_circuit_breaker().record_success(self.provider, self.model_id)
+                                await asyncio.to_thread(succeeded, self.provider, cred.id)
+                        yield event
+                    else:
+                        inner_exhausted = True
+                finally:
+                    if not inner_exhausted:
+                        from ..streams.event_stream import close_stream
+
+                        await close_stream(inner)
                 return
             except Exception as exc:
                 if _cancelled(self.opts):
@@ -878,7 +909,7 @@ class _Run:
                     and not rate_retry_used:
                 return "same"
             stored = get_store().find(provider, cred.id) or cred
-            if outcome.retry_after_s:
+            if outcome.retry_after_s is not None and math.isfinite(outcome.retry_after_s) and outcome.retry_after_s > 0:
                 until = now + int(outcome.retry_after_s * 1000)
             else:
                 until = now + min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * (2 ** min(stored.strikes, 8)))

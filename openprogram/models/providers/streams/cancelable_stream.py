@@ -32,22 +32,28 @@ async def iter_until_cancelled(
     can close the HTTP stream.
     """
     iterator = stream.__aiter__()
-    pending = asyncio.create_task(iterator.__anext__())
+    pending: asyncio.Task[Any] | None = None
     try:
         while True:
             if cancelled():
                 return
+            if pending is None:
+                pending = asyncio.create_task(iterator.__anext__())
             done, _ = await asyncio.wait({pending}, timeout=poll_s)
             if not done:
                 continue
             try:
                 event = pending.result()
             except StopAsyncIteration:
+                pending = None
                 return
+            pending = None
             yield event
-            pending = asyncio.create_task(iterator.__anext__())
     finally:
-        if not pending.done():
-            pending.cancel()
-            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
-                await pending
+        if pending is not None:
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    await pending
+            elif not pending.cancelled():
+                pending.exception()

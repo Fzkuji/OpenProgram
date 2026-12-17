@@ -7,10 +7,13 @@ the diff names, swaps in the old side and publishes the result through
 the project's document history with the bytes it read as the baseline, so
 a file that changes in between is a conflict rather than a lost edit.
 A hunk whose new side is no longer in the file is a conflict too.
+``final_newline`` says what the hunk did to the newline that ends the
+file, "added" or "removed"; without it the hunk left that alone.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from pathlib import Path
 
@@ -18,35 +21,29 @@ _MAX_HUNK_LINES = 5000
 _MAX_FILE_BYTES = 5_000_000
 
 
-def _strip_eol(line: str) -> str:
-    if line.endswith("\r\n"):
-        return line[:-2]
-    if line.endswith(("\n", "\r")):
-        return line[:-1]
-    return line
-
-
-def _eol(line: str) -> str:
-    return line[len(_strip_eol(line)):]
-
-
 def _valid_side(lines) -> bool:
     return (
         isinstance(lines, list)
         and len(lines) <= _MAX_HUNK_LINES
-        and all(isinstance(line, str) and "\n" not in line and "\r" not in line for line in lines)
+        and all(isinstance(line, str) and "\n" not in line for line in lines)
     )
 
 
-def reverse_hunk(text: str, old: list[str], new: list[str], new_start: int) -> str | None:
+def reverse_hunk(
+    text: str, old: list[str], new: list[str], new_start: int, final_newline: str | None = None,
+) -> str | None:
     """``text`` with the hunk's new side put back to its old side.
 
-    The new side is matched line by line (line endings aside) at the place
-    nearest ``new_start`` (1-based, as in the ``@@`` header). Returns None
-    when the new side is not in the text.
+    The new side is matched line by line at the place nearest ``new_start``
+    (1-based, as in the ``@@`` header). Returns None when the new side is not
+    in the text.
     """
-    lines = text.splitlines(keepends=True)
-    bare = [_strip_eol(line) for line in lines]
+    # Only a newline ends a line, as in the diff the hunk comes from.
+    lines = list(io.StringIO(text))
+    # The CR of a CRLF line is part of the line the pane shows, except in a
+    # file whose line ends Git converts: there only the file has it.
+    shown = [line.removesuffix("\n") for line in lines]
+    converted = [line.removesuffix("\r\n").removesuffix("\n") for line in lines]
     width = len(new)
     # An empty new side sits after line ``new_start`` (unified diff rule).
     expected = new_start if width == 0 else new_start - 1
@@ -54,31 +51,31 @@ def reverse_hunk(text: str, old: list[str], new: list[str], new_start: int) -> s
     found = None
     for distance in range(len(lines) + 1):
         for at in (expected - distance, expected + distance) if distance else (expected,):
-            if 0 <= at <= len(lines) - width and bare[at:at + width] == new:
+            if 0 <= at <= len(lines) - width and new in (shown[at:at + width], converted[at:at + width]):
                 found = at
                 break
         if found is not None:
             break
     if found is None:
         return None
-    block = lines[found:found + width]
-    newline = next((_eol(line) for line in block if _eol(line)), None) \
-        or next((_eol(line) for line in lines if _eol(line)), "\n")
-    at_end = found + width == len(lines)
-    # The file's last line keeps its missing final newline.
-    final_eol = _eol(block[-1]) if block and at_end else newline
-    restored = [
-        line + (final_eol if index == len(old) - 1 else newline)
-        for index, line in enumerate(old)
-    ]
+    if shown[found:found + width] == new:
+        restored = [f"{line}\n" for line in old]
+    else:
+        restored = [line.removesuffix("\r") + "\r\n" for line in old]
+    # Only the file's last line can be without a newline.
+    if old and found + width == len(lines) and (
+        final_newline == "added" or (final_newline is None and width and not lines[-1].endswith("\n"))
+    ):
+        restored[-1] = old[-1]
     return "".join(lines[:found] + restored + lines[found + width:])
 
 
 def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: str | None) -> dict:
     """Write the reverted file through the session project's document history."""
     old, new = hunk.get("old_lines"), hunk.get("new_lines")
-    new_start = hunk.get("new_start")
-    if not _valid_side(old) or not _valid_side(new) or not isinstance(new_start, int) or new_start < 0:
+    new_start, final_newline = hunk.get("new_start"), hunk.get("final_newline")
+    if (not _valid_side(old) or not _valid_side(new) or not isinstance(new_start, int) or new_start < 0
+            or final_newline not in (None, "added", "removed")):
         return {"status": "error", "error_code": "INVALID_REQUEST", "error": "invalid hunk"}
     from openprogram.state.store.project.project_store import (
         DEFAULT_PROJECT_ID, folder_is_here, get_project, project_for_session,
@@ -107,7 +104,7 @@ def revert_review_hunk(session_id: str, path: str, hunk: dict, idempotency_key: 
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return {"status": "error", "error_code": "BINARY", "error": "the file is not UTF-8 text"}
-    reverted = reverse_hunk(text, old, new, new_start)
+    reverted = reverse_hunk(text, old, new, new_start, final_newline)
     if reverted is None:
         return {"status": "conflict", "error_code": "CONFLICT", "error": "the file no longer matches this change"}
     from ..files.mutations import _write_file

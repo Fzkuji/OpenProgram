@@ -46,6 +46,27 @@ def notice_text(record: dict, output: str) -> str:
     return "\n".join(lines)
 
 
+def _is_cancelled_execution(execution) -> bool:
+    status = getattr(execution, "status", None)
+    value = getattr(status, "value", status)
+    return str(value or "").lower() in ("cancelled", "cancelling")
+
+
+def _owner_cancelled(record: dict, store) -> bool:
+    owner_id = record.get("execution_id")
+    if not owner_id or store is None or not hasattr(store, "get_execution"):
+        return False
+    return _is_cancelled_execution(store.get_execution(owner_id))
+
+
+def _execution_store():
+    try:
+        from openprogram.runtime.execution import default_store
+        return default_store()
+    except Exception:
+        return None
+
+
 def claim_for_turn(session_id: str, processes: ProcessStore | None = None) -> tuple[list[str], str]:
     """Take the conversation's undelivered exit notices into a turn about to start.
 
@@ -58,9 +79,16 @@ def claim_for_turn(session_id: str, processes: ProcessStore | None = None) -> tu
     gives them back when that turn is not started after all.
     """
     processes = processes or ProcessStore()
+    store = _execution_store()
     ids, texts = [], []
     for record in processes.unreported_exits():
         if record.get("session_id") != session_id:
+            continue
+        if _owner_cancelled(record, store):
+            try:
+                processes.update(record["id"], reported=True)
+            except KeyError:
+                pass
             continue
         try:
             text = notice_text(record, processes.output(record["id"]))
@@ -106,6 +134,22 @@ def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str
         return branch_id
 
 
+def _delivery_target(record: dict, processes: ProcessStore, store):
+    """Decide whether a notice can be admitted now (``ok``), deferred (``wait``), or dropped (``skip``)."""
+    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
+
+    session_id = record["session_id"]
+    if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
+        return "wait", None, None
+    execution, payload = _latest_chat(store.list_for_session(session_id), store)
+    source = store.get_execution_input(execution.execution_id) if execution else None
+    if source is None or _is_cancelled_execution(execution) or _owner_cancelled(record, store):
+        # Not a chat conversation, or the turn/owner was cancelled: mark reported and drop.
+        processes.update(record["id"], reported=True)
+        return "skip", None, None
+    return "ok", payload, source
+
+
 def deliver(record: dict, processes: ProcessStore) -> bool:
     """Admit the notice turn; False while the conversation is busy or cannot take one.
 
@@ -115,21 +159,16 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
     waits for it instead of running beside it.
     """
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping, run_slot
+    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution import default_store
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
     session_id = record["session_id"]
     store = default_store()
-    if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
-        return False
-    execution, payload = _latest_chat(store.list_for_session(session_id), store)
-    source = store.get_execution_input(execution.execution_id) if execution else None
-    if source is None:
-        # Not a chat conversation (a sub-agent's branch, a script): nobody to tell.
-        processes.update(record["id"], reported=True)
-        return True
+    status, payload, source = _delivery_target(record, processes, store)
+    if status != "ok":
+        return status == "skip"
     key = f"{_SOURCE}:{record['id']}"
     message_id = store.admission_execution_id(session_id, key) + "_user"
     request = dict(payload["request"])
@@ -154,6 +193,11 @@ def deliver(record: dict, processes: ProcessStore) -> bool:
         _retry.set()
         return False
     try:
+        # A turn may have started or been cancelled before reserve() took the slot.
+        status, _, _ = _delivery_target(record, processes, store)
+        if status != "ok":
+            run_slot.release(session_id, message_id)
+            return status == "skip"
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
             session_id=session_id, payload=dict(payload, request=request),

@@ -310,3 +310,16 @@ def test_an_announced_break_is_not_written_to_the_log(ledger, caplog):
     with caplog.at_level("INFO", logger=prefix.__name__):
         _check(_request("summary"), ledger, now=1010.0)
     assert "prompt prefix broke" not in caplog.text
+
+
+def test_trailing_runtime_permission_note_does_not_report_a_prefix_break(ledger, caplog):
+    prefix._texts.clear()
+    note = "[Runtime permission setting, owner-confirmed version 1] The current permission mode is bypass."
+    _check(_request("hi", note), ledger)
+    with caplog.at_level("INFO", logger=prefix.__name__):
+        ok = _check(_request("hi", "assistant-or-user-step", note), ledger, now=1005.0)
+    assert (ok.break_at, ok.break_cause) == (None, None)
+    assert "prompt prefix broke" not in caplog.text
+
+    broken = _check(_request("HI-CHANGED", "assistant-or-user-step", note), ledger, now=1010.0)
+    assert broken.break_cause == "history:user"

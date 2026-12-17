@@ -148,16 +148,40 @@ def _run(
         raise BuildError(f"{what} failed: {detail}")
 
 
-def _git(arguments: list[str], cwd: Path, *, binary: bool = False) -> str | bytes:
+def _git(arguments: list[str], cwd: Path, *, binary: bool = False, timeout: float = STEP_TIMEOUT) -> str | bytes:
     environment = {
-        "PATH": os.environ.get("PATH", os.defpath),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "HOME",
+            "USERPROFILE",
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+        )
+        if key in os.environ
     }
+    environment.setdefault("PATH", os.defpath)
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    environment["GIT_CONFIG_GLOBAL"] = os.devnull
     try:
         result = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *arguments],
-            cwd=str(cwd), env=environment, capture_output=True, timeout=120,
+            [
+                "git",
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.longpaths=true",
+                *arguments,
+            ],
+            cwd=str(cwd), env=environment, capture_output=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise BuildError(f"git {arguments[0]} failed: {exc}") from exc
@@ -177,7 +201,7 @@ def _clone_tree(source: Path, target: Path) -> None:
     if command is not None and subprocess.run(command, capture_output=True, timeout=600).returncode == 0:
         return
     removal.remove_tree(target)
-    shutil.copytree(source, target, symlinks=True)
+    shutil.copytree(filesystem.filesystem_path(source), filesystem.filesystem_path(target), symlinks=True)
 
 
 def _trial_copy_bytes(state_dir: Path) -> int:
@@ -321,20 +345,51 @@ def _build_base(
 
 
 def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destination: Path) -> None:
+    environment = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "HOME",
+            "USERPROFILE",
+            "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR",
+        )
+        if key in os.environ
+    }
+    environment.setdefault("PATH", os.defpath)
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    environment["GIT_CONFIG_GLOBAL"] = os.devnull
     with tempfile.TemporaryFile() as buffer:
         try:
             subprocess.run(
-                ["git", "-c", "core.hooksPath=/dev/null", "archive", "--format=tar", commit, "--", *pathspecs],
-                cwd=str(worktree), stdout=buffer, stderr=subprocess.PIPE, timeout=120, check=True,
-                env={"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1",
-                     "GIT_CONFIG_GLOBAL": os.devnull},
+                [
+                    "git",
+                    "-c",
+                    f"core.hooksPath={os.devnull}",
+                    "-c",
+                    "core.longpaths=true",
+                    "archive",
+                    "--format=tar",
+                    commit,
+                    "--",
+                    *pathspecs,
+                ],
+                cwd=str(worktree), stdout=buffer, stderr=subprocess.PIPE, timeout=STEP_TIMEOUT, check=True,
+                env=environment,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise BuildError(f"git archive failed: {exc}") from exc
         buffer.seek(0)
-        destination.mkdir(parents=True, exist_ok=True)
+        dest_fs = Path(filesystem.filesystem_path(destination))
+        dest_fs.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=buffer, mode="r:") as archive:
-            archive.extractall(destination, filter="data")
+            archive.extractall(dest_fs, filter="data")
 
 
 def _write_dist_info(site: Path, worktree: Path, commit: str) -> str:
@@ -442,8 +497,11 @@ def _stage_frontend(
 
 def _copy_desktop(worktree: Path, commit: str, staging: Path) -> None:
     listed = str(_git(["ls-tree", "--name-only", commit, "apps/desktop/"], worktree)).splitlines()
-    wanted = [name for name in listed if Path(name).name.startswith("main")]
-    if not wanted:
+    wanted = [
+        name for name in listed
+        if Path(name).name.startswith("main") or Path(name).name == "package.json"
+    ]
+    if not any(Path(name).name.startswith("main") for name in wanted):
         raise BuildError("the commit has no apps/desktop/main*")
     with tempfile.TemporaryDirectory(dir=staging) as scratch:
         _extract_archive(worktree, commit, wanted, Path(scratch))
@@ -508,10 +566,12 @@ def _move_directory(source: Path, target: Path) -> None:
 
     Windows refuses while a process that ran from it is still exiting; POSIX never retries.
     """
+    source_fs = filesystem.filesystem_path(source)
+    target_fs = filesystem.filesystem_path(target)
     deadline = time.monotonic() + DIRECTORY_BUSY_SECONDS
     while True:
         try:
-            os.replace(source, target)
+            os.replace(source_fs, target_fs)
             return
         except PermissionError:
             if os.name != "nt" or time.monotonic() >= deadline:

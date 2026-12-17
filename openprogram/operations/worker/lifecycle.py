@@ -470,10 +470,13 @@ def _await_stop(pid: int) -> int:
     # can't do ``os.kill(pid, signal.SIGKILL)`` directly there.
     from openprogram.host._platform.processes import kill_process_tree
     if not kill_process_tree(pid):
-        clear_pid_file()
-        clear_port_file()
-        print("Stopped.")
-        return 0
+        if not _process_alive(pid):
+            clear_pid_file()
+            clear_port_file()
+            print("Stopped.")
+            return 0
+        print(f"Could not terminate PID {pid}; process is still running.")
+        return 1
 
     deadline = time.time() + 3.0
     while time.time() < deadline:

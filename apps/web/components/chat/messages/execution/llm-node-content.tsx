@@ -9,6 +9,7 @@ import { memo, useMemo, useState } from "react";
 import { useExecutionStreamStore } from "@/lib/execution-stream/store";
 import type { StreamAttempt, StreamBlock } from "@/lib/execution-stream/types";
 import { useTranslation } from "@/lib/i18n";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useSessionStore, type DetailNode } from "@/lib/session-store";
 import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
 import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
@@ -82,14 +83,15 @@ function ThinkingFold({
           {running ? tr("streaming…", "生成中…") : open ? "▾" : "▸"}
         </span>
       </button>
-      {open ? (
+      <MotionDrawer open={open} slidePx={6} scaleFrom={0.99}>
         <div className="llm-nc-think-b">
           <ThinkingTranslateBar {...trState} />
           <div>{trState.displayText}</div>
         </div>
-      ) : (
+      </MotionDrawer>
+      {!open ? (
         <div className="llm-nc-think-preview">{preview.slice(0, 120)}</div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -230,7 +232,7 @@ function ToolRefRow({
                 : tr("done", "已完成")}
         </button>
       </div>
-      {open ? (
+      <MotionDrawer open={open} slidePx={6} scaleFrom={0.99}>
         <div className="llm-nc-tool-b">
           {child?.params ? (
             <pre className="llm-nc-pre">{JSON.stringify(
@@ -264,7 +266,7 @@ function ToolRefRow({
             </div>
           ))}
         </div>
-      ) : null}
+      </MotionDrawer>
     </div>
   );
 }

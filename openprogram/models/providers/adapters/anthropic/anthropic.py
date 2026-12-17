@@ -13,11 +13,14 @@ Full parity including:
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import time
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Optional
 from urllib.parse import urlsplit
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     import anthropic
@@ -61,6 +64,12 @@ from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.transform_messages import (
     sanitize_tool_call_id as _sanitize_tool_call_id,
     transform_messages as _transform_messages,
+)
+from ...shared.media_budget import IMAGE_OMITTED
+from ...shared.simple_options import (
+    apply_on_payload,
+    claude_sampling_refused,
+    claude_supports_adaptive_thinking,
 )
 from ...shared.tool_attachments import AttachmentMessage
 from ...shared.validate_modalities import validate_input_modalities
@@ -187,6 +196,7 @@ def _sanitize_surrogates(text: str) -> str:
 _STOP_REASON_MAP = {
     "end_turn": "stop",
     "max_tokens": "length",
+    "model_context_window_exceeded": "length",
     "tool_use": "toolUse",
     "pause_turn": "stop",
     "sensitive": "error",
@@ -201,17 +211,21 @@ def _normalize_tool_call_id(id_: str, model: Model, source: AssistantMessage) ->
 
 
 def _supports_adaptive_thinking(model_id: str) -> bool:
-    """Check if model supports adaptive thinking (Opus 4.6+ or Sonnet 4.6+)."""
-    return (
-        "opus-4-6" in model_id or "opus-4.6" in model_id
-        or "sonnet-4-6" in model_id or "sonnet-4.6" in model_id
-    )
+    """Check if model supports adaptive thinking (Opus 4.6+, Sonnet 4.6+, Claude 5.x+)."""
+    return claude_supports_adaptive_thinking(model_id)
 
 
 def _supports_server_compaction(model_id: str) -> bool:
     """Return True for Claude 4+ models supporting Anthropic compact-2026-01-12."""
     mid = (model_id or "").lower()
-    return any(tok in mid for tok in ("claude-4", "claude-opus-4", "claude-sonnet-4", "claude-haiku-4", "claude-fable-5"))
+    return any(
+        tok in mid
+        for tok in (
+            "claude-4", "claude-opus-4", "claude-sonnet-4", "claude-haiku-4",
+            "claude-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5",
+            "claude-fable-5", "claude-mythos-5",
+        )
+    )
 
 
 
@@ -285,6 +299,7 @@ def _build_client(
     code_execution: bool = False,
     mcp_client: bool = False,
     files_api: bool = False,
+    structured_output: bool = False,
 ) -> tuple["anthropic.AsyncAnthropic", bool]:
     """
     Build the Anthropic async client with appropriate headers.
@@ -313,9 +328,12 @@ def _build_client(
     beta_features = [_BETA_FINE_GRAINED]
     if needs_interleaved_beta:
         beta_features.append(_BETA_INTERLEAVED)
-    # Strict tool use needs its own beta header. Only the regular
-    # API-key path and recent models qualify.
-    if _anthropic_strict_on(model, is_oauth):
+    # Strict tool use / native JSON structured outputs share this beta header.
+    from openprogram.models.providers.schema import anthropic_supports_strict
+
+    if _anthropic_strict_on(model, is_oauth) or (
+        structured_output and not is_oauth and anthropic_supports_strict(getattr(model, "id", None))
+    ):
         beta_features.append(_BETA_STRUCTURED_OUTPUTS)
     # 1M context — opt-in via the model id's [1m] suffix. The bare id is
     # sent in the request body (see _build_params); here we just flip the
@@ -451,8 +469,13 @@ def _shared_http_client(base_url: str | None = None):
     )
 
 
-def _convert_tool_result_block(tr_msg: ToolResultMessage, is_oauth: bool = False,
-                               references: bool = False) -> dict[str, Any]:
+def _convert_tool_result_block(
+    tr_msg: ToolResultMessage,
+    is_oauth: bool = False,
+    references: bool = False,
+    *,
+    accepts_image: bool = True,
+) -> dict[str, Any]:
     """Convert a single ToolResultMessage to an Anthropic tool_result block.
 
     With ``references`` a search that loaded tools is sent as
@@ -473,14 +496,17 @@ def _convert_tool_result_block(tr_msg: ToolResultMessage, is_oauth: bool = False
             text = sanitize_surrogates(block.text)
             cblocks.append({"type": "text", "text": text})
         elif isinstance(block, ImageContent):
-            cblocks.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": block.mime_type,
-                    "data": block.data,
-                },
-            })
+            if accepts_image:
+                cblocks.append({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": block.mime_type,
+                        "data": block.data,
+                    },
+                })
+            else:
+                cblocks.append({"type": "text", "text": IMAGE_OMITTED})
     return {
         "type": "tool_result",
         "tool_use_id": tr_msg.tool_call_id,
@@ -547,6 +573,7 @@ def _build_messages(
     cache_control: dict | None = None,
     references: bool = False,
     compact: bool = False,
+    accepts_image: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Convert Context messages to Anthropic API format.
@@ -648,11 +675,15 @@ def _build_messages(
 
         elif isinstance(msg, ToolResultMessage):
             # Batch consecutive toolResult messages into a single user message
-            tool_results: list[dict[str, Any]] = [_convert_tool_result_block(msg, is_oauth, references)]
+            tool_results: list[dict[str, Any]] = [
+                _convert_tool_result_block(msg, is_oauth, references, accepts_image=accepts_image)
+            ]
 
             j = i + 1
             while j < len(all_msgs) and isinstance(all_msgs[j], ToolResultMessage):
-                tool_results.append(_convert_tool_result_block(all_msgs[j], is_oauth, references))
+                tool_results.append(
+                    _convert_tool_result_block(all_msgs[j], is_oauth, references, accepts_image=accepts_image)
+                )
                 j += 1
             # A result sent as references alone drops its text; what the
             # search said beyond its loads goes beside it (``tool_loads.NOTE``).
@@ -801,7 +832,7 @@ def _build_tools(
     """
     if not context.tools:
         return None
-    from openprogram.models.providers.schema import normalize_for, wants_strict_flag
+    from openprogram.models.providers.schema import normalize, normalize_for, wants_strict_flag
     api = getattr(model, "api", None)
     mid = getattr(model, "id", None)
     tools = []
@@ -810,7 +841,11 @@ def _build_tools(
         entry: dict[str, Any] = {
             "name": name,
             "description": tool.description,
-            "input_schema": normalize_for(api, tool.parameters, mid),
+            "input_schema": (
+                normalize_for(api, tool.parameters, mid)
+                if strict
+                else normalize(tool.parameters, "passthrough")
+            ),
         }
         if strict and wants_strict_flag(api, mid, tool.parameters):
             entry["strict"] = True
@@ -952,6 +987,7 @@ async def stream_simple(
         code_execution=_ptc_on,
         mcp_client=bool(_mcp_servers),
         files_api=_files_api_on,
+        structured_output=opts.response_format is not None,
         options_headers=_merged_headers or None,
         is_oauth_override=is_oauth,
         base_url_override=base_url,
@@ -980,8 +1016,9 @@ async def stream_simple(
             ttl_seconds=3600 if cache_control.get("ttl") == "1h" else None,
         )
 
+    accepts_image = "image" in (getattr(model, "input", None) or ["text"])
     messages = _build_messages(transformed_context, is_oauth=is_oauth, cache_control=cache_control,
-                               references=_references, compact=_compact_on)
+                               references=_references, compact=_compact_on, accepts_image=accepts_image)
     if _files_api_on:
         _attach_anthropic_files(messages, _files_raw)
     tools = _build_tools(
@@ -1051,8 +1088,8 @@ async def stream_simple(
             params["tool_choice"] = anthropic_choice
 
     reasoning_enabled = is_reasoning_enabled(opts.reasoning)
-    # Temperature is incompatible with extended thinking
-    if opts.temperature is not None and not reasoning_enabled:
+    # Temperature is incompatible with extended thinking and newer Claude models
+    if opts.temperature is not None and not reasoning_enabled and not claude_sampling_refused(model.id):
         params["temperature"] = opts.temperature
     if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
         # xAI's Messages API refuses any stop_sequences, as its chat API does
@@ -1107,12 +1144,7 @@ async def stream_simple(
 
     # Apply on_payload callback (mirrors TS: const nextParams = await options?.onPayload?.(params, model))
     if opts.get("on_payload"):
-        modified = opts["on_payload"](params, model)
-        # Support async callbacks
-        if hasattr(modified, "__await__"):
-            modified = await modified
-        if modified is not None:
-            params = modified
+        params = await apply_on_payload(opts["on_payload"], params, model)
 
     from ...recording.capture import ANTHROPIC, capture_request
     capture_request(model, params, wire=ANTHROPIC)
@@ -1370,8 +1402,13 @@ async def stream_simple(
                     elif isinstance(blk, ThinkingContent):
                         yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content=blk.thinking, partial=partial)
                     elif isinstance(blk, ToolCall):
-                        raw = tool_arg_buffers.get(cb_idx, "{}")
-                        parsed = parse_streaming_json(raw) or {}
+                        raw = tool_arg_buffers.pop(cb_idx, "")
+                        if raw:
+                            parsed = parse_streaming_json(raw)
+                            if not isinstance(parsed, dict):
+                                parsed = {}
+                        else:
+                            parsed = blk.arguments if isinstance(blk.arguments, dict) else {}
                         content_blocks[cb_idx] = blk.model_copy(update={"arguments": parsed})
                         partial = partial.model_copy(update={"content": list(content_blocks)})
                         yield EventToolCallEnd(
@@ -1425,6 +1462,7 @@ async def stream_simple(
             # Get final message from stream. Skipped when cancelled —
             # get_final_message() would drain the rest of the stream,
             # defeating the mid-stream break above.
+            container_id = getattr(partial, "container_id", None)
             if _cancelled():
                 usage = partial.usage
                 stop_reason = partial.stop_reason
@@ -1432,16 +1470,27 @@ async def stream_simple(
                 try:
                     final_msg = await ant_stream.get_final_message()
                     u = final_msg.usage
+                    cr = getattr(u, "cache_read_input_tokens", 0) or 0
+                    cw = getattr(u, "cache_creation_input_tokens", 0) or 0
                     usage = Usage(
                         input=u.input_tokens,
                         output=u.output_tokens,
-                        cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
-                        cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
+                        cache_read=cr,
+                        cache_write=cw,
+                        total_tokens=(u.input_tokens or 0) + (u.output_tokens or 0) + cr + cw,
+                        tokens_reported=(
+                            getattr(u, "input_tokens", None) is not None
+                            and getattr(u, "output_tokens", None) is not None
+                        ),
                     )
-                    usage.total_tokens = usage.input + usage.output + usage.cache_read + usage.cache_write
-
                     stop_reason = _STOP_REASON_MAP.get(final_msg.stop_reason or "end_turn", "stop")
+                    if not container_id:
+                        fc = getattr(final_msg, "container", None)
+                        fc_id = fc.get("id") if isinstance(fc, dict) else getattr(fc, "id", None)
+                        if isinstance(fc_id, str) and fc_id.strip():
+                            container_id = fc_id.strip()
                 except Exception:
+                    _log.debug("anthropic get_final_message fallback to partial", exc_info=True)
                     usage = partial.usage
                     stop_reason = partial.stop_reason
 
@@ -1449,7 +1498,9 @@ async def stream_simple(
             if _cancelled():
                 stop_reason = "aborted"
 
+            from ...catalog.models import calculate_cost
             usage.requested_service_tier = "priority" if _fast else None
+            calculate_cost(model, usage)
             final = AssistantMessage(
                 role="assistant",
                 content=content_blocks,
@@ -1458,6 +1509,7 @@ async def stream_simple(
                 model=model.id,
                 usage=usage,
                 stop_reason=stop_reason,
+                container_id=container_id,
                 timestamp=int(time.time() * 1000),
             )
 

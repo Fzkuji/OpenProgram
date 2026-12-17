@@ -431,6 +431,44 @@ async function checkMainAuthCacheAndRecovery() {
   } finally {
     fs.rmSync(snapDir, { recursive: true, force: true });
   }
+
+  // 4. Verify handleHotSwitch clears cache and forces full reload rather than same-document hashchange.
+  const hotStart = mainSource.indexOf("async function handleHotSwitch(");
+  const hotEnd = mainSource.indexOf("\nfunction ensureDesktopUpdates(", hotStart);
+  assert.ok(hotStart !== -1 && hotEnd > hotStart);
+  const hotSection = mainSource.slice(hotStart, hotEnd);
+  const hotNav = [];
+  let cacheCleared = 0;
+  const hotCtx = vm.createContext({
+    URL,
+    UI_ORIGIN: "http://127.0.0.1:18100",
+    invalidateWorkerStartUrlCache: () => {},
+    clearRunningBuildCache: () => {},
+    resolveWorkerStartUrl: async () => `http://127.0.0.1:18100/chat#token=${"z".repeat(43)}`,
+    isErrorPageUrl: (url) => String(url || "").startsWith("data:text/html"),
+    applyPendingOpenSession: (_c, url) => url,
+    windows: new Map([[
+      "main",
+      {
+        win: {
+          isDestroyed: () => false,
+          loadURL: async (url) => { hotNav.push(url); },
+          webContents: {
+            getURL: () => "http://127.0.0.1:18100/chat",
+            reloadIgnoringCache: () => { hotNav.push("reloadIgnoringCache"); },
+            session: { clearCache: async () => { cacheCleared += 1; } },
+          },
+        },
+      },
+    ]]),
+  });
+  vm.runInContext(hotSection, hotCtx);
+  await hotCtx.handleHotSwitch({ reloadWeb: true });
+  assert.equal(cacheCleared, 1);
+  assert.deepEqual(hotNav, [
+    "about:blank",
+    `http://127.0.0.1:18100/chat#token=${"z".repeat(43)}`,
+  ]);
 }
 
 checkMainAuthCacheAndRecovery().then(() => {

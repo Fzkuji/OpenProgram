@@ -44,7 +44,21 @@
   flex-direction: column;
   align-items: flex-end;            /* bubble sits on the right */
 }
+/* Float hovered/focused user bubbles above sibling rows and code headers
+   (<= 2) while staying strictly below the composer mask (4), composer
+   bar/chips (5/6), message rail (6), and jump-to-latest chip (7). */
+.message.user:hover,
+.message.user:focus-within {
+  z-index: 3;
+}
+.message.user.is-grouped-next {
+  padding-bottom: 3px;
+}
+.message.user.is-grouped-prev {
+  padding-top: 3px;
+}
 .message.user .message-content {
+  position: relative;
   /* Bubble: rounded like the composer, clear background, hugs its content
      (a one-liner becomes a pill; long text wraps). The right edge lines up
      with where the assistant text ends (same 36px content inset), so the
@@ -68,12 +82,31 @@
 .message.user:not(.is-editing) .message-content:hover {
   box-shadow: var(--composer-shadow-focus);
 }
+.message.user .message-content.is-attachment-only {
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 0;
+}
+.message.user:not(.is-editing) .message-content.is-attachment-only:hover {
+  box-shadow: none;
+}
+.message.user > .user-attachments-detached {
+  max-width: 75%;
+}
+.message.user > .user-attachments-detached + .message-content {
+  margin-top: 6px;
+}
+.message.user.is-pending > .user-attachments-detached {
+  opacity: 0.6;
+}
 /* A send the server has not acknowledged yet is drawn faded; one that never
    reached it says so on a quiet line under the bubble. */
 .message.user.is-pending .message-content { opacity: 0.6; }
 /* The action row keeps its place under a send that is not acknowledged yet,
    so the row does not grow when it is. */
-.message.user.is-pending .message-actions-footer { visibility: hidden; }
+.message.user.is-pending .message-actions-footer,
+.message.user.is-pending .user-msg-actions { visibility: hidden; pointer-events: none; }
 .message.user .user-not-sent {
   display: flex;
   align-items: center;
@@ -145,32 +178,92 @@
 
 /* Compaction / snip / event: a centered divider, not a chat bubble. */
 .message.system-event {
+  background: transparent;
+  padding: 8px 0;
+  animation: none;
+  opacity: 1;
+  overflow-anchor: auto;
+}
+.system-event-bar {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: nowrap;
   gap: 12px;
-  padding: 8px 24px;
-  background: transparent;
-  animation: none;
-  opacity: 1;
+  height: 24px;
+  padding: 0 16px;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
 }
 .system-event-rule {
   width: 28px;
   height: 0;
   border-top: 1px solid var(--border);
+  opacity: 0.7;
   flex-shrink: 0;
 }
+.message.system-event[data-kind="compaction"] .system-event-rule {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 16px;
+}
+.system-event-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+}
 .system-event-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: var(--fs-xs);
   line-height: 1.4;
   color: var(--text-muted);
   text-align: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.system-event-icon {
+  flex-shrink: 0;
+  color: var(--accent-red);
+}
+.message.system-event[data-tone="error"] .system-event-text {
+  color: var(--accent-red);
+}
+.message.system-event[data-tone="error"] .system-event-rule {
+  border-top-color: color-mix(in srgb, var(--accent-red) 35%, var(--border));
+}
+.system-event-toggle {
+  color: var(--accent-red);
+  opacity: 0.85;
+}
+.system-event-toggle:hover {
+  color: var(--accent-red);
+  opacity: 1;
+}
+.compaction-error-body {
+  border-color: color-mix(in srgb, var(--accent-red) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent-red) 4%, var(--bg-subtle, transparent));
+}
+.compaction-error-detail {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-/* The compaction row: the one-line bar, and under it the summary when open. */
+/* The compaction row: a quiet centred hairline divider with an inline
+   summary toggle, and under it the structured Markdown summary drawer when open. */
 .message.compaction-row {
   background: transparent;
-  padding: 4px 0;
+  padding: 8px 0;
   animation: none;
   opacity: 1;
   overflow-anchor: auto;
@@ -184,40 +277,202 @@
 }
 .compaction-card-bar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
   flex-wrap: nowrap;
-  gap: 10px;
-  padding: 4px 16px 2px;
-  /* One step below .message-content (15px); matches secondary/meta copy. */
-  font-size: var(--fs-sm);
-  line-height: 1.5;
+  gap: 12px;
+  height: 24px;
+  padding: 0 16px;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+.compaction-card-rule {
+  flex: 1 1 0;
+  min-width: 16px;
+  height: 0;
+  border-top: 1px solid var(--border);
+  opacity: 0.7;
+}
+.compaction-card-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+}
+.compaction-live-bar {
+  width: 100%;
+  height: 24px;
+  padding: 0 16px;
+}
+.compaction-live-rule {
+  animation: compactionRulePulse 2s ease-in-out infinite;
+}
+.compaction-live-spinner {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  animation: compactionSpin 1.6s linear infinite;
+}
+.compaction-live-label {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  font-weight: 500;
+  white-space: nowrap;
+}
+@keyframes compactionRulePulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.85; }
+}
+@keyframes compactionSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.compaction-card-icon {
+  flex-shrink: 0;
+  opacity: 0.75;
 }
 .compaction-card-info {
   color: var(--text-muted);
   cursor: default;
-  pointer-events: none;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.compaction-card-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
 .compaction-card-body {
-  margin-top: 6px;
-  padding: 8px 12px;
+  position: relative;
+  margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-subtle, transparent);
+  overflow: hidden;
 }
-.compaction-card-md,
-.compaction-card-md :is(p, h1, h2, h3, h4, h5, li, ul, ol, code, pre, strong, em, a, blockquote) {
-  font-size: var(--fs-chat) !important;
-  line-height: var(--comp-md-lh, 25.5px) !important;
-  margin: 0 !important;
-  padding: 0 !important;
+.compaction-card-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  color: var(--text-muted);
+  opacity: 0.65;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.compaction-card-body:hover .compaction-card-copy,
+.compaction-card-copy:focus-visible {
+  opacity: 1;
+}
+.compaction-card-scroll {
+  padding: 12px 36px 12px 16px;
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .compaction-card-md {
+  font-size: var(--fs-sm);
+  line-height: 1.65;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.compaction-card-md > :first-child {
+  margin-top: 0;
+}
+.compaction-card-md > :last-child {
+  margin-bottom: 0;
+}
+.compaction-card-md :is(h1, h2) {
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--text-primary, var(--text));
+  margin: 14px 0 6px;
+}
+.compaction-card-md :is(h3, h4, h5) {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-primary, var(--text));
+  margin: 12px 0 4px;
+}
+.compaction-card-md p {
+  margin: 0 0 8px;
+}
+.compaction-card-md :is(ul, ol) {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+.compaction-card-md :is(ul, ol) :is(ul, ol) {
+  margin: 2px 0 4px;
+}
+.compaction-card-md li {
+  margin: 3px 0;
+}
+.compaction-card-md strong {
+  color: var(--text-primary, var(--text));
+  font-weight: 600;
+}
+.compaction-card-md em {
+  font-style: italic;
+}
+.compaction-card-md a {
+  color: var(--accent-blue);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+  transition: text-decoration-color var(--motion-fast) var(--ease-standard);
+}
+.compaction-card-md a:hover {
+  text-decoration-color: currentColor;
+}
+.compaction-card-md hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+.compaction-card-md code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-secondary, var(--bg-subtle));
+  color: var(--text-primary, var(--text));
+}
+.compaction-card-md pre {
+  margin: 6px 0 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary, var(--bg-subtle));
+  overflow-x: auto;
+}
+.compaction-card-md pre code {
+  padding: 0;
+  background: transparent;
+}
+.compaction-card-md blockquote {
+  margin: 6px 0 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+  color: var(--text-muted);
+}
+.compaction-card-md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: var(--fs-xs);
+}
+.compaction-card-md :is(th, td) {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+.compaction-card-md th {
+  font-weight: 600;
+  color: var(--text-primary, var(--text));
+  background: var(--bg-secondary, var(--bg-subtle));
 }
 .text-hit {
   cursor: pointer;
@@ -235,11 +490,45 @@
   opacity: 0.65;
 }
 .compaction-summary-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   border: 0;
   background: transparent;
-  padding: 0;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: var(--radius-xs);
   font: inherit;
+  font-weight: 500;
+  color: var(--text-secondary, var(--text-muted));
+  text-decoration: none;
   flex-shrink: 0;
+  transition: color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+.compaction-summary-toggle:hover {
+  color: var(--text-primary, var(--text));
+  background: var(--bg-hover, var(--bg-subtle));
+  text-decoration: none;
+}
+.compaction-summary-toggle:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 1px;
+}
+.compaction-summary-chev {
+  transition: transform var(--motion-disclosure-open) var(--ease-disclosure);
+  opacity: 0.8;
+}
+.compaction-summary-toggle[aria-expanded="true"] .compaction-summary-chev {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .compaction-summary-chev {
+    transition: none;
+  }
+  .compaction-live-rule,
+  .compaction-live-spinner {
+    animation: none;
+  }
 }
 
 .message-content {
@@ -363,7 +652,8 @@
 }
 .md-code-lang { text-transform: lowercase; letter-spacing: 0.02em; }
 .md-code-actions { display: inline-flex; align-items: center; gap: 4px; }
-.md-code-svg-toggle {
+.md-code-svg-toggle,
+.md-code-html-toggle {
   height: var(--ui-button-h-xs);
   padding: 0 8px;
   border-radius: var(--radius-sm);
@@ -375,9 +665,12 @@
   cursor: pointer;
 }
 .md-code-svg-toggle:hover,
-.md-code-svg-toggle[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
+.md-code-svg-toggle[aria-pressed="true"],
+.md-code-html-toggle:hover,
+.md-code-html-toggle[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
 .md-code-svg-preview { padding: 12px 16px 16px; overflow: auto; }
 .md-code-svg-preview img { display: block; max-width: 100%; height: auto; }
+.md-code-html-preview { padding: 0; overflow: hidden; }
 .md-code-wrap,
 .md-code-copy {
   display: inline-flex;
@@ -395,7 +688,8 @@
 .md-code-wrap:hover,
 .md-code-copy:hover { background: var(--bg-hover); color: var(--text-primary); }
 .md-code-wrap[aria-pressed="true"] { background: var(--bg-hover); color: var(--text-primary); }
-.md-code[data-mermaid="diagram"] .md-code-wrap { display: none; }
+.md-code[data-mermaid="diagram"] .md-code-wrap,
+.md-code[data-html="preview"] .md-code-wrap { display: none; }
 .md-code-copy .md-code-icon-done { display: none; }
 .md-code-copy.copied { color: var(--accent-green); }
 .md-code-copy.copied .md-code-icon-copy { display: none; }
@@ -833,11 +1127,12 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 .bot-failed { color: var(--text-muted); }
 .bot-status { color: var(--text-muted); font-size: var(--fs-sm); }
 .bot-row > .steering-input.bot-said { align-self: stretch; width: 100%; margin: 6px 0; }
-.bot-row > .message-actions-footer { margin-top: 2px; min-height: 0; }
+.bot-row > .message-actions-footer { margin-top: 8px; min-height: 0; }
 .bot-row > .message-actions-footer .message-actions { opacity: 0; transition: opacity var(--motion-fast) var(--ease-standard); }
 .bot-row:hover > .message-actions-footer .message-actions,
 .bot-row:focus-within > .message-actions-footer .message-actions { opacity: 1; }
-.bot-said .message-actions-footer { display: none; }
+.bot-said .message-actions-footer,
+.bot-said .user-msg-actions { display: none; }
 .bot-said .message.user .message-content,
 [data-bot-look] .message.user .message-content { background: var(--bot-said-bg); color: var(--text-primary); }
 /* The normal rows take the chat look while the view switches (use-bot-view-transition.ts). */

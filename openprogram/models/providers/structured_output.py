@@ -1045,9 +1045,16 @@ def _build_plan(
     parallel_tool_calls: bool | None = None,
 ) -> StructuredOutputPlan:
     original_schema = copy.deepcopy(output.schema)
-    provider_schema, projection_issue = _project_schema(
+    native_profile = capabilities.schema_profile
+    if (
+        not output.strict
+        and capabilities.dialect in {"openai_chat", "openai_responses", "azure_openai_responses"}
+        and native_profile == "openai_strict"
+    ):
+        native_profile = "passthrough"
+    native_schema, projection_issue = _project_schema(
         output.schema,
-        capabilities.schema_profile,
+        native_profile,
     )
     has_tools = bool(tools)
 
@@ -1063,14 +1070,23 @@ def _build_plan(
         and getattr(model, "structured_output", None) is not False
         and capabilities.streaming
         and (not has_tools or capabilities.with_tools)
-        and provider_schema is not None
+        and native_schema is not None
     )
     if native_available:
         return StructuredOutputPlan(
             mode="native",
             original_schema=original_schema,
-            provider_schema=provider_schema,
+            provider_schema=native_schema,
         )
+
+    tool_schema = native_schema
+    if capabilities.schema_profile != native_profile:
+        tool_schema, tool_issue = _project_schema(
+            output.schema,
+            capabilities.schema_profile,
+        )
+        if tool_issue is not None:
+            projection_issue = tool_issue
 
     hidden_conflict = (
         parallel_tool_calls is True
@@ -1082,13 +1098,13 @@ def _build_plan(
         and _strict_tool_contract_active(model, capabilities)
         and _adapter_contract_matches(model, capabilities)
         and capabilities.streaming
-        and provider_schema is not None
+        and tool_schema is not None
         and not hidden_conflict
     ):
         return StructuredOutputPlan(
             mode="tool",
             original_schema=original_schema,
-            provider_schema=provider_schema,
+            provider_schema=tool_schema,
             submit_tool_name=HIDDEN_SUBMIT_TOOL_NAME,
         )
 

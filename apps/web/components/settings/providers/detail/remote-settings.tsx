@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { SettingsHeading } from "@/components/settings/settings-ui";
@@ -325,12 +326,11 @@ export function RemoteAddresses({ remote }: { remote: Remote }) {
           aria-controls={panelId}
           onClick={() => setExpanded((open) => !open)}
         >
-          {expanded ? text("Hide", "收起") : text("Manage", "管理")}
+          <MorphLabel text={expanded ? text("Hide", "收起") : text("Manage", "管理")} />
         </Button>
       </div>
-      <div id={panelId} hidden={!expanded}>
-        {expanded && (
-          <div className="mt-2 flex flex-col gap-2">
+      <MotionDrawer id={panelId} open={expanded}>
+        <div className="mt-2 flex flex-col gap-2">
             <div>
               <p className="text-fs-sm text-text-muted">
                 {text(
@@ -386,9 +386,8 @@ export function RemoteAddresses({ remote }: { remote: Remote }) {
                 {text("Add address", "添加地址")}
               </Button>
             </div>
-          </div>
-        )}
-      </div>
+        </div>
+      </MotionDrawer>
     </div>
   );
 }

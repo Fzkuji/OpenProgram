@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import asyncio
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -692,12 +694,14 @@ def test_run_reports_the_refusal_instead_of_raising(cfg, monkeypatch):
     assert r.sandbox_error == "unavailable"
 
 
-@pytest.mark.parametrize(("stderr", "sandbox_error"), [
-    ("bash: /outside/file: Operation not permitted", "denied"),
-    ("ordinary command failure", None),
+@pytest.mark.parametrize(("returncode", "stderr", "sandbox_error", "sandbox_rule"), [
+    (1, "bash: /outside/file: Operation not permitted", "denied", None),
+    (1, "ordinary command failure", None, None),
+    (1, "Abort trap: 6", "denied", "host_services"),
+    (0, "sysmon request failed with error: sysmond service not found", None, None),
 ])
 def test_run_structures_only_likely_sandbox_denials(
-    cfg, monkeypatch, stderr, sandbox_error,
+    cfg, monkeypatch, returncode, stderr, sandbox_error, sandbox_rule,
 ):
     from openprogram.host.backend.local import LocalBackend
 
@@ -721,9 +725,11 @@ def test_run_structures_only_likely_sandbox_denials(
         )
     class CompletedPopen:
         pid = 123
-        returncode = 1
         stdout = None
         stderr = None
+
+        def __init__(self):
+            self.returncode = returncode
 
         def communicate(self, timeout=None):
             return "", stderr
@@ -741,6 +747,7 @@ def test_run_structures_only_likely_sandbox_denials(
     monkeypatch.setattr("openprogram.host.backend.local.ProcessTreeOwner", Owner)
     result = LocalBackend().run("false", timeout=5, cwd="/tmp")
     assert result.sandbox_error == sandbox_error
+    assert result.sandbox_rule == sandbox_rule
 
 
 def test_escalated_policy_preserves_only_the_hard_floor(cfg):
@@ -891,20 +898,69 @@ class TestSeatbeltEndToEnd:
             assert r.returncode != 0
             assert not os.path.exists(target)
 
+    def test_escalated_policy_allows_launchservices_and_pgrep(self):
+        with tempfile.TemporaryDirectory() as td:
+            with sandbox.escalated_policy():
+                escalated = sandbox.resolve_policy()
+            r = self._run("open -Ra Calculator && pgrep -f launchd >/dev/null && echo OK", td, escalated)
+            assert r.returncode == 0, r.stderr
+            assert "OK" in r.stdout
+
+    def test_escalated_policy_allows_cocoa_nspanel(self):
+        if not shutil.which("swiftc"):
+            pytest.skip("swiftc required for Cocoa NSPanel check")
+        swift_src = (
+            "import Cocoa\n"
+            "let app = NSApplication.shared\n"
+            "app.setActivationPolicy(.prohibited)\n"
+            "let panel = NSPanel(\n"
+            "    contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),\n"
+            "    styleMask: [.titled],\n"
+            "    backing: .buffered,\n"
+            "    defer: false\n"
+            ")\n"
+            'print("PANEL_WINDOW_NUMBER=\\(panel.windowNumber)")\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            src_path = os.path.join(td, "panel.swift")
+            bin_path = os.path.join(td, "panel")
+            with open(src_path, "w", encoding="utf-8") as handle:
+                handle.write(swift_src)
+            subprocess.run(["swiftc", src_path, "-o", bin_path], check=True, timeout=60)
+
+            blocked = self._run(shlex.quote(bin_path), td, SandboxPolicy())
+            assert blocked.returncode == 0, blocked.stderr
+            assert "PANEL_WINDOW_NUMBER=0" in blocked.stdout
+
+            with sandbox.escalated_policy():
+                escalated = sandbox.resolve_policy()
+            allowed = self._run(shlex.quote(bin_path), td, escalated)
+            assert allowed.returncode == 0, allowed.stderr
+            prefix = "PANEL_WINDOW_NUMBER="
+            line = next(l for l in allowed.stdout.splitlines() if l.startswith(prefix))
+            assert int(line[len(prefix):]) > 0
+
 
 def test_process_info_same_sandbox_by_default_host_wide_when_escalated():
     """默认 profile 只允许查看同沙箱进程；escalated_policy 放开主机
     进程信息（ps/lsof 可用），signal 始终限制在同沙箱内。"""
-    default_profile = _seatbelt_profile("/w", SandboxPolicy())
+    default_policy = SandboxPolicy()
+    assert default_policy.host_services is False
+    default_profile = _seatbelt_profile("/w", default_policy)
     assert "(allow process-info* (target same-sandbox))" in default_profile
+    assert "(allow mach-lookup)" not in default_profile
 
     with sandbox.escalated_policy():
         escalated = sandbox.resolve_policy()
     assert escalated.host_process_info is True
+    assert escalated.host_services is True
     escalated_profile = _seatbelt_profile("/w", escalated)
     assert "(allow process-info*)\n" in escalated_profile + "\n"
     assert "(allow process-info* (target same-sandbox))" not in escalated_profile
     assert "(allow signal (target same-sandbox))" in escalated_profile
+    assert "(allow mach-lookup)" in escalated_profile
+    assert "(allow iokit-open)" in escalated_profile
+    assert "(allow lsopen)" in escalated_profile
 
     # Linux 等价物：默认 --unshare-pid 隐藏主机进程，escalated 不再隐藏。
     assert "--unshare-pid" in _bwrap_args("true", "/w", SandboxPolicy())

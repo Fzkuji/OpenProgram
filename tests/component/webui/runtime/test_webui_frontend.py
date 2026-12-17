@@ -354,3 +354,164 @@ def test_next_static_gzip_cache_reuses_compressed_payload(client, out_tree):
     third = client.get("/_next/static/chunks/app.js", headers={"Accept-Encoding": "gzip"})
     assert third.status_code == 200
     assert third.content == updated
+
+
+def test_dev_live_upstream_gating_and_ssrf_guard(tmp_path, monkeypatch):
+    import json
+    from openprogram.state import paths
+
+    monkeypatch.delenv(frontend.DEV_LIVE_UPSTREAM_ENV, raising=False)
+    state_dir = tmp_path / ".openprogram-dev"
+    state_dir.mkdir(parents=True)
+    pointer = state_dir / frontend.DEV_LIVE_UPSTREAM_FILE
+    pointer.write_text(json.dumps({"url": "http://127.0.0.1:18201", "started_at": 12.5}))
+
+    monkeypatch.setattr(paths, "get_active_profile", lambda: None)
+    monkeypatch.setattr(paths, "get_state_dir", lambda: state_dir)
+    assert frontend.dev_live_upstream() is None
+
+    # Outside loopback host must be rejected even under dev profile.
+    monkeypatch.setattr(paths, "get_active_profile", lambda: "dev")
+    pointer.write_text(json.dumps({"url": "http://169.254.169.254:80"}))
+    assert frontend.dev_live_upstream() is None
+
+    # Dead PID causes seamless fallback to None.
+    pointer.write_text(json.dumps({"url": "http://127.0.0.1:18201", "pid": 999999, "started_at": 12.5}))
+    monkeypatch.setattr(frontend, "_pid_alive", lambda pid: False)
+    assert frontend.dev_live_upstream() is None
+
+    # Alive PID activates live upstream and changes export_id().
+    monkeypatch.setattr(frontend, "_pid_alive", lambda pid: True)
+    upstream = frontend.dev_live_upstream()
+    assert upstream is not None
+    assert upstream.url == "http://127.0.0.1:18201"
+    assert frontend.export_id() == "live:http://127.0.0.1:18201:12.5"
+
+
+def test_dev_live_http_proxy_spa_fallback_security_and_static_fallback(client, out_tree, monkeypatch):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from openprogram.interfaces.server.owner_auth import _shell_content_security_policy
+    from openprogram.state import paths
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+            if self.path.startswith("/chat"):
+                body = b"<html><body><script>window.__DEV__=1</script>live-chat</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/skills":
+                body = b"<html>live-skills</html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Without live upstream, CSP keeps strict hash-based policy.
+        monkeypatch.delenv(frontend.DEV_LIVE_UPSTREAM_ENV, raising=False)
+        monkeypatch.setattr(paths, "get_active_profile", lambda: None)
+        strict_csp = _shell_content_security_policy(b"<script>x()</script>").decode("ascii")
+        assert "'unsafe-eval'" not in strict_csp
+        assert "'unsafe-inline'" not in strict_csp
+
+        # With live upstream active: proxy works, CSP allows HMR eval/inline/ws.
+        monkeypatch.setenv(frontend.DEV_LIVE_UPSTREAM_ENV, f"http://127.0.0.1:{port}")
+        live_csp = _shell_content_security_policy(b"<script>x()</script>").decode("ascii")
+        assert "'unsafe-eval'" in live_csp
+        assert "'unsafe-inline'" in live_csp
+        assert "ws:" in live_csp
+
+        # /s/<id> routes directly to /chat while preserving query string, and strips cookies/auth.
+        r_session = client.get(
+            "/s/local_demo_1?_rsc=abc",
+            headers={"Cookie": "secret=1", "Authorization": "Bearer tok"},
+        )
+        assert r_session.status_code == 200
+        assert "live-chat" in r_session.text
+        assert r_session.headers["cache-control"] == "no-store"
+        req_path, req_hdrs = seen[-1]
+        assert req_path == "/chat?_rsc=abc"
+        assert "cookie" not in req_hdrs
+        assert "authorization" not in req_hdrs
+
+        # /skills/unknown walks ancestor routes to /skills.
+        r_ancestor = client.get("/skills/unknown")
+        assert r_ancestor.status_code == 200
+        assert "live-skills" in r_ancestor.text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Upstream down -> gracefully falls back to static _frontend export.
+    r_fallback = client.get("/chat")
+    assert r_fallback.status_code == 200
+    assert "<html>chat</html>" in r_fallback.text
+    assert json  # silence unused check if imported
+
+
+def test_dev_live_websocket_hmr_relay(client, monkeypatch):
+    import asyncio
+    import threading
+    import websockets
+    from starlette.websockets import WebSocketDisconnect
+
+    # Disabled live mode rejects HMR websocket cleanly.
+    monkeypatch.delenv(frontend.DEV_LIVE_UPSTREAM_ENV, raising=False)
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/_next/webpack-hmr"):
+            pass
+
+    ready = threading.Event()
+    holder: dict[str, object] = {}
+
+    async def ws_handler(websocket):
+        msg = await websocket.recv()
+        await websocket.send(f"echo:{msg}")
+
+    def run_ws():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        async def runner():
+            async with websockets.serve(ws_handler, "127.0.0.1", 0) as srv:
+                holder["port"] = srv.sockets[0].getsockname()[1]
+                holder["stop"] = loop.create_future()
+                holder["loop"] = loop
+                ready.set()
+                await holder["stop"]
+
+        loop.run_until_complete(runner())
+
+    thread = threading.Thread(target=run_ws, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=5)
+    port = holder["port"]
+    try:
+        monkeypatch.setenv(frontend.DEV_LIVE_UPSTREAM_ENV, f"http://127.0.0.1:{port}")
+        with client.websocket_connect("/_next/webpack-hmr") as ws:
+            ws.send_text("ping-hmr")
+            assert ws.receive_text() == "echo:ping-hmr"
+    finally:
+        loop = holder["loop"]
+        stop = holder["stop"]
+        loop.call_soon_threadsafe(stop.set_result, None)
+        thread.join(timeout=3)

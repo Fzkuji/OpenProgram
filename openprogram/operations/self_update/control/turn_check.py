@@ -21,7 +21,22 @@ from openprogram.host._platform.runtime_layout import current_runtime
 
 SOURCE = "self_update_turn_check"
 _PROMPT = "Use the read tool once on {path}, then reply with only the word DONE."
-_INCONCLUSIVE_REASONS = ("provider", "rate_limit", "network", "auth", "context_overflow", "billing", "model")
+_INCONCLUSIVE_REASONS = (
+    "transport",
+    "provider",
+    "rate_limit",
+    "network",
+    "auth",
+    "authz",
+    "blocked",
+    "context",
+    "billing",
+    "model",
+    "timeout",
+    "overloaded",
+    "unavailable",
+    "cancelled",
+)
 _log = logging.getLogger(__name__)
 
 

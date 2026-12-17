@@ -163,3 +163,69 @@ def test_the_notice_turn_holds_the_run_slot_while_it_runs(store, runtime, monkey
     owner = runtime.admitted[0]["user_message_id"]
     assert calls == [("reserve", "conversation", 0), ("reserve", "conversation", 0),
                      ("activate", owner, "new"), ("finish", owner, "new")]
+
+
+@pytest.mark.parametrize("status_kind", ["str", "enum"])
+def test_a_cancelled_conversation_is_not_resurrected_by_process_exit(store, runtime, status_kind):
+    from openprogram.runtime.execution.model import ExecutionStatus
+
+    status = "cancelled" if status_kind == "str" else ExecutionStatus.CANCELLED
+    runtime.executions.list_for_session = lambda _sid: [
+        SimpleNamespace(execution_id="previous", status=status)
+    ]
+    record = _exited(store)
+    notices.sweep(store)
+    assert runtime.admitted == []
+    assert store.get(record["id"])["reported"] is True
+
+
+def test_an_exit_owned_by_a_cancelled_execution_is_suppressed(store, runtime):
+    runtime.executions.list_for_session = lambda _sid: [
+        SimpleNamespace(execution_id="latest", status="completed")
+    ]
+    runtime.executions.get_execution = lambda eid: (
+        SimpleNamespace(execution_id=eid, status="cancelled") if eid == "cancelled-exec" else None
+    )
+    record = _exited(store, execution_id="cancelled-exec")
+    notices.sweep(store)
+    assert runtime.admitted == []
+    assert store.get(record["id"])["reported"] is True
+
+
+def test_claim_for_turn_skips_and_marks_reported_exits_from_cancelled_executions(store, runtime):
+    runtime.executions.get_execution = lambda eid: (
+        SimpleNamespace(execution_id=eid, status="cancelled") if eid == "cancelled-exec"
+        else SimpleNamespace(execution_id=eid, status="completed")
+    )
+    cancelled = _exited(store, execution_id="cancelled-exec")
+    completed = _exited(store, execution_id="completed-exec")
+
+    claimed, text = notices.claim_for_turn("conversation", store)
+    assert claimed == [completed["id"]]
+    assert completed["id"] in text and cancelled["id"] not in text
+    assert store.get(cancelled["id"])["reported"] is True
+    assert store.get(completed["id"])["reported"] is True
+
+
+def test_deliver_drops_notice_and_releases_slot_if_cancelled_before_reserve(store, runtime, monkeypatch):
+    from openprogram.runtime.conversation.run_control import run_slot
+
+    calls = []
+    latest = SimpleNamespace(execution_id="latest", status="completed")
+    runtime.executions.list_for_session = lambda _sid: [latest]
+
+    class Port:
+        def reserve(self, session_id, owner, *, lock_wait=None, branch_id=None):
+            calls.append(("reserve", session_id))
+            latest.status = "cancelled"
+            return True
+
+        def release(self, session_id, owner):
+            calls.append(("release", session_id))
+
+    monkeypatch.setattr(run_slot, "_port", Port())
+    record = _exited(store)
+    notices.sweep(store)
+    assert runtime.admitted == []
+    assert store.get(record["id"])["reported"] is True
+    assert calls == [("reserve", "conversation"), ("release", "conversation")]

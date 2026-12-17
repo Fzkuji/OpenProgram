@@ -71,18 +71,33 @@
 </table>
 <dl class="pairs">
 <dt>为什么分未暂存和已暂存</dt><dd>原来一个“工作区”差异把两段混在一起，而读的人对它们的处理不同：一段马上要提交，一段还没有。分成两个范围，每个有自己的操作（暂存、取消暂存），撤销也只留在它真正写入的一侧，即工作区文件。</dd>
-<dt>Git 胶囊</dt><dd>“N 个未提交文件”打开未暂存：还没进提交也没进暂存区的改动，通常是人最先要看的。</dd>
-<dt>快照</dt><dd>每个范围是一个固定的快照（HEAD、暂存区 blob、工作区文件标识）。暂存、取消暂存和撤销只对屏幕上的快照执行；快照已经变了就拒绝，面板重新加载。</dd>
+<dt>Git 胶囊</dt><dd>“N 个未提交文件”打开未暂存：还没进提交也没进暂存区的改动，通常是人最先要看的。两边都只看项目文件夹；仓库里其他地方改了多少文件，<a href="../composer/git-folder-pills.zh.html">胶囊的菜单</a>会另外说明。</dd>
+<dt>快照</dt><dd>每个范围是一个固定的快照（HEAD、暂存区 blob、工作区文件标识、有改动的子模块所检出的提交）。暂存、取消暂存和撤销只对屏幕上的快照执行；快照已经变了就拒绝，面板重新加载。</dd>
 </dl>
+
+<h3 id="special-cases">特殊情况</h3>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">项目在仓库的子文件夹里</th><td>项目是一个更大的 Git 仓库里的文件夹时，未暂存和已暂存显示这个文件夹里的改动，路径从它算起。仓库里其他地方的改动不列出。</td></tr>
+<tr><th scope="row">还没有提交</th><td>新建的仓库里，已暂存把暂存区里的文件列为新增，暂存和取消暂存都能用。</td></tr>
+<tr><th scope="row">子模块</th><td>和文件一样列出，原来放差异的地方写着“子模块”。暂存的是它当前检出的提交。</td></tr>
+<tr><th scope="row">已配对电脑上的文件</th><td>本轮和分支把它列为新增、修改或删除，带行数，也能打开差异。它的块没有撤销，因为撤销只写这台电脑上的文件。</td></tr>
+<tr><th scope="row">最后一行没有换行</th><td>差异会在那一行下面注明，和 Git 一样。它所在的块照样可以暂存、取消暂存和撤销，末尾有没有换行也跟着改。</td></tr>
+<tr><th scope="row">CRLF 换行</th><td>撤销保留文件原来的换行符，Git 以 LF 存储这个文件时也一样。在本轮和分支里，只改换行符也算改了那些行，答案下面的卡片同样计数。</td></tr>
+<tr><th scope="row">无法列出</th><td>在文件或差异的位置写明原因：这个对话在这台电脑上没有项目文件夹、项目不是 Git 仓库、改动太多无法显示（超过 10,000 个文件，或内容超过 16 MB），或 Git 无法读取这个仓库。读取超时则不提示，并重新读取。</td></tr>
+<tr><th scope="row">再次打开</th><td>标签页已经打开时，在对话里点一个文件，或重新选择同一个范围，都会重新列出这个范围并显示那个文件；没有指定文件时显示第一个。只是切回前台的标签页停在原来的位置。只有读到的差异确实为空，才显示“没有文本改动”。</td></tr>
+</tbody>
+</table>
 
 <h2 id="staging">暂存和取消暂存</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">块</th><td>对这一个块执行 <code translate="no">git apply --cached</code>；取消暂存加 <code translate="no">--reverse</code>。Git 会拿块的上下文核对暂存区，暂存区已对不上的块算冲突，什么也不改。</td></tr>
-<tr><th scope="row">文件</th><td><code translate="no">git add --all</code> 或 <code translate="no">git restore --staged</code>，重命名时连同旧路径</td></tr>
-<tr><th scope="row">只限完整的块</th><td>被分页切断或结尾没有换行的块没有暂存按钮；新增或删除的文件按整个文件暂存</td></tr>
-<tr><th scope="row">在哪里有</th><td>只在本地 Git 项目里。不是 Git 仓库，或会话运行在 SSH 环境里：没有暂存按钮，和 Git 胶囊不出现的地方一致，因为那里的暂存区不是 agent 工作的那个。</td></tr>
+<tr><th scope="row">块</th><td>对这一个块执行 <code translate="no">git apply --cached</code>；取消暂存加 <code translate="no">--reverse</code>。写进暂存区的是快照里的原始字节，不是屏幕上的文字，所以 Git 保留的 CRLF、非 UTF-8 的文本和缺少的末尾换行都保持原样。Git 会拿块的上下文核对暂存区，暂存区已对不上的块算冲突，什么也不改。</td></tr>
+<tr><th scope="row">文件</th><td>只对这一个文件名执行 <code translate="no">git add --all</code> 或 <code translate="no">git reset</code>（<code translate="no">[id].tsx</code> 不当作通配符），重命名时连同旧路径。复制出来的文件不带上它的来源文件。</td></tr>
+<tr><th scope="row">只限完整的块</th><td>被分页切断的块没有暂存，也没有撤销。新增或删除的文件按整个文件暂存。Git 在添加时会转换内容的文件（Git LFS 这类 clean 过滤器、其他编码）也按整个文件暂存，单独暂存其中的块会被拒绝。</td></tr>
+<tr><th scope="row">在哪里有</th><td>只在位于 Git 仓库里的本地项目中。不在仓库里，或会话运行在 SSH 环境里：没有暂存按钮，和 Git 胶囊不出现的地方一致，因为那里的暂存区不是 agent 工作的那个。</td></tr>
 <tr><th scope="row">一轮进行中</th><td>等待，和撤销一样</td></tr>
 <tr><th scope="row">之后</th><td>范围重新加载，Git 胶囊刷新</td></tr>
 </tbody>

@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 
 import type { ChatMsg, NoticeItem } from "@/lib/session-store";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
 import {
   MAIN_CONVERSATION,
@@ -58,11 +59,13 @@ function AgentEventRow({ msgId, findId, icon, label, detail, failed = false }: {
       ) : (
         <div className="agent-event-head">{head}</div>
       )}
-      {open && detail ? (
-        <div
-          className="agent-event-detail chat-text"
-          dangerouslySetInnerHTML={{ __html: renderMarkdown(detail) }}
-        />
+      {detail ? (
+        <MotionDrawer open={open}>
+          <div
+            className="agent-event-detail chat-text"
+            dangerouslySetInnerHTML={{ __html: renderMarkdown(detail) }}
+          />
+        </MotionDrawer>
       ) : null}
     </div>
   );

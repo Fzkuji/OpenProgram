@@ -219,6 +219,10 @@ test("compact strip renders mixed order, separate remove, loading and error", as
     loader: { ".module.css": "empty" },
     alias: {
       "@/lib/i18n": fileURLToPath(new URL("../../../../lib/i18n/index.ts", import.meta.url)),
+      "@/components/files/file-type-icon": fileURLToPath(new URL("../../../../components/files/file-type-icon.tsx", import.meta.url)),
+      "@/components/ui/tooltip": fileURLToPath(new URL("../../../../components/ui/tooltip.tsx", import.meta.url)),
+      "@/components/solar-icons/bodies": fileURLToPath(new URL("../../../../components/solar-icons/bodies.ts", import.meta.url)),
+      "@/lib/utils": fileURLToPath(new URL("../../../../lib/utils.ts", import.meta.url)),
     },
   });
   const dir = mkdtempSync(join(webPath, ".attach-strip-"));

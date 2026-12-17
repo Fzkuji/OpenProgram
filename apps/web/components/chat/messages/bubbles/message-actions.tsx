@@ -44,7 +44,7 @@ import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
-import { formatMessageTime } from "@/lib/chat/transcript/message-time";
+import { formatMessageTimestampParts } from "@/lib/chat/transcript/message-time";
 import { turnUserMessageId } from "@/lib/chat/transcript/chapter";
 import { setTurnChapter } from "@/lib/chat/transcript/chapter-pin";
 import { GitFork } from "lucide-react";
@@ -205,21 +205,16 @@ export function NavButton({
 }
 
 export function MessageTimestamp({ timestamp }: { timestamp?: number }) {
-  if (
-    typeof timestamp !== "number"
-    || !Number.isFinite(timestamp)
-    || timestamp <= 0
-  ) return null;
-  const value = new Date(timestamp > 1e12 ? timestamp : timestamp * 1000);
-  const fullTime = value.toLocaleString();
+  const formatted = formatMessageTimestampParts(timestamp);
+  if (!formatted) return null;
   return (
     <span
       className="message-timestamp"
-      data-tip={fullTime}
-      aria-label={fullTime}
+      data-tip={formatted.fullTime}
+      aria-label={formatted.fullTime}
       tabIndex={0}
     >
-      {formatMessageTime(value)}
+      {formatted.shortTime}
     </span>
   );
 }
@@ -247,10 +242,16 @@ export function MessageActions({
   msg,
   onEdit,
   sessionIdOverride,
+  hideTimestamp = false,
+  className,
+  ariaHidden = false,
 }: {
   msg: ChatMsg;
   onEdit?: () => void;
   sessionIdOverride?: string;
+  hideTimestamp?: boolean;
+  className?: string;
+  ariaHidden?: boolean;
 }) {
   const { text: tr } = useTranslation();
   const sessionId = useRowSessionId(sessionIdOverride);
@@ -353,8 +354,11 @@ export function MessageActions({
   const idx = msg.siblingIndex ?? 0;
 
   return (
-    <div className={cn("message-actions", chapterPinned && "is-chapter-pinned")}>
-      <MessageTimestamp timestamp={msg.timestamp} />
+    <div
+      className={cn("message-actions", chapterPinned && "is-chapter-pinned", className)}
+      aria-hidden={ariaHidden || undefined}
+    >
+      {hideTimestamp ? null : <MessageTimestamp timestamp={msg.timestamp} />}
       <ActionButton
         icon={copied ? SVG.check : SVG.copy}
         title={tr("Copy", "复制")}

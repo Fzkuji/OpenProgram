@@ -25,6 +25,14 @@ def test_a_windows_trial_finds_the_system_tools(tmp_path, monkeypatch):
     ]
     assert entries[0] == str(paths.base_python(instance.layout.base(BASE)).parent), "the base's Python comes first"
     assert environment["SystemRoot"] == r"D:\Windows"
+    assert environment["SYSTEMDRIVE"] == "D:"
+    assert environment["COMSPEC"] == r"D:\Windows\System32\cmd.exe"
+    assert environment["PATHEXT"]
+    assert environment["LOCALAPPDATA"] == str(instance.workspace.home / "AppData" / "Local")
+    assert environment["APPDATA"] == str(instance.workspace.home / "AppData" / "Roaming")
+    assert environment["PYTHONUTF8"] == "1"
+    assert (instance.workspace.home / "AppData" / "Local").is_dir()
+    assert (instance.workspace.home / "AppData" / "Roaming").is_dir()
     assert "OPENAI_API_KEY" not in environment
 
 

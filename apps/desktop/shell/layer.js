@@ -372,14 +372,20 @@ class ObjectStore {
     );
     try {
       fs.writeFileSync(temporary, data, { mode: 0o444 });
-      try {
-        fs.renameSync(temporary, target);
-      } catch (error) {
-        // Another worker may have placed the same immutable object concurrently
-        // (read-only 0o444 target causes EPERM on Windows rename).
-        if (!this.has(digest)) throw error;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        try {
+          fs.renameSync(temporary, target);
+          break;
+        } catch (error) {
+          // Another worker may have placed the same immutable object concurrently
+          // (read-only 0o444 target causes EPERM on Windows rename).
+          if (this.has(digest)) break;
+          if (!["EPERM", "EBUSY", "EACCES"].includes(error?.code) || attempt === 7) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+        }
       }
     } finally {
+      try { fs.chmodSync(temporary, 0o644); } catch {}
       try { fs.rmSync(temporary, { force: true }); } catch {}
     }
     return target;
@@ -415,14 +421,20 @@ class ObjectStore {
         fail(`the pieces of ${entry.path} do not make the file`);
       }
       await fs.promises.chmod(temporary, 0o444);
-      try {
-        await fs.promises.rename(temporary, target);
-      } catch (error) {
-        if (!this.has(entry.sha256)) throw error;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        try {
+          await fs.promises.rename(temporary, target);
+          break;
+        } catch (error) {
+          if (this.has(entry.sha256)) break;
+          if (!["EPERM", "EBUSY", "EACCES"].includes(error?.code) || attempt === 7) throw error;
+          await new Promise((resolve) => { setTimeout(resolve, 25 * (attempt + 1)); });
+        }
       }
       return true;
     } finally {
       if (handle) await handle.close().catch(() => {});
+      await fs.promises.chmod(temporary, 0o644).catch(() => {});
       await fs.promises.rm(temporary, { force: true }).catch(() => {});
     }
   }
@@ -609,7 +621,8 @@ function createTransport(fetchImpl, { baseUrl = UPDATES_URL, onBytes = () => {} 
           const { response, abort } = await requestPackRange(pack, {
             Range: `bytes=${start + received}-${end - 1}`,
           });
-          if (response.status !== 206 || !response.body) {
+          const fullEntityFromStart = response.status === 200 && received === 0 && start === 0;
+          if ((response.status !== 206 && !fullEntityFromStart) || !response.body) {
             await response.body?.cancel?.().catch(() => {});
             abort();
             const error = new Error(`${pack} could not be downloaded: HTTP ${response.status}`);

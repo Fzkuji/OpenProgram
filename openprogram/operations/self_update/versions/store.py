@@ -41,15 +41,16 @@ class SealError(RuntimeError):
 
 def iter_files(version_dir: Path) -> Iterator[str]:
     """Every sealed file and symlink, as a ``/`` path, sorted by bytes."""
+    root_fs = Path(filesystem.filesystem_path(version_dir))
     found: list[str] = []
-    for current, directories, names in os.walk(version_dir):
+    for current, directories, names in os.walk(root_fs):
         directory = Path(current)
         for name in list(directories):
-            if (directory / name).is_symlink():
+            if os.path.islink(filesystem.filesystem_path(directory / name)):
                 names.append(name)
                 directories.remove(name)
         for name in names:
-            relative = (directory / name).relative_to(version_dir).as_posix()
+            relative = (directory / name).relative_to(root_fs).as_posix()
             if relative in SEAL_FILES:
                 continue
             if "\t" in relative or "\n" in relative or "\r" in relative:
@@ -59,10 +60,11 @@ def iter_files(version_dir: Path) -> Iterator[str]:
 
 
 def _hash_entry(path: Path) -> bytes:
-    if path.is_symlink():
-        return hashlib.sha256(os.readlink(path).encode("utf-8")).digest()
+    fs_path = filesystem.filesystem_path(path)
+    if os.path.islink(fs_path):
+        return hashlib.sha256(os.readlink(fs_path).encode("utf-8")).digest()
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open(fs_path, "rb") as stream:
         while chunk := stream.read(1 << 20):
             digest.update(chunk)
     return digest.digest()
@@ -78,25 +80,27 @@ def bundle_digest(bundle: Path) -> str:
 
 
 def _zip_entry(archive: zipfile.ZipFile, source: Path, name: str) -> None:
-    info = source.lstat()
+    fs_source = filesystem.filesystem_path(source)
+    info = os.lstat(fs_source)
     entry = zipfile.ZipInfo(name, date_time=time.gmtime(max(info.st_mtime, 315532800))[:6])
     entry.create_system = 3
     entry.external_attr = (info.st_mode & 0xFFFF) << 16
     if stat.S_ISLNK(info.st_mode):
-        archive.writestr(entry, os.readlink(source).encode("utf-8"))
+        archive.writestr(entry, os.readlink(fs_source).encode("utf-8"))
         return
     entry.compress_type = zipfile.ZIP_DEFLATED
-    with open(source, "rb") as stream, archive.open(entry, "w", force_zip64=True) as output:
+    with open(fs_source, "rb") as stream, archive.open(entry, "w", force_zip64=True) as output:
         shutil.copyfileobj(stream, output, 1 << 20)
 
 
 def _write_zip(target: Path, root: Path, names: Iterable[str]) -> None:
     temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    fs_temp = filesystem.filesystem_path(temporary)
     try:
-        with zipfile.ZipFile(temporary, "w", allowZip64=True) as archive:
+        with zipfile.ZipFile(fs_temp, "w", allowZip64=True) as archive:
             for name in names:
                 _zip_entry(archive, root / name, name)
-        with open(temporary, "r+b") as stream:  # Windows flushes only a handle opened for writing.
+        with open(fs_temp, "r+b") as stream:  # Windows flushes only a handle opened for writing.
             os.fsync(stream.fileno())
         filesystem.replace_file(temporary, target)
     finally:
@@ -124,9 +128,9 @@ def write_files_tsv(version_dir: Path) -> None:
     """Record every sealed file as it is now."""
     lines: list[str] = []
     for relative in iter_files(version_dir):
-        info = (version_dir / relative).lstat()
+        info = os.lstat(filesystem.filesystem_path(version_dir / relative))
         lines.append(f"{relative}\t{info.st_size}\t{info.st_mtime_ns}\n")
-    (version_dir / FILES_FILE).write_text("".join(lines), encoding="utf-8", newline="\n")
+    Path(filesystem.filesystem_path(version_dir / FILES_FILE)).write_text("".join(lines), encoding="utf-8", newline="\n")
 
 
 def read_files_tsv(version_dir: Path) -> dict[str, tuple[int, int]]:

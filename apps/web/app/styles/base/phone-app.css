@@ -177,7 +177,8 @@
   max-width: 82%;
   margin-right: 0;
 }
-.phone-conversation .message-actions-footer { display: none; }
+.phone-conversation .message-actions-footer,
+.phone-conversation .user-msg-actions { display: none; }
 .phone-conversation .message:not(.is-editing) {
   -webkit-touch-callout: none;
   -webkit-user-select: none;

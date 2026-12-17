@@ -1,8 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
+import { Folder } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { FileTypeIcon } from "@/components/files/file-type-icon";
+import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import {
   formatAttachmentLabel,
   formatAttachmentSize,
@@ -34,16 +37,6 @@ function extensionOfImage(image: PendingImage): string {
   const dot = filename.lastIndexOf(".");
   if (dot > 0) return filename.slice(dot + 1).toLowerCase();
   return (image.attachment.media_type.split("/")[1] || "png").replace("jpeg", "jpg");
-}
-
-function iconClass(label: string): string {
-  const key = label.toLowerCase();
-  if (key === "pdf") return `${styles.formatIcon} ${styles.formatIconPdf}`;
-  if (key === "xls" || key === "xlsx" || key === "csv") {
-    return `${styles.formatIcon} ${styles.formatIconSheet}`;
-  }
-  if (key === "folder") return `${styles.formatIcon} ${styles.formatIconFolder}`;
-  return styles.formatIcon;
 }
 
 function itemMeta(
@@ -119,12 +112,63 @@ export function AttachmentStrip({
             const label = formatAttachmentLabel(extensionOfImage(image));
             const size = formatAttachmentSize(image.sizeBytes);
             const state = image.loading ? "loading" : image.error ? "error" : "ready";
+            const name = image.attachment.filename || text("image", "图片");
+            const metaText = itemMeta(
+              label,
+              size,
+              image.loading,
+              image.error,
+              text("Reading…", "读取中…"),
+              text("Read failed", "读取失败"),
+            );
+            if (image.previewUrl && !image.error) {
+              const tileClass = [
+                styles.imageTile,
+                image.loading ? styles.attachmentItemPending : "",
+              ].filter(Boolean).join(" ");
+              return (
+                <div
+                  key={image.id}
+                  className={tileClass}
+                  data-attachment-id={image.id}
+                  data-attachment-state={state}
+                >
+                  <HoverTip
+                    label={<TipBody title={name} detail={metaText} />}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={styles.imagePreview}
+                      data-attachment-preview
+                      aria-label={`${name} · ${metaText} · ${text("click to preview", "点击预览")}`}
+                      onClick={() => setPreview({ kind: "image", item: image })}
+                    >
+                      <img
+                        src={image.previewUrl}
+                        alt=""
+                        className={styles.imageThumbImg}
+                      />
+                      <span className="sr-only">{`${name} · ${metaText}`}</span>
+                    </button>
+                  </HoverTip>
+                  {!readOnly && <button
+                    type="button"
+                    className={styles.tileRemove}
+                    data-attachment-remove
+                    aria-label={`${text("Remove", "移除")} ${name}`}
+                    onClick={() => onRemoveImage(image.id)}
+                  >
+                    <span className={styles.removeIcon} aria-hidden="true">×</span>
+                  </button>}
+                </div>
+              );
+            }
             const className = [
               styles.attachmentItem,
               image.loading ? styles.attachmentItemPending : "",
               image.error ? styles.attachmentItemError : "",
             ].filter(Boolean).join(" ");
-            const name = image.attachment.filename || text("image", "图片");
             return (
               <div
                 key={image.id}
@@ -139,41 +183,22 @@ export function AttachmentStrip({
                   aria-label={`${name} · ${size} · ${text("click to preview", "点击预览")}`}
                   onClick={() => setPreview({ kind: "image", item: image })}
                 >
-                  {image.previewUrl ? (
-                    <span className={styles.thumb} aria-hidden="true">
-                      <img
-                        src={image.previewUrl}
-                        alt=""
-                        className={styles.thumbImg}
-                      />
-                    </span>
-                  ) : (
-                    <span className={iconClass(label)} aria-hidden="true">
-                      {label}
-                    </span>
-                  )}
+                  <span className={styles.iconWell} aria-hidden="true">
+                    <FileTypeIcon name={name} size={20} />
+                  </span>
                   <span className={styles.copy}>
                     <span className={styles.name}>{name}</span>
-                    <span className={styles.meta}>
-                      {itemMeta(
-                        label,
-                        size,
-                        image.loading,
-                        image.error,
-                        text("Reading…", "读取中…"),
-                        text("Read failed", "读取失败"),
-                      )}
-                    </span>
+                    <span className={styles.meta}>{metaText}</span>
                   </span>
                 </button>
                 {!readOnly && <button
                   type="button"
-                  className={styles.remove}
+                  className={styles.tileRemove}
                   data-attachment-remove
                   aria-label={`${text("Remove", "移除")} ${name}`}
                   onClick={() => onRemoveImage(image.id)}
                 >
-                  ×
+                  <span className={styles.removeIcon} aria-hidden="true">×</span>
                 </button>}
               </div>
             );
@@ -190,6 +215,14 @@ export function AttachmentStrip({
             doc.loading ? styles.attachmentItemPending : "",
             doc.error ? styles.attachmentItemError : "",
           ].filter(Boolean).join(" ");
+          const metaText = itemMeta(
+            label,
+            size,
+            doc.loading,
+            doc.error,
+            text("Reading…", "读取中…"),
+            text("Read failed", "读取失败"),
+          );
           return (
             <div
               key={doc.id}
@@ -204,29 +237,26 @@ export function AttachmentStrip({
                 aria-label={`${doc.filename} · ${size || label} · ${text("click to preview", "点击预览")}`}
                 onClick={() => setPreview({ kind: "doc", item: doc })}
               >
-                <span className={iconClass(label)} aria-hidden="true">{label}</span>
+                <span className={styles.iconWell} aria-hidden="true">
+                  {folder ? (
+                    <Folder size={20} className={styles.folderIcon} />
+                  ) : (
+                    <FileTypeIcon name={doc.filename} size={20} />
+                  )}
+                </span>
                 <span className={styles.copy}>
                   <span className={styles.name}>{doc.filename}</span>
-                  <span className={styles.meta}>
-                    {itemMeta(
-                      label,
-                      size,
-                      doc.loading,
-                      doc.error,
-                      text("Reading…", "读取中…"),
-                      text("Read failed", "读取失败"),
-                    )}
-                  </span>
+                  <span className={styles.meta}>{metaText}</span>
                 </span>
               </button>
               {!readOnly && <button
                 type="button"
-                className={styles.remove}
+                className={styles.tileRemove}
                 data-attachment-remove
                 aria-label={`${text("Remove", "移除")} ${doc.filename}`}
                 onClick={() => onRemoveDoc(doc.id)}
               >
-                ×
+                <span className={styles.removeIcon} aria-hidden="true">×</span>
               </button>}
             </div>
           );

@@ -21,6 +21,7 @@ CDN_HOSTS = (
     "https://cdn.jsdelivr.net",
     "https://unpkg.com",
     "https://esm.sh",
+    "https://www.gstatic.com",
 )
 
 _CDN = " ".join(CDN_HOSTS)

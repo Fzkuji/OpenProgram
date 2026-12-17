@@ -18,12 +18,22 @@ import { wsRequest } from "@/lib/net/ws/ws-request";
  */
 interface Entry {
   request: Promise<unknown>;
+  value?: unknown;
 }
 
 const answers = new Map<string, Entry>();
 
 export function forgetProjectLists(): void {
   answers.clear();
+}
+
+/** Return the already-settled project listing for ``sessionId`` synchronously, if cached. */
+export function peekSessionProjects<T extends { session_id?: string | null }>(
+  sessionId: string | null | undefined,
+): T | null {
+  const key = sessionId || "";
+  const kept = answers.get(key);
+  return kept && "value" in kept ? (kept.value as T) : null;
 }
 
 let disconnected = false;
@@ -70,6 +80,7 @@ export function listSessionProjects<T extends { session_id?: string | null }>(
       // reader asks again.
       const failed = !data || (data as { status?: string }).status === "error";
       if (failed) answers.delete(key);
+      else entry.value = data;
     },
     () => {
       if (answers.get(key) === entry) answers.delete(key);

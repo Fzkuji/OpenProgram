@@ -277,8 +277,8 @@
 <thead><tr><th scope="col">范围</th><th scope="col">来源</th><th scope="col">包含</th><th scope="col">撤回</th></tr></thead>
 <tbody>
 <tr><th scope="row">本轮</th><td>本轮修改日志</td><td>主修改集；关联的子修改集按实际产生者分组</td><td>每条记录可恢复且之后未被改动时</td></tr>
-<tr><th scope="row">未暂存</th><td>Git 工作区对比暂存区，以及 <code translate="no">ls-files --others --exclude-standard</code></td><td>尚未暂存的改动，包括未跟踪文件，遵守 <code translate="no">.gitignore</code>；非 Git 显示不可用</td><td>无；可暂存</td></tr>
-<tr><th scope="row">已暂存</th><td>Git 暂存区对比 HEAD</td><td>已暂存、等待下一次提交的改动</td><td>无；可取消暂存</td></tr>
+<tr><th scope="row">未暂存</th><td>Git 工作区对比暂存区，以及 <code translate="no">ls-files --others --exclude-standard</code></td><td>项目文件夹里尚未暂存的改动，包括未跟踪文件，遵守 <code translate="no">.gitignore</code>；项目不是 Git 仓库时会写明</td><td>无；可暂存</td></tr>
+<tr><th scope="row">已暂存</th><td>Git 暂存区对比 HEAD</td><td>项目文件夹里已暂存、等待下一次提交的改动</td><td>无；可取消暂存</td></tr>
 <tr><th scope="row">分支</th><td>活动谱系的修改投影</td><td>已完成回合和显式的还原、恢复、重新应用；不含同级分支、普通 Bash 和外部写入</td><td>只能从具体回合或检查点开始</td></tr>
 </tbody>
 </table>

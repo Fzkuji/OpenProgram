@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 import subprocess
+import uuid
 
 import pytest
 
@@ -57,6 +58,38 @@ def _seed(store: SessionStore, session_id: str, assistant_msg_id: str) -> None:
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def _ask(handler, **cmd):
+    """What the Review pane gets back for one request of the conversation "session"."""
+    ws = FakeWS()
+    _run(handler(ws, {"session_id": "session", "idempotency_key": uuid.uuid4().hex, **cmd}))
+    return ws.sent[0]["data"]
+
+
+def _hunks(diff: str) -> list[dict]:
+    """Hunks as the Review pane sends them (``reviewHunks``). Only a newline
+    ends a line, and all that follows a ``@@`` header is its hunk's body."""
+    hunks: list[dict] = []
+    open_ends: list[set] = []
+    for line in diff.split("\n"):
+        match = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)", line)
+        if match:
+            hunks.append({"old_start": int(match.group(1)), "new_start": int(match.group(2)),
+                          "lines": [], "old_lines": [], "new_lines": []})
+            open_ends.append(set())
+        elif hunks and line.startswith("\\"):
+            open_ends[-1] |= {"+": {"new"}, "-": {"old"}, " ": {"old", "new"}}[hunks[-1]["lines"][-1][0]]
+        elif hunks and line:
+            hunks[-1]["lines"].append(line)
+            if line[0] != "+":
+                hunks[-1]["old_lines"].append(line[1:])
+            if line[0] != "-":
+                hunks[-1]["new_lines"].append(line[1:])
+    for hunk, sides in zip(hunks, open_ends):
+        if len(sides) == 1:
+            hunk["final_newline"] = "added" if sides == {"old"} else "removed"
+    return hunks
 
 
 # -------------------------------------------------------------- revert
@@ -448,6 +481,61 @@ def test_review_scope_rejects_invalid_limit_and_cursor_with_context():
     assert data["snapshot_id"] == "snapshot-old"
 
 
+@pytest.mark.parametrize("scope", ["turn", "branch"])
+def test_files_of_a_paired_computer_show_what_happened_to_them(store, scope):
+    _seed(store, "session", "a1")
+    journal = CheckpointStore(store._session_dir("session"))
+
+    def write(turn_id, name, before, after):
+        journal.record_external_mutation(
+            turn_id, f"mesh://laptop/work/{name}", before_bytes=before, after_bytes=after,
+            is_mesh=True, operation="edit",
+        )
+
+    write("a1", "added.py", None, b"one\ntwo\n")
+    write("a1", "changed.py", b"one\ntwo\n", b"one\nTWO\n")
+    write("a1", "removed.py", b"one\n", None)
+
+    listed = _ask(tf.handle_review_scope, scope=scope, assistant_msg_id="a1")
+    assert {row["rel"]: (row["op"], row["added"], row["removed"], row["diff_state"]) for row in listed["files"]} == {
+        "added.py": ("add", 2, 0, "available"),
+        "changed.py": ("modify", 1, 1, "available"),
+        "removed.py": ("delete", 0, 1, "available"),
+    }
+    blocks = {}
+    for row in listed["files"]:
+        answer = _ask(tf.handle_review_file_diff, scope=scope, assistant_msg_id="a1", path=row["path"],
+                      snapshot_id=listed["snapshot_id"])
+        assert (answer["diff_state"], answer.get("error")) == ("available", None)
+        (blocks[row["rel"]],) = [hunk["lines"] for hunk in _hunks(answer["diff"])]
+    assert blocks == {
+        "added.py": ["+one", "+two"], "changed.py": [" one", "-two", "+TWO"], "removed.py": ["-one"],
+    }
+
+
+def test_the_branch_follows_a_paired_computers_file_through_its_turns(store):
+    _seed(store, "session", "a1")
+    journal = CheckpointStore(store._session_dir("session"))
+    for path, before, after in (("new.py", None, b"one\n"), ("back.py", b"old\n", b"new\n")):
+        journal.record_external_mutation(
+            "a1", f"mesh://laptop/work/{path}", before_bytes=before, after_bytes=after, is_mesh=True,
+        )
+    store.append_message("session", {"id": "u2", "role": "user", "content": "go on", "predecessor": "a1"})
+    store.append_message("session", {"id": "a2", "role": "assistant", "content": "done", "predecessor": "u2"})
+    for path, before, after in (("new.py", b"one\n", b"one\ntwo\n"), ("back.py", b"new\n", b"old\n")):
+        journal.record_external_mutation(
+            "a2", f"mesh://laptop/work/{path}", before_bytes=before, after_bytes=after, is_mesh=True,
+        )
+
+    listed = _ask(tf.handle_review_scope, scope="branch")
+    # back.py ended as it began, so the branch did not change it.
+    (row,) = listed["files"]
+    assert (row["rel"], row["op"], row["added"], row["removed"]) == ("new.py", "add", 2, 0)
+    assert (row["recoverability"], row["turn_ids"]) == ("exact", ["a1", "a2"])
+    answer = _ask(tf.handle_review_file_diff, scope="branch", path=row["path"], snapshot_id=listed["snapshot_id"])
+    assert [hunk["lines"] for hunk in _hunks(answer["diff"])] == [["+one", "+two"]]
+
+
 def test_review_recent_sort_uses_mutation_sequence_then_turn_order():
     files = [
         {"path": "/z.py", "rel": "z.py", "latest_mutation_sequence": 2, "latest_turn_sequence": 9},
@@ -632,10 +720,20 @@ def test_workspace_review_splits_staged_and_unstaged_scopes(store, tmp_path, mon
     assert "[base-to-index]" in staged_diff and "[index-to-worktree]" in unstaged_diff
 
 
-def _stage_repo(tmp_path, monkeypatch, name="stage-repo"):
-    root = tmp_path / name
-    root.mkdir()
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+def _use_as_project(tmp_path, monkeypatch, root):
+    """A real project with the conversation "session" in it."""
+    from openprogram.state.store.project import project_store
+
+    monkeypatch.setattr(project_store, "_registry_path", lambda: tmp_path / "projects.json")
+    project_store.bind_session("session", project_store.resolve_project(root).id)
+
+
+def _stage_repo(tmp_path, monkeypatch, name="stage-repo", folder="."):
+    """A project with two separate changes in tracked.py. ``folder`` is its place in the repository."""
+    repository = tmp_path / name
+    root = repository / folder
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
     subprocess.run(["git", "-C", str(root), "config", "user.email", "t@example.com"], check=True)
     subprocess.run(["git", "-C", str(root), "config", "user.name", "T"], check=True)
     target = root / "tracked.py"
@@ -647,28 +745,468 @@ def _stage_repo(tmp_path, monkeypatch, name="stage-repo"):
     edited[1] = "first change"
     edited[17] = "second change"
     target.write_text("\n".join(edited) + "\n", encoding="utf-8", newline="\n")
-    monkeypatch.setattr(tf, "_project_root", lambda _session_id: root)
-    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
-    monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda _sid: True)
+    # Where staging is allowed is for the code to find out.
+    _use_as_project(tmp_path, monkeypatch, root)
     return root, target
 
 
-def _stage_hunks(diff):
-    """Hunks as the Review pane sends them for staging."""
-    hunks = []
-    for line in diff.splitlines():
-        match = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)", line)
-        if match:
-            hunks.append({"old_start": int(match.group(1)), "new_start": int(match.group(2)), "lines": []})
-        elif hunks and line[:1] in " -+" and not line.startswith(("---", "+++")):
-            hunks[-1]["lines"].append(line)
-    return hunks
+def _index_bytes(root, rel):
+    return subprocess.run(["git", "-C", str(root), "show", f":./{rel}"], check=True, capture_output=True).stdout
 
 
 def _index_text(root, rel="tracked.py"):
-    return subprocess.run(
-        ["git", "-C", str(root), "show", f":{rel}"], check=True, capture_output=True, text=True,
-    ).stdout
+    return _index_bytes(root, rel).decode("utf-8")
+
+
+def _staged_names(root):
+    names = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-only", "-z", "--no-renames"],
+                           check=True, capture_output=True).stdout
+    return {name.decode("utf-8") for name in names.split(b"\0") if name}
+
+
+def test_staging_is_on_in_a_local_project_and_off_on_an_ssh_machine(store, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from openprogram.host import machines
+    from openprogram.host.machines import here
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
+    from openprogram.state.store.project import project_store
+
+    root, target = _stage_repo(tmp_path, monkeypatch)
+    scope = tf._workspace_scope("session", segment="unstaged")
+    assert scope["staging"] is True
+    diff = tf._workspace_file_diff("session", str(target), scope["snapshot_id"])["diff"]
+
+    def stage_first_block():
+        ws = FakeWS()
+        _run(tf.handle_review_stage(ws, {
+            "session_id": "session", "scope": "unstaged", "path": str(target), "snapshot_id": scope["snapshot_id"],
+            "request_id": "r", "idempotency_key": "k", "hunk": _hunks(diff)[0],
+        }))
+        return ws.sent[0]["data"]["status"]
+
+    assert stage_first_block() == "ready"
+    index = _index_text(root)
+    assert index.splitlines()[1] == "first change" and index.splitlines()[17] == "line 18"
+
+    # The same path on an SSH machine is another checkout; the index here is not its index.
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    config.chmod(0o600)
+    monkeypatch.setattr("openprogram.state.paths.get_config_path", lambda: config)
+    monkeypatch.setattr("openprogram.state.user.config.get_config_path", lambda: config)
+    monkeypatch.setattr(here, "_resolve", lambda name: set())
+    monkeypatch.setattr(machines, "_remove_instances_later", lambda machine_id: None)
+    machines.save_machine({"id": "devbox", "connection": {"kind": "ssh", "target": "me@devbox"}})
+    project = project_store.project_for_session("session")
+    project_store._upsert(replace(project, machine_id="devbox"))
+    for configured in (True, False):
+        if not configured:
+            machines.delete_machine("devbox")
+        assert turn_files_diff._staging_allowed("session") is False
+        # Its files may well be in a repository, only not on this computer.
+        there = tf._workspace_scope("session", segment="unstaged")
+        assert (there["status"], there["reason"]) == ("unavailable", "no_folder")
+        assert stage_first_block() == "error"
+    assert _index_text(root) == index
+
+
+def _shown_block(before, after):
+    """The one block the Review pane shows of a change, as it sends it back."""
+    from openprogram.interfaces.server.websocket_actions.turn_files.diff import _render_workspace_content_diff
+
+    (hunk,) = _hunks(_render_workspace_content_diff({"index": before, "worktree": after}, "f.txt")["diff"])
+    return hunk
+
+
+# Every way a change can meet a last line that has no newline.
+_LAST_LINES = [
+    pytest.param(b"one\ntwo\nthree", b"one\nTWO\nthree", id="kept without a newline"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\nTHREE", id="changed without a newline"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\nTHREE\n", id="changed and the newline added"),
+    pytest.param(b"one\ntwo\nthree\n", b"one\ntwo\nTHREE", id="changed and the newline removed"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\nthree\n", id="only the newline added"),
+    pytest.param(b"one\ntwo\nthree\n", b"one\ntwo\nthree", id="only the newline removed"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\nthree\nfour\n", id="a line added after it"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\nthree\nfour", id="a line without a newline added after it"),
+    pytest.param(b"one\ntwo\n", b"one\ntwo\nthree", id="added without a newline"),
+    pytest.param(b"one\ntwo\nthree", b"one\ntwo\n", id="removed"),
+    pytest.param(b"one\ntwo\nthree", b"", id="the file emptied"),
+]
+
+
+@pytest.mark.parametrize("before, after", [
+    *_LAST_LINES,
+    pytest.param(b"one\r\ntwo\r\n", b"one\r\nTWO\r\n", id="CRLF in the repository"),
+    pytest.param(b"caf\xe9\ntwo\n", b"caf\xe9\nTWO\n", id="not UTF-8"),
+    # A form feed is no end of a line, so it moves no line number below it.
+    pytest.param(b"\x0c\n" * 6 + b"x\ny\nz\nsame\n" * 6,
+                 b"\x0c\n" * 6 + b"x\ny\nz\nsame\n" * 3 + b"x\ny\nz\nCHANGED\n" + b"x\ny\nz\nsame\n" * 2,
+                 id="one of several equal blocks below form feeds"),
+])
+def test_a_staged_block_reaches_the_index_as_the_file_has_it(tmp_path, before, after):
+    from openprogram.interfaces.server.websocket_actions.turn_files.stage import stage_change
+
+    for args in (("init", "-q"), ("config", "core.autocrlf", "false")):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+    (tmp_path / "f.txt").write_bytes(before)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "f.txt"], check=True)
+
+    change = {"rel": "f.txt", "op": "modify"}, _shown_block(before, after), (before, after)
+    assert stage_change(tmp_path, "unstaged", *change) == {"status": "ready"}
+    assert _index_bytes(tmp_path, "f.txt") == after
+    assert stage_change(tmp_path, "staged", *change) == {"status": "ready"}
+    assert _index_bytes(tmp_path, "f.txt") == before
+
+
+@pytest.mark.parametrize("before, after", [
+    *_LAST_LINES,
+    # Git and the pane end a line at a newline only; str.splitlines also at these.
+    pytest.param("a\x0cb\u2028c\ntwo\n".encode(), "a\x0cb\u2028c\nTWO\n".encode(), id="a form feed in a line"),
+    pytest.param(b"one\r\ntwo\r\n", b"one\r\nTWO\r\n", id="CRLF"),
+    pytest.param(b"one\ntwo\r\nthree\n", b"one\ntwo\r\nTHREE\n", id="CRLF on some lines"),
+    pytest.param(b"one\ntwo\n", b"one\r\ntwo\r\n", id="LF made CRLF"),
+    pytest.param(b"one\r\ntwo\r\n", b"one\ntwo\n", id="CRLF made LF"),
+    pytest.param(b"one\r\ntwo", b"one\r\ntwo\r\n", id="a CRLF added at the end"),
+    pytest.param(b"one\r\ntwo\r\n", b"one\r\ntwo", id="the CRLF at the end removed"),
+    pytest.param(b"one\ntwo\r", b"ONE\ntwo\r", id="a CR alone at the end"),
+])
+def test_a_reverted_block_leaves_the_file_as_it_was(before, after):
+    from openprogram.interfaces.server.websocket_actions.turn_files.hunk import reverse_hunk
+
+    hunk = _shown_block(before, after)
+    assert reverse_hunk(
+        after.decode(), hunk["old_lines"], hunk["new_lines"], hunk["new_start"], hunk.get("final_newline"),
+    ) == before.decode()
+
+
+@pytest.mark.parametrize("scope", ["turn", "branch", "unstaged", "staged"])
+def test_every_scope_marks_a_last_line_without_a_newline(store, tmp_path, monkeypatch, scope):
+    _seed(store, "session", "a1")
+    root, target = _stage_repo(tmp_path, monkeypatch)
+    target.write_bytes(b"one\ntwo\nthree")
+    subprocess.run(["git", "-C", str(root), "commit", "-qam", "no newline at the end"], check=True)
+    journal = CheckpointStore(store._session_dir("session"))
+    journal.backup_before_edit("a1", str(target))
+    target.write_bytes(b"one\ntwo\nTHREE")
+    journal.commit_after_edit("a1", str(target), operation="edit")
+    if scope == "staged":
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+
+    listed = _ask(tf.handle_review_scope, scope=scope, assistant_msg_id="a1")
+    (row,) = listed["files"]
+    diff = _ask(tf.handle_review_file_diff, scope=scope, assistant_msg_id="a1", path=row["path"],
+                snapshot_id=listed["snapshot_id"])["diff"]
+    assert diff.split("\n")[2:] == [
+        "@@ -1,3 +1,3 @@", " one", " two",
+        "-three", "\\ No newline at end of file",
+        "+THREE", "\\ No newline at end of file", "",
+    ]
+
+
+def test_a_block_at_a_last_line_without_a_newline_is_staged_unstaged_and_reverted(store, tmp_path, monkeypatch):
+    root, target = _stage_repo(tmp_path, monkeypatch)
+    before, after = b"one\ntwo\nthree", b"one\ntwo\nTHREE\n"
+    target.write_bytes(before)
+    subprocess.run(["git", "-C", str(root), "commit", "-qam", "no newline at the end"], check=True)
+    target.write_bytes(after)
+
+    def act(handler, scope):
+        """The scope's one block, sent back for ``handler``."""
+        listed = _ask(tf.handle_review_scope, scope=scope)
+        (row,) = listed["files"]
+        assert (row["added"], row["removed"]) == (1, 1)
+        shown = {"scope": scope, "path": row["path"], "snapshot_id": listed["snapshot_id"]}
+        (hunk,) = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])
+        answer = _ask(handler, **shown, hunk=hunk)
+        assert answer["status"] == "ready", answer
+
+    act(tf.handle_review_stage, "unstaged")
+    assert _index_bytes(root, "tracked.py") == after
+    act(tf.handle_review_stage, "staged")
+    assert _index_bytes(root, "tracked.py") == before
+    act(tf.handle_review_revert_hunk, "unstaged")
+    assert target.read_bytes() == before
+
+
+def test_staging_changes_only_the_file_it_names(store, tmp_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.turn_files.stage import stage_change
+
+    root, _target = _stage_repo(tmp_path, monkeypatch)
+
+    def change(segment, rel):
+        (row,) = [row for row in tf._workspace_scope("session", segment=segment)["files"] if row["rel"] == rel]
+        assert stage_change(root, segment, row, None, (None, None)) == {"status": "ready"}
+        return _staged_names(root)
+
+    # To Git, [id].tsx is also a pattern: i.tsx or d.tsx.
+    for name in ("[id].tsx", "i.tsx"):
+        (root / name).write_text("new\n", encoding="utf-8", newline="\n")
+    assert change("unstaged", "[id].tsx") == {"[id].tsx"}
+    assert change("staged", "[id].tsx") == set()
+
+    # A copy leaves the index without the file it was copied from.
+    subprocess.run(["git", "-C", str(root), "config", "status.renames", "copies"], check=True)
+    (root / "copy.py").write_text(_index_text(root), encoding="utf-8", newline="\n")
+    subprocess.run(["git", "-C", str(root), "add", "copy.py", "tracked.py"], check=True)
+    assert change("staged", "copy.py") == {"tracked.py"}
+
+
+def test_a_file_git_rewrites_on_add_is_staged_whole(tmp_path):
+    """``git apply`` runs no clean filter, so a block would put in what the filter keeps out."""
+    from openprogram.interfaces.server.websocket_actions.turn_files.stage import stage_change
+
+    before, after = b"one\ntwo\n", b"one\nTWO\nsecret\n"
+    for args in (("init", "-q"), ("config", "filter.strip.clean", "sed /secret/d")):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+    (tmp_path / ".gitattributes").write_text("f.txt filter=strip\n", encoding="utf-8")
+    (tmp_path / "f.txt").write_bytes(before)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "f.txt"], check=True)
+    (tmp_path / "f.txt").write_bytes(after)
+
+    member = {"rel": "f.txt", "op": "modify"}
+    result = stage_change(tmp_path, "unstaged", member, _shown_block(before, after), (before, after))
+    assert (result["error_code"], result["error"]) == ("INVALID_REQUEST", "stage the whole file instead")
+    assert _index_bytes(tmp_path, "f.txt") == before
+    assert stage_change(tmp_path, "unstaged", member, None, (None, None)) == {"status": "ready"}
+    assert _index_bytes(tmp_path, "f.txt") == b"one\nTWO\n"
+
+
+def _commit_all(folder, message):
+    subprocess.run(["git", "-C", str(folder), "add", "--all"], check=True)
+    subprocess.run(["git", "-C", str(folder), "-c", "user.email=t@example.com", "-c", "user.name=T",
+                    "commit", "-qm", message], check=True)
+    return subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_changed_submodule_is_listed_beside_the_other_files(store, tmp_path, monkeypatch):
+    root, _target = _stage_repo(tmp_path, monkeypatch)
+    library = tmp_path / "library"
+    library.mkdir()
+    subprocess.run(["git", "init", "-q", str(library)], check=True)
+    (library / "code.c").write_text("one\n", encoding="utf-8")
+    recorded = _commit_all(library, "one")
+    subprocess.run(["git", "-C", str(root), "-c", "protocol.file.allow=always",
+                    "submodule", "--quiet", "add", str(library), "vendor"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "add a submodule"], check=True)
+
+    def rows(scope):
+        listed = _ask(tf.handle_review_scope, scope=scope)
+        assert listed["status"] == "ready", listed
+        return listed["snapshot_id"], {row["rel"]: row for row in listed["files"]}
+
+    def indexed():
+        entry = subprocess.run(["git", "-C", str(root), "ls-files", "--stage", "vendor"],
+                               check=True, capture_output=True, text=True).stdout
+        return entry.split()[1]
+
+    (root / "vendor" / "code.c").write_text("two\n", encoding="utf-8")
+    _commit_all(root / "vendor", "two")
+    earlier, files = rows("unstaged")
+    assert set(files) == {"tracked.py", "vendor"}
+    assert (files["tracked.py"]["op"], files["tracked.py"]["diff_state"]) == ("modify", "available")
+    assert (files["vendor"]["op"], files["vendor"]["diff_state"]) == ("modify", "submodule")
+    vendor = {"path": files["vendor"]["path"]}
+    answer = _ask(tf.handle_review_file_diff, scope="unstaged", snapshot_id=earlier, **vendor)
+    assert (answer["diff"], answer["diff_state"], answer.get("error")) == ("", "submodule", None)
+
+    # Another commit inside it is another change than the one on screen.
+    (root / "vendor" / "code.c").write_text("three\n", encoding="utf-8")
+    checked_out = _commit_all(root / "vendor", "three")
+    stage = {"scope": "unstaged", **vendor}
+    assert _ask(tf.handle_review_stage, snapshot_id=earlier, **stage)["error_code"] == "STALE_SNAPSHOT"
+    assert indexed() == recorded
+    assert _ask(tf.handle_review_stage, snapshot_id=rows("unstaged")[0], **stage)["status"] == "ready"
+    assert indexed() == checked_out
+
+    assert set(rows("unstaged")[1]) == {"tracked.py"}
+    snapshot, files = rows("staged")
+    assert {rel: (row["op"], row["diff_state"]) for rel, row in files.items()} == {"vendor": ("modify", "submodule")}
+    answer = _ask(tf.handle_review_file_diff, scope="staged", snapshot_id=snapshot, **vendor)
+    assert (answer["diff"], answer["diff_state"], answer.get("error")) == ("", "submodule", None)
+    assert _ask(tf.handle_review_stage, scope="staged", snapshot_id=snapshot, **vendor)["status"] == "ready"
+    assert indexed() == recorded
+
+    # Taken out of the index, it is a removed submodule and a folder Git does not track.
+    subprocess.run(["git", "-C", str(root), "rm", "-q", "--cached", "vendor"], check=True)
+    assert {rel: (row["op"], row["diff_state"]) for rel, row in rows("staged")[1].items()} == {
+        "vendor": ("delete", "submodule"),
+    }
+    assert set(rows("unstaged")[1]) == {"tracked.py", "vendor/"}
+
+
+def test_a_project_inside_its_repository_shows_and_stages_its_own_folder(store, tmp_path, monkeypatch):
+    project, target = _stage_repo(tmp_path, monkeypatch, "monorepo", folder="pkg/my app")
+    repository = tmp_path / "monorepo"
+    committed = _index_bytes(project, "tracked.py")
+    # The same name and the same change at the top, where a patch for "tracked.py" would go.
+    (repository / "tracked.py").write_bytes(committed)
+    (project / "moved.py").write_text("to be moved\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repository), "add", "tracked.py", str(project / "moved.py")], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "the top"], check=True)
+    (repository / "tracked.py").write_bytes(target.read_bytes())
+    (repository / "outside.py").write_text("new\n", encoding="utf-8")
+    (project / "new.py").write_text("new\n", encoding="utf-8")
+
+    def rows(scope):
+        listed = _ask(tf.handle_review_scope, scope=scope)
+        assert listed["status"] == "ready", listed
+        return listed["snapshot_id"], {row["rel"]: row for row in listed["files"]}
+
+    def act(handler, scope, rel="tracked.py", block=None):
+        snapshot, files = rows(scope)
+        shown = {"scope": scope, "path": files[rel]["path"], "snapshot_id": snapshot}
+        if block is not None:
+            shown["hunk"] = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])[block]
+        answer = _ask(handler, **shown)
+        assert answer["status"] == "ready", answer
+
+    files = rows("unstaged")[1]
+    assert {rel: (row["path"], row["op"], row["added"], row["removed"]) for rel, row in files.items()} == {
+        "new.py": (str(project / "new.py"), "add", 1, 0),
+        "tracked.py": (str(target), "modify", 2, 2),
+    }
+
+    act(tf.handle_review_stage, "unstaged", block=0)
+    index = _index_bytes(project, "tracked.py").decode().splitlines()
+    assert (index[1], index[17]) == ("first change", "line 18")
+    assert _staged_names(repository) == {"pkg/my app/tracked.py"}
+    act(tf.handle_review_stage, "staged", block=0)
+    assert _index_bytes(project, "tracked.py") == committed
+
+    for rel in ("tracked.py", "new.py"):
+        act(tf.handle_review_stage, "unstaged", rel)
+    assert _staged_names(repository) == {"pkg/my app/tracked.py", "pkg/my app/new.py"}
+    for rel in ("tracked.py", "new.py"):
+        act(tf.handle_review_stage, "staged", rel)
+    assert _staged_names(repository) == set()
+
+    act(tf.handle_review_revert_hunk, "unstaged", block=1)
+    restored = target.read_text(encoding="utf-8").splitlines()
+    assert (restored[1], restored[17]) == ("first change", "line 18")
+
+    # A rename names its old path inside the project too, and is unstaged with it.
+    subprocess.run(["git", "-C", str(project), "mv", "moved.py", "renamed.py"], check=True)
+    files = rows("staged")[1]
+    assert {rel: (row["op"], row["old_rel"]) for rel, row in files.items()} == {"renamed.py": ("rename", "moved.py")}
+    act(tf.handle_review_stage, "staged", "renamed.py")
+    assert _staged_names(repository) == set()
+
+
+def test_a_folder_outside_any_repository_is_not_one(store, tmp_path, monkeypatch):
+    root = tmp_path / "plain"
+    root.mkdir()
+    _use_as_project(tmp_path, monkeypatch, root)
+    scope = _ask(tf.handle_review_scope, scope="unstaged")
+    assert (scope["status"], scope["reason"]) == ("unavailable", "no_repository")
+    root.rename(tmp_path / "moved")
+    scope = _ask(tf.handle_review_scope, scope="unstaged")
+    assert (scope["status"], scope["reason"]) == ("unavailable", "no_folder")
+
+
+def test_a_repository_git_refuses_is_named_as_that(store, tmp_path, monkeypatch):
+    root, _target = _stage_repo(tmp_path, monkeypatch)
+    # A HEAD that names no commit of this repository: git status fails.
+    (root / ".git" / "HEAD").write_text("1" * 40 + "\n", encoding="utf-8")
+    scope = _ask(tf.handle_review_scope, scope="unstaged")
+    assert (scope["status"], scope["reason"]) == ("unavailable", "git_refused")
+
+
+def test_a_listing_that_ran_out_of_time_has_no_reason_to_give(store, tmp_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
+
+    _stage_repo(tmp_path, monkeypatch)
+    git = turn_files_diff._git_output
+    monkeypatch.setattr(turn_files_diff, "_git_output", lambda root, *_args: git(
+        root, "-c", "alias.late=!sleep 1", "late", timeout=0.05,
+    ))
+    scope = _ask(tf.handle_review_scope, scope="unstaged")
+    assert (scope["status"], scope["reason"]) == ("unavailable", None)
+
+
+def test_one_change_among_very_many_files_is_listed(store, tmp_path, monkeypatch):
+    root, _target = _stage_repo(tmp_path, monkeypatch)
+
+    def git(*args, **kwargs):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, **kwargs).stdout
+
+    # 10 MB of names. The files are not in the working tree, as in a sparse checkout.
+    blob = git("rev-parse", "HEAD:tracked.py").strip()
+    names = [f"{i % 40}/{'n' * 200}{i:06}" for i in range(40_000)]
+    git("update-index", "--index-info", input="".join(f"100644 {blob}\t{name}\n" for name in names))
+    git("commit", "-qm", "many")
+    git("update-index", "-z", "--skip-worktree", "--stdin", input="\0".join(names))
+    for scope in ("unstaged", "staged"):
+        listed = tf._workspace_scope("session", segment=scope)
+        assert (listed["status"], [row["rel"] for row in listed["files"]]) == ("ready", ["tracked.py"]), listed
+        git("add", "tracked.py")
+
+
+def test_a_repository_without_a_commit_is_listed_and_staged(store, tmp_path, monkeypatch):
+    root = tmp_path / "new-repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "staged.py").write_bytes(b"one\ntwo\n")
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    (root / "staged.py").write_bytes(b"one\nTWO\n")
+    (root / "new.py").write_bytes(b"new\n")
+    _use_as_project(tmp_path, monkeypatch, root)
+
+    def rows(scope):
+        listed = _ask(tf.handle_review_scope, scope=scope)
+        assert listed["status"] == "ready", listed
+        return listed["snapshot_id"], {
+            row["rel"]: (row["op"], row["added"], row["removed"]) for row in listed["files"]
+        }
+
+    def act(scope, rel, block=None):
+        shown = {"scope": scope, "path": str(root / rel), "snapshot_id": rows(scope)[0]}
+        if block is not None:
+            shown["hunk"] = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])[block]
+        answer = _ask(tf.handle_review_stage, **shown)
+        assert answer["status"] == "ready", answer
+
+    assert rows("unstaged")[1] == {"staged.py": ("modify", 1, 1), "new.py": ("add", 1, 0)}
+    assert rows("staged")[1] == {"staged.py": ("add", 2, 0)}
+    act("unstaged", "staged.py", block=0)
+    assert _index_bytes(root, "staged.py") == b"one\nTWO\n"
+    act("unstaged", "new.py")
+    assert rows("staged")[1] == {"staged.py": ("add", 2, 0), "new.py": ("add", 1, 0)}
+    act("staged", "new.py")
+    act("staged", "staged.py")
+    assert rows("staged")[1] == {}
+    assert rows("unstaged")[1] == {"staged.py": ("add", 2, 0), "new.py": ("add", 1, 0)}
+    _commit_all(root, "first")
+    assert rows("staged")[1] == rows("unstaged")[1] == {}
+
+
+def test_a_later_page_goes_on_where_the_last_one_ended():
+    from openprogram.interfaces.server.websocket_actions.turn_files.diff import _render_workspace_content_diff
+
+    def pages(before, after):
+        content = {"index": before.encode(), "worktree": after.encode()}
+        first = _render_workspace_content_diff(content, "query.sql")
+        return first, _render_workspace_content_diff(content, "query.sql", first["next_cursor"])
+
+    # In a diff, a removed "-- note" and an added "++ note" begin like file headers.
+    first, second = pages(
+        "".join(f"-- note {n}\n" for n in range(1, 151)), "".join(f"++ note {n}\n" for n in range(1, 151)),
+    )
+    assert first["diff"].splitlines()[-1] == "+++ note 47"
+    # All 150 old lines were on the first page, and 47 of the new ones.
+    assert second["diff"].splitlines()[:2] == ["@@ -150,0 +48,103 @@", "+++ note 48"]
+    assert (first["continued"], second["continued"]) == (False, True)
+
+    # A new file has no old lines on any page.
+    _first, second = pages("", "".join(f"line {n}\n" for n in range(1, 301)))
+    assert second["diff"].splitlines()[:2] == ["@@ -0,0 +198,103 @@", "+line 198"]
+
+    # A page that begins with a block of its own shows it whole.
+    same = "".join(f"same {n}\n" for n in range(1, 21))
+    first, second = pages(same + "old\n", "new\n" * 194 + same + "NEW\n")
+    assert second["diff"].splitlines()[0] == "@@ -18,4 +212,4 @@"
+    assert second["continued"] is False
 
 
 @pytest.mark.slow
@@ -677,7 +1215,7 @@ def test_review_stage_and_unstage_one_hunk_through_the_index(store, tmp_path, mo
     scope = tf._workspace_scope("session", segment="unstaged")
     assert scope["staging"] is True
     diff = tf._workspace_file_diff("session", str(target), scope["snapshot_id"])["diff"]
-    first, second = _stage_hunks(diff)
+    first, second = _hunks(diff)
     request = {
         "session_id": "session", "scope": "unstaged", "path": str(target),
         "snapshot_id": scope["snapshot_id"], "request_id": "r1", "idempotency_key": "k1",
@@ -708,7 +1246,7 @@ def test_review_stage_and_unstage_one_hunk_through_the_index(store, tmp_path, mo
     # Unstage it again from the Staged scope.
     staged = tf._workspace_scope("session", segment="staged")
     staged_diff = tf._workspace_file_diff("session", str(target), staged["snapshot_id"])["diff"]
-    (staged_hunk,) = _stage_hunks(staged_diff)
+    (staged_hunk,) = _hunks(staged_diff)
     ws = FakeWS()
     _run(tf.handle_review_stage(ws, {
         **request, "scope": "staged", "snapshot_id": staged["snapshot_id"], "hunk": staged_hunk,
@@ -742,7 +1280,7 @@ def test_review_stage_whole_files_and_refuses_where_staging_is_off(store, tmp_pa
     assert ws.sent[0]["data"]["status"] == "ready"
     assert {row["rel"] for row in tf._workspace_scope("session", segment="unstaged")["files"]} == {"fresh.py"}
 
-    # A conversation in an SSH environment, or another scope, stages nothing.
+    # Where the scope says staging is off, and in another scope, nothing is staged.
     from openprogram.interfaces.server.websocket_actions.turn_files import diff as turn_files_diff
     monkeypatch.setattr(turn_files_diff, "_staging_allowed", lambda _sid: False)
     remote = tf._workspace_scope("session", segment="unstaged")
@@ -894,6 +1432,7 @@ def test_workspace_snapshot_stops_before_content_budget_overflow(store, tmp_path
 
     assert result["status"] == "unavailable"
     assert result["error"] == "REVIEW_SNAPSHOT_LIMIT"
+    assert result["reason"] == "too_many_changes"
     assert result["files"] == []
 
 
@@ -1286,21 +1825,9 @@ def test_reverse_hunk_matches_nearest_block_and_keeps_line_endings():
     # Pure insertion of context-free lines reverts to nothing.
     assert reverse_hunk("a\nadded\nb\n", ["a", "b"], ["a", "added", "b"], 1) == "a\nb\n"
     assert reverse_hunk("a\nb\n", ["x"], ["gone"], 1) is None
-
-
-def _hunks(diff: str) -> list[dict]:
-    import re
-    hunks = []
-    for line in diff.splitlines():
-        match = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
-        if match:
-            hunks.append({"new_start": int(match.group(1)), "old_lines": [], "new_lines": []})
-        elif hunks and line[:1] in " -+":
-            if line[:1] != "+":
-                hunks[-1]["old_lines"].append(line[1:])
-            if line[:1] != "-":
-                hunks[-1]["new_lines"].append(line[1:])
-    return hunks
+    # Where Git converts line ends the pane shows the file's lines without
+    # their CR; the old side can have one. The file gets one CR a line.
+    assert reverse_hunk("a\r\nb\r\n", ["a\r", "x\r"], ["a", "b"], 1) == "a\r\nx\r\n"
 
 
 def test_review_revert_hunk_restores_one_hunk_through_document_history(store, tmp_path, monkeypatch):
@@ -1359,6 +1886,29 @@ def test_review_revert_hunk_restores_one_hunk_through_document_history(store, tm
     _run(tf.handle_review_revert_hunk(ws, {**request, "snapshot_id": fresh, "hunk": first, "idempotency_key": "k4"}))
     assert ws.sent[0]["data"]["status"] == "ready"
     assert target.read_text(encoding="utf-8") == "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("scope", ["turn", "branch", "unstaged"])
+def test_a_block_of_a_file_with_crlf_is_reverted_in_every_scope(store, tmp_path, monkeypatch, scope):
+    _seed(store, "session", "a1")
+    root, target = _stage_repo(tmp_path, monkeypatch)
+    before, after = b"one\r\ntwo\r\n", b"one\r\nTWO\r\n"
+    # Git keeps these line ends, so the pane shows them in Unstaged too.
+    subprocess.run(["git", "-C", str(root), "config", "core.autocrlf", "false"], check=True)
+    target.write_bytes(before)
+    subprocess.run(["git", "-C", str(root), "commit", "-qam", "CRLF"], check=True)
+    journal = CheckpointStore(store._session_dir("session"))
+    journal.backup_before_edit("a1", str(target))
+    target.write_bytes(after)
+    journal.commit_after_edit("a1", str(target), operation="edit")
+
+    listed = _ask(tf.handle_review_scope, scope=scope, assistant_msg_id="a1")
+    (row,) = listed["files"]
+    shown = {"scope": scope, "assistant_msg_id": "a1", "path": row["path"], "snapshot_id": listed["snapshot_id"]}
+    (hunk,) = _hunks(_ask(tf.handle_review_file_diff, **shown)["diff"])
+    answer = _ask(tf.handle_review_revert_hunk, **shown, hunk=hunk)
+    assert answer["status"] == "ready", answer
+    assert target.read_bytes() == before
 
 
 def _crlf_repo(tmp_path, monkeypatch, autocrlf):

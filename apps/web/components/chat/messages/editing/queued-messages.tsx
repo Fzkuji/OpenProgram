@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "@/lib/i18n";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
 import { queuedHasAttachments, snapshotQueuedAttachments } from "@/lib/chat/send/queued-attachments";
 import { steerQueuedMessage, takeBackQueuedSteer } from "@/lib/chat/send/steer-message";
@@ -277,7 +278,7 @@ export function QueuedMessages({ sessionId }: { sessionId: string | null }) {
         {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
       </span>
     </button>
-    {!collapsed && <>
+    <MotionDrawer open={!collapsed}>
       <Reorder.Group as="div" axis="y" className={styles.list} values={rows.map(row => row.id)}
         onReorder={(ids: string[]) => useSendQueue.getState().reorder(sessionId, ids)}>
         {rows.map((row, index) => <QueueRow key={row.id} row={row} sessionId={sessionId}
@@ -305,6 +306,6 @@ export function QueuedMessages({ sessionId }: { sessionId: string | null }) {
           {text("Clear all", "全部清除")}
         </Button>
       </div>
-    </>}
+    </MotionDrawer>
   </section>;
 }

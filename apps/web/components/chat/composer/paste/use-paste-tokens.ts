@@ -13,7 +13,7 @@
  * referenced by id from whichever draft holds its token; entries no draft
  * references anymore are GC'd here.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { useSessionStore } from "@/lib/session-store";
 import { copiedFilesFor, loadCopiedFiles } from "@/lib/chat/clipboard/copied-message";
@@ -63,17 +63,30 @@ export function usePasteTokens({
 
   // GC paste store entries that no draft references anymore. Watches
   // composerDrafts AND the live ``input`` (the current session's
-  // draft). Without this, removing a session leaves its pastes stuck
-  // in the store forever.
-  const composerDrafts = useSessionStore((s) => s.composerDrafts);
+  // draft) via store subscription so unrelated draft updates never
+  // re-render the composer.
+  const inputRef = useRef(input);
+  inputRef.current = input;
   useEffect(() => {
-    const all = new Set<number>();
-    referencedPasteIds(input).forEach((id) => all.add(id));
-    for (const k in composerDrafts) {
-      referencedPasteIds(composerDrafts[k]).forEach((id) => all.add(id));
-    }
-    pasteStore.retainOnly(all);
-  }, [composerDrafts, input]);
+    const retain = () => {
+      if (pasteStore.size === 0) return;
+      const drafts = useSessionStore.getState?.().composerDrafts;
+      const all = new Set<number>();
+      referencedPasteIds(inputRef.current).forEach((id) => all.add(id));
+      for (const k in drafts) {
+        referencedPasteIds(drafts[k]).forEach((id) => all.add(id));
+      }
+      pasteStore.retainOnly(all);
+    };
+    retain();
+    if (typeof useSessionStore.subscribe !== "function") return;
+    let prev = useSessionStore.getState?.().composerDrafts;
+    return useSessionStore.subscribe((s) => {
+      if (s.composerDrafts === prev) return;
+      prev = s.composerDrafts;
+      retain();
+    });
+  }, [input]);
 
   const onPaste = useCallback(
     (e: React.ClipboardEvent<HTMLTextAreaElement>) => {

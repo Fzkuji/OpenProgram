@@ -6,6 +6,7 @@ and chooses the adapter; each adapter knows one service manager.
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +19,7 @@ from openprogram.host.security import http_proxy
 
 MODULE = "openprogram.operations.self_update.control.supervisor"
 _PASSED = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP",
-           "LANG", "LC_ALL", "OPENPROGRAM_PROFILE", *http_proxy.PROXY_ENV_KEYS)
+           "LANG", "LC_ALL", "OPENPROGRAM_PROFILE", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", *http_proxy.PROXY_ENV_KEYS)
 _DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 # Saved beside the update records with the same private permissions. The
 # controller's own environment stays the short list above, because a service
@@ -48,6 +49,7 @@ def environment() -> dict[str, str]:
     values = {name: os.environ[name] for name in _PASSED if name in os.environ}
     values.setdefault("HOME", str(Path.home()))
     values["PATH"] = os.environ.get("PATH", _DEFAULT_PATH) if os.name == "nt" else _DEFAULT_PATH
+    paths.apply_base_environment(values)
     return values
 
 
@@ -84,9 +86,21 @@ def spawn_detached(argv: list[str], env: dict[str, str], log: Path) -> None:
     """Last resort where no service manager exists: nothing restarts it."""
     from openprogram.host._platform.process_ownership import no_window_creation_flags
 
+    creationflags = no_window_creation_flags()
+    if os.name == "nt":
+        creationflags |= getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with open(log, "a", encoding="utf-8") as stream:
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, env=env,
-                         start_new_session=True, creationflags=no_window_creation_flags(), cwd=str(Path.home()))
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=os.name != "nt",
+            close_fds=True,
+            creationflags=creationflags,
+            cwd=str(Path.home()),
+        )
 
 
 def _adapter():
@@ -102,7 +116,18 @@ def _adapter():
 def launch_controller(update_id: str, *, store: SelfUpdateStore | None = None) -> None:
     target = store or SelfUpdateStore()
     log = target.root / update_id / "supervisor.log"
-    _adapter().submit_controller(label(update_id), command(target, update_id), environment(), log)
+    argv = command(target, update_id)
+    env = environment()
+    try:
+        _adapter().submit_controller(label(update_id), argv, env, log)
+    except ControllerLaunchError:
+        if sys.platform != "win32":
+            raise
+        logging.getLogger(__name__).warning(
+            "Windows scheduled task unavailable; starting update controller detached",
+            exc_info=True,
+        )
+        spawn_detached(argv, env, log)
 
 
 def retire_controller(update_id: str) -> None:

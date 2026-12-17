@@ -33,8 +33,13 @@ export function codeCard(lang: string | undefined, escapedBody: string): string 
   const previewText = escapeAttribute(labelText("Preview", "预览"));
   const wrapLabel = escapeAttribute(labelText("Wrap lines", "自动换行"));
   const copyLabel = escapeAttribute(labelText("Copy code", "复制代码"));
-  const svgBtn = label.toLowerCase() === "svg" && /&lt;svg\b/i.test(escapedBody)
+  const lower = label.toLowerCase();
+  const htmlPreviewTitle = escapeAttribute(labelText("Preview HTML", "预览 HTML"));
+  const svgBtn = lower === "svg" && /&lt;svg\b/i.test(escapedBody)
     ? `<button type="button" class="md-code-svg-toggle" aria-pressed="false" title="${previewTitle}">${previewText}</button>`
+    : "";
+  const htmlBtn = (lower === "html" || lower === "htm") && /&lt;[a-z!]/i.test(escapedBody)
+    ? `<button type="button" class="md-code-html-toggle" aria-pressed="false" title="${htmlPreviewTitle}">${previewText}</button>`
     : "";
   const wrapBtn = `<button type="button" class="md-code-wrap" aria-pressed="false" aria-label="${wrapLabel}" title="${wrapLabel}">${WRAP_ICON}</button>`;
   const highlighted = label ? highlightEscapedCode(escapedBody, label) : escapedBody;
@@ -42,6 +47,7 @@ export function codeCard(lang: string | undefined, escapedBody: string): string 
     + `<span class="md-code-lang">${label || "text"}</span>`
     + '<span class="md-code-actions">'
     + svgBtn
+    + htmlBtn
     + wrapBtn
     + `<button type="button" class="md-code-copy" aria-label="${copyLabel}" title="${copyLabel}">${COPY_ICON}</button>`
     + "</span>"
@@ -81,6 +87,43 @@ function toggleSvgCodePreview(btn: HTMLButtonElement): void {
   btn.textContent = labelText("Code", "源码");
 }
 
+/** Toggle an ```html card between its source and a sandboxed /visual-frame view. */
+function toggleHtmlCodePreview(btn: HTMLButtonElement): void {
+  const card = btn.closest<HTMLElement>(".md-code");
+  const pre = card?.querySelector<HTMLElement>("pre");
+  if (!card || !pre) return;
+  let box = card.querySelector<HTMLElement>(".md-code-html-preview");
+  const showing = btn.getAttribute("aria-pressed") === "true";
+  if (showing) {
+    if (box) box.hidden = true;
+    pre.hidden = false;
+    delete card.dataset.html;
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = labelText("Preview", "预览");
+    return;
+  }
+  if (!box) {
+    box = card.ownerDocument.createElement("div");
+    box.className = "md-code-html-preview";
+    const mount = card.ownerDocument.createElement("div");
+    mount.className = "op-visual";
+    mount.dataset.visual = "pending";
+    const source = card.ownerDocument.createElement("pre");
+    source.className = "op-visual-source";
+    source.hidden = true;
+    source.textContent = pre.textContent ?? "";
+    mount.append(source);
+    box.append(mount);
+    pre.after(box);
+    void import("./visual-frames").then(({ mountVisualsIn }) => mountVisualsIn(box));
+  }
+  box.hidden = false;
+  pre.hidden = true;
+  card.dataset.html = "preview";
+  btn.setAttribute("aria-pressed", "true");
+  btn.textContent = labelText("Code", "源码");
+}
+
 function toggleCodeWrap(btn: HTMLButtonElement): void {
   const card = btn.closest<HTMLElement>(".md-code");
   if (!card) return;
@@ -97,6 +140,11 @@ if (typeof document !== "undefined") {
     const svgToggle = target.closest<HTMLButtonElement>(".md-code-svg-toggle");
     if (svgToggle) {
       toggleSvgCodePreview(svgToggle);
+      return;
+    }
+    const htmlToggle = target.closest<HTMLButtonElement>(".md-code-html-toggle");
+    if (htmlToggle) {
+      toggleHtmlCodePreview(htmlToggle);
       return;
     }
     const wrapToggle = target.closest<HTMLButtonElement>(".md-code-wrap");

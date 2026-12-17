@@ -2,7 +2,7 @@
 
 /** The list's non-message states: the pending-reply indicator, the
  *  loading skeleton. */
-import { ThinkingStatus } from "../../execution/thinking-status";
+import { OperationDivider, ThinkingStatus } from "../../execution/thinking-status";
 import { useLayoutEffect, useState } from "react";
 import { notePendingIndicator } from "@/lib/session-store/messages/message-arrivals";
 import { MessageTimestamp } from "../../bubbles/message-actions";
@@ -73,21 +73,10 @@ export function PendingReplyIndicator({ timestamp }: { timestamp?: number }) {
  *  place: "Compacting context…" while /compact runs or a turn compacts.
  *  It comes from the branch's running task, so a reload shows it again;
  *  the composer's Stop stops it. */
-export function OperationStatusIndicator({ label, timestamp }: { label: string; timestamp?: number }) {
-  const [fallbackTimestamp] = useState(() => Date.now());
+export function OperationStatusIndicator({ label }: { label: string; timestamp?: number }) {
   return (
-    <div className="message assistant pending-standalone" data-operation-status>
-      <div className="pending-body" role="status" aria-live="polite">
-        <span className="text-text-muted">{label}</span>
-        <MessageTimestamp timestamp={timestamp ?? fallbackTimestamp} />
-      </div>
-      {/* The same unseen action row as the reply indicator, so one taking
-          the other's place moves nothing. */}
-      <div className="message-actions-footer" aria-hidden="true">
-        <div className="message-actions">
-          <MessageTimestamp timestamp={timestamp ?? fallbackTimestamp} />
-        </div>
-      </div>
+    <div className="message compaction-row" data-operation-status>
+      <OperationDivider label={label} />
     </div>
   );
 }

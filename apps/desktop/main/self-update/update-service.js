@@ -109,6 +109,9 @@ function chromiumRequest(net, requestUrl, { method = "GET", headers = {}, signal
     });
     request.on("response", (response) => {
       try {
+        response.on("aborted", () => {
+          response.destroy(new Error("response aborted"));
+        });
         const received = new Headers();
         for (const [name, value] of Object.entries(response.headers)) {
           for (const item of Array.isArray(value) ? value : [value]) {
@@ -415,6 +418,7 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
     options.signal?.addEventListener("abort", onParentAbort, { once: true });
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
     let response;
+    let keepAbortWired = false;
     try {
       response = await fetchImpl(current.toString(), {
         method: "GET",
@@ -427,14 +431,16 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
           ...options.headers,
         },
       });
+      keepAbortWired = true;
     } catch (error) {
       controller.abort();
       throw transient(error);
     } finally {
       clearTimeout(timeout);
-      options.signal?.removeEventListener("abort", onParentAbort);
+      if (!keepAbortWired) options.signal?.removeEventListener("abort", onParentAbort);
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      options.signal?.removeEventListener("abort", onParentAbort);
       await response.body?.cancel?.().catch(() => {});
       controller.abort();
       if (redirects === MAX_REDIRECTS) throw new Error("update redirect limit exceeded");
@@ -444,6 +450,7 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
       continue;
     }
     if (!response.ok) {
+      options.signal?.removeEventListener("abort", onParentAbort);
       await response.body?.cancel?.().catch(() => {});
       controller.abort();
       const error = new Error(`update request failed with HTTP ${response.status}`);
@@ -454,7 +461,10 @@ async function requestWithRedirects(fetchImpl, initialUrl, options = {}) {
       throw error;
     }
     Object.defineProperty(response, RESPONSE_ABORT, {
-      value: () => controller.abort(),
+      value: () => {
+        options.signal?.removeEventListener("abort", onParentAbort);
+        controller.abort();
+      },
     });
     return response;
   }
@@ -620,10 +630,10 @@ function updateErrorFields(error, activity) {
 }
 
 function looksLikeNetworkError(message) {
-  if (/\bHTTP (?:403|404|410|429)\b/i.test(message)) return false;
+  if (/\bHTTP 4\d\d\b/i.test(message) || /exceeded requested byte range/i.test(message)) return false;
   return (
     /\bcurl exit (?:6|7|28|35|52|55|56)\b/i.test(message) ||
-    /\b(?:failed to connect|timeout was reached|timed out|could not resolve host|connection reset|connection refused|network is unreachable|ssl connect error|empty reply from server)\b/i.test(message) ||
+    /\b(?:failed to connect|timeout was reached|timed out|took too long|could not resolve host|connection reset|connection refused|network is unreachable|ssl connect error|empty reply from server)\b/i.test(message) ||
     /\b(?:ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)\b/.test(message) ||
     /could not be (?:read|reached|downloaded)/i.test(message)
   );
@@ -759,7 +769,15 @@ async function downloadAttempt(fetchImpl, asset, targetPath, partial, onProgress
     if (hash.digest("hex") !== asset.sha256) {
       throw Object.assign(new Error("download checksum mismatch"), { discardPartial: true });
     }
-    await fs.promises.rename(partial, targetPath);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        await fs.promises.rename(partial, targetPath);
+        break;
+      } catch (error) {
+        if (!["EPERM", "EBUSY", "EACCES"].includes(error?.code) || attempt === 7) throw error;
+        await new Promise((resolve) => { setTimeout(resolve, 50 * (attempt + 1)); });
+      }
+    }
   } catch (error) {
     response?.[RESPONSE_ABORT]?.();
     if (file) await file.close().catch(() => {});
@@ -1773,8 +1791,8 @@ class DesktopUpdateService {
     this.downloadAbortController = abortController;
     const run = takesVersion
       ? (this.prepareVersionUpdate
-        ? this.runVersionPrepare(release, generation, channel)
-        : this.runVersionUpdate(release, generation, channel))
+        ? this.runVersionPrepare(release, generation, channel, abortController.signal)
+        : this.runVersionUpdate(release, generation, channel, abortController.signal))
       : this.runAppUpdate(release, generation, abortController.signal);
     const promise = run
       .finally(() => {
@@ -1810,7 +1828,7 @@ class DesktopUpdateService {
    * A version-store install updates through its own fetcher. The App's file is
    * offered only when that says the installed shell cannot host the release.
    */
-  async runVersionUpdate(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel) {
+  async runVersionUpdate(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel, signal = null) {
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: 0, phase: "checking" },
@@ -1821,6 +1839,7 @@ class DesktopUpdateService {
     try {
       const outcome = await this.applyVersionUpdate(activeChannel, {
         onProgress: this.makeVersionProgressReporter(generation),
+        signal,
       });
       if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.noteShellSwap(outcome);
@@ -1844,7 +1863,7 @@ class DesktopUpdateService {
    * Download, build and try the version-store update without switching to it;
    * "ready" then offers Restart to update.
    */
-  async runVersionPrepare(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel) {
+  async runVersionPrepare(release, generation = this.channelGeneration, activeChannel = this.persisted.updateChannel, signal = null) {
     this.publish({
       status: "downloading",
       progress: { downloaded: 0, total: 0, phase: "checking" },
@@ -1869,7 +1888,8 @@ class DesktopUpdateService {
     try {
       for (let attempt = 0; attempt < VERSION_PREPARE_RESUME_ATTEMPTS; attempt += 1) {
         try {
-          const outcome = await this.prepareVersionUpdate(activeChannel, { onProgress });
+          if (signal?.aborted) return this.getState();
+          const outcome = await this.prepareVersionUpdate(activeChannel, { onProgress, signal });
           if (generation !== this.channelGeneration || this.disposed) return this.getState();
           this.noteShellSwap(outcome);
           if (waitingFor(outcome, WAITING_FOR_SHELL)) return this.needNewShell(release, outcome, generation);
@@ -1880,7 +1900,7 @@ class DesktopUpdateService {
           this.clearScheduledInstall({ publish: true });
           return this.getState();
         } catch (error) {
-          if (generation !== this.channelGeneration || this.disposed) return this.getState();
+          if (generation !== this.channelGeneration || this.disposed || signal?.aborted) return this.getState();
           const message = error instanceof Error ? error.message : String(error);
           const retryable = Boolean(error?.transient || looksLikeNetworkError(message));
           const hasNext = attempt + 1 < VERSION_PREPARE_RESUME_ATTEMPTS && generation === this.channelGeneration;
@@ -1893,12 +1913,24 @@ class DesktopUpdateService {
             },
           });
           const delay = Math.min(this.versionPrepareRetryDelayMs * (2 ** attempt), VERSION_PREPARE_RETRY_LIMIT_MS);
-          if (delay > 0) await new Promise((resolve) => { setTimeout(resolve, delay); });
-          if (generation !== this.channelGeneration || this.disposed) return this.getState();
+          if (delay > 0) {
+            await new Promise((resolve) => {
+              let timer;
+              const finish = () => {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", finish);
+                resolve();
+              };
+              timer = setTimeout(finish, delay);
+              if (signal?.aborted) { finish(); return; }
+              signal?.addEventListener("abort", finish, { once: true });
+            });
+          }
+          if (generation !== this.channelGeneration || this.disposed || signal?.aborted) return this.getState();
         }
       }
     } catch (error) {
-      if (generation !== this.channelGeneration || this.disposed) return this.getState();
+      if (generation !== this.channelGeneration || this.disposed || signal?.aborted) return this.getState();
       if (await this.runFullUpdate(release, generation)) return this.getState();
       if (generation !== this.channelGeneration || this.disposed) return this.getState();
       this.clearScheduledInstall({ publish: false });
@@ -1939,16 +1971,16 @@ class DesktopUpdateService {
           this.persisted.release = updated;
           this.persist();
           this.publish({
-            status: "available", release: publicRelease(updated), updateKind: null, needsNewShell,
+            status: "available", release: publicRelease(updated), progress: null, updateKind: null, needsNewShell,
           });
           return this.getState();
         }
-        this.publish({ status: NOT_PUBLISHED, updateKind: null, needsNewShell });
+        this.publish({ status: NOT_PUBLISHED, progress: null, updateKind: null, needsNewShell });
         return this.getState();
       } catch (error) {
         if (generation !== this.channelGeneration || this.disposed) return this.getState();
         if (error instanceof DesktopAssetNotPublished) {
-          this.publish({ status: NOT_PUBLISHED, updateKind: null, needsNewShell });
+          this.publish({ status: NOT_PUBLISHED, progress: null, updateKind: null, needsNewShell });
           return this.getState();
         }
         this.publish({
@@ -1957,7 +1989,7 @@ class DesktopUpdateService {
         return this.getState();
       }
     }
-    this.publish({ status: release.asset ? "available" : NOT_PUBLISHED, updateKind: null, needsNewShell });
+    this.publish({ status: release.asset ? "available" : NOT_PUBLISHED, progress: null, updateKind: null, needsNewShell });
     return this.getState();
   }
 
@@ -1980,8 +2012,24 @@ class DesktopUpdateService {
    */
   async runFullUpdate(release, generation = this.channelGeneration) {
     this.fullUpdateError = null;
-    const offer = await this.fullUpdateAvailable();
+    let offer = null;
+    if (this.fullUpdate) {
+      try {
+        const candidate = this.fullUpdate.ready() || await this.fullUpdate.available();
+        offer = candidate && typeof candidate.version === "string" ? candidate : null;
+      } catch (error) {
+        this.fullUpdateError = error;
+        return null;
+      }
+    }
     if (generation !== this.channelGeneration || this.disposed) return null;
+    if (offer && release?.latestVersion && !this.publicState.needsNewShell) {
+      try {
+        if (compareVersions(offer.version, String(release.latestVersion)) < 0) offer = null;
+      } catch (_error) {
+        offer = null;
+      }
+    }
     this.fullUpdateOffer = offer;
     if (!offer?.installsInPlace) return null;
     this.publish({
@@ -2191,11 +2239,21 @@ class DesktopUpdateService {
    * longer matches the verified release is dropped.
    */
   async resumeAfterShellSwap() {
+    if (this.disposed) return this.getState();
+    if (this.installPromise) return this.installPromise;
     const key = this.shellSwap?.takeActivation() || null;
     const release = this.persisted.release;
     if (!key || !release || key !== releaseKey(release) || release.status !== "available") return this.getState();
-    this.prepared = { version: release.latestVersion, key, kind: "version" };
-    return this.installVersion(release);
+    const prepared = this.readPreparedUpdate?.(release);
+    this.prepared = {
+      version: release.latestVersion,
+      key,
+      kind: "version",
+      versionId: prepared?.kind === "version" ? prepared.versionId || null : null,
+    };
+    const run = this.installVersion(release);
+    this.installPromise = Promise.resolve(run).finally(() => { this.installPromise = null; });
+    return this.installPromise;
   }
 
   /** Restart to update: switch to the prepared version, swapping in a staged App shell first. */

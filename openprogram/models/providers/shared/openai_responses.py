@@ -10,7 +10,10 @@ Mirrors openai-responses-shared.ts
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
+
+_log = logging.getLogger(__name__)
 
 from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
@@ -389,7 +392,7 @@ def convert_responses_messages(
                         "type": "function_call",
                         "call_id": call_id,
                         "name": block.name,
-                        "arguments": json.dumps(getattr(block, "arguments", {}) or {}),
+                        "arguments": sanitize_surrogates(_json_dumps(getattr(block, "arguments", {}) or {})),
                     }
                     if item_id is not None:
                         fc["id"] = item_id
@@ -457,13 +460,23 @@ def convert_responses_messages(
                         "text": sanitize_surrogates(f"<{SEARCH_NOTE_TAG}>\n{note}\n</{SEARCH_NOTE_TAG}>"),
                     }]})
                 continue
+            accepts_image = "image" in (model.input or [])
+            if has_text:
+                out_text = text_result
+            elif has_images and accepts_image:
+                out_text = "(see attached image)"
+            elif has_images:
+                from openprogram.models.providers.shared.media_budget import IMAGE_OMITTED
+                out_text = IMAGE_OMITTED
+            else:
+                out_text = ""
             messages.append({
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": sanitize_surrogates(text_result if has_text else "(see attached image)"),
+                "output": sanitize_surrogates(out_text),
             })
 
-            if has_images and "image" in (model.input or []):
+            if has_images and accepts_image:
                 content_parts: list[dict[str, Any]] = [
                     {"type": "input_text", "text": "Attached image(s) from tool result:"}
                 ]
@@ -597,7 +610,7 @@ async def process_responses_stream(
             usage_dict = usage_raw if isinstance(usage_raw, dict) else usage_raw.__dict__
             input_tokens = usage_dict.get("input_tokens", 0) or 0
             output_tokens = usage_dict.get("output_tokens", 0) or 0
-            total_tokens = usage_dict.get("total_tokens", 0) or 0
+            total_tokens = usage_dict.get("total_tokens") or (input_tokens + output_tokens)
             details = usage_dict.get("input_tokens_details") or {}
             details_dict = details if isinstance(details, dict) else details.__dict__
             cached = details_dict.get("cached_tokens", 0) or 0
@@ -661,12 +674,12 @@ async def process_responses_stream(
                 stream.push({"type": "text_start", "content_index": len(blocks) - 1, "partial": output})
 
             elif item_type == "function_call":
-                call_id = item_dict.get("call_id", "")
-                item_id = item_dict.get("id", "")
+                call_id = item_dict.get("call_id", "") or ""
+                item_id = item_dict.get("id", "") or ""
                 init_args = item_dict.get("arguments", "")
                 block = {
                     "type": "toolCall",
-                    "id": f"{call_id}|{item_id}",
+                    "id": f"{call_id}|{item_id}" if (call_id and item_id) else (call_id or item_id),
                     "name": item_dict.get("name", ""),
                     "arguments": {},
                     "partial_json": init_args,
@@ -674,7 +687,8 @@ async def process_responses_stream(
                 }
                 acc = StreamingJsonAccumulator()
                 if init_args:
-                    block["arguments"] = acc.feed(init_args)
+                    parsed_init = acc.feed(init_args)
+                    block["arguments"] = parsed_init if isinstance(parsed_init, dict) else {}
                 tool_accums[id(block)] = acc
                 blocks.append(block)
                 stream.push({"type": "toolcall_start", "content_index": len(blocks) - 1, "partial": output})
@@ -682,9 +696,11 @@ async def process_responses_stream(
             elif item_type == "tool_search_call":
                 # A client-executed search is the loader tool's call: it runs
                 # like any tool and is sent back as a tool_search_call.
+                ts_call_id = item_dict.get("call_id", "") or ""
+                ts_item_id = item_dict.get("id", "") or ""
                 blocks.append({
                     "type": "toolCall",
-                    "id": f"{item_dict.get('call_id', '')}|{item_dict.get('id', '')}",
+                    "id": f"{ts_call_id}|{ts_item_id}" if (ts_call_id and ts_item_id) else (ts_call_id or ts_item_id),
                     "name": TOOL_SEARCH_NAME,
                     "arguments": {},
                     "index": out_idx,
@@ -746,7 +762,9 @@ async def process_responses_stream(
                     if existing_raw:
                         acc.feed(existing_raw)
                     tool_accums[id(block)] = acc
-                block["arguments"] = acc.feed(delta)
+                parsed_delta = acc.feed(delta)
+                if isinstance(parsed_delta, dict):
+                    block["arguments"] = parsed_delta
                 if not block.get("partial_json") and delta:
                     # O(1) non-empty string marker so mid-stream abort detection sees progress.
                     block["partial_json"] = delta
@@ -760,14 +778,15 @@ async def process_responses_stream(
                 acc = tool_accums.pop(id(block), None)
                 if args_str:
                     block["partial_json"] = args_str
-                    block["arguments"] = acc.finalize(args_str) if acc is not None else parse_streaming_json(args_str)
+                    parsed_done = acc.finalize(args_str) if acc is not None else parse_streaming_json(args_str)
                 elif acc is not None:
                     raw = acc.raw_text
                     block["partial_json"] = raw
-                    block["arguments"] = acc.finalize()
+                    parsed_done = acc.finalize()
                 else:
                     block["partial_json"] = ""
-                    block["arguments"] = {}
+                    parsed_done = {}
+                block["arguments"] = parsed_done if isinstance(parsed_done, dict) else {}
 
         elif event_type == "response.output_item.done":
             item = _get(event, "item", {})
@@ -814,7 +833,10 @@ async def process_responses_stream(
                         + (c.get("refusal", "") if isinstance(c, dict) else getattr(c, "refusal", ""))
                         for c in item_content
                     )
-                    block["text"] = text
+                    if text:
+                        block["text"] = text
+                    else:
+                        text = block.get("text", "")
                     block["text_signature"] = item_dict.get("id", "")
                     citations = _url_citations(item_content)
                     if citations:
@@ -824,34 +846,37 @@ async def process_responses_stream(
 
             elif item_type == "function_call":
                 i = _find(out_idx, "toolCall")
-                if i >= 0 and blocks[i].get("type") == "toolCall":
-                    # Mutate the block in output.content so the finalized
-                    # message carries the parsed args, not the empty stub
-                    # from response.output_item.added.
-                    block = blocks[i]
-                    acc = tool_accums.pop(id(block), None)
-                    raw_pj = block.get("partial_json")
-                    args_raw = (acc.raw_text if acc is not None else "") or (raw_pj if isinstance(raw_pj, str) else "") or item_dict.get("arguments", "{}")
-                    args = parse_streaming_json(args_raw)
-                    block["arguments"] = args
-                    block.pop("partial_json", None)
-                    block.pop("index", None)
-                    tool_call = {
+                if i < 0 or blocks[i].get("type") != "toolCall":
+                    fc_call_id = item_dict.get("call_id", "") or ""
+                    fc_item_id = item_dict.get("id", "") or ""
+                    blocks.append({
                         "type": "toolCall",
-                        "id": block.get("id", ""),
-                        "name": block.get("name", ""),
-                        "arguments": args,
-                    }
-                    stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
-                else:
-                    args = parse_streaming_json(item_dict.get("arguments", "{}"))
-                    tool_call = {
-                        "type": "toolCall",
-                        "id": f"{item_dict.get('call_id', '')}|{item_dict.get('id', '')}",
+                        "id": f"{fc_call_id}|{fc_item_id}" if (fc_call_id and fc_item_id) else (fc_call_id or fc_item_id),
                         "name": item_dict.get("name", ""),
-                        "arguments": args,
-                    }
-                    stream.push({"type": "toolcall_end", "content_index": len(blocks) - 1, "tool_call": tool_call, "partial": output})
+                        "arguments": {},
+                    })
+                    i = len(blocks) - 1
+                    stream.push({"type": "toolcall_start", "content_index": i, "partial": output})
+                # Mutate the block in output.content so the finalized
+                # message carries the parsed args, not the empty stub
+                # from response.output_item.added.
+                block = blocks[i]
+                acc = tool_accums.pop(id(block), None)
+                raw_pj = block.get("partial_json")
+                args_raw = (acc.raw_text if acc is not None else "") or (raw_pj if isinstance(raw_pj, str) else "") or item_dict.get("arguments", "{}")
+                args = args_raw if isinstance(args_raw, dict) else parse_streaming_json(args_raw)
+                if not isinstance(args, dict):
+                    args = {}
+                block["arguments"] = args
+                block.pop("partial_json", None)
+                block.pop("index", None)
+                tool_call = {
+                    "type": "toolCall",
+                    "id": block.get("id", ""),
+                    "name": block.get("name", ""),
+                    "arguments": args,
+                }
+                stream.push({"type": "toolcall_end", "content_index": i, "tool_call": tool_call, "partial": output})
 
             elif item_type == "tool_search_call":
                 raw_args = item_dict.get("arguments")
@@ -958,7 +983,16 @@ async def process_responses_stream(
             raise RuntimeError(f"Error Code {code}: {msg_text}")
 
         elif event_type == "response.failed":
-            raise RuntimeError("Unknown error")
+            resp_obj = _get(event, "response")
+            resp_dict = _responses_item_dict(resp_obj)
+            err_dict = _responses_item_dict(resp_dict.get("error"))
+            err_code = err_dict.get("code") or ""
+            err_msg = err_dict.get("message") or ""
+            if not err_msg:
+                inc = _responses_item_dict(resp_dict.get("incomplete_details"))
+                err_msg = inc.get("reason") or "Unknown error"
+            detail = f"{err_code}: {err_msg}" if err_code else str(err_msg)
+            raise RuntimeError(f"Response failed: {detail}")
 
 
 def _finalize_content_blocks(blocks: list) -> list:
@@ -996,6 +1030,7 @@ def _finalize_content_blocks(blocks: list) -> list:
             else:
                 finalized.append(b)
         except Exception:
+            _log.debug("failed to validate finalized block type=%r", btype, exc_info=True)
             finalized.append(b)
     return finalized
 

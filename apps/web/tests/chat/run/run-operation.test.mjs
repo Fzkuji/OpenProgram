@@ -2,6 +2,9 @@
 // indicator says and what a Stop sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { installLoader } from "../../_support/load.mjs";
+
+installLoader({});
 
 const op = await import("../../../lib/chat/run/run-operation.ts");
 const text = (en) => en;
@@ -21,4 +24,23 @@ test("Stop names the operation only when it has no execution", () => {
   // A retry that became a turn is stopped through its execution.
   assert.equal(op.operationCancelCommand("s", { msg_id: "m", op_kind: "retry", op_id: "op_2", execution_id: "e" }), null);
   assert.equal(op.operationCancelCommand("s", null), null);
+});
+
+test("isEmptyStreamingAssistant detects only live empty assistant placeholders", () => {
+  assert.equal(
+    op.isEmptyStreamingAssistant({ id: "a1", role: "assistant", rowKind: "assistant", status: "streaming", content: "" }),
+    true,
+  );
+  assert.equal(
+    op.isEmptyStreamingAssistant({ id: "a1", role: "assistant", rowKind: "assistant", status: "streaming", content: "hi" }),
+    false,
+  );
+  assert.equal(
+    op.isEmptyStreamingAssistant({ id: "a1", role: "assistant", rowKind: "assistant", status: "done", content: "" }),
+    false,
+  );
+  assert.equal(
+    op.isEmptyStreamingAssistant({ id: "u1", role: "user", rowKind: "user", status: "done", content: "hi" }),
+    false,
+  );
 });

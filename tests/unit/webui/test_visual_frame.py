@@ -30,8 +30,9 @@ def test_the_view_page_is_sandboxed_and_reaches_only_the_cdns():
     assert script_hosts == set(visual_frame.CDN_HOSTS)
     assert "https:" not in directives["img-src"], "no remote images that could carry data out"
     page = response.body.decode()
-    for name in ("sendPrompt", "openLink", "themeColor", '"ready"', '"size"'):
+    for name in ("sendPrompt", "openLink", "themeColor", '"ready"', '"size"', "DOMParser", "op-fragment-style"):
         assert name in page
+    assert "https://www.gstatic.com" in visual_frame.CDN_HOSTS
 
 
 def test_every_name_the_guide_teaches_exists_in_the_view():

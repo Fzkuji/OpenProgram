@@ -47,20 +47,32 @@ export interface ReviewHunk {
   /** Whole on this page and plain text: Stage / Unstage can take it. A
    *  new or deleted file is staged as a whole file instead. */
   stageable: boolean;
+  /** Set when the hunk changes whether the file ends with a newline. */
+  final_newline?: "added" | "removed";
 }
 
 /** The hunks of a diff page, in the order its hunk rows appear. A hunk
- *  cut by the page edge or with "\ No newline" is shown but can be neither
- *  reverted nor staged; a staged (base-to-index) hunk cannot be reverted. */
-export function reviewHunks(diff: string, op?: string): ReviewHunk[] {
-  type Draft = ReviewHunk & { oldCount: number; newCount: number; inIndex: boolean; plain: boolean };
+ *  cut by the page edge is shown but can be neither reverted nor staged: at
+ *  the end its counted lines are missing, at the start the server says that
+ *  the page is `continued`. A staged (base-to-index) hunk cannot be
+ *  reverted. */
+export function reviewHunks(diff: string, op?: string, continued = false): ReviewHunk[] {
+  type Draft = ReviewHunk & {
+    oldCount: number; newCount: number; inIndex: boolean; plain: boolean;
+    /** The sides whose last line has no newline. */
+    oldOpen: boolean; newOpen: boolean;
+  };
   const hunks: Draft[] = [];
   let staged = false;
   let current: Draft | null = null;
   for (const row of parseUnifiedDiff(diff)) {
     if (row.kind === "meta") {
       if (row.text.startsWith("+++")) staged = row.text.includes("[base-to-index]");
-      else if (row.text.startsWith("\\") && current) current.plain = false;
+      else if (row.text.startsWith("\\") && current) {
+        const sign = current.lines.at(-1)?.[0];
+        if (sign !== "+") current.oldOpen = true;
+        if (sign !== "-") current.newOpen = true;
+      }
       continue;
     }
     if (row.kind === "hunk") {
@@ -74,7 +86,9 @@ export function reviewHunks(diff: string, op?: string): ReviewHunk[] {
         revertible: false,
         stageable: false,
         inIndex: staged,
-        plain: !!match && op !== "add" && op !== "delete",
+        plain: !!match && op !== "add" && op !== "delete" && !(continued && hunks.length === 0),
+        oldOpen: false,
+        newOpen: false,
         oldCount: match ? (match[2] === undefined ? 1 : Number(match[2])) : -1,
         newCount: match ? (match[4] === undefined ? 1 : Number(match[4])) : -1,
       };
@@ -87,9 +101,12 @@ export function reviewHunks(diff: string, op?: string): ReviewHunk[] {
     if (row.kind !== "add") current.old_lines.push(text);
     if (row.kind !== "del") current.new_lines.push(text);
   }
-  return hunks.map(({ oldCount, newCount, inIndex, plain, ...hunk }) => {
+  return hunks.map(({ oldCount, newCount, inIndex, plain, oldOpen, newOpen, ...hunk }) => {
     const whole = plain && hunk.old_lines.length === oldCount && hunk.new_lines.length === newCount;
-    return { ...hunk, revertible: whole && !inIndex, stageable: whole };
+    return {
+      ...hunk, revertible: whole && !inIndex, stageable: whole,
+      ...(oldOpen === newOpen ? {} : { final_newline: oldOpen ? "added" as const : "removed" as const }),
+    };
   });
 }
 

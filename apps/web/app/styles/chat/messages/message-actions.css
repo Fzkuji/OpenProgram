@@ -32,12 +32,68 @@
 .message-actions-footer {
   display: flex;
   justify-content: flex-end;   /* default: right (user) */
-  margin-top: 4px;
+  margin-top: 8px;
   /* The row is as tall with only a timestamp (a reply still streaming, the
      "Thinking…" indicator) as with its buttons, so a reply finishing does
      not grow by the difference. */
   min-height: var(--ui-button-h-xs);
   align-items: center;
+}
+/* Standalone and burst-ending user messages keep the empty structural
+   `.message-actions-footer` spacer (`margin-top: 8px; min-height: 24px`)
+   so the `bottom: -19px` hover pill clears the reply below without dipping
+   over its first line; consecutive grouped user messages (`is-grouped-next`)
+   omit the footer node and keep the tight 6px burst gap. */
+
+/* User bubble floating per-message action bar (.message-actions.user-msg-actions),
+   anchored directly to `.message-content` (zero extra wrapper nodes).
+   Unified across all viewport widths as a bottom-right straddling pill
+   (11px over bottom padding + edge, 0px over text, 19px below). */
+.message-actions.user-msg-actions {
+  position: absolute;
+  right: 12px;
+  bottom: -19px;
+  z-index: 2;
+  margin-left: 0;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-input);
+  box-shadow: var(--shadow-popover);
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-3px);
+  transition:
+    opacity var(--motion-fast) var(--ease-standard),
+    transform var(--motion-fast) var(--ease-standard);
+}
+.message-actions.user-msg-actions .message-timestamp {
+  padding: 0 4px 0 6px;
+}
+.message-actions.user-msg-actions .message-action-btn,
+.message-actions.user-msg-actions .message-nav-btn {
+  border-radius: var(--radius-full);
+}
+.message.user:hover .message-actions.user-msg-actions,
+.message.user:focus-within .message-actions.user-msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+@media (hover: none) {
+  .message-actions.user-msg-actions {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-actions.user-msg-actions {
+    transition: none;
+    transform: none;
+  }
 }
 .message.assistant .message-actions-footer {
   justify-content: flex-start; /* assistant: bottom-left */
@@ -123,7 +179,8 @@
 /* Inline edit mode — the bubble's content swaps out for a textarea
    and Save/Cancel buttons. */
 .message.is-editing .message-actions,
-.message.is-editing .message-nav {
+.message.is-editing .message-nav,
+.message.is-editing .user-msg-actions {
   display: none;
 }
 .message-edit-textarea {

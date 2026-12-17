@@ -76,6 +76,58 @@ test("parseUnifiedDiff tracks per-file hunks, line numbers, additions, and delet
   });
 });
 
+test("parseUnifiedDiff: a removed -- line and an added ++ line are changes, the next file's headers are not", () => {
+  const parsed = parseUnifiedDiff([
+    "--- a/query.sql",
+    "+++ b/query.sql",
+    "@@ -1,2 +1,2 @@",
+    "--- old note",
+    "+++ new note",
+    " select 1;",
+    "@@ -9 +9,0 @@",
+    "--- gone",
+    "--- a/next.sql",
+    "+++ b/next.sql",
+    "@@ -1 +1 @@",
+    "-x",
+    "+y",
+    "",
+  ].join("\n"));
+  assert.deepEqual(
+    parsed.files.map((file) => [file.header, file.additions, file.deletions, file.lines.map((line) => [line.kind, line.text])]),
+    [
+      ["query.sql", 1, 2, [
+        ["hunk", "@@ -1,2 +1,2 @@"], ["del", "-- old note"], ["add", "++ new note"], ["context", "select 1;"],
+        ["hunk", "@@ -9 +9,0 @@"], ["del", "-- gone"],
+      ]],
+      ["next.sql", 1, 1, [["hunk", "@@ -1 +1 @@"], ["del", "x"], ["add", "y"]]],
+    ],
+  );
+  assert.deepEqual([parsed.additions, parsed.deletions], [2, 3]);
+});
+
+test("parseUnifiedDiff: the signature of a mailed patch is no change; lines a hunk did not count still are", () => {
+  const parsed = parseUnifiedDiff([
+    "Subject: [PATCH] move a file",
+    "",
+    "diff --git a/old.py b/new.py",
+    "similarity index 90%",
+    "rename from old.py",
+    "rename to new.py",
+    "--- a/old.py",
+    "+++ b/new.py",
+    "@@ -1,2 +1,2 @@ def run():",
+    " a",
+    "-b",
+    "+c",
+    "+one more than the header says",
+    "-- ",
+    "2.50.1",
+    "",
+  ].join("\n"));
+  assert.deepEqual(parsed.files.map((file) => [file.header, file.additions, file.deletions]), [["Patch", 0, 0], ["new.py", 2, 1]]);
+});
+
 test("json-edit parses primitives, updates nested paths immutably, and formats JSONPath", () => {
   assert.equal(parseJsonInput("true"), true);
   assert.equal(parseJsonInput("null"), null);

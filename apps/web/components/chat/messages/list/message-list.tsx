@@ -259,7 +259,7 @@ export const MessageList = memo(function MessageList({
     <BotViewContext.Provider value={botContext}>
       <span ref={viewMarker} hidden />
       <TranscriptReadStatus sessionId={sessionId} />
-      <SelectionQuote key={sessionId} sessionId={sessionId} />
+      <SelectionQuote key={`quote-${sessionId}`} sessionId={sessionId} />
       <BranchedFromBanner />
       <AgentBranchBanner />
       <WorktreeBranchMarker />
@@ -284,7 +284,7 @@ export const MessageList = memo(function MessageList({
       ) : null}
       {paintRows ? <DecisionOutputs key={`decisions-${sessionId}`} sessionId={sessionId} placed={placedDecisionAnchors} /> : null}
       {paintRows && botView && heldRows[ids[ids.length - 1]]?.role === "assistant" ? <div className="bot-end-room" aria-hidden /> : null}
-      {paintRows ? <SystemAccessWaits key={sessionId} sessionId={sessionId} /> : null}
+      {paintRows ? <SystemAccessWaits key={`sys-${sessionId}`} sessionId={sessionId} /> : null}
       {paintRows && sessionId && !operationText && !showPending ? <AppWaitingStatus key={`waiting-${sessionId}`} sessionId={sessionId} /> : null}
       {paintRows && jumpShown && jumpHost
         ? createPortal(

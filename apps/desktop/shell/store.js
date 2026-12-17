@@ -283,10 +283,13 @@ function shellExecutable(env = process.env, executable = process.execPath) {
  * What to hand `app.relaunch`. `--recovery` asks for the recovery page once, so
  * a restart from that page must not bring the page back.
  */
-function relaunchOptions(env = process.env, argv = process.argv) {
-  const args = argv.slice(1).filter((value) => value !== RECOVERY_ARGUMENT);
+function relaunchOptions(env = process.env, argv = process.argv, { relaunchPid = null } = {}) {
+  const args = argv.slice(1).filter((value) =>
+    value !== RECOVERY_ARGUMENT && !String(value).startsWith("--openprogram-relaunch-pid="));
+  const hasPid = Number.isInteger(relaunchPid) && relaunchPid > 0;
+  if (hasPid) args.push(`--openprogram-relaunch-pid=${relaunchPid}`);
   if (env.APPIMAGE) return { execPath: env.APPIMAGE, args };
-  return args.length === argv.length - 1 ? undefined : { args };
+  return args.length === argv.length - 1 && !hasPid ? undefined : { args };
 }
 
 function readShellVersion(root) {
@@ -398,7 +401,13 @@ function refreshIdentity(root, seedDirectory, shellVersion, { log = appendRecove
 function runningRelease(root) {
   try {
     const { version } = pointers.readOrRecover(root);
-    return JSON.parse(fs.readFileSync(path.join(root, "versions", version, "desktop", "package.json"), "utf8")).version || null;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(root, "versions", version, "desktop", "package.json"), "utf8")).version;
+      if (pkg) return pkg;
+    } catch {
+      // Older sealed versions did not ship desktop/package.json.
+    }
+    return readManifest(root, version)?.release || null;
   } catch {
     return null;
   }

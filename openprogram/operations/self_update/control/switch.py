@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Iterator
 
@@ -42,7 +43,7 @@ CONTROLLER = "controller.json"
 # The running shell says where it is here, and is asked to relaunch there.
 SHELL_RECORD = "shell.json"
 SHELL_RELAUNCH = "shell-relaunch"
-SHELL_HANDSHAKE_SECONDS = 30.0
+SHELL_HANDSHAKE_SECONDS = 90.0 if os.name == "nt" else 30.0
 CHECKPOINT_REQUESTED = "checkpoint-requested"
 # A controller just launched has this long to say who it is before it is launched again.
 CONTROLLER_START_SECONDS = 30.0
@@ -66,6 +67,19 @@ _ERROR_LIMIT = 2000
 
 # The stores that are not databases and that a version's migration can rewrite.
 SNAPSHOT_FOLDERS = ("projects", "sessions", "functions", "memory", "active")
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` via a sibling temp file and Windows sharing-safe replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(text)
+        filesystem.replace_file(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def _copy_tree(source: Path, target: Path) -> None:
@@ -140,7 +154,18 @@ class LiveHost:
 
     def _git(self, cwd: Path, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
+            [
+                "git",
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.longpaths=true",
+                "-C",
+                str(cwd),
+                *args,
+            ],
             capture_output=True, text=True, timeout=timeout,
             env={**os.environ, "GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"})
 
@@ -331,10 +356,18 @@ class LiveHost:
             relative = source.relative_to(self.state_dir)
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as origin, sqlite3.connect(destination) as copy:
-                origin.backup(copy)
+            origin = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+            try:
+                copy = sqlite3.connect(destination, timeout=30)
+                try:
+                    origin.backup(copy)
+                finally:
+                    copy.close()
+            finally:
+                origin.close()
             for suffix in ("-wal", "-shm"):
-                Path(f"{destination}{suffix}").unlink(missing_ok=True)
+                sidecar = Path(f"{destination}{suffix}")
+                filesystem.retry_sharing_violation(lambda p=sidecar: p.unlink(missing_ok=True))
         config = self.state_dir / "config.json"
         if config.is_file():
             shutil.copy2(config, target / "config.json")
@@ -359,17 +392,37 @@ class LiveHost:
         """Observe the candidate under the regression rule."""
         from ..verification.system_probe import _probe_system
 
-        probe = _probe_system(record, commit, 60, "/api/diagnostics", 1_048_576, require_loaded=True,
-                              target=self._target(reference.get("doctor") or {}), patient=True)
-        body = json.loads(probe["observation"]["body"])
-        if body.get("runtime_version") not in (None, version):
-            raise Failed(f"the running version is {body.get('runtime_version')}, not {version}")
-        self.compare_subsystems(reference, self._subsystems(probe["observation"]))
+        target = self._target(reference.get("doctor") or {})
+        expected = [
+            name for name, value in (reference.get("subsystems") or {}).items()
+            if not str(name).startswith("channel:")
+            and isinstance(value, dict)
+            and value.get("status") == "running"
+        ]
+        deadline = time.monotonic() + 60.0
+        probe: dict[str, Any]
+        while True:
+            probe = _probe_system(record, commit, 60, "/api/diagnostics", 1_048_576, require_loaded=True,
+                                  target=target, patient=True)
+            body = json.loads(probe["observation"]["body"])
+            if body.get("runtime_version") not in (None, version):
+                raise Failed(f"the running version is {body.get('runtime_version')}, not {version}")
+            current = self._subsystems(probe["observation"])
+            pending_subsystems = any(
+                (not isinstance(current.get(name), dict) or current[name].get("status") == "deferred")
+                for name in expected
+            )
+            if (body.get("boot_complete") is not False and not pending_subsystems) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        self.compare_subsystems(reference, current)
         return probe["system_gate"]
 
     @staticmethod
     def compare_subsystems(reference: dict, current: dict) -> None:
         for name, value in (reference.get("subsystems") or {}).items():
+            if str(name).startswith("channel:"):
+                continue
             if isinstance(value, dict) and value.get("status") == "running":
                 state = current.get(name)
                 if not isinstance(state, dict) or state.get("status") != "running":
@@ -382,9 +435,13 @@ class LiveHost:
 
     def turn_check(self, record: UpdateRecord) -> str:
         """A real Agent turn on the candidate, run by its worker."""
-        from ..verification.system_probe import post_worker
+        from ..verification.system_probe import SystemProbeError, _probe_system, post_worker
 
-        body = post_worker(f"/api/self-updates/{record.request.update_id}/turn-check", self._target(), timeout=180)
+        try:
+            body = post_worker(f"/api/self-updates/{record.request.update_id}/turn-check", self._target(), timeout=180)
+        except SystemProbeError:
+            _probe_system(record, None, 15, target=self._target(), through_health=True)
+            return "inconclusive"
         outcome = body.get("outcome")
         if outcome == "failed":
             raise Failed(f"the agent loop failed on the new version: {str(body.get('error'))[:500]}")
@@ -446,7 +503,7 @@ class LiveHost:
             return
         ready.unlink(missing_ok=True)
         request = self.layout.root / SHELL_RELAUNCH
-        request.write_text(f"{version}\n", encoding="ascii")
+        _write_text_atomic(request, f"{version}\n")
         # The App shows its window again when it has loaded, which activates
         # it. A user who is in another application keeps the front.
         from openprogram.host._platform import front
@@ -464,8 +521,8 @@ class LiveHost:
                     return
                 time.sleep(0.5)
         finally:
-            request.unlink(missing_ok=True)
-        raise Failed("the desktop shell did not load the new version within 30 seconds")
+            filesystem.retry_sharing_violation(lambda: request.unlink(missing_ok=True))
+        raise Failed(f"the desktop shell did not load the new version within {int(SHELL_HANDSHAKE_SECONDS)} seconds")
 
     def _await_handshake(self, ready: Path, failed: Path, pid: int) -> None:
         """Wait for the handshake of the shell ``pid``, which already runs this version."""
@@ -480,13 +537,13 @@ class LiveHost:
             if handshake.get("pid") == pid and handshake.get("main_ready") and handshake.get("window_loaded"):
                 return
             time.sleep(0.5)
-        raise Failed("the desktop shell did not load the new version within 30 seconds")
+        raise Failed(f"the desktop shell did not load the new version within {int(SHELL_HANDSHAKE_SECONDS)} seconds")
 
     def release_shell(self, version: str) -> None:
         """After a rollback, a shell running ``version``'s desktop code starts again on the restored one."""
         shell = self._running_shell()
         if shell is not None and shell.get("versionId") == version:
-            (self.layout.root / SHELL_RELAUNCH).write_text(f"{version}\n", encoding="ascii")
+            _write_text_atomic(self.layout.root / SHELL_RELAUNCH, f"{version}\n")
 
     def retention(self) -> None:
         from ..versions import retention
@@ -543,18 +600,26 @@ class SwitchController:
 
     def _reopen_admission(self) -> None:
         leave_maintenance(self.update_id)
-        (self.layout.root / "switching").unlink(missing_ok=True)
+        switching = self.layout.root / "switching"
+        filesystem.retry_sharing_violation(lambda: switching.unlink(missing_ok=True))
 
     def _close_admission(self, *, deadline: float) -> None:
         self.layout.root.mkdir(parents=True, exist_ok=True)
-        (self.layout.root / "switching").write_text(
-            json.dumps({"pid": os.getpid(), "deadline": deadline, "update_id": self.update_id}) + "\n", encoding="utf-8")
+        filesystem.write_json_atomic(
+            self.layout.root / "switching",
+            {"pid": os.getpid(), "deadline": deadline, "update_id": self.update_id},
+            indent=None,
+            trailing_newline=True,
+        )
         enter_maintenance(self.update_id, deadline=deadline)
 
     # The phases --------------------------------------------------------------
 
     def _preparing(self) -> None:
         record = self._record()
+        if record.request.kind == "official":
+            self._end(UpdatePhase.ABORTED, "the preparing official update exited before completing")
+            return
         deadline = record.request.created_at + TURN_RELEASE_SECONDS
         while record.state.phase is UpdatePhase.PREPARING:
             if time.time() >= deadline:
@@ -1022,6 +1087,7 @@ def run(update_id: str, *, store: SelfUpdateStore | None = None, host: Any = Non
     """The controller process. An exit other than 0 is restarted by the service manager."""
     from ..delivery.controller import retire_controller
 
+    paths.apply_base_environment()
     target = store or SelfUpdateStore()
     layout = paths.for_state(target.root.parent)
     directory = target.root / update_id

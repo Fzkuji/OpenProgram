@@ -69,17 +69,23 @@ class SessionNodeWriter:
         # from this process's index while its line still reached disk.
         with self.store._head_file_lock(session_log):
             if node.id in idx.nodes_by_id:
-                # A previous append may have updated the index before its
-                # history write failed. Replaying the same ID must complete
-                # persistence.
-                existing = idx.nodes_by_id[node.id]
-                session_log.write_history(existing.seq, existing.role, existing.id, existing.to_dict())
                 return
             from .session_store import _check_append_invariant
             _check_append_invariant(self.session_id, idx, node, predecessor, caller)
+            orig_seq = node.seq
+            if node.seq < 0:
+                with idx._lock:
+                    candidate = idx.next_seq
+                    while candidate in idx._taken_seqs:
+                        candidate += 1
+                    node.seq = candidate
+            try:
+                self.store.spill_large_node(self.session_id, node)
+                session_log.write_history(node.seq, node.role, node.id, node.to_dict())
+            except BaseException:
+                node.seq = orig_seq
+                raise
             seq = idx.append(node, predecessor=predecessor, caller=caller)
-            self.store.spill_large_node(self.session_id, node)
-            session_log.write_history(seq, node.role, node.id, node.to_dict())
             activity_at = _time.time()
             # A background append must not write its stale page selection
             # back over a concurrent checkout. Merge only this append's

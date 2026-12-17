@@ -89,7 +89,14 @@ def test_widening_an_optional_enum_leaves_a_shared_enum_list_alone():
         "providers": {"type": "array", "items": {"type": "string", "enum": names}},
     }}
     wire = _wire(Tool(name="fixture", description="Fixture", parameters=schema))["parameters"]
-    assert None in wire["properties"]["provider"]["enum"]
+    assert wire["properties"]["provider"] == {
+        "anyOf": [
+            {"type": "string", "enum": ["tavily", "exa"]},
+            {"type": "null"},
+        ]
+    }
+    assert Draft7Validator(wire).is_valid({"provider": None, "providers": None})
+    assert Draft7Validator(wire).is_valid({"provider": "tavily", "providers": ["exa"]})
     assert wire["properties"]["providers"]["items"]["enum"] == ["tavily", "exa"]
     assert names == ["tavily", "exa"]
 

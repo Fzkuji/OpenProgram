@@ -14,7 +14,7 @@
  * `working_dirs` broadcast is authoritative. Drafts only write the
  * store — the first chat frame carries the list (send-chat-message.ts).
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { SolarIcon } from "@/components/solar-icons";
 
 import {
@@ -29,7 +29,7 @@ import { useSessionStore } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { onReconnected } from "@/lib/net/ws/changes";
-import { listSessionProjects } from "@/lib/projects/list-projects";
+import { listSessionProjects, peekSessionProjects } from "@/lib/projects/list-projects";
 import { closeAllPopovers } from "@/lib/runtime-bridge/ui";
 import { useBoundChat } from "../bound-chat";
 import { GROUP_LABEL, MENU_NOTE, MENU_NOTE_ERROR, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
@@ -40,6 +40,7 @@ import { FOLDER_PILL } from "./folder-pill";
 
 /** Stable empty list so the zustand selector doesn't churn renders. */
 const NO_WORKING_DIRS: string[] = [];
+const NO_PROJECTS: Project[] = [];
 
 /** Last path segment for the chip label; full path lives in `title`. */
 function baseName(path: string): string {
@@ -57,6 +58,82 @@ interface Project {
   machine_id?: string;
 }
 
+const AddWorkingDirPopover = memo(function AddWorkingDirPopover({
+  open,
+  onOpenChange,
+  recent,
+  pickerError,
+  onAddRecent,
+  onChooseFolder,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  recent: Project[];
+  pickerError: string | null;
+  onAddRecent: (path: string) => void;
+  onChooseFolder: () => void;
+}) {
+  const { text } = useTranslation();
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <HoverTip
+        label={
+          <TipBody
+            title={text("Add working folder", "添加工作目录")}
+            detail={text("Give the agent another folder to work in", "让 agent 在另一个目录里工作")}
+          />
+        }
+      >
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className={`${cn(buttonVariants({ variant: "elevated", size: "icon-sm" }))} runtime-badge workdir-badge workdir-add-badge`}
+            aria-label={text("Add working folder", "添加工作目录")}
+          >
+            <SolarIcon name="add-folder" size={16} fit="fill" className="workdir-icon" />
+          </button>
+        </PopoverTrigger>
+      </HoverTip>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={10}
+        className="w-auto border-0 bg-transparent p-0 shadow-none"
+      >
+        <div className={MENU_PANEL}>
+          {recent.length > 0 ? (
+            <>
+              <div className={GROUP_LABEL}>{text("Recent", "最近")}</div>
+              {recent.map((p) => (
+                <div
+                  key={p.id}
+                  className={itemCls(false)}
+                  data-tip={p.path}
+                  onClick={() => onAddRecent(p.path)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                </div>
+              ))}
+              <div className={MENU_SEPARATOR} />
+            </>
+          ) : null}
+          <div className={itemCls(false)} onClick={onChooseFolder}>
+            <SolarIcon name="folder-with-files" size={16} fit="fill" className="opacity-70" />
+            <span className="flex-1">
+              {text("Choose folder…", "选择文件夹…")}
+            </span>
+          </div>
+          {pickerError ? (
+            <div className={cn(MENU_NOTE, MENU_NOTE_ERROR, "pt-1")} role="alert">
+              {pickerError}
+            </div>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+});
+
 export function WorkingDirChips() {
   const { text } = useTranslation();
   const { sessionId, chatKey: activeChatKey } = useBoundChat();
@@ -73,8 +150,24 @@ export function WorkingDirChips() {
     (s) => s.setAdditionalWorkingDirs,
   );
   const [open, setOpen] = useState(false);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
+  const peeked = peekSessionProjects<{
+    projects: Project[];
+    current_project_id: string | null;
+    session_id: string | null;
+  }>(sessionId);
+  const [projectState, setProjectState] = useState<{
+    projects: Project[];
+    currentProjectId: string | null;
+  }>(() => ({
+    projects: peeked?.projects ?? [],
+    currentProjectId: peeked?.current_project_id ?? null,
+  }));
+  const projects = peeked?.projects ?? projectState.projects;
+  const currentProjectId = peeked?.projects
+    ? (peeked.current_project_id ?? null)
+    : projectState.currentProjectId;
+  const renderedRef = useRef({ projects, currentProjectId });
+  renderedRef.current = { projects, currentProjectId };
   const effectiveProjectId = !sessionId ? pendingProjectId ?? currentProjectId : currentProjectId;
   const selectedProject = projects.find(project=>project.id===effectiveProjectId) ?? projects.find(project=>project.is_default);
   const workingDirs = explicitWorkingDirs ?? selectedProject?.source_folders ?? NO_WORKING_DIRS;
@@ -128,13 +221,16 @@ export function WorkingDirChips() {
     if (generation !== refreshGeneration.current) return true;
     if (data?.projects) {
       const next = data.projects;
-      setProjects((prev) =>
-        prev.length === next.length
-        && JSON.stringify(prev) === JSON.stringify(next)
-          ? prev
-          : next,
-      );
-      setCurrentProjectId(data.current_project_id ?? null);
+      const nextId = data.current_project_id ?? null;
+      const shown = renderedRef.current;
+      if (
+        shown.currentProjectId === nextId
+        && shown.projects.length === next.length
+        && JSON.stringify(shown.projects) === JSON.stringify(next)
+      ) {
+        return true;
+      }
+      setProjectState({ projects: next, currentProjectId: nextId });
       return true;
     }
     return false;
@@ -172,30 +268,42 @@ export function WorkingDirChips() {
     return () => window.removeEventListener("topbar-close-menus", close);
   }, []);
 
-  function onOpenChange(next: boolean) {
+  const onOpenChange = useCallback((next: boolean) => {
     if (next) {
       window.dispatchEvent(new Event("topbar-close-menus"));
       closeAllPopovers();
     }
     setOpen(next);
-  }
+  }, []);
 
-  async function chooseFolder() {
+  const pickFolderRef = useRef(pickFolder);
+  pickFolderRef.current = pickFolder;
+  const textRef = useRef(text);
+  textRef.current = text;
+
+  const chooseFolder = useCallback(async () => {
     setOpen(false);
     setPickerError(null);
     try {
-      const path = await pickFolder();
-      if (path) {
-        if (!workingDirs.includes(path)) {
-          applyWorkingDirs([...workingDirs, path]);
-        }
+      const path = await pickFolderRef.current();
+      if (path && !dirsRef.current.includes(path)) {
+        applyRef.current([...dirsRef.current, path]);
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      setPickerError(text(`Couldn't choose a folder: ${detail}`, `无法选择文件夹：${detail}`));
+      setPickerError(textRef.current(`Couldn't choose a folder: ${detail}`, `无法选择文件夹：${detail}`));
       setOpen(true);
     }
-  }
+  }, []);
+
+  const onAddRecent = useCallback((path: string) => {
+    applyRef.current([...dirsRef.current, path]);
+    setOpen(false);
+  }, []);
+
+  const onChooseFolder = useCallback(() => {
+    void chooseFolder();
+  }, [chooseFolder]);
 
   // 未绑定项目的会话 current_project_id 为 null，但它实际生效的是默认
   // 项目（chip 显示的就是它）——回落到 is_default，别让"当前项目"混进
@@ -204,13 +312,15 @@ export function WorkingDirChips() {
     projects.find((p) => p.id === effectiveProjectId)?.path ??
     projects.find((p) => p.is_default)?.path ??
     null;
-  const recent = projects.filter(
-    (p) =>
-      p.path &&
-      projectMachineId(p) === projectMachine &&
-      !workingDirs.includes(p.path) &&
-      p.path !== currentProjectPath,
-  );
+  const recent = open
+    ? projects.filter(
+        (p) =>
+          p.path &&
+          projectMachineId(p) === projectMachine &&
+          !workingDirs.includes(p.path) &&
+          p.path !== currentProjectPath,
+      )
+    : NO_PROJECTS;
 
   return (
     <>
@@ -260,65 +370,14 @@ export function WorkingDirChips() {
           />
         </span>
       ))}
-      <Popover open={open} onOpenChange={onOpenChange}>
-        <HoverTip
-          label={
-            <TipBody
-              title={text("Add working folder", "添加工作目录")}
-              detail={text("Give the agent another folder to work in", "让 agent 在另一个目录里工作")}
-            />
-          }
-        >
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className={`${cn(buttonVariants({ variant: "elevated", size: "icon-sm" }))} runtime-badge workdir-badge workdir-add-badge`}
-              aria-label={text("Add working folder", "添加工作目录")}
-            >
-              <SolarIcon name="add-folder" size={16} fit="fill" className="workdir-icon" />
-            </button>
-          </PopoverTrigger>
-        </HoverTip>
-        <PopoverContent
-          side="top"
-          align="start"
-          sideOffset={10}
-          className="w-auto border-0 bg-transparent p-0 shadow-none"
-        >
-          <div className={MENU_PANEL}>
-            {recent.length > 0 ? (
-              <>
-                <div className={GROUP_LABEL}>{text("Recent", "最近")}</div>
-                {recent.map((p) => (
-                  <div
-                    key={p.id}
-                    className={itemCls(false)}
-                    data-tip={p.path}
-                    onClick={() => {
-                      applyWorkingDirs([...workingDirs, p.path]);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  </div>
-                ))}
-                <div className={MENU_SEPARATOR} />
-              </>
-            ) : null}
-            <div className={itemCls(false)} onClick={() => void chooseFolder()}>
-              <SolarIcon name="folder-with-files" size={16} fit="fill" className="opacity-70" />
-              <span className="flex-1">
-                {text("Choose folder…", "选择文件夹…")}
-              </span>
-            </div>
-            {pickerError ? (
-              <div className={cn(MENU_NOTE, MENU_NOTE_ERROR, "pt-1")} role="alert">
-                {pickerError}
-              </div>
-            ) : null}
-          </div>
-        </PopoverContent>
-      </Popover>
+      <AddWorkingDirPopover
+        open={open}
+        onOpenChange={onOpenChange}
+        recent={recent}
+        pickerError={pickerError}
+        onAddRecent={onAddRecent}
+        onChooseFolder={onChooseFolder}
+      />
       {folderPickerDialog}
     </>
   );

@@ -18,16 +18,133 @@ under the running worker, so open pages can reload onto the new export.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
 import os
 import shutil
 import stat as stat_mod
 import subprocess
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from starlette.requests import Request
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from openprogram.operations.worker.startup_log import worker_print
+
+DEV_LIVE_UPSTREAM_FILE = "web-dev-upstream.json"
+DEV_LIVE_UPSTREAM_ENV = "OPENPROGRAM_WEB_DEV_UPSTREAM"
+_HOP_BY_HOP_HEADERS = frozenset({
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "content-encoding",
+})
+_SENSITIVE_FORWARD_HEADERS = frozenset({"cookie", "authorization", "host", "accept-encoding"})
+
+
+@dataclass(frozen=True)
+class DevLiveUpstream:
+    """Loopback Next.js HMR server proxied by the Dev worker."""
+
+    url: str
+    pid: int | None
+    web_dir: str
+    started_at: float
+    log_path: str
+
+
+_live_pointer_lock = threading.Lock()
+_live_pointer_cache: tuple[str, int, int, DevLiveUpstream | None] | None = None
+
+
+def _validated_loopback_url(raw: str) -> str | None:
+    parts = urlsplit((raw or "").strip())
+    if parts.scheme != "http" or parts.hostname not in {"127.0.0.1", "localhost"}:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None or not 1 <= port <= 65535:
+        return None
+    return f"http://{parts.hostname}:{port}"
+
+
+def _pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def dev_live_upstream() -> DevLiveUpstream | None:
+    """Return the active loopback Next.js HMR upstream for the Dev profile, else None.
+
+    Disabled everywhere outside the ``dev`` profile (unless explicitly
+    overridden via ``OPENPROGRAM_WEB_DEV_UPSTREAM`` for tests).
+    """
+    global _live_pointer_cache
+    import json
+    from openprogram.state.paths import get_active_profile, get_state_dir
+
+    env_url = _validated_loopback_url(os.environ.get(DEV_LIVE_UPSTREAM_ENV, ""))
+    if env_url is not None:
+        return DevLiveUpstream(url=env_url, pid=None, web_dir="", started_at=0.0, log_path="")
+
+    if (get_active_profile() or "").lower() != "dev":
+        return None
+
+    pointer = get_state_dir() / DEV_LIVE_UPSTREAM_FILE
+    try:
+        st = os.stat(pointer)
+    except OSError:
+        with _live_pointer_lock:
+            _live_pointer_cache = None
+        return None
+
+    pointer_key = str(pointer)
+    with _live_pointer_lock:
+        cached = _live_pointer_cache
+        if cached and cached[0] == pointer_key and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+            parsed = cached[3]
+        else:
+            parsed = None
+            try:
+                raw = json.loads(pointer.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    url = _validated_loopback_url(str(raw.get("url") or ""))
+                    pid = raw.get("pid")
+                    pid_val = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+                    if url is not None:
+                        parsed = DevLiveUpstream(
+                            url=url,
+                            pid=pid_val,
+                            web_dir=str(raw.get("web_dir") or ""),
+                            started_at=float(raw.get("started_at") or 0.0),
+                            log_path=str(raw.get("log_path") or ""),
+                        )
+            except (OSError, ValueError, TypeError):
+                parsed = None
+            _live_pointer_cache = (pointer_key, st.st_mtime_ns, st.st_size, parsed)
+
+    if parsed is None:
+        return None
+    if parsed.pid is not None and not _pid_alive(parsed.pid):
+        return None
+    return parsed
 
 
 def web_dir() -> Path:
@@ -55,6 +172,9 @@ def out_dir() -> Path:
 
 def export_id() -> str:
     """Identity of the served export; empty while none is in place."""
+    upstream = dev_live_upstream()
+    if upstream is not None:
+        return f"live:{upstream.url}:{upstream.started_at}"
     try:
         stat = (out_dir() / "chat.html").stat()
     except OSError:
@@ -434,6 +554,146 @@ def mount_frontend(app) -> None:
                 )
         return FileResponse(path, headers=headers, stat_result=stat)
 
+    _proxy_client_lock = asyncio.Lock()
+    _proxy_client = None
+
+    async def _get_proxy_client():
+        nonlocal _proxy_client
+        if _proxy_client is not None:
+            return _proxy_client
+        async with _proxy_client_lock:
+            if _proxy_client is None:
+                import httpx
+
+                _proxy_client = httpx.AsyncClient(
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(30.0, connect=2.0),
+                    trust_env=False,
+                )
+        return _proxy_client
+
+    def _candidate_upstream_paths(rel: str) -> list[str]:
+        if rel == "s" or rel.startswith("s/"):
+            return ["/chat"]
+        if rel.startswith(("_next/", "__nextjs")) or Path(rel).suffix:
+            return [f"/{rel}"]
+        candidates = [f"/{rel}"]
+        parts = [p for p in rel.split("/") if p]
+        while len(parts) > 1:
+            parts.pop()
+            candidates.append("/" + "/".join(parts))
+        if rel != "chat":
+            candidates.append("/chat")
+        return candidates
+
+    async def _proxy_http(upstream: DevLiveUpstream, rel: str, request: Request):
+        import httpx
+
+        client = await _get_proxy_client()
+        forward_headers = {
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() not in _HOP_BY_HOP_HEADERS and k.lower() not in _SENSITIVE_FORWARD_HEADERS
+        }
+        forward_headers["accept-encoding"] = "identity"
+        query = request.url.query
+        resp = None
+        for path in _candidate_upstream_paths(rel):
+            target = f"{upstream.url}{path}" + (f"?{query}" if query else "")
+            try:
+                candidate = await client.request(
+                    request.method,
+                    target,
+                    headers=forward_headers,
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, OSError):
+                return None
+            resp = candidate
+            if candidate.status_code != 404:
+                break
+        if resp is None:
+            return None
+
+        out_headers: list[tuple[str, str]] = []
+        content_type = resp.headers.get("content-type", "")
+        is_html = content_type.lower().startswith("text/html")
+        for key, value in resp.headers.multi_items():
+            lowered = key.lower()
+            if lowered in _HOP_BY_HOP_HEADERS:
+                continue
+            if is_html and lowered == "cache-control":
+                continue
+            if lowered == "location" and value.startswith(upstream.url):
+                value = value[len(upstream.url):] or "/"
+            out_headers.append((key, value))
+        if is_html:
+            out_headers.append(("Cache-Control", "no-store"))
+        raw_response = Response(content=resp.content, status_code=resp.status_code)
+        for key, value in out_headers:
+            raw_response.headers.append(key, value)
+        return raw_response
+
+    @app.websocket("/_next/{ws_path:path}")
+    async def _proxy_next_ws(websocket: WebSocket, ws_path: str) -> None:
+        upstream = dev_live_upstream()
+        if upstream is None:
+            await websocket.close(code=1008)
+            return
+
+        import websockets
+
+        query = websocket.url.query
+        ws_url = upstream.url.replace("http://", "ws://", 1) + f"/_next/{ws_path}"
+        if query:
+            ws_url = f"{ws_url}?{query}"
+
+        offered_header = websocket.headers.get("sec-websocket-protocol", "")
+        subprotocols = [item.strip() for item in offered_header.split(",") if item.strip()]
+
+        try:
+            async with websockets.connect(
+                ws_url,
+                additional_headers={"Origin": upstream.url},
+                subprotocols=subprotocols or None,
+                proxy=None,
+                max_size=None,
+            ) as upstream_ws:
+                await websocket.accept(subprotocol=upstream_ws.subprotocol)
+
+                async def _client_to_upstream() -> None:
+                    while True:
+                        msg = await websocket.receive()
+                        if msg.get("type") == "websocket.disconnect":
+                            break
+                        if msg.get("text") is not None:
+                            await upstream_ws.send(msg["text"])
+                        elif msg.get("bytes") is not None:
+                            await upstream_ws.send(msg["bytes"])
+
+                async def _upstream_to_client() -> None:
+                    async for payload in upstream_ws:
+                        if isinstance(payload, bytes):
+                            await websocket.send_bytes(payload)
+                        else:
+                            await websocket.send_text(payload)
+
+                c2u = asyncio.create_task(_client_to_upstream())
+                u2c = asyncio.create_task(_upstream_to_client())
+                done, pending = await asyncio.wait(
+                    {c2u, u2c},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError, WebSocketDisconnect):
+                        await task
+                for task in done:
+                    with suppress(WebSocketDisconnect, Exception):
+                        await task
+        except Exception:  # noqa: BLE001
+            with suppress(Exception):
+                await websocket.close(code=1011)
+
     # HEAD as well as GET: Next.js <Link> prefetch probes page routes with
     # HEAD, and a GET-only catch-all answered every probe with 405.
     @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
@@ -450,6 +710,11 @@ def mount_frontend(app) -> None:
         # the SPA shell with a 200.
         if rel.split("/", 1)[0] in ("api", "ws", "files"):
             return PlainTextResponse("not found", status_code=404)
+        upstream = dev_live_upstream()
+        if upstream is not None:
+            proxied = await _proxy_http(upstream, rel, request)
+            if proxied is not None:
+                return proxied
         path, st = await asyncio.to_thread(_resolve_target_sync, rel)
         if path is None:
             return PlainTextResponse(

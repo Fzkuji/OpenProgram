@@ -33,7 +33,7 @@ from openprogram.models.providers.shared.openai_responses import (
     process_responses_stream,
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
-from openprogram.models.providers.shared.simple_options import build_base_options
+from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
 from . import auth_adapter, websocket_transport
 from .read_budget import ReadBudget, StreamIdleTimeout, StreamTotalTimeout
@@ -196,7 +196,7 @@ def stream_openai_codex_responses(
             request_body = _build_request_body(model, context, opts, messages)
 
             if opts.get("on_payload"):
-                opts["on_payload"](request_body)
+                request_body = await apply_on_payload(opts["on_payload"], request_body, model)
             from ...recording.capture import RESPONSES, capture_request
             capture_request(model, request_body, wire=RESPONSES)
 

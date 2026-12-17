@@ -148,26 +148,23 @@ const START_URL =
   process.env.OPENPROGRAM_DESKTOP_URL || `http://127.0.0.1:${WEB_PORT}/chat`;
 const UI_ORIGIN = new URL(START_URL).origin;
 const selfUpdateReopen = createSelfUpdateReopen({ argv: process.argv, origin: UI_ORIGIN });
-const OPEN_SESSION_FLAG = "--open-session=";
-const OPEN_SESSION_ID = /^[A-Za-z0-9_-]{1,256}$/;
-
-function parseOpenSessionArg(argv) {
-  if (!Array.isArray(argv)) return null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (typeof arg !== "string") continue;
-    let candidate = null;
-    if (arg.startsWith(OPEN_SESSION_FLAG)) {
-      candidate = arg.slice(OPEN_SESSION_FLAG.length);
-    } else if (arg === "--open-session" && typeof argv[i + 1] === "string") {
-      candidate = argv[i + 1];
-    }
-    if (candidate && OPEN_SESSION_ID.test(candidate)) return candidate;
-  }
-  return null;
-}
+const {
+  OPEN_SESSION_FLAG,
+  OPEN_SESSION_ID,
+  protocolSchemeForInstance,
+  parseSessionFromUrl,
+  parseOpenSessionArg,
+  registerProtocolClient,
+} = require("./main/windows/deep-link");
 
 let pendingOpenSessionId = parseOpenSessionArg(process.argv);
+if (typeof app.on === "function") {
+  app.on("open-url", (event, url) => {
+    event?.preventDefault?.();
+    const sid = parseSessionFromUrl(url);
+    if (sid) openSessionInMainWindow(sid);
+  });
+}
 
 function applyPendingOpenSession(ctx, startUrl) {
   if (ctx.id !== "main" || !pendingOpenSessionId || isErrorPageUrl(startUrl)) return startUrl;
@@ -285,37 +282,18 @@ function updateFileFilters() {
 function runVersionStoreUpdate(
   extraArgs = [],
   updateChannel = "stable",
-  { versionId = null, applyHeld = false, onProgress = null } = {},
+  { versionId: _versionId = null, applyHeld = false, onProgress = null, signal = null } = {},
 ) {
   const args = applyHeld && extraArgs.length === 0 ? ["--apply-held"] : extraArgs;
   const launch = shellContext.resolveWorker();
-  // Restart to update switches with the prepared version's own updater, so a
-  // fix to switching reaches the update that brings it. That version's Python
-  // failing to answer at all falls back to this version's.
-  const candidate = versionId && candidatePython(versionId);
-  if (candidate) {
-    const ownUpdater = () => spawnUpgrade(launch, args, updateChannel, onProgress);
-    return spawnUpgrade({ ...launch, authCommand: candidate }, args, updateChannel, onProgress)
-      .then((outcome) => (outcome.answered ? outcome : ownUpdater()), ownUpdater);
-  }
-  return spawnUpgrade(launch, args, updateChannel, onProgress);
-}
-
-/** The Python of a sealed version on this computer, or null. */
-function candidatePython(versionId) {
-  if (!shellContext?.runtimeRoot || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(versionId)) return null;
-  const python = process.platform === "win32"
-    ? path.join(shellContext.runtimeRoot, "versions", versionId, "venv", "Scripts", "python.exe")
-    : path.join(shellContext.runtimeRoot, "versions", versionId, "venv", "bin", "python");
-  return fs.existsSync(python) ? python : null;
+  return spawnUpgrade(launch, args, updateChannel, onProgress, signal);
 }
 
 const PROGRESS_LINE_PREFIX = "OPENPROGRAM_PROGRESS ";
 
-async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null) {
-  const bridge = extraArgs.includes("--apply-held")
-    ? null
-    : await startUpdateDownloadBridge({ fetchImpl: desktopUpdateFetch }).catch(() => null);
+async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null, signal = null) {
+  if (signal?.aborted) throw new Error("aborted");
+  const bridge = await startUpdateDownloadBridge({ fetchImpl: desktopUpdateFetch }).catch(() => null);
   const env = { ...process.env, ...webPort.workerPortEnv(WEB_PORT_CHOICE), ...launch.env };
   env.OPENPROGRAM_DESKTOP_MANAGED_UPDATES = "1";
   if (bridge) {
@@ -341,6 +319,7 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null)
     void bridge?.close();
   };
   return new Promise((resolve, reject) => {
+    let settled = false;
     let output = "";
     // Only the tail of stderr is kept: its last line says why an update stopped.
     let errorOutput = "";
@@ -362,6 +341,21 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null)
       env,
       windowsHide: process.platform === "win32",
     });
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      closeBridge();
+      try { child.kill(); } catch { /* already exited */ }
+      reject(new Error("aborted"));
+    };
+    const cleanupSignal = () => {
+      signal?.removeEventListener?.("abort", onAbort);
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.("abort", onAbort, { once: true });
     child.stdout.on("data", (data) => { output += data; });
     child.stderr.on("data", (data) => {
       stderrBuffer += data;
@@ -370,10 +364,16 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null)
       for (const line of lines) handleStderrLine(line);
     });
     child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
       closeBridge();
       reject(error);
     });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
       closeBridge();
       if (stderrBuffer) handleStderrLine(stderrBuffer);
       const outcome = parseUpgradeOutcome(output, code, errorOutput);
@@ -459,7 +459,17 @@ function desktopShellSwap(appImage) {
     appVersion: app.getVersion(),
     isNewer: (version) => compareVersions(version, app.getVersion()) > 0,
     // Restart to update pictured the window already (pictureWindow).
-    quit: () => { void prepareForRelaunch().finally(() => { setTimeout(() => app.quit(), 300); }); },
+    quit: () => {
+      void Promise.resolve(shellContext?.stopWorker?.())
+        .catch(() => {})
+        .then(() => prepareForRelaunch())
+        .finally(() => {
+          setTimeout(() => {
+            app.releaseSingleInstanceLock?.();
+            app.exit(0);
+          }, 300);
+        });
+    },
   });
 }
 
@@ -489,6 +499,7 @@ function initializeDesktopUpdates() {
     relaunchApp: () => {
       void prepareForRelaunch().finally(() => {
         setTimeout(() => {
+          app.releaseSingleInstanceLock?.();
           app.relaunch(shellContext?.relaunchOptions?.());
           app.exit(0);
         }, 300);
@@ -605,16 +616,31 @@ async function handleHotSwitch({ reloadWeb }) {
   invalidateWorkerStartUrlCache();
   clearRunningBuildCache();
   if (!reloadWeb) return;
-  await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
+  const freshStartUrl = await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
   for (const ctx of windows.values()) {
     if (!ctx || ctx.win.isDestroyed()) continue;
     const currentUrl = ctx.win.webContents.getURL?.() || "";
     try {
       const parsed = new URL(currentUrl);
       if (parsed.origin !== UI_ORIGIN) continue;
-      ctx.win.webContents.reloadIgnoringCache();
+      if (freshStartUrl) {
+        const target = new URL(freshStartUrl);
+        target.pathname = parsed.pathname;
+        target.search = parsed.search;
+        await ctx.win.webContents.session?.clearCache?.().catch(() => {});
+        if (ctx.win.isDestroyed()) continue;
+        if (parsed.pathname === target.pathname && parsed.search === target.search) {
+          await ctx.win.loadURL("about:blank").catch(() => {});
+          if (ctx.win.isDestroyed()) continue;
+        }
+        void ctx.win.loadURL(target.toString()).catch(() => {});
+      } else {
+        ctx.win.webContents.reloadIgnoringCache();
+      }
     } catch {
-      /* ignore non-HTTP or error pages */
+      if (freshStartUrl && isErrorPageUrl(currentUrl)) {
+        void ctx.win.loadURL(applyPendingOpenSession(ctx, freshStartUrl)).catch(() => {});
+      }
     }
   }
 }
@@ -1115,6 +1141,7 @@ function followMovedWebPort() {
   relaunchingForPort = true;
   console.log(`[desktop] the worker moved from port ${WEB_PORT} to ${moved}: reopening on it`);
   // An AppImage relaunches from its file, not its mount, which goes away.
+  app.releaseSingleInstanceLock?.();
   app.relaunch(shellContext?.relaunchOptions?.());
   app.quit();
   return true;
@@ -1227,7 +1254,8 @@ async function restartWorkerFromOtherVersion(authenticatedUrl, prefetchedHealth 
 async function workerVersionSettled() {
   if (!workerVersionRestart) return true;
   const { expected, authenticatedUrl, until } = workerVersionRestart;
-  if (Date.now() < until && await runningWorkerVersion(authenticatedUrl) !== expected) return false;
+  const freshUrl = await resolveWorkerStartUrl({ fresh: true }).catch(() => null);
+  if (Date.now() < until && await runningWorkerVersion(freshUrl || authenticatedUrl) !== expected) return false;
   workerVersionRestart = null;
   return true;
 }
@@ -1235,6 +1263,9 @@ async function workerVersionSettled() {
 let permissionRestartChecked = false;
 async function restartWorkerForPermission(authenticatedUrl) {
   if (permissionRestartChecked || process.platform !== "darwin") return false;
+  if ((typeof shellContext !== "undefined" && shellContext?.switchingInProgress?.()) || workerVersionRestart || !workerRestartSettled()) {
+    return false;
+  }
   const token = ownerAuthTokenFromStartUrl(authenticatedUrl);
   if (!token) return false;
   const status = await readLocalJson(
@@ -1256,10 +1287,12 @@ async function restartWorkerForPermission(authenticatedUrl) {
 
 async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
+  if (typeof shellContext !== "undefined" && shellContext?.switchingInProgress?.()) return errorPageUrl("updating");
   let workerWasReachable = false;
+  const workerAlive = hasLiveWorkerPid(stateDirForEnv());
   const plan = startupProbePlan({
     platform: process.platform,
-    workerPidAlive: hasLiveWorkerPid(stateDirForEnv()),
+    workerPidAlive: workerAlive,
   });
   for (let i = 0; i < plan.attempts; i++) {
     const probed = await probeLocalHealth(HEALTH_URL, plan.timeoutMs);
@@ -1289,7 +1322,7 @@ async function resolveStartUrl() {
     }
   }
   if (!workerWasReachable && appInstallInProgress()) return errorPageUrl("updating");
-  if (!workerWasReachable && !recoveryCoordinator.workerSpawned) {
+  if (!workerWasReachable && !recoveryCoordinator.workerSpawned && !workerAlive) {
     recoveryCoordinator.workerSpawned = true;
     spawnWorker();
   }
@@ -2362,6 +2395,7 @@ function registerWebTabIpc() {
     } else if (process.platform === "darwin") {
       spawnWorker("restart");
     }
+    app.releaseSingleInstanceLock?.();
     app.relaunch(shellContext?.relaunchOptions?.());
     app.exit(0);
     return true;
@@ -3179,6 +3213,10 @@ function initDeferredDesktopServices() {
   });
   // The development App moves with each deploy, never by release updates.
   if (!INSTANCE.development) initializeDesktopUpdates();
+  registerProtocolClient(app, {
+    scheme: protocolSchemeForInstance(INSTANCE),
+    isPackaged: Boolean(app.isPackaged),
+  });
   buildMenu();
   createBackgroundTray();
 }

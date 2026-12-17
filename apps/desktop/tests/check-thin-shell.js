@@ -636,6 +636,11 @@ function checkRelaunchPaths() {
   assert.deepEqual(store.relaunchOptions({}, ["/opt/app", "--recovery", "--flag"]), { args: ["--flag"] },
     "a restart from the recovery page does not open it again");
   assert.deepEqual(store.relaunchOptions({ APPIMAGE: "/a.AppImage" }, ["/x", "--recovery"]), { execPath: "/a.AppImage", args: [] });
+  assert.deepEqual(
+    store.relaunchOptions({}, ["/opt/app", "--openprogram-relaunch-pid=123", "--flag"], { relaunchPid: 456 }),
+    { args: ["--flag", "--openprogram-relaunch-pid=456"] },
+    "relaunchOptions replaces stale relaunch pid with the current pid",
+  );
 }
 
 function checkRunningRelease() {
@@ -644,6 +649,11 @@ function checkRunningRelease() {
   writePointer(root);
   fs.writeFileSync(path.join(root, "versions", "v2", "desktop", "package.json"), JSON.stringify({ version: "1.2.3" }));
   assert.equal(store.runningRelease(root), "1.2.3", "the version store's running release, not the shell's");
+  fs.rmSync(path.join(root, "versions", "v2", "desktop", "package.json"));
+  const manifestPath = path.join(root, "versions", "v2", "version.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, release: "1.2.4" }));
+  assert.equal(store.runningRelease(root), "1.2.4", "falls back to version.json release when package.json is absent");
   assert.equal(store.runningRelease(temporaryRoot()), null);
 }
 
@@ -795,10 +805,34 @@ async function checkLoader() {
   const fullUpdateModule = require("../shell/full-update");
   const realCreateFullUpdate = fullUpdateModule.createFullUpdate;
   fullUpdateModule.createFullUpdate = () => ({ applyAtStart: () => false, api: { stand: "in" } });
-  const { runShell, shiftHeld, addArchiveModules, moveOfferNeeded, offerMoveToApplications } = require("../shell/loader");
+  const {
+    acquireSingleInstanceLock, addArchiveModules, moveOfferNeeded, offerMoveToApplications, restartShell, runShell,
+    shiftHeld,
+  } = require("../shell/loader");
   fullUpdateModule.createFullUpdate = realCreateFullUpdate;
   Module._load = load;
   await checkMoveToApplications(moveOfferNeeded, offerMoveToApplications);
+
+  let released = 0;
+  let relaunchedWith = null;
+  let exitedCode = null;
+  restartShell({
+    releaseSingleInstanceLock: () => { released += 1; },
+    relaunch: (opts) => { relaunchedWith = opts; },
+    exit: (code) => { exitedCode = code; },
+  }, {}, ["/opt/app", "--flag"]);
+  assert.equal(released, 1);
+  assert.equal(exitedCode, 0);
+  assert.deepEqual(relaunchedWith, { args: ["--flag", `--openprogram-relaunch-pid=${process.pid}`] });
+
+  let lockCalls = 0;
+  const acquired = acquireSingleInstanceLock(
+    { requestSingleInstanceLock: () => (++lockCalls >= 3) },
+    ["/opt/app", `--openprogram-relaunch-pid=${process.pid}`],
+    { waitMs: 500, pollMs: 1, isAlive: () => true, wait: () => {} },
+  );
+  assert.equal(acquired, true);
+  assert.equal(lockCalls, 3);
 
   const home = temporaryDirectory("thin-home-");
   const previousHome = process.env.HOME;

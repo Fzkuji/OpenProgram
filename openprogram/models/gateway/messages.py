@@ -261,7 +261,7 @@ def _reasoning(model: Model, body: dict[str, Any], asked: str = "") -> str | Non
     thinking = body.get("thinking") if isinstance(body.get("thinking"), dict) else {}
     kind = thinking.get("type")
     if kind == "disabled":
-        return None
+        return cv.reasoning_level(model, "off")
     if isinstance(effort, str):
         return cv.reasoning_level(model, effort)
     if kind == "enabled":
@@ -296,8 +296,9 @@ def parse_request(body: Any, *, model: Model | None = None) -> tuple[Model, Cont
             tool.name == search for tool in context.tools or []):
         choice = None  # the server tool asked for is the provider's search, no function
     metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
+    max_tokens = body.get("max_tokens")
     options = SimpleStreamOptions(
-        max_tokens=body.get("max_tokens") if isinstance(body.get("max_tokens"), int) else None,
+        max_tokens=max_tokens if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) else None,
         temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice, parallel_tool_calls=parallel,
         reasoning=_reasoning(model, body, asked), session_id=cv.session_key(metadata.get("user_id")),
@@ -457,6 +458,11 @@ async def stream_events(call) -> AsyncIterator[bytes]:
                         out += close()
                     elif block.redacted and rendered.get("data"):
                         out += open_("redacted", event.content_index, rendered) + close()
+                    elif not block.redacted and rendered.get("signature"):
+                        out += open_("thinking", event.content_index,
+                                     {"type": "thinking", "thinking": "", "signature": ""})
+                        out.append(delta({"type": "signature_delta", "signature": rendered["signature"]}))
+                        out += close()
             elif kind == "toolcall_end":
                 call_block = event.tool_call
                 out += open_("tool", event.content_index, {

@@ -242,7 +242,6 @@ export function usePermissionMode(): PermissionModeHook {
   // Bound to this composer subtree's session scope.
   const settings = useBoundComposerSettings();
   const sid = useSessionScope((s) => s.sid);
-  const readStatus = useSessionStore((s) => (sid ? s.transcriptReadStatus[sid] : undefined));
   const branchId = settings.active_branch_id ?? null;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -310,32 +309,49 @@ export function usePermissionMode(): PermissionModeHook {
     const cachedPreset = getAntigravityPreset();
     if (isAntigravity) setExternalPreset(cachedPreset);
     if (!sid) return () => { active = false; };
-    if (readStatus === "loading") {
-      return () => { active = false; };
-    }
-    if (
-      isSessionPermissionSeeded(sid, branchId)
-      && settingsRef.current.permission_version !== undefined
-      && (!isAntigravity || cachedPreset !== null)
-    ) {
-      return () => { active = false; };
-    }
-    const payload = isAntigravity
-      ? { session_id: sid, ...branchTarget(branchId), harness: "antigravity" }
-      : { session_id: sid, ...branchTarget(branchId) };
-    void wsRequest<{ mode?: unknown; version?: unknown; error?: string; default_mode?: string; external_permission_preset?: unknown }>(
-      "set_permission", payload, "permission_changed", { requestId: true },
-    ).then((data) => {
+    const maybeRequest = () => {
       if (!active) return;
-      applyPreset(data);
-      if (data && !data.error) apply(data);
-      else if (typeof data?.default_mode === "string" && VALID_MODES.has(data.default_mode as PermissionMode)) {
-        const next = data.default_mode as PermissionMode;
-        setDefaultMode((prev) => (prev === next ? prev : next));
+      const storeSettings = useSessionStore.getState?.().composerSettingsBySession?.[sid];
+      const hasVersion =
+        settingsRef.current.permission_version !== undefined
+        || storeSettings?.permission_version !== undefined;
+      if (
+        isSessionPermissionSeeded(sid, branchId)
+        && hasVersion
+        && (!isAntigravity || getAntigravityPreset() !== null)
+      ) {
+        return;
       }
-    });
+      const payload = isAntigravity
+        ? { session_id: sid, ...branchTarget(branchId), harness: "antigravity" }
+        : { session_id: sid, ...branchTarget(branchId) };
+      void wsRequest<{ mode?: unknown; version?: unknown; error?: string; default_mode?: string; external_permission_preset?: unknown }>(
+        "set_permission", payload, "permission_changed", { requestId: true },
+      ).then((data) => {
+        if (!active) return;
+        applyPreset(data);
+        if (data && !data.error) apply(data);
+        else if (typeof data?.default_mode === "string" && VALID_MODES.has(data.default_mode as PermissionMode)) {
+          const next = data.default_mode as PermissionMode;
+          setDefaultMode((prev) => (prev === next ? prev : next));
+        }
+      });
+    };
+    if (useSessionStore.getState?.().transcriptReadStatus?.[sid] === "loading" && typeof useSessionStore.subscribe === "function") {
+      let unsubscribed = false;
+      const unsubscribe = useSessionStore.subscribe((s) => {
+        if (s.transcriptReadStatus?.[sid] === "loading") return;
+        if (!unsubscribed) {
+          unsubscribed = true;
+          unsubscribe();
+          maybeRequest();
+        }
+      });
+      return () => { active = false; if (!unsubscribed) { unsubscribed = true; unsubscribe(); } };
+    }
+    maybeRequest();
     return () => { active = false; };
-  }, [sid, branchId, isAntigravity, readStatus, apply, applyPreset]);
+  }, [sid, branchId, isAntigravity, apply, applyPreset]);
   const refresh = useCallback(() => {
     if (!isAntigravity || pending) return;
     const operationGeneration = generation.current;

@@ -3,6 +3,7 @@
  *  count); expanded = full text + state / anchor / locked / reason
  *  chips. Mirrors the composer slash-command palette aesthetic. */
 import { useState } from "react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import styles from "../styles.module.css";
 import { StateBadge } from "../state-badge";
 import type { CommitItem } from "../types";
@@ -28,7 +29,7 @@ export function ItemRow(props: { item: CommitItem }) {
         </span>
         <span className={styles.itemTokens}>{it.tokens}t</span>
       </div>
-      {open && (
+      <MotionDrawer open={open} slidePx={6} scaleFrom={0.99}>
         <div className={styles.itemBody}>
           <div className="flex gap-[6px] items-center flex-wrap">
             <StateBadge state={it.state} />
@@ -48,7 +49,7 @@ export function ItemRow(props: { item: CommitItem }) {
             {it.rendered || <span style={{ color: "var(--text-muted)" }}>(empty)</span>}
           </div>
         </div>
-      )}
+      </MotionDrawer>
     </div>
   );
 }

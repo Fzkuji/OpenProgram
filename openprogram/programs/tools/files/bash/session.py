@@ -274,9 +274,14 @@ def sandbox_denial(reply: Reply) -> str:
         return ""
     from openprogram.host import sandbox
 
-    if not sandbox.is_sandbox_denial(record["exit_code"] or 0, reply.output, "", sandboxed=True):
-        return ""
-    if sandbox.is_network_denial(record["exit_code"] or 0, reply.output, "", sandboxed=True):
+    exit_code = record["exit_code"] or 0
+    if sandbox.is_network_denial(exit_code, reply.output, "", sandboxed=True):
         return sandbox.network_denial_text()
+    if sandbox.is_host_service_denial(
+        exit_code, reply.output, "", sandboxed=True, allow_zero_exit=True,
+    ):
+        return sandbox.host_service_denial_text()
+    if not sandbox.is_sandbox_denial(exit_code, reply.output, "", sandboxed=True):
+        return ""
     hit = sandbox.match_deny_read(f"{record['command']}\n{reply.output}")
     return sandbox.named_denial_text(*(hit or (None, None)))

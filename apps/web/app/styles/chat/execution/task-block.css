@@ -185,20 +185,7 @@
   width: 16px;
   height: 16px;
 }
-.tb-step > .tl-collapse {
-  opacity: 0;
-  transform: translateY(-3px);
-  pointer-events: none;
-  transition:
-    grid-template-rows var(--motion-slow) cubic-bezier(0.2, 0.7, 0.2, 1),
-    opacity var(--motion-medium) var(--ease-standard),
-    transform var(--motion-slow) cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-.tb-step > .tl-collapse.is-open {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
+/* Collapse animation is driven by shared MotionDrawer (.op-motion-drawer). */
 /* What the agent said while it worked on the step. */
 .tb-say { margin: 4px 0; min-width: 0; }
 .tb-say .chat-text { font-size: var(--fs-chat); line-height: 1.65; color: var(--text-primary); }
@@ -207,7 +194,3 @@
    in the row instead of on a rail. */
 .tb .tl-sub.tb-flat { padding-left: 0; }
 .tl-sub.tb-flat > .tl-step > .tl-step-head > .tl-step-icon { position: static; transform: none; flex: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .tb-step > .tl-collapse { transition: none; }
-}

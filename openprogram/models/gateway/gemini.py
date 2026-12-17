@@ -244,8 +244,9 @@ def parse_request(body: Any, model_name: str, stream: bool) -> tuple[Model, Cont
 
     tools, choice = _tools(body)
     effort = asked or (_effort(config.get("thinkingConfig")) if isinstance(config.get("thinkingConfig"), dict) else None)
+    max_out = config.get("maxOutputTokens")
     options = SimpleStreamOptions(
-        max_tokens=config.get("maxOutputTokens") if isinstance(config.get("maxOutputTokens"), int) else None,
+        max_tokens=max_out if isinstance(max_out, int) and not isinstance(max_out, bool) else None,
         temperature=cv.temperature(model, config.get("temperature")),
         tool_choice=choice,
         reasoning=cv.reasoning_level(model, effort) if effort else None,

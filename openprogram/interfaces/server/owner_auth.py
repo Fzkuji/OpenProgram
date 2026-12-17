@@ -829,6 +829,14 @@ def _replace_header(
 def _shell_content_security_policy(
     body: bytes = b"", *, frame_ancestors: str = "'none'"
 ) -> bytes:
+    from openprogram.interfaces.server.frontend import dev_live_upstream
+
+    if dev_live_upstream() is not None:
+        return (
+            f"object-src 'none'; base-uri 'none'; frame-ancestors {frame_ancestors}; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
+            "worker-src 'self' blob:; connect-src 'self' ws: blob:"
+        ).encode("ascii")
     hashes = []
     for match in _INLINE_SCRIPT_RE.finditer(body):
         if re.search(rb"\bsrc\s*=", match.group("attributes"), re.IGNORECASE):

@@ -322,3 +322,13 @@ def test_a_database_that_cannot_be_sampled_stops_with_a_reason(live, tmp_path):
     target = tmp_path / "copy"
     with pytest.raises(data_copy.DataCopyError):
         data_copy.copy_state(live, target, model_base_url=MODEL_URL, database_limit=0)
+
+
+def test_nested_non_sqlite_db_file_copies_as_ordinary_file(live, tmp_path):
+    nested = live / "programs" / "ext" / "cache.db"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_bytes(b"leveldb-manifest-bytes")
+    target = tmp_path / "copy"
+
+    data_copy.copy_state(live, target, model_base_url=MODEL_URL)
+    assert (target / "programs" / "ext" / "cache.db").read_bytes() == b"leveldb-manifest-bytes"

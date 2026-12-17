@@ -65,6 +65,9 @@ CACHE_DROP_SHARE = 0.05
 CACHE_DROP_TOKENS = 2_000
 #: Settings checked before the units, in this order.
 SETTINGS = ("model", "cache_key", "ttl", "effort", "format", "tool_choice")
+#: Ephemeral trailing RuntimeNote appended per request by ``_permission_context_transform``.
+_RUNTIME_PERMISSION_NOTE_MARKER = "[Runtime permission setting, owner-confirmed version "
+_EPHEMERAL_TAIL_LABEL = "history:runtime_permission_note"
 #: Lanes not written to for this long are dropped.
 BASELINE_KEPT_S = 30 * 24 * 3600
 #: The kinds of call whose requests carry a conversation on.
@@ -104,11 +107,19 @@ def fingerprint(request: Any) -> dict[str, Any]:
     """The request's units as ``[digest, label]`` pairs (a system text adds
     its sections as ``[name, end, digest]``), its settings, and a hash of
     both."""
+    raw_units = list(request.units())
     units = []
-    for unit in request.units():
+    for idx, unit in enumerate(raw_units):
+        label = unit.label
+        if (
+            idx == len(raw_units) - 1
+            and label.startswith("history:user")
+            and _RUNTIME_PERMISSION_NOTE_MARKER in (unit.text or "")
+        ):
+            label = _EPHEMERAL_TAIL_LABEL
         sections = getattr(unit, "sections", ())
-        units.append([unit.digest, unit.label, [list(row) for row in sections]] if sections
-                     else [unit.digest, unit.label])
+        units.append([unit.digest, label, [list(row) for row in sections]] if sections
+                     else [unit.digest, label])
     settings = request.settings()
     whole = json.dumps([settings, [entry[0] for entry in units]], sort_keys=True)
     return {"units": units, "settings": settings,
@@ -123,6 +134,8 @@ def first_break(previous: dict, current: dict) -> tuple[Optional[int], Optional[
         if before.get(name) != now.get(name):
             return 0, name if name == "model" else f"setting:{name}"
     old, new = previous.get("units") or [], current.get("units") or []
+    if old and old[-1][1] == _EPHEMERAL_TAIL_LABEL and len(new) >= len(old):
+        old = old[:-1]
     for index, (was, unit) in enumerate(zip(old, new)):
         if was[0] == unit[0]:
             continue

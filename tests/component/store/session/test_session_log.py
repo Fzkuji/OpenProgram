@@ -491,3 +491,24 @@ def test_update_session_metadata_only_skips_opening_cold_session(tmp_path: Path,
         assert SessionLog(store._session_dir("s1")).read_meta()["title"] == "Renamed"
     finally:
         store.close()
+
+
+def test_session_node_writer_append_is_idempotent_without_duplicate_node_put(tmp_path: Path):
+    from openprogram.state.store import SessionNodeWriter, SessionStore
+    from openprogram.state.store.session.nodes import Call
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        store.create_session("s1", "main", title="idempotent")
+        writer = SessionNodeWriter(store, "s1")
+        call = Call(id="reply_1", role="llm", output="hi", metadata={"status": "cancelled"})
+        writer.append(call)
+        main_log = store._session_dir("s1") / "main.jsonl"
+        after_first = [r for r in read_log_file(main_log) if r.get("type") == "node.put"]
+        assert len(after_first) == 1
+
+        writer.append(Call(id="reply_1", role="llm", output="hi", metadata={"status": "cancelled"}))
+        after_second = [r for r in read_log_file(main_log) if r.get("type") == "node.put"]
+        assert len(after_second) == 1
+    finally:
+        store.close()

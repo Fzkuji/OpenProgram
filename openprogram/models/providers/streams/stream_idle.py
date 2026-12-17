@@ -25,6 +25,7 @@ is raised. A caller's cancellation reaches the wait at once.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from collections.abc import AsyncIterator
 from typing import Any
@@ -66,7 +67,7 @@ async def idle_bounded(
 ) -> AsyncIterator[Any]:
     """Yield ``events`` until they end; raise :class:`StreamIdleTimeout` after ``idle_s`` of silence."""
     iterator = events.__aiter__()
-    if not idle_s or idle_s <= 0:
+    if not idle_s or not math.isfinite(idle_s) or idle_s <= 0:
         async for event in iterator:
             yield event
         return
@@ -105,7 +106,7 @@ async def idle_bounded_open(
     the request and never answers is cut at the same bound as one that stops
     mid-reply. On expiry the open is cancelled, closing its connection.
     """
-    if not idle_s or idle_s <= 0:
+    if not idle_s or not math.isfinite(idle_s) or idle_s <= 0:
         return await awaitable
     timeout = asyncio.timeout(idle_s)
     try:

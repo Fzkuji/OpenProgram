@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 from typing import Any
@@ -199,6 +200,12 @@ def _keep_key(ws_url: str, headers: dict[str, str], body: dict[str, Any]) -> str
     return f"{ws_url}|{auth_sig}|{meta}"
 
 
+def _close_in_background(kept: _KeptSocket, *, what: str) -> None:
+    from openprogram.host._platform.asyncio import run_in_background
+
+    run_in_background(kept.close(), what=what)
+
+
 def _take_kept(key: str) -> _KeptSocket | None:
     if not key:
         return None
@@ -206,24 +213,25 @@ def _take_kept(key: str) -> _KeptSocket | None:
     if kept is None:
         return None
     now = time.monotonic()
-    if (now - kept.used) > _KEEP_IDLE_S or (now - kept.opened) > _KEEP_AGE_S:
-        asyncio.get_running_loop().create_task(kept.close())
+    already_closed = getattr(kept.connection, "close_code", None) is not None
+    if already_closed or (now - kept.used) > _KEEP_IDLE_S or (now - kept.opened) > _KEEP_AGE_S:
+        _close_in_background(kept, what="closing stale OpenAI Responses WebSocket")
         return None
     return kept
 
 
 def _park_kept(kept: _KeptSocket) -> None:
     if not kept.key:
-        asyncio.get_running_loop().create_task(kept.close())
+        _close_in_background(kept, what="closing unkeyed OpenAI Responses WebSocket")
         return
     pool = _loop_pool()
     old = pool.pop(kept.key, None)
     if old is not None and old is not kept:
-        asyncio.get_running_loop().create_task(old.close())
+        _close_in_background(old, what="closing replaced OpenAI Responses WebSocket")
     while len(pool) >= _KEEP_MAX:
         evict_key = min(pool, key=lambda k: pool[k].used)
         evicted = pool.pop(evict_key)
-        asyncio.get_running_loop().create_task(evicted.close())
+        _close_in_background(evicted, what="closing evicted OpenAI Responses WebSocket")
     kept.used = time.monotonic()
     pool[kept.key] = kept
 
@@ -251,11 +259,19 @@ async def try_open_responses_ws_turn(
     on_headers: Callable[[Any], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]] | None:
     """Attempt a Responses turn over persistent WebSocket; return ``None`` to fall back to HTTP SSE."""
+    if body.get("stream") is False or body.get("background"):
+        return None
     try:
         from websockets.asyncio.client import connect
         from websockets.exceptions import InvalidStatus
     except ImportError:
         return None
+
+    eff_idle_s: float | None = (
+        float(idle_timeout_s)
+        if idle_timeout_s is not None and math.isfinite(idle_timeout_s) and idle_timeout_s > 0
+        else None
+    )
 
     ws_url = responses_ws_url(base_url)
     host = urlsplit(ws_url).netloc
@@ -313,7 +329,7 @@ async def try_open_responses_ws_turn(
         for _ in range(8):
             if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
                 raise asyncio.CancelledError()
-            raw = await asyncio.wait_for(kept.connection.recv(), timeout=idle_timeout_s)
+            raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
             frame = _parse_ws_frame(raw)
             if frame is None:
                 continue
@@ -348,19 +364,27 @@ async def try_open_responses_ws_turn(
         if prelude is None:
             kept = None
 
+    async def _connect_ws() -> Any:
+        conn = await connect(
+            ws_url,
+            additional_headers=req_headers,
+            proxy=proxy_url,
+            open_timeout=30.0,
+            max_size=None,
+            ping_interval=None,
+        )
+        if callable(on_headers):
+            resp_hdrs = getattr(getattr(conn, "response", None), "headers", None)
+            if resp_hdrs is not None:
+                on_headers(resp_hdrs)
+        return conn
+
     if kept is None:
         try:
-            conn = await connect(
-                ws_url,
-                additional_headers=req_headers,
-                proxy=proxy_url,
-                open_timeout=30.0,
-                max_size=None,
-                ping_interval=None,
-            )
+            conn = await _connect_ws()
         except InvalidStatus as exc:
             status = getattr(getattr(exc, "response", None), "status_code", 0)
-            if status not in (401, 429) and status < 500:
+            if status not in (401, 403, 429) and status < 500:
                 _shun(host)
             _log.debug("OpenAI Responses WS handshake rejected (%s); falling back to HTTP", status)
             return None
@@ -370,11 +394,6 @@ async def try_open_responses_ws_turn(
             _shun(host)
             _log.debug("OpenAI Responses WS dial failed (%s); falling back to HTTP", exc)
             return None
-
-        if callable(on_headers):
-            resp_hdrs = getattr(getattr(conn, "response", None), "headers", None)
-            if resp_hdrs is not None:
-                on_headers(resp_hdrs)
 
         now = time.monotonic()
         kept = _KeptSocket(connection=conn, key=key, host=host, opened=now, used=now)
@@ -390,14 +409,7 @@ async def try_open_responses_ws_turn(
             _log.debug("OpenAI Responses WS stale previous_response_id; retrying full context")
             full_payload = {k: v for k, v in full_payload.items() if k != "previous_response_id"}
             try:
-                conn = await connect(
-                    ws_url,
-                    additional_headers=req_headers,
-                    proxy=proxy_url,
-                    open_timeout=30.0,
-                    max_size=None,
-                    ping_interval=None,
-                )
+                conn = await _connect_ws()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -441,7 +453,7 @@ async def try_open_responses_ws_turn(
             while True:
                 if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
                     break
-                raw = await asyncio.wait_for(kept.connection.recv(), timeout=idle_timeout_s)
+                raw = await asyncio.wait_for(kept.connection.recv(), timeout=eff_idle_s)
                 frame = _parse_ws_frame(raw)
                 if frame is None:
                     continue
@@ -473,17 +485,13 @@ async def try_open_responses_ws_turn(
     return _iter_frames()
 
 
-async def compact_responses(
-    *,
+def _responses_http_client(
     base_url: str | None,
     api_key: str,
-    model_id: str,
-    input_items: list[dict[str, Any]],
-    instructions: str | None = None,
-    headers: dict[str, str] | None = None,
-    timeout_s: float = 45.0,
-) -> dict[str, Any]:
-    """Call OpenAI ``POST /responses/compact`` for stateful encrypted server compaction."""
+    headers: dict[str, str] | None,
+    *,
+    default_content_type: str | None = None,
+) -> tuple[str, Any, dict[str, str]]:
     from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
     from openprogram.models.providers.http_transport.http_client import get_shared_async_client
 
@@ -495,11 +503,30 @@ async def compact_responses(
         configured_origin=origin,
         owner_exception=OwnerURLException(consumer="provider.openai.sdk", origin=origin),
     )
-    req_headers: dict[str, str] = {"Content-Type": "application/json"}
+    req_headers: dict[str, str] = {}
+    if default_content_type:
+        req_headers["Content-Type"] = default_content_type
     if headers:
         req_headers.update(headers)
     if api_key and not any(k.lower() == "authorization" for k in req_headers):
         req_headers["Authorization"] = f"Bearer {api_key}"
+    return eff_base, client, req_headers
+
+
+async def compact_responses(
+    *,
+    base_url: str | None,
+    api_key: str,
+    model_id: str,
+    input_items: list[dict[str, Any]],
+    instructions: str | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_s: float = 45.0,
+) -> dict[str, Any]:
+    """Call OpenAI ``POST /responses/compact`` for stateful encrypted server compaction."""
+    eff_base, client, req_headers = _responses_http_client(
+        base_url, api_key, headers, default_content_type="application/json"
+    )
     payload: dict[str, Any] = {"model": model_id, "input": input_items}
     if instructions:
         payload["instructions"] = instructions
@@ -531,26 +558,11 @@ async def poll_background_response(
     import re
     from urllib.parse import quote
 
-    from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
-    from openprogram.models.providers.http_transport.http_client import get_shared_async_client
-
     rid = str(response_id or "").strip()
     if not rid or not re.fullmatch(r"[A-Za-z0-9._-]+", rid):
         raise ValueError("response_id must be a safe alphanumeric/._- identifier")
     encoded_rid = quote(rid, safe="")
-    eff_base = str(base_url or "").strip().rstrip("/") or "https://api.openai.com/v1"
-    origin = normalize_origin(eff_base)
-    client = get_shared_async_client(
-        "openai-sdk",
-        consumer="provider.openai.sdk",
-        configured_origin=origin,
-        owner_exception=OwnerURLException(consumer="provider.openai.sdk", origin=origin),
-    )
-    req_headers: dict[str, str] = {}
-    if headers:
-        req_headers.update(headers)
-    if api_key and not any(k.lower() == "authorization" for k in req_headers):
-        req_headers["Authorization"] = f"Bearer {api_key}"
+    eff_base, client, req_headers = _responses_http_client(base_url, api_key, headers)
 
     deadline = time.monotonic() + max(0.5, float(timeout_s))
     step_s = max(0.05, float(poll_interval_s))

@@ -76,14 +76,23 @@ test('Sandbox disconnect retains the confirmed selection',()=>fixture(async({hoo
 test('provisional draft keeps its local Sandbox choice without an inherited read',()=>fixture(async({hooks,render,frames})=>{
  await render(['B'],false);assert.equal(frames.length,0);assert.equal(hooks.B.sandbox,false);
 }));
-test('defers initial set_sandbox read while session load is in flight',()=>fixture(async({render,frames})=>{
+test('defers initial set_sandbox read while session load is in flight without re-rendering on status transitions',()=>fixture(async({render,frames})=>{
  const {useSessionStore}=await import('../../../../lib/session-store/index.ts');
- await act(async()=>useSessionStore.getState().setTranscriptReadStatus('A','loading'));
+ let renders=0;
+ const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+ const {getSessionStore,dropSessionStore,DEFAULT_SCOPE_SETTINGS}=await import('../../../../lib/session-store/session-scope-registry.ts');
+ const store=getSessionStore('S',{draft:'',settings:{...DEFAULT_SCOPE_SETTINGS},running:null});
+ function Counter(){renders++;useSandboxToggle('S',true);return null;}
+ await act(async()=>useSessionStore.getState().setTranscriptReadStatus('S','loading'));
  try {
-  await render(['A']);
+  await act(async()=>root.render(React.createElement(Scope.Provider,{value:store},React.createElement(Counter))));
+  const afterMount=renders;
   assert.equal(frames.length,0,'must not send set_sandbox while load_session is pending');
+  await act(async()=>useSessionStore.getState().setTranscriptReadStatus('S','ready'));
+  assert.equal(renders,afterMount,'transcriptReadStatus transitions must not re-render Composer');
+  assert.equal(frames.length,1,'sends set_sandbox once loading finishes if unseeded');
  } finally {
-  await act(async()=>useSessionStore.getState().setTranscriptReadStatus('A','ready'));
+  await act(async()=>root.unmount());host.remove();dropSessionStore('S');
  }
 }));
 test('failed default-provider save keeps the prior selection and shows an error',async()=>{

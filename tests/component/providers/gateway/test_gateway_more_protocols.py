@@ -326,3 +326,44 @@ def test_ollama_whole_reply_generate_and_warmup(client, provider, listed) -> Non
     assert odd.status_code != 500
     bad = client.post("/gateway/ollama/api/chat", json={"model": REF, "messages": [{"role": "tool", "content": "x"}]})
     assert bad.status_code == 400 and "no tool call before it" in bad.json()["error"]
+
+
+def test_socket_keeps_incomplete_response_for_previous_response_id(client, provider, monkeypatch) -> None:
+    from openprogram.models.providers.types import AssistantMessage, EventDone, EventStart, EventTextDelta, TextContent, Usage
+
+    orig_stream = provider.stream_simple
+    calls_seen = []
+
+    async def scripted(model, context, options=None):
+        calls_seen.append(context.model_copy(deep=True))
+        if len(calls_seen) == 1:
+            msg = AssistantMessage(
+                content=[TextContent(text="partial")],
+                api=model.api, provider=model.provider, model=model.id,
+                usage=Usage(input=10, output=5), stop_reason="length", timestamp=0,
+            )
+            yield EventStart(partial=msg)
+            yield EventTextDelta(content_index=0, delta="partial", partial=msg)
+            yield EventDone(reason="length", message=msg)
+            return
+        async for ev in orig_stream(model, context, options):
+            yield ev
+
+    monkeypatch.setattr(provider, "stream_simple", scripted)
+    provider.replies.append([("text", "resumed")])
+    with client.websocket_connect("/gateway/openai/v1/responses") as socket:
+        socket.send_text(json.dumps({"type": "response.create", "model": REF, "input": "start"}))
+        first = _turn(socket)
+        assert first[-1]["type"] == "response.incomplete"
+        first_id = first[-1]["response"]["id"]
+
+        socket.send_text(json.dumps({
+            "type": "response.create",
+            "model": REF,
+            "previous_response_id": first_id,
+            "input": "continue",
+        }))
+        second = _turn(socket)
+        assert second[-1]["type"] == "response.completed"
+        texts = [block.text for msg in calls_seen[1].messages for block in msg.content]
+        assert texts == ["start", "partial", "continue"]

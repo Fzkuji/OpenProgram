@@ -102,7 +102,7 @@ export function SectionHeader({
               group-hover/hdr:opacity-100 group-hover/hdr:text-text-primary"
             style={{
               transform: collapsed ? "none" : "rotate(90deg)",
-              transition: "transform var(--motion-medium) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard)",
+              transition: "transform var(--motion-disclosure-open) var(--ease-disclosure), opacity var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard)",
             }}
           />
         ) : null}

@@ -29,7 +29,7 @@ class SpeechUnavailable(TranscriptionError):
 class SpeechLink(Protocol):
     """The operations the speech interface implements for the core."""
 
-    def transcribe(self, audio: bytes) -> dict[str, str]:
+    def transcribe(self, audio: bytes, language: str | None = None) -> dict[str, str]:
         """``{"text", "engine", "model"}`` of one recording; raises :class:`TranscriptionError`."""
 
     def transcribe_segments(self, audio: bytes, language: str = "") -> dict[str, Any]:
@@ -79,13 +79,18 @@ def current() -> SpeechLink | Any | None:
     return _link
 
 
-def transcribe(audio: bytes) -> dict[str, str]:
+def transcribe(audio: bytes, *, language: str | None = None) -> dict[str, str]:
     if _link is None:
         raise SpeechUnavailable(
             "no speech interface is registered; import openprogram.interfaces.speech "
             "(the worker, the Server and CLI turns do) before transcribing."
         )
-    return _link.transcribe(audio)
+    if language is None:
+        return _link.transcribe(audio)
+    try:
+        return _link.transcribe(audio, language=language)
+    except TypeError:
+        return _link.transcribe(audio)
 
 
 def transcribe_segments(audio: bytes, duration_ms: int = 0, language: str = "") -> dict[str, Any]:

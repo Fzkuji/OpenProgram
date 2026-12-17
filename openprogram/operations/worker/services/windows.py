@@ -167,9 +167,9 @@ def _stop_owned_worker() -> int:
     The instance is ended afterwards all the same: a worker that had to be
     killed leaves a failed run, and a failed run is retried.
     """
-    from openprogram.operations.worker.lifecycle import current_worker_pid, stop_worker
+    from openprogram.operations.worker.lifecycle import _starting_worker_pid, current_worker_pid, stop_worker
 
-    if current_worker_pid() is not None and stop_worker(prefer_service=False) != 0:
+    if (current_worker_pid() is not None or _starting_worker_pid() is not None) and stop_worker(prefer_service=False) != 0:
         return 1
     if not _script_path().is_file():
         return 0
@@ -177,7 +177,14 @@ def _stop_owned_worker() -> int:
     rc, message = _powershell(
         "$ErrorActionPreference='Stop';"
         f"$task=Get-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
-        f"if($null -ne $task){{Stop-ScheduledTask -TaskName {task}}}"
+        f"if($null -ne $task){{"
+        f"Stop-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
+        f"$deadline=[DateTime]::UtcNow.AddSeconds(15);"
+        f"while([DateTime]::UtcNow -lt $deadline){{"
+        f"$cur=Get-ScheduledTask -TaskName {task} -ErrorAction SilentlyContinue;"
+        f"if($null -eq $cur -or $cur.State -ne 'Running'){{break}};"
+        f"Start-Sleep -Milliseconds 200}}"
+        f"}}"
     )
     if rc != 0:
         print(f"Windows Task Scheduler stop failed (rc={rc}): {message}")

@@ -534,8 +534,9 @@ def parse_request(body: Any) -> ResponsesRequest:
         else:
             system.append(build_prompt_fallback(output))
             shape = True
+    max_output = body.get("max_output_tokens")
     options = SimpleStreamOptions(
-        max_tokens=body.get("max_output_tokens") if isinstance(body.get("max_output_tokens"), int) else None,
+        max_tokens=max_output if isinstance(max_output, int) and not isinstance(max_output, bool) else None,
         temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice,
         parallel_tool_calls=body.get("parallel_tool_calls") if isinstance(body.get("parallel_tool_calls"), bool) else None,

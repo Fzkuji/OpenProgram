@@ -663,6 +663,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             assistantMsgId={tab.reviewMsgId}
             initialScope={tab.reviewScope}
             initialPath={tab.reviewPath}
+            opened={tab.reviewOpened}
           />
         );
       }

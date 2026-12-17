@@ -228,7 +228,7 @@ try:
     # A downloaded Chromium (the full browser, then the headless shell), else the user's Chrome or Edge.
     for options in ({"channel": "chromium"}, {}, {"channel": "chrome"}, {"channel": "msedge"}):
         try:
-            browser = driver.chromium.launch(headless=True, **options)
+            browser = driver.chromium.launch(headless=True, args=["--no-proxy-server"], **options)
             break
         except Exception:
             continue
@@ -266,7 +266,13 @@ def probe_browser(target: ProbeTarget, *, python: str, browsers: Path | None, ti
         url = build_owner_auth_url(origin, token=token, effective_origins=access.effective_origins)
     except Exception:
         raise SystemProbeError("browser probe failed: owner_auth") from None
-    environment = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR") if key in os.environ}
+    kept = (
+        "HOME",
+        "PATH",
+        "TMPDIR",
+        *(("SYSTEMROOT", "COMSPEC", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP") if os.name == "nt" else ()),
+    )
+    environment = {key: os.environ[key] for key in kept if key in os.environ}
     if browsers is not None:
         environment["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
     try:

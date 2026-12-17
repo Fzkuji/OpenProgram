@@ -5,15 +5,16 @@ import { fileURLToPath } from "node:url";
 // (lib/perf/profiled.tsx), exported to out-profiling/ with its own bundler
 // cache, so the production export in out/ and its cache are left alone.
 const profiling = process.env.OPENPROGRAM_WEB_PROFILING === "1";
+const liveDev = process.env.OPENPROGRAM_WEB_DEV_LIVE === "1";
 const reactDomProfiling = "next/dist/compiled/react-dom/profiling";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Static export: `next build` emits plain HTML/JS/CSS into apps/web/out/,
   // served by the Python worker (single-port architecture — see
-  // docs/reference/design/cli/single-port.html). No rewrites, no baked
-  // backend port: the app talks to its own origin (/api, /ws) at runtime.
-  output: "export",
+  // docs/reference/design/cli/single-port.html). Live Dev mode disables static
+  // export so `next dev` serves HMR over the Dev worker proxy.
+  ...(liveDev ? {} : { output: "export" }),
   // Required for `output: "export"` on Next 15 (no Image Optimization server).
   images: { unoptimized: true },
   reactStrictMode: false,
@@ -36,7 +37,7 @@ const nextConfig = {
   // so a stray lint warning does not block the worker's frontend export.
   // Always defined, so the production build inlines "0" and drops the marks.
   env: { NEXT_PUBLIC_OPENPROGRAM_PROFILING: profiling ? "1" : "0" },
-  ...(profiling ? { distDir: "out-profiling" } : {}),
+  ...(profiling ? { distDir: "out-profiling" } : liveDev ? { agentRules: false } : {}),
   webpack(config, { dev, isServer }) {
     // Hidden source maps for the browser bundle: written beside each chunk
     // without a sourceMappingURL comment, so the browser never fetches them.

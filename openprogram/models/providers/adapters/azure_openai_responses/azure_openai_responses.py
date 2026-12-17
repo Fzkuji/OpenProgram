@@ -21,7 +21,7 @@ from openprogram.models.providers.shared.openai_responses import (
     process_responses_stream,
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
-from openprogram.models.providers.shared.simple_options import build_base_options
+from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
 
 if TYPE_CHECKING:
@@ -69,7 +69,7 @@ def stream_azure_openai_responses(
             params = _build_params(model, context, opts, deployment_name)
 
             if opts.get("on_payload"):
-                opts["on_payload"](params)
+                params = await apply_on_payload(opts["on_payload"], params, model)
             from ...recording.capture import RESPONSES, capture_request
             capture_request(model, params, wire=RESPONSES)
 
@@ -150,7 +150,11 @@ def stream_simple_azure_openai_responses(
     if use_entra:
         base_dict.setdefault("auth_kind", "entra_id")
     reasoning = getattr(options, "reasoning", None) if options else None
-    if reasoning:
+    if reasoning in ("off", "none"):
+        from openprogram.models.providers.settings.thinking_spec import off_wire_value
+        reasoning_effort = off_wire_value(
+            model.provider or "azure-openai-responses", model.id, getattr(model, "api", None))
+    elif reasoning:
         from openprogram.models.providers.settings.thinking_spec import translate_reasoning
         reasoning_effort = translate_reasoning(
             model.provider or "azure-openai-responses", model.id, reasoning)
@@ -327,9 +331,13 @@ def _build_params(
     }
     if opts.get("session_id"):
         params["prompt_cache_key"] = opts["session_id"]
+    reasoning_effort = opts.get("reasoning_effort")
+    reasoning_summary = opts.get("reasoning_summary")
     if opts.get("max_tokens"):
         params["max_output_tokens"] = opts["max_tokens"]
-    if opts.get("temperature") is not None:
+    if opts.get("temperature") is not None and not (
+        getattr(model, "reasoning", False) and reasoning_effort != "none"
+    ):
         params["temperature"] = opts["temperature"]
 
     output = opts.get("response_format")
@@ -348,8 +356,6 @@ def _build_params(
     if tools:
         params["tools"] = convert_responses_tools(tools, model.api, model.id)
 
-    reasoning_effort = opts.get("reasoning_effort")
-    reasoning_summary = opts.get("reasoning_summary")
     if getattr(model, "reasoning", False):
         if reasoning_effort == "none":
             params["reasoning"] = {"effort": "none"}

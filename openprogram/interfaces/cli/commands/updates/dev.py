@@ -48,15 +48,49 @@ def _cmd_dev(args) -> int:
         if args.dev_verb == "auth-url":
             print(instances.auth_url(getattr(args, "session", None)))
             return 0
+        if args.dev_verb == "live":
+            action = getattr(args, "live_action", "start")
+            as_json = bool(getattr(args, "json", False))
+            if action == "start":
+                info = instances.start_live_ui(port=getattr(args, "port", instances.DEV_LIVE_PORT))
+            elif action == "stop":
+                info = instances.stop_live_ui()
+            else:
+                info = instances.live_ui_status()
+            if as_json:
+                print(instances.as_json(info))
+                return 0
+            if action == "stop":
+                print(
+                    f"live-ui stopped (pid {info['pid']})"
+                    if info.get("stopped")
+                    else "live-ui was not running"
+                )
+            elif info.get("active"):
+                health = "healthy" if info.get("healthy") else "unhealthy"
+                print(
+                    f"live-ui on {info['url']} (pid {info['pid']}, {health}) "
+                    f"-> http://127.0.0.1:{instances.DEV_PORT}"
+                )
+                print(f"watching {info['web_dir']} (log: {info['log_path']})")
+            else:
+                print("live-ui off (serving static _frontend export)")
+            return 0
         value = instances.status()
         if getattr(args, "json", False):
             print(instances.as_json(value))
             return 0
         stable, dev = value["stable"], value["dev"]
+        live_ui = value.get("live_ui") or {}
         print(f"stable  release {stable['version'] or '-'}  :{stable['port']} "
               f"{'healthy' if stable['healthy'] else 'down'}")
         print(f"dev     {_short(dev['deployed_revision'])}  branch {dev['branch']}={_short(dev['branch_revision'])}  "
               f":{dev['port']} {'healthy' if dev['healthy'] else 'down'}")
+        if live_ui.get("active"):
+            health = "healthy" if live_ui.get("healthy") else "unhealthy"
+            print(f"live-ui on   {live_ui['url']} (pid {live_ui['pid']}, {health})  {live_ui['web_dir']}")
+        else:
+            print("live-ui off  (run `openprogram dev live start` for instant HMR)")
         pending = value["undeployed"]
         if pending:
             print(f"\n{len(pending)} commit(s) on {dev['branch']} not deployed yet:")

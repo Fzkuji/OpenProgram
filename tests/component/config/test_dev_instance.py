@@ -204,3 +204,79 @@ def test_cli_dev_parser_accepts_app_and_session():
     assert args_url.command == "dev"
     assert args_url.dev_verb == "auth-url"
     assert args_url.session == "local_abc"
+
+    args_live = parser.parse_args(["dev", "live", "status", "--port", "18205", "--json"])
+    assert args_live.command == "dev"
+    assert args_live.dev_verb == "live"
+    assert args_live.live_action == "status"
+    assert args_live.port == 18205
+    assert args_live.json is True
+
+
+def test_live_ui_start_status_stop_and_port_guards(world, tmp_path, monkeypatch):
+    import json
+    import signal
+
+    repo, _, _, _, _ = world
+    web_dir = repo / "apps" / "web"
+    web_dir.mkdir(parents=True)
+    (web_dir / "package.json").write_text("{}")
+
+    with pytest.raises(instances.InstanceError, match="invalid live UI port"):
+        instances.start_live_ui(port=80)
+    with pytest.raises(instances.InstanceError, match="conflicts with worker ports"):
+        instances.start_live_ui(port=instances.DEV_PORT)
+
+    # Stale pointer (dead PID) is cleaned automatically by live_ui_status().
+    instances.dev_state_dir().mkdir(parents=True, exist_ok=True)
+    instances.dev_live_upstream_path().write_text(json.dumps({"url": "http://127.0.0.1:18201", "pid": 999999, "port": 18201}))
+    monkeypatch.setattr(instances, "_pid_alive", lambda pid: False)
+    assert instances.live_ui_status()["active"] is False
+    assert not instances.dev_live_upstream_path().exists()
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    alive = {54321}
+    killed = []
+    monkeypatch.setattr(instances, "_pid_alive", lambda pid: pid in alive)
+    monkeypatch.setattr(instances, "_upstream_ready", lambda port: 54321 in alive and port == 18205)
+    monkeypatch.setattr(instances.os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(
+        instances,
+        "_kill_process_tree",
+        lambda pid, pgid: (killed.append((pid, pgid)), alive.discard(pid)),
+    )
+    monkeypatch.setattr(
+        instances.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        spawned.append((cmd, kwargs["cwd"], kwargs["env"].get("OPENPROGRAM_WEB_DEV_LIVE")))
+        return FakeProc(54321)
+
+    monkeypatch.setattr(instances.subprocess, "Popen", fake_popen)
+
+    started = instances.start_live_ui(port=18205, timeout=2.0)
+    assert started["active"] is True
+    assert started["healthy"] is True
+    assert started["port"] == 18205
+    assert started["pid"] == 54321
+    assert spawned[0][1] == str(web_dir)
+    assert spawned[0][2] == "1"
+    assert instances.dev_live_upstream_path().is_file()
+    assert instances.status()["live_ui"]["active"] is True
+
+    stopped = instances.stop_live_ui()
+    assert stopped == {"stopped": True, "pid": 54321}
+    assert killed == [(54321, 54321)]
+    assert not instances.dev_live_upstream_path().exists()
+    assert instances.stop_live_ui() == {"stopped": False, "pid": None}
+    assert signal.SIGTERM  # keep signal ref explicit

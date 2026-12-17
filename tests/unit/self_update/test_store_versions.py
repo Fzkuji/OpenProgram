@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
+import time
 
 import pytest
 
@@ -123,10 +125,30 @@ def test_the_candidates_own_worker_cannot_move_its_update(tmp_path: Path, monkey
     store.create(_request(controller_version="old", kind="change", task="t"))
     _on_activating(store)
     monkeypatch.setattr(layout, "current_runtime", lambda *_: layout.CurrentRuntime(layout.Layout(tmp_path), "new"))
+    monkeypatch.setenv("OPENPROGRAM_WORKER_PROCESS_PID", str(os.getpid()))
 
     with pytest.raises(InvalidTransitionError):
-        store.transition("su_one", UpdatePhase.SUCCEEDED)
+        store.transition("su_one", UpdatePhase.VERIFYING)
     assert store.load("su_one").state.phase is UpdatePhase.ACTIVATING
+
+    # Non-worker CLI callers running inside the candidate venv are not blocked by is_candidate_worker.
+    monkeypatch.delenv("OPENPROGRAM_WORKER_PROCESS_PID", raising=False)
+    assert store.transition("su_one", UpdatePhase.VERIFYING).phase is UpdatePhase.VERIFYING
+
+
+def test_expired_and_corrupt_maintenance_markers_clear_automatically(tmp_path: Path) -> None:
+    store = SelfUpdateStore(tmp_path)
+    marker = store.root / "maintenance.json"
+    store.create(_request("su_maint", controller_version="old", kind="change", task="t"))
+    store.transition("su_maint", UpdatePhase.BUILDING)
+
+    marker.write_text("{corrupt", encoding="utf-8")
+    assert store._maintenance_in_force_unlocked() is False
+    assert not marker.exists()
+
+    marker.write_text(json.dumps({"update_id": "su_maint", "deadline": time.time() - 5, "pid": 99999999}), encoding="utf-8")
+    assert store._maintenance_in_force_unlocked() is False
+    assert not marker.exists()
 
 
 def test_the_old_versions_controller_can_move_it(tmp_path: Path, monkeypatch) -> None:

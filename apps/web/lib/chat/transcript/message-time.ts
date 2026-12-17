@@ -13,3 +13,20 @@ export function formatMessageTime(value: Date, now: Date = new Date()): string {
     : { year: "numeric", month: "short", day: "numeric" });
   return `${date} ${time}`;
 }
+
+/** Shared timestamp formatter for both inline action rows and standalone
+ *  grouped-user footers. */
+export function formatMessageTimestampParts(
+  timestamp?: number,
+): { fullTime: string; shortTime: string } | null {
+  if (
+    typeof timestamp !== "number"
+    || !Number.isFinite(timestamp)
+    || timestamp <= 0
+  ) return null;
+  const value = new Date(timestamp > 1e12 ? timestamp : timestamp * 1000);
+  return {
+    fullTime: value.toLocaleString(),
+    shortTime: formatMessageTime(value),
+  };
+}

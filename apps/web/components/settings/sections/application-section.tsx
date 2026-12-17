@@ -2,7 +2,7 @@
 
 /** The running OpenProgram's version and its updates, shown at the top of
  *  Settings > Versions and Updates. */
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
@@ -23,6 +23,22 @@ import { SettingsRow, SettingsSection } from "../settings-ui";
 interface HostVersion {
   currentVersion?: unknown;
   installType?: unknown;
+}
+
+/** Render inline backtick spans in release notes as code chips instead of raw Markdown. */
+function renderInlineCode(source: string): ReactNode {
+  return source.split(/(`[^`\n]+`)/g).map((part, index) =>
+    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+      <code
+        key={index}
+        className="rounded-sm bg-bg-hover px-1 py-0.5 font-mono text-fs-sm text-text-primary"
+      >
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      part
+    ),
+  );
 }
 
 export function ApplicationSection() {
@@ -82,6 +98,9 @@ export function ApplicationSection() {
   const progress = updateState?.progress;
   const progressView = isDownloading ? describeUpdateProgress(progress, text) : null;
   const hasDeterminateProgress = Boolean(isDownloading && progress && progress.total > 0);
+  const readyVersion = updateState?.readyVersion;
+  const requiresRestart = updateState?.requiresRestart !== false;
+  const scheduledInstall = Boolean(updateState?.scheduledInstall);
   const statusText = (() => {
     if (updateActionError) return failedStatusText;
     switch (effectiveStatus) {
@@ -91,18 +110,23 @@ export function ApplicationSection() {
       case "downloading": return progressView!.label;
       case "downloaded": return text("Installer opened", "安装程序已打开");
       case "ready":
-        if (updateState?.scheduledInstall) {
-          return text("Waiting for running tasks to finish…", "等待运行中的任务结束后自动更新…");
+        if (scheduledInstall) {
+          return readyVersion
+            ? text(
+              `OpenProgram ${readyVersion} is ready. Waiting for running tasks to finish…`,
+              `OpenProgram ${readyVersion} 已就绪，等待运行中的任务结束后自动更新…`,
+            )
+            : text("Waiting for running tasks to finish…", "等待运行中的任务结束后自动更新…");
         }
         if (updateState?.requiresRestart === false) {
           return text(
-            `OpenProgram ${updateState?.readyVersion} is ready to apply.`,
-            `OpenProgram ${updateState?.readyVersion} 已就绪，可直接应用`,
+            `OpenProgram ${readyVersion} is ready to apply.`,
+            `OpenProgram ${readyVersion} 已就绪，可直接应用`,
           );
         }
         return text(
-          `OpenProgram ${updateState?.readyVersion} is ready. Restart to update.`,
-          `OpenProgram ${updateState?.readyVersion} 已就绪，重启即可更新`,
+          `OpenProgram ${readyVersion} is ready. Restart to update.`,
+          `OpenProgram ${readyVersion} 已就绪，重启即可更新`,
         );
       case "installing": return updateState?.progress
         ? describeUpdateProgress(updateState.progress, text).label
@@ -125,9 +149,128 @@ export function ApplicationSection() {
 
   const busy = effectiveStatus === "checking" || isDownloading
     || effectiveStatus === "installing";
-  const readyVersion = updateState?.readyVersion;
-  const requiresRestart = updateState?.requiresRestart !== false;
-  const scheduledInstall = Boolean(updateState?.scheduledInstall);
+  const showReleaseNotesRow = Boolean(
+    updateState?.release?.status === "available"
+    && (updateState.release.releaseNotes || updateState.release.publishedAt),
+  );
+  const statusHint = (() => {
+    if (isDownloading && scheduledInstall) {
+      return text(
+        "Will apply automatically once running tasks finish.",
+        "下载完成且运行中的任务结束后自动更新。",
+      );
+    }
+    if (readyVersion && !scheduledInstall && effectiveStatus !== "installing") {
+      if (running) {
+        return requiresRestart
+          ? text("A task is running now; restarting stops it.", "现在有任务在运行，重启会中断它。")
+          : text("A task is running now; applying interrupts it.", "现在有任务在运行，立即更新会中断它。");
+      }
+      if (!requiresRestart) {
+        return text("Applies in place without restarting the app window.", "可无感应用，无需重启应用窗口。");
+      }
+    }
+    return undefined;
+  })();
+
+  const updates = bridge?.updates;
+  const viewReleaseButton = updates && updateState?.release ? (
+    <Button
+      variant="link"
+      size="xs"
+      className="h-auto self-start p-0 font-normal text-text-muted hover:text-text-primary"
+      onClick={() => { void runUpdateAction(() => updates.openRelease()); }}
+    >
+      {text("View release", "查看 Release")}
+    </Button>
+  ) : null;
+
+  const statusAction = (() => {
+    if (!updates) return null;
+    if (effectiveStatus === "installing") {
+      return (
+        <Button disabled>
+          {requiresRestart ? text("Restarting…", "正在重启…") : text("Updating…", "正在更新…")}
+        </Button>
+      );
+    }
+    if (readyVersion && updates.install) {
+      if (scheduledInstall) {
+        return (
+          <>
+            {updates.cancelScheduledInstall && (
+              <Button
+                variant="elevated"
+                disabled={busy}
+                onClick={() => { void runUpdateAction(() => updates.cancelScheduledInstall!()); }}
+              >
+                {text("Cancel auto-update", "取消自动更新")}
+              </Button>
+            )}
+            <Button disabled={busy} onClick={() => { void runUpdateAction(() => updates.install!()); }}>
+              {requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新")}
+            </Button>
+          </>
+        );
+      }
+      return (
+        <>
+          {running && updates.installWhenIdle && (
+            <Button
+              variant="elevated"
+              disabled={busy}
+              onClick={() => { void runUpdateAction(() => updates.installWhenIdle!()); }}
+            >
+              {text("Update when idle", "任务结束后更新")}
+            </Button>
+          )}
+          <Button disabled={busy} onClick={() => { void runUpdateAction(() => updates.install!()); }}>
+            {requiresRestart ? text("Restart to update", "重启以更新") : text("Update now", "立即更新")}
+          </Button>
+        </>
+      );
+    }
+    if (isDownloading) {
+      if (scheduledInstall && updates.cancelScheduledInstall) {
+        return (
+          <Button
+            variant="elevated"
+            onClick={() => { void runUpdateAction(() => updates.cancelScheduledInstall!()); }}
+          >
+            {text("Cancel auto-update", "取消自动更新")}
+          </Button>
+        );
+      }
+      return (
+        <Button variant="elevated" disabled>
+          {progressView?.shortLabel || text("Downloading…", "正在下载…")}
+        </Button>
+      );
+    }
+    if (updateState?.release?.status === "available") {
+      return (
+        <Button disabled={busy} onClick={() => { void runUpdateAction(() => updates.download()); }}>
+          {updateState.installsInPlace
+            ? text("Download update", "下载更新")
+            : text("Download and open installer", "下载并打开安装程序")}
+        </Button>
+      );
+    }
+    return (
+      <Button
+        variant="elevated"
+        disabled={busy || checkingNow || !updateResolved}
+        onClick={() => {
+          setCheckingNow(true);
+          void runUpdateAction(() => updates.check()).finally(() => {
+            setCheckingNow(false);
+          });
+        }}
+      >
+        {text("Check now", "立即检查")}
+      </Button>
+    );
+  })();
 
   return (
     <SettingsSection title={t("general.section.application")}>
@@ -136,27 +279,65 @@ export function ApplicationSection() {
       </SettingsRow>
       {bridge?.updates && !updaterUnavailable ? (
         <>
-          <SettingsRow label={text("Automatically check for updates", "自动检查更新")} htmlFor="automatic-update-checks">
-            <Switch
-              id="automatic-update-checks"
-              checked={updateState?.automaticChecks ?? true}
-              onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutomaticChecks(checked)); }}
-            />
+          <SettingsRow
+            label={text("Update status", "更新状态")}
+            description={(
+              <span className="flex flex-col gap-1.5">
+                <span
+                  className="flex flex-col gap-1.5"
+                  role={isDownloading ? "progressbar" : "status"}
+                  aria-live={isDownloading ? undefined : "polite"}
+                  aria-atomic="true"
+                  aria-valuemin={hasDeterminateProgress ? 0 : undefined}
+                  aria-valuemax={hasDeterminateProgress ? progress?.total : undefined}
+                  aria-valuenow={hasDeterminateProgress ? progress?.downloaded : undefined}
+                  aria-valuetext={isDownloading ? statusText : undefined}
+                >
+                  <span className="text-text-primary">{statusText}</span>
+                  {progressView && (
+                    <span
+                      className="block h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-bg-hover"
+                      aria-hidden="true"
+                    >
+                      <span
+                        className={progressView.indeterminate
+                          ? "block h-full rounded-full bg-accent updateProgressIndeterminate"
+                          : "block h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
+                        style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
+                      />
+                    </span>
+                  )}
+                </span>
+                {statusHint && <span>{statusHint}</span>}
+                {statusDetail && <span>{statusDetail}</span>}
+                {!showReleaseNotesRow && viewReleaseButton}
+              </span>
+            )}
+          >
+            {statusAction}
           </SettingsRow>
-          {bridge.updates.setAutoApplyWhenIdle && (
-            <SettingsRow
-              label={text("Automatically update when idle", "空闲时自动更新")}
-              description={text(
-                "Downloads updates in the background and applies them once running tasks finish.",
-                "在后台下载更新，并在所有运行中的任务结束后自动应用。",
-              )}
-              htmlFor="auto-apply-when-idle"
-            >
-              <Switch
-                id="auto-apply-when-idle"
-                checked={updateState?.autoApplyWhenIdle ?? false}
-                onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutoApplyWhenIdle!(checked)); }}
-              />
+          {showReleaseNotesRow && (
+            <SettingsRow label={text("Release notes", "版本说明")} stacked>
+              <div className="flex flex-col gap-2">
+                {(updateState?.release?.publishedAt || viewReleaseButton) && (
+                  <div className="flex items-center justify-between gap-2 text-fs-sm text-text-muted">
+                    <span>
+                      {updateState?.release?.publishedAt
+                        ? text(
+                          `Published ${new Date(updateState.release.publishedAt).toLocaleDateString()}`,
+                          `发布于 ${new Date(updateState.release.publishedAt).toLocaleDateString()}`,
+                        )
+                        : null}
+                    </span>
+                    {viewReleaseButton}
+                  </div>
+                )}
+                {updateState?.release?.releaseNotes && (
+                  <p className="max-h-60 overflow-y-auto text-fs-base whitespace-pre-wrap text-text-muted">
+                    {renderInlineCode(updateState.release.releaseNotes)}
+                  </p>
+                )}
+              </div>
             </SettingsRow>
           )}
           {bridge.updates.setChannel && (
@@ -191,133 +372,29 @@ export function ApplicationSection() {
               </ToggleGroup>
             </SettingsRow>
           )}
-          <SettingsRow label={text("Update status", "更新状态")} description={statusDetail}>
-            <div
-              className="flex flex-col items-end gap-1.5 text-fs-base text-text-muted"
-              role={isDownloading ? "progressbar" : "status"}
-              aria-live={isDownloading ? undefined : "polite"}
-              aria-atomic="true"
-              aria-valuemin={hasDeterminateProgress ? 0 : undefined}
-              aria-valuemax={hasDeterminateProgress ? progress?.total : undefined}
-              aria-valuenow={hasDeterminateProgress ? progress?.downloaded : undefined}
-              aria-valuetext={isDownloading ? statusText : undefined}
-            >
-              <span>{statusText}</span>
-              {progressView && (
-                <div
-                  className="h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-bg-hover"
-                  aria-hidden="true"
-                >
-                  <div
-                    className={progressView.indeterminate
-                      ? "h-full rounded-full bg-accent updateProgressIndeterminate"
-                      : "h-full rounded-full bg-accent transition-[width] duration-200 ease-out"}
-                    style={progressView.percent !== null ? { width: `${progressView.percent}%` } : undefined}
-                  />
-                </div>
+          <SettingsRow label={text("Automatically check for updates", "自动检查更新")} htmlFor="automatic-update-checks">
+            <Switch
+              id="automatic-update-checks"
+              checked={updateState?.automaticChecks ?? true}
+              onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutomaticChecks(checked)); }}
+            />
+          </SettingsRow>
+          {bridge.updates.setAutoApplyWhenIdle && (
+            <SettingsRow
+              label={text("Automatically update when idle", "空闲时自动更新")}
+              description={text(
+                "Downloads updates in the background and applies them once running tasks finish.",
+                "在后台下载更新，并在所有运行中的任务结束后自动应用。",
               )}
-            </div>
-          </SettingsRow>
-          {updateState?.release?.publishedAt && updateState.release.status === "available" && (
-            <SettingsRow label={text("Published", "发布时间")}>
-              <span className="text-fs-base text-text-muted">{new Date(updateState.release.publishedAt).toLocaleDateString()}</span>
-            </SettingsRow>
-          )}
-          {updateState?.release?.releaseNotes && updateState.release.status === "available" && (
-            <SettingsRow label={text("Release notes", "版本说明")} stacked>
-              <p className="max-h-60 overflow-y-auto text-fs-base whitespace-pre-wrap text-text-muted">
-                {updateState.release.releaseNotes}
-              </p>
-            </SettingsRow>
-          )}
-          <SettingsRow
-            label={text("Actions", "操作")}
-            description={readyVersion && bridge.updates.install && updateState?.status !== "installing"
-              ? scheduledInstall
-                ? text("Queued to apply automatically once all running tasks finish.", "已排队，将在所有运行中的任务结束后自动应用。")
-                : running && bridge.updates.installWhenIdle
-                  ? text("A task is running now. You can queue the update to apply once it finishes.", "现在有任务在运行，可安排在任务结束后自动更新。")
-                  : running
-                    ? text("A task is running now; restarting stops it.", "现在有任务在运行，重启会中断它。")
-                    : !requiresRestart
-                      ? text("Applies in place without restarting the app window.", "可无感应用，无需重启应用窗口。")
-                      : undefined
-              : undefined}
-          >
-            <Button
-              variant="elevated"
-              disabled={busy || checkingNow || !updateResolved}
-              onClick={() => {
-                setCheckingNow(true);
-                void runUpdateAction(() => bridge.updates.check()).finally(() => {
-                  setCheckingNow(false);
-                });
-              }}
+              htmlFor="auto-apply-when-idle"
             >
-              {text("Check now", "立即检查")}
-            </Button>
-            {readyVersion && bridge.updates.install ? (
-              scheduledInstall ? (
-                <>
-                  {bridge.updates.cancelScheduledInstall && (
-                    <Button
-                      variant="elevated"
-                      disabled={busy}
-                      onClick={() => { void runUpdateAction(() => bridge.updates.cancelScheduledInstall!()); }}
-                    >
-                      {text("Cancel", "取消")}
-                    </Button>
-                  )}
-                  <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.install!()); }}>
-                    {requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新")}
-                  </Button>
-                </>
-              ) : running && bridge.updates.installWhenIdle ? (
-                <>
-                  <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.installWhenIdle!()); }}>
-                    {text("Update when idle", "任务结束后更新")}
-                  </Button>
-                  <Button
-                    variant="elevated"
-                    disabled={busy}
-                    onClick={() => { void runUpdateAction(() => bridge.updates.install!()); }}
-                  >
-                    {requiresRestart ? text("Restart now", "立即重启更新") : text("Update now", "立即更新")}
-                  </Button>
-                </>
-              ) : (
-                <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.install!()); }}>
-                  {updateState?.status === "installing"
-                    ? (requiresRestart ? text("Restarting…", "正在重启…") : text("Updating…", "正在更新…"))
-                    : (requiresRestart ? text("Restart to update", "重启以更新") : text("Update now", "立即更新"))}
-                </Button>
-              )
-            ) : updateState?.release?.status === "available" && (
-              <>
-                {running && updateState.installsInPlace && bridge.updates.installWhenIdle && !scheduledInstall && (
-                  <Button disabled={busy} onClick={() => { void runUpdateAction(() => bridge.updates.installWhenIdle!()); }}>
-                    {text("Download & update when idle", "下载并在空闲后更新")}
-                  </Button>
-                )}
-                <Button
-                  variant={running && updateState.installsInPlace && bridge.updates.installWhenIdle && !scheduledInstall ? "elevated" : "default"}
-                  disabled={busy}
-                  onClick={() => { void runUpdateAction(() => bridge.updates.download()); }}
-                >
-                  {progressView
-                    ? progressView.shortLabel
-                    : updateState.installsInPlace
-                      ? text("Download update", "下载更新")
-                      : text("Download and open installer", "下载并打开安装程序")}
-                </Button>
-              </>
-            )}
-            {updateState?.release && (
-              <Button variant="elevated" onClick={() => { void runUpdateAction(() => bridge.updates.openRelease()); }}>
-                {text("View release", "查看 Release")}
-              </Button>
-            )}
-          </SettingsRow>
+              <Switch
+                id="auto-apply-when-idle"
+                checked={updateState?.autoApplyWhenIdle ?? false}
+                onCheckedChange={(checked) => { void runUpdateAction(() => bridge.updates.setAutoApplyWhenIdle!(checked)); }}
+              />
+            </SettingsRow>
+          )}
         </>
       ) : updaterUnavailable ? (
         <>

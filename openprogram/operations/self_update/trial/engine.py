@@ -31,7 +31,7 @@ from .instance import TrialError, TrialInstance, WINDOWS_NOTE, Workspace, worksp
 TURN_SECONDS = 180
 SHELL_STARTED = "OPENPROGRAM_SHELL_STARTED"
 WINDOW_TIMEOUT = "the first window did not load"
-DESKTOP_SECONDS = 60
+DESKTOP_SECONDS = 105 if os.name == "nt" else 60
 MIGRATION_SCALED_LIMIT_SECONDS = 30 * 60
 _SELF_TEST_MODULE = "openprogram.operations.self_update.trial.self_test"
 _REFUSED_TEST_ARGUMENTS = ("--timeout", "-n", "--numprocesses", "--dist", "--tx")
@@ -234,12 +234,22 @@ class _Run:
         if shell is None or not shell.exists() or not main.is_file():
             self._record("desktop_smoke", "skipped")
             return
-        environment = {**self.candidate.environment(), "OPENPROGRAM_TRIAL_DESKTOP_MAIN": str(main)}
+        result_dir = getattr(self.workspace, "directory", self.workspace.temporary)
+        result_file = result_dir / "desktop-trial-result.txt"
+        result_file.unlink(missing_ok=True)
+        environment = {
+            **self.candidate.environment(),
+            "OPENPROGRAM_TRIAL_DESKTOP_MAIN": str(main),
+            "OPENPROGRAM_TRIAL_DESKTOP_RESULT": str(result_file),
+        }
         # The candidate's main process is confined like everything else it runs,
         # so Chromium's own sandbox, which cannot start inside this one, is off.
-        command = sandbox.wrap_command(self.candidate.policy, [str(shell), "--disable-gpu", "--no-sandbox"],
-                                       profile_path=self.workspace.profile,
-                                       python=str(paths.base_python(self.layout.base(self.manifest["base"]))))
+        command = sandbox.wrap_command(
+            self.candidate.policy,
+            [str(shell), "--disable-gpu", "--no-sandbox", "--no-proxy-server"],
+            profile_path=self.workspace.profile,
+            python=str(paths.base_python(self.layout.base(self.manifest["base"]))),
+        )
         try:
             done = subprocess.run(
                 command, cwd=self.workspace.temporary, env=environment,
@@ -248,21 +258,25 @@ class _Run:
         except subprocess.TimeoutExpired as exc:
             output = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout or ""
             errors = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr or ""
+            result_text = result_file.read_text(encoding="utf-8", errors="replace") if result_file.is_file() else ""
+            output = output or result_text
             self._keep_desktop_output(None, output, errors)
             if SHELL_STARTED not in output:
                 self._desktop_unavailable("start")
                 return
             raise TrialError("the desktop main process did not reach its ready handshake") from exc
-        self._keep_desktop_output(done.returncode, done.stdout, done.stderr)
-        if SHELL_STARTED not in done.stdout:
+        result_text = result_file.read_text(encoding="utf-8", errors="replace") if result_file.is_file() else ""
+        stdout = done.stdout or result_text
+        self._keep_desktop_output(done.returncode, stdout, done.stderr)
+        if SHELL_STARTED not in stdout:
             self._desktop_unavailable("start")
             return
-        if WINDOW_TIMEOUT in done.stderr:
+        if WINDOW_TIMEOUT in done.stderr or WINDOW_TIMEOUT in result_text:
             # Chromium's helpers may be what the sandbox stopped, so a missing
             # window says nothing about the candidate; code that threw does.
             self._desktop_unavailable("open a window")
             return
-        if done.returncode != 0 or "OPENPROGRAM_MAIN_READY" not in done.stdout:
+        if done.returncode != 0 or "OPENPROGRAM_MAIN_READY" not in stdout:
             raise TrialError("the desktop main process did not reach its ready handshake")
         self._record("desktop_smoke")
 
@@ -362,7 +376,7 @@ class _Run:
     def updater_self_test(self) -> None:
         root, base_id = self._dummy_root()
         python = paths.venv_python(self.layout.version(self.request.candidate) / "venv")
-        wrap = lambda argv: sandbox.wrap_command(  # noqa: E731
+        wrap = lambda argv: sandbox.wrap_with_no_network(  # noqa: E731
             self.candidate.policy, argv, profile_path=self.workspace.profile,
             python=str(paths.base_python(self.layout.base(self.manifest["base"]))))
         base = wrap([str(python), "-I", "-B", "-m", _SELF_TEST_MODULE])

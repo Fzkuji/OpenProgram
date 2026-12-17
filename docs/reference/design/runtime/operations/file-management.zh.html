@@ -282,9 +282,9 @@
 <p>每轮一个清单，由 <code translate="no">CheckpointStore</code>（<code translate="no">openprogram/state/store/snapshot/checkpoint/</code>）管理。每个文件条目：</p>
 <dl class="pairs">
 <dt><code translate="no">path</code>、<code translate="no">operation</code></dt><dd><code translate="no">create</code>、<code translate="no">modify</code>、<code translate="no">delete</code>、<code translate="no">rename</code></dd>
-<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code></dd>
+<dt><code translate="no">before</code>、<code translate="no">after</code></dt><dd><code translate="no">{kind: "regular", digest, blob_ref, mode, size}</code> 或 <code translate="no">{kind: "absent"}</code>。在已配对的电脑上，kind 是 <code translate="no">mesh_file</code> 和 <code translate="no">mesh_absent</code>。</dd>
 <dt><code translate="no">status</code></dt><dd>prepared、committed 或 aborted，带 <code translate="no">prepared_at</code>、<code translate="no">committed_at</code></dd>
-<dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数、是否二进制；available、large、binary 或 timeout</dd>
+<dt><code translate="no">stats</code>、<code translate="no">diff_state</code></dt><dd>增删行数（换行符变了也算）、是否二进制；available、large、binary 或 timeout</dd>
 <dt><code translate="no">recoverability</code></dt><dd>exact 或 unavailable，带 <code translate="no">unavailable_reason</code></dd>
 <dt><code translate="no">mutation_sequence</code></dt><dd>持久且单调；多轮折叠用它，而不是 DAG 顺序</dd>
 </dl>
@@ -309,8 +309,8 @@
 <thead><tr><th scope="col">范围</th><th scope="col">来源</th><th scope="col">包含</th><th scope="col">恢复</th></tr></thead>
 <tbody>
 <tr><th scope="row">本轮</th><td>某 origin 轮次已提交的变更集</td><td>父轮变更集加所属子任务，各保留自己的 producer 轮次，去重，显示执行者</td><td>Undo 或 Revert：闭包内都有精确回执，执行者已结束，摘要一致</td></tr>
-<tr><th scope="row">未暂存</th><td>Git 工作区对比 index，加 <code translate="no">git ls-files --others --exclude-standard</code></td><td>尚未暂存的变更，遵守 <code translate="no">.gitignore</code></td><td>没有轮次 Undo；按块 Revert；暂存。非 Git：不可用。</td></tr>
-<tr><th scope="row">已暂存</th><td>Git index 对比 HEAD</td><td>已暂存、等待下一次提交的变更</td><td>没有轮次 Undo；取消暂存。非 Git：不可用。</td></tr>
+<tr><th scope="row">未暂存</th><td>Git 工作区对比 index，加 <code translate="no">git ls-files --others --exclude-standard</code></td><td>项目文件夹里尚未暂存的变更，遵守 <code translate="no">.gitignore</code></td><td>没有轮次 Undo；按块 Revert；暂存。非 Git：不可用。</td></tr>
+<tr><th scope="row">已暂存</th><td>Git index 对比 HEAD</td><td>项目文件夹里已暂存、等待下一次提交的变更</td><td>没有轮次 Undo；取消暂存。非 Git：不可用。</td></tr>
 <tr><th scope="row">分支</th><td>活动谱系的日志投影</td><td>所有轮次和显式 revert、rewind、reapply；不含兄弟分支和外部写入</td><td>从具体轮次或检查点发起；没有一键分支 Undo</td></tr>
 </tbody>
 </table>

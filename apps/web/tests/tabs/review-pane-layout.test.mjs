@@ -84,6 +84,49 @@ test("A missing newline note stays; renames and modes are dropped", () => {
   assert.deepEqual(rows.map((row) => row.kind), ["hunk", "del", "add", "meta"]);
 });
 
+test("Removed -- lines and added ++ lines are changes; the next file's headers are not", () => {
+  const diff = [
+    "--- a/query.sql",
+    "+++ b/query.sql",
+    "@@ -1,4 +1,4 @@",
+    " select 1;",
+    "--- old note",
+    "-select 2;",
+    "+++ new note",
+    "+select 3;",
+    " select 4;",
+    "@@ -20,2 +20 @@",
+    " end",
+    "--- gone",
+    "--- a/next.sql",
+    "+++ b/next.sql",
+    "@@ -1 +1 @@",
+    "-x",
+    "+y",
+  ].join("\n");
+  assert.deepEqual(reviewRows(diff).map((row) => [row.kind, row.text, row.oldNo, row.newNo]), [
+    ["hunk", "@@ -1,4 +1,4 @@", "", ""],
+    ["ctx", " select 1;", "1", "1"],
+    ["del", "--- old note", "2", ""],
+    ["del", "-select 2;", "3", ""],
+    ["add", "+++ new note", "", "2"],
+    ["add", "+select 3;", "", "3"],
+    ["ctx", " select 4;", "4", "4"],
+    ["hunk", "@@ -20,2 +20 @@", "", ""],
+    ["ctx", " end", "20", "20"],
+    ["del", "--- gone", "21", ""],
+    ["hunk", "@@ -1 +1 @@", "", ""],
+    ["del", "-x", "1", ""],
+    ["add", "+y", "", "1"],
+  ]);
+  const hunks = reviewHunks(diff, "modify");
+  assert.deepEqual(hunks.map((hunk) => [hunk.stageable, hunk.revertible]), [[true, true], [true, true], [true, true]]);
+  assert.deepEqual(hunks[0].lines, [
+    " select 1;", "--- old note", "-select 2;", "+++ new note", "+select 3;", " select 4;",
+  ]);
+  assert.deepEqual([hunks[1].old_lines, hunks[1].new_lines], [["end", "-- gone"], ["end"]]);
+});
+
 test("Documents and images offer a rendered preview; deleted files do not", () => {
   assert.equal(canPreview({ path: "/w/A4_Promo/宣传稿.md", op: "add" }), true);
   assert.equal(canPreview({ path: "/w/figure.png", op: "modify" }), true);
@@ -117,11 +160,13 @@ test("Each hunk carries its old and new sides for a revert", () => {
   ]);
 });
 
-test("Cut, staged, newline-less and whole-file hunks cannot be reverted", () => {
+test("Cut, staged and whole-file hunks cannot be reverted", () => {
   // The page ends before the hunk's counted lines do.
   assert.equal(reviewHunks("@@ -1,3 +1,3 @@\n a\n-b", "modify")[0].revertible, false);
-  // A continuation page starts with a synthetic header and no counts that fit.
-  assert.equal(reviewHunks("@@ -5 +5 @@\n a\n b", "modify")[0].revertible, false);
+  // A page that goes on with a hunk of the page before holds only its end.
+  const page = "@@ -5,2 +5,2 @@\n a\n-b\n+c\n@@ -20 +20 @@\n-d\n+e";
+  assert.deepEqual(reviewHunks(page, "modify", true).map((hunk) => [hunk.stageable, hunk.revertible]), [[false, false], [true, true]]);
+  assert.deepEqual(reviewHunks(page, "modify", false).map((hunk) => [hunk.stageable, hunk.revertible]), [[true, true], [true, true]]);
   const staged = reviewHunks([
     "--- a/x.py [base-to-index]", "+++ b/x.py [base-to-index]", "@@ -1 +1 @@", "-a", "+b",
     "--- a/x.py [index-to-worktree]", "+++ b/x.py [index-to-worktree]", "@@ -1 +1 @@", "-b", "+c",
@@ -131,8 +176,25 @@ test("Cut, staged, newline-less and whole-file hunks cannot be reverted", () => 
   assert.deepEqual(staged.map((hunk) => hunk.stageable), [true, true]);
   assert.equal(reviewHunks("@@ -1,3 +1,3 @@\n a\n-b", "modify")[0].stageable, false);
   assert.equal(reviewHunks("@@ -0,0 +1 @@\n+new", "add")[0].stageable, false);
-  assert.equal(reviewHunks("@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file", "modify")[0].revertible, false);
   assert.equal(reviewHunks("@@ -0,0 +1 @@\n+new", "add")[0].revertible, false);
+});
+
+test("A block at a last line without a newline can be staged and reverted, and says what became of the newline", () => {
+  const none = "\\ No newline at end of file";
+  const block = (...lines) => {
+    const [hunk] = reviewHunks(["@@ -1 +1 @@", ...lines].join("\n"), "modify");
+    assert.deepEqual([hunk.stageable, hunk.revertible], [true, true]);
+    // The note is about the line above it; it is no line of the block.
+    assert.ok(!hunk.lines.includes(none));
+    return hunk;
+  };
+  assert.deepEqual(block("-a", none, "+b", none), {
+    old_start: 1, new_start: 1, old_lines: ["a"], new_lines: ["b"], lines: ["-a", "+b"], revertible: true, stageable: true,
+  });
+  assert.equal(block("-a", none, "+b").final_newline, "added");
+  assert.equal(block("-a", "+b", none).final_newline, "removed");
+  // An unchanged last line is on both sides.
+  assert.equal("final_newline" in reviewHunks(`@@ -1,2 +1,2 @@\n-a\n+b\n c\n${none}`, "modify")[0], false);
 });
 
 test("A line comment names the file and line and quotes the code", () => {
@@ -266,15 +328,42 @@ test("A history change in the same session reloads the scope; another session's 
   await view.unmount();
 });
 
-test("A scope request with no reply says nothing and is asked again", async () => {
-  const { view } = await mountPane();
-  assert.doesNotMatch(view.container.textContent, /Loading/, "no notice while the files are read");
+test("A scope request with no reply, or whose listing ran out of time, says nothing and is asked again", async () => {
+  for (const late of [null, { status: "unavailable", error: "git command timed out", files: [], file_count: 0 }]) {
+    const { view } = await mountPane();
+    assert.doesNotMatch(view.container.textContent, /Loading/, "no notice while the files are read");
+    const [scope] = sentOf("review_scope");
+    await answer(view, scope, late && scopeAnswer(scope, late));
+    assert.doesNotMatch(view.container.textContent, /disconnected|Loading|timed out|No changes in this scope/i);
+    await view.act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
+    await settle(view);
+    assert.equal(sentOf("review_scope").length, 2, "the read is retried after a short wait");
+    await view.unmount();
+  }
+});
+
+test("A scope that cannot be listed says why instead of No changes", async () => {
+  for (const [reason, said] of [
+    ["no_folder", "This chat has no project folder on this computer"],
+    ["no_repository", "This project is not a Git repository"],
+    ["too_many_changes", "Too many changes to show"],
+    ["git_refused", "Git cannot read this repository"],
+  ]) {
+    const { view } = await mountPane({ initialScope: "unstaged" });
+    const [scope] = sentOf("review_scope");
+    await answer(view, scope, scopeAnswer(scope, { status: "unavailable", reason, error: "fatal: ...", files: [], file_count: 0 }));
+    assert.equal(view.container.querySelector("aside").textContent, said);
+    assert.equal(view.container.querySelector("main").textContent, said, "the list is folded away in a narrow pane");
+    await view.unmount();
+  }
+  // Listed, but too large to keep for reading diffs from.
+  const { view } = await mountPane({ initialScope: "unstaged" });
   const [scope] = sentOf("review_scope");
-  await answer(view, scope, null);
-  assert.doesNotMatch(view.container.textContent, /disconnected|Loading|No changes in this scope/i);
-  await view.act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
-  await settle(view);
-  assert.equal(sentOf("review_scope").length, 2, "the read is retried after a short wait");
+  await answer(view, scope, scopeAnswer(scope, {
+    status: "unavailable", reason: "too_many_changes", error: "REVIEW_SNAPSHOT_LIMIT", files: FILES, file_count: 2,
+  }));
+  assert.match(view.container.querySelector("aside").textContent, /a\.ts.*b\.ts/s);
+  assert.match(view.container.querySelector("main").textContent, /Too many changes to show/);
   await view.unmount();
 });
 
@@ -282,7 +371,7 @@ const button = (view, label) => [...view.container.querySelectorAll("button")]
   .find((element) => element.getAttribute("aria-label") === label || element.textContent.trim() === label);
 const DIFF = "--- a/a.ts [index-to-worktree]\n+++ b/a.ts [index-to-worktree]\n@@ -1,2 +1,2 @@\n keep\n-old\n+new";
 
-async function readyPane(scopeName, extra = {}) {
+async function readyPane(scopeName, extra = {}, diffAnswer = { diff: DIFF, diff_state: "available", line_count: 4 }) {
   const mounted = await mountPane({ initialScope: scopeName });
   const [scope] = sentOf("review_scope");
   assert.equal(scope.payload.scope, scopeName);
@@ -290,9 +379,76 @@ async function readyPane(scopeName, extra = {}) {
     status: "ready", snapshot_id: "snap-1", files: FILES, file_count: 2, source: "git", ...extra,
   }));
   const [diff] = sentOf("review_file_diff");
-  await answer(mounted.view, diff, { ...diff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
+  await answer(mounted.view, diff, { ...diff.payload, ...diffAnswer });
   return mounted;
 }
+
+test("A file opened from the chat, or the same scope or file type chosen again, is listed once more and shown", async () => {
+  let opened = 1;
+  const { view, sessionId } = await mountPane({ initialPath: "/repo/a.ts", opened });
+  const open = (initialPath) => view.rerender(createElement(ReviewTabPane, {
+    sessionId, assistantMsgId: "assistant-1", initialPath, opened: opened += 1,
+  }));
+  const choose = (label) => view.act(async () => [...view.container.querySelectorAll("[role=menuitem]")].find((item) => item.textContent === label).click());
+  const read = (name) => view.act(async () => [...view.container.querySelectorAll("aside button")].find((item) => item.textContent.includes(name)).click());
+  let listings = 0;
+  for (const [what, act, path] of [
+    ["the pane opens", () => {}, "/repo/a.ts"],
+    ["another file of the card", () => open("/repo/b.ts"), "/repo/b.ts"],
+    ["that file again, after reading another one in the pane", async () => { await read("a.ts"); await open("/repo/b.ts"); }, "/repo/b.ts"],
+    ["the card's Review", () => open(undefined), "/repo/a.ts"],
+    ["the same scope", () => choose("This turn"), "/repo/a.ts"],
+    ["the same file type", () => choose("All types"), "/repo/a.ts"],
+  ]) {
+    await act();
+    await settle(view);
+    assert.equal(sentOf("review_scope").length, listings += 1, `${what}: one listing`);
+    assert.doesNotMatch(view.container.textContent, /No textual changes/, `${what}: not said before the diff is here`);
+    const scope = sentOf("review_scope").at(-1);
+    await answer(view, scope, scopeAnswer(scope, { status: "ready", snapshot_id: `snap-${listings}`, files: FILES, file_count: 2 }));
+    const diff = sentOf("review_file_diff").at(-1);
+    assert.deepEqual([diff.payload.path, diff.payload.snapshot_id], [path, `snap-${listings}`], what);
+    await answer(view, diff, { ...diff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
+    assert.match(view.container.querySelector("main").textContent, /keep/, what);
+  }
+  await view.unmount();
+});
+
+test("A Review tab comes back where it was left, however often another one was opened; opened again, it starts over", async () => {
+  const pane = (sessionId, opened) => createElement(ReviewTabPane, { sessionId, assistantMsgId: "assistant-1", opened });
+  const answerDiff = (view) => {
+    const diff = sentOf("review_file_diff").at(-1);
+    return answer(view, diff, { ...diff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
+  };
+  const load = async (view) => {
+    const scope = sentOf("review_scope").at(-1);
+    await answer(view, scope, scopeAnswer(scope, { status: "ready", snapshot_id: "snap-1", files: FILES, file_count: 2 }));
+    await answerDiff(view);
+  };
+  const current = (view) => view.container.querySelector("aside [aria-current=true]")?.textContent.trim();
+
+  const left = await mountPane({ opened: 1 });
+  await load(left.view);
+  await left.view.act(async () => [...left.view.container.querySelectorAll("aside button")].find((item) => item.textContent.includes("b.ts")).click());
+  await answerDiff(left.view);
+  await left.view.unmount();
+
+  const other = await mountPane({ opened: 1 });
+  await load(other.view);
+  for (let opened = 2; opened <= 20; opened += 1) {
+    await other.view.rerender(pane(other.sessionId, opened));
+    await settle(other.view);
+    await load(other.view);
+  }
+  await other.view.unmount();
+
+  const back = await render(pane(left.sessionId, 1));
+  assert.match(current(back) ?? "nothing", /b\.ts/, "before any answer");
+  await back.unmount();
+  const again = await render(pane(left.sessionId, 2));
+  assert.equal(current(again), undefined, "what was left is not where the chat points now");
+  await again.unmount();
+});
 
 test("The header is one row: the scope menu with its totals, and a … menu with Review with agent and File type", async () => {
   const { view } = await mountPane();
@@ -339,6 +495,52 @@ test("Unstaged offers Stage on a hunk and the file; Staged offers Unstage; no st
   ({ view } = await readyPane("unstaged", { staging: false }));
   assert.equal(button(view, "Stage"), undefined);
   assert.equal(button(view, "Stage file"), undefined);
+  await view.unmount();
+});
+
+test("Revert says what the block did to the newline at the end of the file", async () => {
+  const { view } = await readyPane("unstaged", {}, {
+    diff: "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n\\ No newline at end of file", diff_state: "available", line_count: 5,
+  });
+  assert.match(view.container.textContent, /No newline at end of file/);
+  assert.ok(button(view, "Revert"));
+  await view.act(async () => button(view, "Revert").click());
+  const [revert] = sentOf("review_revert_hunk");
+  assert.deepEqual(revert.payload.hunk, {
+    new_start: 1, old_lines: ["keep", "old"], new_lines: ["keep", "new"], final_newline: "removed",
+  });
+  await view.unmount();
+});
+
+test("A page that goes on with a block offers no Stage or Revert for the part it shows", async () => {
+  const page = { diff: "@@ -201,2 +201,2 @@\n keep\n-old\n+new", diff_state: "available", line_count: 4 };
+  let { view } = await readyPane("unstaged", { staging: true }, { ...page, continued: true });
+  assert.match(view.container.textContent, /Lines 201–202/);
+  assert.ok(!button(view, "Stage") && !button(view, "Revert"));
+  assert.ok(button(view, "Stage file"));
+  await view.unmount();
+  ({ view } = await readyPane("unstaged", { staging: true }, { ...page, continued: false }));
+  assert.ok(button(view, "Stage") && button(view, "Revert"));
+  await view.unmount();
+});
+
+test("A submodule is shown as one, not as a file without textual changes", async () => {
+  const files = [{ path: "/repo/vendor", rel: "vendor", op: "modify", added: 1, removed: 1, diff_state: "submodule" }];
+  const { view } = await readyPane("unstaged", { staging: true, files, file_count: 1 }, { diff: "", diff_state: "submodule" });
+  assert.match(view.container.querySelector("main").textContent, /Submodule/);
+  assert.doesNotMatch(view.container.textContent, /No textual changes/);
+  assert.ok(button(view, "Stage file"));
+  await view.unmount();
+});
+
+test("A block of a file on a paired computer has no Revert, which writes files on this one only", async () => {
+  const files = [{ path: "mesh://laptop/work/a.ts", rel: "a.ts", op: "modify", added: 1, removed: 1 }];
+  let { view } = await readyPane("turn", { source: "mutation_journal", files, file_count: 1 });
+  assert.match(view.container.textContent, /Lines 1–2/);
+  assert.ok(!button(view, "Revert"));
+  await view.unmount();
+  ({ view } = await readyPane("turn", { source: "mutation_journal" }));
+  assert.ok(button(view, "Revert"));
   await view.unmount();
 });
 

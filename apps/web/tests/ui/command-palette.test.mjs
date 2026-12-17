@@ -12,10 +12,14 @@ registerHooks({
         shortCircuit: true,
       };
     }
+    if (specifier === "./session-link") {
+      return nextResolve("./session-link.ts", context);
+    }
     return nextResolve(specifier, context);
   },
 });
 
+const { parseSessionLink } = await import("../../lib/session-link.ts");
 const {
   COMMAND_PALETTE_OPEN_EVENT,
   PALETTE_TABS,
@@ -140,4 +144,82 @@ test("sessionStatusTone prioritizes running, needs_input, failed, unread", () =>
   assert.equal(sessionStatusTone({ status: "failed", unread: true }, false), "failed");
   assert.equal(sessionStatusTone({ status: "done", unread: true }, false), "unread");
   assert.equal(sessionStatusTone({ status: "done", unread: false }, false), null);
+});
+
+test("parseSessionLink extracts sessionId and optional messageId from links and refs", () => {
+  assert.deepEqual(parseSessionLink("http://127.0.0.1:18100/s/local_abc123"), {
+    sessionId: "local_abc123",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("http://127.0.0.1:18200/s/local_abc123#msg_45"), {
+    sessionId: "local_abc123",
+    messageId: "msg_45",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("/s/sess_1"), {
+    sessionId: "sess_1",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("[source](/s/sess_1#msg_2)"), {
+    sessionId: "sess_1",
+    messageId: "msg_2",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("http://127.0.0.1:18100/chat?open_session=sess_1#token=SECRET"), {
+    sessionId: "sess_1",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("openprogram://session/sess_1"), {
+    sessionId: "sess_1",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("openprogram-dev://s/sess_1#msg_9"), {
+    sessionId: "sess_1",
+    messageId: "msg_9",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("conversation://ext-uuid-1"), {
+    sessionId: "ext-uuid-1",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("openprogram/sess_1/msg_7"), {
+    sessionId: "sess_1",
+    messageId: "msg_7",
+    explicitLink: true,
+  });
+  assert.deepEqual(parseSessionLink("sess_bare_id"), {
+    sessionId: "sess_bare_id",
+    explicitLink: false,
+  });
+  assert.equal(parseSessionLink("hello world"), null);
+  assert.equal(parseSessionLink("http://127.0.0.1:18200/#token=FjcFKPig4r0etDHFmvJGdHTL2yyTnKtAa3ijIgYfjk0"), null);
+  assert.equal(parseSessionLink("ab"), null);
+});
+
+test("paletteSessions resolves copied links, archived exact matches, and ranks bare IDs first", () => {
+  const convs = [
+    { id: "s_recent", title: "Mentioned s_target here", updated_at: 200 },
+    { id: "s_target", title: "Target conversation", updated_at: 100 },
+    { id: "s_archived", title: "Archived chat", updated_at: 300, archived: true },
+  ];
+  assert.deepEqual(
+    paletteSessions(convs, "http://127.0.0.1:18100/s/s_target").map((c) => c.id),
+    ["s_target"],
+  );
+  assert.deepEqual(
+    paletteSessions(convs, "/s/s_archived#msg_1").map((c) => c.id),
+    ["s_archived"],
+  );
+  assert.deepEqual(
+    paletteSessions(convs, "s_target").map((c) => c.id),
+    ["s_target", "s_recent"],
+  );
+  assert.deepEqual(
+    paletteSessions(convs, "").map((c) => c.id),
+    ["s_recent", "s_target"],
+  );
+  assert.deepEqual(
+    paletteSessions(convs).map((c) => c.id),
+    ["s_recent", "s_target"],
+  );
 });

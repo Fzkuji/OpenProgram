@@ -191,7 +191,9 @@ def _report_fields(row: dict) -> dict:
 
 def _system_row(row: dict, row_id: str, timestamp: Any) -> dict:
     return _present({
-        "id": row_id, "role": "system", "content": row.get("content") or "", "status": "done", "timestamp": timestamp,
+        "id": row_id, "role": "system", "content": row.get("content") or "",
+        "status": "error" if row.get("status") == "error" else "done",
+        "timestamp": timestamp,
         "kind": row.get("kind") if row.get("kind") in _SYSTEM_EVENT_KINDS else None,
         "slot": row.get("slot") if row.get("slot") in ("card", "event") else None,
         "summarisedCount": _number(row.get("summarised_count")),

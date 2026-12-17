@@ -132,3 +132,139 @@ def test_search_messages_includes_titles_archived_and_project_filter(monkeypatch
     assert len(page1["results"]) == 2
     assert page1["has_more"] is True
     assert page1["next_offset"] == 2
+
+
+def test_parse_session_reference_formats():
+    from openprogram.interfaces.server.websocket_actions.session.link_ref import (
+        SessionLinkRef,
+        parse_session_reference,
+    )
+
+    assert parse_session_reference("http://127.0.0.1:18100/s/s2") == SessionLinkRef("s2", None, True)
+    assert parse_session_reference("http://127.0.0.1:18200/s/s2#m3") == SessionLinkRef("s2", "m3", True)
+    assert parse_session_reference("/s/s2") == SessionLinkRef("s2", None, True)
+    assert parse_session_reference("[note](/s/s2#m3)") == SessionLinkRef("s2", "m3", True)
+    assert parse_session_reference(
+        "http://127.0.0.1:18100/chat?open_session=s2#token=SECRET_TOKEN_XYZ"
+    ) == SessionLinkRef("s2", None, True)
+    assert parse_session_reference("openprogram://session/s2") == SessionLinkRef("s2", None, True)
+    assert parse_session_reference("openprogram-dev://s/s2#m9") == SessionLinkRef("s2", "m9", True)
+    assert parse_session_reference("conversation://ext-uuid") == SessionLinkRef("ext-uuid", None, True)
+    assert parse_session_reference("openprogram/s2/m4") == SessionLinkRef("s2", "m4", True)
+    assert parse_session_reference("sess_abc123") == SessionLinkRef("sess_abc123", None, False)
+    assert parse_session_reference("hello world") is None
+    assert parse_session_reference("ab") is None
+
+
+def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch):
+    from openprogram.interfaces.server.websocket_actions.session import link_ref
+
+    sessions = [
+        {"id": "s1", "title": "Active chat", "updated_at": 200, "archived": False},
+        {"id": "local_imported_1", "title": "Archived release notes", "updated_at": 150, "archived": True},
+        {"id": "s3", "title": "Other project chat", "updated_at": 100, "archived": False},
+    ]
+    messages = [
+        {"id": "m1", "session_id": "s1", "role": "user", "content": "mention local_imported_1 here", "timestamp": 201},
+    ]
+    fake_db = _SearchFakeDB(sessions, messages)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
+    monkeypatch.setattr(listing, "_project_name_map", lambda: ({"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}, "Home"))
+    monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "local_imported_1"} if pid == "p-core" else {"s3"})
+
+    class _FakeLedger:
+        def __init__(self):
+            self.entries = {
+                "antigravity:ag-ext-uuid-999": {"session_id": "local_imported_1"},
+            }
+
+        def load(self):
+            return self
+
+    monkeypatch.setattr(
+        "openprogram.state.store.session.external_import.ledger.Ledger",
+        _FakeLedger,
+    )
+
+    sent: list[dict] = []
+
+    class _FakeWS:
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    # 1. Copied URL with message hash locates archived session and preserves message_id
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-1",
+        "query": "http://127.0.0.1:18200/s/local_imported_1#msg_42",
+        "include_titles": True,
+        "include_archived": True,
+        "group_by_session": True,
+    }))
+    res1 = sent[-1]["data"]["results"]
+    assert res1[0]["session_id"] == "local_imported_1"
+    assert res1[0]["match_kind"] == "link"
+    assert res1[0]["message_id"] == "msg_42"
+    assert res1[0]["archived"] is True
+
+    # 2. #token= fragment is never treated as message_id
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-2",
+        "query": "http://127.0.0.1:18100/chat?open_session=local_imported_1#token=SECRET",
+        "include_titles": True,
+        "include_archived": True,
+        "group_by_session": True,
+    }))
+    res2 = sent[-1]["data"]["results"]
+    assert res2[0]["session_id"] == "local_imported_1"
+    assert res2[0]["match_kind"] == "link"
+    assert res2[0]["message_id"] is None
+
+    # 3. Respects include_archived=False and project_id scoping
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-3",
+        "query": "http://127.0.0.1:18100/s/local_imported_1",
+        "include_titles": True,
+        "include_archived": False,
+        "group_by_session": True,
+    }))
+    assert sent[-1]["data"]["results"] == []
+
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-4",
+        "query": "http://127.0.0.1:18100/s/local_imported_1",
+        "project_id": "p-docs",
+        "include_titles": True,
+        "include_archived": True,
+        "group_by_session": True,
+    }))
+    assert sent[-1]["data"]["results"] == []
+
+    # 4. Partial session ID matches via include_titles
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-5",
+        "query": "imported_1",
+        "include_titles": True,
+        "include_archived": True,
+        "group_by_session": True,
+    }))
+    ids5 = [r["session_id"] for r in sent[-1]["data"]["results"]]
+    assert "local_imported_1" in ids5
+
+    # 5. External source_id (e.g. conversation://ag-ext-uuid-999) resolves to local session
+    assert link_ref.resolve_external_source_session_ids("ag-ext-uuid-999") == ["local_imported_1"]
+    asyncio.run(search.handle_search_messages(_FakeWS(), {
+        "action": "search_messages",
+        "request_id": "link-6",
+        "query": "conversation://ag-ext-uuid-999",
+        "include_titles": True,
+        "include_archived": True,
+        "group_by_session": True,
+    }))
+    res6 = sent[-1]["data"]["results"]
+    assert res6[0]["session_id"] == "local_imported_1"
+    assert res6[0]["match_kind"] == "link"

@@ -35,6 +35,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -71,6 +72,7 @@ _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z
 _HOST = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 _RELEASE_HOSTS = {
     "github.com",
+    "objects.githubusercontent.com",
     "raw.githubusercontent.com",
     "release-assets.githubusercontent.com",
     # Serves update-source.json, which is read through the same fetcher.
@@ -92,6 +94,7 @@ def _curl_environment() -> dict[str, str]:
 
 
 def _curl_api_read(url: str) -> tuple[Optional[dict], Optional[int]]:
+    revoke_flag = ["--ssl-revoke-best-effort"] if sys.platform == "win32" else []
     try:
         completed = subprocess.run(
             [
@@ -99,6 +102,7 @@ def _curl_api_read(url: str) -> tuple[Optional[dict], Optional[int]]:
                 "--disable",
                 "--proto", _CURL_PROTOCOLS,
                 "--tlsv1.2",
+                *revoke_flag,
                 "--silent",
                 "--show-error",
                 "--connect-timeout", _CURL_CONNECT_TIMEOUT,
@@ -338,6 +342,7 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
     """
     _set_curl_error("")
     body_path = ""
+    revoke_flag = ["--ssl-revoke-best-effort"] if sys.platform == "win32" else []
     try:
         current = _validated_release_url(url)
         with tempfile.NamedTemporaryFile(prefix="openprogram-release-", delete=False) as body:
@@ -348,6 +353,7 @@ def _curl_once(url: str, *, probe: bool = False) -> Optional[tuple[int, Optional
                 "--disable",
                 "--proto", _CURL_PROTOCOLS,
                 "--tlsv1.2",
+                *revoke_flag,
                 "--silent",
                 "--show-error",
                 "--connect-timeout", _CURL_CONNECT_TIMEOUT,

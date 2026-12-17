@@ -29,7 +29,7 @@ import { useChosenOpen } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isStopped } from "@/lib/chat/transcript/row-status";
-import { afterTwoAnimationFrames } from "../list/collapse-frame";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 
 import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
@@ -62,31 +62,23 @@ function wsSend(payload: unknown): void {
   sendRuntimeCommand(payload);
 }
 
-/** 高度过渡容器：grid 0fr↔1fr 动画，展开向下推、收起平滑抽走。
- *  关闭动画结束后卸载子树，折叠状态不付渲染成本。 */
+/** 高度过渡容器：复用共享双轨道 WAAPI 披露动画（components/ui/disclosure-motion.tsx），
+ *  展开向下推、收起内层先行淡出并平滑抽走；关闭动画结束后卸载子树。 */
 export function Collapse({ open, children }: {
   open: boolean;
+  durationMs?: number;
   children: React.ReactNode;
 }) {
-  // Mounted open, it is drawn open: the transition plays for a change of
-  // `open`, not each time the row mounts (a conversation opened again, a
-  // recycled row scrolled back), where it would grow the row after layout.
-  const [shown, setShown] = useState(open);
-  const [mounted, setMounted] = useState(open);
-  useEffect(() => {
-    if (open) {
-      setMounted(true);
-      return afterTwoAnimationFrames(() => setShown(true));
-    }
-    setShown(false);
-    const t = setTimeout(() => setMounted(false), 220);
-    return () => clearTimeout(t);
-  }, [open]);
-  if (!mounted) return null;
   return (
-    <div className={"tl-collapse" + (shown ? " is-open" : "")}>
-      <div className="tl-collapse-inner">{children}</div>
-    </div>
+    <MotionDrawer
+      open={open}
+      className="tl-collapse"
+      innerClassName="tl-collapse-inner"
+      slidePx={6}
+      scaleFrom={0.99}
+    >
+      {children}
+    </MotionDrawer>
   );
 }
 

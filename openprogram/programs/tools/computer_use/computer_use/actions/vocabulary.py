@@ -105,7 +105,7 @@ FAMILIES: dict[str, Family] = {
             "perform_secondary_action": ("element", "action_name"),
             "open_file": ("path",),
             "start_audio_recording": ("max_duration",),
-            "stop_audio_recording": ("transcribe",),
+            "stop_audio_recording": ("transcribe", "language"),
         },
     ),
     "screen": Family(

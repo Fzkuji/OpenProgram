@@ -65,6 +65,8 @@ import { cn } from "@/lib/utils";
  *  from "Loading files…" each time blanked it for the round trip; it
  *  shows this instead and refreshes quietly. */
 type ReviewMemory = {
+  /** The opening it belongs to: opened anew, the pane starts over. */
+  opening: string;
   scope: ReviewScope;
   selectedPath: string;
   category: ReviewCategory;
@@ -95,17 +97,25 @@ export function ReviewTabPane({
   assistantMsgId,
   initialScope = "turn",
   initialPath,
+  opened,
 }: {
   sessionId: string;
   assistantMsgId?: string;
   initialScope?: ReviewScope;
   initialPath?: string;
+  /** Counts the tab's openings; with each one the pane starts over. */
+  opened?: number;
 }) {
   const { text } = useTranslation();
-  const memoryKey = `${sessionId}\u0000${assistantMsgId ?? ""}\u0000${initialScope}\u0000${initialPath ?? ""}`;
-  const [memory] = useState(() => remembered.get(memoryKey));
-  // The first load after a restore keeps showing what was remembered.
-  const quiet = useRef({ reset: !!memory, scope: !!memory });
+  const source = `${sessionId}\u0000${assistantMsgId ?? ""}`;
+  const opening = `${initialScope}\u0000${initialPath ?? ""}\u0000${opened ?? ""}`;
+  const [memory] = useState(() => {
+    const kept = remembered.get(source);
+    return kept?.opening === opening ? kept : undefined;
+  });
+  // A pane that mounts already stands at what it was opened for, and its
+  // first load after a restore keeps showing what was remembered.
+  const quiet = useRef({ reset: true, scope: !!memory });
   const [scope, setScope] = useState<ReviewScope>(memory?.scope ?? initialScope);
   const [selectedPath, setSelectedPath] = useState(memory?.selectedPath ?? initialPath ?? "");
   const [fileCursor, setFileCursor] = useState<string | null>(null);
@@ -140,8 +150,8 @@ export function ReviewTabPane({
   diffShown.current = diffState;
   useEffect(() => {
     if (scopeState.loading || diffState.loading) return;
-    remember(memoryKey, { scope, selectedPath, category, view, scopeState, diffState });
-  }, [memoryKey, scope, selectedPath, category, view, scopeState, diffState]);
+    remember(source, { opening, scope, selectedPath, category, view, scopeState, diffState });
+  }, [source, opening, scope, selectedPath, category, view, scopeState, diffState]);
 
   const clearReviewForStale = useCallback(() => {
     setSelectedPath("");
@@ -166,17 +176,24 @@ export function ReviewTabPane({
     }));
   }, []);
 
+  /** List the files from the first page again. Until that is here no diff is
+   *  asked for, since a diff is read from the snapshot of its listing. */
+  const listAgain = useCallback(() => {
+    setFileCursor(null);
+    setDiffCursor(null);
+    setDiffHistory([]);
+    setScopeState((current) => ({ ...current, snapshot_id: undefined }));
+    setRefreshNonce((value) => value + 1);
+  }, []);
+
   useEffect(() => {
     if (quiet.current.reset) { quiet.current.reset = false; return; }
     staleRecoveryRef.current = null;
     diffCursorRecoveryRef.current = null;
     setScope(initialScope);
     setSelectedPath(initialPath ?? "");
-    setFileCursor(null);
-    setDiffCursor(null);
-    setDiffHistory([]);
-    setScopeState((current) => ({ ...current, snapshot_id: undefined }));
-  }, [initialScope, initialPath, sessionId, assistantMsgId]);
+    listAgain();
+  }, [initialScope, initialPath, opened, sessionId, assistantMsgId, listAgain]);
 
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -235,8 +252,8 @@ const data = await requestReviewScope({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (!data) {
-        console.warn("review scope read got no reply; reading again", { sessionId, scope });
+      if (!data || (data.status === "unavailable" && !data.reason)) {
+        console.warn("review scope read got no listing; reading again", { sessionId, scope, error: data?.error });
         const wait = Math.min(30_000, 1000 * 2 ** failedReads.current.scope++);
         const timer = setTimeout(() => setRefreshNonce((value) => value + 1), wait);
         controller.signal.addEventListener("abort", () => clearTimeout(timer));
@@ -282,6 +299,7 @@ const data = await requestReviewScope({
         prev_cursor: data.prev_cursor,
         page: data.page ?? 1,
         error: data.error as string | undefined,
+        reason: data.reason,
         linked_impacts: (data.linked_impacts as LinkedImpact[] | undefined) ?? [],
         category: data.category as ReviewCategory | undefined,
         query: data.query as string | undefined,
@@ -372,6 +390,7 @@ const data = await requestReviewScope({
         next_cursor: data.next_cursor as string | null | undefined,
         prev_cursor: data.prev_cursor as string | null | undefined,
         line_count: data.line_count as number | undefined,
+        continued: data.continued as boolean | undefined,
         error: data.error as string | undefined,
       });
     })();
@@ -421,19 +440,13 @@ const data = await requestReviewScope({
   const chooseScope = (value: ReviewScope) => {
     setScope(value);
     setSelectedPath("");
-    setFileCursor(null);
-    setDiffCursor(null);
-    setDiffHistory([]);
-    setScopeState((current) => ({ ...current, snapshot_id: undefined }));
+    listAgain();
   };
   const chooseCategory = (value: ReviewCategory) => {
     setCategory(value);
     staleRecoveryRef.current = null;
     setSelectedPath("");
-    setFileCursor(null);
-    setDiffCursor(null);
-    setDiffHistory([]);
-    setScopeState((current) => ({ ...current, snapshot_id: undefined }));
+    listAgain();
   };
   const chooseFile = (path: string) => {
     setSelectedPath(path);
@@ -441,7 +454,16 @@ const data = await requestReviewScope({
     setDiffHistory([]);
   };
   const filePages = scopeState.prev_cursor != null || scopeState.next_cursor != null;
-  const noChanges = reviewScopeIsEmpty(scopeState);
+  const unlisted: Record<string, string> = {
+    no_folder: text("This chat has no project folder on this computer", "这个对话在这台电脑上没有项目文件夹"),
+    no_repository: text("This project is not a Git repository", "这个项目不是 Git 仓库"),
+    too_many_changes: text("Too many changes to show", "改动太多，无法显示"),
+    git_refused: text("Git cannot read this repository", "Git 无法读取这个仓库"),
+  };
+  // What stands where the files or the diff would: that there are none, or
+  // why the server could not list them. Nothing while they are read.
+  const notice = reviewScopeIsEmpty(scopeState) ? text("No changes in this scope", "此范围没有修改")
+    : !scopeState.loading && scopeState.status === "unavailable" ? unlisted[scopeState.reason ?? ""] : undefined;
   const diffPages = Boolean(selected) && !showPreview
     && (diffHistory.length > 0 || diffState.next_cursor != null);
 
@@ -695,7 +717,7 @@ const data = await requestReviewScope({
           {/* Files already read stay while they are read again; with none,
               the list is blank until they arrive. A failed read says nothing. */}
           {scopeState.files.length === 0 ? (
-            noChanges ? <div className={styles.empty}>{text("No changes in this scope", "此范围没有修改")}</div> : null
+            notice ? <div className={styles.empty}>{notice}</div> : null
           ) : scopeState.files.map((file) => (
             <button
               type="button"
@@ -872,27 +894,28 @@ const data = await requestReviewScope({
               // The file list is folded away in narrow panes, so its
               // loading, error and empty states show here too.
               <div className={styles.empty}>
-                {scopeState.files.length
-                  ? text("Select a file to inspect", "选择文件以查看差异")
-                  : noChanges
-                    ? text("No changes in this scope", "此范围没有修改")
-                    : null}
+                {scopeState.files.length ? text("Select a file to inspect", "选择文件以查看差异") : notice}
               </div>
             ) : showPreview ? (
               <div className={styles.preview}><FileViewer projectId="" path={selected.path} abs sessionId={sessionId} /></div>
-            ) : diffState.loading || diffState.error || scopeState.status !== "ready" ? (
-              // No diff to draw: still on its way, refused, or the scope has
-              // no snapshot to read diffs from. The file list says the rest.
-              <div className={styles.empty} />
+            ) : diffState.diff === undefined || diffState.error || scopeState.status !== "ready" ? (
+              // No diff to draw: still on its way, refused, or the scope was
+              // too large to keep for reading diffs from.
+              <div className={styles.empty}>{notice}</div>
             ) : diffState.diff_state === "large" || diffState.diff_state === "large_line" ? (
               <div className={styles.empty}>{text("Diff exceeds the bounded preview size", "差异超过预览大小限制")}</div>
             ) : diffState.diff_state === "binary" ? (
               <div className={styles.empty}>{text("Binary file", "二进制文件")}</div>
+            ) : diffState.diff_state === "submodule" ? (
+              <div className={styles.empty}>{text("Submodule", "子模块")}</div>
             ) : diffState.diff ? (
               <ReviewDiff
                 diff={diffState.diff}
+                continued={diffState.continued}
                 op={selected?.op}
-                onRevertHunk={scope === "staged" ? undefined : revertHunk}
+                // Revert writes the working file on this computer, so not the
+                // index and not a file on a paired computer.
+                onRevertHunk={scope === "staged" || selected.path.startsWith("mesh://") ? undefined : revertHunk}
                 staging={staging}
                 onStageHunk={stageChange}
                 onComment={commentOnLine}
@@ -958,11 +981,9 @@ const data = await requestReviewScope({
 }
 
 /** "No changes" is said only when the server listed the scope and it is
- *  empty: a listing that is still on its way, stale or refused says nothing.
- *  A snapshot the server could not keep ("unavailable") still lists files. */
+ *  empty, not while a listing is on its way, stale or could not be made. */
 export function reviewScopeIsEmpty(state: Pick<ScopeState, "loading" | "status" | "files">): boolean {
-  return !state.loading && state.files.length === 0
-    && (state.status === "ready" || state.status === "unavailable");
+  return !state.loading && state.files.length === 0 && state.status === "ready";
 }
 
 function fileName(rel: string): string {

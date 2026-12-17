@@ -212,8 +212,14 @@ class AppProvider(Provider):
                 return ToolReturn(text=computer.start_audio(call.agent, app, step.get("max_duration")))
             clip = computer.stop_audio(call.agent, app)
             # Models that accept audio input hear the recording itself; others get the text.
-            return ToolReturn(text=_clip_text(clip, transcribe=step.get("transcribe") is not False),
-                              audio=[] if clip.silent else [clip.data])
+            return ToolReturn(
+                text=_clip_text(
+                    clip,
+                    transcribe=step.get("transcribe") is not False,
+                    language=str(step.get("language") or "auto").strip() or "auto",
+                ),
+                audio=[] if clip.silent else [clip.data],
+            )
         except base.ComputerUseError as exc:
             return _failed(exc)
 

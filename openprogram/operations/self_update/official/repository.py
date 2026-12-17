@@ -62,23 +62,29 @@ def git(
         "GIT_COMMITTER_EMAIL": COMMITTER[1],
         "GIT_EDITOR": "true",
     }
-    for name in ("SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "HOME"):
+    for name in ("SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "HOME", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"):
         if name in os.environ:
             environment[name] = os.environ[name]
     environment.update(env or {})
     command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
-               "-c", "commit.gpgsign=false", *arguments]
-    decoding = {} if raw else {"text": True, "errors": "replace"}
-    if input is not None and not raw and isinstance(input, bytes):
-        input = input.decode("utf-8")
+               "-c", "core.longpaths=true", "-c", "commit.gpgsign=false", *arguments]
+    stdin_bytes = input.encode("utf-8") if isinstance(input, str) else input
     try:
-        return subprocess.run(
-            command, cwd=str(repository), env=environment, input=input,
-            stdin=None if input is not None else subprocess.DEVNULL,
-            capture_output=True, timeout=timeout, **decoding,
+        completed = subprocess.run(
+            command, cwd=str(repository), env=environment, input=stdin_bytes,
+            stdin=None if stdin_bytes is not None else subprocess.DEVNULL,
+            capture_output=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReleaseError(f"git {arguments[0]} could not run: {exc}") from exc
+    if raw:
+        return completed
+    return subprocess.CompletedProcess(
+        completed.args,
+        completed.returncode,
+        completed.stdout.decode("utf-8", "replace").replace("\r\n", "\n"),
+        completed.stderr.decode("utf-8", "replace"),
+    )
 
 
 def git_output(repository: Path, *arguments: str, **options) -> str:

@@ -19,13 +19,15 @@ export function openReviewTabLayout(
   activeId?: string | null,
 ): { id: string; tabs: CenterTab[]; groups: CenterTabGroup[] } {
   const id = reviewTabId(sessionId, assistantMsgId);
+  const before = tabsBefore.find((tab) => tab.id === id);
   const context = {
     reviewSessionId: sessionId,
     reviewMsgId: assistantMsgId,
     reviewScope: scope,
     reviewPath: path,
+    reviewOpened: (before?.reviewOpened ?? 0) + 1,
   };
-  let tabs = tabsBefore.some((tab) => tab.id === id)
+  let tabs = before
     ? tabsBefore.map((tab) => tab.id === id ? { ...tab, ...context } : tab)
     : [...tabsBefore, {
         id, kind: "builtin" as const, title: "", page: "review" as const,

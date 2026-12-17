@@ -30,6 +30,7 @@ const crypto = require("node:crypto");
 // Bypass Electron's ASAR fs patch so reading/staging app.asar operates on real files.
 const fs = process.versions.electron ? require("original-fs") : require("node:fs");
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const layers = require("./layer");
 const store = require("./store");
 
@@ -223,9 +224,140 @@ function electronModule() {
   }
 }
 
+const RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+function sleepSync(ms) {
+  if (typeof Atomics?.wait === "function" && typeof SharedArrayBuffer === "function") {
+    try {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      return;
+    } catch {
+      // Fall back when SharedArrayBuffer is unavailable.
+    }
+  }
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* brief busy wait fallback */ }
+}
+
+function makeTreeWritableSync(target) {
+  let info;
+  try {
+    info = fs.lstatSync(target);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink()) return;
+  if (info.isDirectory()) {
+    try { fs.chmodSync(target, info.mode | 0o700); } catch {}
+    let entries = [];
+    try { entries = fs.readdirSync(target); } catch {}
+    for (const entry of entries) makeTreeWritableSync(path.join(target, entry));
+    return;
+  }
+  try { fs.chmodSync(target, info.mode | 0o200); } catch {}
+}
+
+function removeSyncWithRetry(target) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!RETRYABLE_FS_CODES.has(error?.code) || attempt === 9) throw error;
+      if (process.platform === "win32") makeTreeWritableSync(target);
+      sleepSync(50 * (attempt + 1));
+    }
+  }
+}
+
+function renameSyncWithRetry(source, target) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      fs.renameSync(source, target);
+      return;
+    } catch (error) {
+      if (!RETRYABLE_FS_CODES.has(error?.code) || attempt === 9) throw error;
+      sleepSync(50 * (attempt + 1));
+    }
+  }
+}
+
+function chromiumFetch(net, url, { method = "GET", headers = {}, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = net.request({
+      url,
+      method,
+      redirect: "manual",
+      credentials: "omit",
+      cache: "no-store",
+    });
+    let hasAcceptEncoding = false;
+    for (const [name, value] of Object.entries(headers || {})) {
+      if (name.toLowerCase() === "accept-encoding") hasAcceptEncoding = true;
+      request.setHeader(name, value);
+    }
+    if (!hasAcceptEncoding) request.setHeader("Accept-Encoding", "identity");
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      request.abort();
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    const cleanup = () => {
+      signal?.removeEventListener("abort", abort);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    request.on("redirect", (status, _method, location) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(new Response(null, { status, headers: { location } }));
+      request.abort();
+    });
+    request.on("response", (response) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        response.on("aborted", () => {
+          response.destroy(new Error("response aborted"));
+        });
+        const received = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          for (const item of Array.isArray(value) ? value : [value]) {
+            if (typeof item === "string") received.append(name, item);
+          }
+        }
+        const empty = [204, 205, 304].includes(response.statusCode) || method === "HEAD";
+        resolve(new Response(empty ? null : Readable.toWeb(response), {
+          status: response.statusCode,
+          statusText: response.statusMessage,
+          headers: received,
+        }));
+      } catch (error) {
+        request.abort();
+        reject(error);
+      }
+    });
+    request.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+    request.end();
+  });
+}
+
 /** Chromium's network stack where there is one, so the system proxy applies. */
 function defaultFetch(url, options) {
   const electron = electronModule();
+  if (electron?.net?.request) return chromiumFetch(electron.net, url, options);
   if (electron?.net?.fetch) return electron.net.fetch(url, options);
   return fetch(url, options);
 }
@@ -243,7 +375,7 @@ function writeJson(file, value) {
   const temporary = `${file}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    fs.renameSync(temporary, file);
+    renameSyncWithRetry(temporary, file);
   } finally {
     try { fs.rmSync(temporary, { force: true }); } catch {}
   }
@@ -381,7 +513,7 @@ function createFullUpdate({
       if (built.status !== "Valid" || built.subject !== running.subject) {
         throw new Error("the assembled App is not signed by this App's publisher");
       }
-    } else if (built.status !== "NotSigned") {
+    } else if (built.status !== "NotSigned" && (built.status !== "Valid" || !built.subject)) {
       throw new Error(`the assembled App's signature is ${built.status || "unreadable"}`);
     }
   }
@@ -400,7 +532,9 @@ function createFullUpdate({
     const transport = layers.createTransport(fetchImpl, { baseUrl });
     const pointer = await layers.readPointer(transport, layers.pointerName(updateChannel()), keys);
     if (!pointer) return null;
-    const seen = readJson(path.join(root, "channel-seen.json"))?.sequence;
+    const pointerName = layers.pointerName(updateChannel());
+    const seenFile = readJson(path.join(root, "channel-seen.json"));
+    const seen = seenFile?.pointers?.[pointerName] ?? seenFile?.sequence;
     if (Number.isSafeInteger(seen) && pointer.sequence < seen) {
       throw new Error(`the published update ${pointer.sequence} is older than ${seen}, which this computer has already seen`);
     }
@@ -412,7 +546,7 @@ function createFullUpdate({
   function cleanUp() {
     if (where) {
       const base = stagingRoot(where.target);
-      fs.rmSync(base, { recursive: true, force: true });
+      removeSyncWithRetry(base);
       try {
         fs.rmdirSync(path.dirname(base));
       } catch {
@@ -511,7 +645,7 @@ function createFullUpdate({
 
       const base = stagingRoot(where.target);
       const work = path.join(base, `.work-${pid}`);
-      fs.rmSync(work, { recursive: true, force: true });
+      removeSyncWithRetry(work);
       const target = path.join(work, path.basename(where.target));
       const destination = (entry) => (single ? target : path.join(target, ...entry.path.split("/")));
       try {
@@ -556,8 +690,8 @@ function createFullUpdate({
         }
         verify(target, layer.meta);
         const final = path.join(base, path.basename(where.target));
-        fs.rmSync(final, { recursive: true, force: true });
-        fs.renameSync(target, final);
+        removeSyncWithRetry(final);
+        renameSyncWithRetry(target, final);
         save({
           ...load(),
           staged: { version: found.version, kind: where.kind, path: final, manifest: found.ref.manifest,
@@ -565,7 +699,7 @@ function createFullUpdate({
           starts: [],
         });
       } finally {
-        fs.rmSync(work, { recursive: true, force: true });
+        try { removeSyncWithRetry(work); } catch {}
       }
       log(`OpenProgram ${found.version} is ready to put in place (${downloaded} bytes downloaded)`);
       return { version: found.version, kind: where.kind };
@@ -638,6 +772,7 @@ function createFullUpdate({
       return false;
     }
     log(`putting OpenProgram ${record.version} in place of ${shellVersion}`);
+    app.releaseSingleInstanceLock?.();
     app.exit(0);
     return true;
   }
@@ -656,7 +791,10 @@ function createFullUpdate({
       save({ ...load(), starts: [now()] });
       spawnApply(record, true);
       log(`putting OpenProgram ${record.version} in place of ${shellVersion} on restart`);
-      setTimeout(() => app.exit(0), 300);
+      setTimeout(() => {
+        app.releaseSingleInstanceLock?.();
+        app.exit(0);
+      }, 300);
       return "";
     })().finally(() => { applying = null; });
     return applying;

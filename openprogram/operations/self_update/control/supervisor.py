@@ -956,6 +956,9 @@ def run_supervisor(
 
 
 def main(argv: list[str] | None = None) -> int:
+    from openprogram.host._platform import runtime_layout as paths
+
+    paths.apply_base_environment()
     parser = argparse.ArgumentParser(description="Run one OpenProgram self-update")
     parser.add_argument("--state-root", type=Path)
     parser.add_argument("--installer-sha256")

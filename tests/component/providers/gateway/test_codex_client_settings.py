@@ -12,7 +12,8 @@ def test_codex_rows_use_client_values_without_changing_conversation_defaults(mon
     from openprogram.state import settings
 
     clients = {name: SimpleNamespace(id=name, name=name, harness=False, fields=[], link=None,
-                                      switch=False, gateway=True) for name in ("codex", "codex_cli")}
+                                      switch=False, gateway=True, installed=lambda: False)
+               for name in ("codex", "codex_cli")}
     state = {name: {"model": "", "applied": False} for name in clients}
     actions = []
 

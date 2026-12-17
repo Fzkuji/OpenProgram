@@ -11,7 +11,8 @@
 <tr><th scope="row">Main project folder</th><td>Yes, for a real project. Not the default home-folder project: that repository is OpenProgram's storage.</td></tr>
 <tr><th scope="row">Each additional working folder</th><td>Yes</td></tr>
 <tr><th scope="row">Outside a Git checkout</th><td>None</td></tr>
-<tr><th scope="row">Two folders in one checkout</th><td>One git half: project first, then list order (<code translate="no">git-chip-registry.ts</code>). Separate worktrees have separate roots and keep their own.</td></tr>
+<tr><th scope="row">Folder inside a larger checkout</th><td>Branch and pull request are the checkout's. The numbers are the folder's own, over the same files as <a href="../workspace/review-pane.html#special-cases">Review</a>; a file moved over the folder's edge counts on both sides.</td></tr>
+<tr><th scope="row">Two folders in one checkout</th><td>One git half, with the numbers of its own folder: project first, then list order (<code translate="no">git-chip-registry.ts</code>). Separate worktrees have separate roots and keep their own.</td></tr>
 </tbody>
 </table>
 
@@ -20,10 +21,10 @@
 <thead class="sr"><tr><th scope="col">Segment</th><th scope="col">Content</th></tr></thead>
 <tbody>
 <tr><th scope="row">Folder (left)</th><td>Icon, name; on a working folder a ✕ on hover or keyboard focus. Opens the project menu.</td></tr>
-<tr><th scope="row">Git (right)</th><td>Solar <code translate="no">git-branch</code>, the branch's last path segment (<code translate="no">claude/foo</code> shows <code translate="no">foo</code>; short commit id when detached), uncommitted <code translate="no">+N −N</code></td></tr>
+<tr><th scope="row">Git (right)</th><td>Solar <code translate="no">git-branch</code>, the branch's last path segment (<code translate="no">claude/foo</code> shows <code translate="no">foo</code>; short commit id when detached), the folder's uncommitted <code translate="no">+N −N</code></td></tr>
 <tr><th scope="row">Divider</th><td>Full-height hairline with no width, so both hover fills meet; fades on hover or open</td></tr>
 <tr><th scope="row">Diff badge</th><td>Green and red halves, as on the file-change card. Untracked text files count as added. Only binary changes: neutral "N files", grey level-3 dot, never "+0 −0". Clean: branch alone.</td></tr>
-<tr><th scope="row">Tooltip</th><td>Repository, full branch, counts</td></tr>
+<tr><th scope="row">Tooltip</th><td>Repository, full branch, the folder's counts, files changed outside it</td></tr>
 </tbody>
 </table>
 <p class="note"><code translate="no">components/chat/top-bar/chips/folder-pill.ts</code>. Squeeze levels: <a href="composer-responsive-controls.html">responsive composer controls</a>.</p>
@@ -33,7 +34,7 @@
 <thead class="sr"><tr><th scope="col">Section</th><th scope="col">Content</th></tr></thead>
 <tbody>
 <tr><th scope="row">Header</th><td>Repository name, tagged <code translate="no">worktree</code> on a linked worktree</td></tr>
-<tr><th scope="row">Changes</th><td>"N uncommitted files +N −N" opens Review in its Unstaged scope; inert before the first message. Ahead/behind upstream when non-zero.</td></tr>
+<tr><th scope="row">Changes</th><td>"N uncommitted files +N −N" opens Review in its Unstaged scope; inert before the first message. "N uncommitted files outside this folder" when the rest of the checkout has changes. Ahead/behind upstream when non-zero.</td></tr>
 <tr><th scope="row">Branch</th><td>Filter and local branches, newest commit first, up to 50. Tags: <code translate="no">current</code>; <code translate="no">worktree</code>, which a click opens. A new name offers "Create branch" or "… in a new worktree"; Enter does the same.</td></tr>
 <tr><th scope="row">Pull request</th><td>See below</td></tr>
 </tbody>
@@ -41,10 +42,10 @@
 
 <h3>Where a branch click goes</h3>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Folder</th><th scope="col">Result</th></tr></thead>
+<thead class="sr"><tr><th scope="col">Checkout</th><th scope="col">Result</th></tr></thead>
 <tbody>
 <tr><th scope="row">Clean</th><td><code translate="no">git switch</code> in place</td></tr>
-<tr><th scope="row">Uncommitted changes</th><td>Opens in a new worktree and moves this slot there; the section header says so</td></tr>
+<tr><th scope="row">Uncommitted changes</th><td>Opens in a new worktree and moves this slot there; the section header says so. Changes outside this folder count too: a switch moves the whole checkout.</td></tr>
 <tr><th scope="row">Slot cannot move</th><td>Always switches in place</td></tr>
 </tbody>
 </table>
@@ -92,7 +93,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Action</th><th scope="col">Reply</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td><code translate="no">status --porcelain=v2 --branch</code>, <code translate="no">diff --numstat HEAD</code>, <code translate="no">worktree list</code>, default branch, <code translate="no">origin</code>, <code translate="no">gh</code>; with <code translate="no">include_branches</code>, <code translate="no">include_pr</code>: branches, <code translate="no">gh pr view</code></td></tr>
+<tr><th scope="row"><code translate="no">git_folder_status</code></th><td><code translate="no">git_folder_status</code></td><td><code translate="no">status --porcelain=v2 --branch</code> of the checkout, <code translate="no">diff --numstat HEAD</code> of the folder, <code translate="no">worktree list</code>, default branch, <code translate="no">origin</code>, <code translate="no">gh</code>; with <code translate="no">include_branches</code>, <code translate="no">include_pr</code>: branches, <code translate="no">gh pr view</code></td></tr>
 <tr><th scope="row"><code translate="no">git_switch_branch</code></th><td><code translate="no">git_switch_branch_result</code></td><td><code translate="no">git switch [-c] &lt;branch&gt;</code>; with <code translate="no">carry</code>, stash around it. Refusal: <code translate="no">code</code> (<code translate="no">overwrite</code> with <code translate="no">files</code>, or <code translate="no">stash_conflict</code>), <code translate="no">detail</code></td></tr>
 <tr><th scope="row"><code translate="no">git_create_worktree</code></th><td><code translate="no">git_worktree_created</code></td><td><code translate="no">git worktree add [-b]</code></td></tr>
 <tr><th scope="row"><code translate="no">git_create_pr</code></th><td><code translate="no">git_pr_created</code></td><td>Push, <code translate="no">gh pr create --fill</code>, returns the URL or the open PR</td></tr>

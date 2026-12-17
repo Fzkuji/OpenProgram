@@ -386,6 +386,13 @@ def apply_update(
             )
             if result is not None:
                 return result, about
+            if on_progress is not None:
+                on_progress("checking", 0, 0)
+            found = fetch.discover(trusted_keys=trusted_keys, transport=transport)
+            if found.done is not None:
+                return found.done, _about(None, found)
+            return fetch.update(found=found, hold=True, say=say, on_progress=on_progress,
+                                trusted_keys=trusted_keys), _about(None, found)
         else:
             try:
                 found = fetch.discover(trusted_keys=trusted_keys, transport=transport)

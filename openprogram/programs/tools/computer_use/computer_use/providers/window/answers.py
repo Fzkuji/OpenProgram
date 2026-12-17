@@ -40,7 +40,7 @@ def _line(exc: Exception) -> str:
     return coded.text() if coded is not None else f"Error: {exc}"
 
 
-def _clip_text(clip, *, transcribe: bool) -> str:
+def _clip_text(clip, *, transcribe: bool, language: str = "auto") -> str:
     """What the model learns of a recording: where it is, how long, and what was said."""
     head = f"Recorded {clip.seconds:g} seconds of {clip.app}, saved to {clip.path}."
     if clip.silent:
@@ -49,7 +49,7 @@ def _clip_text(clip, *, transcribe: bool) -> str:
         return head
     from openprogram.runtime import speech_link
     try:
-        spoken = speech_link.transcribe(clip.data)
+        spoken = speech_link.transcribe(clip.data, language=language or "auto")
     except speech_link.TranscriptionError as exc:
         return f"{head} Not transcribed: {exc}"
     text = spoken.get("text", "").strip()

@@ -16,9 +16,14 @@ from openprogram.runtime import speech_link
 class SpeechToText:
     """Speech to text with the engine chosen in Settings → Voice."""
 
-    def transcribe(self, audio: bytes) -> dict[str, str]:
+    def transcribe(self, audio: bytes, language: str | None = None) -> dict[str, str]:
         from openprogram.interfaces.speech import speech_to_text
-        return speech_to_text.transcribe(audio)
+        if language is None:
+            return speech_to_text.transcribe(audio)
+        try:
+            return speech_to_text.transcribe(audio, language=language)
+        except TypeError:
+            return speech_to_text.transcribe(audio)
 
     def transcribe_segments(self, audio: bytes, language: str = "") -> dict:
         from openprogram.interfaces.speech import speech_to_text

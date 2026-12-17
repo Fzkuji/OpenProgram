@@ -297,7 +297,7 @@
 .attach-card-chevron {
   flex: none;
   color: var(--text-muted);
-  transition: transform var(--motion-medium) var(--ease-standard);
+  transition: transform var(--motion-disclosure-open) var(--ease-disclosure);
 }
 .attach-card[data-expanded="1"] .attach-card-chevron { transform: rotate(90deg); }
 .attach-card-body {

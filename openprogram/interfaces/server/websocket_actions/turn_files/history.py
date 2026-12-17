@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from typing import Any
 
@@ -30,6 +29,7 @@ from .diff import _review_turn_file_diff
 from .diff import _render_workspace_content_diff
 from .diff import _workspace_file_diff
 from .diff import _workspace_scope
+from .diff import _workspace_sides
 
 _log = logging.getLogger(__name__)
 
@@ -553,7 +553,11 @@ async def handle_review_stage(ws, cmd: dict) -> None:
                 from pathlib import Path as _Path
                 from .stage import stage_change
                 root = _Path(current_scope.get("root") or "")
-                result = await _run(lambda: stage_change(root, scope, member, hunk))
+                snapshot = _get_review_snapshot(snapshot_id) or {}
+                content = snapshot.get("workspace", {}).get("candidates", {}).get(path) or {}
+                result = await _run(lambda: stage_change(
+                    root, scope, member, hunk, _workspace_sides(content, scope),
+                ))
         except Exception as exc:
             result = {"status": "error", "error_code": "UNAVAILABLE", "error": str(exc)}
     await ws.send_text(json.dumps({
@@ -587,9 +591,9 @@ def _scope_diff_text(session_id: str, scope: str, member: dict, snapshot: dict) 
         if page.get("diff_state") != "available":
             break
         text = page.get("diff") or ""
-        if offset and pages:
-            # A continuation page opens with a synthetic, countless header.
-            text = re.sub(r"\A@@ -\d+ \+\d+ @@\n", "", text)
+        if page.get("continued"):
+            # The hunk goes on from the page before, which has its header.
+            text = text.split("\n", 1)[1]
         pages.append(text)
         used += len(text)
         offset = page.get("next_cursor") if isinstance(page.get("next_cursor"), int) else None

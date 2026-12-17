@@ -302,7 +302,11 @@ def _transcribe_file(source: Path) -> tuple[str, bool]:
     wav = audio.to_wav(source)
     if audio.wav_info(wav)[1] < audio.SILENCE_PEAK:
         return "", True  # Whisper invents words for silent audio.
-    return str(speech_link.transcribe(wav).get("text") or "").strip(), False
+    try:
+        result = speech_link.transcribe(wav, language="auto")
+    except TypeError:
+        result = speech_link.transcribe(wav)
+    return str(result.get("text") or "").strip(), False
 
 
 def attachment_notes(saved: list[dict]) -> list[str]:

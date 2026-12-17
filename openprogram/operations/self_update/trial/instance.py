@@ -17,6 +17,7 @@ import time
 from typing import Mapping
 
 from ..verification.system_probe import ProbeTarget
+from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host._platform import runtime_layout as paths
 from ..versions import pointer
 from openprogram.host._platform.runtime_layout import Layout
@@ -65,7 +66,12 @@ def _remove(path: Path) -> None:
 def _link(target: Path, link: Path) -> None:
     link.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            check=True,
+            capture_output=True,
+            creationflags=no_window_creation_flags(),
+        )
     else:
         link.symlink_to(target, target_is_directory=target.is_dir())
 
@@ -106,7 +112,13 @@ class Workspace:
         return self.directory / "sandbox.sb"
 
     def create(self) -> "Workspace":
-        for path in (self.directory, self.home, self.temporary):
+        for path in (
+            self.directory,
+            self.home,
+            self.home / "AppData" / "Local",
+            self.home / "AppData" / "Roaming",
+            self.temporary,
+        ):
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
         return self
 
@@ -146,7 +158,7 @@ def prune_trials(layout: Layout, *, now: float | None = None) -> list[str]:
 def _prepare_fake_root(workspace: Workspace, layout: Layout, version: str, base: str) -> Layout:
     """A root of its own whose ``versions/`` entry links to the real version."""
     fake = Layout(workspace.fake_root)
-    shutil.rmtree(fake.root, ignore_errors=True)
+    _remove(fake.root)
     fake.root.mkdir(parents=True)
     # The launcher wants a real directory here; what is inside it is the version's own.
     fake.version(version).mkdir(parents=True)
@@ -220,6 +232,12 @@ class TrialInstance:
         }
         if windows:
             environment["SystemRoot"] = system_root
+            environment["SYSTEMDRIVE"] = ntpath.splitdrive(system_root)[0] or "C:"
+            environment["COMSPEC"] = ntpath.join(system_root, "System32", "cmd.exe")
+            environment["PATHEXT"] = environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+            environment["LOCALAPPDATA"] = str(self.workspace.home / "AppData" / "Local")
+            environment["APPDATA"] = str(self.workspace.home / "AppData" / "Roaming")
+            environment["PYTHONUTF8"] = "1"
         return environment
 
     def command(self, *arguments: str) -> list[str]:
@@ -241,9 +259,14 @@ class TrialInstance:
             self._relay.start()
         with self.log_path.open("ab") as log:
             self.process = subprocess.Popen(
-                self.command("-u", "-m", "openprogram", "worker", "run"), cwd=self.workspace.home,
-                env=self.environment(), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                self.command("-u", "-m", "openprogram", "worker", "run"),
+                cwd=self.workspace.home,
+                env=self.environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
                 start_new_session=os.name != "nt",
+                creationflags=no_window_creation_flags(),
             )
 
     def _healthy(self, client) -> bool:

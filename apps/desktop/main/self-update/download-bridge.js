@@ -58,6 +58,7 @@ async function fetchWithHeaderTimeout(fetchImpl, url, { headers, signal }) {
       signal: controller.signal,
       headers: {
         "User-Agent": "OpenProgram-Desktop-Updater",
+        "Accept-Encoding": "identity",
         ...headers,
       },
     }));
@@ -100,9 +101,16 @@ async function fetchFollowingRedirects(fetchImpl, initialUrl, { hosts, allowLoca
   throw new Error("update redirect limit exceeded");
 }
 
+function hasDecodedContentEncoding(upstream) {
+  const encoding = upstream.get("content-encoding");
+  return Boolean(encoding && encoding.trim().toLowerCase() !== "identity");
+}
+
 function forwardHeaders(upstream) {
   const headers = {};
+  const decoded = hasDecodedContentEncoding(upstream);
   for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+    if (decoded && name === "content-length") continue;
     const value = upstream.get(name);
     if (value) headers[name] = value;
   }
@@ -111,6 +119,7 @@ function forwardHeaders(upstream) {
 
 function expectedResponseBytes(status, headers, method) {
   if (method === "HEAD" || [204, 205, 304].includes(status)) return 0;
+  if (hasDecodedContentEncoding(headers)) return null;
   const contentLength = headers.get("content-length");
   if (contentLength && /^\d+$/.test(contentLength.trim())) {
     return Number(contentLength.trim());

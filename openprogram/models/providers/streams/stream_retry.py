@@ -40,6 +40,7 @@ failures and retries them, but doesn't enforce them.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import random
 import re
@@ -198,7 +199,7 @@ def is_retryable_status(status: int, error_text: str = "") -> bool:
     """
     if error_text and _is_quota_exhausted(error_text):
         return False
-    if status in (429, 500, 502, 503, 504):
+    if status in (429, 500, 502, 503, 504, 529):
         return True
     if error_text and _RETRYABLE_BODY_PATTERN.search(error_text):
         return True
@@ -220,8 +221,8 @@ def stream_backoff_seconds(
     """
     # Exponential component, capped (a server Retry-After larger than the
     # cap is still honored below — we never sleep less than asked).
-    base = min(_BACKOFF_BASE_S * (2 ** attempt), _BACKOFF_MAX_S)
-    if retry_after_s and retry_after_s > 0:
+    base = min(_BACKOFF_BASE_S * (2 ** min(max(0, attempt), 30)), _BACKOFF_MAX_S)
+    if retry_after_s is not None and math.isfinite(retry_after_s) and retry_after_s > 0:
         floor = max(base, retry_after_s)
         return floor * random.uniform(1.0, 1.25)
     return base * random.uniform(0.75, 1.25)
@@ -615,6 +616,8 @@ async def _retry_attempts(
         # burning the remaining budget on a sleep we can't use.
         rem = _dl_remaining()
         if rem is not None and rem <= sleep_s:
+            _refund_transport(1)
+            transport_reserved = max(0, transport_reserved - 1)
             last_exc.network_unreachable = False  # type: ignore[attr-defined]
             raise _mark_exhausted(last_exc)
         _log.info(

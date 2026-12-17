@@ -110,23 +110,17 @@ async def _stream_simple_on(model: Model, context: Context, options: SimpleStrea
             yield event
 
 
-async def stream_simple_with_provider(
+async def _prepare_and_deliver(
     provider,
+    stream_fn,
     model: Model,
     context: Context,
-    options: SimpleStreamOptions | None = None,
+    opts,
     get_api_key: Callable[[str], str | None | Awaitable[str | None]] | None = None,
 ) -> AsyncGenerator[AssistantMessageEvent, None]:
-    """Stream through an already-resolved request-scoped provider snapshot."""
-    from openprogram.models.auth.provider_policy import require_supported_provider
-    require_supported_provider(model.provider)
-    opts = options or SimpleStreamOptions()
-
-    if provider is None:
-        raise ValueError(f"No stream function registered for API: {model.api!r}")
-
-    # A local server the person lets OpenProgram start (local_server.py).
+    """Reserve budget/usage, optionally resolve a key, and stream through ``_delivered``."""
     from .local_server import ensure_running
+
     await ensure_running(model)
 
     # Reserve budget BEFORE credentials or network: a denied call must never
@@ -153,8 +147,38 @@ async def stream_simple_with_provider(
             receipt.release()
         raise
 
-    async for event in _delivered(provider.stream_simple, provider, model, context, opts, budget, receipt):
+    async for event in _delivered(stream_fn, provider, model, context, opts, budget, receipt):
         yield event
+
+
+async def stream_simple_with_provider(
+    provider,
+    model: Model,
+    context: Context,
+    options: SimpleStreamOptions | None = None,
+    get_api_key: Callable[[str], str | None | Awaitable[str | None]] | None = None,
+) -> AsyncGenerator[AssistantMessageEvent, None]:
+    """Stream through an already-resolved request-scoped provider snapshot."""
+    from openprogram.models.auth.provider_policy import require_supported_provider
+    require_supported_provider(model.provider)
+    opts = options or SimpleStreamOptions()
+
+    if provider is None:
+        raise ValueError(f"No stream function registered for API: {model.api!r}")
+
+    async for event in _prepare_and_deliver(
+        provider, provider.stream_simple, model, context, opts, get_api_key=get_api_key
+    ):
+        yield event
+
+
+async def _complete_from(events) -> AssistantMessage:
+    final_message: AssistantMessage | None = None
+    async for event in events:
+        final_message = _extract_final(event) or final_message
+    if final_message is None:
+        raise RuntimeError("Stream completed without a final message")
+    return final_message
 
 
 async def complete_simple(
@@ -166,15 +190,7 @@ async def complete_simple(
     Get a complete (non-streaming) response.
     Mirrors completeSimple() from TypeScript.
     """
-    final_message: AssistantMessage | None = None
-
-    async for event in stream_simple(model, context, options):
-        final_message = _extract_final(event) or final_message
-
-    if final_message is None:
-        raise RuntimeError("Stream completed without a final message")
-
-    return final_message
+    return await _complete_from(stream_simple(model, context, options))
 
 
 async def stream(
@@ -203,25 +219,7 @@ async def _stream_on(model: Model, context: Context, options: StreamOptions | No
         if provider is None:
             raise ValueError(f"No stream function registered for API: {model.api!r}")
 
-        from .local_server import ensure_running
-        await ensure_running(model)
-
-        budget = BudgetedRequest.begin(model, context, opts, provider)
-        receipt = None
-        try:
-            receipt = begin_request(model, opts, provider_context=context, provider=provider, budget=budget)
-            if budget is not None:
-                opts = budget.clamp(opts, model)
-            if receipt is not None:
-                opts = receipt.clamp(opts, model)
-        except BaseException:
-            if budget is not None:
-                budget.release()
-            if receipt is not None:
-                receipt.release()
-            raise
-
-        async for event in _delivered(provider.stream, provider, model, context, opts, budget, receipt):
+        async for event in _prepare_and_deliver(provider, provider.stream, model, context, opts):
             record_activity("provider_data")
             yield event
 
@@ -235,15 +233,7 @@ async def complete(
     Get a complete response with provider-specific options.
     Mirrors complete() from TypeScript.
     """
-    final_message: AssistantMessage | None = None
-
-    async for event in stream(model, context, options):
-        final_message = _extract_final(event) or final_message
-
-    if final_message is None:
-        raise RuntimeError("Stream completed without a final message")
-
-    return final_message
+    return await _complete_from(stream(model, context, options))
 
 
 def _idle_bound(provider) -> float | None:
@@ -457,7 +447,9 @@ async def _metered(stream_fn, model: Model, context, opts, budget, receipt=None,
         import asyncio
         from ..streams.event_stream import close_stream
         task = asyncio.current_task()
-        stopping = bool(task and task.cancelling()) or bool(opts.signal and opts.signal.is_set())
+        sig = getattr(opts, "signal", None)
+        sig_set = bool(sig is not None and callable(getattr(sig, "is_set", None)) and sig.is_set())
+        stopping = bool(task and task.cancelling()) or sig_set
         await close_stream(events, timeout=0.5 if stopping else None)
         raise
 

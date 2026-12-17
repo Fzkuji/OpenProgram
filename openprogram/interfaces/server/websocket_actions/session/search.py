@@ -66,6 +66,7 @@ async def handle_search_messages(ws, cmd: dict):
     """FTS5-backed search across past sessions (titles and/or message text)."""
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
+    from .link_ref import parse_session_reference, resolve_external_source_session_ids
     from .listing import _project_member_ids, _project_name_map
 
     query = (cmd.get("query") or "").strip()
@@ -126,6 +127,44 @@ async def handle_search_messages(ws, cmd: dict):
             return meta_cache[sid]
 
         results: list[dict] = []
+        ref = parse_session_reference(query)
+        if ref is not None:
+            direct_ids: list[str] = [ref.session_id]
+            if ref.explicit_link or len(ref.session_id) >= 6:
+                for ext_sid in resolve_external_source_session_ids(ref.session_id):
+                    if ext_sid not in direct_ids:
+                        direct_ids.append(ext_sid)
+            for cand_id in direct_ids:
+                if allowed_ids is not None and cand_id not in allowed_ids:
+                    continue
+                sess = _sess_meta(cand_id)
+                if not sess:
+                    continue
+                if agent_id_filter is not None and sess.get("agent_id") != agent_id_filter:
+                    continue
+                archived = bool(sess.get("archived"))
+                if not include_archived and archived:
+                    continue
+                title = (sess.get("title") or "").strip()
+                raw_preview = (sess.get("preview") or "").strip()
+                ts = sess.get("updated_at") or sess.get("created_at") or 0
+                results.append({
+                    "session_id": cand_id,
+                    "session_title": title or raw_preview or cand_id,
+                    "session_source": sess.get("source") or "",
+                    "message_id": ref.message_id if cand_id == ref.session_id else None,
+                    "role": None,
+                    "preview": raw_preview[:120] + ("…" if len(raw_preview) > 120 else ""),
+                    "content": "",
+                    "timestamp": ts,
+                    "updated_at": ts,
+                    "archived": archived,
+                    "project": proj_map.get(cand_id, default_proj),
+                    "channel": sess.get("channel") or None,
+                    "harness": sess.get("harness") or None,
+                    "match_kind": "link",
+                })
+
         for h in hits:
             sid = h.get("session_id") or ""
             if not sid:
@@ -179,15 +218,16 @@ async def handle_search_messages(ws, cmd: dict):
                 raw_preview = (row.get("preview") or "").strip()
                 proj = row.get("project") or proj_map.get(sid, default_proj)
                 channel = row.get("channel") or ""
-                hay = f"{title} {raw_preview} {proj} {channel}".lower()
-                if q_low not in hay:
+                hay = f"{title} {raw_preview} {proj} {channel} {sid}".lower()
+                ref_match = ref is not None and sid.lower() == ref.session_id.lower()
+                if q_low not in hay and not ref_match:
                     continue
                 ts = row.get("updated_at") or row.get("created_at") or 0
                 entry: dict = {
                     "session_id": sid,
                     "session_title": title or raw_preview or sid,
                     "session_source": row.get("source") or "",
-                    "message_id": None,
+                    "message_id": ref.message_id if ref_match and ref is not None else None,
                     "role": None,
                     "preview": _extract_snippet(raw_preview, query, max_len=120) if raw_preview else "",
                     "content": "",
@@ -197,23 +237,30 @@ async def handle_search_messages(ws, cmd: dict):
                     "project": proj,
                     "channel": row.get("channel") or None,
                     "harness": row.get("harness") or None,
-                    "match_kind": "title",
+                    "match_kind": "link" if ref_match else "title",
                 }
                 if row.get("machine_id"):
                     entry["machine_id"] = row["machine_id"]
                 results.append(entry)
 
         if group_by_session:
+            priority = {"link": 3, "message": 2, "title": 1}
             by_session: dict[str, dict] = {}
             for item in results:
                 sid = item["session_id"]
                 prev = by_session.get(sid)
                 if prev is None:
                     by_session[sid] = item
-                elif prev.get("match_kind") != "message" and item.get("match_kind") == "message":
+                elif priority.get(item.get("match_kind") or "", 0) > priority.get(prev.get("match_kind") or "", 0):
                     by_session[sid] = item
             ordered = list(by_session.values())
-            ordered.sort(key=lambda r: float(r.get("updated_at") or r.get("timestamp") or 0), reverse=True)
+            ordered.sort(
+                key=lambda r: (
+                    1 if r.get("match_kind") == "link" else 0,
+                    float(r.get("updated_at") or r.get("timestamp") or 0),
+                ),
+                reverse=True,
+            )
         else:
             ordered = results
 

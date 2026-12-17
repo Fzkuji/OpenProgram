@@ -124,6 +124,27 @@ test('a clean folder switches in place', async () => {
   await unmount();
 });
 
+test('changes elsewhere in the checkout are named apart, and still send a branch to a worktree', async () => {
+  const calls = setup(() => ({ ...STATUS, changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0, outside: 2 } }));
+  const { host, unmount } = await mount([h(GitChip, { path: '/repo/pkg', order: 0, onUseFolder: () => {} })]);
+  const row = (label) => [...host.querySelectorAll('div')].find((el) => el.textContent.startsWith(label) && el.className.includes('cursor-pointer'));
+  assert.equal(host.querySelector('.git-seg-badge'), null, 'the pill counts its own folder');
+  assert.match(host.textContent, /2 uncommitted files outside this folder/);
+  assert.doesNotMatch(host.textContent, /No uncommitted changes/);
+  assert.match(host.textContent, /opens in a new worktree/);
+  await act(async () => row('main').dispatchEvent(new Event('click', { bubbles: true })));
+  assert.deepEqual(calls.find(([a]) => a === 'git_create_worktree'), ['git_create_worktree', { path: '/repo/pkg', branch: 'main' }]);
+  assert.equal(calls.find(([a]) => a === 'git_switch_branch'), undefined);
+  assert.ok(row('Commit & open PR'), 'the agent commits what the repository has');
+  await unmount();
+
+  setup(() => ({ ...STATUS, changes: { ...STATUS.changes, outside: 1 } }));
+  const both = await mount([h(GitChip, { path: '/repo/pkg', order: 0 })]);
+  assert.match(both.host.textContent, /2 uncommitted files\+3−1/);
+  assert.match(both.host.textContent, /1 uncommitted file outside this folder/);
+  await both.unmount();
+});
+
 test('a refused switch names the files and offers the worktree or carry routes', async () => {
   const calls = setup(() => ({ ...STATUS, changes: { files: 0, untracked: 0, conflicts: 0, insertions: 0, deletions: 0 } }));
   globalThis.gitRequest = (inner => async (action, payload) => {

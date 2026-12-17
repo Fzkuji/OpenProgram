@@ -480,7 +480,7 @@ def _raise_open_file_limit() -> None:
         worker_print(f"open-file limit stays at {soft}: {exc}")
 
 
-_STABLE_SERVICE_SECONDS = 600
+_STABLE_SERVICE_SECONDS = 60
 _HEALTHY_START_POLLS = 60
 
 
@@ -731,6 +731,9 @@ def run_foreground() -> int:
         worker_print("worker log rotated (previous contents in worker.log.1)")
     _raise_open_file_limit()
     _shorten_thread_switch_interval()
+    from openprogram.operations.worker import subsystems as _boot_subsystems
+    _boot_subsystems.clear()
+    os.environ["OPENPROGRAM_WORKER_PROCESS_PID"] = str(os.getpid())
     lock = WorkerLock()
     if not lock.try_acquire():
         holder = lock.holder_pid
@@ -1127,6 +1130,8 @@ def run_foreground() -> int:
         except Exception as exc:  # noqa: BLE001
             subsystems.record("control_plane_daemons", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"control-plane daemons failed to start: {exc}")
+    from openprogram.operations.worker import subsystems as _boot_subsystems
+    _boot_subsystems.mark_boot_complete()
 
     # Start provider warm-up after all worker boot imports finish so it does not
     # contend on the global import lock while subsystems come up, and after

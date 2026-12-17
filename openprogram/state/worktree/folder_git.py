@@ -5,9 +5,9 @@ each additional working directory) gets a small pill in the composer's
 environment row. This module answers what that pill shows and performs
 the four things its menu can do:
 
-* :func:`folder_status` — branch, upstream ahead/behind, uncommitted
-  change counts (untracked text files count as added lines), the
-  repository's worktrees, and (on request) the local
+* :func:`folder_status` — branch, upstream ahead/behind, the folder's
+  uncommitted change counts (untracked text files count as added
+  lines), the repository's worktrees, and (on request) the local
   branch list and the current branch's open pull request with a
   summary of its CI checks.
 * :func:`switch_branch` — ``git switch`` (optionally ``-c``) in place.
@@ -114,20 +114,23 @@ def _repo_root(path: str) -> Optional[str]:
     return out.strip() if code == 0 and out.strip() else None
 
 
-def _parse_status_v2(out: str) -> dict[str, Any]:
-    """Branch header + change counts from ``status --porcelain=v2 -z``."""
+# How many fields stand before the file's name in each kind of entry.
+_FIELDS_BEFORE_NAME = {"1": 8, "2": 9, "u": 10, "?": 1}
+
+
+def _parse_status_v2(out: str, prefix: str) -> dict[str, Any]:
+    """Branch header + change counts from ``status --porcelain=v2 -z``.
+
+    Git names files from the top of the checkout. The counts are of those
+    under ``prefix``; ``outside`` is how many others have changes. A file
+    moved into or out of the folder is a change on both sides.
+    """
     info: dict[str, Any] = {
         "branch": None, "head": None, "upstream": None,
-        "ahead": 0, "behind": 0, "files": 0, "untracked": 0, "conflicts": 0,
+        "ahead": 0, "behind": 0, "files": 0, "untracked": 0, "conflicts": 0, "outside": 0,
     }
-    entries = out.split("\0")
-    skip_next = False
+    entries = iter(out.split("\0"))
     for entry in entries:
-        if skip_next:  # rename/copy entries carry the original path next
-            skip_next = False
-            continue
-        if not entry:
-            continue
         if entry.startswith("# branch.oid "):
             oid = entry[len("# branch.oid "):]
             info["head"] = None if oid == "(initial)" else oid[:8]
@@ -140,23 +143,26 @@ def _parse_status_v2(out: str) -> dict[str, Any]:
             m = re.match(r"# branch\.ab \+(\d+) -(\d+)", entry)
             if m:
                 info["ahead"], info["behind"] = int(m.group(1)), int(m.group(2))
-        elif entry[0] in "12":
-            info["files"] += 1
-            if entry[0] == "2":
-                skip_next = True
-        elif entry[0] == "u":
-            info["files"] += 1
-            info["conflicts"] += 1
-        elif entry[0] == "?":
-            info["files"] += 1
-            info["untracked"] += 1
+        elif entry[:1] in _FIELDS_BEFORE_NAME:
+            kind = entry[0]
+            *fields, name = entry.split(" ", _FIELDS_BEFORE_NAME[kind])
+            names = [name]
+            if kind == "2":
+                old_name = next(entries, "")
+                if fields[-1].startswith("R"):  # a copy leaves the old file as it was
+                    names.append(old_name)
+            inside = [name.startswith(prefix) for name in names]
+            info["outside"] += not all(inside)
+            if any(inside):
+                info["files"] += 1
+                info["conflicts"] += kind == "u"
+                info["untracked"] += kind == "?"
     return info
 
 
-def _line_counts(root: str, has_head: bool) -> tuple[int, int]:
-    """Insertions / deletions of tracked changes against HEAD."""
-    args = ["diff", "--numstat", "-z", "HEAD"] if has_head else ["diff", "--numstat", "-z", "--cached"]
-    code, out, _ = _git(root, *args)
+def _line_counts(folder: str, has_head: bool) -> tuple[int, int]:
+    """Insertions / deletions of tracked changes in the folder against HEAD."""
+    code, out, _ = _git(folder, "diff", "--numstat", "-z", "HEAD" if has_head else "--cached", "--", ".")
     if code:
         return 0, 0
     added = removed = 0
@@ -172,17 +178,17 @@ _MAX_UNTRACKED_FILES = 500
 _MAX_UNTRACKED_BYTES = 1 << 20
 
 
-def _untracked_lines(root: str) -> int:
-    """Lines in untracked text files — new files count as added lines.
+def _untracked_lines(folder: str) -> int:
+    """Lines in the folder's untracked text files — new files count as added lines.
 
     Bounded: at most 500 files, each at most 1 MiB; binary files skipped.
     """
-    code, out, _ = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    code, out, _ = _git(folder, "ls-files", "--others", "--exclude-standard", "-z")
     if code:
         return 0
     total = 0
     for rel in [r for r in out.split("\0") if r][:_MAX_UNTRACKED_FILES]:
-        path = Path(root) / rel
+        path = Path(folder) / rel
         try:
             if not path.is_file() or path.stat().st_size > _MAX_UNTRACKED_BYTES:
                 continue
@@ -318,7 +324,12 @@ def _checks_summary(rollup: object) -> Optional[dict[str, Any]]:
 def folder_status(
     path: object, *, include_branches: bool = False, include_pr: bool = False,
 ) -> dict[str, Any]:
-    """Git state of one working folder. Never raises for a non-repo."""
+    """Git state of one working folder. Never raises for a non-repo.
+
+    The folder can be inside a larger checkout. Branch, worktrees and pull
+    request are the checkout's; ``changes`` counts the folder's own files, as
+    the Review pane lists them, and names the rest only as ``outside``.
+    """
     try:
         folder = _folder(path)
     except FolderGitError as exc:
@@ -326,13 +337,13 @@ def folder_status(
     root = _repo_root(folder)
     if not root:
         return {"path": folder, "is_repo": False}
-    code, out, err = _git(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal")
+    code, out, err = _git(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
     if code:
         return {"path": folder, "is_repo": True, "root": root, "error": err or "git status failed"}
-    info = _parse_status_v2(out)
-    insertions, deletions = _line_counts(root, has_head=info["head"] is not None)
+    info = _parse_status_v2(out, _git(folder, "rev-parse", "--show-prefix")[1].removesuffix("\n"))
+    insertions, deletions = _line_counts(folder, has_head=info["head"] is not None)
     if info["untracked"]:
-        insertions += _untracked_lines(root)
+        insertions += _untracked_lines(folder)
     common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")[1].strip()
     repo_dir = str(Path(common).parent) if common.endswith("/.git") else root
     worktrees = _worktrees(root)
@@ -353,6 +364,7 @@ def folder_status(
             "conflicts": info["conflicts"],
             "insertions": insertions,
             "deletions": deletions,
+            "outside": info["outside"],
         },
         "is_worktree": any(w["is_current"] and not w["is_main"] for w in worktrees),
         "worktrees": worktrees,

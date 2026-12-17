@@ -16,8 +16,11 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -25,6 +28,9 @@ from openprogram.host._platform.filesystem import replace_file
 
 DEV_PROFILE = "dev"
 DEV_PORT = 18200
+DEV_LIVE_PORT = 18201
+DEV_LIVE_UPSTREAM_FILE = "web-dev-upstream.json"
+DEV_LIVE_LOG_FILE = "web-dev-live.log"
 # Browser debugging port of the development App (scripts/local-instances/install-dev-app.sh);
 # the stable App uses 9223.
 DEV_APP_DEBUG_PORT = 9224
@@ -50,6 +56,225 @@ def dev_state_dir() -> Path:
 
 def dev_runtime_dir() -> Path:
     return dev_state_dir() / "runtime"
+
+
+def dev_live_upstream_path() -> Path:
+    return dev_state_dir() / DEV_LIVE_UPSTREAM_FILE
+
+
+def dev_live_log_path() -> Path:
+    return dev_state_dir() / DEV_LIVE_LOG_FILE
+
+
+def _pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _upstream_ready(port: int) -> bool:
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/chat", timeout=2) as response:
+            return response.status == 200
+    except (OSError, urllib.error.HTTPError):
+        return False
+
+
+def _read_live_pointer() -> dict | None:
+    path = dev_live_upstream_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def live_ui_status() -> dict:
+    """Status of the managed Next.js HMR server proxied into the Dev worker."""
+    log_path = str(dev_live_log_path())
+    data = _read_live_pointer()
+    if not data:
+        return {
+            "active": False,
+            "url": None,
+            "port": None,
+            "pid": None,
+            "web_dir": None,
+            "log_path": log_path,
+            "healthy": False,
+        }
+    pid = data.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or not _pid_alive(pid):
+        try:
+            dev_live_upstream_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {
+            "active": False,
+            "url": None,
+            "port": None,
+            "pid": None,
+            "web_dir": None,
+            "log_path": log_path,
+            "healthy": False,
+        }
+    port = data.get("port")
+    valid_port = isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+    is_healthy = _upstream_ready(port) if valid_port else False
+    return {
+        "active": True,
+        "url": data.get("url"),
+        "port": port if valid_port else None,
+        "pid": pid,
+        "web_dir": data.get("web_dir"),
+        "log_path": str(data.get("log_path") or log_path),
+        "healthy": is_healthy,
+    }
+
+
+def _kill_process_tree(pid: int | None, pgid: int | None) -> None:
+    if pid is None or not _pid_alive(pid):
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            if pgid and pgid > 0:
+                os.killpg(pgid, sig)
+            else:
+                os.kill(pid, sig)
+        except OSError:
+            pass
+        deadline = time.monotonic() + (5.0 if sig == signal.SIGTERM else 1.5)
+        while time.monotonic() < deadline:
+            if not _pid_alive(pid):
+                return
+            time.sleep(0.1)
+
+
+def _log_tail(path: Path, lines: int = 30) -> str:
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(content[-lines:])
+
+
+def start_live_ui(port: int = DEV_LIVE_PORT, timeout: float = 60.0) -> dict:
+    """Start Next.js dev HMR for ``apps/web`` and point the Dev worker proxy at it."""
+    from openprogram.host._platform.terminal import node_tool_cmd
+
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise InstanceError(f"invalid live UI port: {port!r} (expected 1024..65535)")
+    if port in (DEV_PORT, STABLE_PORT):
+        raise InstanceError(f"live UI port {port} conflicts with worker ports ({STABLE_PORT}, {DEV_PORT})")
+
+    web_dir = source_repo() / "apps" / "web"
+    if not (web_dir / "package.json").is_file():
+        raise InstanceError(f"web app directory not found at {web_dir}")
+
+    current = live_ui_status()
+    if current["active"] and current["healthy"] and current["port"] == port:
+        return current
+    if current["active"]:
+        stop_live_ui()
+
+    prep = subprocess.run(
+        node_tool_cmd(["node", "scripts/runtime/prepare-document-assets.mjs"]),
+        cwd=str(web_dir),
+        capture_output=True,
+        text=True,
+    )
+    if prep.returncode != 0:
+        detail = ((prep.stderr or "") + "\n" + (prep.stdout or "")).strip()[-1000:]
+        raise InstanceError(f"prepare-document-assets failed (exit {prep.returncode}): {detail}")
+
+    state_dir = dev_state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    log_path = dev_live_log_path()
+    env = {
+        **os.environ,
+        "OPENPROGRAM_WEB_DEV_LIVE": "1",
+        "NEXT_TELEMETRY_DISABLED": "1",
+    }
+    cmd = node_tool_cmd(["npx", "next", "dev", "--webpack", "-H", "127.0.0.1", "-p", str(port)])
+    with log_path.open("wb") as log_handle:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(web_dir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    deadline = time.monotonic() + timeout
+    ready = False
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            tail = _log_tail(log_path)
+            raise InstanceError(
+                f"next dev exited early (code {rc}); see {log_path}"
+                + (f":\n{tail}" if tail else "")
+            )
+        if _upstream_ready(port):
+            ready = True
+            break
+        time.sleep(0.25)
+
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = None
+
+    if not ready:
+        _kill_process_tree(proc.pid, pgid)
+        tail = _log_tail(log_path)
+        raise InstanceError(
+            f"next dev did not respond on 127.0.0.1:{port} within {timeout:.0f}s; see {log_path}"
+            + (f":\n{tail}" if tail else "")
+        )
+
+    pointer = dev_live_upstream_path()
+    staged = pointer.with_suffix(".json.incoming")
+    payload = {
+        "url": f"http://127.0.0.1:{port}",
+        "port": port,
+        "pid": proc.pid,
+        "pgid": pgid,
+        "web_dir": str(web_dir),
+        "log_path": str(log_path),
+        "started_at": time.time(),
+    }
+    staged.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(staged, 0o600)
+    replace_file(staged, pointer)
+    return live_ui_status()
+
+
+def stop_live_ui() -> dict:
+    """Stop the managed Next.js dev server and return Dev to its static bundle."""
+    data = _read_live_pointer()
+    try:
+        dev_live_upstream_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+    if not data:
+        return {"stopped": False, "pid": None}
+    pid = data.get("pid")
+    pgid = data.get("pgid")
+    pid_val = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+    pgid_val = pgid if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 0 else None
+    was_alive = _pid_alive(pid_val) if pid_val else False
+    _kill_process_tree(pid_val, pgid_val)
+    return {"stopped": was_alive, "pid": pid_val}
 
 
 def source_repo() -> Path:
@@ -217,6 +442,7 @@ def status() -> dict:
             "healthy": healthy(DEV_PORT),
         },
         "undeployed": _pending(repo, dev.removesuffix("-dirty") if dev else None),
+        "live_ui": live_ui_status(),
     }
 
 

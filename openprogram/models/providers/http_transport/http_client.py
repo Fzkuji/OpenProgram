@@ -140,12 +140,48 @@ def _sign_for_bedrock(client: SafeAsyncClient, configured_origin: str) -> None:
         bedrock_auth.mantle_reroutes(client)
 
 
+class _TrackedLock:
+    """Non-reentrant lock that records the owning thread so GC finalizers never self-deadlock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.owner: int | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        ok = (
+            self._lock.acquire(blocking, timeout)
+            if timeout >= 0
+            else self._lock.acquire(blocking)
+        )
+        if ok:
+            self.owner = threading.get_ident()
+        return ok
+
+    def release(self) -> None:
+        self.owner = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def held_by_current_thread(self) -> bool:
+        return self._lock.locked() and self.owner == threading.get_ident()
+
+    def __enter__(self) -> "_TrackedLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.release()
+
+
 _shared: OrderedDict[tuple[Any, ...], SafeAsyncClient] = OrderedDict()
 _MAX_SHARED_CLIENTS_PER_LOOP = 32
 _MAX_SHARED_CLIENTS_TOTAL = 32
 _loop_cleanup_tasks: dict[asyncio.AbstractEventLoop, asyncio.Task[None]] = {}
+_pending_evict_loops: list[asyncio.AbstractEventLoop] = []
 _shared_reservations: dict[tuple[Any, ...], int] = {}
-_shared_lock = threading.Lock()
+_shared_lock = _TrackedLock()
 _shared_sync: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
 _MAX_SHARED_SYNC_CLIENTS = 16
 _shared_sync_lock = threading.Lock()
@@ -166,8 +202,9 @@ _loop_closers: list[Callable[[], Awaitable[None]]] = []
 
 def register_loop_closer(closer: Callable[[], Awaitable[None]]) -> None:
     """Have ``closer()`` run on a loop whenever its shared clients are closed."""
-    if closer not in _loop_closers:
-        _loop_closers.append(closer)
+    with _shared_lock:
+        if closer not in _loop_closers:
+            _loop_closers.append(closer)
 
 
 async def _close_loop_clients(loop: asyncio.AbstractEventLoop) -> None:
@@ -178,18 +215,37 @@ async def _close_loop_clients(loop: asyncio.AbstractEventLoop) -> None:
     if running is not loop:
         raise RuntimeError("shared provider clients must close on their owner loop")
     with _shared_lock:
+        popped_tasks = _drain_pending_evict_loops_locked()
         cache_keys = [key for key in _shared if key[-1] is loop]
         clients = [_shared.pop(cache_key) for cache_key in cache_keys]
+        closers = list(_loop_closers)
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
+    popped_tasks.clear()
     for client in clients:
         await _close_client(client)
-    for closer in list(_loop_closers):
+    for closer in closers:
         try:
             await closer()
         except Exception:
             _log.debug("provider connection close failed", exc_info=True)
 
 
-def _evict_dead_loops_locked() -> None:
+def _evict_loop_entries_locked(loop: asyncio.AbstractEventLoop) -> asyncio.Task[None] | None:
+    for cached_key in [k for k in _shared if k[-1] is loop]:
+        _shared.pop(cached_key, None)
+    return _loop_cleanup_tasks.pop(loop, None)
+
+
+def _drain_pending_evict_loops_locked() -> list[asyncio.Task[None]]:
+    popped_tasks: list[asyncio.Task[None]] = []
+    while _pending_evict_loops:
+        task = _evict_loop_entries_locked(_pending_evict_loops.pop())
+        if task is not None:
+            popped_tasks.append(task)
+    return popped_tasks
+
+
+def _evict_dead_loops_locked() -> tuple[int, list[asyncio.Task[None]]]:
     """Drop the entries of loops that closed without reaping.
 
     A client bound to a closed loop can never be used or ``aclose``d
@@ -199,48 +255,93 @@ def _evict_dead_loops_locked() -> None:
     this is the backstop, so the entry's sockets go with the garbage
     collector instead of a clean close.
     """
-    dead = [
+    dead_keys = [
         cached_key for cached_key in _shared
         if getattr(cached_key[-1], "is_closed", lambda: False)()
     ]
-    for cached_key in dead:
+    dead_loops = {cached_key[-1] for cached_key in dead_keys}
+    dead_loops.update(
+        loop
+        for loop in _loop_cleanup_tasks
+        if getattr(loop, "is_closed", lambda: False)()
+    )
+    for cached_key in dead_keys:
         _shared.pop(cached_key, None)
-        _loop_cleanup_tasks.pop(cached_key[-1], None)
-    if dead:
-        _log.warning(
-            "dropped %d shared provider client(s) of event loops that closed "
-            "without reaping them", len(dead),
-        )
+    popped_tasks: list[asyncio.Task[None]] = []
+    for dead_loop in dead_loops:
+        task = _loop_cleanup_tasks.pop(dead_loop, None)
+        if task is not None:
+            popped_tasks.append(task)
+    return len(dead_keys), popped_tasks
 
 
 async def _cleanup_loop(loop: asyncio.AbstractEventLoop) -> None:
+    closed_by_gc = False
     try:
         await asyncio.Future()
+    except GeneratorExit:
+        closed_by_gc = True
+        raise
     finally:
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        if running is loop and not loop.is_closed():
-            await _close_loop_clients(loop)
-        else:
-            with _shared_lock:
-                for cached_key in [k for k in _shared if k[-1] is loop]:
-                    _shared.pop(cached_key, None)
-                _loop_cleanup_tasks.pop(loop, None)
         try:
             current = asyncio.current_task()
         except RuntimeError:
             current = None
-        with _shared_lock:
-            if current is None or _loop_cleanup_tasks.get(loop) is current:
-                _loop_cleanup_tasks.pop(loop, None)
+        if _shared_lock.held_by_current_thread():
+            if loop.is_closed() and loop not in _pending_evict_loops:
+                _pending_evict_loops.append(loop)
+        elif closed_by_gc:
+            if loop.is_closed():
+                popped_task = None
+                with _shared_lock:
+                    popped_task = _evict_loop_entries_locked(loop)
+                del popped_task
+        else:
+            with _shared_lock:
+                is_active_task = current is not None and _loop_cleanup_tasks.get(loop) is current
+            if running is loop and not loop.is_closed() and is_active_task:
+                await _close_loop_clients(loop)
+            elif loop.is_closed():
+                popped_task = None
+                with _shared_lock:
+                    popped_task = _evict_loop_entries_locked(loop)
+                del popped_task
+            popped_task = None
+            with _shared_lock:
+                if current is not None and _loop_cleanup_tasks.get(loop) is current:
+                    popped_task = _loop_cleanup_tasks.pop(loop, None)
+            del popped_task
 
 
-def _ensure_loop_cleanup_locked(loop: asyncio.AbstractEventLoop) -> None:
+def _needs_loop_cleanup_locked(loop: asyncio.AbstractEventLoop) -> bool:
     task = _loop_cleanup_tasks.get(loop)
-    if task is None or task.done():
-        _loop_cleanup_tasks[loop] = loop.create_task(_cleanup_loop(loop))
+    return task is None or task.done()
+
+
+def _ensure_loop_cleanup(loop: asyncio.AbstractEventLoop) -> None:
+    if loop.is_closed():
+        return
+    new_task = loop.create_task(_cleanup_loop(loop))
+    discard_task: asyncio.Task[None] | None = None
+    popped_tasks: list[asyncio.Task[None]] = []
+    with _shared_lock:
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
+        existing = _loop_cleanup_tasks.get(loop)
+        has_clients = any(k[-1] is loop for k in _shared)
+        if (existing is None or existing.done()) and has_clients and not loop.is_closed():
+            _loop_cleanup_tasks[loop] = new_task
+            if existing is not None:
+                popped_tasks.append(existing)
+        else:
+            discard_task = new_task
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
+    popped_tasks.clear()
+    if discard_task is not None:
+        discard_task.cancel()
 
 
 def get_shared_async_client(
@@ -290,14 +391,19 @@ def get_shared_async_client(
         loop,
     )
     retired_clients: list[SafeAsyncClient] = []
+    popped_tasks: list[asyncio.Task[None]] = []
+    dead_count = 0
+    need_cleanup = False
     with _shared_lock:
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
         for stale_key in [
             cached_key
             for cached_key, cached_client in _shared.items()
             if cached_client.is_closed
         ]:
             _shared.pop(stale_key, None)
-        _evict_dead_loops_locked()
+        dead_count, retired_tasks = _evict_dead_loops_locked()
+        popped_tasks.extend(retired_tasks)
         for stale_policy_key in [
             cached_key
             for cached_key in _shared
@@ -309,6 +415,7 @@ def get_shared_async_client(
         client = _shared.get(cache_key)
         if client is not None and not client.is_closed:
             _shared.move_to_end(cache_key)
+            need_cleanup = _needs_loop_cleanup_locked(loop)
         else:
             loop_keys = [k for k in _shared if k[-1] is loop]
             loop_reserved = sum(count for k, count in _shared_reservations.items() if k[-1] is loop)
@@ -324,11 +431,22 @@ def get_shared_async_client(
                 else:
                     raise RuntimeError("shared provider client cache limit exceeded")
             _shared_reservations[cache_key] = _shared_reservations.get(cache_key, 0) + 1
-    for retired_client in retired_clients:
-        run_in_background(_close_client(retired_client), what="closing a retired http client")
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
+    if dead_count:
+        _log.warning(
+            "dropped %d shared provider client(s) of event loops that closed "
+            "without reaping them", dead_count,
+        )
+    popped_tasks.clear()
     if client is not None and not client.is_closed:
+        for retired_client in retired_clients:
+            run_in_background(_close_client(retired_client), what="closing a retired http client")
+        if need_cleanup:
+            _ensure_loop_cleanup(loop)
         return client
     try:
+        for retired_client in retired_clients:
+            run_in_background(_close_client(retired_client), what="closing a retired http client")
         client = build_async_client(
             consumer=consumer,
             configured_origin=origin,
@@ -338,15 +456,20 @@ def get_shared_async_client(
             force_ipv4=effective_force_ipv4,
         )
     except BaseException:
+        popped_on_err: list[asyncio.Task[None]] = []
         with _shared_lock:
+            popped_on_err.extend(_drain_pending_evict_loops_locked())
             rem = _shared_reservations.get(cache_key, 0) - 1
             if rem > 0:
                 _shared_reservations[cache_key] = rem
             else:
                 _shared_reservations.pop(cache_key, None)
+            popped_on_err.extend(_drain_pending_evict_loops_locked())
+        popped_on_err.clear()
         raise
     duplicate: SafeAsyncClient | None = None
     with _shared_lock:
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
         rem = _shared_reservations.get(cache_key, 0) - 1
         if rem > 0:
             _shared_reservations[cache_key] = rem
@@ -360,9 +483,13 @@ def get_shared_async_client(
         else:
             _shared[cache_key] = client
             _shared.move_to_end(cache_key)
-            _ensure_loop_cleanup_locked(loop)
+        need_cleanup = _needs_loop_cleanup_locked(loop)
+        popped_tasks.extend(_drain_pending_evict_loops_locked())
+    popped_tasks.clear()
     if duplicate is not None:
         run_in_background(_close_client(duplicate), what="closing duplicate shared http client")
+    if need_cleanup:
+        _ensure_loop_cleanup(loop)
     return client
 
 
@@ -393,12 +520,14 @@ def _get_shared_sync_client(
     cache_key = (consumer, origin, owner_exception, _timeout_identity(timeout), overall_timeout, security)
     evicted = None
     with _shared_sync_lock:
+        for stale_key in [
+            k for k, c in _shared_sync.items() if getattr(c, "is_closed", False)
+        ]:
+            _shared_sync.pop(stale_key, None)
         existing = _shared_sync.get(cache_key)
-        if existing is not None and not getattr(existing, "is_closed", False):
+        if existing is not None:
             _shared_sync.move_to_end(cache_key)
             return existing
-        if cache_key in _shared_sync:
-            _shared_sync.pop(cache_key, None)
         client = configured_safe_client(
             consumer,
             origin,
@@ -451,10 +580,13 @@ def build_google_http_options(
 async def aclose_shared_clients() -> None:
     loop = asyncio.get_running_loop()
     with _shared_lock:
-        if any(cache_key[-1] is not loop for cache_key in _shared):
-            raise RuntimeError(
-                "shared provider clients must close on their owner loops"
-            )
+        retired_tasks = _drain_pending_evict_loops_locked()
+        has_foreign = any(cache_key[-1] is not loop for cache_key in _shared)
+    retired_tasks.clear()
+    if has_foreign:
+        raise RuntimeError(
+            "shared provider clients must close on their owner loops"
+        )
     await _close_loop_clients(loop)
 
 
@@ -480,14 +612,19 @@ async def aclose_current_loop_clients() -> None:
     except RuntimeError:
         return
     with _shared_lock:
+        retired_tasks = _drain_pending_evict_loops_locked()
         cleanup_task = _loop_cleanup_tasks.get(loop)
+    retired_tasks.clear()
     if cleanup_task is not None and cleanup_task is not asyncio.current_task():
         cleanup_task.cancel()
         await asyncio.gather(cleanup_task, return_exceptions=True)
     await _close_loop_clients(loop)
+    popped: asyncio.Task[None] | None = None
     with _shared_lock:
         if _loop_cleanup_tasks.get(loop) is cleanup_task:
-            _loop_cleanup_tasks.pop(loop, None)
+            popped = _loop_cleanup_tasks.pop(loop, None)
+        retired_tasks = _drain_pending_evict_loops_locked()
+    del popped, retired_tasks
 
 
 __all__ = [

@@ -31,6 +31,7 @@ tmp/
 # Frontend dependency/build artifacts
 node_modules/
 apps/web/.next/
+apps/web/.next-dev-live/
 apps/web/out-profiling/
 apps/web/next-env.d.ts
 apps/web/tsconfig.tsbuildinfo

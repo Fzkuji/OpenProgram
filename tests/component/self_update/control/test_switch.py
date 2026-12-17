@@ -929,3 +929,77 @@ def test_probe_candidate_passes_patient_flag(machine: Machine, monkeypatch) -> N
     monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
     host.probe_candidate(machine.store.load(UPDATE), "1.10.0", "1" * 40, {"doctor": {}})
     assert seen["patient"] is True and seen["timeout"] == 60
+
+
+def test_snapshot_databases_backs_up_wal_db_and_cleans_sidecars(machine: Machine) -> None:
+    import sqlite3
+
+    state = machine.layout.root.parent
+    db_path = state / "state.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)")
+        conn.execute("INSERT INTO items VALUES (1, 'hello')")
+        conn.commit()
+        backup = Path(switch.LiveHost(machine.store, machine.layout).snapshot_databases(UPDATE))
+    finally:
+        conn.close()
+
+    dest_db = backup / "state.db"
+    assert dest_db.is_file()
+    assert not (backup / "state.db-wal").exists()
+    assert not (backup / "state.db-shm").exists()
+    verify = sqlite3.connect(dest_db)
+    try:
+        assert verify.execute("SELECT val FROM items").fetchall() == [("hello",)]
+    finally:
+        verify.close()
+
+
+def test_probe_candidate_waits_for_boot_complete_before_comparing(machine: Machine, monkeypatch) -> None:
+    from openprogram.operations.self_update.verification import system_probe
+
+    responses = iter([
+        {
+            "system_gate": {"checks": {"doctor": True}},
+            "observation": {"body": json.dumps({"boot_complete": False, "subsystems": {"scheduler": {"status": "deferred"}}})},
+        },
+        {
+            "system_gate": {"checks": {"doctor": True}},
+            "observation": {"body": json.dumps({"boot_complete": True, "subsystems": {"scheduler": {"status": "running"}}})},
+        },
+    ])
+    monkeypatch.setattr(system_probe, "_probe_system", lambda *_a, **_kw: next(responses))
+    monkeypatch.setattr(switch.time, "sleep", lambda _s: None)
+    host = switch.LiveHost(machine.store, machine.layout)
+    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+
+    gate = host.probe_candidate(
+        machine.store.load(UPDATE),
+        "1.10.0",
+        "1" * 40,
+        {"doctor": {}, "subsystems": {"scheduler": {"status": "running"}}},
+    )
+    assert gate == {"checks": {"doctor": True}}
+
+
+def test_turn_check_returns_inconclusive_on_transient_probe_error_when_healthy(machine: Machine, monkeypatch) -> None:
+    from openprogram.operations.self_update.verification import system_probe
+
+    monkeypatch.setattr(
+        system_probe,
+        "post_worker",
+        lambda *_a, **_kw: (_ for _ in ()).throw(system_probe.SystemProbeError("timed out")),
+    )
+    health_calls: list[bool] = []
+    monkeypatch.setattr(
+        system_probe,
+        "_probe_system",
+        lambda *_a, through_health=False, **_kw: health_calls.append(through_health) or {"system_gate": {}},
+    )
+    host = switch.LiveHost(machine.store, machine.layout)
+    monkeypatch.setattr(host, "_target", lambda doctor_baseline=None: None)
+
+    assert host.turn_check(machine.store.load(UPDATE)) == "inconclusive"
+    assert health_calls == [True]

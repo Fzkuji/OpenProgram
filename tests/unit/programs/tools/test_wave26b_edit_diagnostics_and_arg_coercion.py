@@ -366,3 +366,126 @@ def test_validation_errors_surface_did_you_mean_hints():
 
     with pytest.raises(ValueError, match="Did you mean 'edit'"):
         validate_tool_call([edit_tool], ToolCall(id="c_tool", name="edti", arguments={}))
+
+
+def test_validate_tool_arguments_anyof_nullable_objects_arrays_enums_and_depth_guard():
+    tool = Tool(
+        name="strict_edges",
+        description="Strict edge schemas",
+        parameters={
+            "type": "object",
+            "properties": {
+                "opts": {
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "boolean"},
+                        "limit": {"type": "integer"},
+                    },
+                    "additionalProperties": False,
+                },
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "retries": {"type": "integer"},
+                        },
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                },
+                "choice": {
+                    "anyOf": [
+                        {"type": "string", "enum": ["a", "b"]},
+                        {"type": "integer", "enum": [1, 2]},
+                        {"type": "null"},
+                    ],
+                },
+                "untyped_num_enum": {
+                    "anyOf": [
+                        {"enum": [10, 20]},
+                        {"type": "null"},
+                    ],
+                },
+                "typed_list": {
+                    "anyOf": [
+                        {"type": "array", "items": {"type": "string"}},
+                        {"type": "array", "items": {"type": "integer"}},
+                    ],
+                },
+                "branch_obj": {
+                    "anyOf": [
+                        {"type": "object", "properties": {"a": {"type": "integer"}}, "additionalProperties": False},
+                        {"type": "object", "properties": {"b": {"type": "string"}}, "additionalProperties": False},
+                    ],
+                },
+                "label": {"type": "string"},
+            },
+            "allOf": [
+                {
+                    "if": {"properties": {"choice": {"const": 1}}, "required": ["choice"]},
+                    "then": {"properties": {"extra_count": {"type": "integer"}}},
+                },
+            ],
+        },
+    )
+
+    validated = validate_tool_arguments(
+        tool,
+        ToolCall(
+            id="edge1",
+            name="strict_edges",
+            arguments={
+                "opts": {"flag": None, "limit": "5"},
+                "steps": [{"name": "run", "retries": None}],
+                "choice": "1",
+                "untyped_num_enum": "20",
+                "typed_list": [1, 2],
+                "branch_obj": {"b": 123},
+                "extra_count": "7",
+            },
+        ),
+    )
+
+    assert validated == {
+        "opts": {"limit": 5},
+        "steps": [{"name": "run"}],
+        "choice": 1,
+        "untyped_num_enum": 20,
+        "typed_list": [1, 2],
+        "branch_obj": {"b": "123"},
+        "extra_count": 7,
+    }
+
+    # Non-finite float must not be silently coerced into a string.
+    with pytest.raises(ValueError):
+        validate_tool_arguments(
+            tool,
+            ToolCall(id="nan_str", name="strict_edges", arguments={"label": float("nan")}),
+        )
+
+    # Deep nested structures hit _restore_optional_nulls / _accepts_null depth guards without RecursionError.
+    from openprogram.models.providers.schema.validation import _accepts_null, _restore_optional_nulls
+
+    deep_val: dict = {}
+    deep_schema: dict = {"type": "object", "properties": {}, "additionalProperties": False}
+    deep_wire: dict = {"type": "object", "properties": {}, "additionalProperties": False}
+    cur_v, cur_s, cur_w = deep_val, deep_schema, deep_wire
+    for _ in range(45):
+        nxt_v: dict = {}
+        nxt_s: dict = {"type": "object", "properties": {}, "additionalProperties": False}
+        nxt_w: dict = {"type": "object", "properties": {}, "additionalProperties": False}
+        cur_v["k"] = nxt_v
+        cur_s["properties"]["k"] = nxt_s
+        cur_s["required"] = ["k"]
+        cur_w["properties"]["k"] = nxt_w
+        cur_w["required"] = ["k"]
+        cur_v, cur_s, cur_w = nxt_v, nxt_s, nxt_w
+    restored = _restore_optional_nulls(deep_val, deep_schema, deep_wire, None)
+    assert isinstance(restored, dict)
+
+    nested_anyof: dict = {"type": "string"}
+    for _ in range(45):
+        nested_anyof = {"anyOf": [nested_anyof, {"type": "null"}]}
+    assert _accepts_null(nested_anyof, None) is None

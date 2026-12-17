@@ -13,6 +13,7 @@ import { ChevronRight } from "lucide-react";
 import { isPermanent, retryDelay } from "@/lib/abilities/kept-read";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
 import { formatDuration } from "@/lib/recording/recording-store";
 import stripStyles from "../composer/attach/strip/attachment-strip.module.css";
@@ -159,31 +160,32 @@ export function RecordingCard({ info }: { info: RecordingInfo }) {
         </span>
         <ChevronRight className={`${styles.chevron} ${open ? styles.chevronOpen : ""} size-4`} aria-hidden="true" />
       </button>
-      {open && steps === "gone" ? (
-        <div className={styles.note}>
-          {text("The recording is no longer on this computer.", "这台电脑上已经没有这个录制了。")}
-        </div>
-      ) : null}
-      {open && rows ? (
-        <ol className={styles.steps}>
-          {rows.map((row, index) => (
-            <li key={index} className={styles.step}>
-              <span className={styles.time}>{clock(row.t)}</span>
-              <span className={row.type === "say" ? styles.said : undefined}>{row.text}</span>
-              {row.image ? (
-                <button
-                  type="button"
-                  className={styles.thumbButton}
-                  aria-label={text("Show screenshot", "查看截图")}
-                  onClick={() => setViewing(row.image)}
-                >
-                  <img src={image(row.image)} alt="" loading="lazy" />
-                </button>
-              ) : <span />}
-            </li>
-          ))}
-        </ol>
-      ) : null}
+      <MotionDrawer open={open && (steps === "gone" || Boolean(rows))}>
+        {steps === "gone" ? (
+          <div className={styles.note}>
+            {text("The recording is no longer on this computer.", "这台电脑上已经没有这个录制了。")}
+          </div>
+        ) : rows ? (
+          <ol className={styles.steps}>
+            {rows.map((row, index) => (
+              <li key={index} className={styles.step}>
+                <span className={styles.time}>{clock(row.t)}</span>
+                <span className={row.type === "say" ? styles.said : undefined}>{row.text}</span>
+                {row.image ? (
+                  <button
+                    type="button"
+                    className={styles.thumbButton}
+                    aria-label={text("Show screenshot", "查看截图")}
+                    onClick={() => setViewing(row.image)}
+                  >
+                    <img src={image(row.image)} alt="" loading="lazy" />
+                  </button>
+                ) : <span />}
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </MotionDrawer>
       {viewing ? (
         <Dialog open onOpenChange={(next) => { if (!next) setViewing(null); }}>
           <DialogContent className={styles.viewer}>

@@ -20,8 +20,9 @@ const { adoptableSeed } = require("./seed");
 const { createShellWindows, stopWorker } = require("./recovery");
 const { createFullUpdate } = require("./full-update");
 
-const START_TIMEOUT_MS = 30_000;
+const START_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 45_000;
 const RELAUNCH_POLL_MS = 1000;
+const RELAUNCH_LOCK_WAIT_MS = 5_000;
 
 /** Whether Shift is held right now. A failure to tell means no. */
 function shiftHeld(platform = process.platform, run = spawnSync, { seedDirectory, existsSync = fs.existsSync } = {}) {
@@ -80,11 +81,25 @@ function runDesktopTrial(app, entry) {
       win.on?.("show", () => win.hide?.());
     }
   });
+  const resultPath = process.env.OPENPROGRAM_TRIAL_DESKTOP_RESULT;
+  const trialLines = [];
+  const recordTrialLine = (line) => {
+    trialLines.push(String(line));
+    if (!resultPath) return;
+    try {
+      fs.mkdirSync(path.dirname(resultPath), { recursive: true });
+      fs.writeFileSync(resultPath, `${trialLines.join("\n")}\n`, "utf8");
+    } catch {
+      // Best-effort handshake file for detached-stdout platforms (Windows GUI).
+    }
+  };
   const finish = (code, line) => {
+    recordTrialLine(line);
     (code === 0 ? console.log : console.error)(line);
     app.exit(code);
   };
   let main;
+  recordTrialLine("OPENPROGRAM_SHELL_STARTED");
   console.log("OPENPROGRAM_SHELL_STARTED");
   try {
     main = require(entry);
@@ -118,10 +133,48 @@ function restartShell(app, env = process.env, argv = process.argv, { beforeExit 
   } catch {
     /* best effort flush before exit */
   }
-  const options = store.relaunchOptions(env, argv);
+  const options = store.relaunchOptions(env, argv, { relaunchPid: process.pid });
+  app.releaseSingleInstanceLock?.();
   if (options) app.relaunch(options);
   else app.relaunch();
   app.exit(0);
+}
+
+function relaunchParentPid(argv = process.argv) {
+  const flag = argv.find((value) => String(value).startsWith("--openprogram-relaunch-pid="));
+  if (!flag) return null;
+  const parsed = Number.parseInt(String(flag).split("=")[1] || "", 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function sleepSync(ms) {
+  if (typeof Atomics?.wait === "function" && typeof SharedArrayBuffer === "function") {
+    try {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      return;
+    } catch {
+      // Fall back when SharedArrayBuffer is disabled.
+    }
+  }
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* brief busy wait fallback */ }
+}
+
+function acquireSingleInstanceLock(
+  app,
+  argv = process.argv,
+  { waitMs = RELAUNCH_LOCK_WAIT_MS, pollMs = 50, isAlive = store.processAlive, wait = sleepSync } = {},
+) {
+  if (app.requestSingleInstanceLock()) return true;
+  const parentPid = relaunchParentPid(argv);
+  if (!parentPid) return false;
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    wait(pollMs);
+    if (app.requestSingleInstanceLock()) return true;
+    if (!isAlive(parentPid)) break;
+  }
+  return app.requestSingleInstanceLock();
 }
 
 /** Linux shows a window's icon from the window itself, not from the App bundle. */
@@ -204,6 +257,7 @@ async function offerMoveToApplications({ app, dialog }, {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.rmSync(target, { recursive: true, force: true });
     copyBundle(bundle, target);
+    app.releaseSingleInstanceLock?.();
     app.relaunch({ execPath: path.join(target, path.relative(bundle, executable)), args: process.argv.slice(1) });
     app.exit(0);
     return new Promise(() => {});
@@ -270,7 +324,7 @@ function runShell(
     switchingInProgress: () => store.switchingInProgress(root),
     recoveryDue: (unreachableMs) => store.recoveryDue(root, unreachableMs),
     stopWorker: () => stopWorker(root, platform),
-    relaunchOptions: () => store.relaunchOptions(),
+    relaunchOptions: () => store.relaunchOptions(process.env, process.argv, { relaunchPid: process.pid }),
   };
 
   if (choice.mode === "developer") {
@@ -293,7 +347,7 @@ function runShell(
     return reason === "setup" ? shellWindows.firstRun() : shellWindows.openRecovery(reason);
   });
 
-  if (!app.requestSingleInstanceLock()) {
+  if (!acquireSingleInstanceLock(app)) {
     app.quit();
     return choice;
   }
@@ -330,6 +384,11 @@ function runShell(
   }
   const desktop = store.chooseDesktop(root, pointer, compat, shellVersion);
   if (!desktop) {
+    try {
+      fs.rmSync(path.join(root, "shell", "activate"), { force: true });
+    } catch {
+      // Best-effort cleanup of stale shell activation marker.
+    }
     store.appendRecoveryLog(root, `no main process can be loaded for ${pointer.version}`);
     void showOnly("failed");
     return { ...choice, phase: "failed" };
@@ -369,7 +428,11 @@ function runShell(
   ).then(
     () => store.writeHandshake(root, desktop.id, shellVersion),
     (error) => {
-      const loaded = BrowserWindow.getAllWindows().some((win) => !win.webContents.isLoading());
+      const loaded = BrowserWindow.getAllWindows().some((win) => {
+        if (win.isDestroyed?.() || win.webContents?.isLoading?.()) return false;
+        if (typeof win.webContents?.getURL !== "function") return true;
+        return /^https?:\/\//i.test(win.webContents.getURL() || "");
+      });
       if (loaded) store.writeHandshake(root, desktop.id, shellVersion);
       else failed(error);
     },
@@ -382,6 +445,6 @@ if (!globalThis.__OPENPROGRAM_SHELL_TEST__) {
 }
 
 module.exports = {
-  WINDOWS_APP_ID, addArchiveModules, moveOfferNeeded, offerMoveToApplications, restartShell, runShell, shiftHeld,
-  useWindowsAppIdentity,
+  WINDOWS_APP_ID, acquireSingleInstanceLock, addArchiveModules, moveOfferNeeded, offerMoveToApplications,
+  restartShell, runShell, shiftHeld, useWindowsAppIdentity,
 };

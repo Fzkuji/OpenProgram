@@ -13,6 +13,7 @@ not grow without bound across repeated calls.
 """
 
 import asyncio
+import gc
 import threading
 
 import pytest
@@ -433,4 +434,129 @@ def test_closed_loop_entries_never_fill_the_cache(monkeypatch):
     assert client.closed
     assert hc._shared == {}
     assert hc._loop_cleanup_tasks == {}
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_gc_inside_get_shared_async_client_never_deadlocks(monkeypatch):
+    """Deterministic regression for self-deadlock when GC collects an old
+    ``_cleanup_loop`` coroutine during ``get_shared_async_client`` or while
+    ``_shared_lock`` is held on the same thread."""
+    monkeypatch.setattr(hc, "build_async_client", lambda **kw: _FakeAsyncClient(**kw))
+
+    # 1. Create an unreaped closed loop whose _cleanup_loop task forms a
+    #    Task<->Future cycle that stays alive until popped + GC'd.
+    dead_loop = asyncio.new_event_loop()
+    try:
+        dead_loop.run_until_complete(
+            asyncio.sleep(0)
+        )
+
+        async def _seed_dead():
+            return hc.get_shared_async_client("dead-loop", **_SCOPE)
+
+        dead_loop.run_until_complete(_seed_dead())
+    finally:
+        dead_loop.close()
+
+    # 2. On a fresh loop, force GC inside loop.create_task() (when
+    #    _ensure_loop_cleanup spawns the new cleanup task) AND directly
+    #    inside a _shared_lock critical section while an unreachable
+    #    _cleanup_loop coroutine is collected.
+    live_loop = asyncio.new_event_loop()
+    gc_ran = {"in_task_factory": False}
+    default_factory = live_loop.get_task_factory()
+
+    def _gc_task_factory(loop, coro, **kwargs):
+        gc_ran["in_task_factory"] = True
+        gc.collect()
+        if default_factory is not None:
+            return default_factory(loop, coro, **kwargs)
+        return asyncio.Task(coro, loop=loop, **kwargs)
+
+    live_loop.set_task_factory(_gc_task_factory)
+
+    async def _exercise():
+        # Should evict dead_loop (making its Task<->Future cycle unreachable)
+        # and run gc.collect() inside create_task without deadlocking.
+        client = hc.get_shared_async_client("live-loop", **_SCOPE)
+        assert gc_ran["in_task_factory"] is True
+
+        # Also prove collecting an unawaited _cleanup_loop coroutine while the
+        # current thread explicitly holds _shared_lock never deadlocks.
+        coro_loop = asyncio.new_event_loop()
+        coro = hc._cleanup_loop(coro_loop)
+        coro.send(None)
+        coro_loop.close()
+        stale_key = ("coro-gc", "c", "https://example.invalid", None, False, coro_loop)
+        hc._shared[stale_key] = _FakeAsyncClient()
+        try:
+            with hc._shared_lock:
+                del coro
+                gc.collect()
+            # Trigger drain on next lock acquisition / client lookup.
+            hc.get_shared_async_client("live-loop", **_SCOPE)
+            assert stale_key not in hc._shared
+        finally:
+            with hc._shared_lock:
+                hc._shared.pop(stale_key, None)
+                hc._loop_cleanup_tasks.pop(coro_loop, None)
+
+        return client
+
+    try:
+        client = live_loop.run_until_complete(_exercise())
+    finally:
+        hc.shutdown_loop_clients(live_loop)
+        live_loop.close()
+
+    assert client.closed
+    assert hc._shared == {}
+    assert hc._loop_cleanup_tasks == {}
+    assert hc._pending_evict_loops == []
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_same_loop_gc_and_eager_discard_task_leave_live_clients_intact(monkeypatch):
+    """GC of a stale ``_cleanup_loop(live_loop)`` coroutine while ``live_loop``
+    holds ``_shared_lock``, and ``discard_task`` cancellation under
+    ``asyncio.eager_task_factory``, must neither deadlock nor close live clients."""
+    monkeypatch.setattr(hc, "build_async_client", lambda **kw: _FakeAsyncClient(**kw))
+
+    async def _body():
+        live_loop = asyncio.get_running_loop()
+        if hasattr(asyncio, "eager_task_factory"):
+            live_loop.set_task_factory(asyncio.eager_task_factory)
+
+        live_client = hc.get_shared_async_client("live-eager", **_SCOPE)
+        active_task = hc._loop_cleanup_tasks.get(live_loop)
+        assert active_task is not None and not active_task.done()
+
+        # 1. Force GC of a discarded _cleanup_loop(live_loop) coroutine while
+        #    _shared_lock is held on live_loop itself.
+        stale_coro = hc._cleanup_loop(live_loop)
+        stale_coro.send(None)
+        with hc._shared_lock:
+            del stale_coro
+            gc.collect()
+        assert not live_client.closed
+        assert any(k[-1] is live_loop for k in hc._shared)
+        assert hc._loop_cleanup_tasks.get(live_loop) is active_task
+        assert hc._pending_evict_loops == []
+
+        # 2. Trigger _ensure_loop_cleanup while active_task already exists,
+        #    creating & cancelling discard_task under eager stepping.
+        hc._ensure_loop_cleanup(live_loop)
+        await asyncio.sleep(0)
+        assert not live_client.closed
+        assert any(k[-1] is live_loop for k in hc._shared)
+        assert hc._loop_cleanup_tasks.get(live_loop) is active_task
+        return live_client
+
+    live_client = asyncio.run(_body())
+    assert live_client.closed
+    assert hc._shared == {}
+    assert hc._loop_cleanup_tasks == {}
+    assert hc._pending_evict_loops == []
+
+
 

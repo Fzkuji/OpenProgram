@@ -19,11 +19,13 @@ from typing import Any, AsyncGenerator
 
 from ...streams.cancelable_stream import iter_until_cancelled
 from ...shared.google import (
+    build_function_calling_config,
     convert_messages,
     google_search_applies,
     grounding_citations,
     grounding_search_blocks,
 )
+from ...shared.simple_options import apply_on_payload
 from ...shared.validate_modalities import validate_input_modalities
 from ...types import (
     AssistantMessage,
@@ -186,12 +188,23 @@ def _build_config(
         thinking_config = gtypes.ThinkingConfig(thinking_budget=0)
 
     output = opts.response_format
+    tool_config: Any = None
+    if tools and opts.get("tool_choice") is not None:
+        fc_cfg = build_function_calling_config(opts.get("tool_choice"))
+        if fc_cfg is not None:
+            tool_config = gtypes.ToolConfig(
+                function_calling_config=gtypes.FunctionCallingConfig(
+                    mode=fc_cfg["mode"],
+                    allowed_function_names=fc_cfg.get("allowedFunctionNames"),
+                )
+            )
     return gtypes.GenerateContentConfig(
         system_instruction=context.system_prompt or None,
         max_output_tokens=opts.max_tokens or None,
         temperature=opts.temperature,
         stop_sequences=list(opts.stop) if opts.get("stop") else None,
         tools=tools,
+        tool_config=tool_config,
         thinking_config=thinking_config,
         response_mime_type="application/json" if output is not None else None,
         response_json_schema=output.schema if output is not None else None,
@@ -345,6 +358,7 @@ async def _maybe_attach_cached_content(
         "tools": tool_specs,
         "response_mime_type": getattr(config, "response_mime_type", None),
         "response_schema": getattr(config, "response_schema", None),
+        "response_json_schema": getattr(config, "response_json_schema", None),
         "tool_config": getattr(config, "tool_config", None),
     }
     digest_src = json.dumps(
@@ -384,6 +398,7 @@ async def _maybe_attach_cached_content(
         create_cfg = gtypes.CreateCachedContentConfig(
             system_instruction=sys_text or None,
             tools=getattr(config, "tools", None),
+            tool_config=getattr(config, "tool_config", None),
             ttl=f"{ttl_s}s",
         )
         try:
@@ -409,6 +424,7 @@ async def _maybe_attach_cached_content(
     config.cached_content = cache_name
     config.system_instruction = None
     config.tools = None
+    config.tool_config = None
     return config
 
 
@@ -528,8 +544,14 @@ async def stream_simple(
         priority = {"stop": 0, "length": 1, "error": 2}
         return new if priority.get(new, 0) > priority.get(current, 0) else current
 
+    payload: dict[str, Any] = {"model": model.id, "contents": contents, "config": config}
+    if opts.get("on_payload"):
+        payload = await apply_on_payload(opts["on_payload"], payload, model)
+        contents = payload.get("contents", contents)
+        config = payload.get("config", config)
+
     from ...recording.capture import GOOGLE, capture_request
-    capture_request(model, {"model": model.id, "contents": contents, "config": config}, wire=GOOGLE)
+    capture_request(model, payload, wire=GOOGLE)
 
     yield EventStart(type="start", partial=partial)
 
@@ -835,6 +857,9 @@ async def stream_simple(
             if terminal_reason == "stop"
             else [block for block in content_blocks if not isinstance(block, ToolCall)]
         )
+
+        from ...catalog.models import calculate_cost
+        calculate_cost(model, usage_final)
 
         final = AssistantMessage(
             role="assistant",

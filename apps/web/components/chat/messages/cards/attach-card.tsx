@@ -38,6 +38,7 @@ import { useNow } from "@/lib/clock/use-now";
 import { RosterBadge, usageTip } from "@/components/right-sidebar/running/agent-roster";
 import { Badge } from "@/components/ui/badge";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import {
   type AnimatedNavIconHandle,
   ArrowUpRightIcon,
@@ -345,7 +346,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
           <ChevronRight className="attach-card-chevron" size={16} aria-hidden="true" />
         </button>
       </HoverTip>
-      {expanded ? (
+      <MotionDrawer open={expanded}>
         <div className="attach-card-body">
           {preview ? (
             <div
@@ -435,7 +436,7 @@ export function AttachCard({ msg }: { msg: ChatMsg }) {
             </div>
           </div>
         </div>
-      ) : null}
+      </MotionDrawer>
     </div>
   );
 }

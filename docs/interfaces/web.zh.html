@@ -327,8 +327,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">需要或效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">git 部分</th><td>文件夹位于 Git 检出中时：分支和行数。拥挤时缩短名称、隐藏分支，再显示半彩圆点。</td></tr>
-<tr><th scope="row">菜单</th><td>打开 Review，切换或创建分支，移到 worktree；已开始的聊天则作为附加文件夹加入</td></tr>
+<tr><th scope="row">git 部分</th><td>文件夹位于 Git 检出中时：分支，以及这个文件夹的行数。拥挤时缩短名称、隐藏分支，再显示半彩圆点。</td></tr>
+<tr><th scope="row">菜单</th><td>打开 Review，说明文件夹之外改了几个文件，切换或创建分支，移到 worktree；已开始的聊天则作为附加文件夹加入</td></tr>
 <tr><th scope="row"><strong>创建 PR</strong></th><td><code translate="no">gh</code> 已登录，非默认分支。推送并运行 <code translate="no">gh pr create --fill</code>。</td></tr>
 <tr><th scope="row"><strong>让 agent 提交并创建 PR</strong></th><td>有未提交改动时；填入输入框，不发送</td></tr>
 <tr><th scope="row"><strong>查看 PR</strong></th><td>显示 CI 失败、运行中、通过的数量，打开时读取</td></tr>
@@ -398,9 +398,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row">范围</th><td><strong>本轮</strong>、<strong>未暂存</strong>（尚未暂存，包括新文件）、<strong>已暂存</strong>、<strong>分支</strong>，带差异。Git 菜单里的 <strong>N 个未提交文件</strong> 打开未暂存。</td></tr>
+<tr><th scope="row">范围</th><td><strong>本轮</strong>、<strong>未暂存</strong>（尚未暂存，包括新文件）、<strong>已暂存</strong>、<strong>分支</strong>，带差异。Git 菜单里的 <strong>N 个未提交文件</strong> 打开未暂存。两边都只看项目文件夹，不含更大仓库的其他部分。</td></tr>
 <tr><th scope="row">改动块的 <strong>撤销</strong></th><td>内容仍与差异一致时恢复磁盘上这些行；否则刷新差异。可用文件历史撤销。轮次运行时等待。</td></tr>
-<tr><th scope="row"><strong>撤销</strong> 不适用</th><td>项目外、已暂存范围、跨页拆分、文件末尾无换行的块，整个新增或删除的文件</td></tr>
+<tr><th scope="row"><strong>撤销</strong> 不适用</th><td>项目外、已暂存范围、另一台电脑上的文件、跨页拆分的块、整个新增或删除的文件</td></tr>
 <tr><th scope="row"><strong>暂存</strong>、<strong>暂存文件</strong></th><td>在未暂存范围：把这个块或文件加入下一次提交。在已暂存范围显示为 <strong>取消暂存</strong>、<strong>取消暂存文件</strong>。只限本地 Git 项目，SSH 会话里没有。轮次运行时等待。</td></tr>
 <tr><th scope="row">行上的评论按钮</th><td>评论留在所在行下面，带 <strong>编辑</strong> 和 <strong>删除</strong>，在发送前按会话保留。⌘回车保存，Escape 取消。</td></tr>
 <tr><th scope="row">底部条</th><td><strong>N 条评论</strong>：<strong>发送给 agent</strong> 把它们合成一条消息发出（文件、行号、引用的行、评论）；<strong>丢弃</strong> 全部删掉</td></tr>

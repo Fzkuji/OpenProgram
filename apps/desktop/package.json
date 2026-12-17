@@ -1,6 +1,6 @@
 {
   "name": "openprogram-desktop",
-  "version": "1.15.3",
+  "version": "1.15.5",
   "private": true,
   "description": "Electron desktop shell for OpenProgram",
   "author": "FuzzyKuji",
@@ -30,7 +30,7 @@
     "check:tab-transfer-store": "node tests/web-views/check-tab-transfer-store.js && node main/web-views/browsing-history-store.js",
     "check:window-state": "node tests/windows/check-window-state.js",
     "check:tab-detach-placement": "node tests/windows/check-tab-detach-placement.js",
-    "check:window-lifecycle": "node tests/windows/check-window-lifecycle.js",
+    "check:window-lifecycle": "node tests/windows/check-window-lifecycle.js && node tests/windows/check-deep-link.js",
     "check:window-chrome": "node tests/windows/check-window-chrome.js && node tests/windows/check-window-zoom.js && node tests/windows/check-view-layout-focus.js",
     "check:theme-chrome": "node tests/windows/check-theme-chrome.js",
     "check:browser-import": "node tests/web-views/check-browser-profile-import.js",
@@ -63,6 +63,14 @@
   "build": {
     "appId": "ai.openprogram.desktop",
     "productName": "OpenProgram",
+    "protocols": [
+      {
+        "name": "OpenProgram",
+        "schemes": [
+          "openprogram"
+        ]
+      }
+    ],
     "npmRebuild": false,
     "afterPack": "scripts/write-reopen-protocol.cjs",
     "files": [

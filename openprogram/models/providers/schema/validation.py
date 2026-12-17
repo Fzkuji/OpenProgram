@@ -116,6 +116,98 @@ def _matches_declared_type(instance: Any, declared: str | list[str]) -> bool:
     return False
 
 
+def _scalar_equals(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    return type(a) is type(b) and a == b
+
+
+def _matches_branch_shape(
+    instance: Any, branch: dict[str, Any], *, _depth: int = 0,
+) -> bool:
+    """Lightweight structural check to pick the right ``anyOf``/``oneOf`` branch."""
+    if _depth >= _MAX_COERCE_DEPTH or not isinstance(branch, dict):
+        return True
+    if "const" in branch and not _scalar_equals(instance, branch["const"]):
+        return False
+    enum_vals = branch.get("enum")
+    if isinstance(enum_vals, list) and not any(_scalar_equals(instance, ev) for ev in enum_vals):
+        return False
+    btype = branch.get("type")
+    if btype is not None and not _matches_declared_type(instance, btype):
+        return False
+    if isinstance(instance, dict):
+        req = branch.get("required")
+        if isinstance(req, list) and any(r not in instance for r in req):
+            return False
+        props = branch.get("properties")
+        addl = branch.get("additionalProperties")
+        if addl is False and isinstance(props, dict) and any(k not in props for k in instance):
+            return False
+        if isinstance(props, dict):
+            for key, sub in props.items():
+                if key in instance and isinstance(sub, dict):
+                    if not _matches_branch_shape(instance[key], sub, _depth=_depth + 1):
+                        return False
+        if isinstance(addl, dict):
+            for key, val in instance.items():
+                if not (isinstance(props, dict) and key in props):
+                    if not _matches_branch_shape(val, addl, _depth=_depth + 1):
+                        return False
+    elif isinstance(instance, list):
+        items = branch.get("items")
+        if isinstance(items, dict):
+            if any(not _matches_branch_shape(el, items, _depth=_depth + 1) for el in instance):
+                return False
+        elif isinstance(items, list):
+            for idx, item_schema in enumerate(items):
+                if idx < len(instance) and isinstance(item_schema, dict):
+                    if not _matches_branch_shape(instance[idx], item_schema, _depth=_depth + 1):
+                        return False
+    for kw in ("anyOf", "oneOf"):
+        sub_branches = branch.get(kw)
+        if isinstance(sub_branches, list):
+            hits = sum(
+                1 for sub in sub_branches
+                if isinstance(sub, dict) and _matches_branch_shape(instance, sub, _depth=_depth + 1)
+            )
+            if (kw == "anyOf" and hits == 0) or (kw == "oneOf" and hits != 1):
+                return False
+    all_of = branch.get("allOf")
+    if isinstance(all_of, list):
+        for sub in all_of:
+            if isinstance(sub, dict) and not _matches_branch_shape(instance, sub, _depth=_depth + 1):
+                return False
+    return True
+
+
+def _coerce_untyped_enum(instance: Any, enum_vals: list[Any]) -> Any:
+    """Coerce a stringified scalar to match an untyped ``enum`` when possible."""
+    if not isinstance(instance, str):
+        return instance
+    if any(_scalar_equals(instance, ev) for ev in enum_vals):
+        return instance
+    seen_types: list[str] = []
+    for ev in enum_vals:
+        if isinstance(ev, bool):
+            t = "boolean"
+        elif isinstance(ev, int):
+            t = "integer"
+        elif isinstance(ev, float):
+            t = "number"
+        else:
+            continue
+        if t not in seen_types:
+            seen_types.append(t)
+    for t in seen_types:
+        candidate = _coerce_types(instance, {"type": t})
+        if _matches_schema_type(candidate, t) and any(_scalar_equals(candidate, ev) for ev in enum_vals):
+            return candidate
+    return instance
+
+
 def _coerce_union_branches(
     instance: Any, branches: list[Any], *, _depth: int = 0,
 ) -> tuple[bool, Any]:
@@ -123,20 +215,84 @@ def _coerce_union_branches(
     if _depth >= _MAX_COERCE_DEPTH:
         return False, instance
     dict_branches = [b for b in branches if isinstance(b, dict)]
+    # Pass 1: exact shape match without altering already-valid values.
     for branch in dict_branches:
-        btype = branch.get("type")
-        if btype is not None and _matches_declared_type(instance, btype):
+        if _matches_branch_shape(instance, branch, _depth=_depth + 1):
             if isinstance(instance, (list, dict)):
                 return True, _coerce_types(instance, branch, _depth=_depth + 1)
             return True, instance
+    # Pass 2: matching container type whose children coerce into a valid branch shape.
+    if isinstance(instance, (list, dict)):
+        for branch in dict_branches:
+            btype = branch.get("type")
+            if btype is not None and _matches_declared_type(instance, btype):
+                candidate = _coerce_types(instance, branch, _depth=_depth + 1)
+                if _matches_branch_shape(candidate, branch, _depth=_depth + 1):
+                    return True, candidate
+    # Pass 3: coerce across non-null branches (scalars, double-encoded JSON, untyped enums, nested unions).
     for branch in dict_branches:
-        btype = branch.get("type")
-        if btype is None or btype == "null":
+        if branch.get("type") == "null":
             continue
         candidate = _coerce_types(instance, branch, _depth=_depth + 1)
-        if _matches_declared_type(candidate, btype):
+        if _matches_branch_shape(candidate, branch, _depth=_depth + 1):
             return True, candidate
+    # Pass 4: fallback container coercion (preferring closed-object key matches).
+    if isinstance(instance, (list, dict)):
+        matching = [
+            b for b in dict_branches
+            if b.get("type") is not None and _matches_declared_type(instance, b["type"])
+        ]
+        if isinstance(instance, dict):
+            for branch in matching:
+                props = branch.get("properties")
+                if (branch.get("additionalProperties") is False and isinstance(props, dict)
+                        and any(k not in props for k in instance)):
+                    continue
+                return True, _coerce_types(instance, branch, _depth=_depth + 1)
+        if matching:
+            return True, _coerce_types(instance, matching[0], _depth=_depth + 1)
     return False, instance
+
+
+def _coerce_array_items(instance: list[Any], schema: dict[str, Any], *, _depth: int) -> list[Any]:
+    items_schema = schema.get("items")
+    if isinstance(items_schema, list):
+        return [
+            _coerce_types(
+                item,
+                items_schema[idx] if idx < len(items_schema) else {},
+                _depth=_depth + 1,
+            )
+            for idx, item in enumerate(instance)
+        ]
+    if items_schema:
+        return [_coerce_types(item, items_schema, _depth=_depth + 1) for item in instance]
+    return instance
+
+
+def _coerce_object_fields(instance: dict[str, Any], schema: dict[str, Any], *, _depth: int) -> dict[str, Any]:
+    properties = schema.get("properties")
+    props_dict = properties if isinstance(properties, dict) else {}
+    addl = schema.get("additionalProperties")
+    result = {}
+    for key, value in instance.items():
+        if key in props_dict:
+            result[key] = _coerce_types(value, props_dict[key], _depth=_depth + 1)
+        elif isinstance(addl, dict):
+            result[key] = _coerce_types(value, addl, _depth=_depth + 1)
+        else:
+            result[key] = value
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list):
+        for sub in all_of:
+            if isinstance(sub, dict) and (
+                "if" not in sub
+                or (isinstance(sub["if"], dict) and _matches_branch_shape(result, sub["if"], _depth=_depth + 1))
+            ):
+                target = sub.get("then") if "if" in sub else sub
+                if isinstance(target, dict):
+                    result = _coerce_types(result, target, _depth=_depth + 1)
+    return result
 
 
 def _coerce_types(instance: Any, schema: dict[str, Any], *, _depth: int = 0) -> Any:
@@ -180,6 +336,24 @@ def _coerce_types(instance: Any, schema: dict[str, Any], *, _depth: int = 0) -> 
                 handled, coerced = _coerce_union_branches(instance, branches, _depth=_depth + 1)
                 if handled:
                     return coerced
+        enum_vals = schema.get("enum")
+        if isinstance(enum_vals, list):
+            return _coerce_untyped_enum(instance, enum_vals)
+        if isinstance(instance, dict) and (
+            isinstance(schema.get("properties"), dict)
+            or isinstance(schema.get("additionalProperties"), dict)
+            or isinstance(schema.get("allOf"), list)
+        ):
+            return _coerce_object_fields(instance, schema, _depth=_depth)
+        if isinstance(instance, list) and "items" in schema:
+            return _coerce_array_items(instance, schema, _depth=_depth)
+        all_of = schema.get("allOf")
+        if isinstance(all_of, list):
+            current = instance
+            for sub in all_of:
+                if isinstance(sub, dict):
+                    current = _coerce_types(current, sub, _depth=_depth + 1)
+            return current
         return instance
 
     if schema_type == "integer":
@@ -199,6 +373,8 @@ def _coerce_types(instance: Any, schema: dict[str, Any], *, _depth: int = 0) -> 
             except (ValueError, TypeError):
                 pass
     elif schema_type == "string":
+        if isinstance(instance, float) and not math.isfinite(instance):
+            return instance
         if isinstance(instance, (int, float, bool)):
             return str(instance)
     elif schema_type == "boolean":
@@ -223,18 +399,7 @@ def _coerce_types(instance: Any, schema: dict[str, Any], *, _depth: int = 0) -> 
                 except (ValueError, TypeError, RecursionError):
                     pass
         if isinstance(instance, list):
-            items_schema = schema.get("items")
-            if isinstance(items_schema, list):
-                return [
-                    _coerce_types(
-                        item,
-                        items_schema[idx] if idx < len(items_schema) else {},
-                        _depth=_depth + 1,
-                    )
-                    for idx, item in enumerate(instance)
-                ]
-            if items_schema:
-                return [_coerce_types(item, items_schema, _depth=_depth + 1) for item in instance]
+            return _coerce_array_items(instance, schema, _depth=_depth)
     elif schema_type == "object":
         if isinstance(instance, str):
             stripped = instance.strip()
@@ -250,23 +415,14 @@ def _coerce_types(instance: Any, schema: dict[str, Any], *, _depth: int = 0) -> 
                 except (ValueError, TypeError, RecursionError):
                     pass
         if isinstance(instance, dict):
-            properties = schema.get("properties")
-            props_dict = properties if isinstance(properties, dict) else {}
-            addl = schema.get("additionalProperties")
-            result = {}
-            for key, value in instance.items():
-                if key in props_dict:
-                    result[key] = _coerce_types(value, props_dict[key], _depth=_depth + 1)
-                elif isinstance(addl, dict):
-                    result[key] = _coerce_types(value, addl, _depth=_depth + 1)
-                else:
-                    result[key] = value
-            return result
+            return _coerce_object_fields(instance, schema, _depth=_depth)
 
     return instance
 
 
-def _accepts_null(schema: Any, validator: Any) -> bool | None:
+def _accepts_null(schema: Any, validator: Any, *, _depth: int = 0) -> bool | None:
+    if _depth >= _MAX_COERCE_DEPTH:
+        return None
     if validator is not None:
         try:
             return validator.evolve(schema=schema).is_valid(None)
@@ -290,7 +446,7 @@ def _accepts_null(schema: Any, validator: Any) -> bool | None:
         return None
     for keyword in ("allOf", "anyOf", "oneOf"):
         if keyword in schema:
-            matches = [_accepts_null(branch, None) for branch in schema[keyword]]
+            matches = [_accepts_null(branch, None, _depth=_depth + 1) for branch in schema[keyword]]
             if None in matches:
                 return None
             if keyword == "allOf" and not all(matches):
@@ -302,10 +458,29 @@ def _accepts_null(schema: Any, validator: Any) -> bool | None:
     return True
 
 
-def _restore_optional_nulls(value: Any, schema: Any, wire: Any, validator: Any) -> Any:
+def _unwrap_strict_anyof(value: Any, schema: dict[str, Any], wire: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap ``strict.py``'s nullable ``anyOf`` wrapper when ``schema`` is not a union."""
+    if "anyOf" in schema or "oneOf" in schema or not isinstance(wire.get("anyOf"), list):
+        return wire
+    want_type = "object" if isinstance(value, dict) else ("array" if isinstance(value, list) else None)
+    if want_type is None:
+        return wire
+    for branch in wire["anyOf"]:
+        if not isinstance(branch, dict):
+            continue
+        bt = branch.get("type")
+        if bt == want_type or (isinstance(bt, list) and want_type in bt):
+            return branch
+    return wire
+
+
+def _restore_optional_nulls(
+    value: Any, schema: Any, wire: Any, validator: Any, *, _depth: int = 0,
+) -> Any:
     """Decode strict-added nulls while leaving canonical validation in charge."""
-    if not isinstance(schema, dict) or not isinstance(wire, dict):
+    if _depth >= _MAX_COERCE_DEPTH or not isinstance(schema, dict) or not isinstance(wire, dict):
         return value
+    wire = _unwrap_strict_anyof(value, schema, wire)
     if isinstance(value, list):
         items, wire_items = schema.get("items", {}), wire.get("items", {})
         result = [
@@ -314,6 +489,7 @@ def _restore_optional_nulls(value: Any, schema: Any, wire: Any, validator: Any) 
                 items[index] if isinstance(items, list) and index < len(items) else items,
                 wire_items[index] if isinstance(wire_items, list) and index < len(wire_items) else wire_items,
                 validator,
+                _depth=_depth + 1,
             ) for index, item in enumerate(value)
         ]
     elif not isinstance(value, dict):
@@ -326,24 +502,38 @@ def _restore_optional_nulls(value: Any, schema: Any, wire: Any, validator: Any) 
                 continue
             wire_prop = wire_properties[name]
             if (result[name] is None and name not in schema.get("required", [])
-                    and _accepts_null(prop, validator) is False
-                    and _accepts_null(wire_prop, validator) is True):
+                    and _accepts_null(prop, validator, _depth=_depth + 1) is False
+                    and _accepts_null(wire_prop, validator, _depth=_depth + 1) is True):
                 result.pop(name)
             else:
-                result[name] = _restore_optional_nulls(result[name], prop, wire_prop, validator)
+                result[name] = _restore_optional_nulls(
+                    result[name], prop, wire_prop, validator, _depth=_depth + 1,
+                )
     for branch in schema.get("allOf", []):
         # Strict drops allOf; only properties retained in its wire schema can
         # be decoded. The original conditional constraints still validate.
-        result = _restore_optional_nulls(result, branch, wire, validator)
-    if validator is not None:
-        for keyword in ("anyOf", "oneOf"):
-            for index, branch in enumerate(schema.get(keyword, [])):
-                wire_branches = wire.get(keyword, [])
-                if index >= len(wire_branches):
-                    continue
-                candidate = _restore_optional_nulls(result, branch, wire_branches[index], validator)
-                if validator.evolve(schema=schema).is_valid(candidate):
+        result = _restore_optional_nulls(result, branch, wire, validator, _depth=_depth + 1)
+    for keyword in ("anyOf", "oneOf"):
+        branches = schema.get(keyword, [])
+        wire_branches = wire.get(keyword, [])
+        if not isinstance(branches, list) or not isinstance(wire_branches, list):
+            continue
+        non_null = [
+            idx for idx, b in enumerate(branches)
+            if idx < len(wire_branches) and not (isinstance(b, dict) and b.get("type") == "null")
+        ]
+        if validator is not None:
+            for index in non_null:
+                candidate = _restore_optional_nulls(
+                    result, branches[index], wire_branches[index], validator, _depth=_depth + 1,
+                )
+                if len(non_null) == 1 or validator.evolve(schema=schema).is_valid(candidate):
                     return candidate
+        elif len(non_null) == 1 and isinstance(result, (dict, list)):
+            index = non_null[0]
+            return _restore_optional_nulls(
+                result, branches[index], wire_branches[index], validator, _depth=_depth + 1,
+            )
     return result
 
 

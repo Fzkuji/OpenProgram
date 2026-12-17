@@ -145,14 +145,18 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   const readSnapshot = () => sid
     ? readContextBreakdownCache(sid, headId ?? null)
     : readDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
-  const [cached, setCached] = useState(readSnapshot);
+  const [, setCacheTick] = useState(0);
+  const cached = readSnapshot();
+  const cachedRef = useRef(cached);
+  cachedRef.current = cached;
   useEffect(() => {
-    const sync = () => setCached(readSnapshot());
-    sync();
+    if (!Object.is(cachedRef.current, readSnapshot())) {
+      setCacheTick((t) => t + 1);
+    }
     if (!sid && (fallbackProvider || fallbackModel)) {
       warmDraftContextBreakdown(fallbackProvider, fallbackModel, draftProjectId);
     }
-    return subscribeContextBreakdownCache(sync);
+    return subscribeContextBreakdownCache(() => setCacheTick((t) => t + 1));
     // readSnapshot reads only these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid, headId, fallbackProvider, fallbackModel, draftProjectId]);

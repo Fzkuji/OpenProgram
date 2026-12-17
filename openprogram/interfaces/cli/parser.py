@@ -235,6 +235,13 @@ def _add_maintenance_commands(sub):
              "sign-ins expire")
     p_dev_auth_url.add_argument("-s", "--session", default=None,
         help="Include ?open_session=<id> so opening the link jumps straight to the session")
+    p_dev_live = dev_sub.add_parser("live",
+        help="Hot-reload Web UI edits on the development instance without restarting or rebuilding")
+    p_dev_live.add_argument("live_action", nargs="?", choices=("start", "stop", "status"), default="start",
+        help="Start, stop, or inspect the live HMR frontend proxy (default: start)")
+    p_dev_live.add_argument("--port", type=int, default=18201,
+        help="Local port for the managed Next.js dev server (default: 18201)")
+    p_dev_live.add_argument("--json", action="store_true", help="Emit JSON")
     p_versions = sub.add_parser("versions",
         help="List the versions this install keeps, or go back to one; runs outside every version")
     versions_sub = p_versions.add_subparsers(dest="versions_verb", metavar="verb", required=True)

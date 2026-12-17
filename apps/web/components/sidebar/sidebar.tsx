@@ -22,6 +22,7 @@
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useState, useRef } from "react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import {
   type AnimatedNavIconHandle,
   PanelLeftCloseIcon,
@@ -558,7 +559,9 @@ function SidebarSection({
         onToggle={onToggle}
         actions={headerActions}
       />
-      {!collapsed && children}
+      <MotionDrawer open={!collapsed} slidePx={6} scaleFrom={0.99}>
+        {children}
+      </MotionDrawer>
     </div>
   );
 }

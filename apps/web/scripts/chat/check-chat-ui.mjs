@@ -120,21 +120,19 @@ for (const [kind, light, dark] of [
 for (const tone of ["shell", "edit", "read", "search", "web", "agent", "memory", "plan", "media", "system", "function"]) {
   assert.match(chatCss, new RegExp(`\\.tl-step-icon\\.t-${tone}\\s*\\{[^}]*--tone:`), `tool tone ${tone} needs a tile colour`);
 }
-assert.match(chatCss, /\.tl-step-icon\.is-running::after\s*\{[^}]*conic-gradient[^}]*animation:\s*tlOrbit/s);
+assert.match(chatCss, /\.tl-step-orbit::before\s*\{[^}]*conic-gradient[^}]*animation:\s*tlOrbit/s);
 assert.match(chatCss, /\.tl\s*\{[^}]*--timeline-line:\s*light-dark\(rgba\(36, 36, 32, 0\.22\),\s*rgba\(226, 225, 218, 0\.28\)\);/s);
 assert.doesNotMatch(chatCss, /var\(--timeline-fill\)/, "expandable markers must not fall back to a neutral grey fill");
 for (const [, selectors] of rules(chatCss).filter(([, selectors]) => selectors.includes(".tl-step-icon"))) {
   assert.equal(selectors.split(",").some((selector) => selector.includes(":hover")), false, "timeline tiles have no hover ring");
 }
 
-// ── Timeline motion: details open from a clipped zero-height state on the
-// shared curves, and honour reduced motion.
-assert.match(
-  chatCss.match(/\.tl-step > \.tl-collapse\s*\{([^}]*)\}/)?.[1] ?? "",
-  /opacity:\s*0;[^}]*transform:\s*translateY\(-3px\);[^}]*pointer-events:\s*none;[^}]*grid-template-rows var\(--motion-slow\) cubic-bezier\(0\.2,\s*0\.7,\s*0\.2,\s*1\)[\s\S]*opacity var\(--motion-medium\) var\(--ease-standard\)/s,
-);
-assert.match(chatCss, /\.tl-step > \.tl-collapse\.is-open\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*translateY\(0\);[^}]*pointer-events:\s*auto/s);
-assert.match(chatCss, /\.tl-collapse\s*\{[^}]*transition:\s*grid-template-rows var\(--motion-medium\) var\(--ease-standard\)/s);
+// ── Timeline motion: details open through the shared dual-track WAAPI
+// disclosure primitive (components/ui/disclosure-motion.tsx), and honour
+// reduced motion.
+assert.match(baseCss, /--ease-disclosure:\s*cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/);
+assert.match(baseCss, /\.op-motion-drawer\s*\{[^}]*overflow:\s*hidden/s);
+assert.match(baseCss, /\.op-motion-drawer-inner\s*\{[^}]*transform-origin:\s*top center/s);
 assert.match(baseCss, /@media \(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?transition-duration:\s*0\.01ms !important;/);
 
 // ── Row actions fade in with the row highlight; pointer focus does not pin

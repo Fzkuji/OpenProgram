@@ -8,6 +8,7 @@ Applies to EVERY tool, not just agent.
 """
 from __future__ import annotations
 
+from typing import Annotated, NotRequired, Required, TypedDict
 
 from openprogram.runtime.agent.tool_schema import (
     _build_parameters_schema,
@@ -15,6 +16,15 @@ from openprogram.runtime.agent.tool_schema import (
     _widen_optionals_to_null,
     _close_objects,
 )
+
+_NotRequiredInt = NotRequired[int]
+_AnnotatedStr = Annotated[str, "meta"]
+
+
+class _TypedEdgeItem(TypedDict):
+    id: Required[str]
+    count: NotRequired[int]
+    tag: Annotated[str, "meta"]
 
 
 def _type_of(schema_prop):
@@ -28,8 +38,9 @@ def _accepts_null(schema_prop) -> bool:
     if isinstance(t, list):
         return "null" in t
     if t is None:
-        if "oneOf" in schema_prop:
-            return any(v.get("type") == "null" for v in schema_prop["oneOf"])
+        for union_key in ("oneOf", "anyOf"):
+            if union_key in schema_prop:
+                return any(v.get("type") == "null" for v in schema_prop[union_key])
         if "enum" in schema_prop:
             return None in schema_prop["enum"]
         return True  # free-form
@@ -183,3 +194,103 @@ def test_gemini_folds_a_nullable_union_back_into_its_schema():
     from openprogram.models.providers.schema.dialects import gemini_openapi
     out = gemini_openapi(_allow_null({"type": "object", "properties": {"x": {"type": "number"}}}))
     assert out == {"type": "object", "properties": {"x": {"type": "number"}}, "nullable": True}
+
+    enum_out = gemini_openapi(
+        _allow_null({"type": "string", "enum": ["self", "global"], "description": "scope"})
+    )
+    assert enum_out == {
+        "type": "string",
+        "enum": ["self", "global"],
+        "nullable": True,
+        "description": "scope",
+    }
+
+
+def test_allow_null_widens_enums_via_typed_any_of():
+    from jsonschema import Draft7Validator
+
+    typed = _allow_null({"type": "string", "enum": ["self", "global"], "description": "mem"})
+    assert typed == {
+        "anyOf": [
+            {"type": "string", "enum": ["self", "global"]},
+            {"type": "null"},
+        ],
+        "description": "mem",
+    }
+    assert _allow_null(typed) == typed
+
+    bare = _allow_null({"enum": ["incoming", "outgoing"]})
+    assert bare == {
+        "anyOf": [
+            {"type": "string", "enum": ["incoming", "outgoing"]},
+            {"type": "null"},
+        ],
+    }
+
+    legacy_list = _allow_null({"type": ["string", "null"], "enum": ["self", "global"]})
+    assert legacy_list == {
+        "anyOf": [
+            {"type": "string", "enum": ["self", "global"]},
+            {"type": "null"},
+        ],
+    }
+
+    validator = Draft7Validator(typed)
+    assert validator.is_valid(None)
+    assert validator.is_valid("self")
+    assert not validator.is_valid("other")
+
+
+def test_tool_schema_tuples_typeddict_wrappers_and_partial_annotations():
+    from openprogram.runtime.agent.tool_schema import (
+        _is_data_type,
+        _python_type_to_json_schema,
+    )
+
+    item_schema = _python_type_to_json_schema(_TypedEdgeItem)
+    assert item_schema == {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "count": {"type": "integer"},
+            "tag": {"type": "string"},
+        },
+        "additionalProperties": False,
+        "required": ["id", "tag"],
+    }
+    assert _is_data_type(_NotRequiredInt) is True
+    assert _is_data_type(_AnnotatedStr) is True
+    assert _is_data_type("None | str") is True
+    assert _is_data_type("Optional[int]") is True
+
+    assert _python_type_to_json_schema(tuple[str, int]) == {
+        "type": "array",
+        "items": [{"type": "string"}, {"type": "integer"}],
+    }
+    assert _python_type_to_json_schema(tuple[int, ...]) == {
+        "type": "array",
+        "items": {"type": "integer"},
+    }
+    assert _python_type_to_json_schema(tuple[()]) == {"type": "array"}
+
+    # _allow_null converts pre-nullable declared objects and arrays of nullable objects to anyOf.
+    pre_obj = _allow_null({"type": ["object", "null"], "properties": {"x": {"type": "string"}}, "title": "Opt"})
+    assert pre_obj == {
+        "anyOf": [{"type": "object", "properties": {"x": {"type": "string"}}}, {"type": "null"}],
+        "title": "Opt",
+    }
+    arr_nullable_obj = _allow_null({
+        "type": "array",
+        "items": {"anyOf": [{"type": "object", "properties": {"x": {"type": "number"}}}, {"type": "null"}]},
+    })
+    assert "anyOf" in arr_nullable_obj and {"type": "null"} in arr_nullable_obj["anyOf"]
+
+    # One unresolvable local annotation must not wipe out resolved hints on sibling params.
+    class _LocalOnly:
+        pass
+
+    def mixed(resolved: int, unresolvable: "_LocalOnly"):  # type: ignore[name-defined]  # noqa: F821
+        return resolved, unresolvable
+
+    built = _build_parameters_schema(mixed)
+    assert built["properties"]["resolved"] == {"type": "integer"}

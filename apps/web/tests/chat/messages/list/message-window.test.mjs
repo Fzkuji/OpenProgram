@@ -385,6 +385,7 @@ test("the compaction summary is closed until its toggle opens it, then shows in 
     assert.equal(toggle.textContent, "Hide summary");
     assert.equal($(".compaction-card-more"), null);
     await view.act(() => toggle.click());
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
     assert.equal($(".compaction-card-md"), null);
     assert.equal(toggle.textContent, "Show summary");
   } finally { await view.unmount(); }
@@ -416,6 +417,27 @@ test("a system event is a centred divider with no timestamp column", async () =>
     assert.match(divider.querySelector(".system-event-text").textContent, /^Context compaction failed/);
     assert.equal(divider.querySelectorAll(".system-event-rule").length, 2);
     assert.equal(divider.querySelector(".message-actions-footer"), null);
+  } finally { await view.unmount(); }
+});
+
+test("a compaction failure splits its headline and expands error details on click", async () => {
+  const { createElement, render, MessageList, useSessionStore } = await transcript;
+  seedTranscript(useSessionStore, [
+    { id: "u1", role: "user", content: "first question", timestamp: T },
+    { id: "ev_err", role: "system", rowKind: "system_event", kind: "compaction",
+      content: "Context compaction failed: rate limit exceeded", status: "error", timestamp: T },
+  ]);
+  const view = await render(createElement(MessageList));
+  try {
+    const divider = view.container.querySelector('.message.system-event[data-msg-id="ev_err"]');
+    assert.equal(divider.getAttribute("data-tone"), "error");
+    assert.equal(divider.querySelector(".system-event-text").textContent, "Context compaction failed");
+    assert.equal(divider.querySelector(".compaction-error-detail"), null);
+    const toggle = divider.querySelector("button.system-event-toggle");
+    assert.equal(toggle.textContent, "Details");
+    await view.act(() => toggle.click());
+    assert.equal(divider.querySelector(".compaction-error-detail").textContent, "rate limit exceeded");
+    assert.equal(toggle.textContent, "Hide details");
   } finally { await view.unmount(); }
 });
 

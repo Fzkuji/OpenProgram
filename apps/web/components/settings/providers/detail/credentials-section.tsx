@@ -21,6 +21,7 @@
  * again when the earliest hold ends.
  */
 import { lazy, Suspense } from "react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DndContext, KeyboardCode, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
@@ -489,7 +490,9 @@ export function CredentialsSection({
         <Button variant="ghost" size="sm" aria-expanded={accountsOpen} onClick={() => setAccountsOpen(!accountsOpen)}>
           {text("Advanced · Agent accounts", "高级 · 智能体账号")}
         </Button>
-        {accountsOpen && <Suspense fallback={null}><AccountEditor provider={provider.id} rows={rows} /></Suspense>}
+        <MotionDrawer open={accountsOpen}>
+          <Suspense fallback={null}><AccountEditor provider={provider.id} rows={rows} /></Suspense>
+        </MotionDrawer>
       </div>}
       {rows.length > 1 && !signIns ? (
         <p className="px-0.5 text-fs-xs text-text-muted">{text("Drag a row, or use Move up / Move down, to change the order.", "拖动一行，或用“上移 / 下移”调整顺序。")}</p>

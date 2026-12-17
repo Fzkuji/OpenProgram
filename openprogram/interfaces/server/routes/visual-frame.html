@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style id="op-theme"></style>
-<style>
+<style id="op-fragment-style">
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;background:transparent}
 body{color:var(--text-primary);font-family:var(--font-sans);font-size:14px;line-height:1.6;overflow:hidden;-webkit-font-smoothing:antialiased}
@@ -42,7 +42,9 @@ td{border-bottom:1px solid var(--border);padding:6px 8px}
   let lastHeight = -1;
 
   function reportSize() {
-    const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    const docH = document.documentElement.getBoundingClientRect().height;
+    const bodyH = document.body ? document.body.scrollHeight : 0;
+    const height = Math.ceil(Math.max(docH, bodyH));
     if (height !== lastHeight) {
       lastHeight = height;
       post({ type: "size", height });
@@ -80,24 +82,68 @@ td{border-bottom:1px solid var(--border);padding:6px 8px}
     document.documentElement.style.colorScheme = scheme === "dark" ? "dark" : "light";
   }
 
-  // Scripts inserted with innerHTML do not run: each is recreated in
-  // order, and one that loads a file is waited for before the next.
+  // Scripts inserted with innerHTML or DOMParser do not run: recreate each
+  // in document order, and wait for external scripts before continuing.
+  async function execScript(old, parent) {
+    const script = document.createElement("script");
+    for (const attr of Array.from(old.attributes)) script.setAttribute(attr.name, attr.value);
+    script.textContent = old.textContent;
+    const loaded = script.src && script.type !== "module"
+      ? new Promise((resolve) => { script.onload = script.onerror = resolve; })
+      : null;
+    if (parent) {
+      parent.appendChild(script);
+    } else {
+      old.replaceWith(script);
+    }
+    if (loaded) await loaded;
+  }
+
   async function runScripts(root) {
     for (const old of Array.from(root.querySelectorAll("script"))) {
-      const script = document.createElement("script");
-      for (const attr of Array.from(old.attributes)) script.setAttribute(attr.name, attr.value);
-      script.textContent = old.textContent;
-      const loaded = script.src && script.type !== "module"
-        ? new Promise((resolve) => { script.onload = script.onerror = resolve; })
-        : null;
-      old.replaceWith(script);
-      if (loaded) await loaded;
+      await execScript(old, null);
+    }
+  }
+
+  function copyAttributes(from, to) {
+    for (const attr of Array.from(from.attributes)) {
+      if (attr.name.toLowerCase() === "style") continue;
+      to.setAttribute(attr.name, attr.value);
     }
   }
 
   async function render(html) {
     if (rendered) return;
     rendered = true;
+    const isFullDoc = /<(?:html|head|body)\b/i.test(html);
+    if (isFullDoc) {
+      const fragStyle = document.getElementById("op-fragment-style");
+      if (fragStyle) fragStyle.disabled = true;
+      const parsed = new DOMParser().parseFromString(html, "text/html");
+      copyAttributes(parsed.documentElement, document.documentElement);
+      copyAttributes(parsed.body, document.body);
+      document.documentElement.style.overflowX = "hidden";
+      const headScripts = [];
+      for (const node of Array.from(parsed.head.children)) {
+        const tag = node.tagName;
+        if (tag === "STYLE" || (tag === "LINK" && /stylesheet/i.test(node.getAttribute("rel") || ""))) {
+          document.head.appendChild(document.importNode(node, true));
+        } else if (tag === "SCRIPT") {
+          headScripts.push(node);
+        }
+      }
+      document.body.innerHTML = parsed.body.innerHTML;
+      reportSize();
+      for (const script of headScripts) {
+        await execScript(script, document.head);
+      }
+      await runScripts(document.body);
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      window.dispatchEvent(new Event("load"));
+      reportSize();
+      post({ type: "rendered" });
+      return;
+    }
     document.body.innerHTML = html;
     reportSize();
     await runScripts(document.body);
@@ -122,7 +168,9 @@ td{border-bottom:1px solid var(--border);padding:6px 8px}
     post({ type: "error", message: String(event.message || "script error").slice(0, 300) });
   });
 
-  new ResizeObserver(reportSize).observe(document.documentElement);
+  const resizeObserver = new ResizeObserver(reportSize);
+  resizeObserver.observe(document.documentElement);
+  if (document.body) resizeObserver.observe(document.body);
   document.addEventListener("load", reportSize, true);
   post({ type: "ready" });
 })();

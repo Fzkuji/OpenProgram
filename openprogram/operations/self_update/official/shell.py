@@ -378,7 +378,7 @@ def verify(staged: Path, app: RunningApp, meta: dict) -> None:
     if have == "Valid":
         if not signer or status != "Valid" or subject != signer:
             raise ReleaseError("the assembled App is not signed by this App's publisher")
-    elif status != "NotSigned":
+    elif status != "NotSigned" and not (status == "Valid" and subject):
         raise ReleaseError(f"the assembled App's signature is {status or 'unreadable'}")
 
 

@@ -123,6 +123,22 @@ def test_manifest_records_pre_existing_flag(session_dir, workdir):
     assert paths[str(fresh)] is False
 
 
+@pytest.mark.parametrize("before, after, added, removed", [
+    pytest.param(b"one\ntwo\n", b"one\r\ntwo\r\n", 2, 2, id="LF made CRLF"),
+    pytest.param(b"one\ntwo\n", b"one\ntwo", 1, 1, id="the newline at the end removed"),
+    pytest.param(b"a\x0cb\n", b"A\x0cB\n", 1, 1, id="a form feed inside a line"),
+])
+def test_counts_are_of_the_lines_the_review_pane_shows(session_dir, workdir, before, after, added, removed):
+    target = workdir / "notes.txt"
+    target.write_bytes(before)
+    store = CheckpointStore(session_dir)
+    store.backup_before_edit("turn1", str(target))
+    target.write_bytes(after)
+    store.commit_after_edit("turn1", str(target), operation="edit")
+    (row,) = store.list_file_history("turn1")
+    assert row["stats"] == {"added": added, "removed": removed, "binary": False}
+
+
 def test_list_backed_paths(session_dir, workdir):
     """list_backed_paths surfaces what the turn touched, useful for
     UI 'this turn edited N files' display."""

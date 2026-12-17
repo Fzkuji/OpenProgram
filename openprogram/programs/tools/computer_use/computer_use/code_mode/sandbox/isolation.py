@@ -19,7 +19,10 @@ from openprogram.host import sandbox
 
 def _profile(scratch: Path) -> str:
     outer = sandbox.resolve_policy() or sandbox.SandboxPolicy()
-    policy = replace(outer, writable_roots=(), network=False, pass_env=(), host_process_info=False)
+    policy = replace(
+        outer, writable_roots=(), network=False, pass_env=(),
+        host_process_info=False, host_services=False,
+    )
     profile = sandbox._seatbelt_profile(str(scratch), policy, private_tmp=True, allow_subprocesses=False)
     # Append a restrictive intersection, never an allow that could reopen an
     # outer deny. No recoverable-trash root or general backend fallback.

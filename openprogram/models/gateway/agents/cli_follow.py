@@ -25,19 +25,20 @@ def source_id(desktop_id: str) -> str | None:
 
 
 def _available(agent_id: str) -> bool:
+    """The CLI is here to be followed.
+
+    agy counts by its command alone: ``installed`` is also true for the
+    settings folder a removed agy leaves behind, and ``agy.follow_model``
+    needs the command.
+    """
     from . import find
     agent = find(agent_id)
     if agent is None:
         return False
-    if agent_id == "agy":
-        try:
-            from .agy import bin_path
-            return bool(bin_path())
-        except Exception:  # noqa: BLE001
-            return False
     try:
-        return bool(agent.installed())
-    except Exception:  # noqa: BLE001 - a missing/unreadable CLI is not available
+        return bool(agent.bin_path() if agent_id == "agy" else agent.installed())
+    except OSError:
+        # Its files cannot be read, so there is no model to follow.
         return False
 
 

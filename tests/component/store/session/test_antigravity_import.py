@@ -171,3 +171,39 @@ def test_activity_tracks_background_commands_and_timers_until_completion(tmp_pat
          "created_at": ts, "content": "All done."},
     ])
     assert live.activity(transcript) is None
+
+
+def test_artifacts_fences_non_markdown_and_skips_binary(tmp_path) -> None:
+    brain = tmp_path / "brain" / "s1"
+    brain.mkdir(parents=True)
+    md_path = brain / "plan.md"
+    html_path = brain / "widget.html"
+    json_path = brain / "data.json"
+    png_path = brain / "shot.png"
+    md_path.write_text("# Title\n\nBody", encoding="utf-8")
+    (brain / "plan.md.metadata.json").write_text("{}", encoding="utf-8")
+    html_path.write_text("<header class=\"sticky\">```demo```</header>", encoding="utf-8")
+    (brain / "widget.html.metadata.json").write_text("{}", encoding="utf-8")
+    json_path.write_text('{"ok": true}', encoding="utf-8")
+    (brain / "data.json.metadata.json").write_text("{}", encoding="utf-8")
+    png_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    (brain / "shot.png.metadata.json").write_text("{}", encoding="utf-8")
+
+    turns = [
+        antigravity.Turn(
+            user_text="show",
+            blocks=[
+                antigravity.ToolBlock(call_id="1", name="write_file", arguments={"TargetFile": str(md_path)}, result="ok"),
+                antigravity.ToolBlock(call_id="2", name="write_file", arguments={"TargetFile": str(html_path)}, result="ok"),
+                antigravity.ToolBlock(call_id="3", name="write_file", arguments={"TargetFile": str(json_path)}, result="ok"),
+                antigravity.ToolBlock(call_id="4", name="write_file", arguments={"TargetFile": str(png_path)}, result="ok"),
+            ],
+        ),
+    ]
+    antigravity._artifacts(brain, turns)
+    texts = [b["text"] for b in turns[0].blocks if isinstance(b, dict) and b.get("type") == "text"]
+    assert texts == [
+        "**plan.md**\n\n# Title\n\nBody",
+        "**widget.html**\n\n````visual\n<header class=\"sticky\">```demo```</header>\n````",
+        "**data.json**\n\n```json\n{\"ok\": true}\n```",
+    ]

@@ -9,6 +9,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Calendar } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { navigate } from "@/lib/nav/navigate";
@@ -104,7 +105,13 @@ export function TaskRunsPage({ target, context }: ActivityPageProps<"task">) {
       ? <Button key={run.execution_id} type="button" variant="ghost" className={styles.run} data-row-id={run.execution_id} tabIndex={-1}
         aria-expanded={open} data-open={open ? "" : undefined} onClick={() => toggle(run.execution_id)}>{line}</Button>
       : <div key={run.execution_id} className={styles.run} data-row-id={run.execution_id} tabIndex={-1}>{line}</div>);
-    if (open) rows.push(<RunInside key={`in:${run.execution_id}`} run={run} helpers={helpers(run.execution_id)} context={context} />);
+    if (openable) {
+      rows.push(
+        <MotionDrawer key={`in:${run.execution_id}`} open={open} slidePx={6} scaleFrom={0.99}>
+          <RunInside run={run} helpers={helpers(run.execution_id)} context={context} />
+        </MotionDrawer>,
+      );
+    }
   }
   const earlier = Math.min(TASK_NEXT_PAGE, (head?.total ?? 0) - runs.length);
   const unfinished = summary?.unfinished ?? 0;

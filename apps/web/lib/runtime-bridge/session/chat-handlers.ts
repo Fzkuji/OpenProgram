@@ -1306,7 +1306,7 @@ export function handleChatResponse(data: ChatResponseData): void {
           : err
             ? translateText("Context compaction failed: ", "上下文压缩失败：") + err
             : translateText("Context compaction failed", "上下文压缩失败"),
-        status: "done",
+        status: info.cancelled ? "done" : "error",
       });
     }
     return;

@@ -2,69 +2,122 @@
 
 A hunk goes through ``git apply --cached`` (``--reverse`` to unstage):
 Git checks the hunk's context against the index, so a hunk the index no
-longer matches is a conflict and nothing changes. A whole file goes
-through ``git add`` or ``git restore --staged``. The caller has already
-checked that the file is in the scope snapshot the client is showing.
+longer matches is a conflict and nothing changes. The client's hunk says
+which lines; their bytes come from the scope snapshot, because the text
+the pane shows has lost every byte that is not UTF-8. A whole file goes
+through ``git add`` or ``git reset``.
+The caller has already checked that the file is in the scope snapshot the
+client is showing.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+from .diff_shared import _file_lines
+
 _MAX_HUNK_LINES = 5000
 _PREFIXES = (" ", "+", "-")
 
 
-def _valid_lines(lines) -> bool:
+def _valid_hunk(hunk: dict) -> bool:
+    """``hunk`` carries ``old_start`` / ``new_start`` (1-based, as in the
+    ``@@`` header) and ``lines``: the hunk body, each line with its
+    `` ``/``+``/``-`` prefix."""
+    lines = hunk.get("lines")
     return (
-        isinstance(lines, list)
+        all(isinstance(hunk.get(key), int) and not isinstance(hunk.get(key), bool) and hunk[key] >= 0
+            for key in ("old_start", "new_start"))
+        and isinstance(lines, list)
         and 0 < len(lines) <= _MAX_HUNK_LINES
-        and all(
-            isinstance(line, str) and line[:1] in _PREFIXES
-            and "\n" not in line and "\r" not in line
-            for line in lines
-        )
+        and all(isinstance(line, str) and line[:1] in _PREFIXES for line in lines)
         and any(line[0] != " " for line in lines)
     )
 
 
-def hunk_patch(rel: str, hunk: dict) -> bytes | None:
-    """A one-hunk patch for ``rel``, or None when the hunk is malformed.
-
-    ``hunk`` carries ``old_start`` / ``new_start`` (1-based, as in the
-    ``@@`` header) and ``lines``: the hunk body, each line with its
-    `` ``/``+``/``-`` prefix.
-    """
-    lines = hunk.get("lines")
-    old_start, new_start = hunk.get("old_start"), hunk.get("new_start")
-    if (not _valid_lines(lines)
-            or not isinstance(old_start, int) or isinstance(old_start, bool) or old_start < 0
-            or not isinstance(new_start, int) or isinstance(new_start, bool) or new_start < 0):
+def _side(content: bytes, start: int, shown: list[str]) -> list[bytes] | None:
+    """The bytes of one side's lines, or None when the pane did not show
+    these lines at ``start``."""
+    # A side without lines is named by the line before it (unified diff rule).
+    first = start - 1 if shown else start
+    taken = _file_lines(content)[max(first, 0):first + len(shown)]
+    if [line.decode("utf-8", errors="replace").removesuffix("\n") for line in taken] != shown:
         return None
-    old_count = sum(1 for line in lines if line[0] != "+")
-    new_count = sum(1 for line in lines if line[0] != "-")
-    name = rel.replace("\\", "/")
+    return taken
+
+
+def _quoted(name: str) -> str:
+    """``name`` in Git's C-style quotes: no character in it can end or change the name."""
+    return '"' + "".join(
+        chr(byte) if 0x20 <= byte < 0x7F and byte not in b'"\\' else f"\\{byte:03o}"
+        for byte in name.encode("utf-8")
+    ) + '"'
+
+
+def hunk_patch(name: str, hunk: dict, before: bytes, after: bytes) -> bytes | None:
+    """A one-hunk patch for ``name``, or None when the hunk is not part of
+    the change from ``before`` to ``after``."""
+    lines = hunk["lines"]
+    old = _side(before, hunk["old_start"], [line[1:] for line in lines if line[0] != "+"])
+    new = _side(after, hunk["new_start"], [line[1:] for line in lines if line[0] != "-"])
+    if old is None or new is None:
+        return None
+    body = []
+    old_lines, new_lines = iter(old), iter(new)
+    for line in lines:
+        raw = next(new_lines if line[0] == "+" else old_lines)
+        if line[0] == " " and next(new_lines) != raw:
+            return None
+        body += [line[0].encode(), raw]
+        if not raw.endswith(b"\n"):
+            body.append(b"\n\\ No newline at end of file\n")
+    old_name, new_name = _quoted(f"a/{name}"), _quoted(f"b/{name}")
     header = (
-        f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n"
-        f"@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        f"diff --git {old_name} {new_name}\n--- {old_name}\n+++ {new_name}\n"
+        f"@@ -{hunk['old_start']},{len(old)} +{hunk['new_start']},{len(new)} @@\n"
     )
-    return (header + "".join(line + "\n" for line in lines)).encode("utf-8")
+    return header.encode("utf-8") + b"".join(body)
 
 
-def stage_change(root: Path, segment: str, member: dict, hunk: dict | None) -> dict:
-    """Stage (``segment`` "unstaged") or unstage (``segment`` "staged")
-    one hunk, or the whole file when ``hunk`` is None."""
+def _converted_on_add(root: Path, rel: str) -> bool:
+    """``git add`` stores something other than the file's own lines: a clean
+    filter (LFS, a notebook stripper) or another encoding. ``git apply``
+    runs neither, so a hunk would go in as it is."""
     from .diff import _git_output
+
+    fields = _git_output(root, "check-attr", "-z", "filter", "working-tree-encoding", "--", rel).split(b"\0")
+    return any(value not in {b"unspecified", b"unset", b"set"} for value in fields[2::3])
+
+
+def stage_change(
+    root: Path, segment: str, member: dict, hunk: dict | None,
+    sides: tuple[bytes | None, bytes | None],
+) -> dict:
+    """Stage (``segment`` "unstaged") or unstage (``segment`` "staged")
+    one hunk, or the whole file when ``hunk`` is None.
+
+    ``root`` is the project's folder, at the top of its checkout or inside
+    it. ``sides`` is the file before and after the change as the snapshot
+    holds it, for a hunk to take its lines from.
+    """
+    from .diff import _checkout_prefix, _git_output
 
     rel = str(member.get("rel") or "")
     if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
         return {"status": "error", "error_code": "INVALID_REQUEST", "error": "unsafe path"}
     if hunk is not None:
-        if member.get("op") in {"add", "delete"} or member.get("binary"):
+        before, after = sides
+        if (member.get("op") in {"add", "delete"} or member.get("binary") or before is None or after is None
+                or (segment == "unstaged" and _converted_on_add(root, rel))):
             return {"status": "error", "error_code": "INVALID_REQUEST",
                     "error": "stage the whole file instead"}
-        patch = hunk_patch(rel, hunk)
-        if patch is None:
+        if not _valid_hunk(hunk):
             return {"status": "error", "error_code": "INVALID_REQUEST", "error": "invalid hunk"}
+        # A patch names its file from the top of the checkout. Given any other
+        # name, Git skips it and still reports success.
+        patch = hunk_patch(_checkout_prefix(root) + rel, hunk, before, after)
+        if patch is None:
+            return {"status": "conflict", "error_code": "CONFLICT",
+                    "error": "the file no longer matches this change"}
         args = ["apply", "--cached", "--whitespace=nowarn"]
         if segment == "staged":
             args.append("--reverse")
@@ -74,15 +127,16 @@ def stage_change(root: Path, segment: str, member: dict, hunk: dict | None) -> d
             return {"status": "conflict", "error_code": "CONFLICT", "error": str(exc)}
         return {"status": "ready"}
     paths = [rel]
-    old_rel = member.get("old_rel")
+    # A rename moves with its old path. A copy's source is a file of its own.
+    old_rel = member.get("old_rel") if member.get("op") == "rename" else None
     if isinstance(old_rel, str) and old_rel and not Path(old_rel).is_absolute() \
             and ".." not in Path(old_rel).parts:
         paths.append(old_rel)
+    # Unlike restore --staged, reset also works before the first commit.
+    command = ("add", "--all") if segment == "unstaged" else ("reset", "-q")
     try:
-        if segment == "unstaged":
-            _git_output(root, "add", "--all", "--", *paths)
-        else:
-            _git_output(root, "restore", "--staged", "--", *paths)
+        # As a pattern, "[id].tsx" would take i.tsx and d.tsx too.
+        _git_output(root, "--literal-pathspecs", *command, "--", *paths)
     except OSError as exc:
         return {"status": "error", "error_code": "UNAVAILABLE", "error": str(exc)}
     return {"status": "ready"}

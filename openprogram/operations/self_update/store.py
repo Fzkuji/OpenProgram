@@ -107,18 +107,30 @@ class SelfUpdateStore:
                 iteration_config=iteration_config, continuation_config=continuation_config)
 
     def _maintenance_in_force_unlocked(self) -> bool:
-        """Whether a marker holds the slot. One a finished switch left behind does not."""
+        """Whether a marker holds the slot. Expired, corrupt, or finished markers clear."""
         marker = self.root / "maintenance.json"
         if not marker.exists() and not marker.is_symlink():
             return False
+        clear = False
         try:
             value = self._read_json(marker)
-            finished = "deadline" in value and is_terminal(self._load_unlocked(value["update_id"]).state.phase)
-        except (SelfUpdateError, KeyError, OSError, ValueError):
+            update_id = value["update_id"]
+            deadline = value["deadline"]
+            if is_terminal(self._load_unlocked(update_id).state.phase):
+                clear = True
+            elif isinstance(deadline, (int, float)) and time.time() >= float(deadline):
+                pid = value.get("pid")
+                from openprogram.host._platform.processes import process_alive
+
+                if not (isinstance(pid, int) and pid > 0 and process_alive(pid)):
+                    clear = True
+        except (json.JSONDecodeError, CorruptUpdateStateError):
+            clear = True
+        except (SelfUpdateError, KeyError, OSError, ValueError, TypeError):
             return True
-        if not finished:
+        if not clear:
             return True
-        marker.unlink()
+        marker.unlink(missing_ok=True)
         filesystem.sync_directory(self.root)
         return False
 
@@ -966,8 +978,11 @@ def is_candidate_worker(record: UpdateRecord) -> bool:
 
     Activation and rollback belong to the old version's controller, so a broken
     candidate cannot mark its own switch as good. The controller runs from
-    ``controller_version``, which is never the candidate.
+    ``controller_version``, which is never the candidate, and CLI callers
+    running from a candidate venv are not the worker process.
     """
+    if os.environ.get("OPENPROGRAM_WORKER_PROCESS_PID") != str(os.getpid()):
+        return False
     if record.state.phase not in (UpdatePhase.ACTIVATING, UpdatePhase.VERIFYING):
         return False
     candidate = record.request.candidate_version or record.state.detail.get("candidate_version")

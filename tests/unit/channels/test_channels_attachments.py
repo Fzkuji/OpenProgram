@@ -636,3 +636,22 @@ def test_silent_voice_is_not_sent_to_speech_to_text(
         lambda wav: pytest.fail("silent audio must not be transcribed"))
     text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
     assert "[voice message not transcribed: the recording is silent]" in text
+
+
+def test_inbound_voice_passes_language_auto_over_dictation_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from openprogram.interfaces.speech import audio
+    from openprogram.runtime import speech_link
+
+    _voice_saved(monkeypatch, tmp_path)
+    monkeypatch.setattr(audio, "ffmpeg", lambda: "/bin/ffmpeg")
+    monkeypatch.setattr(audio, "to_wav", lambda source: _loud_wav())
+    calls = []
+    monkeypatch.setattr(
+        speech_link, "transcribe",
+        lambda wav, **kw: calls.append(kw) or {"text": "hello"},
+    )
+    text = _dispatched(monkeypatch, _voice_message(""))["user_text"]
+    assert calls == [{"language": "auto"}]
+    assert "[voice message transcript]\nhello" in text

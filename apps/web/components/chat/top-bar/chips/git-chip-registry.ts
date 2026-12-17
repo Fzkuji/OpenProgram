@@ -2,10 +2,11 @@
  * Which git pill owns a repository.
  *
  * Two working folders can sit in the same Git checkout (the project root
- * and one of its subfolders, say). Their branch, changes and PR are the
- * same, so only one pill should show. Each mounted pill claims its
- * checkout root with an order (the project folder first, then working
- * folders in list order); the lowest order wins and the rest hide.
+ * and one of its subfolders, say). Their branch and PR are the same, so
+ * only one pill should show; it counts the changes of its own folder and
+ * names those around it apart. Each mounted pill claims its checkout root
+ * with an order (the project folder first, then working folders in list
+ * order); the lowest order wins and the rest hide.
  * Separate worktrees have separate roots, so each keeps its own pill.
  */
 import { useEffect, useSyncExternalStore } from "react";

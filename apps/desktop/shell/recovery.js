@@ -18,7 +18,18 @@ const THEME_PREFS = "theme-prefs.json";
 function workerPid(state, isAlive = store.processAlive) {
   try {
     const pid = Number.parseInt(fs.readFileSync(path.join(state, "worker.pid"), "utf8").trim().split(/\s+/)[0], 10);
-    return Number.isInteger(pid) && pid > 0 && isAlive(pid) ? pid : null;
+    if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) return pid;
+  } catch {
+    // Fall back to worker.lock when a worker is mid-startup.
+  }
+  try {
+    const raw = fs.readFileSync(path.join(state, "worker.lock"), "utf8").trim();
+    if (!raw) return null;
+    let parsedPid = Number.parseInt(raw.split(/\s+/)[0], 10);
+    if (!Number.isInteger(parsedPid) && raw.startsWith("{")) {
+      parsedPid = Number(JSON.parse(raw)?.pid);
+    }
+    return Number.isInteger(parsedPid) && parsedPid > 0 && isAlive(parsedPid) ? parsedPid : null;
   } catch {
     return null;
   }
@@ -182,7 +193,8 @@ function createShellWindows({
     win && !win.isDestroyed() && win.webContents === event.sender);
 
   function restart() {
-    const options = store.relaunchOptions();
+    const options = store.relaunchOptions(process.env, process.argv, { relaunchPid: process.pid });
+    app.releaseSingleInstanceLock?.();
     if (options) app.relaunch(options);
     else app.relaunch();
     app.exit(0);

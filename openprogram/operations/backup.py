@@ -161,6 +161,7 @@ REGENERATED: tuple[str, ...] = (
     "worker.lock", "worker.log", "worker.pid", "worker.port", "worker.stop",
     "worker-service.cmd",
     "web-port",  # the free port this machine had at the first start; chosen again
+    "web-dev-upstream.json", "web-dev-live.log",  # local HMR live UI proxy state and log
     "tailnet",  # this computer's Tailscale node key; another computer signs in as itself
     "standalone",  # only in an exported application's own data folder (interfaces/standalone)
     ".restore.lock", ".restore-journal.d", ".restore-journal.json", ".write-test",

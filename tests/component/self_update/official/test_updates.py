@@ -1242,3 +1242,65 @@ def test_stage_shell_cleans_stale_staging_dirs_and_readonly_previous_staged(worl
     assert staged is not None and staged.is_dir()
     assert not stale_work.exists()
     assert not ro_prev.exists()
+
+
+def test_windows_same_signer_allows_unsigned_to_signed_shell_upgrade(tmp_path, monkeypatch):
+    old_app_dir = tmp_path / "old-app"
+    old_app_dir.mkdir()
+    staged_dir = tmp_path / "staged-app"
+    staged_dir.mkdir()
+    (staged_dir / "OpenProgram.exe").write_bytes(b"exe")
+    app = shells.RunningApp(root=old_app_dir, version="1.0.0", system="windows")
+
+    monkeypatch.setattr(
+        shells,
+        "authenticode",
+        lambda path: ("NotSigned", "") if path.parent == old_app_dir else ("Valid", "CN=OpenProgram"),
+    )
+    shells.verify(staged_dir, app, {"executable": "OpenProgram.exe"})
+
+    monkeypatch.setattr(
+        shells,
+        "authenticode",
+        lambda path: ("NotSigned", "") if path.parent == old_app_dir else ("HashMismatch", "CN=OpenProgram"),
+    )
+    with pytest.raises(ReleaseError, match="signature is HashMismatch"):
+        shells.verify(staged_dir, app, {"executable": "OpenProgram.exe"})
+
+
+def test_bridge_fetch_accepts_full_200_from_zero_and_detects_truncated_body(monkeypatch):
+    import http.client
+
+    class FakeResp:
+        def __init__(self, body: bytes, remaining: int) -> None:
+            self.status = 200
+            self.length = remaining
+            self._chunks = [body] if body else []
+
+        def read(self, _size: int = 65536) -> bytes:
+            return self._chunks.pop(0) if self._chunks else b""
+
+    class FakeConn:
+        def __init__(self, resp: FakeResp) -> None:
+            self._resp = resp
+
+        def request(self, *_a, **_kw) -> None:
+            pass
+
+        def getresponse(self) -> FakeResp:
+            return self._resp
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setenv("OPENPROGRAM_UPDATE_BRIDGE_URL", "http://127.0.0.1:9999/fetch")
+    monkeypatch.setenv("OPENPROGRAM_UPDATE_BRIDGE_TOKEN", "tok")
+    transport = channels.HttpTransport()
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_a, **_kw: FakeConn(FakeResp(b"01234567", 2)))
+    status, _body, detail = transport._bridge_request("/file")
+    assert (status, detail) == ("", "connection truncated")
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_a, **_kw: FakeConn(FakeResp(b"0123456789", 0)))
+    status, body, detail = transport._bridge_request("/file")
+    assert (status, body, detail) == ("200", b"0123456789", "")

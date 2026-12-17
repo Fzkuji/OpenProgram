@@ -497,7 +497,11 @@ async def run(payload) -> int:
     if sys.platform != 'darwin':
         raise SandboxUnavailable('network domain restrictions require macOS Seatbelt proxy confinement')
     policy = policy_from_dict(payload['policy'])
-    policy = replace(policy, host_process_info=bool(payload.get('host_process_info')))
+    policy = replace(
+        policy,
+        host_process_info=bool(payload.get('host_process_info')),
+        host_services=bool(payload.get('host_services')),
+    )
     if not policy.network or policy.network_domains is None:
         raise ValueError('managed proxy requires an active domain policy')
 

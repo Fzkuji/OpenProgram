@@ -64,16 +64,29 @@ def _is_event_type(tp: Any) -> bool:
     return isinstance(tp, type) and issubclass(tp, _EVENT_TYPES)
 
 
+def _unwrap_type_wrapper(tp: Any) -> Any:
+    """Unwrap ``Annotated[T, ...]``, ``Required[T]``, and ``NotRequired[T]``."""
+    while True:
+        origin = get_origin(tp)
+        if getattr(origin, "__name__", "") in {"Annotated", "Required", "NotRequired"}:
+            args = get_args(tp)
+            if args:
+                tp = args[0]
+                continue
+        return tp
+
+
 def _is_data_type(tp: Any) -> bool:
     """Whether a JSON value can carry an argument of this annotation: the
     primitives, ``None``, lists, tuples and dicts of them, ``Literal``,
     an ``Enum``, a ``TypedDict``, ``Any`` and unions of those."""
+    tp = _unwrap_type_wrapper(tp)
     if tp is Any or tp is object or tp is None or tp is type(None):
         return True
     if isinstance(tp, str):
         # An annotation left as text (``from __future__ import annotations``
         # in a module whose names do not resolve): only the plain builtins.
-        return tp.replace(" ", "").replace("|None", "") in {
+        return _strip_optional(tp) in {
             "str", "int", "float", "bool", "list", "dict", "tuple", "Any"}
     if tp in _PRIMITIVE_TYPES or tp in (list, dict, tuple, Mapping):
         return True
@@ -227,10 +240,14 @@ def _holds_object(schema: dict[str, Any]) -> bool:
         return True
     t = schema.get("type")
     items = schema.get("items")
-    return (
-        (t == "array" or (isinstance(t, list) and "array" in t))
-        and isinstance(items, dict)
-        and declared(items)
+    if not ((t == "array" or (isinstance(t, list) and "array" in t)) and isinstance(items, dict)):
+        return False
+    if declared(items):
+        return True
+    return any(
+        isinstance(branch, dict) and _holds_object(branch)
+        for key in ("anyOf", "oneOf")
+        for branch in (items.get(key) or [])
     )
 
 
@@ -239,6 +256,11 @@ def _allow_null(schema: dict[str, Any]) -> dict[str, Any]:
     if not schema:
         return schema
     out = dict(schema)
+    if isinstance(out.get("enum"), list):
+        from openprogram.models.providers.schema.strict import normalize_enum_node
+
+        normalize_enum_node(out, make_nullable=True)
+        return out
     t = out.get("type")
     if t is None:
         if "oneOf" in out:
@@ -251,20 +273,20 @@ def _allow_null(schema: dict[str, Any]) -> dict[str, Any]:
             if not any(isinstance(v, dict) and v.get("type") == "null" for v in variants):
                 variants.append({"type": "null"})
             out["anyOf"] = variants
-        elif "enum" in out:
-            if None not in out["enum"]:
-                out["enum"] = [*out["enum"], None]
-        return out
-    if t == "null" or (isinstance(t, list) and "null" in t):
         return out
     if _holds_object(out):
         # Codex rejects a type list with "null" on declared objects / arrays of objects;
         # the same choice spelled as anyOf is accepted.
-        description = out.pop("description", None)
-        widened: dict[str, Any] = {"anyOf": [out, {"type": "null"}]}
-        if description is not None:
-            widened["description"] = description
-        return widened
+        annotations: dict[str, Any] = {}
+        for key in ("description", "title"):
+            if key in out:
+                annotations[key] = out.pop(key)
+        if isinstance(t, list):
+            non_null = [item for item in t if isinstance(item, str) and item != "null"]
+            out["type"] = non_null[0] if len(non_null) == 1 else (non_null or "null")
+        return {"anyOf": [out, {"type": "null"}], **annotations}
+    if t == "null" or (isinstance(t, list) and "null" in t):
+        return out
     out["type"] = [*t, "null"] if isinstance(t, list) else [t, "null"]
     return out
 
@@ -273,10 +295,12 @@ def _python_type_to_json_schema(tp: Any, *, preserve_null: bool = False) -> dict
     """Best-effort conversion from a Python type annotation to JSON Schema.
 
     Handles primitives, ``Optional`` / ``Union`` / ``X | None``, ``list[X]``,
-    ``tuple[X, ...]``, ``dict`` / ``Mapping``, and ``Literal[...]``.
+    ``tuple[X, ...]``, ``tuple[X, Y]``, ``dict`` / ``Mapping``, ``TypedDict``,
+    ``Enum``, and ``Literal[...]``.
     Mapping values always preserve declared null unions recursively.
     Exotic annotations fall back to ``{}`` (free-form value).
     """
+    tp = _unwrap_type_wrapper(tp)
     if tp is None or tp is type(None):
         return {"type": "null"}
     if tp in _PRIMITIVE_TYPES:
@@ -285,10 +309,22 @@ def _python_type_to_json_schema(tp: Any, *, preserve_null: bool = False) -> dict
         return {"enum": [member.value for member in tp]}
     if isinstance(tp, type) and is_typeddict(tp):
         try:
-            fields = get_type_hints(tp)
+            fields = get_type_hints(tp, include_extras=True)
         except Exception:
             fields = dict(getattr(tp, "__annotations__", {}))
-        required_keys = getattr(tp, "__required_keys__", frozenset(fields))
+        required_keys = set(getattr(tp, "__required_keys__", frozenset(fields)))
+        for key, value in fields.items():
+            cur = value
+            while getattr(get_origin(cur), "__name__", "") == "Annotated":
+                cur_args = get_args(cur)
+                if not cur_args:
+                    break
+                cur = cur_args[0]
+            origin_name = getattr(get_origin(cur), "__name__", "")
+            if origin_name == "NotRequired":
+                required_keys.discard(key)
+            elif origin_name == "Required":
+                required_keys.add(key)
         out: dict[str, Any] = {
             "type": "object",
             "properties": {
@@ -320,13 +356,30 @@ def _python_type_to_json_schema(tp: Any, *, preserve_null: bool = False) -> dict
             }
         return _allow_null(value) if preserve_null and type(None) in args else value
 
-    if origin in (list, tuple):
+    if origin is list:
         if args:
             return {
                 "type": "array",
                 "items": _python_type_to_json_schema(args[0], preserve_null=preserve_null),
             }
         return {"type": "array"}
+
+    if origin is tuple:
+        if not args or args == ((),):
+            return {"type": "array"}
+        if len(args) == 2 and args[1] is Ellipsis:
+            return {
+                "type": "array",
+                "items": _python_type_to_json_schema(args[0], preserve_null=preserve_null),
+            }
+        return {
+            "type": "array",
+            "items": [
+                _python_type_to_json_schema(a, preserve_null=preserve_null)
+                for a in args
+                if a is not Ellipsis
+            ],
+        }
 
     if tp in (dict, Mapping) or origin in (dict, Mapping):
         values = _python_type_to_json_schema(args[1], preserve_null=True) if len(args) > 1 else True
@@ -392,10 +445,7 @@ def _build_parameters_schema(
     fn_name = getattr(fn, "__name__", repr(fn))
     sig = inspect.signature(fn)
     _, arg_docs = _parse_docstring(getattr(fn, "__doc__", None) or "")
-    try:
-        resolved_hints = get_type_hints(fn)
-    except Exception:
-        resolved_hints = {}
+    resolved_hints = _resolved_annotations(fn)
 
     properties: dict[str, dict[str, Any]] = {}
     required: list[str] = []
@@ -412,12 +462,9 @@ def _build_parameters_schema(
                 )
             continue
 
-        ann = resolved_hints.get(name)
-        if ann is None and param.annotation is not inspect.Parameter.empty:
-            ann = param.annotation
         schema = (
-            _python_type_to_json_schema(ann, preserve_null=preserve_null)
-            if ann is not None
+            _python_type_to_json_schema(annotation, preserve_null=preserve_null)
+            if annotation is not inspect.Parameter.empty and annotation is not None
             else {}
         )
         if widen_none_default and param.default is None and schema:

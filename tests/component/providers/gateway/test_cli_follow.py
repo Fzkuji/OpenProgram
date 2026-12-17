@@ -202,3 +202,56 @@ def test_settings_route_persists_follow_and_tracks_later_cli_model_changes(monke
     assert unlinked.status_code == 200
     assert unlinked.json()["follow_cli_enabled"] is False
     assert state["codex"]["model"] == "provider/own"
+
+
+@pytest.fixture
+def agy_command(agent_home, monkeypatch):
+    """Where agy's command goes, in a home that has none."""
+    from openprogram.models.gateway.agents import antigravity, base, shellfn
+
+    folder = agent_home / ".local" / "bin"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(base, "_tool_dirs", lambda: [folder])
+    monkeypatch.setattr(shellfn, "shell_profiles",
+                        lambda: [shellfn.Profile("posix", agent_home / ".zshrc", True)])
+    monkeypatch.setattr(antigravity, "admin_path", lambda: agent_home / "no-admin.json")
+    monkeypatch.delenv("AGY_LLM_GATEWAY_URL", raising=False)
+    return folder / "agy"
+
+
+def test_antigravity_follows_agy_while_its_command_is_here(agent_home, agy_command):
+    """The settings page's own requests, with no part of the follow stubbed."""
+    from openprogram.interfaces.server.routes.settings import harness_models
+    from openprogram.models.gateway.agents import engine
+
+    app = FastAPI()
+    harness_models.register(app)
+    client = TestClient(app)
+
+    def put(**body):
+        response = client.put("/api/harnesses/models", json=body)
+        row = response.json()
+        return response.status_code, row, {key: row[key] for key in row if key.startswith("follow_cli")}
+
+    def desktop_model():
+        return engine.status("antigravity")["values"].get("model")
+
+    # A removed agy leaves its settings folder behind: no CLI to follow.
+    settings = agent_home / ".gemini" / "antigravity-cli" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{}")
+    code, row, offered = put(harness="antigravity", follow_cli_enabled=True)
+    assert (code, row["error"], offered) == (409, "agy is not installed", {})
+
+    agy_command.write_text("#!/bin/sh\n")
+    agy_command.chmod(0o755)
+    code, _row, offered = put(harness="antigravity", follow_cli_enabled=True)
+    assert (code, offered) == (200, {"follow_cli_enabled": True, "follow_cli_source": "agy"})
+    assert desktop_model() is None  # agy is on Google's own models
+    assert put(harness="agy", model="openai/gpt-5")[0] == 200
+    assert desktop_model() == "openai/gpt-5"
+
+    code, _row, offered = put(harness="antigravity", follow_cli_enabled=False)
+    assert (code, offered) == (200, {"follow_cli_enabled": False, "follow_cli_source": "agy"})
+    assert desktop_model() is None

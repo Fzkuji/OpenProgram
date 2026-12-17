@@ -826,7 +826,10 @@ def mesh_edit(
 
 def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
     """Apply multi-file add/update/delete patch targeting ``mesh://<node>/<project>/<path>`` URIs."""
-    from .apply_patch import _add_content, _apply_hunks_to_text, _MAX_WRITE_BYTES
+    # The limit of the computer that receives the write, checked here before any file changes.
+    from openprogram.operations.mesh.remote_ops import _MAX_WRITE_BYTES
+
+    from .apply_patch import _add_content, _apply_hunks_to_text
 
     if not sections:
         return "Error: empty patch"
@@ -934,6 +937,16 @@ def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
         checkpoint_before_mesh_edit,
     )
 
+    def _journal_unchanged(canon: str) -> None:
+        """The patch left this file as it was: undo has nothing to put back."""
+        orig = originals[canon]
+        checkpoint_after_mesh_edit(
+            canon,
+            before_bytes=orig,
+            after_bytes=orig,
+            operation="modify" if orig is not None else "delete",
+        )
+
     results: list[str] = []
     committed: list[str] = []
     pending_before: str | None = None
@@ -994,13 +1007,7 @@ def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
             results.append(f"{'Added' if orig is None else 'Updated'} {canon}")
     except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         if pending_before is not None:
-            orig_p = originals[pending_before]
-            checkpoint_after_mesh_edit(
-                pending_before,
-                before_bytes=orig_p,
-                after_bytes=orig_p,
-                operation="modify" if orig_p is not None else "delete",
-            )
+            _journal_unchanged(pending_before)
         rollback_errors: list[str] = []
         for prev_canon in reversed(committed):
             prev_backend, prev_target = targets[prev_canon]
@@ -1019,6 +1026,7 @@ def mesh_apply_patch(sections: list[tuple[str, str, list[str]]]) -> str:
                     else:
                         prev_backend.write_file(prev_target.rel_path, prev_orig.decode("utf-8", "replace"))
                     mark_seen(prev_mref, prev_canon, prev_orig)
+                _journal_unchanged(prev_canon)
             except Exception as rb_exc:
                 rollback_errors.append(f"{prev_canon}: {rb_exc}")
         if rollback_errors:

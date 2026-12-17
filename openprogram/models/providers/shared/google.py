@@ -90,12 +90,12 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
     contents: list[dict[str, Any]] = []
     transformed = transform_messages(context.messages, model, normalize_tool_call_id)
 
-    pending_audio: list[dict[str, Any]] = []
+    pending_media: list[dict[str, Any]] = []
     for msg in transformed:
         role = getattr(msg, "role", None)
-        if pending_audio and role != "toolResult":
-            contents.append({"role": "user", "parts": pending_audio})
-            pending_audio = []
+        if pending_media and role != "toolResult":
+            contents.append({"role": "user", "parts": pending_media})
+            pending_media = []
 
         if role == "user":
             content_val = msg.content
@@ -206,7 +206,7 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
 
             has_text = bool(text_result)
             has_images = bool(image_parts_raw)
-            supports_multimodal = "gemini-3" in model.id
+            supports_multimodal = "gemini-3" in model.id.lower()
 
             response_value = (
                 sanitize_surrogates(text_result) if has_text
@@ -238,12 +238,10 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
             else:
                 contents.append({"role": "user", "parts": [func_response_part]})
 
-            # For older models: images in a separate user message
+            # For older models: images follow after the run of function responses
+            # so consecutive functionResponse parts stay in a single user turn.
             if has_images and not supports_multimodal:
-                contents.append({
-                    "role": "user",
-                    "parts": [{"text": "Tool result image:"}, *image_inline],
-                })
+                pending_media.extend([{"text": "Tool result image:"}, *image_inline])
 
             # A recording a tool returned, heard by models that accept audio.
             audio_inline = [
@@ -253,10 +251,10 @@ def convert_messages(model: "Model", context: "Context") -> list[dict[str, Any]]
             ]
             if audio_inline:
                 # Held until the run of function responses ends, which must stay together.
-                pending_audio += [{"text": f"Audio returned by {msg.tool_name}:"}, *audio_inline]
+                pending_media.extend([{"text": f"Audio returned by {msg.tool_name}:"}, *audio_inline])
 
-    if pending_audio:
-        contents.append({"role": "user", "parts": pending_audio})
+    if pending_media:
+        contents.append({"role": "user", "parts": pending_media})
     return _merge_adjacent_user_turns(contents)
 
 
@@ -435,7 +433,26 @@ def map_stop_reason_string(reason: str) -> "StopReason":
 # Tool choice mapping
 # ---------------------------------------------------------------------------
 
-def map_tool_choice(choice: str) -> str:
-    """Map a tool choice string to Gemini FunctionCallingConfigMode value."""
-    mapping = {"auto": "AUTO", "none": "NONE", "any": "ANY"}
+def map_tool_choice(choice: Any) -> str:
+    """Map a tool choice value to Gemini FunctionCallingConfigMode value."""
+    if isinstance(choice, dict):
+        if choice.get("type") in ("function", "tool"):
+            return "ANY"
+        return "AUTO"
+    mapping = {"auto": "AUTO", "none": "NONE", "any": "ANY", "required": "ANY"}
     return mapping.get(choice, "AUTO")
+
+
+def build_function_calling_config(choice: Any) -> dict[str, Any] | None:
+    """Build a Gemini ``functionCallingConfig`` dict from framework ``tool_choice``."""
+    if choice is None:
+        return None
+    if isinstance(choice, dict):
+        if choice.get("type") in ("function", "tool"):
+            name = choice.get("name") or (choice.get("function") or {}).get("name")
+            cfg: dict[str, Any] = {"mode": "ANY"}
+            if name:
+                cfg["allowedFunctionNames"] = [name]
+            return cfg
+        return {"mode": "AUTO"}
+    return {"mode": map_tool_choice(choice)}

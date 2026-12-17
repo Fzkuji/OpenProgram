@@ -147,3 +147,23 @@ def test_speaker_turns_are_placed_on_the_tracks_clock_and_split_at_chunk_gaps():
     spans = [(0, 0, 2000), (2000, 30_000, 2000)]
     assert diarize.to_track_clock([(1.0, 3.0, 4), (3.5, 4.0, 2)], spans) == [
         (1000, 2000, 4), (30_000, 31_000, 4), (31_500, 32_000, 2)]
+
+
+def test_speech_link_transcribe_respects_explicit_language_over_dictation_setting(monkeypatch):
+    import openprogram.interfaces.speech  # noqa: F401
+    from openprogram.interfaces.speech import speech_to_text
+
+    seen = []
+    monkeypatch.setattr(
+        speech_to_text, "_engine_for",
+        lambda _audio: ("local", "m", speech_to_text.VoiceSettings(engine="local", language="zh", model="m")),
+    )
+    monkeypatch.setitem(
+        speech_to_text._RUNNERS, "local",
+        lambda _audio, *, model, language: seen.append((model, language)) or "ok",
+    )
+
+    assert speech_link.transcribe(b"RIFF") == {"text": "ok", "engine": "local", "model": "m"}
+    assert speech_link.transcribe(b"RIFF", language="auto") == {"text": "ok", "engine": "local", "model": "m"}
+    assert speech_link.transcribe(b"RIFF", language="en") == {"text": "ok", "engine": "local", "model": "m"}
+    assert seen == [("m", "zh"), ("m", "auto"), ("m", "en")]

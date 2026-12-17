@@ -44,17 +44,24 @@ def test_codex_tool_schema_drops_unsupported_all_of_without_mutating_tool() -> N
 
 
 def test_strict_optional_enum_accepts_null() -> None:
-    """A nullable type is not enough: the enum must list null too, or the
-    model is forced to pick a member for a parameter it meant to omit."""
+    """Nullable enums must widen via anyOf with typed branches rather than
+    combining ``type: [T, "null"]`` with ``enum``, which Anthropic's strict
+    tool-use validator rejects with 400 Invalid schema.
+    """
+    from jsonschema import Draft7Validator
+
+    from openprogram.models.providers.schema.strict import fixup_for_strict
+
     parameters = {
         "type": "object",
         "properties": {
             "query": {"type": "string"},
-            "space": {"type": "string", "enum": ["self", "global"]},
+            "space": {"type": "string", "enum": ["self", "global"], "description": "mem space"},
             "mode": {"enum": ["a", "b"]},
             "kind": {"type": "string", "enum": ["x", "y"]},
+            "pre_nullable": {"type": ["string", "null"], "enum": ["p", "q"]},
         },
-        "required": ["query", "kind"],
+        "required": ["query", "kind", "pre_nullable"],
     }
     original = copy.deepcopy(parameters)
 
@@ -62,14 +69,37 @@ def test_strict_optional_enum_accepts_null() -> None:
         [Tool(name="memory_search", description="Search", parameters=parameters)],
         "openai-codex",
         "gpt-5.6-luna",
-    )[0]["parameters"]["properties"]
+    )[0]["parameters"]
+    props = converted["properties"]
 
-    assert converted["space"]["type"] == ["string", "null"]
-    assert converted["space"]["enum"] == ["self", "global", None]
-    assert converted["mode"]["enum"] == ["a", "b", None]
-    # A required enum stays exact.
-    assert converted["kind"]["enum"] == ["x", "y"]
+    assert props["space"] == {
+        "anyOf": [
+            {"type": "string", "enum": ["self", "global"]},
+            {"type": "null"},
+        ],
+        "description": "mem space",
+    }
+    assert props["mode"] == {
+        "anyOf": [
+            {"type": "string", "enum": ["a", "b"]},
+            {"type": "null"},
+        ],
+    }
+    assert props["pre_nullable"] == {
+        "anyOf": [
+            {"type": "string", "enum": ["p", "q"]},
+            {"type": "null"},
+        ],
+    }
+    # A required scalar enum stays exact.
+    assert props["kind"] == {"type": "string", "enum": ["x", "y"]}
     assert parameters == original
+    assert fixup_for_strict(converted) == converted
+
+    validator = Draft7Validator(converted)
+    assert validator.is_valid({"query": "hi", "kind": "x", "space": None, "mode": None, "pre_nullable": None})
+    assert validator.is_valid({"query": "hi", "kind": "x", "space": "self", "mode": "a", "pre_nullable": "p"})
+    assert not validator.is_valid({"query": "hi", "kind": "x", "space": "invalid", "mode": "a", "pre_nullable": "p"})
 
 
 def test_claude_code_workflow_reaches_codex_with_arbitrary_json_args(monkeypatch) -> None:

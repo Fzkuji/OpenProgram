@@ -185,9 +185,11 @@
 <tr><th scope="row"><code translate="no">--motion-fast</code></th><td>120ms</td><td>hover, press, colour and border changes</td></tr>
 <tr><th scope="row"><code translate="no">--motion-medium</code></th><td>160ms</td><td>reveals, fades, small movements</td></tr>
 <tr><th scope="row"><code translate="no">--motion-slow</code></th><td>240ms</td><td>panels, drawers, larger movements</td></tr>
+<tr><th scope="row"><code translate="no">--motion-disclosure-open</code></th><td>360ms</td><td>dual-track WAAPI disclosure drawers, chevrons, and morphing trigger labels opening (<code translate="no">components/ui/disclosure-motion.tsx</code>)</td></tr>
+<tr><th scope="row"><code translate="no">--motion-disclosure-close</code></th><td>340ms</td><td>dual-track WAAPI disclosure drawers collapsing (inner fades ahead in 230ms so borders never clip harshly)</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">transition: opacity var(--motion-medium) var(--ease-standard)</code>. <code translate="no">--ease-standard</code> is the one easing. The face in a choice groove has its own slide (see Surface system). Looping animations and spring curves keep their timing. A script waiting on a transition times out no sooner than its tier.</p>
+<p class="note"><code translate="no">transition: opacity var(--motion-medium) var(--ease-standard)</code>. <code translate="no">--ease-standard</code> is the default CSS easing; <code translate="no">--ease-disclosure</code> (<code translate="no">cubic-bezier(0.22, 1, 0.36, 1)</code>) drives <code translate="no">MotionDrawer</code>, <code translate="no">MorphLabel</code>, and synchronized disclosure chevrons (<code translate="no">.op-disclosure-chev</code>). The face in a choice groove has its own slide (see Surface system). Looping animations and spring curves keep their timing. A script waiting on a transition times out no sooner than its tier.</p>
 
 <h2 id="shadows">Shadows</h2>
 <table class="stack fixed">

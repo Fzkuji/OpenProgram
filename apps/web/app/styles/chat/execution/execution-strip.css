@@ -22,29 +22,7 @@
    only while collapsed, since the open timeline ends on its own steps. */
 .chat-stream-body > .tl:not(:first-child) { margin-top: -7.5px; }
 .chat-stream-body > .tl[data-open="0"] { margin-bottom: -7.5px; }
-/* 展开/收起高度过渡：grid 0fr↔1fr，展开向下推开、收起平滑抽走。 */
-.tl-collapse {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows var(--motion-medium) var(--ease-standard);
-}
-.tl-collapse.is-open { grid-template-rows: 1fr; }
-.tl-collapse > .tl-collapse-inner { overflow: hidden; min-height: 0; }
-/* 行内正文和子时间线与 marker 同步；外层整轮折叠仍保留 180ms。 */
-.tl-step > .tl-collapse {
-  opacity: 0;
-  transform: translateY(-3px);
-  pointer-events: none;
-  transition:
-    grid-template-rows var(--motion-slow) cubic-bezier(0.2, 0.7, 0.2, 1),
-    opacity var(--motion-medium) var(--ease-standard),
-    transform var(--motion-slow) cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-.tl-step > .tl-collapse.is-open {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
+/* 展开/收起由共享双轨道 WAAPI MotionDrawer (.op-motion-drawer) 驱动。 */
 /* GPT 式纯文字开关：与正文左对齐，无按钮底色，hover 只提亮文字。 */
 .tl-toggle {
   display: inline-flex;
@@ -176,7 +154,7 @@
   flex: none;
   align-self: center;
   opacity: 0.45;
-  transition: transform var(--motion-medium) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+  transition: transform var(--motion-disclosure-open) var(--ease-disclosure), opacity var(--motion-fast) var(--ease-standard);
 }
 .tl-toggle:hover .tl-chev,
 .tl[data-open="1"] .tl-chev { opacity: 1; }
@@ -311,7 +289,7 @@
   flex: 0 0 auto;
   color: var(--text-muted);
   opacity: 0.6;
-  transition: transform var(--motion-medium) var(--ease-standard), opacity var(--motion-fast) var(--ease-standard);
+  transition: transform var(--motion-disclosure-open) var(--ease-disclosure), opacity var(--motion-fast) var(--ease-standard);
 }
 .tl-step-head:hover .tl-step-chev { opacity: 1; }
 .tl-step-head[aria-expanded="true"] .tl-step-chev { transform: rotate(90deg); }

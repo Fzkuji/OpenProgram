@@ -24,7 +24,7 @@ from openprogram.models.providers.shared.responses_ws import (
     try_open_responses_ws_turn,
 )
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
-from openprogram.models.providers.shared.simple_options import build_base_options
+from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options
 from openprogram.models.providers.streams.event_stream import EventStream
 
 if TYPE_CHECKING:
@@ -83,7 +83,7 @@ def stream_openai_responses(
             params = _build_params(model, context, opts)
 
             if opts.get("on_payload"):
-                opts["on_payload"](params)
+                params = await apply_on_payload(opts["on_payload"], params, model)
             from ...recording.capture import RESPONSES, capture_request
             capture_request(model, params, wire=RESPONSES)
 
@@ -229,6 +229,8 @@ def stream_openai_responses(
                         cache_read=cached_tok,
                         total_tokens=tot_tok,
                         tokens_reported=True,
+                        requested_service_tier=opts.get("service_tier"),
+                        service_tier=raw_dict.get("service_tier"),
                     )
                     calculate_cost(model, output.usage)
                 if status == "incomplete":
@@ -456,9 +458,19 @@ def _build_params(
         if getattr(model, "provider", None) != "xai-subscription" and _resolve_cache_retention(cache_ret) == "long":
             params["prompt_cache_retention"] = "24h"
 
+    reasoning_effort = opts.get("reasoning_effort")
+    reasoning_summary = opts.get("reasoning_summary")
+    is_openai_ep = (
+        getattr(model, "provider", None) == "openai"
+        or "api.openai.com" in str(getattr(model, "base_url", None) or "").lower()
+    )
     if opts.get("max_tokens"):
         params["max_output_tokens"] = opts["max_tokens"]
-    if opts.get("temperature") is not None:
+    if opts.get("temperature") is not None and not (
+        getattr(model, "reasoning", False)
+        and is_openai_ep
+        and reasoning_effort != "none"
+    ):
         params["temperature"] = opts["temperature"]
 
     output = opts.get("response_format")
@@ -527,8 +539,6 @@ def _build_params(
 
     params["store"] = bool(opts.get("store")) if "store" in opts else (is_background or has_prev_rid)
 
-    reasoning_effort = opts.get("reasoning_effort")
-    reasoning_summary = opts.get("reasoning_summary")
     if getattr(model, "reasoning", False):
         if reasoning_effort == "none":
             # Thinking off: only the effort, a summary of nothing is noise.

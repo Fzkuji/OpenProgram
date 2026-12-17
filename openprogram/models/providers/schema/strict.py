@@ -159,6 +159,57 @@ def fixup_for_strict(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _schema_types(node: dict[str, Any]) -> list[str]:
+    """Return declared type names from a scalar or list ``type`` field."""
+    t = node.get("type")
+    if isinstance(t, str):
+        return [t]
+    if isinstance(t, list):
+        return [item for item in t if isinstance(item, str)]
+    return []
+
+
+def _holds_declared_object(node: dict[str, Any]) -> bool:
+    """Whether ``node`` is a declared-fields object or an array holding one."""
+    types = _schema_types(node)
+    if "object" in types and isinstance(node.get("properties"), dict):
+        return True
+    items = node.get("items")
+    if "array" not in types or not isinstance(items, dict):
+        return False
+    if _holds_declared_object(items):
+        return True
+    return any(
+        isinstance(branch, dict) and _holds_declared_object(branch)
+        for key in ("anyOf", "oneOf")
+        for branch in (items.get(key) or [])
+    )
+
+
+def _wrap_in_nullable_any_of(node: dict[str, Any]) -> None:
+    """Rewrite a nullable node in place as ``anyOf: [inner, {"type": "null"}]``.
+
+    OpenAI/Codex strict decoding rejects ``type: ["object", "null"]`` with
+    declared fields and arrays of them, so these widen via ``anyOf``.
+    """
+    annotations: dict[str, Any] = {}
+    for key in ("description", "title"):
+        if key in node:
+            annotations[key] = node[key]
+    inner = {k: v for k, v in node.items() if k not in ("description", "title")}
+    t = inner.get("type")
+    if isinstance(t, list):
+        non_null = [item for item in t if isinstance(item, str) and item != "null"]
+        if len(non_null) == 1:
+            inner["type"] = non_null[0]
+        elif non_null:
+            inner["type"] = non_null
+        else:
+            inner["type"] = "null"
+    node.clear()
+    node.update({"anyOf": [inner, {"type": "null"}], **annotations})
+
+
 def _rewrite_in_place(node: Any) -> None:
     if isinstance(node, dict):
         # Strip unsupported keywords first (so we don't recurse into
@@ -166,8 +217,10 @@ def _rewrite_in_place(node: Any) -> None:
         for kw in list(node.keys()):
             if kw in _UNSUPPORTED_KEYWORDS:
                 node.pop(kw, None)
+        normalize_enum_node(node, make_nullable=False)
 
-        if node.get("type") == "object":
+        types = _schema_types(node)
+        if "object" in types:
             props = node.get("properties")
             if isinstance(props, dict):
                 existing_required = set(node.get("required") or [])
@@ -180,7 +233,7 @@ def _rewrite_in_place(node: Any) -> None:
             # additionalProperties: false is non-negotiable for strict.
             node["additionalProperties"] = False
 
-        elif node.get("type") == "array":
+        if "array" in types:
             items = node.get("items")
             if isinstance(items, dict):
                 _rewrite_in_place(items)
@@ -195,36 +248,140 @@ def _rewrite_in_place(node: Any) -> None:
                 for sub in node[combinator]:
                     _rewrite_in_place(sub)
 
+        if (
+            isinstance(node.get("type"), list)
+            and "null" in node["type"]
+            and _holds_declared_object(node)
+        ):
+            _wrap_in_nullable_any_of(node)
+
     elif isinstance(node, list):
         for item in node:
             _rewrite_in_place(item)
 
 
-def _make_nullable(prop: dict[str, Any]) -> None:
-    """Add ``"null"`` to a property's type so strict mode accepts the
-    LLM omitting it (by emitting null instead).
+def _infer_json_type(value: Any) -> str | None:
+    """Map a JSON scalar Python value to its JSON Schema primitive type name."""
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return None
 
-    Handles three input shapes:
-      * ``{"type": "string"}``      → ``{"type": ["string", "null"]}``
-      * ``{"type": ["string","integer"]}`` adds ``"null"`` to the list.
-      * ``{"enum": [...]}`` without a type — no type to widen; strict
-        accepts bare-enum properties (the enum still gains ``None``).
-      * ``{"anyOf": [...]}`` — append ``{"type": "null"}`` to the union.
 
-    An ``enum`` also gains ``None``: the enum constrains the value on top
-    of the type, so a nullable type with a null-free enum still forces the
-    model to pick a member (memory tools' optional ``space`` was always
-    sent as ``"self"`` and denied).
+def _group_enum_values(
+    values: list[Any], allowed_types: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """Build typed ``{"type": ..., "enum": ...}`` branches without mutating lists."""
+    if not values:
+        return []
+    if allowed_types is not None:
+        buckets: dict[str, list[Any]] = {typ: [] for typ in allowed_types}
+        for val in values:
+            inferred = _infer_json_type(val)
+            if inferred == "integer" and "integer" not in buckets and "number" in buckets:
+                inferred = "number"
+            if inferred is None or inferred not in buckets:
+                return [{"enum": list(values)}]
+            buckets[inferred].append(val)
+        return [{"type": typ, "enum": vals} for typ, vals in buckets.items() if vals]
+
+    inferred_list = [_infer_json_type(val) for val in values]
+    if any(typ is None for typ in inferred_list):
+        return [{"enum": list(values)}]
+    # Merge integer + number into number when an untyped numeric enum mixes both.
+    has_num = "number" in inferred_list
+    has_int = "integer" in inferred_list
+    buckets = {}
+    for val, typ in zip(values, inferred_list):
+        assert typ is not None
+        effective = "number" if (has_num and has_int and typ == "integer") else typ
+        buckets.setdefault(effective, []).append(val)
+    return [{"type": typ, "enum": vals} for typ, vals in buckets.items()]
+
+
+def normalize_enum_node(node: dict[str, Any], *, make_nullable: bool = False) -> bool:
+    """Normalize an ``enum`` schema so nullability uses ``anyOf`` with typed branches.
+
+    Strict structured-output validators (Anthropic / OpenAI) reject ``"type": [T, "null"]``
+    paired with ``"enum"``, and Anthropic requires ``"type"`` on enum schemas. Rewrites
+    ``node`` in place when needed and never mutates pre-existing lists.
     """
-    # Every widening builds a new list: a tool spec may share one list
-    # between several schemas (web_search's provider enum is also its
-    # providers items enum, and deepcopy keeps that sharing), and an
-    # in-place append would widen those too. A string-typed item enum
-    # holding null is a schema the Codex backend rejects with an empty
-    # error event on every attempt.
-    enum = prop.get("enum")
-    if isinstance(enum, list) and None not in enum:
-        prop["enum"] = [*enum, None]
+    enum = node.get("enum")
+    if not isinstance(enum, list):
+        return False
+
+    t = node.get("type")
+    has_null = (
+        make_nullable
+        or (None in enum)
+        or (t == "null")
+        or (isinstance(t, list) and "null" in t)
+    )
+    non_null_vals = [val for val in enum if val is not None]
+
+    # Exact required scalar enum (e.g. {"type": "string", "enum": ["a", "b"]}).
+    if not has_null and isinstance(t, str) and t != "null":
+        return True
+
+    preserved = {k: v for k, v in node.items() if k not in ("type", "enum")}
+
+    branches: list[dict[str, Any]] = []
+    if non_null_vals:
+        if isinstance(t, str):
+            if t != "null":
+                branches = [{"type": t, "enum": non_null_vals}]
+            else:
+                branches = _group_enum_values(non_null_vals)
+        elif isinstance(t, list):
+            non_null_types = [x for x in t if isinstance(x, str) and x != "null"]
+            if len(non_null_types) == 1:
+                branches = [{"type": non_null_types[0], "enum": non_null_vals}]
+            elif len(non_null_types) > 1:
+                branches = _group_enum_values(non_null_vals, non_null_types)
+            else:
+                branches = _group_enum_values(non_null_vals)
+        else:
+            branches = _group_enum_values(non_null_vals)
+
+    if has_null:
+        replacement: dict[str, Any] = (
+            {"anyOf": [*branches, {"type": "null"}], **preserved}
+            if branches
+            else {"type": "null", **preserved}
+        )
+    elif len(branches) == 1:
+        replacement = {**branches[0], **preserved}
+    elif len(branches) > 1:
+        replacement = {"anyOf": branches, **preserved}
+    else:
+        replacement = {"enum": non_null_vals, **preserved} if non_null_vals else preserved
+
+    node.clear()
+    node.update(replacement)
+    return True
+
+
+def _make_nullable(prop: dict[str, Any]) -> None:
+    """Add ``"null"`` to a property's schema so strict mode accepts omitting it.
+
+    Handles four input shapes:
+      * ``"enum"`` schemas → normalized to ``{"anyOf": [{"type": ..., "enum": ...}, {"type": "null"}]}``
+      * ``{"type": "string"}`` → ``{"type": ["string", "null"]}``
+      * ``{"type": ["string", "integer"]}`` → adds ``"null"`` to the list
+      * ``{"anyOf": [...]}`` → appends ``{"type": "null"}`` to the union
+    """
+    # Every widening builds new collections so shared tool-spec lists are never
+    # mutated across schemas.
+    if normalize_enum_node(prop, make_nullable=True):
+        return
+    if _holds_declared_object(prop):
+        _wrap_in_nullable_any_of(prop)
+        return
     t = prop.get("type")
     if isinstance(t, str):
         if t == "null":
@@ -235,10 +392,13 @@ def _make_nullable(prop: dict[str, Any]) -> None:
         if "null" not in t:
             prop["type"] = [*t, "null"]
         return
-    # Type omitted but anyOf-style union present.
-    if isinstance(prop.get("anyOf"), list):
-        if not any(isinstance(b, dict) and b.get("type") == "null" for b in prop["anyOf"]):
-            prop["anyOf"] = [*prop["anyOf"], {"type": "null"}]
+    # Type omitted but anyOf/oneOf-style union present.
+    for combinator in ("anyOf", "oneOf"):
+        branches = prop.get(combinator)
+        if isinstance(branches, list):
+            if not any(isinstance(b, dict) and b.get("type") == "null" for b in branches):
+                prop[combinator] = [*branches, {"type": "null"}]
+            return
+    if "const" in prop and prop.get("const") is not None:
+        _wrap_in_nullable_any_of(prop)
         return
-    # Pure-enum property (no type) — strict accepts this as-is; we'd
-    # mangle it by adding {"type": "null"}. Leave alone.

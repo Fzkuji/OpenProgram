@@ -40,6 +40,8 @@ export interface ScopeState {
   prev_cursor?: string | null;
   page?: number;
   error?: string;
+  /** Why the server could not list the scope; see the pane's `unlisted`. */
+  reason?: string | null;
   linked_impacts: LinkedImpact[];
   category?: ReviewCategory;
   query?: string;
@@ -57,6 +59,8 @@ export interface DiffState {
   next_cursor?: string | null;
   prev_cursor?: string | null;
   line_count?: number;
+  /** The page goes on with a hunk of the page before it. */
+  continued?: boolean;
   error?: string;
 }
 

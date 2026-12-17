@@ -222,3 +222,138 @@ def test_the_credential_carry_over_backup_is_under_the_hard_floor():
     from openprogram.models.auth.store import default_root
     backup = default_root() / "auth" / BACKUP_DIR / "openai" / "default.json"
     assert is_hard_floor_read(str(backup))
+
+
+def test_macos_host_service_failure_reads_as_sandbox_denial_only_without_host_services(monkeypatch):
+    from openprogram.host import sandbox
+    from openprogram.host.sandbox import (
+        SandboxPolicy,
+        host_service_denial_text,
+        is_host_service_denial,
+        is_sandbox_denial,
+    )
+
+    samples = [
+        (1, "Error received in message reply handler: Connection invalid"),
+        (1, 'NSOSStatusErrorDomain Code=-10827 "kLSNoExecutableErr: The executable is missing"'),
+        (1, "Unable to find application named 'Calculator'"),
+        (1, "sysmond service not found"),
+        # 1. ggml_metal SIGABRT
+        (134, "ggml_metal_init: failed to initialize Metal; libggml-metal"),
+        # 2. meetingzh-abort-trap
+        (1, "Abort trap: 6\n"),
+        # 3. whisper-abort-devnull (stderr redirected to /dev/null, no ggml_metal)
+        (134, "bash: line 1: 12345 Abort trap: 6           /opt/homebrew/bin/whisper-cli -m m.bin a.wav"),
+    ]
+    default_policy = SandboxPolicy(host_services=False)
+    escalated = SandboxPolicy(host_services=True)
+    for code, err in samples:
+        assert is_host_service_denial(code, "", err, sandboxed=True, policy=default_policy)
+        assert not is_host_service_denial(code, "", err, sandboxed=True, policy=escalated)
+        assert not is_host_service_denial(code, "", err, sandboxed=False, policy=default_policy)
+
+    # 4. tkinter-sigabrt-empty: bare SIGABRT under macOS Seatbelt
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: default_policy)
+    with monkeypatch.context() as mp:
+        mp.setattr(sandbox.sys, "platform", "darwin")
+        for sigabrt_code in (134, -6):
+            assert is_host_service_denial(sigabrt_code, "", "", sandboxed=True, policy=default_policy)
+            assert is_sandbox_denial(sigabrt_code, "", "", sandboxed=True)
+            assert not is_host_service_denial(sigabrt_code, "", "", sandboxed=True, policy=escalated)
+            assert not is_host_service_denial(sigabrt_code, "", "", sandboxed=False, policy=default_policy)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sandbox.sys, "platform", "linux")
+        assert not is_host_service_denial(134, "", "", sandboxed=True, policy=default_policy)
+
+    assert is_sandbox_denial(1, "", "sysmond service not found", sandboxed=True)
+    assert "require_escalated" in host_service_denial_text()
+
+
+def test_macos_compound_exit0_host_service_denials_and_bash_session_result(monkeypatch):
+    from openprogram.host import sandbox
+    from openprogram.host.sandbox import (
+        SandboxPolicy,
+        host_service_denial_text,
+        is_host_service_denial,
+        is_sandbox_denial,
+    )
+    from openprogram.programs.tools.files.bash.bash import session_result
+    from openprogram.programs.tools.files.bash.session import Reply, sandbox_denial
+
+    compound_cases = [
+        (
+            "osacompile -o /tmp/a.app /tmp/a.scp; echo COMPILE:0; open /tmp/a.app || true",
+            'COMPILE:0\nThe application cannot be opened for an unexpected reason, '
+            'error=Error Domain=NSOSStatusErrorDomain Code=-10827 "kLSNoExecutableErr: The executable is missing"',
+        ),
+        (
+            "open -Ra Calculator || true",
+            "Unable to find application named 'Calculator'\n"
+            "2026-12-16 open[123:456] Connection Invalid error for service com.apple.hiservices-xpcservice.",
+        ),
+        (
+            "ps -ef; pgrep -f Zoom || echo no proc",
+            "/bin/ps: Operation not permitted\n"
+            "sysmon request failed with error: sysmond service not found\nno proc",
+        ),
+    ]
+    default_policy = SandboxPolicy(host_services=False)
+    escalated = SandboxPolicy(host_services=True)
+    monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: default_policy)
+
+    for cmd, output in compound_cases:
+        # Strict exit-0 gating by default; only allow_zero_exit=True matches.
+        assert not is_host_service_denial(0, output, "", sandboxed=True, policy=default_policy)
+        assert not is_sandbox_denial(0, output, "", sandboxed=True)
+        assert is_host_service_denial(
+            0, output, "", sandboxed=True, policy=default_policy, allow_zero_exit=True,
+        )
+        assert not is_host_service_denial(
+            0, output, "", sandboxed=True, policy=escalated, allow_zero_exit=True,
+        )
+
+        reply = Reply(
+            record={
+                "id": "proc-1",
+                "status": "exited",
+                "exit_code": 0,
+                "sandboxed": True,
+                "command": cmd,
+            },
+            output=output,
+            wall_time=0.1,
+        )
+        assert sandbox_denial(reply) == host_service_denial_text()
+        result = session_result(reply)
+        assert result.is_error is False
+        assert host_service_denial_text() in result.content[0].text
+        assert result.details["sandbox"]["kind"] == "denied"
+        assert result.details["sandbox"]["rule"] == "host_services"
+
+    # Ambiguous or generic strings at exit_code=0 must NOT trigger zero-exit guidance.
+    for benign_zero in (
+        "Unable to find application named 'NonExistent'",
+        "Connection invalid",
+        "Abort trap: 6",
+        "Operation not permitted",
+        "",
+    ):
+        assert not is_host_service_denial(
+            0, benign_zero, "", sandboxed=True, policy=default_policy, allow_zero_exit=True,
+        )
+        reply = Reply(
+            record={
+                "id": "proc-2",
+                "status": "exited",
+                "exit_code": 0,
+                "sandboxed": True,
+                "command": "echo ok",
+            },
+            output=benign_zero,
+            wall_time=0.1,
+        )
+        assert sandbox_denial(reply) == ""
+        result = session_result(reply)
+        assert result.is_error is False
+        assert "sandbox" not in result.details

@@ -143,9 +143,11 @@ class SandboxPolicy:
     network_domains: tuple[tuple[str, str], ...] | None = None
     pass_env: tuple[str, ...] = ()
     allow_read: tuple[str, ...] = ()
-    # Escalated executions may inspect host processes (ps / lsof / top).
+    # Escalated executions may inspect host processes (ps / lsof / top) and
+    # use macOS host services (WindowServer, LaunchServices, Metal, XPC).
     # Default sandboxed runs stay same-sandbox only.
     host_process_info: bool = False
+    host_services: bool = False
 
 
 _NO_PROCESS_POLICY = object()
@@ -409,6 +411,7 @@ def escalated_policy():
         network=True,
         pass_env=(),
         host_process_info=True,
+        host_services=True,
     )
     token = _execution_policy_override.set(policy)
     try:
@@ -438,7 +441,11 @@ def is_sandbox_denial(
         "read-only file system",
         "sandbox-exec:",
         "bwrap:",
-    )) or is_network_denial(exit_code, stdout, stderr, sandboxed=sandboxed)
+    )) or is_network_denial(
+        exit_code, stdout, stderr, sandboxed=sandboxed,
+    ) or is_host_service_denial(
+        exit_code, stdout, stderr, sandboxed=sandboxed,
+    )
 
 
 # What a client prints when the sandbox has taken the network away: name
@@ -472,6 +479,60 @@ def is_network_denial(
         return False
     text = f"{stdout}\n{stderr}".lower()
     return any(marker in text for marker in _NETWORK_MARKERS)
+
+
+# Unambiguous macOS LaunchServices/XPC/sysmond errors that still identify a
+# blocked host service even when a compound shell command ends with exit_code=0.
+_UNAMBIGUOUS_HOST_SERVICE_MARKERS = (
+    "klsnoexecutableerr",
+    "nsosstatuserrordomain code=-10827",
+    "the application cannot be opened for an unexpected reason",
+    "sysmond service not found",
+    "com.apple.hiservices-xpcservice",
+    "com.apple.windowserver",
+)
+
+_HOST_SERVICE_MARKERS = _UNAMBIGUOUS_HOST_SERVICE_MARKERS + (
+    "connection invalid",
+    "unable to find application named",
+    "abort trap: 6",
+)
+
+_HOST_SERVICE_ABORT_MARKERS = (
+    "ggml_metal",
+    "libggml-metal",
+    "mtlcreate",
+    "nsapplication",
+    "cgs_",
+    "windowserver",
+    "hiservices",
+)
+
+
+def is_host_service_denial(
+    exit_code: int, stdout: str, stderr: str, *, sandboxed: bool,
+    policy: SandboxPolicy | None = None,
+    allow_zero_exit: bool = False,
+) -> bool:
+    """True when a sandboxed command likely failed on blocked macOS Mach/GUI/GPU services."""
+    if not sandboxed:
+        return False
+    if exit_code == 0 and not allow_zero_exit:
+        return False
+    if policy is None:
+        policy = resolve_policy()
+    if policy is None or policy.host_services:
+        return False
+    text = f"{stdout}\n{stderr}".lower()
+    if exit_code == 0:
+        return any(marker in text for marker in _UNAMBIGUOUS_HOST_SERVICE_MARKERS)
+    if any(marker in text for marker in _HOST_SERVICE_MARKERS):
+        return True
+    if sys.platform == "darwin" and exit_code in (134, -6):
+        return True
+    if exit_code in (134, -6) and any(marker in text for marker in _HOST_SERVICE_ABORT_MARKERS):
+        return True
+    return False
 
 
 def policy_to_dict(policy: SandboxPolicy) -> dict:
@@ -763,6 +824,14 @@ def network_denial_text() -> str:
             f"(sandbox.network is off). {NETWORK_DENIAL_GUIDANCE}")
 
 
+def host_service_denial_text() -> str:
+    return (
+        "sandbox blocked macOS system/GUI/GPU service access for this command "
+        "(WindowServer, LaunchServices, Metal, XPC, or host process info). "
+        f"To proceed, {ESCALATION_HINT}; retrying it unchanged fails the same way"
+    )
+
+
 def validate_write_path(path, *, cwd: str | None = None) -> str | None:
     """Return a sandbox-policy violation for a direct file write, if any."""
     target = os.path.realpath(os.path.expanduser(os.fspath(path)))
@@ -999,6 +1068,7 @@ def wrap_command(command: str, cwd: str,
         payload = dict(command=command, cwd=cwd, policy=policy_to_dict(policy),
                        private_tmp=private_tmp, allow_subprocesses=allow_subprocesses,
                        host_process_info=policy.host_process_info,
+                       host_services=policy.host_services,
                        read_only_roots=list(read_only_roots))
         return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.network_runner", json.dumps(payload)], False)
     if sys.platform == "darwin":
@@ -1112,6 +1182,22 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
         ")",
         '(allow file-read* (subpath "/"))',
     ]
+    if policy.host_services:
+        lines += [
+            "(allow mach-lookup)",
+            "(allow mach-register)",
+            "(allow iokit-open)",
+            "(allow iokit-get-properties)",
+            "(allow user-preference-read)",
+            "(allow user-preference-write)",
+            "(allow lsopen)",
+            "(allow appleevent-send)",
+            "(allow distributed-notification-post)",
+            "(allow system-fsctl)",
+            "(allow ipc-sysv*)",
+            "(allow sysctl-read)",
+            "(allow file-ioctl)",
+        ]
     for root in _writable_roots(cwd, policy):
         lines.append(f"(allow file-write* (subpath {_sbpl_str(root)}))")
     tmpdir = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")

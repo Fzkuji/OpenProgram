@@ -9,7 +9,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 8px;
+}
+.user-attachments + .user-md {
+  margin-top: 8px;
 }
 .user-attach-chip {
   display: inline-flex;
@@ -17,7 +19,7 @@
   gap: 6px;
   max-width: 320px;
   padding: 4px 9px 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   font-size: var(--fs-xs);
@@ -25,6 +27,10 @@
 }
 .user-attach-glyph {
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+.user-attach-folder-icon {
+  color: var(--folder-color, var(--text-secondary));
   flex-shrink: 0;
 }
 .user-attach-name {
@@ -61,6 +67,175 @@ button.user-attach-chip {
 }
 .user-attach-image {
   padding-left: 4px;
+}
+
+/* macOS-inspired detached transcript gallery & Finder-style file cards. */
+.user-attachments-detached {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+.user-attach-photo-single {
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: min(280px, 100%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-2xl);
+  overflow: hidden;
+  box-shadow: var(--composer-shadow);
+  transition: box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+button.user-attach-photo-single {
+  cursor: zoom-in;
+}
+button.user-attach-photo-single:hover {
+  box-shadow: var(--composer-shadow-focus);
+  transform: translateY(-1px);
+}
+.user-attach-photo-single::after,
+.user-attach-photo-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 10%, transparent);
+  pointer-events: none;
+}
+.user-attach-photo-img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  width: auto;
+  height: auto;
+  object-fit: cover;
+}
+.user-attach-photo-grid {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+}
+.user-attach-photo-grid.is-count-2 {
+  grid-template-columns: repeat(2, minmax(0, 136px));
+}
+.user-attach-photo-grid.is-count-3 {
+  grid-template-columns: minmax(0, 172px) minmax(0, 104px);
+  grid-template-rows: 94px 94px;
+}
+.user-attach-photo-grid.is-count-4 {
+  grid-template-columns: repeat(2, minmax(0, 136px));
+  grid-auto-rows: 102px;
+}
+.user-attach-photo-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 102px;
+  padding: 0;
+  border: 0;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  box-shadow: var(--composer-shadow);
+  cursor: zoom-in;
+  transition: box-shadow var(--motion-medium) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+.user-attach-photo-grid.is-count-3 .user-attach-photo-tile {
+  height: 94px;
+}
+.user-attach-photo-grid.is-count-3 .user-attach-photo-tile.is-hero {
+  grid-row: 1 / span 2;
+  height: 192px;
+}
+.user-attach-photo-tile:hover {
+  box-shadow: var(--composer-shadow-focus);
+  transform: scale(1.01);
+  z-index: 1;
+}
+.user-attach-photo-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.user-attach-more {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim-attachment-preview);
+  color: var(--ink-on-fill);
+  font-size: var(--fs-title);
+  font-weight: 600;
+}
+.user-attach-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+.user-attach-file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 184px;
+  max-width: 260px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+  border-radius: var(--radius-xl);
+  background: var(--user-msg-bg);
+  box-shadow: var(--composer-shadow);
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  transition: box-shadow var(--motion-medium) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+button.user-attach-file-card {
+  cursor: pointer;
+}
+button.user-attach-file-card:hover {
+  box-shadow: var(--composer-shadow-focus);
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+  transform: translateY(-1px);
+}
+.user-attach-file-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+}
+.user-attach-file-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.user-attach-file-name {
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.user-attach-file-meta {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Attachment preview overlay (components/chat/messages/attachments/attachment-preview.tsx) */

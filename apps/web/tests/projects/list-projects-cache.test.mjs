@@ -16,7 +16,7 @@ installLoader({
 });
 installDom();
 
-const { listSessionProjects, forgetProjectLists } = await import("../../lib/projects/list-projects.ts");
+const { listSessionProjects, peekSessionProjects, forgetProjectLists } = await import("../../lib/projects/list-projects.ts");
 
 beforeEach(() => {
   forgetProjectLists();
@@ -66,7 +66,11 @@ test("reconnecting after a disconnect emits project-changed while initial connec
 test("no answer is not kept", async () => {
   globalThis.listReply = () => null;
   assert.equal(await listSessionProjects("s1"), null);
+  assert.equal(peekSessionProjects("s1"), null);
   globalThis.listReply = (payload) => ({ projects: [{ id: "a" }], session_id: payload.session_id });
   assert.deepEqual((await listSessionProjects("s1")).projects, [{ id: "a" }]);
+  assert.deepEqual(peekSessionProjects("s1").projects, [{ id: "a" }]);
   assert.equal(globalThis.listRequests.length, 2);
+  window.dispatchEvent(new Event("project-changed"));
+  assert.equal(peekSessionProjects("s1"), null);
 });

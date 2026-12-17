@@ -40,7 +40,7 @@ import stat
 import sys
 import threading
 
-from openprogram.host._platform.filesystem import replace_file, retry_sharing_violation
+from openprogram.host._platform.filesystem import filesystem_path, replace_file, retry_sharing_violation
 
 from .repository import ReleaseError
 
@@ -80,7 +80,7 @@ def sha256_bytes(data: bytes) -> str:
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open(filesystem_path(path), "rb") as stream:
         while chunk := stream.read(1 << 20):
             digest.update(chunk)
     return digest.hexdigest()
@@ -689,17 +689,24 @@ def _clone(source: Path, target: Path) -> bool:
 
 def unlink_writable(path: Path) -> None:
     """Remove ``path``, clearing read-only attributes and riding out Windows sharing violations."""
+    native = filesystem_path(path)
+
     def attempt() -> None:
         try:
-            path.unlink(missing_ok=True)
+            os.unlink(native)
+        except FileNotFoundError:
+            return
         except PermissionError:
             try:
-                info = path.lstat()
+                info = os.lstat(native)
                 if not stat.S_ISLNK(info.st_mode):
-                    os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+                    os.chmod(native, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
             except OSError:
                 pass
-            path.unlink(missing_ok=True)
+            try:
+                os.unlink(native)
+            except FileNotFoundError:
+                return
 
     retry_sharing_violation(attempt)
 
@@ -710,17 +717,19 @@ def place(source: Path, target: Path, mode: int, *, link: bool = False) -> None:
     A clone first; ``link`` allows a hard link, for trees nothing writes to
     (a base), whose mode the source then already has; else a copy.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
+    os.makedirs(filesystem_path(target.parent), exist_ok=True)
     unlink_writable(target)
-    if link and stat.S_IMODE(source.stat().st_mode) == mode:
+    native_source = filesystem_path(source)
+    native_target = filesystem_path(target)
+    if link and stat.S_IMODE(os.stat(native_source).st_mode) == mode:
         try:
-            os.link(source, target)
+            os.link(native_source, native_target)
             return
         except OSError:
             pass
     if not _clone(source, target):
-        retry_sharing_violation(lambda: shutil.copyfile(source, target))
-    retry_sharing_violation(lambda: os.chmod(target, mode))
+        retry_sharing_violation(lambda: shutil.copyfile(native_source, native_target))
+    retry_sharing_violation(lambda: os.chmod(native_target, mode))
 
 
 class ObjectStore:
@@ -781,23 +790,26 @@ class ObjectStore:
     def adopt(self, digest: str, source: Path) -> Path | None:
         """Take an identical file already on this machine; ``None`` when it is not identical."""
         target = self.path(digest)
-        if target.is_file():
+        native_target = filesystem_path(target)
+        if os.path.isfile(native_target):
             return target
         temporary = self._temp_path(target)
+        native_temp = filesystem_path(temporary)
+        native_source = filesystem_path(source)
         try:
             if sha256_file(source) != digest:
                 return None
-            target.parent.mkdir(parents=True, exist_ok=True)
+            os.makedirs(filesystem_path(target.parent), exist_ok=True)
             unlink_writable(temporary)
             if not _clone(source, temporary):
-                retry_sharing_violation(lambda: shutil.copyfile(source, temporary))
+                retry_sharing_violation(lambda: shutil.copyfile(native_source, native_temp))
             if sha256_file(temporary) != digest:  # It changed while it was taken.
                 return None
             return self._commit_temp(temporary, target)
         except OSError:
             return None
         finally:
-            if temporary.exists():
+            if os.path.lexists(native_temp):
                 try:
                     unlink_writable(temporary)
                 except OSError:
@@ -806,7 +818,7 @@ class ObjectStore:
     def take_pieces(self, entry: Entry, source: Path) -> None:
         """Keep the pieces of ``entry`` that ``source``, an earlier version of the file, has at the same place."""
         try:
-            with open(source, "rb") as stream:
+            with open(filesystem_path(source), "rb") as stream:
                 for (offset, length), (digest, _size) in zip(chunk_spans(entry.size), entry.chunks, strict=True):
                     if self.has(digest):
                         continue
@@ -882,8 +894,8 @@ def materialize(layer: Layer, store: ObjectStore, target: Path, *, prefix: str =
             continue
         destination = target.joinpath(*entry.path[len(prefix):].split("/"))
         if entry.symlink is not None:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.unlink(missing_ok=True)
-            os.symlink(entry.symlink, destination)
+            os.makedirs(filesystem_path(destination.parent), exist_ok=True)
+            unlink_writable(destination)
+            os.symlink(entry.symlink, filesystem_path(destination))
             continue
         place(store.path(entry.sha256), destination, entry.mode, link=link)

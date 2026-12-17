@@ -345,7 +345,7 @@ def enabled_model_refs() -> list[dict[str, Any]]:
             rows.append({"id": f"{provider}/{model_id}", "provider": provider,
                          "provider_label": row.get("provider_label") or provider,
                          "price": price, "input": list(getattr(model, "input", None) or []),
-                         "name": row.get("name") or model_id, "api": row.get("api") or "",
+                         "name": row.get("name") or model_id,
                          # the window as every agent is told it and the
                          # catalog lists it: held to the longest context set
                          # for every model (magpie ``Provider.WindowOf``)

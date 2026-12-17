@@ -153,10 +153,15 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
             text = _text(entry.get("content"))
             if text:
                 content.append(TextContent(text=text))
-            for call in entry.get("tool_calls") or []:
-                function = call.get("function") or {}
+            raw_calls = entry.get("tool_calls")
+            for call in raw_calls if isinstance(raw_calls, list) else []:
+                if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+                    continue
+                function = call["function"]
+                if not function.get("name"):
+                    continue
                 call_id = cv.restore_tool_call_id(model, str(call.get("id") or cv.new_id("call_")))
-                names[call_id] = str(function.get("name") or "")
+                names[call_id] = str(function["name"])
                 content.append(ToolCall(id=call_id, name=names[call_id],
                                         arguments=cv.json_arguments(function.get("arguments"))))
             if any(not isinstance(part, ThinkingContent) for part in content):
@@ -167,7 +172,9 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
                                               content=_parts(entry.get("content")) or [TextContent(text="")],
                                               timestamp=cv.now_ms()))
     tools = [Tool(name=t["function"]["name"], description=str(t["function"].get("description") or ""),
-                  parameters=t["function"].get("parameters") or {"type": "object", "properties": {}})
+                  parameters=t["function"]["parameters"]
+                  if isinstance(t["function"].get("parameters"), dict)
+                  else {"type": "object", "properties": {}})
              for t in body.get("tools") or []
              if isinstance(t, dict) and t.get("type") == "function" and isinstance(t.get("function"), dict)
              and t["function"].get("name")]
@@ -188,7 +195,7 @@ def parse_request(body: Any) -> tuple[Model, Context, SimpleStreamOptions, bool,
     if words:
         system.append(words)
     options = SimpleStreamOptions(
-        max_tokens=max_tokens if isinstance(max_tokens, int) else None,
+        max_tokens=max_tokens if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) else None,
         temperature=cv.temperature(model, body.get("temperature")),
         tool_choice=choice,
         parallel_tool_calls=body.get("parallel_tool_calls") if isinstance(body.get("parallel_tool_calls"), bool) else None,

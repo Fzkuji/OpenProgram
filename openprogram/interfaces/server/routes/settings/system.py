@@ -83,6 +83,12 @@ def _subsystems() -> dict:
     return snapshot()
 
 
+def _boot_complete() -> bool:
+    from openprogram.operations.worker.subsystems import is_boot_complete
+
+    return is_boot_complete()
+
+
 def register(app):
     _head_sha()  # Freeze before listening, not on the first post-update request.
     @app.get("/api/doctor")
@@ -422,6 +428,7 @@ def register(app):
             "installed_revision": _installed_revision(),
             "runtime_version": _runtime_version(),
             "subsystems": _subsystems(),
+            "boot_complete": _boot_complete(),
             "worker_pid": os.getpid(),
             "principal_id": getattr(request.state, "authority", {}).get("principal_id"),
         }

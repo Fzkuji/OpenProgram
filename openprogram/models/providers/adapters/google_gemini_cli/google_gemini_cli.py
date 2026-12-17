@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from openprogram.models.providers.catalog.models import calculate_cost
 from openprogram.models.providers.shared.google import (
     GOOGLE_SEARCH_TOOL,
+    build_function_calling_config,
     convert_messages,
     convert_tools,
     google_search_applies,
@@ -31,7 +32,8 @@ from openprogram.models.providers.shared.google import (
     map_tool_choice,
     retain_thought_signature,
 )
-from openprogram.models.providers.shared.simple_options import build_base_options, clamp_reasoning
+from openprogram.models.providers.shared.simple_options import apply_on_payload, build_base_options, clamp_reasoning
+from openprogram.models.providers.types import is_reasoning_enabled
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.http_transport.http_client import (
@@ -165,7 +167,7 @@ def stream_google_gemini_cli(
             request_body = _build_request_body(model, context, opts, contents, project_id)
 
             if opts.get("on_payload"):
-                opts["on_payload"](request_body)
+                request_body = await apply_on_payload(opts["on_payload"], request_body, model)
             from ...recording.capture import GOOGLE, capture_request
             capture_request(model, request_body, wire=GOOGLE)
 
@@ -176,6 +178,7 @@ def stream_google_gemini_cli(
             max_attempts = provider_retry_attempts(_MAX_RETRIES + 1)
             attempts_used = 0
             endpoint_index = 0
+            last_error_reason = ""
             while attempts_used < max_attempts:
                 base_url = endpoints[min(endpoint_index, len(endpoints) - 1)]
                 endpoint_url = f"{base_url.rstrip('/')}/v1internal:streamGenerateContent?alt=sse"
@@ -229,7 +232,7 @@ def stream_google_gemini_cli(
                         )
                         if response.status_code not in (200, 201):
                             error_text_bytes = await response.aread()
-                            error_text = error_text_bytes.decode()
+                            error_text = error_text_bytes.decode("utf-8", errors="replace")
                             # Immediate endpoint cascade for auth/not-found errors
                             if (
                                 response.status_code in (403, 404)
@@ -254,6 +257,7 @@ def stream_google_gemini_cli(
                         current_block: dict[str, Any] | None = None
                         blocks = output["content"]
                         grounding: Any = None
+                        last_error_reason = ""
 
                         def block_idx(blocks: list = blocks) -> int:
                             return len(blocks) - 1
@@ -275,6 +279,12 @@ def stream_google_gemini_cli(
                                 chunk = json.loads(data_str)
                             except json.JSONDecodeError:
                                 continue
+
+                            prompt_feedback = chunk.get("promptFeedback") or {}
+                            block_reason = prompt_feedback.get("blockReason")
+                            if block_reason and block_reason != "BLOCKED_REASON_UNSPECIFIED":
+                                output["stop_reason"] = "error"
+                                last_error_reason = str(block_reason)
 
                             candidates = chunk.get("candidates", [])
                             for candidate in candidates:
@@ -341,11 +351,12 @@ def stream_google_gemini_cli(
                                             if needs_new_id
                                             else provided_id
                                         )
+                                        raw_args = func_call.get("args")
                                         tool_call: dict[str, Any] = {
                                             "type": "toolCall",
                                             "id": tool_call_id,
                                             "name": func_call.get("name", ""),
-                                            "arguments": func_call.get("args", {}) or {},
+                                            "arguments": raw_args if isinstance(raw_args, dict) else {},
                                         }
                                         if thought_sig:
                                             tool_call["thought_signature"] = thought_sig
@@ -356,8 +367,14 @@ def stream_google_gemini_cli(
 
                                 finish_reason = candidate.get("finishReason")
                                 if finish_reason:
-                                    output["stop_reason"] = map_stop_reason_string(finish_reason)
-                                    if any(b.get("type") == "toolCall" for b in output["content"]):
+                                    mapped_reason = map_stop_reason_string(finish_reason)
+                                    if output["stop_reason"] != "error":
+                                        output["stop_reason"] = mapped_reason
+                                    if mapped_reason == "error":
+                                        last_error_reason = str(finish_reason)
+                                    if output["stop_reason"] == "stop" and any(
+                                        b.get("type") == "toolCall" for b in output["content"]
+                                    ):
                                         output["stop_reason"] = "toolUse"
 
                             usage_meta = chunk.get("usageMetadata", {})
@@ -384,7 +401,8 @@ def stream_google_gemini_cli(
                         break  # Success, exit retry loop
 
             if output["stop_reason"] in ("aborted", "error"):
-                raise RuntimeError("An unknown error occurred")
+                detail = f": {last_error_reason}" if last_error_reason else ""
+                raise RuntimeError(f"Gemini stream ended with error{detail}")
 
             ev_stream.push({"type": "done", "reason": output["stop_reason"], "message": output})
             ev_stream.end(output)
@@ -426,7 +444,7 @@ def stream_simple_google_gemini_cli(
     base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
     reasoning = getattr(options, "reasoning", None) if options else None
 
-    if not reasoning:
+    if not is_reasoning_enabled(reasoning):
         return stream_google_gemini_cli(model, context, {**base_dict, "thinking": {"enabled": False}})
 
     effort = clamp_reasoning(reasoning) or "low"
@@ -507,10 +525,9 @@ def _build_request_body(
         converted = convert_tools(tools_list, use_parameters=use_parameters)
         if converted:
             request["tools"] = converted
-        if opts.get("tool_choice"):
-            request["toolConfig"] = {
-                "functionCallingConfig": {"mode": map_tool_choice(opts["tool_choice"])}
-            }
+        fc_cfg = build_function_calling_config(opts.get("tool_choice"))
+        if fc_cfg is not None:
+            request["toolConfig"] = {"functionCallingConfig": fc_cfg}
     # Google Search grounding. Function tools win when both are present
     # (see google_search_applies): the combination is rejected there.
     if opts.get("web_search") and google_search_applies(bool(request.get("tools"))):

@@ -12,6 +12,19 @@ const DEFAULT_COMMANDS = [
 
 const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const CHALLENGE_DOMAIN = Buffer.from("openprogram-web-challenge-v1\0", "ascii");
+const TRANSIENT_FS_ERROR_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+
+async function readFileWithRetry(filePath, retries = 5, delayMs = 40) {
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    try {
+      return await fs.promises.readFile(filePath, "utf8");
+    } catch (error) {
+      if (!TRANSIENT_FS_ERROR_CODES.has(error?.code) || attempt === retries - 1) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return "";
+}
 
 function stringsEqualConstantTime(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -124,9 +137,9 @@ async function resolveDirectAuthenticatedStartUrl(startUrl, stateDir, options = 
 
     const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : 1000;
     const [portRaw, accessRaw, tokenRaw] = await Promise.all([
-      fs.promises.readFile(path.join(stateDir, "worker.port"), "utf8"),
-      fs.promises.readFile(path.join(stateDir, "web", "access.json"), "utf8"),
-      fs.promises.readFile(path.join(stateDir, "web", "token"), "utf8"),
+      readFileWithRetry(path.join(stateDir, "worker.port")),
+      readFileWithRetry(path.join(stateDir, "web", "access.json")),
+      readFileWithRetry(path.join(stateDir, "web", "token")),
     ]);
     if (Number.parseInt(portRaw.trim(), 10) !== requestedPort) return null;
     const parsed = parseValidatedAccess(accessRaw, tokenRaw, requestedPort, requestedOrigin);
@@ -144,9 +157,9 @@ async function resolveDirectAuthenticatedStartUrl(startUrl, stateDir, options = 
     if (!stringsEqualConstantTime(proof, expectedProof)) return null;
 
     const [portAfterRaw, accessAfterRaw, tokenAfterRaw] = await Promise.all([
-      fs.promises.readFile(path.join(stateDir, "worker.port"), "utf8"),
-      fs.promises.readFile(path.join(stateDir, "web", "access.json"), "utf8"),
-      fs.promises.readFile(path.join(stateDir, "web", "token"), "utf8"),
+      readFileWithRetry(path.join(stateDir, "worker.port")),
+      readFileWithRetry(path.join(stateDir, "web", "access.json")),
+      readFileWithRetry(path.join(stateDir, "web", "token")),
     ]);
     if (Number.parseInt(portAfterRaw.trim(), 10) !== requestedPort) return null;
     const parsedAfter = parseValidatedAccess(accessAfterRaw, tokenAfterRaw, requestedPort, requestedOrigin);

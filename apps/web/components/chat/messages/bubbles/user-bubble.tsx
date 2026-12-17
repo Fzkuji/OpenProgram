@@ -13,6 +13,7 @@ import { CircleAlert } from "lucide-react";
 
 import { useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 
 import { MessageActions } from "./message-actions";
@@ -138,7 +139,7 @@ function GoalLabel() {
   );
 }
 
-function UserMarkdown({ html, goal, onClick }: { html: string; goal: boolean; onClick: (event: MouseEvent<HTMLDivElement>) => void }) {
+export function UserMarkdown({ html, goal, onClick }: { html: string; goal: boolean; onClick: (event: MouseEvent<HTMLDivElement>) => void }) {
   if (!goal) return <div className="user-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
   const { lead, rest } = splitLeadParagraph(html);
   return (
@@ -150,6 +151,83 @@ function UserMarkdown({ html, goal, onClick }: { html: string; goal: boolean; on
       {rest ? <div className="user-md" dangerouslySetInnerHTML={{ __html: rest }} /> : null}
     </div>
   );
+}
+
+const GROUP_WINDOW_SECONDS = 300;
+
+function normalizeUnixSeconds(timestamp?: number): number | null {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return null;
+  }
+  return timestamp > 1e12 ? timestamp / 1000 : timestamp;
+}
+
+/** Whether a transcript row produces no visible turn element, so burst
+ *  adjacency skips over it when pairing consecutive user bubbles. */
+export function isHiddenTranscriptRow(
+  row?: ChatMsg,
+  rowsById?: Readonly<Record<string, ChatMsg | undefined>>,
+): boolean {
+  if (!row) return true;
+  if (row.rowKind === "silent") return true;
+  if (row.steeringReplyId || row.goalVerification) return true;
+  if (row.continuedBy && (!rowsById || rowsById[row.continuedBy])) return true;
+  return false;
+}
+
+/** Consecutive user bubbles group tightly within 5 minutes when they belong
+ *  to the same speaker/channel and neither is an exceptional standalone row. */
+export function canGroupUserMessages(first?: ChatMsg, second?: ChatMsg): boolean {
+  if (!first || !second) return false;
+  if (first.role !== "user" || second.role !== "user") return false;
+  if (isHiddenTranscriptRow(first) || isHiddenTranscriptRow(second)) return false;
+  if (first.steering || second.steering) return false;
+  if (first.startsGoal || second.startsGoal) return false;
+  if (first.status === "error" || second.status === "error") return false;
+  if (second.chapterPinnedAt) return false;
+  if ((first.source ?? "") !== (second.source ?? "")) return false;
+  if ((first.speaker ?? "") !== (second.speaker ?? "")) return false;
+  const t1 = normalizeUnixSeconds(first.timestamp);
+  const t2 = normalizeUnixSeconds(second.timestamp);
+  if (t1 !== null && t2 !== null && Math.abs(t2 - t1) > GROUP_WINDOW_SECONDS) {
+    return false;
+  }
+  return true;
+}
+
+function useUserBurstFlags(
+  sessionId: string | null | undefined,
+  msg: ChatMsg,
+): { groupedPrev: boolean; groupedNext: boolean } {
+  const mask = useSessionStore((s) => {
+    if (!sessionId || !s?.messageOrder || !s?.rowsByView) return 0;
+    const order = s.messageOrder[sessionId];
+    const rows = s.rowsByView[sessionId];
+    if (!order || !rows) return 0;
+    const idx = order.indexOf(msg.id);
+    if (idx < 0) return 0;
+    let prev: ChatMsg | undefined;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const candidate = rows[order[i]];
+      if (!isHiddenTranscriptRow(candidate, rows)) {
+        prev = candidate;
+        break;
+      }
+    }
+    let next: ChatMsg | undefined;
+    for (let i = idx + 1; i < order.length; i += 1) {
+      const candidate = rows[order[i]];
+      if (!isHiddenTranscriptRow(candidate, rows)) {
+        next = candidate;
+        break;
+      }
+    }
+    return (canGroupUserMessages(prev, msg) ? 1 : 0) | (canGroupUserMessages(msg, next) ? 2 : 0);
+  });
+  return {
+    groupedPrev: (mask & 1) !== 0,
+    groupedNext: (mask & 2) !== 0,
+  };
 }
 
 export function UserBubble({
@@ -165,6 +243,7 @@ export function UserBubble({
   const { text } = useTranslation();
   const [editing, setEditing] = useState(false);
   const profile = useUserProfile();
+  const { groupedPrev, groupedNext } = useUserBurstFlags(sessionId, msg);
 
   // Pull attachment markers out of the prose so they render as chips
   // (Claude-Code style) instead of raw "[attached: …]" / inlined <file>
@@ -201,10 +280,92 @@ export function UserBubble({
   // A send still waiting for its ACK, or one that never got it.
   const pending = msg.status === "pending";
   const notSent = msg.status === "error";
+  const showFooter = !editing && !notSent && !groupedNext;
+  const hasBubbleBody = Boolean(cleanText) || room.history.length > 0 || recordings.length > 0;
+  const attachmentOnly = !editing && attachments.length > 0 && !hasBubbleBody;
+  const detachedAbove = !editing && attachments.length > 0 && hasBubbleBody;
+  const bubbleContent = (
+    <div className={"message-content" + (attachmentOnly ? " is-attachment-only" : "")}>
+      {editing ? (
+        <MessageEditor msg={msg} sessionId={sessionId} onDone={() => setEditing(false)} />
+      ) : (
+        <>
+          {room.history.length ? (
+            <div className="user-room-history">
+              <button
+                type="button"
+                className="user-room-history-toggle"
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen((open) => !open)}
+              >
+                {text(
+                  `${room.history.length} earlier ${room.history.length === 1 ? "message" : "messages"} in the chat`,
+                  `群里之前的 ${room.history.length} 条消息`,
+                )}
+              </button>
+              <MotionDrawer open={historyOpen}>
+                <ul className="user-room-history-list">
+                  {room.history.map((line, index) => (
+                    <li key={index}>
+                      <span className="user-room-history-speaker">{line.speaker}</span>
+                      {line.content}
+                    </li>
+                  ))}
+                </ul>
+              </MotionDrawer>
+            </div>
+          ) : null}
+          {recordings.map((recording) => <RecordingCard key={recording.id} info={recording} />)}
+          {attachmentOnly ? (
+            <AttachmentChips variant="detached" sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
+          ) : null}
+          {cleanText ? (
+            <UserMarkdown
+              goal={msg.startsGoal === true}
+              onClick={(event) => {
+                const target = event.target as Element;
+                if (target.closest?.(".user-paste-chip")) setPastesExpanded(true);
+                const toggle = target.closest?.<HTMLElement>(".user-secret-toggle");
+                if (toggle) {
+                  const index = Number(toggle.dataset.secretIndex);
+                  setRevealState((prev) => {
+                    const next = new Set(prev.indices);
+                    if (!next.delete(index)) next.add(index);
+                    return { ...prev, indices: next };
+                  });
+                }
+              }}
+              html={withSecrets(
+                withPasteChips(renderUserMarkdown(cleanText), collapsed.spans, text("Show pasted text", "展开粘贴内容")),
+                secrets,
+                revealed,
+                [text("Show secret", "显示密钥"), text("Hide secret", "隐藏密钥"), text("hidden", "已隐藏")],
+              )}
+            />
+          ) : null}
+          {!notSent ? (
+            <MessageActions
+              sessionIdOverride={sessionIdOverride}
+              msg={msg}
+              className="user-msg-actions"
+              ariaHidden={pending}
+              onEdit={() => setEditing(true)}
+            />
+          ) : null}
+        </>
+      )}
+    </div>
+  );
   return (
     <RewindContextMenu msg={msg} sessionId={sessionId} enabled={!editing && !pending && !notSent}>
     <div
-      className={"message user" + (editing ? " is-editing" : "") + (pending ? " is-pending" : "")}
+      className={
+        "message user"
+        + (editing ? " is-editing" : "")
+        + (pending ? " is-pending" : "")
+        + (groupedPrev && !editing ? " is-grouped-prev" : "")
+        + (groupedNext && !editing ? " is-grouped-next" : "")
+      }
       data-msg-id={msg.id}
       /* Same per-turn article semantics as the assistant bubble, so
          screen-reader users can step through the transcript turn by
@@ -212,7 +373,7 @@ export function UserBubble({
       role="article"
       aria-label={sender || profile.name || text("User", "用户")}
     >
-      {channel && !editing ? (
+      {channel && !editing && !groupedPrev ? (
         <div className="user-channel-speaker">
           {[
             channelName(channel, text),
@@ -222,77 +383,14 @@ export function UserBubble({
           ].filter(Boolean).join(" · ")}
         </div>
       ) : null}
-      <div className="message-content">
-        {editing ? (
-          <MessageEditor msg={msg} sessionId={sessionId} onDone={() => setEditing(false)} />
-        ) : (
-          <>
-            {room.history.length ? (
-              <div className="user-room-history">
-                <button
-                  type="button"
-                  className="user-room-history-toggle"
-                  aria-expanded={historyOpen}
-                  onClick={() => setHistoryOpen((open) => !open)}
-                >
-                  {text(
-                    `${room.history.length} earlier ${room.history.length === 1 ? "message" : "messages"} in the chat`,
-                    `群里之前的 ${room.history.length} 条消息`,
-                  )}
-                </button>
-                {historyOpen ? (
-                  <ul className="user-room-history-list">
-                    {room.history.map((line, index) => (
-                      <li key={index}>
-                        <span className="user-room-history-speaker">{line.speaker}</span>
-                        {line.content}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-            {recordings.map((recording) => <RecordingCard key={recording.id} info={recording} />)}
-            <AttachmentChips sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
-            {cleanText ? (
-              <UserMarkdown
-                goal={msg.startsGoal === true}
-                onClick={(event) => {
-                  const target = event.target as Element;
-                  if (target.closest?.(".user-paste-chip")) setPastesExpanded(true);
-                  const toggle = target.closest?.<HTMLElement>(".user-secret-toggle");
-                  if (toggle) {
-                    const index = Number(toggle.dataset.secretIndex);
-                    setRevealState((prev) => {
-                      const next = new Set(prev.indices);
-                      if (!next.delete(index)) next.add(index);
-                      return { ...prev, indices: next };
-                    });
-                  }
-                }}
-                html={withSecrets(
-                  withPasteChips(renderUserMarkdown(cleanText), collapsed.spans, text("Show pasted text", "展开粘贴内容")),
-                  secrets,
-                  revealed,
-                  [text("Show secret", "显示密钥"), text("Hide secret", "隐藏密钥"), text("hidden", "已隐藏")],
-                )}
-              />
-            ) : null}
-          </>
-        )}
-      </div>
-      {/* Action row at the bottom-right of the user bubble (mirrors the
-          assistant's bottom-left). */}
+      {detachedAbove ? (
+        <AttachmentChips variant="detached" sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
+      ) : null}
+      {bubbleContent}
       {notSent && !editing ? (
         <NotSent msg={msg} sessionId={sessionId} withFiles={attachments.length > 0 || recordings.length > 0} />
       ) : null}
-      {/* Drawn from the first frame, so the row has its final height before
-          the server acknowledges the send; hidden until then (.is-pending). */}
-      {!editing && !notSent ? (
-        <div className="message-actions-footer" aria-hidden={pending || undefined}>
-          <MessageActions sessionIdOverride={sessionIdOverride} msg={msg} onEdit={() => setEditing(true)} />
-        </div>
-      ) : null}
+      {showFooter ? <div className="message-actions-footer" aria-hidden="true" /> : null}
     </div>
     </RewindContextMenu>
   );

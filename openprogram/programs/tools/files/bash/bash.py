@@ -200,6 +200,8 @@ def session_result(reply):
                               "backend": "seatbelt" if sys.platform == "darwin" else "bubblewrap"}
         if denial.startswith("sandbox blocked network"):
             details["sandbox"]["rule"] = "network"
+        elif denial.startswith("sandbox blocked macOS system/GUI/GPU"):
+            details["sandbox"]["rule"] = "host_services"
     failed = not reply.running and (record["status"] != "exited" or record["exit_code"] != 0)
     return AgentToolResult(content=[TextContent(text=text)], details=details, is_error=failed)
 
@@ -267,11 +269,14 @@ def _run_once(command, workdir, *, on_update=None, prepared=None):
         parts.append(f"--- stderr ---\n{result.stderr.rstrip()}")
     text = "\n".join(parts)
     if result.sandbox_error == "denied":
-        from openprogram.host.sandbox import named_denial_text, network_denial_text
-        text = text + "\n" + (
-            network_denial_text() if result.sandbox_rule == "network"
-            else named_denial_text(result.sandbox_path, result.sandbox_rule)
-        )
+        from openprogram.host.sandbox import host_service_denial_text, named_denial_text, network_denial_text
+        if result.sandbox_rule == "network":
+            denial_msg = network_denial_text()
+        elif result.sandbox_rule == "host_services":
+            denial_msg = host_service_denial_text()
+        else:
+            denial_msg = named_denial_text(result.sandbox_path, result.sandbox_rule)
+        text = text + "\n" + denial_msg
         sandbox = {
             "kind": result.sandbox_error,
             "backend": "seatbelt" if sys.platform == "darwin"

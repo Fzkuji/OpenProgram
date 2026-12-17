@@ -23,6 +23,12 @@ from openprogram.models.providers.catalog.models import calculate_cost
 from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
+from openprogram.models.providers.shared.media_budget import IMAGE_OMITTED
+from openprogram.models.providers.shared.simple_options import (
+    apply_on_payload,
+    claude_sampling_refused,
+    claude_supports_adaptive_thinking,
+)
 from openprogram.models.providers.shared.validate_modalities import validate_input_modalities
 
 if TYPE_CHECKING:
@@ -57,7 +63,7 @@ def _supports_prompt_caching(model: "Model") -> bool:
 
 
 def _supports_adaptive_thinking(model_id: str) -> bool:
-    return "opus-4-6" in model_id or "opus-4.6" in model_id
+    return claude_supports_adaptive_thinking(model_id)
 
 
 def _supports_thinking_signature(model_id: str) -> bool:
@@ -162,8 +168,6 @@ def stream_bedrock(
             inference_config: dict[str, Any] = {}
             if opts.get("max_tokens"):
                 inference_config["maxTokens"] = opts["max_tokens"]
-            if opts.get("temperature") is not None:
-                inference_config["temperature"] = opts["temperature"]
             if opts.get("stop"):
                 inference_config["stopSequences"] = list(opts["stop"])
 
@@ -193,6 +197,14 @@ def stream_bedrock(
                         add_fields["thinking"]["budget_tokens"] = eff_budget
                     else:
                         add_fields = None
+
+            thinking_active = isinstance(add_fields, dict) and "thinking" in add_fields
+            if (
+                opts.get("temperature") is not None
+                and not thinking_active
+                and not claude_sampling_refused(model.id)
+            ):
+                inference_config["temperature"] = opts["temperature"]
 
             request: dict[str, Any] = {
                 "modelId": model.id,
@@ -243,7 +255,7 @@ def stream_bedrock(
                 request["performanceConfig"] = {"latency": l_clean}
 
             if opts.get("on_payload"):
-                opts["on_payload"](request)
+                request = await apply_on_payload(opts["on_payload"], request, model)
             from ...recording.capture import BEDROCK, capture_request
             capture_request(model, request, wire=BEDROCK)
 
@@ -278,6 +290,11 @@ def stream_bedrock(
                         raise RuntimeError(f"Throttling error: {item['throttlingException'].get('message', '')}")
                     elif "serviceUnavailableException" in item:
                         raise RuntimeError(f"Service unavailable: {item['serviceUnavailableException'].get('message', '')}")
+
+            for open_idx in [b["index"] for b in blocks if isinstance(b, dict) and "index" in b]:
+                _handle_block_stop_bedrock(
+                    {"contentBlockIndex": open_idx}, blocks, output, ev_stream, tool_accums
+                )
 
             output["stop_reason"] = output.get("stop_reason", "stop")
             if output["stop_reason"] in ("error", "aborted"):
@@ -479,6 +496,7 @@ def _convert_messages_bedrock(
     result: list[dict[str, Any]] = []
     transformed = transform_messages(context.messages, model, _normalize_tool_call_id)
 
+    accepts_image = "image" in (getattr(model, "input", None) or ["text"])
     i = 0
     while i < len(transformed):
         msg = transformed[i]
@@ -487,16 +505,21 @@ def _convert_messages_bedrock(
         if role == "user":
             content_val = msg.content
             if isinstance(content_val, str):
-                bedrock_content = [{"text": sanitize_surrogates(content_val)}]
+                bedrock_content = [{"text": sanitize_surrogates(content_val)}] if content_val.strip() else []
             else:
                 bedrock_content = []
                 for c in content_val:
                     c_type = getattr(c, "type", None)
                     if c_type == "text":
-                        bedrock_content.append({"text": sanitize_surrogates(c.text)})
+                        if (c.text or "").strip():
+                            bedrock_content.append({"text": sanitize_surrogates(c.text)})
                     elif c_type == "image":
-                        bedrock_content.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
-            result.append({"role": "user", "content": bedrock_content})
+                        if accepts_image:
+                            bedrock_content.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
+                        else:
+                            bedrock_content.append({"text": IMAGE_OMITTED})
+            if bedrock_content:
+                result.append({"role": "user", "content": bedrock_content})
 
         elif role == "assistant":
             content_blocks: list[dict[str, Any]] = []
@@ -549,13 +572,18 @@ def _convert_messages_bedrock(
             tool_results: list[dict[str, Any]] = []
 
             def _make_tool_result(tr_msg: Any) -> dict[str, Any]:
-                content_items = []
+                content_items: list[dict[str, Any]] = []
                 for c in tr_msg.content:
                     c_type = getattr(c, "type", None)
                     if c_type == "image":
-                        content_items.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
-                    else:
-                        content_items.append({"text": sanitize_surrogates(c.text)})
+                        if accepts_image:
+                            content_items.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
+                        else:
+                            content_items.append({"text": IMAGE_OMITTED})
+                    elif c_type == "text":
+                        content_items.append({"text": sanitize_surrogates(getattr(c, "text", "") or "")})
+                if not content_items:
+                    content_items.append({"text": "(empty)"})
                 return {
                     "toolResult": {
                         "toolUseId": tr_msg.tool_call_id,
@@ -582,6 +610,8 @@ def _convert_messages_bedrock(
 
         i += 1
 
+    result = _merge_adjacent_user_messages_bedrock(result)
+
     # Add cache point to last user message for supported models
     if cache_retention != "none" and _supports_prompt_caching(model) and result:
         last = result[-1]
@@ -592,6 +622,17 @@ def _convert_messages_bedrock(
             last["content"].append({"cachePoint": cache_point})
 
     return result
+
+
+def _merge_adjacent_user_messages_bedrock(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge consecutive user turns so Bedrock Converse roles strictly alternate."""
+    merged: list[dict[str, Any]] = []
+    for msg in messages:
+        if merged and merged[-1].get("role") == "user" and msg.get("role") == "user":
+            merged[-1] = {**merged[-1], "content": [*merged[-1]["content"], *msg["content"]]}
+        else:
+            merged.append(msg)
+    return merged
 
 
 def _build_system_prompt_bedrock(
@@ -655,10 +696,12 @@ def _convert_tool_config_bedrock(
     config: dict[str, Any] = {"tools": bedrock_tools}
     if tool_choice == "auto" or tool_choice is None:
         config["toolChoice"] = {"auto": {}}
-    elif tool_choice == "any":
+    elif tool_choice in ("any", "required"):
         config["toolChoice"] = {"any": {}}
-    elif isinstance(tool_choice, dict) and tool_choice.get("type") == "tool":
-        config["toolChoice"] = {"tool": {"name": tool_choice["name"]}}
+    elif isinstance(tool_choice, dict) and tool_choice.get("type") in ("tool", "function"):
+        name = tool_choice.get("name") or (tool_choice.get("function") or {}).get("name")
+        if name:
+            config["toolChoice"] = {"tool": {"name": name}}
     return config
 
 
@@ -747,10 +790,12 @@ def _handle_block_delta_bedrock(
         chunk = delta["toolUse"].get("input") or ""
         acc = tool_accums.get(id(block)) if tool_accums is not None else None
         if acc is not None:
-            block["arguments"] = acc.feed(chunk)
+            parsed_delta = acc.feed(chunk)
         else:
             block["partial_json"] = (block.get("partial_json") or "") + chunk
-            block["arguments"] = parse_streaming_json(block["partial_json"])
+            parsed_delta = parse_streaming_json(block["partial_json"])
+        if isinstance(parsed_delta, dict):
+            block["arguments"] = parsed_delta
         ev_stream.push({"type": "toolcall_delta", "content_index": idx, "delta": delta["toolUse"].get("input", ""), "partial": output})
 
     elif delta.get("reasoningContent"):
@@ -791,9 +836,10 @@ def _handle_block_stop_bedrock(
     elif btype == "toolCall":
         acc = tool_accums.pop(id(block), None) if tool_accums is not None else None
         if acc is not None:
-            block["arguments"] = acc.finalize()
+            parsed_args = acc.finalize()
         else:
-            block["arguments"] = parse_streaming_json(block.get("partial_json", ""))
+            parsed_args = parse_streaming_json(block.get("partial_json", ""))
+        block["arguments"] = parsed_args if isinstance(parsed_args, dict) else {}
         block.pop("partial_json", None)
         ev_stream.push({"type": "toolcall_end", "content_index": idx, "tool_call": block, "partial": output})
 
@@ -810,7 +856,15 @@ def _handle_metadata_bedrock(
         output["usage"]["output"] = usage.get("outputTokens", 0) or 0
         output["usage"]["cache_read"] = usage.get("cacheReadInputTokens", 0) or 0
         output["usage"]["cache_write"] = usage.get("cacheWriteInputTokens", 0) or 0
-        total = usage.get("totalTokens", 0) or output["usage"]["input"] + output["usage"]["output"]
+        total = (
+            usage.get("totalTokens", 0)
+            or (
+                output["usage"]["input"]
+                + output["usage"]["output"]
+                + output["usage"]["cache_read"]
+                + output["usage"]["cache_write"]
+            )
+        )
         output["usage"]["total_tokens"] = total
         calculate_cost(model, output["usage"])
 

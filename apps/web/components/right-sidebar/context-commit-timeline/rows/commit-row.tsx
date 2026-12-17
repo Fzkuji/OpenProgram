@@ -1,6 +1,7 @@
 /** One row per commit. Closed = plain bordered strip; open = same
  *  strip in bg-hover tint, with a roll-down popout below (grid-rows
  *  0fr↔1fr transition smoothly pushes following rows). */
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import styles from "../styles.module.css";
 import { CommitMetaContent } from "../commit-meta";
 import { ItemList } from "./item-list";
@@ -36,22 +37,17 @@ export function CommitRow(props: {
       >
         <CommitMetaContent meta={meta} counts={counts} switcher={switcher} />
       </div>
-      {/* Wrapper always mounted so the open/close transition runs
-          both directions; grid-template-rows 0fr↔1fr animates the
-          height which smoothly pushes everything below. */}
-      <div className={styles.popoutWrap + (open ? " " + styles.open : "")}>
-        <div className={styles.popoutClip}>
-          <div className={styles.popout}>
-            {/* Nothing until the items arrive; a read that failed is asked again. */}
-            {detail?.items && (
-              <ItemList items={detail.items} />
-            )}
-            {detail && detail.items && detail.items.length === 0 && !detail.error && (
-              <div className={styles.empty}>(empty)</div>
-            )}
-          </div>
+      <MotionDrawer open={open}>
+        <div className={styles.popout}>
+          {/* Nothing until the items arrive; a read that failed is asked again. */}
+          {detail?.items && (
+            <ItemList items={detail.items} />
+          )}
+          {detail && detail.items && detail.items.length === 0 && !detail.error && (
+            <div className={styles.empty}>(empty)</div>
+          )}
         </div>
-      </div>
+      </MotionDrawer>
     </div>
   );
 }

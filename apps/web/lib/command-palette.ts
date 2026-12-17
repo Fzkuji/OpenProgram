@@ -1,6 +1,7 @@
 // Pure parts of the Cmd/Ctrl+K command palette (components/command-palette.tsx).
 import { activityTs } from "@/components/sidebar/sessions/helpers";
 import type { ConvSummary } from "@/lib/session-store";
+import { parseSessionLink } from "./session-link";
 
 /** Sessions shown by default when no search text is typed. */
 export const PALETTE_IDLE_LIMIT = 30;
@@ -103,12 +104,55 @@ export function paletteSessions(conversations: ConvSummary[], query?: string): C
   if (query === undefined) return active.slice(0, PALETTE_SESSION_LIMIT);
   const q = query.trim();
   if (!q) return active.slice(0, PALETTE_IDLE_LIMIT);
-  return active
-    .filter((conv) =>
-      matchesPaletteTokens(
-        `${conv.title || ""} ${conv.preview || ""} ${conv.project || ""} ${conv.channel || ""}`,
-        q,
-      ),
-    )
-    .slice(0, PALETTE_QUERY_LIMIT);
+
+  const ref = parseSessionLink(q);
+  if (ref?.explicitLink) {
+    const target = ref.sessionId;
+    const targetLow = target.toLowerCase();
+    const allSorted = conversations
+      .filter((conv) => conv && conv.id)
+      .sort((a, b) => activityTs(b) - activityTs(a));
+    const exactMatches = allSorted
+      .filter((conv) => conv.id.toLowerCase() === targetLow)
+      .sort((a, b) => (a.id === target ? 0 : 1) - (b.id === target ? 0 : 1));
+    const seen = new Set(exactMatches.map((conv) => conv.id));
+    const tokenMatches = active.filter(
+      (conv) =>
+        !seen.has(conv.id) &&
+        matchesPaletteTokens(
+          `${conv.title || ""} ${conv.preview || ""} ${conv.project || ""} ${conv.channel || ""} ${conv.id}`,
+          q,
+        ),
+    );
+    return [...exactMatches, ...tokenMatches].slice(0, PALETTE_QUERY_LIMIT);
+  }
+
+  const qLow = q.toLowerCase();
+  const exactArchived = conversations
+    .filter((conv) => conv && conv.id && conv.archived && conv.id.toLowerCase() === qLow)
+    .sort((a, b) => activityTs(b) - activityTs(a));
+  const matchedActive = active.filter((conv) =>
+    matchesPaletteTokens(
+      `${conv.title || ""} ${conv.preview || ""} ${conv.project || ""} ${conv.channel || ""} ${conv.id}`,
+      q,
+    ),
+  );
+  const combined = [...matchedActive];
+  const seen = new Set(combined.map((conv) => conv.id));
+  for (const conv of exactArchived) {
+    if (!seen.has(conv.id)) {
+      seen.add(conv.id);
+      combined.push(conv);
+    }
+  }
+  combined.sort((a, b) => {
+    const aExact = a.id.toLowerCase() === qLow ? 1 : 0;
+    const bExact = b.id.toLowerCase() === qLow ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+    const aExactCase = a.id === q ? 1 : 0;
+    const bExactCase = b.id === q ? 1 : 0;
+    if (aExactCase !== bExactCase) return bExactCase - aExactCase;
+    return activityTs(b) - activityTs(a);
+  });
+  return combined.slice(0, PALETTE_QUERY_LIMIT);
 }

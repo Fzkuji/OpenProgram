@@ -55,6 +55,7 @@ async function mount() {
 }
 const status = (root) => root.querySelector("[aria-atomic=true]");
 const button = (root, label) => [...root.querySelectorAll("button")].find((el) => el.textContent === label);
+const actionButtons = (root) => [...root.querySelectorAll('button[data-slot="button"]:not([data-variant="link"])')];
 
 afterEach(() => {
   delete globalThis.__bridge;
@@ -85,7 +86,8 @@ test("a download in progress is a progressbar with its byte counts, not a live r
   assert.equal(line.getAttribute("aria-valuenow"), "50");
   assert.match(line.textContent, /\(25%\)/);
   assert.ok(line.querySelector("[aria-hidden='true']"));
-  assert.equal(button(view.container, "Check now").disabled, true, "no new check while downloading");
+  assert.equal(button(view.container, "Check now"), undefined, "no Check now while downloading");
+  assert.deepEqual(actionButtons(view.container).map((el) => el.disabled), [true]);
   await view.unmount();
 });
 
@@ -171,19 +173,21 @@ test("raw curl timeouts in settings row show concise network guidance without ra
 test("an available release shows its date and offers download and the release page", async () => {
   const bridge = installBridge(updateState({
     status: "available",
-    release: { status: "available", latestVersion: "1.5.0", publishedAt: "2026-10-01T00:00:00Z", releaseNotes: "Faster." },
+    release: { status: "available", latestVersion: "1.5.0", publishedAt: "2026-10-01T00:00:00Z", releaseNotes: "Faster `load_unfrozen` path." },
   }));
   const view = await mount();
   assert.equal(status(view.container).textContent, "OpenProgram 1.5.0 is available");
   assert.ok(view.container.textContent.includes("Published"));
-  assert.ok(view.container.textContent.includes("Faster."));
+  assert.ok(view.container.textContent.includes("Faster load_unfrozen path."));
+  assert.equal(view.container.textContent.includes("`load_unfrozen`"), false);
+  assert.equal(button(view.container, "Check now"), undefined);
+  assert.deepEqual(actionButtons(view.container).map((el) => el.textContent), ["Download and open installer"]);
   await view.act(async () => {
-    button(view.container, "Check now").click();
     button(view.container, "Download and open installer").click();
     button(view.container, "View release").click();
     await flush();
   });
-  assert.deepEqual(bridge.calls, ["check", "download", "openRelease"]);
+  assert.deepEqual(bridge.calls, ["download", "openRelease"]);
   await view.unmount();
 });
 
@@ -300,7 +304,7 @@ test("in-place hot update offers Update now without Restart to update", async ()
   await view.unmount();
 });
 
-test("scheduled idle update shows waiting status and Cancel button", async () => {
+test("scheduled idle update shows waiting status and Cancel auto-update button", async () => {
   const bridge = installBridge(updateState({
     status: "ready",
     readyVersion: "1.5.0",
@@ -313,9 +317,11 @@ test("scheduled idle update shows waiting status and Cancel button", async () =>
     cancelScheduledInstall: async () => { bridge.calls.push("cancel"); return null; },
   });
   const view = await mount();
-  assert.equal(status(view.container).textContent, "Waiting for running tasks to finish…");
+  assert.equal(status(view.container).textContent, "OpenProgram 1.5.0 is ready. Waiting for running tasks to finish…");
+  assert.equal(button(view.container, "Check now"), undefined);
+  assert.deepEqual(actionButtons(view.container).map((el) => el.textContent), ["Cancel auto-update", "Update now"]);
   await view.act(async () => {
-    button(view.container, "Cancel").click();
+    button(view.container, "Cancel auto-update").click();
     await flush();
   });
   assert.deepEqual(bridge.calls, ["cancel"]);
@@ -338,4 +344,52 @@ test("auto-update when idle toggle invokes setAutoApplyWhenIdle", async () => {
   });
   assert.deepEqual(bridge.calls, [["autoApply", true]]);
   await view.unmount();
+});
+
+test("available update while tasks are running keeps Download update as the single primary action", async () => {
+  const { useSessionStore } = await import("@/lib/session-store");
+  useSessionStore.setState({ runningTasks: { s1: { runId: "r1" } } });
+  try {
+    installBridge(updateState({
+      status: "available",
+      installsInPlace: true,
+      release: { status: "available", latestVersion: "1.5.4", publishedAt: "", releaseNotes: "Fixes `load_unfrozen`." },
+    }), {
+      installWhenIdle: async () => updateState({ scheduledInstall: true }),
+    });
+    const view = await mount();
+    assert.equal(button(view.container, "Download & update when idle"), undefined);
+    const buttons = actionButtons(view.container);
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].textContent, "Download update");
+    assert.equal(buttons[0].getAttribute("data-variant"), "default");
+    await view.unmount();
+  } finally {
+    useSessionStore.setState({ runningTasks: {} });
+  }
+});
+
+test("ready update while tasks are running keeps Restart to update primary and Update when idle secondary", async () => {
+  const { useSessionStore } = await import("@/lib/session-store");
+  useSessionStore.setState({ runningTasks: { s1: { runId: "r1" } } });
+  try {
+    installBridge(updateState({
+      status: "ready",
+      readyVersion: "1.5.4",
+      requiresRestart: true,
+      installsInPlace: true,
+      release: { status: "available", latestVersion: "1.5.4", publishedAt: "", releaseNotes: "" },
+    }), {
+      install: async () => null,
+      installWhenIdle: async () => null,
+    });
+    const view = await mount();
+    const buttons = actionButtons(view.container);
+    assert.deepEqual(buttons.map((el) => el.textContent), ["Update when idle", "Restart to update"]);
+    assert.equal(buttons[0].getAttribute("data-variant"), "elevated");
+    assert.equal(buttons[1].getAttribute("data-variant"), "default");
+    await view.unmount();
+  } finally {
+    useSessionStore.setState({ runningTasks: {} });
+  }
 });

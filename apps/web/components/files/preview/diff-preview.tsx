@@ -4,6 +4,7 @@ import { FileDiff, FileText } from "lucide-react";
 import { PreviewToolbar, ToolbarChoice, ToolbarSeparator } from "./toolbar/preview-toolbar";
 import { useMemo, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { parseUnifiedDiff } from "@/lib/documents/diff-parser";
 import previewStyles from "./preview.module.css";
 
@@ -65,7 +66,7 @@ export function DiffPreview({
                   <span className="text-(--accent-red)">−{file.deletions}</span>
                 </span>
               </button>
-              {!isCollapsed ? (
+              <MotionDrawer open={!isCollapsed}>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse font-mono text-fs-xs">
                   <tbody>
@@ -106,7 +107,7 @@ export function DiffPreview({
                   </tbody>
                 </table>
               </div>
-              ) : null}
+              </MotionDrawer>
             </section>
             );
           })}
