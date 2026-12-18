@@ -35,13 +35,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform import stopping
 from openprogram.state.files.unchanged import Unchanged
 
 from . import _fast_json
 
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
 from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _name_once, _picture_once, _place_once, _project_of, _retitle, _unwrap_once, _tip, _write_records, needs_repair, thread_records
-from .ledger import locked
+from .ledger import locked, session_id_for
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, write_turns
@@ -352,9 +353,13 @@ def may_be_listed_now(transcript: Path) -> bool:
     return transcript.stem not in claude_archived and _entrypoint(transcript) == "cli"
 
 
-def _create(store, item: Item, session: ExternalSession, agent_id: str, open_turn: bool = False) -> str:
-    import uuid
-    session_id = f"local_{uuid.uuid4()}"
+def _create(store, item: Item, session: ExternalSession, agent_id: str, open_turn: bool = False,
+            *, session_id: Optional[str] = None) -> str:
+    """Make the conversation ``session_id`` (``ledger.session_id_for``) from ``session``.
+
+    Made again after a pass ended before recording it, it is the same
+    conversation: its turns are written by id, over what was written."""
+    session_id = session_id or session_id_for(item.agent, item.id)
     fields: dict[str, Any] = {"imported_from": {
         "agent": item.agent, "source_id": item.id, "path": str(session.path),
         "cwd": session.cwd, "imported_at": time.time(), "title": session.title or "",
@@ -613,8 +618,13 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
     unwraps, pictures, names, cleans = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     from .app_removals import in_trash
     held = in_trash()
-    with locked(ledger_root) as ledger:
+    # The pass is marked until the ledger is saved, after its last conversation.
+    with stopping.items(), locked(ledger_root) as ledger:
         for item in found:
+            if stopping.requested():
+                break  # the worker is stopping; the next start goes on from here
+            # One conversation is created, written and recorded in the ledger as a whole.
+            stopping.working_on(f"importing {item.agent} conversation {item.id}")
             if f"{item.agent}:{item.id}" in held:
                 continue  # in OpenProgram's trash: neither brought in nor followed until restored
             entry = ledger.get(item.agent, item.id) or {}
@@ -742,7 +752,12 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
                         continue
                     status = "appended" if added else "unchanged"
                 else:
-                    session_id = _create(store, item, session, agent_id or _default_agent_id(), open_now)
+                    new_id = session_id_for(item.agent, item.id, after=entry.get("session_id"))
+                    if _deleted_here(store, new_id):
+                        ledger.put(item.agent, item.id, {**entry, "session_id": new_id, "deleted": True})
+                        continue
+                    session_id = _create(store, item, session, agent_id or _default_agent_id(), open_now,
+                                         session_id=new_id)
                     status, added = "created", len(session.turns)
                 now = _session_meta(store, session_id) or {}
                 # The thread's last turn here (not the head, when another branch is shown).

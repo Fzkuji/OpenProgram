@@ -374,7 +374,9 @@ def test_an_earlier_import_in_the_default_project_moves_when_imported_again(home
 
     folder = tmp_path / "drs"
     folder.mkdir()
-    path = _claude_in(homes, folder)
+    # A source's session id is made from the source, and the project registry is the run's:
+    # a source another test imported into a project would already be in one.
+    path = _claude_in(homes, folder, "cc-default-project")
     monkeypatch.setattr(service, "_project_for", lambda cwd: None)
     first = _import(homes, store, tmp_path, paths=[path])[0]
     monkeypatch.undo()

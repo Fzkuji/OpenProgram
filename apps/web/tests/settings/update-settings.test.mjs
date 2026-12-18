@@ -416,3 +416,32 @@ test("ready update while tasks are running keeps Restart to update primary and U
     useSessionStore.setState({ runningTasks: {} });
   }
 });
+
+test("ready update ignores synced external-app activity and remote-machine tasks", async () => {
+  const { useAppActivity } = await import("@/lib/chat/run/app-activity");
+  const { useSessionStore } = await import("@/lib/session-store");
+  useAppActivity.setState({ bySession: { ext1: { state: "tool", tool: "bash", app: "Claude" } } });
+  useSessionStore.setState({
+    runningTasks: { remote1: { runId: "r-remote" } },
+    conversations: { remote1: { id: "remote1", title: "Remote", machine_id: "gpu-box" } },
+  });
+  try {
+    installBridge(updateState({
+      status: "ready",
+      readyVersion: "1.15.8",
+      requiresRestart: true,
+      installsInPlace: true,
+      release: { status: "available", latestVersion: "1.15.8", publishedAt: "", releaseNotes: "" },
+    }), {
+      install: async () => null,
+      installWhenIdle: async () => null,
+    });
+    const view = await mount();
+    assert.equal(view.container.textContent.includes("A task is running now"), false);
+    assert.deepEqual(actionButtons(view.container).map((el) => el.textContent), ["Restart to update"]);
+    await view.unmount();
+  } finally {
+    useAppActivity.setState({ bySession: {} });
+    useSessionStore.setState({ runningTasks: {}, conversations: {} });
+  }
+});

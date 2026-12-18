@@ -1,11 +1,18 @@
 """Session hydration: the ``load_session`` action."""
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 import logging
+import os
+import time
+from typing import Any, Callable
 
-from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.conversation_work import (
+    _timing_observer as _lane_timing_observer,
+    run_for_conversation,
+)
 
 
 _log = logging.getLogger(__name__)
@@ -13,6 +20,105 @@ _log = logging.getLogger(__name__)
 _loading: contextvars.ContextVar[str | None] = contextvars.ContextVar("loading_session", default=None)
 
 _HISTORY_PAGE_KEYS = ("history_before", "history_after", "history_around", "history_latest", "history_turn")
+_SLOW_LOAD_MS = 100.0
+#: Optional hook for tests/diagnostics to observe every completed load_session trace.
+_on_load_trace: Callable[[dict[str, Any]], None] | None = None
+#: In-flight background branch mirror tasks coalesced by ``(loop_id, session_id, head)``.
+_mirror_inflight: dict[tuple[int, str, Any], asyncio.Task] = {}
+#: In-flight context refresh tasks coalesced by ``(loop_id, session_id, head)``.
+_context_inflight: dict[tuple[int, str, Any], asyncio.Task] = {}
+
+
+class _LoadTrace:
+    """Server-side monotonic stage breakdown for one ``load_session`` request.
+
+    Records only non-sensitive timing, counts, sizes, and correlation ids —
+    never message bodies, tokens, or real conversation titles.
+    """
+
+    __slots__ = (
+        "started", "request_id", "protocol", "page", "cold", "stages",
+        "snapshot_sent_ms", "lane_wait_ms", "executor_wait_ms", "lane_depth_max",
+        "pool_threads_max", "payload_bytes", "turns", "rows", "cancelled", "error",
+    )
+
+    def __init__(self, *, request_id: Any, protocol: int, page: bool) -> None:
+        self.started = time.monotonic()
+        self.request_id = str(request_id)[:64] if request_id is not None else None
+        self.protocol = protocol
+        self.page = page
+        self.cold = False
+        self.stages: dict[str, float] = {}
+        self.snapshot_sent_ms: float | None = None
+        self.lane_wait_ms = 0.0
+        self.executor_wait_ms = 0.0
+        self.lane_depth_max = 0
+        self.pool_threads_max = 0
+        self.payload_bytes = 0
+        self.turns = 0
+        self.rows = 0
+        self.cancelled = False
+        self.error: str | None = None
+
+    def add_stage(self, name: str, elapsed_s: float) -> None:
+        self.stages[name] = round(self.stages.get(name, 0.0) + max(0.0, elapsed_s) * 1000.0, 2)
+
+    def mark_snapshot_sent(self) -> None:
+        if self.snapshot_sent_ms is None:
+            self.snapshot_sent_ms = round(max(0.0, time.monotonic() - self.started) * 1000.0, 2)
+
+    def on_lane_io(self, lane_wait_s: float, exec_wait_s: float, _work_s: float,
+                   lane_depth: int, pool_threads: int) -> None:
+        self.lane_wait_ms += max(0.0, lane_wait_s) * 1000.0
+        self.executor_wait_ms += max(0.0, exec_wait_s) * 1000.0
+        if lane_depth > self.lane_depth_max:
+            self.lane_depth_max = lane_depth
+        if pool_threads > self.pool_threads_max:
+            self.pool_threads_max = pool_threads
+
+    def to_record(self) -> dict[str, Any]:
+        total_ms = round(max(0.0, time.monotonic() - self.started) * 1000.0, 2)
+        out: dict[str, Any] = {
+            "ms": total_ms,
+            "snapshot_sent_ms": self.snapshot_sent_ms,
+            "protocol": self.protocol,
+            "page": self.page,
+            "cold": self.cold,
+            "stages": dict(self.stages),
+            "lane_wait_ms": round(self.lane_wait_ms, 2),
+            "executor_wait_ms": round(self.executor_wait_ms, 2),
+            "lane_depth_max": self.lane_depth_max,
+            "pool_threads_max": self.pool_threads_max,
+            "bytes": self.payload_bytes,
+            "turns": self.turns,
+            "rows": self.rows,
+        }
+        if self.request_id is not None:
+            out["request_id"] = self.request_id
+        if self.cancelled:
+            out["cancelled"] = True
+        if self.error is not None:
+            out["error"] = self.error
+        return out
+
+    def emit(self) -> None:
+        rec = self.to_record()
+        hook = _on_load_trace
+        if hook is not None:
+            try:
+                hook(rec)
+            except Exception:  # noqa: BLE001 - trace hook must never fail a load
+                _log.debug("load_session trace hook failed", exc_info=True)
+        detailed = os.environ.get("OPENPROGRAM_PERF_TRACE_LOADS") == "1"
+        if not detailed and rec["ms"] < _SLOW_LOAD_MS:
+            return
+        from openprogram.operations.diagnostics.performance_log import record
+        record("ws_load", **rec)
+
+
+_active_trace: contextvars.ContextVar[_LoadTrace | None] = contextvars.ContextVar(
+    "load_session_trace", default=None,
+)
 
 
 def _branched_from(session_row: dict) -> dict | None:
@@ -87,7 +193,14 @@ def _check_page_request(cmd: dict) -> None:
             raise OperationError("invalid_request", scope="session")
 
 
-async def _find_or_hydrate_session(_s, session_id):
+def _create_session_for_load(_s, session_id, *, hydrate_messages: bool):
+    try:
+        return _s._get_or_create_session(session_id, hydrate_messages=hydrate_messages)
+    except TypeError:
+        return _s._get_or_create_session(session_id)
+
+
+async def _find_or_hydrate_session(_s, session_id, *, hydrate_messages: bool = True):
     """The in-memory session, hydrated from SessionDB on a cold load; None when it does not exist."""
     with _s._sessions_lock:
         conv = _s._sessions.get(session_id)
@@ -99,6 +212,9 @@ async def _find_or_hydrate_session(_s, session_id):
     # render the Welcome screen for a session that actually has history
     # (e.g. a manually-invoked Agent method's top-level code node).
     if conv is None and session_id:
+        trace = _active_trace.get()
+        if trace is not None:
+            trace.cold = True
         from openprogram.runtime.context.session_database import default_db as _db_probe
         try:
             _exists = await _session_io(
@@ -108,7 +224,7 @@ async def _find_or_hydrate_session(_s, session_id):
             _exists = False
         if _exists:
             conv = await _session_io(
-                _s._get_or_create_session, session_id
+                _create_session_for_load, _s, session_id, hydrate_messages=hydrate_messages,
             )
     return conv
 
@@ -120,8 +236,13 @@ def _read_failed(session_id, exc: Exception):
     return OperationError("session_read_failed", scope="session", retryable=True)
 
 
-def _context_stats_for_load(conv: dict):
-    """Current-version context stats with the cached breakdown folded in: ``(stats, refresh_after_load)``."""
+def _context_stats_for_load(conv: dict, head_id=None):
+    """Current-version context stats with the cached breakdown folded in: ``(stats, refresh_after_load)``.
+
+    A breakdown not in memory is read from the count stored for ``head_id``
+    (``token_accounting.context_record``), so opening a conversation counts
+    nothing; only a conversation with no usable stored count is counted
+    after the load, once, and stored."""
     _stats = conv.get("_last_context_stats") or {}
     # The window belongs to the model, not to the saved record: resolve it
     # now, so a record saved with a wrong window (the old 128k default)
@@ -139,6 +260,15 @@ def _context_stats_for_load(conv: dict):
         conv.pop("_last_context_breakdown", None)
         conv.pop("_chat_usage", None)
         _stats = {}
+    if not conv.get("_last_context_breakdown") and head_id:
+        from openprogram.runtime.context.token_accounting import context_record
+        stored = context_record.at_head(conv["id"], head_id)
+        if stored is not None:
+            conv["_last_context_breakdown"] = stored
+            if not _stats:
+                used = int(stored.get("input_used") or 0)
+                _stats = {"type": "context_stats", "context_usage_version": 2, "total_used": used,
+                          "basis": "estimated", "estimated": used}
     refresh_context_after_load = not conv.get("_last_context_breakdown")
     _bd = conv.get("_last_context_breakdown")
     if _stats:
@@ -194,11 +324,25 @@ async def _send_session_loaded(ws, _s, cmd: dict, conv: dict, session_id, transc
     Every read behind the frame takes the conversation's lock, so the
     frame is built in a worker thread: a conversation held by a turn or a
     cold load delays this read only, never the event loop."""
+    trace = _active_trace.get()
+    t0 = time.monotonic()
     data, run_task, refresh_context_after_load = await _session_io(
         _session_loaded_data, _s, cmd, conv, session_id, transcript, head, spawned_branch, selection,
     )
-    await ws.send_text(json.dumps({"type": "session_loaded", "data": data},
-                                  ensure_ascii=False, default=str))
+    if trace is not None:
+        trace.add_stage("payload_ms", time.monotonic() - t0)
+    payload = json.dumps({"type": "session_loaded", "data": data}, ensure_ascii=False, default=str)
+    t_send = time.monotonic()
+    await ws.send_text(payload)
+    if trace is not None:
+        trace.mark_snapshot_sent()
+        trace.add_stage("send_ms", time.monotonic() - t_send)
+        trace.payload_bytes = len(payload.encode("utf-8"))
+        if "turns" in transcript and isinstance(transcript["turns"], list):
+            trace.turns = len(transcript["turns"])
+            trace.rows = sum(len(t.get("rows") or ()) for t in transcript["turns"] if isinstance(t, dict))
+        elif "messages" in transcript and isinstance(transcript["messages"], list):
+            trace.rows = len(transcript["messages"])
     return run_task, refresh_context_after_load
 
 
@@ -225,7 +369,7 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     _run_active = _s._is_selected_run_active(conv["id"])
     _run_task = _s._run_identity(conv["id"]) if _run_active else None
     _running_branches = _s._running_branches(conv["id"])
-    _stats, refresh_context_after_load = _context_stats_for_load(conv)
+    _stats, refresh_context_after_load = _context_stats_for_load(conv, _db_sess.get("head_id"))
     from openprogram.interfaces.server.websocket_actions.permissions import _external_permission_preset
     _is_ag, _ag_preset = _external_permission_preset(_db_sess, _db_sess.get("active_branch_id"), {})
     from openprogram.interfaces.server.routes.execution.runtime import build_agent_settings_payload
@@ -426,16 +570,58 @@ async def _replay_open_waits(ws, _s, session_id) -> None:
         _s._log(f"[load_session] question replay {session_id}: {e}")
 
 
-async def _after_session_loaded(ws, _s, session_id, run_task, refresh_context_after_load: bool) -> None:
-    """What follows the transcript of a first read: the running task, open waits, then context stats."""
+async def _after_session_loaded(
+    ws, _s, session_id, run_task, refresh_context_after_load: bool,
+    *, mirror: tuple[Any, dict, Any, Any] | None = None, head=None,
+) -> None:
+    """What follows the transcript of a first read: the running task, open waits, deferred mirror, then context stats."""
+    trace = _active_trace.get()
+    t0 = time.monotonic()
     await _send_running_task_state(ws, _s, session_id, run_task)
     await _replay_open_waits(ws, _s, session_id)
+    if trace is not None:
+        trace.add_stage("after_replay_ms", time.monotonic() - t0)
+    if mirror is not None:
+        db, conv, m_head, load_started_head = mirror
+        t_m = time.monotonic()
+        await _mirror_branch(_s, db, conv, session_id, m_head, load_started_head)
+        if trace is not None:
+            trace.add_stage("mirror_ms", time.monotonic() - t_m)
     # Cold context accounting is cache warming, not session hydration, and
     # comes last: the controls a running turn or an open question needs
     # never wait for it. refresh_context_stats broadcasts its own
     # context_stats frame when the count is done.
     if refresh_context_after_load:
-        await run_for_conversation(session_id, _s.refresh_context_stats, session_id)
+        t_c = time.monotonic()
+        await _coalesced_context_refresh(_s, session_id, head)
+        if trace is not None:
+            trace.add_stage("context_refresh_ms", time.monotonic() - t_c)
+
+
+async def _share_read(inflight, key, start) -> None:
+    """Keep a read available to other callers even if the first one leaves."""
+    task = inflight.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(start())
+        inflight[key] = task
+
+        def forget(completed: asyncio.Task) -> None:
+            if inflight.get(key) is completed:
+                inflight.pop(key, None)
+            # All waiters may have left. Observe failures even in that case.
+            if not completed.cancelled() and completed.exception() is not None:
+                _log.debug("Shared session read failed", exc_info=completed.exception())
+
+        task.add_done_callback(forget)
+    await asyncio.shield(task)
+
+
+async def _coalesced_context_refresh(_s, session_id, head) -> None:
+    """Coalesce duplicate cold context refreshes for the same session and head."""
+    key = (id(asyncio.get_running_loop()), str(session_id or ""), head)
+    await _share_read(_context_inflight, key, lambda: run_for_conversation(
+        session_id, _s.refresh_context_stats, session_id,
+    ))
 
 
 async def _read_transcript_page(db, view, cmd: dict):
@@ -450,20 +636,28 @@ async def _read_transcript_page(db, view, cmd: dict):
 
 
 async def _mirror_branch(_s, db, conv: dict, session_id, head, load_started_head) -> None:
-    """Keep the in-memory conversation on the head this read showed."""
+    """Keep the in-memory conversation on the head this read showed, coalesced per ``(session, head)``."""
     with _s._sessions_lock:
-        if (_s._sessions.get(session_id) is not conv or conv.get("head_id") != load_started_head
-                or (head == load_started_head and conv.get("messages"))):
+        if (_s._sessions.get(session_id) is not conv
+                or conv.get("head_id") not in (load_started_head, head)
+                or (head == load_started_head and conv.get("messages") and conv.get("_messages_hydrated", True))):
             return
-    try:
-        branch = await _session_io(db.get_branch, session_id, head) or []
-    except Exception as exc:  # noqa: BLE001  # the mirror is a cache; the read already succeeded
-        _log.warning("[load_session] mirror of %s not refreshed: %r", session_id, exc)
-        return
-    with _s._sessions_lock:
-        if _s._sessions.get(session_id) is conv and conv.get("head_id") == load_started_head:
-            conv["messages"] = branch
-            conv["head_id"] = head
+    loop = asyncio.get_running_loop()
+    key = (id(loop), str(session_id or ""), head)
+
+    async def _do_mirror() -> None:
+        try:
+            branch = await _session_io(db.get_branch, session_id, head) or []
+        except Exception as exc:  # noqa: BLE001  # the mirror is a cache; the read already succeeded
+            _log.warning("[load_session] mirror of %s not refreshed: %r", session_id, exc)
+            return
+        with _s._sessions_lock:
+            if _s._sessions.get(session_id) is conv and conv.get("head_id") in (load_started_head, head):
+                conv["messages"] = branch
+                conv["head_id"] = head
+                conv["_messages_hydrated"] = True
+
+    await _share_read(_mirror_inflight, key, _do_mirror)
 
 
 async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_history_page: bool, load_started_head, end_parking, _attempt=0) -> None:
@@ -472,16 +666,26 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
     from openprogram.interfaces.server.transcript.turn_index import get_view
     from openprogram.interfaces.server.ws_errors import OperationError
     from openprogram.runtime.context.session_database import default_db
+    trace = _active_trace.get()
     db = default_db()
+    t_sel = time.monotonic()
     selection = await _session_io(_load_selection, db, session_id)
+    if trace is not None:
+        trace.add_stage("selection_ms", time.monotonic() - t_sel)
     publisher.hold(ws, session_id)
     try:
+        t_view = time.monotonic()
         view = await _session_io(get_view, db, session_id, load_started_head)
+        if trace is not None:
+            trace.add_stage("view_ms", time.monotonic() - t_view)
         publisher.read_view(session_id, view)
+        t_read = time.monotonic()
         if is_history_page:
             turns, window = await _read_transcript_page(db, view, cmd)
         else:
             turns, window = await _session_io(reader.first_read, db, view)
+        if trace is not None:
+            trace.add_stage("read_ms", time.monotonic() - t_read)
     except reader.CursorNotOnBranch as exc:
         raise OperationError("cursor_not_on_branch", scope="session", retryable=True) from exc
     except OperationError:
@@ -489,16 +693,22 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
     except Exception as exc:
         raise _read_failed(session_id, exc) from exc
     if is_history_page:
-        await ws.send_text(json.dumps({"type": "session_history_page", "data": {
+        payload = json.dumps({"type": "session_history_page", "data": {
             "id": session_id, "turns": turns, "window": window,
             "request_id": cmd.get("request_id"), "action": "load_session",
-        }}, ensure_ascii=False, default=str))
+        }}, ensure_ascii=False, default=str)
+        t_send = time.monotonic()
+        await ws.send_text(payload)
+        if trace is not None:
+            trace.add_stage("send_ms", time.monotonic() - t_send)
+            trace.payload_bytes = len(payload.encode("utf-8"))
+            trace.turns = len(turns)
+            trace.rows = sum(len(t.get("rows") or ()) for t in turns if isinstance(t, dict))
         end_parking()
         return
     # The publisher can advance the shared view after the page's lock is
     # released. Use the head captured with its rows, not that mutable view.
     head = window["head_id"]
-    await _mirror_branch(_s, db, conv, session_id, head, load_started_head)
     try:
         run_task, refresh_context_after_load = await _send_session_loaded(
             ws, _s, cmd, conv, session_id, {"turns": turns, "window": window}, head, view.spawned_branch, selection,
@@ -509,7 +719,13 @@ async def _serve_transcript(ws, _s, cmd: dict, conv: dict, session_id, is_histor
         return await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page,
                                        conv.get("head_id"), end_parking, _attempt=1)
     end_parking()
-    await _after_session_loaded(ws, _s, session_id, run_task, refresh_context_after_load)
+    # Defer full-branch in-memory mirroring until after the first-screen
+    # snapshot has been sent and row parking released: neither first-screen
+    # rendering nor immediate message submission depends on conv["messages"].
+    await _after_session_loaded(
+        ws, _s, session_id, run_task, refresh_context_after_load,
+        mirror=(db, conv, head, load_started_head), head=head,
+    )
 
 
 def _flat_read_snapshot(db, view, byte_limit):
@@ -567,10 +783,24 @@ async def handle_load_session(ws, cmd: dict):
     """Hydrate a session: linear chain under HEAD + full DAG dump + running-task probe."""
     end_parking = _park_read(ws, cmd.get("session_id"))
     session_id = cmd.get("session_id")
+    is_history_page = any(key in cmd for key in _HISTORY_PAGE_KEYS)
+    protocol = int(getattr(ws, "_history_protocol", 0) or 0)
+    trace = _LoadTrace(request_id=cmd.get("request_id"), protocol=protocol, page=is_history_page)
     token = _loading.set(session_id if isinstance(session_id, str) else None)
+    trace_token = _active_trace.set(trace)
+    obs_token = _lane_timing_observer.set(trace.on_lane_io)
     try:
         await _handle_load_session(ws, cmd, end_parking)
+    except asyncio.CancelledError:
+        trace.cancelled = True
+        raise
+    except Exception as exc:
+        trace.error = type(exc).__name__
+        raise
     finally:
+        trace.emit()
+        _lane_timing_observer.reset(obs_token)
+        _active_trace.reset(trace_token)
         _loading.reset(token)
         end_parking()
 
@@ -585,6 +815,7 @@ def _park_read(ws, session_id):
 
 async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
     from openprogram.interfaces.server import server as _s
+    trace = _active_trace.get()
     session_id = cmd.get("session_id")
     # A load does not mark the session as viewed: split panes and
     # background loads read sessions nobody is looking at. Only
@@ -593,7 +824,11 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
     is_history_page = any(key in cmd for key in _HISTORY_PAGE_KEYS)
     if is_history_page:
         _check_page_request(cmd)
-    conv = await _find_or_hydrate_session(_s, session_id)
+    is_protocol_3 = getattr(ws, "_history_protocol", 0) == 3
+    t_hyd = time.monotonic()
+    conv = await _find_or_hydrate_session(_s, session_id, hydrate_messages=not is_protocol_3)
+    if trace is not None:
+        trace.add_stage("hydrate_ms", time.monotonic() - t_hyd)
     if conv is None and is_history_page:
         from openprogram.interfaces.server.ws_errors import OperationError
         raise OperationError("invalid_request", scope="session", retryable=True)
@@ -612,12 +847,15 @@ async def _handle_load_session(ws, cmd: dict, end_parking) -> None:
     try:
         from openprogram.runtime.execution.projections.dag import reconcile_session_projection
         if not is_history_page:
+            t_rec = time.monotonic()
             await _session_io(
                 reconcile_session_projection, session_id
             )
+            if trace is not None:
+                trace.add_stage("reconcile_ms", time.monotonic() - t_rec)
     except Exception as exc:
         _s._log(f"[load_session] canonical projection repair {session_id}: {exc}")
-    if getattr(ws, "_history_protocol", 0) == 3:
+    if is_protocol_3:
         await _serve_transcript(ws, _s, cmd, conv, session_id, is_history_page, load_started_head, end_parking)
         return
     if is_history_page:

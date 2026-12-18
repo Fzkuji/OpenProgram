@@ -18,6 +18,20 @@
 </table>
 <p class="note">缓存只按 HEAD 取键时的症状：<code translate="no">/compact</code> 报告 40.7k，面板仍显示 Messages 125k。摘要已存，快照是旧的。</p>
 
+<h2 id="stored-count">存下的计数</h2>
+<p>计数要渲染分支再分词，代价随对话变长而增长。所以计数在图变化的地方做并存下；打开对话时读它（<code translate="no">token_accounting/context_record.py</code>）。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_update_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换日志旁的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD。面板自己的读取不写</td></tr>
+<tr><th scope="row">字段</th><td><code translate="no">context_head_id</code>、<code translate="no">context_tokens</code>、<code translate="no">context_window</code>、<code translate="no">breakdown</code>：就是对话在索引里那一行的字段，索引建成后搬过去</td></tr>
+<tr><th scope="row">在同一个 HEAD 打开</th><td><code translate="no">load_session</code> 读这份记录，不计数</td></tr>
+<tr><th scope="row">HEAD 沿同一条链前进了</th><td>只数存下的 HEAD 之后的消息，最多 64 条，从 HEAD 往回走找到（<code translate="no">SessionStore.get_branch_since</code>）；结果标 <code translate="no">counted_since</code></td></tr>
+<tr><th scope="row">没有可用记录</th><td>换了分支、差得更远，或从没数过的对话：加载后数一次并存下。工具进程的补数（<code translate="no">context_record.backfill</code>）会在第一次打开前做这件事</td></tr>
+</tbody>
+</table>
+<p class="note">用 <code translate="no">scripts/testing/worker_responsiveness.py</code> 在后台优先级的 Mac 上测，3,000 个合成对话，同一份数据上 Worker 的第三次启动：最长对话的计数在请求后 5.4 秒才显示，比对话内容晚 2.8 秒；有了存下的计数，它和对话内容一起到，2.3 秒。</p>
+
 <h2 id="window">窗口</h2>
 <p>分母是请求所用模型的上下文窗口，和压缩对同一个 Model 读到的数相同。每次显示时现场解析，不从保存的记录里读回。</p>
 <table class="stack">

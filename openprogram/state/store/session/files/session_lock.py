@@ -60,6 +60,17 @@ _POLL = 0.02
 
 _log = logging.getLogger(__name__)
 _loop_sites: set[tuple] = set()
+_thread_state = threading.local()
+
+
+def current_thread_lock_depth() -> int:
+    """How many conversation lock acquisitions the current thread holds.
+
+    Updated only on successful acquire and matching release, so callers can
+    test whether this thread holds any conversation lock in O(1) without
+    scanning the process-wide lock registry.
+    """
+    return getattr(_thread_state, "lock_depth", 0)
 
 # A holder does file work only, so a hold this long is what makes every
 # other request on the conversation wait. Each one is logged with where it
@@ -194,8 +205,12 @@ class ConversationLock:
             self._held_since = time.monotonic()
             self._waited_elsewhere = 0.0
         self._depth += 1
+        _thread_state.lock_depth = getattr(_thread_state, "lock_depth", 0) + 1
 
     def release(self) -> None:
+        if self._depth <= 0 or self._owner != threading.get_ident():
+            self._mutex.release()
+            return
         self._depth -= 1
         long_hold = None
         if self._depth == 0:
@@ -203,6 +218,8 @@ class ConversationLock:
             if held >= LONG_HOLD:
                 long_hold = (held, self._owner_name, self._waited_elsewhere)
             self._owner, self._owner_name = None, ""
+        depth = getattr(_thread_state, "lock_depth", 0)
+        _thread_state.lock_depth = depth - 1 if depth > 1 else 0
         self._mutex.release()
         if long_hold is not None:
             _note_long_hold(self.session_id, *long_hold)
@@ -423,9 +440,10 @@ def conversation_lock(session_id: str, root: str | Path | None = None) -> Conver
 def _reset_after_fork() -> None:
     # A child starts with no holders: the parent's threads are gone, and a
     # flock it inherited through a descriptor stays the parent's to release.
-    global _registry, _registry_lock
+    global _registry, _registry_lock, _thread_state
     _registry = {}
     _registry_lock = threading.Lock()
+    _thread_state = threading.local()
 
 
 if hasattr(os, "register_at_fork"):

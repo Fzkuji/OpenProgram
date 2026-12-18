@@ -14,7 +14,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/lib/session-store") {
       return { url: stub(`export const useSessionStore = ${store(
-        `{ runningTasks: {}, conversations: { s1: { title: "Fix the login bug" } } }`)};`), shortCircuit: true };
+        `{ runningTasks: {}, conversations: { s1: { title: "Fix the login bug" }, remote1: { title: "Remote build", machine_id: "gpu-box" } } }`)};`), shortCircuit: true };
     }
     if (specifier === "@/lib/chat/run/app-activity") {
       return { url: stub(`export const useAppActivity = ${store("{ bySession: {} }")};`), shortCircuit: true };
@@ -23,6 +23,12 @@ registerHooks({
       return { url: stub(`export const useOtherBranchRuns = ${store("{ runs: {} }")};
         export const sessionsWithBranchRun = (runs) => Object.fromEntries(Object.values(runs).map((run) => [run.session_id, true]));`),
         shortCircuit: true };
+    }
+    if (specifier === "@/lib/chat/run/local-running") {
+      return { url: new URL("../../lib/chat/run/local-running.ts", import.meta.url).href, shortCircuit: true };
+    }
+    if (specifier === "@/lib/machines/machine-form") {
+      return { url: new URL("../../lib/machines/machine-form.ts", import.meta.url).href, shortCircuit: true };
     }
     if (specifier === "@/components/sidebar/sessions/helpers") {
       return { url: stub(`export const displayTitle = (c) => (c.title || "").trim();`), shortCircuit: true };
@@ -76,14 +82,21 @@ test("a watched turn that completes notifies once, with the session title", () =
   assert.equal(openListener, null);
 });
 
-test("a run on another branch and work in the background also keep the computer awake", () => {
+test("a run on another local branch keeps busy, while synced external-app activity and remote machines do not", () => {
   const stop = attention.startAttentionBridge(() => {});
   busy.length = 0;
   useOtherBranchRuns.setState({ runs: { r1: { session_id: "s1" } } });
   useOtherBranchRuns.setState({ runs: {} });
-  useAppActivity.setState({ bySession: { s1: [{}] } });
+  // Synced sessions running in external apps (Claude, Codex, Antigravity, Cursor, Hermes)
+  // run independently and must not mark OpenProgram busy or block updates.
+  useAppActivity.setState({ bySession: { ext1: { state: "thinking", app: "Antigravity" } } });
   useAppActivity.setState({ bySession: {} });
-  assert.deepEqual(busy, [true, false, true, false]);
+  // Remote-machine runs happen on that remote worker, not this computer's worker.
+  useSessionStore.setState({ runningTasks: { remote1: { session_id: "remote1", msg_id: "m-remote" } } });
+  useSessionStore.setState({ runningTasks: {} });
+  useOtherBranchRuns.setState({ runs: { r2: { session_id: "remote1" } } });
+  useOtherBranchRuns.setState({ runs: {} });
+  assert.deepEqual(busy, [true, false]);
   stop();
 });
 

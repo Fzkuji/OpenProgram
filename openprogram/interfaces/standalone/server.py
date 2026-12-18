@@ -219,7 +219,7 @@ def build(package: Path, data: Path, *, idle_minutes: float = 10.0):
         return StreamingResponse(stream(), media_type="text/event-stream", headers=no_store)
 
     def busy() -> bool:
-        if activity["windows"] > 0 or app.state.applications.tasks:
+        if activity["windows"] > 0 or getattr(getattr(app.state, "applications", None), "tasks", None):
             return True
         try:
             status = audio.status(instance["id"])

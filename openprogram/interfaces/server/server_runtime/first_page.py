@@ -16,6 +16,16 @@ import time
 
 #: The socket actions a page sends while it draws its first screen.
 ACTIONS = frozenset({"list_sessions", "load_session"})
+#: What a page reads before the services the Worker starts after binding
+#: are up (``operations/worker/services_ready``): these are answered at
+#: once, every other action waits for them. None of them starts a turn,
+#: claims a Job or asks a provider.
+BEFORE_SERVICES = frozenset({
+    "framework_interface_register", "set_window_hidden", "list_sessions", "load_session",
+    "get_running_sessions", "list_machines", "list_projects", "project_file_tree",
+})
+#: An action waits this long for those services, then runs anyway.
+SERVICES_WAIT_SECONDS = 120.0
 #: Warm-up starts this long after a Worker nobody has opened became ready.
 FALLBACK_SECONDS = 20.0
 #: The Worker's own loops, which deliver notices and watch files, start this

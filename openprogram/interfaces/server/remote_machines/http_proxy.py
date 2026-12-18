@@ -22,10 +22,13 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
 import anyio
-import httpx
 from starlette.responses import JSONResponse, Response
 
 from openprogram.interfaces.server.remote_machines import links, mesh_bridge
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 

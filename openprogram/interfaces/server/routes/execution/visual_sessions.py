@@ -12,11 +12,18 @@ from fastapi.responses import JSONResponse
 
 from openprogram.interfaces.server.rbac import authorize_route_actor
 from openprogram.interfaces.server.routes.execution.sandboxes import _enforce_sandbox_abac
-from openprogram.operations.visual_session_manager import get_visual_session_manager
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
 from openprogram.state.sandbox.visual_sessions import get_visual_session_store
 
 _MAX_VISUAL_BODY_BYTES = 256 * 1024
+
+
+def get_visual_session_manager():
+    """The visual session manager, imported on first use: it loads the mesh and
+    its cryptography, about 130 modules the Worker need not load to bind."""
+    from openprogram.operations.visual_session_manager import get_visual_session_manager as manager
+
+    return manager()
 
 
 def _caller_tenant(actor: dict[str, Any] | None) -> tuple[str, str | None, bool, str]:

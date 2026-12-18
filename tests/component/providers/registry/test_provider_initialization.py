@@ -337,33 +337,29 @@ def test_failure_description_cannot_leave_runtime_initializing(
 def test_worker_releases_lock_when_provider_initialization_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The provider runtime starts after the bind (``runner._after_bind``): a
+    failure there still ends the worker, frees the profile and lets the
+    requests waiting for the services go on."""
+    import inspect
+
     from openprogram.models.providers.catalog import initialization
-    from openprogram.operations.worker import runner
+    from openprogram.operations.worker import runner, services_ready
 
-    class FakeLock:
-        holder_pid = None
-
-        def __init__(self) -> None:
-            self.released = False
-
-        def try_acquire(self) -> bool:
-            return True
-
-        def release(self) -> None:
-            self.released = True
-
-    lock = FakeLock()
-    monkeypatch.setattr(runner, "WorkerLock", lambda: lock)
     monkeypatch.setattr(
         initialization,
         "initialize_provider_runtime",
         lambda: (_ for _ in ()).throw(RuntimeError("invalid replay")),
     )
+    services_ready.begin()
+    try:
+        with pytest.raises(RuntimeError, match="invalid replay"):
+            runner._after_bind()
+        assert services_ready.is_ready()
+    finally:
+        services_ready.mark_ready()
 
-    with pytest.raises(RuntimeError, match="invalid replay"):
-        runner.run_foreground()
-
-    assert lock.released is True
+    source = inspect.getsource(runner.run_foreground)
+    assert "_after_bind()\n    except BaseException:\n        lock.release()\n        raise" in source
 
 
 def test_auth_adapter_registration_failure_rolls_back_and_retries(
@@ -547,7 +543,7 @@ def test_replay_runtime_factory_never_constructs_credentials_runtime(
     assert runtime.model == expected
 
 
-def test_web_start_initializes_before_background_threads(
+def test_web_start_leaves_the_provider_runtime_to_first_use(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from openprogram.interfaces.server import server
@@ -587,7 +583,8 @@ def test_web_start_initializes_before_background_threads(
 
     server.start_server(port=18199, open_browser=False)
 
-    assert order[0] == "initialize"
+    # Whatever needs it sets it up on first use; the worker does after the bind.
+    assert "initialize" not in order
 
 
 

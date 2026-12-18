@@ -10,6 +10,12 @@ _MIGRATION_SETTLED = frozenset({"done", "deleted"})
 # Any of these in a session directory is user data worth keeping in place.
 _SESSION_DATA = ("main.jsonl", "agents", "events.jsonl")
 
+# The sessions the startup cleanup found with their main log, so it judges
+# each session once: a log is never removed from a session that has one.
+_CLEANUP_RECORD = "startup-cleanup.json"
+# Raised when the cleanup's rule changes, so every session is judged again.
+_CLEANUP_VERSION = 1
+
 
 def origin_of(imported_from: shared.Any) -> shared.Optional[str]:
     """The outside agent an ``imported_from`` record names, if any."""
@@ -303,6 +309,10 @@ class IndexOperations:
         pass never deletes files. Anything it cannot judge with certainty
         (unknown age, unreadable migration journal, unresolved placement,
         a busy session lock, a filesystem error) is retained.
+
+        A session found with its main log is recorded
+        (``startup-cleanup.json``) and not looked at by a later start: the
+        pass costs one look per session, not one per session per start.
         """
         now = shared.time.time()
         try:
@@ -314,7 +324,12 @@ class IndexOperations:
             return
         present: set[str] | None = None
         dropped: list[str] = []
+        logged = self._read_cleanup_record()
+        found_logged: set[str] = set()
         for sid, entry in list(self._index.items()):
+            if sid in logged:
+                found_logged.add(sid)
+                continue
             if entry.get("archived") or shared.is_deleted(self.root_path, sid):
                 continue
             created = entry.get("created_at")
@@ -327,6 +342,7 @@ class IndexOperations:
             try:
                 sdir = self._session_dir(sid)
                 if (sdir / "main.jsonl").exists():
+                    found_logged.add(sid)
                     continue
                 if not shared.os.path.lexists(sdir):
                     # A non-default placement that is absent is unreachable
@@ -345,6 +361,8 @@ class IndexOperations:
                     dropped.append(sid)
             except Exception:
                 shared._log.warning("startup cleanup left %s untouched", sid, exc_info=True)
+        if found_logged != logged:
+            self._write_cleanup_record(found_logged)
         if not dropped:
             return
         # Only the summary row goes. Project bindings and the location map
@@ -359,6 +377,26 @@ class IndexOperations:
                 if self._index.pop(sid, None) is not None:
                     self._index_generation += 1
         self._save_index()
+
+
+    def _read_cleanup_record(self) -> set[str]:
+        """The sessions an earlier startup cleanup found with their main log."""
+        try:
+            data = shared.json.loads(shared.read_text_with_retry(self.root_path / _CLEANUP_RECORD))
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(data, dict) or data.get("version") != _CLEANUP_VERSION:
+            return set()
+        logged = data.get("logged")
+        return {sid for sid in logged if isinstance(sid, str)} if isinstance(logged, list) else set()
+
+
+    def _write_cleanup_record(self, logged: set[str]) -> None:
+        try:
+            shared.atomic_write_text(self.root_path / _CLEANUP_RECORD, shared.json.dumps(
+                {"version": _CLEANUP_VERSION, "logged": sorted(logged)}))
+        except OSError:
+            shared._log.debug("startup cleanup record not written", exc_info=True)
 
 
     def _quarantine_shell(self, session_id: str, sdir: shared.Path, now: float) -> bool:

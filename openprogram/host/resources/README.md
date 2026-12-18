@@ -2,6 +2,12 @@
 
 > Shared resource contracts and provider dispatch.
 
+## Overview
+
+``registry`` is built, with the built-in providers, on first use: registering
+checks each action's JSON Schema, which loads jsonschema, and the server
+imports modules of this package for routes before it binds its port.
+
 ## Files in this directory
 
 - **`background_browser.py`** — The browser the runtime starts itself, with no window, when no App window can open a page

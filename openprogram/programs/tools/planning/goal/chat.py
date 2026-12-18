@@ -1366,6 +1366,23 @@ REPEATING_FAILURE_REASONS = frozenset({"auth", "authz", "blocked", "invalid", "c
 REPEATING_FAILURE_CAUSES = frozenset({"quota_exhausted", "invalid_key", "not_available"})
 REPEATING_FAILURE_TYPES = frozenset({"QuotaExceeded"})
 _continuing: set[str] = set()
+#: The continuations still waiting out their delay: set the event to stop one.
+_waiting: dict[str, tuple[threading.Thread, threading.Event]] = {}
+
+
+def stop_waiting_continuations(timeout: float = 5.0) -> None:
+    """Stop the continuations still waiting out their delay and wait for them.
+
+    A continuation is a thread that sleeps, then resumes the Goal and starts
+    a turn; one left waiting when what it belongs to has ended (a Worker
+    stopping, a test's conversation store) would act on what came after.
+    """
+    with _settling_lock:
+        waiting = list(_waiting.values())
+    for _thread, stop in waiting:
+        stop.set()
+    for thread, _stop in waiting:
+        thread.join(timeout)
 
 
 def turn_failure(store, execution) -> dict:
@@ -1486,11 +1503,12 @@ def continue_after_failure(session_id: str, goal: dict | None = None) -> bool:
             return True
         _continuing.add(session_id)
 
+    stop = threading.Event()
+
     def run():
         from openprogram.runtime.conversation.run_control import is_worker_stopping
         try:
-            time.sleep(delay)
-            if is_worker_stopping():
+            if stop.wait(delay) or is_worker_stopping():
                 return
             expected = _resume_failed(session_id, execution_id, count)
             if expected is not None:
@@ -1501,12 +1519,17 @@ def continue_after_failure(session_id: str, goal: dict | None = None) -> bool:
         finally:
             with _settling_lock:
                 _continuing.discard(session_id)
+                _waiting.pop(session_id, None)
 
+    thread = threading.Thread(target=run, daemon=True, name="goal-continue")
+    with _settling_lock:
+        _waiting[session_id] = (thread, stop)
     try:
-        threading.Thread(target=run, daemon=True, name="goal-continue").start()
+        thread.start()
     except Exception:
         with _settling_lock:
             _continuing.discard(session_id)
+            _waiting.pop(session_id, None)
         return False
     return True
 

@@ -755,13 +755,13 @@ class SessionsOperations:
         self,
         *,
         agent_id: shared.Optional[str] = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
         source: shared.Optional[str] = None,
         include_archived: bool = False,
         **filters: shared.Any,
     ) -> list[dict[str, shared.Any]]:
-        """Registry rows, newest activity first.
+        """Registry rows, newest activity first. None requests all matching rows.
 
         Archived sessions are hidden by default — archiving exists so a
         list stops growing without end, which only works if the default
@@ -770,19 +770,37 @@ class SessionsOperations:
         ``include_archived=True``; an explicit ``archived=`` filter
         selects one side on its own.
         """
+        import heapq
+
+        active_filters = [(k, v) for k, v in filters.items() if v is not None]
+        hide_archived = not include_archived and "archived" not in filters
+        if limit is None and agent_id is None and source is None and not hide_archived and not active_filters:
+            # Snapshot under the lock, then let writers proceed during sorting.
+            with self._index_lock:
+                rows = [row.copy() for row in self._index.values()]
+            rows.sort(key=lambda row: row.get("updated_at") or 0, reverse=True)
+            return rows[offset:] if offset else rows
         with self._index_lock:
-            rows = [dict(row) for row in self._index.values()]
-        if agent_id is not None:
-            rows = [r for r in rows if r.get("agent_id") == agent_id]
-        if source is not None:
-            rows = [r for r in rows if r.get("source") == source]
-        if not include_archived and "archived" not in filters:
-            rows = [r for r in rows if not r.get("archived")]
-        for k, v in filters.items():
-            if v is not None:
-                rows = [r for r in rows if r.get(k) == v]
-        rows.sort(key=lambda s: s.get("updated_at") or 0, reverse=True)
-        return rows[offset:offset + limit]
+            matched: list[tuple[float, int, dict[str, shared.Any]]] = []
+            for idx, row in enumerate(self._index.values()):
+                if agent_id is not None and row.get("agent_id") != agent_id:
+                    continue
+                if source is not None and row.get("source") != source:
+                    continue
+                if hide_archived and row.get("archived"):
+                    continue
+                if active_filters and any(row.get(k) != v for k, v in active_filters):
+                    continue
+                matched.append((row.get("updated_at") or 0, -idx, row))
+            need = len(matched) if limit is None else max(0, offset) + max(0, limit)
+            if need == 0:
+                return []
+            if need < len(matched) // 4:
+                top = heapq.nlargest(need, matched, key=lambda item: (item[0], item[1]))
+            else:
+                matched.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                top = matched[:need]
+            return [dict(item[2]) for item in top[offset:need]]
 
 
     def listed_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
@@ -815,8 +833,15 @@ class SessionsOperations:
         source: shared.Optional[str] = None,
         include_archived: bool = False,
     ) -> int:
-        return len(self.list_sessions(
-            agent_id=agent_id, source=source,
-            include_archived=include_archived, limit=10**9,
-        ))
+        with self._index_lock:
+            total = 0
+            for row in self._index.values():
+                if agent_id is not None and row.get("agent_id") != agent_id:
+                    continue
+                if source is not None and row.get("source") != source:
+                    continue
+                if not include_archived and row.get("archived"):
+                    continue
+                total += 1
+            return total
 

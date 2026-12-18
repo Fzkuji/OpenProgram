@@ -1,12 +1,17 @@
-"""Resource HTTP entries reuse the worker-owned application service."""
+"""Resource HTTP entries reuse the worker-owned application service.
+
+The application host is imported where an entry is used: any of it loads the
+whole Programs layer (``routes/catalog/applications.py``).
+"""
 from fastapi.responses import JSONResponse
-from openprogram.programs._host.ui import catalog, state
-from openprogram.programs._host.ui.bindings import bind, release
-from openprogram.programs._host.ui.resource_provider import application_provider
 
 
 async def invoke(service, app_id, action, arguments):
     from jsonschema import Draft202012Validator
+
+    from openprogram.programs._host.ui import catalog, state
+    from openprogram.programs._host.ui.bindings import bind, release
+    from openprogram.programs._host.ui.resource_provider import application_provider
     definition = catalog.get(app_id)
     schema = application_provider(definition).actions.get(action)
     if schema is None:
@@ -72,7 +77,12 @@ def register(app):
         try:
             if not provider.startswith('application.'):
                 raise ValueError('use_native_resource_tool_for_web_and_terminal')
-            return await invoke(app.state.applications, provider.removeprefix('application.'), action, body)
+            from openprogram.interfaces.server.routes.catalog import applications
+            try:
+                service = await applications.ready_service(app)
+            except applications.ApplicationsUnavailable as exc:
+                return applications.unavailable_response(exc)
+            return await invoke(service, provider.removeprefix('application.'), action, body)
         except FileNotFoundError as exc:
             return JSONResponse({'error': str(exc)}, status_code=404)
         except (ValueError, KeyError, TypeError) as exc:

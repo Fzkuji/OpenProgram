@@ -46,6 +46,17 @@ def test_prewarm_imports_the_sdk_of_the_models_in_use(monkeypatch):
     assert prewarm.provider_sdks() == ["json", "colorsys"]
 
 
+def test_prewarm_imports_the_adapter_of_the_models_in_use_before_its_sdk(monkeypatch):
+    from openprogram.models.providers.catalog import adapter_index
+
+    monkeypatch.setattr(prewarm, "_models_in_use", lambda: [("p", "m")])
+    monkeypatch.setattr("openprogram.models.providers.catalog.models.get_model",
+                        lambda provider, model: SimpleNamespace(api="x-api"))
+    monkeypatch.setitem(adapter_index.STREAMS, "x-api", adapter_index.Stream("textwrap", "s", "s"))
+    monkeypatch.setitem(prewarm._SDK_OF_API, "x-api", ("json",))
+    assert prewarm.provider_sdks() == ["textwrap", "json"]
+
+
 def test_a_failing_step_is_skipped_and_the_rest_run():
     ran = []
 
@@ -62,3 +73,17 @@ def test_a_failing_step_is_skipped_and_the_rest_run():
 def test_pdf_availability_does_not_import_pypdf():
     loaded = _modules_after("from openprogram.programs.tools.web.pdf import _tool_check_fn; _tool_check_fn()")
     assert "pypdf" not in loaded
+
+
+def test_registering_the_providers_loads_no_adapter_module():
+    """The adapters register by name (catalog/adapter_index.py): a stream
+    module and its HTTP client load on the API's first request."""
+    loaded = _modules_after(
+        "from openprogram.models.providers.catalog.register import register_builtins\n"
+        "from openprogram.models.providers.catalog.api_registry import get_api_provider\n"
+        "register_builtins()\n"
+        "assert get_api_provider('anthropic-messages') is not None\n")
+    from openprogram.models.providers.catalog.adapter_index import STREAMS
+
+    assert not {entry.module for entry in STREAMS.values()} & loaded
+    assert not {"httpx", "openai", "anthropic", "google.genai", "boto3"} & loaded

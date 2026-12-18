@@ -16,9 +16,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
-
 from openprogram.operations.telemetry.config import TelemetryConfig
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 

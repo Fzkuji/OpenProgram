@@ -12,8 +12,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-import yaml
-
 
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.DOTALL)
 
@@ -23,6 +21,8 @@ def _parse_fm(text: str) -> tuple[dict, str]:
     if not m:
         return {}, text
     raw_fm, body = m.group(1), m.group(2)
+    import yaml  # where a command file is read, not as the runtime loads
+
     try:
         data = yaml.safe_load(raw_fm)
     except yaml.YAMLError:

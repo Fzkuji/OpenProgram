@@ -44,14 +44,17 @@ import zipfile
 from dataclasses import dataclass
 from urllib.parse import quote, urljoin, urlparse
 
-import httpx
 from pydantic import BaseModel, Field
 
-from openprogram.host.security import safe_http
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 
 from .loader import remote_cache_dir
 from openprogram.host._platform.filesystem import text_digest
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
+safe_http = on_use("openprogram.host.security.safe_http")
 
 
 # Module-level zip cache so a single Discovery session doesn't re-download

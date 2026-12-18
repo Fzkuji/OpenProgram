@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 from typing import Any, Optional
@@ -274,6 +275,7 @@ from .server_runtime.websocket_dispatch import (  # noqa: F401 -- server namespa
     _send_operation_error,
     _websocket_handler,
     _build_ws_action_registry,
+    ActionTable as _ActionTable,
     _valid_uuid_request_id,
     _validate_file_request,
     _handle_ws_command,
@@ -481,7 +483,8 @@ from openprogram.interfaces.server.chat_input import (  # noqa: F401 -- server n
 # ---------------------------------------------------------------------------
 
 
-WS_ACTIONS: dict = _build_ws_action_registry()
+# Each action's module loads on its first use (websocket_actions/index.py).
+WS_ACTIONS: dict = _ActionTable()  # type: ignore[assignment]
 
 # The Server shows the live sessions, so it is this process's interface link.
 from openprogram.runtime import interface_link as _core_interface_link  # noqa: E402
@@ -723,14 +726,26 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 coord.set_session_store(_ss_shared.default_store())
         except Exception:
             logger.debug("mesh session_store wiring skipped", exc_info=True)
-        try:
-            from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
-
-            bootstrap_mesh_relay_rpc(coord, loop=None, register_global_hook=True)
-        except Exception:
-            logger.debug("mesh relay RPC bootstrap skipped", exc_info=True)
+        # The relay RPC channel is attached when the mesh transport starts
+        # (_bootstrap_mesh_relay_rpc): it loads the end-to-end encryption.
     except Exception:
         logger.debug("mesh runtime handler wiring skipped", exc_info=True)
+
+
+def _bootstrap_mesh_relay_rpc() -> None:
+    """Attach the relay RPC channel to the mesh coordinator, not yet started.
+
+    Runs off the loop as the mesh transport starts: the channel's end-to-end
+    encryption loads cryptography (about 60 modules), which binding the port
+    does not need.
+    """
+    try:
+        from openprogram.operations.mesh.coordinator import get_mesh_coordinator
+        from openprogram.operations.mesh.relay_rpc import bootstrap_mesh_relay_rpc
+
+        bootstrap_mesh_relay_rpc(get_mesh_coordinator(), loop=None, register_global_hook=True)
+    except Exception:
+        logger.debug("mesh relay RPC bootstrap skipped", exc_info=True)
 
 
 def create_app(*, owner_auth=None, port: int = 18100):
@@ -744,6 +759,15 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _loop = asyncio.get_running_loop()
 
     async def _start_mesh_transport():
+        # Peers' WebSocket actions reach this Worker through relay RPC; its
+        # dispatcher is named before the relay starts. Here rather than in
+        # create_app: the mesh and its cryptography are about 130 modules,
+        # loaded with the mesh after the port is bound.
+        with contextlib.suppress(Exception):
+            from openprogram.interfaces.server.remote_machines.mesh_bridge import install_mesh_ws_action_dispatcher
+
+            await asyncio.to_thread(install_mesh_ws_action_dispatcher)
+        await asyncio.to_thread(_bootstrap_mesh_relay_rpc)
         try:
             from openprogram.operations.mesh.coordinator import get_mesh_coordinator
 
@@ -908,8 +932,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
         that fails stays enabled with its error on the Plugins page."""
         try:
             from openprogram.extensions.plugins import loader as plugin_loader
-            from openprogram.programs._host.context import set_host_loop
-            set_host_loop(asyncio.get_running_loop())
+            from openprogram.host._platform.asyncio import set_worker_loop
+            # Named for the Programs (programs/_host/context.py) without
+            # loading them: with no plugin enabled nothing here needs them.
+            set_worker_loop(asyncio.get_running_loop())
             failures = await asyncio.to_thread(plugin_loader.load_enabled)
             for name, error in failures.items():
                 _log(f"[plugins] {name} failed to load: {error}")
@@ -1087,9 +1113,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
     async def _release_embedded_windows():
         # A window still inside the App goes back to the desktop as it was.
         from openprogram.interfaces.server.websocket_actions.embedded_window import stop_following
-        from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import release_all
         await asyncio.to_thread(stop_following)
-        await asyncio.to_thread(release_all)
+        embedding = "openprogram.programs.tools.computer_use.computer_use.desktop.embedding"
+        if embedding not in sys.modules:
+            return  # never loaded, so no window was taken in: stopping need not load the Programs
+        await asyncio.to_thread(sys.modules[embedding].release_all)
 
     async def _stop_mesh_relay_rpc():
         try:
@@ -1180,8 +1208,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
         _server_ready.set()
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
         threading.Thread(target=load_encoding, name="openprogram-tokenizer-load", daemon=True).start()
-        threading.Thread(target=_discover_functions, name="openprogram-functions-warm", daemon=True).start()
         from openprogram.interfaces.server.server_runtime import first_page
+
+        def _warm_functions() -> None:
+            # The function list reads every Program, which loads the whole
+            # Programs layer: after the first page, so binding and that page
+            # do not wait on it. A page that asks sooner builds it then.
+            first_page.wait()
+            _discover_functions()
+
+        threading.Thread(target=_warm_functions, name="openprogram-functions-warm", daemon=True).start()
         checkpoint_stop = asyncio.Event()
 
         async def _stopping(within: float) -> bool:
@@ -1398,10 +1434,6 @@ def create_app(*, owner_auth=None, port: int = 18100):
     register_server_reload_hooks()
     app.state.rate_limiter = limiter
     register_usage_observer(forward_usage_to_default_limiter)
-    with contextlib.suppress(Exception):
-        from openprogram.interfaces.server.remote_machines.mesh_bridge import install_mesh_ws_action_dispatcher
-
-        install_mesh_ws_action_dispatcher()
     with contextlib.suppress(Exception):
         from openprogram.interfaces.server.owner_auth import multi_worker_enabled
         from openprogram.interfaces.server.server_runtime.broadcasts import (
@@ -1681,13 +1713,14 @@ def create_app(*, owner_auth=None, port: int = 18100):
 
     # Streamable HTTP MCP server transport (POST/GET/DELETE /v1/mcp, /api/mcp/http),
     # OAuth 2.1 PRM/AS/DCR/PKCE endpoints, and A2A v0.3/v1.0 agent federation routes.
-    from openprogram.interfaces.mcp_server.http_transport import register_mcp_http_routes
+    # The MCP routes load the MCP SDK on their first request (lazy_routes).
+    from openprogram.interfaces.mcp_server import lazy_routes as _mcp_http_routes
     from openprogram.interfaces.mcp_server.oauth21 import register_oauth21_routes
     from openprogram.interfaces.a2a.executor import get_a2a_service, set_a2a_task_handler
     from openprogram.interfaces.a2a.routes import register as register_a2a_routes
     from openprogram.interfaces.a2a.runtime_adapter import build_runtime_a2a_handler
 
-    register_mcp_http_routes(app)
+    _mcp_http_routes.register(app)
     register_oauth21_routes(app)
     register_a2a_routes(app)
     with contextlib.suppress(Exception):
@@ -1889,9 +1922,9 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
         return _server_thread
 
     _server_stopping.clear()
-    from openprogram.models.providers.catalog.initialization import initialize_provider_runtime
-
-    initialize_provider_runtime()
+    # The provider runtime is not set up here: whatever needs it sets it up
+    # on first use (``initialize_provider_runtime``), and the worker does
+    # after the port answers (``runner._after_bind``).
 
     from openprogram.state.paths import get_state_dir
     from openprogram.interfaces.server.owner_auth import OwnerAuthState

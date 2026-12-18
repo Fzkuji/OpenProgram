@@ -1,7 +1,8 @@
 /**
  * One-shot WebSocket request over the shared app socket: send
  * `{action, ...payload}`, resolve with the `data` of the next frame whose
- * `type` matches `responseType`. Resolves null on timeout / no socket.
+ * `type` matches `responseType`. Resolves null when no answer comes within
+ * its wait (`REPLY_WAIT_MS` by default), the socket closes, or there is none.
  *
  * Shared by ProjectMenu, the Projects page, and rule management — anything
  * that does a request/response pair over the one worker WS.
@@ -665,6 +666,17 @@ export function wsDispatcherAttached(ws: WebSocket): boolean {
   return dispatchers.has(ws);
 }
 
+/**
+ * How long a request waits for its answer unless its caller says otherwise.
+ * A Worker that is busy (its first start after an update on a slow computer,
+ * a large import) answers late, not never: a read given up after a few
+ * seconds left the panel that asked empty until the next reconnect, both
+ * sidebars at once on such a start. A request still ends at once when the
+ * socket closes, so this bounds only an answer that never comes from a Worker
+ * that is otherwise there.
+ */
+export const REPLY_WAIT_MS = 120_000;
+
 export function wsRequest<T = unknown>(
   action: string,
   payload: Record<string, unknown>,
@@ -674,7 +686,7 @@ export function wsRequest<T = unknown>(
   // 会拿到"别人"那条请求的回复。传 match 后只认谓词通过的帧（通常校验
   // 后端回显的请求参数），其余同类型帧跳过、继续等自己的回复。
   matchOrOptions?: ((data: T) => boolean) | WsRequestOptions,
-  timeoutMs = 4000,
+  timeoutMs = REPLY_WAIT_MS,
   options: WsRequestOptions = {},
 ): Promise<T | null> {
   const match = typeof matchOrOptions === "function" ? matchOrOptions : undefined;

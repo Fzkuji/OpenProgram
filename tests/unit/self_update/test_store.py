@@ -400,3 +400,23 @@ def test_a_settled_restart_record_is_passed_over_until_it_changes(tmp_path: Path
         "exec-1": {"version": 1, "status": "skipped", "error": ""}}})
     restart._resume(store, record, runner)
     assert locks == [1, 1]
+
+
+def test_entries_beside_the_updates_never_read_as_a_broken_update(tmp_path: Path) -> None:
+    # The held-turn queue lives in the same folder (held/running after a switch),
+    # with the worker environment and the lock; with no active pointer, finding
+    # the active update scans the folder and must skip them, or every later
+    # update and every watchdog pass fails.
+    (tmp_path / "held" / "running").mkdir(parents=True)
+    (tmp_path / "worker-environment.json").write_text("{}")
+    (tmp_path / "su_x.tmp").write_text("")
+    store = SelfUpdateStore(tmp_path)
+
+    assert store.load_active() is None
+    state = store.create(_request())
+    assert state.phase is UpdatePhase.PREPARING
+    (tmp_path / "active.json").unlink()
+    assert SelfUpdateStore(tmp_path).load_active().request.update_id == "su_test"
+    assert store.set_aside_damaged() == ["active.json"]  # the pointer is always rebuilt
+    assert (tmp_path / "held" / "running").is_dir()
+    assert store.load_active().request.update_id == "su_test"

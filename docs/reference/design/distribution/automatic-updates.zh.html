@@ -315,7 +315,8 @@
 
 <h2>调度</h2>
 <p><strong>自动安装更新</strong>（<code translate="no">autoInstall</code>）决定发现的更新自己走到哪一步。默认的<strong>小更新</strong>会准备好每个新版本，并自动安装 <code translate="no">pages</code> 和 <code translate="no">outer</code> 两类。<strong>全部</strong>连其余的也装；需要重启 App 的，要等 10 分钟没有输入。<strong>关闭</strong>只提示有更新。</p>
-<p>会重启东西的安装，要等所有窗口报告无活跃任务满 3 秒，并且 <code translate="no">/api/diagnostics</code> 的 <code translate="no">active_work.running</code> 为 false。准备失败过或在这里被换回过的版本，不再自动尝试，但一直可以点击安装。开发模式不自动检查。</p>
+<p>会重启东西的安装，要等所有窗口报告本地 OpenProgram 无活跃任务满 3 秒，并且 <code translate="no">/api/diagnostics</code> 的 <code translate="no">active_work.running</code> 为 false。通过消息同步过来的外部应用会话（如 Claude、Codex、Antigravity、Cursor、Hermes 的 <code translate="no">app_activity</code>）以及远程机器上的会话都在独立进程中运行，不会阻塞本地更新。</p>
+<p>准备失败过或在这里被换回过的版本，不再自动尝试，但一直可以点击安装。开发模式不自动检查。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">时机</th><th scope="col">下次检查</th></tr></thead>
 <tbody>

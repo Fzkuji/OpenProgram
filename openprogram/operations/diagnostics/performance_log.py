@@ -36,7 +36,7 @@ LOG_NAME = "performance.jsonl"
 MAX_BYTES = 4 * 1024 * 1024
 BACKUPS = 3
 #: Lines per kind per minute; a kind not listed gets :data:`DEFAULT_PER_MINUTE`.
-PER_MINUTE = {"frame": 60, "lag": 60, "http": 120, "ws": 120}
+PER_MINUTE = {"frame": 60, "lag": 60, "http": 120, "ws": 120, "ws_load": 120}
 DEFAULT_PER_MINUTE = 60
 #: Lines waiting for the writer; a full queue drops (and counts) the next one.
 QUEUE_SIZE = 1000

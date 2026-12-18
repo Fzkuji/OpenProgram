@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import queue
+import threading
 import time
 import uuid
+from collections.abc import MutableMapping
 
 from .. import server as state
 from . import first_page
@@ -445,65 +447,96 @@ async def _websocket_handler(ws):
 
 
 def _build_ws_action_registry() -> dict:
-    """Lazy-build the action → handler dispatch table.
+    """Every action -> handler, all modules imported (``websocket_actions/index.py``).
 
-    Done at module import time but populated from websocket_actions/* modules
-    that internally `from openprogram.interfaces.server import server as _s` — safe
-    because lookup only happens when an action fires at WS-message time,
-    well after server.py has finished loading.
+    The modules internally ``from openprogram.interfaces.server import server
+    as _s``, safe because lookup only happens when an action fires at
+    WS-message time, well after server.py has finished loading. The Server
+    itself uses :class:`ActionTable`, which imports a module on its first action.
     """
-    from openprogram.interfaces.server.websocket_actions import (
-        agent as _ws_agent,
-        branch as _ws_branch,
-        dag_nodes as _ws_dag_nodes,
-        embedded_window as _ws_embedded_window,
-        channel as _ws_channel,
-        machines as _ws_machines,
-        chat as _ws_chat,
-        runtime as _ws_runtime,
-        session as _ws_session,
-        permissions as _ws_permissions,
-        context_commits as _ws_commits,
-        turn_files as _ws_turn_files,
-        files as _ws_files,
-        harnesses as _ws_harnesses,
-        sub_agent as _ws_sub_agent,
-        merge as _ws_merge,
-        job as _ws_job,
-        worktree as _ws_worktree,
-        folder_git as _ws_folder_git,
-        project as _ws_project,
-        settings as _ws_settings,
-        user_error as _ws_user_error,
-        webtab as _ws_webtab,
-        interface as _ws_interface,
-    )
+    import importlib
+
+    from openprogram.interfaces.server.websocket_actions import index
+
     table: dict = {}
-    table.update(_ws_branch.ACTIONS)
-    table.update(_ws_dag_nodes.ACTIONS)
-    table.update(_ws_session.ACTIONS)
-    table.update(_ws_permissions.ACTIONS)
-    table.update(_ws_agent.ACTIONS)
-    table.update(_ws_channel.ACTIONS)
-    table.update(_ws_machines.ACTIONS)
-    table.update(_ws_runtime.ACTIONS)
-    table.update(_ws_chat.ACTIONS)
-    table.update(_ws_commits.ACTIONS)
-    table.update(_ws_turn_files.ACTIONS)
-    table.update(_ws_files.ACTIONS)
-    table.update(_ws_harnesses.ACTIONS)
-    table.update(_ws_sub_agent.ACTIONS)
-    table.update(_ws_merge.ACTIONS)
-    table.update(_ws_job.ACTIONS)
-    table.update(_ws_worktree.ACTIONS)
-    table.update(_ws_folder_git.ACTIONS)
-    table.update(_ws_project.ACTIONS)
-    table.update(_ws_settings.ACTIONS)
-    table.update(_ws_user_error.ACTIONS)
-    table.update(_ws_webtab.ACTIONS)
-    table.update(_ws_interface.ACTIONS)
-    table.update(_ws_embedded_window.ACTIONS)
+    for name in index.MODULES:
+        table.update(importlib.import_module(f"{_ACTIONS_PACKAGE}.{name}").ACTIONS)
     return table
+
+
+_ACTIONS_PACKAGE = "openprogram.interfaces.server.websocket_actions"
+
+
+class ActionTable(MutableMapping):
+    """``server.WS_ACTIONS``: the action -> handler table, whose modules load on use.
+
+    An action's module is imported the first time the action arrives, by
+    :func:`ready_handler` on a worker thread, so a module's imports never hold
+    the event loop; reading a handler directly (``table[action]``) imports it
+    where it is read. A handler set here (a test's, a plugin's) wins over the
+    module's, as in a plain dict.
+    """
+
+    def __init__(self, module_of: dict[str, str] | None = None) -> None:
+        if module_of is None:
+            from openprogram.interfaces.server.websocket_actions.index import MODULE_OF
+
+            module_of = MODULE_OF
+        self._pending = dict(module_of)
+        self._handlers: dict = {}
+        self._lock = threading.Lock()
+
+    def ready(self, action: str) -> bool:
+        """Whether reading ``action`` imports nothing."""
+        return action not in self._pending
+
+    def load(self, action: str) -> None:
+        """Import the module that answers ``action``, unless done."""
+        module = self._pending.get(action)
+        if module is None:
+            return
+        import importlib
+
+        with self._lock:
+            if self._pending.get(action) != module:
+                return
+            actions = importlib.import_module(f"{_ACTIONS_PACKAGE}.{module}").ACTIONS
+            for name, owner in list(self._pending.items()):
+                if owner == module:
+                    self._handlers[name] = actions[name]
+                    del self._pending[name]
+
+    def __getitem__(self, action: str):
+        self.load(action)
+        return self._handlers[action]
+
+    def __setitem__(self, action: str, handler) -> None:
+        with self._lock:
+            self._pending.pop(action, None)
+            self._handlers[action] = handler
+
+    def __delitem__(self, action: str) -> None:
+        with self._lock:
+            found = self._pending.pop(action, None) is not None
+            found = self._handlers.pop(action, None) is not None or found
+        if not found:
+            raise KeyError(action)
+
+    def __contains__(self, action: object) -> bool:
+        return action in self._handlers or action in self._pending
+
+    def __iter__(self):
+        return iter([*self._handlers, *(name for name in self._pending if name not in self._handlers)])
+
+    def __len__(self) -> int:
+        return len(self._handlers) + sum(1 for name in self._pending if name not in self._handlers)
+
+
+async def ready_handler(table, action: str):
+    """The handler of ``action`` in ``table``, its module imported off the event loop."""
+    if isinstance(table, ActionTable) and not table.ready(action):
+        await asyncio.to_thread(table.load, action)
+    return table.get(action)
 
 
 def _note_history_protocol(ws, cmd: dict) -> None:
@@ -574,8 +607,12 @@ async def _handle_ws_command(ws, cmd: dict):
     if await forward(ws, cmd):
         return
 
-    h = state.WS_ACTIONS.get(action)
+    h = await ready_handler(state.WS_ACTIONS, action)
     if h is not None:
+        if action not in first_page.BEFORE_SERVICES:
+            from openprogram.operations.worker import services_ready
+            if not services_ready.is_ready():
+                await services_ready.ready(timeout=first_page.SERVICES_WAIT_SECONDS)
         started = time.monotonic()
         try:
             await h(ws, cmd)

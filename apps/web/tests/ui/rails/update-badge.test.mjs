@@ -172,3 +172,44 @@ test("unexpected error text in update badge popover carries overflow-wrap", asyn
   assert.ok(note.className.includes("[overflow-wrap:anywhere]"));
   await view.unmount();
 });
+
+test("synced external-app activity does not treat OpenProgram as busy in the update popover", async () => {
+  const { useAppActivity } = await import("@/lib/chat/run/app-activity");
+  const { useSessionStore } = await import("@/lib/session-store");
+  useAppActivity.setState({ bySession: { ext1: { state: "thinking", app: "Antigravity" } } });
+  useSessionStore.setState({
+    runningTasks: { remote1: { session_id: "remote1", msg_id: "m1" } },
+    conversations: { remote1: { id: "remote1", title: "Remote", machine_id: "gpu-box" } },
+  });
+  try {
+    globalThis.__bridge = {
+      updates: {
+        getState: async () => ({
+          status: "ready",
+          currentVersion: "1.15.7",
+          readyVersion: "1.15.8",
+          requiresRestart: true,
+          installsInPlace: true,
+          release: { status: "available", latestVersion: "1.15.8" },
+        }),
+        onState: () => () => {},
+        install: async () => null,
+        installWhenIdle: async () => null,
+        openRelease: async () => null,
+      },
+    };
+    const view = await render(createElement(UpdateBadge));
+    await view.act(flush);
+    const trigger = view.container.querySelector("button");
+    assert.ok(trigger);
+    await openBadgePopover(view, trigger);
+    const doc = view.container.ownerDocument;
+    assert.equal(doc.body.textContent.includes("A task is running now"), false);
+    assert.equal(doc.body.textContent.includes("Update when idle"), false);
+    assert.ok(doc.body.textContent.includes("Restart to update"));
+    await view.unmount();
+  } finally {
+    useAppActivity.setState({ bySession: {} });
+    useSessionStore.setState({ runningTasks: {}, conversations: {} });
+  }
+});

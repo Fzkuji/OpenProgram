@@ -55,13 +55,15 @@ def _models_in_use() -> list[tuple[str, str]]:
 
 
 def provider_sdks() -> list[str]:
-    """Import the SDKs of the models in use; returns the modules imported."""
+    """Import the adapters and SDKs of the models in use; returns the modules imported."""
+    from openprogram.models.providers.catalog.adapter_index import STREAMS
     from openprogram.models.providers.catalog.models import get_model
 
     modules: list[str] = []
     for provider, model_id in _models_in_use():
-        model = get_model(provider, model_id)
-        for module in _SDK_OF_API.get(getattr(model, "api", "") or "", ()):
+        api = getattr(get_model(provider, model_id), "api", "") or ""
+        adapter = (STREAMS[api].module,) if api in STREAMS else ()
+        for module in adapter + _SDK_OF_API.get(api, ()):
             if module not in modules:
                 importlib.import_module(module)
                 modules.append(module)

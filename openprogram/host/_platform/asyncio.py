@@ -106,3 +106,19 @@ def run_in_background(coro, *, what: str):
 
     task.add_done_callback(_finished)
     return task
+
+
+#: The Worker's event loop, set when its server starts; Programs schedule on
+#: it (``programs/_host/context.py``). Kept here so the server need not
+#: import the Programs layer to name it.
+_worker_loop = None
+
+
+def set_worker_loop(loop) -> None:
+    global _worker_loop
+    _worker_loop = loop
+
+
+def worker_loop():
+    """The Worker's event loop, or None outside a Worker's server."""
+    return _worker_loop

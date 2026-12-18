@@ -58,6 +58,7 @@ const {
   idempotencyKeyFor,
   isWsRequestPending,
   mutationRegistryStats,
+  REPLY_WAIT_MS,
   MutationRegistryCapacityError,
   reconcileWsMutation,
   resetWsMutationReconciliation,
@@ -708,4 +709,20 @@ test("an in-progress write is sent again when its receipt changes, not on a time
   dispatchChanged("operation.receipts", [key]);
   assert.equal((await request)?.status, "ready");
   assert.equal(sends, 2);
+});
+
+test("a busy Worker's late answer still reaches the reader", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const socket = new FakeSocket();
+  setSocket(socket);
+  const late = wsRequest("list_projects", { session_id: "" }, "projects_list");
+  // A first start on a slow computer answered after minutes, not seconds.
+  t.mock.timers.tick(30_000);
+  socket.emit("message", JSON.stringify({ type: "projects_list", data: { projects: [{ id: "p" }] } }));
+  assert.deepEqual(await late, { projects: [{ id: "p" }] });
+
+  const never = wsRequest("list_projects", { session_id: "" }, "projects_list");
+  t.mock.timers.tick(REPLY_WAIT_MS);
+  assert.equal(await never, null, "an answer that never comes still ends the request");
+  setSocket(null);
 });

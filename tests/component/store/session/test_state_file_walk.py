@@ -146,3 +146,27 @@ def test_a_fold_reads_only_the_last_copy_of_a_reply_trace(tmp_path):
 
     assert folded(lean) == folded(whole)
     assert session_log.SessionLog(tmp_path)._fold()[1].nodes == folded(whole)
+
+
+def test_a_copied_conversation_starts_from_its_checkpoint(tmp_path, monkeypatch):
+    """A profile copied, restored or synced gives every log a new file id; the
+    checkpoint still covers the same bytes, so nothing is read again."""
+    import shutil
+
+    monkeypatch.setattr(session_state_file, "CHECKPOINT_AFTER_BYTES", 2000)
+    original = tmp_path / "original"
+    original.mkdir()
+    lines = [session_log.encode_record(1, "file.put", {"name": "jobs.json", "content": "first"})]
+    lines += [session_log.encode_record(2 + n, "node.put", {"id": f"n{n}", "content": "x" * 200})
+              for n in range(20)]
+    (original / session_log.MAIN_LOG).write_bytes(b"".join(lines))
+    assert session_state_file.read_files(original) == {"jobs.json": "first"}
+    session_state_file.forget_directory(original)
+
+    copy = tmp_path / "copy"
+    shutil.copytree(original, copy)
+    assert (copy / session_log.MAIN_LOG).stat().st_ino != (original / session_log.MAIN_LOG).stat().st_ino
+    starts = _counted_reads(monkeypatch)
+    assert session_state_file.read_files(copy) == {"jobs.json": "first"}
+    assert starts == []
+    session_state_file.forget_directory(copy)

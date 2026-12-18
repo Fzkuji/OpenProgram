@@ -215,6 +215,6 @@
 <tr><th scope="row">Without Accessibility access</th><td>Where the Worker cannot start Accessibility observers, a window view reads state and retries a lost picture every 1.5 s while open, and the overlay reads the window list every 0.12 s while a step runs. Taking a window or a step needs that access anyway; ScreenCaptureKit cannot replace it, because a window capture never shows the windows covering it</td></tr>
 <tr><th scope="row">Network checks and channel long-polls</th><td>Releases, plugin updates and subscription catalogues are fetched every few hours; a channel adapter's long-poll is how its service delivers messages</td></tr>
 <tr><th scope="row">Daily and ten-minute schedules</th><td>Memory sleep, tool output collection and clearing a version's start records after ten minutes of service sleep until their time</td></tr>
-<tr><th scope="row">Request timeouts and backoff</th><td>A request that gets no answer gives up after its timeout, and a failed read is asked again with growing gaps</td></tr>
+<tr><th scope="row">Request timeouts and backoff</th><td>A request that gets no answer gives up after its timeout, two minutes unless its caller sets one, and at once when the socket closes. A busy Worker answers late, not never: a first start on a slow computer answered after minutes, and reads given up after 4 s left both sidebars empty. A failed read is asked again with growing gaps</td></tr>
 </tbody>
 </table>

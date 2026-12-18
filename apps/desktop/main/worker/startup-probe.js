@@ -136,9 +136,24 @@ function probeLocalHealth(urlString, timeoutMs = 450) {
   });
 }
 
+/**
+ * How long a worker whose process is alive may go without answering before it
+ * counts as hung. A worker that ends is the launcher's to handle: it counts the
+ * start and moves to the fallback. One that is alive is starting or busy, and
+ * on a slow Windows computer a first start after an update takes minutes.
+ */
+const HUNG_WORKER_MS = 10 * 60_000;
+
+/** Whether an outage of `unreachableMs` may still end on its own. */
+function workerMayStillAnswer({ workerAlive = false, unreachableMs = 0 } = {}) {
+  return Boolean(workerAlive) && unreachableMs < HUNG_WORKER_MS;
+}
+
 module.exports = {
+  HUNG_WORKER_MS,
   WORKER_PID_FILE,
   hasLiveWorkerPid,
+  workerMayStillAnswer,
   probeLocalHealth,
   startupProbePlan,
 };

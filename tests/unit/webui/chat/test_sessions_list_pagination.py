@@ -248,6 +248,34 @@ def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, 
     assert calls(1000) == calls(20)
 
 
+def test_ordinary_first_page_formats_only_returned_rows(monkeypatch):
+    rows = [
+        {"id": f"s-{i}", "title": f"Chat {i}", "updated_at": 10000 - i}
+        for i in range(1500)
+    ]
+    monkeypatch.setattr(listing, "_all_db_rows", lambda: rows)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "")
+    monkeypatch.setattr(listing, "_running_session_ids", set)
+    monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
+
+    format_calls = 0
+    real_format = listing._format_session_row
+
+    def counting_format(*args, **kwargs):
+        nonlocal format_calls
+        format_calls += 1
+        return real_format(*args, **kwargs)
+
+    monkeypatch.setattr(listing, "_format_session_row", counting_format)
+    page = listing.build_sessions_page(local_only=True, include_archived=False, limit=150)
+    assert len(page["rows"]) == 150
+    assert page["has_more"] is True
+    assert page["total_active"] == 1500
+    assert format_calls == 150
+    assert page["rows"][0]["id"] == "s-0"
+    assert page["rows"][-1]["id"] == "s-149"
+
+
 def test_a_row_says_the_agent_a_conversation_was_imported_from_in_the_list_and_alone(tmp_path, monkeypatch):
     """The list and a changed conversation's row are the same row: both name
     the agent it came from, also when the registry was written before it kept
@@ -294,3 +322,29 @@ def test_a_row_says_the_agent_a_conversation_was_imported_from_in_the_list_and_a
     finally:
         reopened._flush_index()
         reopened.close()
+
+
+def test_pagination_reaches_oldest_session_past_ten_thousand(monkeypatch):
+    rows = [{"id": str(i), "title": "Chat", "updated_at": i // 2 + 1}
+            for i in range(10003)]
+    rows[0]["unread"] = True
+    rows[1]["archived"] = True
+    db = _FakeDB(rows)
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _: "")
+    monkeypatch.setattr(listing, "_running_session_ids", set)
+    seen = set()
+    cursor = None
+    for _ in range(5):
+        page = listing.build_sessions_page(local_only=True, include_archived=False,
+                                           limit=3001, before_ts=cursor, exclude_ids=seen)
+        assert page["total_active"] == 10002 and page["archived_count"] == 1
+        ids = [row["id"] for row in page["rows"]]
+        if not seen:
+            assert "0" in ids
+        assert seen.isdisjoint(ids)
+        seen.update(ids)
+        if not page["has_more"]:
+            break
+        cursor = page["next_cursor"]
+    assert seen == set(db._rows) - {"1"}

@@ -75,14 +75,22 @@ function Get-AppPages {
     }
 }
 
+# How long a step took, printed so each release run records the Windows numbers.
+function Write-Took([string]$What, [datetime]$Since) {
+    Write-Host ("{0}: {1:N1} s" -f $What, ((Get-Date) - $Since).TotalSeconds)
+}
+
 # The App's window has to reach the chat page signed in, not just the worker
 # answer /healthz: a window that never gets its sign-in address waits forever.
-function Wait-AppChat([string]$What) {
+function Wait-AppChat([string]$What, [datetime]$Since = (Get-Date)) {
     $Until = (Get-Date).AddSeconds(180)
     $Pages = @()
     do {
         $Pages = @(Get-AppPages)
-        if (@($Pages | Where-Object { $_ -like "http://127.0.0.1:$Port/chat*" }).Count -gt 0) { return }
+        if (@($Pages | Where-Object { $_ -like "http://127.0.0.1:$Port/chat*" }).Count -gt 0) {
+            Write-Took "${What}: the window shows /chat after" $Since
+            return
+        }
         Start-Sleep -Seconds 2
     } while ((Get-Date) -lt $Until)
     $Shown = @($Pages | ForEach-Object { if ($_.Length -gt 120) { $_.Substring(0, 120) + "..." } else { $_ } })
@@ -180,10 +188,11 @@ if (-not $HealthOnly) {
     }
 }
 
+$Launched = Get-Date
 $App = Start-Process -FilePath $Exe -PassThru
 try {
     $Deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while (-not (Test-Healthy) -and (Get-Date) -lt $Deadline) { Start-Sleep -Seconds 2 }
+    while (-not (Test-Healthy) -and (Get-Date) -lt $Deadline) { Start-Sleep -Seconds 1 }
     if (-not (Test-Healthy)) {
         $AppProcess = Get-Process -Id $App.Id -ErrorAction SilentlyContinue
         if ($AppProcess) { Write-Host "the App (process $($App.Id)) is still running" }
@@ -200,6 +209,7 @@ try {
     $Chat = Invoke-WebRequest "http://127.0.0.1:$Port/chat" -UseBasicParsing
     if ($Chat.StatusCode -ne 200) { Add-Failure "/chat answered $($Chat.StatusCode)" }
     Write-Host "version $Installed is healthy under $UserHome"
+    Write-Took "the first start (unpacking the seed included): the worker answers after" $Launched
 
     if (-not $HealthOnly) {
         # A healthy worker is not yet a usable App: the window gets its
@@ -215,7 +225,7 @@ try {
         if ($Status -notmatch 'running \(PID \d+') { Add-Failure "'worker status' does not see the App's worker: $Status" }
         $Recorded = (Get-Content -LiteralPath (Join-Path $State "web-port") -TotalCount 1 -ErrorAction SilentlyContinue)
         if ("$Recorded".Trim() -ne "$Port") { Add-Failure "the first start recorded port '$Recorded', not $Port" }
-        Wait-AppChat "the first start"
+        Wait-AppChat "the first start" $Launched
 
         # Closing the App leaves the worker running. The worker must not hold
         # the App's DevTools socket it inherited, or the reopened App cannot
@@ -237,6 +247,19 @@ try {
         if ($Owners.Count -eq 0 -or @($Owners | Where-Object { $_ -ne "OpenProgram" }).Count -gt 0) {
             Add-Failure "the reopened App does not own port $DebugPort (owners: $($Owners -join ', '))"
         }
+
+        # What a person waits for every day: the App and its worker started
+        # again with the runtime already in place.
+        & $Command worker stop 2>$null | Out-Null
+        Get-Process -Name OpenProgram -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+        $Launched = Get-Date
+        $App = Start-Process -FilePath $Exe -PassThru
+        $Deadline = (Get-Date).AddSeconds(300)
+        while (-not (Test-Healthy) -and (Get-Date) -lt $Deadline) { Start-Sleep -Milliseconds 500 }
+        if (Test-Healthy) { Write-Took "a start with the runtime in place: the worker answers after" $Launched }
+        else { Add-Failure "started again with the runtime in place, the worker did not answer within 300 s" }
+        Wait-AppChat "a start with the runtime in place" $Launched
 
         foreach ($Name in "current", "identity\openprogram-launcher.exe", "bin\openprogram.cmd", "bootstrap\versions.py") {
             if (-not (Test-Path -LiteralPath (Join-Path $Root $Name) -PathType Leaf)) { Add-Failure "the first run left no runtime\$Name" }

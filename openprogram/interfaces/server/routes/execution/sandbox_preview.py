@@ -8,7 +8,6 @@ from urllib.parse import parse_qsl, quote, urlencode
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-import httpx
 
 from openprogram.operations.sandbox_manager import (
     _resolve_sandbox_path,
@@ -20,6 +19,10 @@ from openprogram.interfaces.server.routes.execution.sandboxes import (
     _enforce_sandbox_abac,
     _json_body,
 )
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _MAX_PREVIEW_BODY_BYTES = 8 * 1024 * 1024
 _PREVIEW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]

@@ -53,7 +53,9 @@ def set_host_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
 
 def _schedule(coro_factory: Callable[[], Any]) -> bool:
     """Run a coroutine on the worker loop without waiting for it."""
-    loop = _host_loop
+    from openprogram.host._platform.asyncio import worker_loop
+
+    loop = _host_loop or worker_loop()
     if loop is None or loop.is_closed():
         return False
     asyncio.run_coroutine_threadsafe(coro_factory(), loop)

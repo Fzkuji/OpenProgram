@@ -30,6 +30,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 - **`filesystem.py`** — Platform filesystem
 - **`front.py`** — What the user has in front stays in front while an agent operates something else
 - **`host_facts.py`** — What the layers above tell the platform layer
+- **`lean_imports.py`** — Leave out what third-party packages import for features OpenProgram never uses
 - **`locking.py`** — Advisory file locking with the POSIX ``fcntl.flock`` surface on every platform
 - **`own_responsibility.py`** — Start a macOS process that answers for its own privacy grants
 - **`power.py`** — Optional idle-system-sleep assertion for active agent execution
@@ -40,6 +41,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 - **`screen_capture_audio.py`** — Audio-only ScreenCaptureKit streams on macOS, and the WAV their samples become
 - **`screen_windows.py`** — The windows on screen, front to back, with their frames: what a screenshot snaps to
 - **`served_version.py`** — Which sealed version this process serves files from
+- **`stopping.py`** — The process is stopping: long passes end at their next item
 - **`system_sound.py`** — The computer's sound, recorded in the worker and cut into chunks
 - **`terminal.py`** — Platform terminal
 - **`windows_ocr.py`** — Text in an image, read by the OCR engine Windows ships (``Windows.Media.Ocr``)

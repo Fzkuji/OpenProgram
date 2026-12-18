@@ -17,7 +17,6 @@ import uuid
 
 from fastapi import APIRouter, FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-import httpx
 
 from openprogram.interfaces.server.routes.identity.mesh import (
     _BadMeshInput,
@@ -40,7 +39,6 @@ from openprogram.operations.mesh.port_tunnel import (
     get_mesh_port_tunnel_manager,
 )
 from openprogram.operations.mesh.pty_bridge import get_mesh_pty_manager
-from openprogram.operations.mesh.relay_tunnel import get_mesh_relay_broker
 from openprogram.operations.mesh.remote_ops import _resolve_local_project_root, audit_denied_remote_op
 from openprogram.operations.mesh.workspace_sync import (
     MeshSyncError,
@@ -60,6 +58,18 @@ from openprogram.operations.mesh.workspace_sync import (
     unsubscribe_sync_events,
 )
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
+
+
+def get_mesh_relay_broker():
+    """The relay broker, loaded on first use: its end-to-end encryption loads
+    cryptography, which the Worker need not load to bind."""
+    from openprogram.operations.mesh.relay_tunnel import get_mesh_relay_broker as broker
+
+    return broker()
 
 _log = logging.getLogger(__name__)
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")

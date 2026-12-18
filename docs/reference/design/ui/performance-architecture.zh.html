@@ -197,6 +197,8 @@
 
 <h2 id="watch">观测</h2>
 <p>两个已安装的 App 都在本地记录（不上界面）：超过 50 ms 的<a href="https://developer.chrome.com/docs/web-platform/long-animation-frames">长动画帧</a>及其脚本、超过 50 ms 的 Worker 事件循环延迟、超过 100 ms 的回复，每条一行 JSON，写在该 profile 数据目录（<code translate="no">~/.openprogram</code> 或 <code translate="no">~/.openprogram-dev</code>）的 <code translate="no">logs/performance.jsonl</code>。</p>
+<p>侧栏从完整索引中筛选项目、归档状态与优先项，再限制单页条数。即使索引超过一万条，游标也能访问较早的记录。同一分支的读取者共享恢复任务，首个调用方取消后，任务仍在结束时清理。</p>
+<p><code translate="no">ws_load</code> 的 <code translate="no">snapshot_sent_ms</code> 计时到 Worker 发出初始快照为止，历史翻页和未发送快照的请求记为空值。内容可见与输入框可用时间在浏览器中单独测量。</p>
 <p><code translate="no">openprogram performance report</code>（开发版加 <code translate="no">--profile dev</code>）列出最近七天最严重的几项，每一项变成一个场景或一条规则。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">做法</th></tr></thead>

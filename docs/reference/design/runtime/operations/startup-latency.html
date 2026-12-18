@@ -82,6 +82,31 @@
 </table>
 <p>The PDF tool's availability check uses <code translate="no">importlib.util.find_spec</code> instead of importing pypdf, so tool listing no longer loads it at all.</p>
 
+<h2 id="copied">A copied profile</h2>
+<p>A conversation's checkpoint says how far its logs were read.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Before</th><td>It held only while each log kept its file id. A profile copied, restored or synced gives every log a new one, so the first start read every log from the beginning before the port answered</td></tr>
+<tr><th scope="row">Now</th><td>It holds while the 32 bytes before its offset are the same (<code translate="no">session_log._restored_positions</code>): a rewritten log ends its covered part differently, a copy does not</td></tr>
+<tr><th scope="row">Measured</th><td>Reading every conversation's documents on a copy of a real profile, 402 conversations: 13.7 s before, 0.3 s now</td></tr>
+</tbody>
+</table>
+
+<h2 id="stopping">Stopping</h2>
+<p>Python joins every pool thread (<code translate="no">asyncio.to_thread</code>) before a process exits. The import of other apps' conversations runs its passes in one, and a first pass over a large profile takes minutes: a Worker sent SIGTERM finished its own stop and then waited for that pass until whoever stopped it killed it.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">The announcement</th><td>The first thing the stop does (<code translate="no">runner._announce_stop</code>): <code translate="no">host/_platform/stopping</code> says the process is stopping, and a failed Goal turn's continuation still waiting out its delay is stopped (<code translate="no">stop_waiting_continuations</code>, only when the Goal module was loaded)</td></tr>
+<tr><th scope="row">Passes over many items</th><td>The Claude Code, Antigravity and other apps' pass (<code translate="no">app_sync.sync</code>) and the Codex pass (<code translate="no">codex_sync.sync</code>) look before each conversation and end there; the next start goes on from the ledger</td></tr>
+<tr><th scope="row">An item is whole</th><td>A conversation is created, written and recorded in the import ledger, which is saved when its pass ends. Each pass names the conversation it is on (<code translate="no">stopping.working_on</code>) until the ledger is saved</td></tr>
+<tr><th scope="row">The backstop</th><td>Once the Worker has saved everything and released its lock, the threads Python would still wait for get 2 s, a pass still on a conversation 1 s more (one cut off is finished by the next pass), then the process ends (<code translate="no">runner._bound_exit</code>). The log names each thread and what it was doing</td></tr>
+<tr><th scope="row">Killed from outside</th><td>A pass ended by SIGKILL keeps every ledger entry it recorded (the ledger's journal), and a conversation created but not yet recorded is created again under the same id, made from its source (<a href="../session/external-import.html">Importing other agents' sessions</a>)</td></tr>
+</tbody>
+</table>
+<p class="note">On this Mac, 3,000 synthetic conversations, SIGTERM 120 s after start: before, the Worker was still running 15 s later and was killed; after, it ended 3.4 s after "stopping...".</p>
+
 <h2 id="peers">Why this shape</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Peer</th><th scope="col">What it does, and what we take</th></tr></thead>

@@ -84,29 +84,54 @@ def _closed(window_id: int, window: Any) -> None:
         _unfollow(window_id)
 
 
+#: What ``start_following`` asked to follow windows with; the follower is
+#: made from it when the first window is held (``_current_follower``).
+_follow_source = None
+
+
 def start_following(make_source=None) -> None:
-    """Follow shown windows by their events from now on (the Worker, at start)."""
-    global _follower
-    from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import follow
+    """Follow shown windows by their events from now on (the Worker, at start).
+
+    The follower lives in the computer-use tool, and importing it loads the
+    whole Programs layer: it is made when the first window is held, not at
+    the Worker's start.
+    """
+    global _follow_source
     with _lock:
-        if _follower is not None:
-            return
-        _follower = follow.Follower(make_source or follow.event_source,
-                                    lambda window_id: changes.signal(TOPIC, str(window_id)))
+        if _follow_source is None:
+            _follow_source = make_source or _EVENT_SOURCE
+
+
+#: ``follow.event_source``, named before the module is imported.
+_EVENT_SOURCE = object()
+
+
+def _current_follower():
+    """The follower, made on first use once following has started."""
+    global _follower
+    with _lock:
+        if _follower is None and _follow_source is not None:
+            from openprogram.programs.tools.computer_use.computer_use.desktop.embedding import follow
+            source = follow.event_source if _follow_source is _EVENT_SOURCE else _follow_source
+            _follower = follow.Follower(source, lambda window_id: changes.signal(TOPIC, str(window_id)))
+        return _follower
 
 
 def stop_following() -> None:
-    global _follower
+    global _follower, _follow_source
     with _lock:
         follower, _follower = _follower, None
+        _follow_source = None
     if follower is not None:
         follower.stop()
 
 
 def _follow(window_id: int, window: Any) -> Any:
     """Follow a held window; mark it ``follows`` when its events will come."""
-    follower = _follower
-    if follower is None or not isinstance(window, dict) or window.get("open") is False:
+    if not isinstance(window, dict) or window.get("open") is False:
+        return window
+    follower = _current_follower()
+    if follower is None:
         return window
     pid = window.get("pid")
     if follower.follow(window_id, pid if type(pid) is int else 0):

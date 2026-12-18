@@ -27,6 +27,9 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(goals, "goal_usage", lambda *a: {"total_tokens": 0, "cost_usd": 0, "cost_known": True})
     chat.create("goal-chat", "finish the task")
     yield goals, chat, store
+    # A failed turn's continuation waits a second or more before it acts:
+    # one left waiting would resume the next test's Goal with this one's turn.
+    chat.stop_waiting_continuations()
     db.close()
 
 

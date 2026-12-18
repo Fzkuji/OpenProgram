@@ -6,7 +6,10 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable
 
-from jsonschema import Draft202012Validator, ValidationError
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where a capability is registered or called, not as the server loads.
+jsonschema = on_use("jsonschema")
 
 
 @dataclass(frozen=True)
@@ -33,7 +36,7 @@ class ResourceRegistry:
         if provider.name in self._providers:
             raise ValueError("resource_provider_exists")
         for schema in provider.actions.values():
-            Draft202012Validator.check_schema(schema)
+            jsonschema.Draft202012Validator.check_schema(schema)
         self._providers[provider.name] = ResourceProvider(
             provider.name, provider.title, copy.deepcopy(provider.actions), provider.invoke,
         )
@@ -76,8 +79,8 @@ class ResourceRegistry:
         if schema is None:
             raise ValueError("unsupported_resource_action")
         try:
-            Draft202012Validator(schema).validate(arguments)
-        except ValidationError as exc:
+            jsonschema.Draft202012Validator(schema).validate(arguments)
+        except jsonschema.ValidationError as exc:
             raise ValueError("invalid_resource_arguments: " + exc.message) from exc
         return provider.invoke(action, copy.deepcopy(arguments))
 

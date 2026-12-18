@@ -157,6 +157,11 @@ def _required_text(value: str, name: str, *, maximum: int = 4096) -> str:
     return value
 
 
+def is_update_id(value: str) -> bool:
+    """Whether ``value`` names an update; the store's folder also holds other entries (``held/``)."""
+    return isinstance(value, str) and _UPDATE_ID.fullmatch(value) is not None
+
+
 def _validate_update_id(value: str) -> str:
     if not isinstance(value, str) or not _UPDATE_ID.fullmatch(value):
         raise ValueError("update_id must match su_[A-Za-z0-9][A-Za-z0-9_-]{0,63}")

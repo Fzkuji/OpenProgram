@@ -10,6 +10,7 @@ import asyncio
 
 import pytest
 
+from openprogram.models import part_ports
 from openprogram.models.providers.recording import capture
 from openprogram.models.providers.recording.capture import RESPONSES, CapturedRequest
 from openprogram.models.providers.types import (
@@ -46,7 +47,7 @@ def _sections(monkeypatch):
         lines = text.splitlines(keepends=True)
         return [(line.split("=", 1)[0], line) for line in lines]
 
-    monkeypatch.setattr(capture, "_system_sections", parts)
+    monkeypatch.setitem(part_ports.filled(capture.PORT), "system_sections", parts)
 
 
 def _request(*history, instructions="base=you help\nopen_work=nothing open\n", effort="low", model="m1"):
@@ -150,7 +151,7 @@ def test_the_same_bytes_cut_differently_are_not_a_break(ledger, tmp_path, monkey
     """After a restart the runtime no longer knows how a prompt it sends
     again was composed; its bytes still match the baseline."""
     _check(_request("hi"), ledger)
-    monkeypatch.setattr(capture, "_system_sections", None)
+    monkeypatch.delitem(part_ports.filled(capture.PORT), "system_sections", raising=False)
     restarted = UsageLedger(db_path=tmp_path / "usage.db")
     check = prefix.settle_check(prefix.check_request(_request("hi", "next"), context=MAIN,
                                                      ledger=restarted, now=1001.0), None, ledger=restarted)

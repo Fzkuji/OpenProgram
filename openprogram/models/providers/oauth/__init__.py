@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import time
 
-from openprogram.models.providers.oauth.github_copilot import github_copilot_oauth_provider
-from openprogram.models.providers.oauth.google_gemini_cli import gemini_cli_oauth_provider
 from openprogram.models.providers.oauth.types import (
     OAuthAuthInfo,
     OAuthCredentials,
@@ -42,24 +40,43 @@ __all__ = [
 # Provider Registry
 # ---------------------------------------------------------------------------
 
-_oauth_provider_registry: dict[str, OAuthProviderInterface] = {
-    github_copilot_oauth_provider.id: github_copilot_oauth_provider,
-    gemini_cli_oauth_provider.id: gemini_cli_oauth_provider,
-}
+# The built-in providers, each imported on first use: their logins load the
+# HTTP client, and importing this package must not.
+_BUILTIN_PROVIDERS = (
+    ("openprogram.models.providers.oauth.github_copilot", "github_copilot_oauth_provider"),
+    ("openprogram.models.providers.oauth.google_gemini_cli", "gemini_cli_oauth_provider"),
+    ("openprogram.models.providers.adapters.openai_codex.oauth", "openai_codex_oauth_provider"),
+)
+
+_oauth_provider_registry: dict[str, OAuthProviderInterface] = {}
 
 
-def _ensure_openai_codex_registered() -> None:
-    """Lazy: register openai_codex provider. Avoids circular import since
-    openprogram.models.providers.adapters.openai_codex.oauth imports from utils.oauth.pkce."""
-    from openprogram.models.providers.adapters.openai_codex.oauth import openai_codex_oauth_provider
-    _oauth_provider_registry.setdefault(
-        openai_codex_oauth_provider.id, openai_codex_oauth_provider
-    )
+def _builtin(module: str, name: str) -> OAuthProviderInterface:
+    from importlib import import_module
+
+    return getattr(import_module(module), name)
+
+
+_builtins_registered = False
+
+
+def _ensure_builtins_registered() -> None:
+    """Put the built-in providers first; one registered earlier under the same id replaces it."""
+    global _builtins_registered
+    if _builtins_registered:
+        return
+    ordered = {provider.id: provider for provider in (_builtin(*entry) for entry in _BUILTIN_PROVIDERS)}
+    ordered.update(_oauth_provider_registry)
+    _oauth_provider_registry.clear()
+    _oauth_provider_registry.update(ordered)
+    _builtins_registered = True
 
 
 def __getattr__(name: str):
-    """PEP 562: lazy-expose openai_codex OAuth symbols without circular import."""
-    if name in ("login_openai_codex", "openai_codex_oauth_provider", "refresh_openai_codex_token"):
+    for module, provider in _BUILTIN_PROVIDERS:
+        if name == provider:
+            return _builtin(module, name)
+    if name in ("login_openai_codex", "refresh_openai_codex_token"):
         from openprogram.models.providers.adapters.openai_codex import oauth as _oc
         return getattr(_oc, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -67,7 +84,7 @@ def __getattr__(name: str):
 
 def get_oauth_provider(id_: OAuthProviderId) -> OAuthProviderInterface | None:
     """Get an OAuth provider by ID."""
-    _ensure_openai_codex_registered()
+    _ensure_builtins_registered()
     return _oauth_provider_registry.get(id_)
 
 
@@ -78,7 +95,7 @@ def register_oauth_provider(provider: OAuthProviderInterface) -> None:
 
 def get_oauth_providers() -> list[OAuthProviderInterface]:
     """Get all registered OAuth providers."""
-    _ensure_openai_codex_registered()
+    _ensure_builtins_registered()
     return list(_oauth_provider_registry.values())
 
 

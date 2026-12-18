@@ -35,6 +35,7 @@ Public surface (re-exported here for convenience):
 - **`library_readiness.py`** — Do once per base what its libraries cost a process the first time, on this computer
 - **`lifecycle.py`** — Lifecycle controls for the persistent worker process
 - **`runner.py`** — Foreground run-loop for the persistent worker
+- **`services_ready.py`** — Whether the services a worker starts after binding its port are up
 - **`startup_log.py`** — Worker status lines stamped with the seconds since the process started
 - **`subsystems.py`** — What this worker started, as reported to ``/api/diagnostics``
 - **`web.py`** — Manage the Next.js frontend subprocess

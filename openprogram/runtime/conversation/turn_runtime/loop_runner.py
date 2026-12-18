@@ -43,7 +43,6 @@ from openprogram.runtime.conversation.model_tools import (
 from openprogram.runtime.conversation.turn_runtime.call_records import record_interrupted
 from openprogram.runtime.conversation.turn_runtime.runtime_attach import _wrap_agentic_runtime_block
 from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot
-from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
 from openprogram.runtime.execution.admission_input.runtime_contract import validate_runtime_contract
 from openprogram.runtime import program_host
 from openprogram.runtime.conversation.turn_runtime.turn_tally import (
@@ -743,7 +742,10 @@ def _auto_compact_new_turn(
             try:
                 compact_res = loop.run_until_complete(_compact_with_fallback())
             finally:
-                _shutdown_loop_clients(loop)
+                # Here, not at import: the provider HTTP client loads httpx.
+                from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients
+
+                shutdown_loop_clients(loop)
                 loop.close()
             if compact_res.summary_id:
                 # Re-load the post-compact view (summary + kept

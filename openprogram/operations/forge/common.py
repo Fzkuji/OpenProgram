@@ -5,11 +5,13 @@ import logging
 from typing import Any, Mapping
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
-import httpx
-
 from openprogram.host.security.url_policy import URLPolicyError, evaluate_url
 from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.state.secrets.vault import SecretVaultStore, get_secret_vault
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 

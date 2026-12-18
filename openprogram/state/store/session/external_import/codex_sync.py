@@ -22,8 +22,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform import stopping
+
 from . import codex, codex_threads
-from .ledger import locked
+from .ledger import locked, session_id_for
 from .model import CLAUDE_CODE, CODEX, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, with_pictures, write_turns
@@ -448,9 +450,12 @@ def _chat_folder(cwd: str) -> bool:
 
 
 def _create(store, thread: codex_threads.Thread, session: ExternalSession, agent_id: str,
-            open_turn: bool = False) -> str:
-    import uuid
-    session_id = f"local_{uuid.uuid4()}"
+            open_turn: bool = False, *, session_id: Optional[str] = None) -> str:
+    """Make the conversation ``session_id`` (``ledger.session_id_for``) from ``session``.
+
+    Made again after a pass ended before recording it, it is the same
+    conversation: its turns are written by id, over what was written."""
+    session_id = session_id or session_id_for(CODEX, thread.id)
     fields: dict[str, Any] = {"imported_from": {
         "agent": CODEX, "source_id": thread.id, "path": str(thread.path),
         "cwd": session.cwd, "imported_at": time.time(),
@@ -557,8 +562,13 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
     unwraps, pictures, names = [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC], [REPAIRS_PER_SYNC]
     from .app_removals import in_trash
     held = in_trash()
-    with locked(ledger_root) as ledger:
+    # The pass is marked until the ledger is saved, after its last conversation.
+    with stopping.items(), locked(ledger_root) as ledger:
         for thread in found:
+            if stopping.requested():
+                break  # the worker is stopping; the next start goes on from here
+            # One conversation is created, written and recorded in the ledger as a whole.
+            stopping.working_on(f"importing Codex thread {thread.id}")
             if f"{CODEX}:{thread.id}" in held:
                 continue  # in OpenProgram's trash: neither brought in nor followed until restored
             thread.updated_at = _written(thread)
@@ -614,7 +624,12 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
                     entry = {"turns": len(session.turns)}
                     status = "unchanged"
                 elif not alive:
-                    session_id = _create(store, thread, session, agent_id or _default_agent_id(), open_now)
+                    new_id = session_id_for(CODEX, thread.id, after=entry.get("session_id"))
+                    if _deleted_here(store, new_id):
+                        ledger.put(CODEX, thread.id, {**entry, "session_id": new_id, "deleted": True})
+                        continue
+                    session_id = _create(store, thread, session, agent_id or _default_agent_id(), open_now,
+                                         session_id=new_id)
                     status, added = "created", len(session.turns)
                 else:
                     if not entry.get("linked"):

@@ -18,10 +18,12 @@ from typing import Any, AsyncIterator, Mapping
 from urllib.parse import parse_qsl, quote as _quote, urlencode
 import uuid
 
-import httpx
-
 from openprogram.operations.mesh.coordinator import MESH_PATH_HEADER, MeshCoordinator
 from openprogram.state.mesh_state import get_mesh_state_store
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 

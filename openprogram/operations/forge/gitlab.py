@@ -5,8 +5,6 @@ import json
 from typing import Any, Mapping
 from urllib.parse import quote
 
-import httpx
-
 from openprogram.operations.forge.common import (
     MAX_FORGE_LOG_BYTES,
     forge_http_request,
@@ -14,6 +12,10 @@ from openprogram.operations.forge.common import (
     scrub_forge_text,
 )
 from openprogram.state.secrets.vault import SecretVaultStore
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _GITLAB_STATUS_MAP = {
     "success": ("completed", "success"),

@@ -19,13 +19,12 @@ from __future__ import annotations
 
 import logging
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from . import claude_code, codex
-from .ledger import load_scans, locked, save_scans
+from .ledger import load_scans, locked, save_scans, session_id_for
 from .model import AGENT_LABELS, AGENTS, CLAUDE_CODE, CODEX, Candidate, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, write_turns
@@ -227,8 +226,28 @@ def _default_store():
     return current_store()
 
 
-def _create(store, session: ExternalSession, agent_id: str) -> str:
-    session_id = f"local_{uuid.uuid4()}"
+def _is_deleted(store, session_id: str) -> bool:
+    root = getattr(store, "root_path", None)
+    if root is None:
+        return False
+    try:
+        from openprogram.state.store.session.files.placement import is_deleted
+        return is_deleted(Path(root), session_id)
+    except Exception:  # noqa: BLE001 - not known to be deleted
+        return False
+
+
+def _create(store, session: ExternalSession, agent_id: str, after: Optional[str] = None) -> str:
+    """Make the session ``session`` is imported into; ``after`` is the one it went to before.
+
+    Its id is made from the source (``ledger.session_id_for``): an import ended
+    before it recorded the session makes the same one again. One deleted here
+    is brought back as a new session, as an import asked for by hand does."""
+    session_id = session_id_for(session.agent, session.source_id, after)
+    for _ in range(64):
+        if not _is_deleted(store, session_id):
+            break
+        session_id = session_id_for(session.agent, session.source_id, session_id)
     fields: dict[str, Any] = {
         "imported_from": {
             "agent": session.agent,
@@ -326,7 +345,7 @@ def _import_one(store, candidate: Candidate, home: Any, ledger, agent_id: str,
 
     status, session_id, moved = plan.status, plan.session_id, False
     if session_id is None:
-        session_id = _create(store, session, agent_id)
+        session_id = _create(store, session, agent_id, (entry or {}).get("session_id"))
     else:
         moved = _place(store, session_id, session.cwd)
     last = (entry or {}).get("last_node_id")

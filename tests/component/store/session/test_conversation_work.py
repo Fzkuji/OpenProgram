@@ -160,3 +160,158 @@ def test_a_full_default_pool_does_not_hold_up_a_lane():
     assert answer == "ran" and took < 0.5
     assert lane_threads[0].startswith("conversation-work")
     assert conversation_work._pools == {}
+
+
+def test_serial_tasks_reuse_pool_and_reclaim_after_idle(monkeypatch):
+    monkeypatch.setattr(conversation_work, "IDLE_RECLAIM_SECONDS", 0.08)
+
+    async def scenario():
+        loop_id = id(asyncio.get_running_loop())
+        seen_threads: set[int] = set()
+        seen_pools: set[int] = set()
+        for _ in range(100):
+            tid = await run_for_conversation("reuse", threading.get_ident)
+            seen_threads.add(tid)
+            seen_pools.add(id(conversation_work._pools[loop_id]))
+        assert len(seen_pools) == 1
+        assert len(seen_threads) == 1
+        first_pool = conversation_work._pools[loop_id]
+
+        # Arriving before idle reclaim cancels the timer and keeps the exact same pool.
+        await asyncio.sleep(0.03)
+        await run_for_conversation("reuse", threading.get_ident)
+        assert conversation_work._pools.get(loop_id) is first_pool
+
+        # Once idle past IDLE_RECLAIM_SECONDS, the pool is reclaimed cleanly.
+        await asyncio.sleep(0.14)
+        assert loop_id not in conversation_work._pools
+
+        # Subsequent work creates a fresh pool seamlessly.
+        await run_for_conversation("reuse", threading.get_ident)
+        assert loop_id in conversation_work._pools
+        assert conversation_work._pools[loop_id] is not first_pool
+
+    asyncio.run(scenario())
+    assert conversation_work._pools == {}
+    assert conversation_work._reclaim_handles == {}
+
+
+def test_submission_does_not_scan_lock_registry(monkeypatch):
+    from openprogram.state.store.session.files import session_lock
+
+    class CountingDict(dict):
+        def __init__(self):
+            super().__init__()
+            self.scans = 0
+
+        def values(self):
+            self.scans += 1
+            return super().values()
+
+    counting = CountingDict()
+    monkeypatch.setattr(session_lock, "_registry", counting)
+
+    async def scenario():
+        for _ in range(20):
+            await run_for_conversation("scan-check", lambda: "ok")
+
+    asyncio.run(scenario())
+    assert counting.scans == 0
+
+
+def test_thread_local_lock_depth_tracks_reentry_nesting_failures_and_exceptions(tmp_path):
+    from openprogram.state.store.session.files.session_lock import (
+        SessionLockTimeout,
+        conversation_lock,
+        current_thread_lock_depth,
+    )
+
+    assert current_thread_lock_depth() == 0
+    lock_a = conversation_lock("depth-a", tmp_path)
+    lock_b = conversation_lock("depth-b", tmp_path)
+
+    # Reentrant + cross-session nesting
+    with lock_a:
+        assert current_thread_lock_depth() == 1
+        with lock_a:
+            assert current_thread_lock_depth() == 2
+            with lock_b:
+                assert current_thread_lock_depth() == 3
+            assert current_thread_lock_depth() == 2
+        assert current_thread_lock_depth() == 1
+    assert current_thread_lock_depth() == 0
+
+    # Exception unwinds lock depth cleanly
+    with pytest.raises(RuntimeError):
+        with lock_a:
+            assert current_thread_lock_depth() == 1
+            raise RuntimeError("boom")
+    assert current_thread_lock_depth() == 0
+
+    # Failed acquire (non-blocking & timeout) from another thread never increments depth
+    entered = threading.Event()
+    release = threading.Event()
+    other_depths: list[int] = []
+
+    def holder():
+        with lock_a:
+            entered.set()
+            release.wait(5)
+
+    t = threading.Thread(target=holder)
+    t.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(BlockingIOError):
+            lock_a.acquire(blocking=False)
+        other_depths.append(current_thread_lock_depth())
+        with pytest.raises(SessionLockTimeout):
+            lock_a.acquire(timeout=0.02)
+        other_depths.append(current_thread_lock_depth())
+    finally:
+        release.set()
+        t.join(5)
+    assert other_depths == [0, 0]
+
+
+def test_cancel_and_reclaim_race_and_close_with_inflight_work(monkeypatch):
+    monkeypatch.setattr(conversation_work, "IDLE_RECLAIM_SECONDS", 0.03)
+    gate = threading.Event()
+
+    async def scenario():
+        loop_id = id(asyncio.get_running_loop())
+        t1 = asyncio.create_task(run_for_conversation("race", lambda: gate.wait(5)))
+        t2 = asyncio.create_task(run_for_conversation("race", lambda: "never"))
+        await asyncio.sleep(0.02)
+        t2.cancel()
+        await asyncio.gather(t2, return_exceptions=True)
+        # Pool must stay alive while t1 is still executing
+        await asyncio.sleep(0.06)
+        assert loop_id in conversation_work._pools
+        gate.set()
+        await t1
+        # After t1 completes, idle timer reclaims the pool
+        await asyncio.sleep(0.08)
+        assert loop_id not in conversation_work._pools
+
+    asyncio.run(scenario())
+    assert conversation_work._pools == {}
+
+    # Closing a loop while work is still in flight shuts down without blocking
+    slow = threading.Event()
+    started = threading.Event()
+
+    async def close_while_busy():
+        def work():
+            started.set()
+            slow.wait(1)
+        task = asyncio.create_task(run_for_conversation("closing", work))
+        await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        asyncio.run(close_while_busy())
+        assert conversation_work._pools == {}
+    finally:
+        slow.set()

@@ -205,6 +205,7 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
         session_id, conv, measured_total=measured, window=context_window,
         request_input_estimate=int((conv.get("_chat_usage") or {}).get("request_input_estimate") or 0),
         running_turn=bool(getattr(chat_runtime, "running_turn", False)),
+        store=True,
     )
     if measured and occupancy.get("basis") != "measured":
         if previous_chat_usage:
@@ -246,19 +247,28 @@ def _resolve_context_window(provider_name, model) -> int | None:
 def _build_context_occupancy(session_id, conv, *, measured_total=None,
                              window=None, estimated_total=None,
                              request_input_estimate=None, offset=None,
-                             running_turn=False) -> dict:
+                             running_turn=False, store=False) -> dict:
     """``{window, total_used, basis, estimated[, offset]}`` for a session.
 
     Falls back to the last broadcast record when the estimate cannot be
     computed (a brand-new session with no branch yet, a DB read failure),
     so a transient error never blanks the ring.
+
+    ``store``: the caller changed the graph (a turn ended, the graph moved)
+    and owns the count; the breakdown is stored for the head it was counted
+    at (``token_accounting.context_record``), so opening the conversation
+    reads it instead of counting again.
     """
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
     try:
+        head_id = (conv or {}).get("head_id")
+        if store and not head_id:
+            from openprogram.runtime.context.session_database import default_db
+            head_id = (default_db().get_session(session_id) or {}).get("head_id")
         occupancy = _cs.build_stats(
             session_id,
-            head_id=(conv or {}).get("head_id"),
+            head_id=head_id,
             measured_total=measured_total,
             window=window,
             estimated_total=estimated_total,
@@ -279,6 +289,9 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
             finalized["head_id"] = conv.get("head_id")
             finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
             conv["_last_context_breakdown"] = finalized
+            if store and estimated_total is None:
+                from openprogram.runtime.context.token_accounting import context_record
+                context_record.write(session_id, head_id, {**finalized, "head_id": head_id})
         return occupancy
     except Exception:
         prev = (conv or {}).get("_last_context_stats") or {}
@@ -533,6 +546,7 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         session_id, conv, measured_total=measured_total,
         window=state._conv_context_window(conv),
         offset=reusable_offset,
+        store=True,
     )
     stats = {
         **{k: v for k, v in prev.items()

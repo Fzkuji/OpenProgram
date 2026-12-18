@@ -19,13 +19,15 @@ from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 import uuid
 
-import httpx
-
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host.security.url_policy import URLPolicyError, resolve_all
 from openprogram.operations.mesh.remote_ops import _resolve_confined_path, _resolve_local_project_root
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _MAX_RECONCILE_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB cap per reconcile run
 _PAIR_LOCKS_GUARD = threading.Lock()

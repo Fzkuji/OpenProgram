@@ -1,8 +1,20 @@
-"""Owner-authenticated application catalog and instance APIs."""
+"""Owner-authenticated application catalog and instance APIs.
+
+The application host (``programs/_host/ui``) is part of the Programs layer,
+and importing any of it loads every Program: about 370 modules. Lifespan
+startup runs before the server listens, so the service is built, recovered
+and its applications loaded in one task, which begins once this start's
+first page has its conversations (``server_runtime/first_page.py``), at the
+first request that needs an application, or after
+``first_page.FALLBACK_SECONDS`` when neither comes. Every request to an
+application waits for that task (``_AfterApplicationsLoad``), as it waited
+for the load before.
+"""
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import json
 import logging
 import mimetypes
@@ -13,8 +25,21 @@ from contextlib import asynccontextmanager
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from openprogram.programs._host.ui import audio, catalog, loader, state
-from openprogram.programs._host.ui.service import ApplicationService
+
+class _HostModule:
+    """A module of the application host, imported on its first use."""
+
+    def __init__(self, name: str) -> None:
+        self._name = f"openprogram.programs._host.ui.{name}"
+
+    def __getattr__(self, attribute: str):
+        return getattr(importlib.import_module(self._name), attribute)
+
+
+audio = _HostModule("audio")
+catalog = _HostModule("catalog")
+loader = _HostModule("loader")
+state = _HostModule("state")
 
 
 # Application windows ship their own fonts (font-src 'self'); not every system maps the type.
@@ -32,8 +57,38 @@ def _report_load_failure(task: asyncio.Task) -> None:
 _LOADED_PATHS = ("/api/application", "/application-assets/")
 
 
+class ApplicationsUnavailable(RuntimeError):
+    """The application service cannot answer: it has not recovered the last Worker's operations."""
+
+    @classmethod
+    def recovery_failed(cls, error: str) -> "ApplicationsUnavailable":
+        return cls(f"Applications could not recover the operations left by the last Worker: {error}")
+
+
+def unavailable_response(exc: ApplicationsUnavailable) -> JSONResponse:
+    return JSONResponse({"error": "applications_unavailable", "message": str(exc)}, status_code=503)
+
+
+async def _recovered(loading: dict) -> None:
+    """Wait until the service has recovered; raise when its latest attempt failed.
+
+    A request that finds the last attempt failed asks for another one at once
+    and answers with that attempt's outcome.
+    """
+    if loading.get("recovered"):
+        return
+    loading["wanted"].set()
+    error = await asyncio.shield(loading["outcome"])
+    if error is not None:
+        raise ApplicationsUnavailable.recovery_failed(error)
+
+
 class _AfterApplicationsLoad:
-    """Hold application requests until the start's load has finished."""
+    """Hold application requests until the start's load has finished.
+
+    Until the service has recovered they get a 503 naming why, never an
+    answer from a service whose operations were not recovered.
+    """
 
     def __init__(self, app, loading: dict):
         self.app = app
@@ -41,48 +96,130 @@ class _AfterApplicationsLoad:
 
     async def __call__(self, scope, receive, send):
         task = self.loading.get("task")
-        if (task is not None and not task.done() and scope["type"] in ("http", "websocket")
-                and scope.get("path", "").startswith(_LOADED_PATHS)):
-            with contextlib.suppress(Exception):
-                await asyncio.shield(task)
+        if (task is not None and scope["type"] in ("http", "websocket")
+                and scope.get("path", "").startswith(_LOADED_PATHS)
+                and not (task.done() and self.loading.get("recovered"))):
+            try:
+                if task.done() and not self.loading.get("recovered"):
+                    raise ApplicationsUnavailable("Applications are unavailable: the Worker is stopping")
+                await _recovered(self.loading)
+            except ApplicationsUnavailable as exc:
+                if scope["type"] == "http":
+                    await unavailable_response(exc)(scope, receive, send)
+                else:
+                    await send({"type": "websocket.close", "code": 1013, "reason": "applications unavailable"})
+                return
+            except asyncio.CancelledError:
+                raise
+            if not task.done():
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(task)
         await self.app(scope, receive, send)
 
 
 CSP = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 
 
-def register(app):
+def _build_service():
+    """The application service, and the catalog watched for the CLI's changes."""
+    from openprogram.host._platform import changes
+    from openprogram.programs._host.ui.service import ApplicationService
+
     service = ApplicationService()
     # The CLI installs, enables and removes applications by writing the
     # catalog; open Launchpads hear of it from the file.
-    from openprogram.host._platform import changes
     catalog_file = catalog.catalog_store.path()
     changes.watch(catalog_file.parent, "applications", names={catalog_file.name})
-    app.state.applications = service
+    return service
+
+
+async def _until_needed(wanted: asyncio.Event) -> None:
+    """Until the first page has its conversations or an application is asked for."""
+    from openprogram.interfaces.server.server_runtime import first_page
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + first_page.FALLBACK_SECONDS
+    while not wanted.is_set() and not first_page.served() and loop.time() < deadline:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(wanted.wait(), timeout=0.25)
+
+
+async def ready_service(app):
+    """``app``'s application service, once built and recovered.
+
+    Raises :class:`ApplicationsUnavailable` while recovery fails.
+    """
+    await _recovered(app.state.applications_loading)
+    return app.state.applications
+
+
+#: Seconds before recovering again after a failed attempt: the first wait, and the longest.
+RECOVERY_RETRY_SECONDS = (2.0, 60.0)
+
+
+def register(app):
+    service = None
     loading: dict = {}
     app.add_middleware(_AfterApplicationsLoad, loading=loading)
     previous_lifespan = app.router.lifespan_context
+
+    async def start(wanted: asyncio.Event) -> None:
+        nonlocal service
+        await _until_needed(wanted)
+        backoff = RECOVERY_RETRY_SECONDS[0]
+        while True:
+            wanted.clear()
+            try:
+                if service is None:
+                    service = await asyncio.to_thread(_build_service)
+                    app.state.applications = service
+                await asyncio.to_thread(service.recover)
+                error = None
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                logger.exception("application operations left by the last Worker were not recovered")
+            outcome, loading["outcome"] = loading["outcome"], asyncio.get_running_loop().create_future()
+            if error is None:
+                loading["recovered"] = True
+            outcome.set_result(error)
+            if error is None:
+                break
+            # Again after a while, or as soon as an application is asked for.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(wanted.wait(), timeout=backoff)
+            backoff = min(backoff * 2, RECOVERY_RETRY_SECONDS[1])
+        # Recordings hand their chunks to operations through this service.
+        audio.attach(service, asyncio.get_running_loop())
+        # Installed applications load in the worker, from their sources,
+        # while the server already answers: loading digests every file
+        # of every application, and each one that loads tells open
+        # Launchpads and pages through the "applications" topic.
+        await asyncio.to_thread(loader.sync)
+
     @asynccontextmanager
     async def lifespan(current):
         async with previous_lifespan(current) as value:
-            await asyncio.to_thread(service.recover)
-            # Recordings hand their chunks to operations through this service.
-            audio.attach(service, asyncio.get_running_loop())
-            # Installed applications load in the worker, from their sources,
-            # while the server already answers: loading digests every file
-            # of every application, and each one that loads tells open
-            # Launchpads and pages through the "applications" topic.
-            loading["task"] = asyncio.create_task(asyncio.to_thread(loader.sync))
+            loading.clear()
+            loading["wanted"] = asyncio.Event()
+            # The outcome of the recovery attempt in progress or next: None,
+            # or why it failed.
+            loading["outcome"] = asyncio.get_running_loop().create_future()
+            app.state.applications_loading = loading
+            loading["task"] = asyncio.create_task(start(loading["wanted"]))
             loading["task"].add_done_callback(_report_load_failure)
             try:
                 yield value
             finally:
-                with contextlib.suppress(Exception):
-                    await loading.pop("task")
-                await asyncio.to_thread(audio.stop_all)
-                audio.detach()
-                await service.close()
-                await asyncio.to_thread(loader.unload_all)
+                task = loading.pop("task")
+                if not loading.get("recovered"):
+                    task.cancel()  # not needed yet, or waiting to recover again: nothing to finish
+                with contextlib.suppress(BaseException):
+                    await task
+                if service is not None:
+                    await asyncio.to_thread(audio.stop_all)
+                    audio.detach()
+                    await service.close()
+                    await asyncio.to_thread(loader.unload_all)
     app.router.lifespan_context = lifespan
 
     async def guarded(action):

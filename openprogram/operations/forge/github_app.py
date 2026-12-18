@@ -11,10 +11,6 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import quote
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
-import httpx
-
 from openprogram.operations.forge.common import (
     MAX_FORGE_LOG_BYTES,
     forge_http_request,
@@ -22,6 +18,10 @@ from openprogram.operations.forge.common import (
     scrub_forge_text,
 )
 from openprogram.state.secrets.vault import SecretVaultStore
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _GLOBAL_TOKEN_LOCK = threading.Lock()
 _GLOBAL_TOKEN_CACHE: OrderedDict[tuple[str, str, str, str, str], tuple[str, float]] = OrderedDict()
@@ -49,6 +49,10 @@ def mint_github_app_jwt(
         json.dumps({"iat": issued, "exp": exp, "iss": clean_app}, separators=(",", ":")).encode("utf-8")
     )
     signing_input = f"{header}.{payload}".encode("ascii")
+
+    # Loaded to sign, not with the forge: cryptography is about 40 modules.
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
     key = serialization.load_pem_private_key(private_key_pem.encode("utf-8"), password=None)
     if not isinstance(key, rsa.RSAPrivateKey):

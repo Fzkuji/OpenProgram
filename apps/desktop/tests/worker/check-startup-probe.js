@@ -7,8 +7,10 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  HUNG_WORKER_MS,
   WORKER_PID_FILE,
   hasLiveWorkerPid,
+  workerMayStillAnswer,
   probeLocalHealth,
   startupProbePlan,
 } = require("../../main/worker/startup-probe");
@@ -26,6 +28,14 @@ function close(server) {
 }
 
 (async () => {
+  // 0. A live worker that is slow to answer is starting, not a failed version;
+  //    a dead one, or one silent past the hang limit, is for recovery.
+  assert.equal(workerMayStillAnswer({ workerAlive: true, unreachableMs: 180_000 }), true,
+    "a first start after an update took 2 min 40 s on a Windows computer");
+  assert.equal(workerMayStillAnswer({ workerAlive: true, unreachableMs: HUNG_WORKER_MS }), false);
+  assert.equal(workerMayStillAnswer({ workerAlive: false, unreachableMs: 1_000 }), false);
+  assert.equal(workerMayStillAnswer(), false);
+
   // 1. Platform probe plans keep cold Windows starts bounded to 1 fast attempt.
   assert.deepEqual(startupProbePlan({ platform: "win32", workerPidAlive: false }), {
     attempts: 1,

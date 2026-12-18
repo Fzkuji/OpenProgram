@@ -14,8 +14,6 @@ import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qs, quote, urlsplit
 
-import httpx
-
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 from openprogram.state.mesh_state import (
     DEFAULT_PEER_PERMISSIONS,
@@ -24,6 +22,10 @@ from openprogram.state.mesh_state import (
     MeshStateStore,
     get_mesh_state_store,
 )
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +48,7 @@ _MESH_BLOCKED_IPS = frozenset({
 })
 
 LocalMessageHandler = Callable[[str, str, str | None], Awaitable[str] | str]
-TransportResolver = Callable[[str], httpx.AsyncBaseTransport | None]
+TransportResolver = Callable[[str], "httpx.AsyncBaseTransport | None"]
 _MESH_REVOKE_LOCK = threading.Lock()
 _MESH_REVOKE_HOOKS: dict[str, Callable[[str], Any]] = {}
 

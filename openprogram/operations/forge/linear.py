@@ -4,14 +4,16 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
-import httpx
-
 from openprogram.operations.forge.common import (
     forge_http_request,
     resolve_installation_secret,
     scrub_forge_text,
 )
 from openprogram.state.secrets.vault import SecretVaultStore
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _GET_ISSUE_QUERY = """
 query IssueDetails($id: String!) {

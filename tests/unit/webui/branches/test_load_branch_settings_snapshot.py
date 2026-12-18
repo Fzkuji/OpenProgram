@@ -32,7 +32,11 @@ def test_checkout_during_load_retries_the_entire_branch_snapshot(store, monkeypa
     monkeypatch.setattr(runtime_management, "_enabled_model_keys", lambda: {("p", "a"), ("p", "b")})
     switched = False
 
-    async def interleave(*_args):
+    # Both protocols validate the selection while building the payload.
+    # The protocol 3 mirror now runs only after the snapshot has been sent.
+    send = load._send_session_loaded
+
+    async def interleave(*args, **kwargs):
         nonlocal switched
         if not switched or keep_switching:
             target = "a1" if switched else "ab"
@@ -40,11 +44,10 @@ def test_checkout_during_load_retries_the_entire_branch_snapshot(store, monkeypa
             response = await post_chat_checkout({"session_id": "s", "msg_id": target})
             assert response.status_code == 200
 
-    async def after(*_args):
-        pass
+        return await send(*args, **kwargs)
 
-    monkeypatch.setattr(load, "_mirror_branch", interleave)
-    monkeypatch.setattr(load, "_after_session_loaded", after)
+    monkeypatch.setattr(load, "_send_session_loaded", interleave)
+    monkeypatch.setattr("openprogram.operations.diagnostics.performance_log.record", lambda *a, **kw: True)
 
     class WS:
         _history_protocol = 0 if flat else 3

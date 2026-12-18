@@ -10,14 +10,16 @@ import tempfile
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
-import httpx
-
 from openprogram.host.security.url_policy import URLPolicyError, evaluate_url
 from openprogram.operations.forge.common import resolve_installation_secret, scrub_forge_text
 from openprogram.operations.forge.github_app import GitHubAppClient
 from openprogram.runtime.execution.speculative_agent_executor import _count_secret_taints
 from openprogram.runtime.execution.trajectory import redact_secrets
 from openprogram.state.secrets.vault import SecretVaultStore
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
 
 _log = logging.getLogger(__name__)
 _FORBIDDEN_REF_CHARS_RE = re.compile(r"[\x00-\x1f\x7f ~^:?*\[\\]")

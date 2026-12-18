@@ -111,7 +111,8 @@ def _get_or_create_session(session_id: str = None,
                                 *,
                                 channel: str = None,
                                 account_id: str = None,
-                                peer: str = None) -> dict:
+                                peer: str = None,
+                                hydrate_messages: bool = True) -> dict:
     """Get or create a conversation with its own DAG session + Runtime.
 
     If ``agent_id`` is provided the new conversation is bound to that
@@ -130,11 +131,13 @@ def _get_or_create_session(session_id: str = None,
         known = session_id in state._sessions
     if not known:
         # Read outside the lock: a first read of a long conversation must
-        # not hold every other conversation's lookup.
+        # not hold every other conversation's lookup. Protocol-3 bounded loads
+        # pass ``hydrate_messages=False`` so the first screen does not walk the
+        # entire branch before sending the newest page of turns.
         try:
             from openprogram.runtime.context.session_database import default_db
             _db = default_db()
-            _hydrated = _db.get_branch(session_id) or []
+            _hydrated = (_db.get_branch(session_id) or []) if hydrate_messages else []
             _sess = _db.get_session(session_id)
             _hydrated_head = _sess.get("head_id") if _sess else None
         except Exception:
@@ -147,7 +150,7 @@ def _get_or_create_session(session_id: str = None,
             if known:
                 # Removed while unlocked: read it again.
                 from openprogram.runtime.context.session_database import default_db
-                _hydrated = default_db().get_branch(session_id) or []
+                _hydrated = (default_db().get_branch(session_id) or []) if hydrate_messages else []
                 _sess = default_db().get_session(session_id)
                 _hydrated_head = _sess.get("head_id") if _sess else None
             resolved_agent = (
@@ -186,6 +189,7 @@ def _get_or_create_session(session_id: str = None,
                 "model_override": ((_sess or {}).get("model_override") if isinstance(_sess, dict) else None)
                                   or _inherit_model,
                 "messages": _hydrated,
+                "_messages_hydrated": hydrate_messages,
                 "head_id": _hydrated_head,
                 "tools_override": ((_sess or {}).get("tools_override") if isinstance(_sess, dict) else None),
                 "thinking_effort": ((_sess or {}).get("thinking_effort") if isinstance(_sess, dict) else None),

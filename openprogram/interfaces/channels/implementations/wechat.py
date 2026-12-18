@@ -43,7 +43,6 @@ import time
 from typing import Optional
 
 from openprogram.interfaces.channels.base import Channel
-from openprogram.host.security.safe_http import configured_safe_client
 from openprogram.host.security.url_policy import OwnerURLException, normalize_origin
 from openprogram.host._platform.terminal import print_qr
 
@@ -57,6 +56,9 @@ SEND_TIMEOUT = 15
 
 def _wechat_client(base_url: str):
     origin = normalize_origin(base_url)
+    # Loaded on the first call: it loads httpx, which binding the Worker's port does not need.
+    from openprogram.host.security.safe_http import configured_safe_client
+
     return configured_safe_client(
         "channel.wechat.api",
         origin,

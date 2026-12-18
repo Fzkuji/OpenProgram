@@ -1,88 +1,80 @@
 """Symmetric N-computer mesh federation coordinator, routing & CRDT sync."""
 from __future__ import annotations
 
-from openprogram.operations.mesh.capability_proxy import (
-    MeshCapabilityBroker,
-    RemoteCapabilityLoopbackProxy,
-    get_mesh_capability_broker,
-    reset_mesh_capability_broker,
-)
-from openprogram.operations.mesh.continuity import (
-    ClipboardItem,
-    DevicePresence,
-    MeshContinuityHub,
-    SteeringLease,
-    get_mesh_continuity_hub,
-    reset_mesh_continuity_hub,
-)
-from openprogram.operations.mesh.coordinator import (
-    MESH_PATH_HEADER,
-    MeshCoordinator,
-    MeshCoordinatorError,
-    get_mesh_coordinator,
-    reset_mesh_coordinator,
-    set_local_message_handler,
-)
-from openprogram.operations.mesh.llm_mesh_bridge import (
-    MeshInferencePoolBridge,
-    get_mesh_inference_bridge,
-    reset_mesh_inference_bridge,
-)
-from openprogram.operations.mesh.port_tunnel import (
-    MeshPortTunnelManager,
-    get_mesh_port_tunnel_manager,
-    reset_mesh_port_tunnel_manager,
-)
-from openprogram.operations.mesh.pty_bridge import (
-    MeshPtyManager,
-    get_mesh_pty_manager,
-    reset_mesh_pty_manager,
-)
-from openprogram.operations.mesh.relay_tunnel import (
-    E2EECryptoSession,
-    MeshRelayBroker,
-    get_mesh_relay_broker,
-    reset_mesh_relay_broker,
-)
-from openprogram.operations.mesh.remote_ops import (
-    accept_session_handoff,
-    audit_denied_remote_op,
-    dispatch_node_exec,
-    dispatch_node_file_op,
-    execute_local_command,
-    execute_local_file_op,
-    handoff_session,
-)
-from openprogram.operations.mesh.scheduler import (
-    MeshComputeScheduler,
-    MeshSchedulingError,
-    PlacementCandidateScore,
-    PlacementDecision,
-    PlacementSpec,
-    get_mesh_compute_scheduler,
-    reset_mesh_compute_scheduler,
-)
-from openprogram.operations.mesh.telemetry import (
-    GpuDevice,
-    LocalLlmModel,
-    NodeTelemetrySnapshot,
-    probe_local_hardware,
-    publish_local_telemetry,
-    sync_telemetry_from_crdt,
-)
-from openprogram.operations.mesh.workspace_sync import (
-    SyncDelta,
-    SyncFileEntry,
-    WorkspaceSnapshot,
-    apply_remote_sync_items,
-    compute_workspace_merkle,
-    diff_snapshots,
-    read_verified_chunk,
-    reconcile_local_pair,
-    store_chunk,
-    subscribe_sync_events,
-    unsubscribe_sync_events,
-)
+# Each name loads its module on first use: the relay tunnel alone loads cryptography, and the Worker's routes import single mesh modules.
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "MeshCapabilityBroker": ("capability_proxy", "MeshCapabilityBroker"),
+    "RemoteCapabilityLoopbackProxy": ("capability_proxy", "RemoteCapabilityLoopbackProxy"),
+    "get_mesh_capability_broker": ("capability_proxy", "get_mesh_capability_broker"),
+    "reset_mesh_capability_broker": ("capability_proxy", "reset_mesh_capability_broker"),
+    "ClipboardItem": ("continuity", "ClipboardItem"),
+    "DevicePresence": ("continuity", "DevicePresence"),
+    "MeshContinuityHub": ("continuity", "MeshContinuityHub"),
+    "SteeringLease": ("continuity", "SteeringLease"),
+    "get_mesh_continuity_hub": ("continuity", "get_mesh_continuity_hub"),
+    "reset_mesh_continuity_hub": ("continuity", "reset_mesh_continuity_hub"),
+    "MESH_PATH_HEADER": ("coordinator", "MESH_PATH_HEADER"),
+    "MeshCoordinator": ("coordinator", "MeshCoordinator"),
+    "MeshCoordinatorError": ("coordinator", "MeshCoordinatorError"),
+    "get_mesh_coordinator": ("coordinator", "get_mesh_coordinator"),
+    "reset_mesh_coordinator": ("coordinator", "reset_mesh_coordinator"),
+    "set_local_message_handler": ("coordinator", "set_local_message_handler"),
+    "MeshInferencePoolBridge": ("llm_mesh_bridge", "MeshInferencePoolBridge"),
+    "get_mesh_inference_bridge": ("llm_mesh_bridge", "get_mesh_inference_bridge"),
+    "reset_mesh_inference_bridge": ("llm_mesh_bridge", "reset_mesh_inference_bridge"),
+    "MeshPortTunnelManager": ("port_tunnel", "MeshPortTunnelManager"),
+    "get_mesh_port_tunnel_manager": ("port_tunnel", "get_mesh_port_tunnel_manager"),
+    "reset_mesh_port_tunnel_manager": ("port_tunnel", "reset_mesh_port_tunnel_manager"),
+    "MeshPtyManager": ("pty_bridge", "MeshPtyManager"),
+    "get_mesh_pty_manager": ("pty_bridge", "get_mesh_pty_manager"),
+    "reset_mesh_pty_manager": ("pty_bridge", "reset_mesh_pty_manager"),
+    "E2EECryptoSession": ("relay_tunnel", "E2EECryptoSession"),
+    "MeshRelayBroker": ("relay_tunnel", "MeshRelayBroker"),
+    "get_mesh_relay_broker": ("relay_tunnel", "get_mesh_relay_broker"),
+    "reset_mesh_relay_broker": ("relay_tunnel", "reset_mesh_relay_broker"),
+    "accept_session_handoff": ("remote_ops", "accept_session_handoff"),
+    "audit_denied_remote_op": ("remote_ops", "audit_denied_remote_op"),
+    "dispatch_node_exec": ("remote_ops", "dispatch_node_exec"),
+    "dispatch_node_file_op": ("remote_ops", "dispatch_node_file_op"),
+    "execute_local_command": ("remote_ops", "execute_local_command"),
+    "execute_local_file_op": ("remote_ops", "execute_local_file_op"),
+    "handoff_session": ("remote_ops", "handoff_session"),
+    "MeshComputeScheduler": ("scheduler", "MeshComputeScheduler"),
+    "MeshSchedulingError": ("scheduler", "MeshSchedulingError"),
+    "PlacementCandidateScore": ("scheduler", "PlacementCandidateScore"),
+    "PlacementDecision": ("scheduler", "PlacementDecision"),
+    "PlacementSpec": ("scheduler", "PlacementSpec"),
+    "get_mesh_compute_scheduler": ("scheduler", "get_mesh_compute_scheduler"),
+    "reset_mesh_compute_scheduler": ("scheduler", "reset_mesh_compute_scheduler"),
+    "GpuDevice": ("telemetry", "GpuDevice"),
+    "LocalLlmModel": ("telemetry", "LocalLlmModel"),
+    "NodeTelemetrySnapshot": ("telemetry", "NodeTelemetrySnapshot"),
+    "probe_local_hardware": ("telemetry", "probe_local_hardware"),
+    "publish_local_telemetry": ("telemetry", "publish_local_telemetry"),
+    "sync_telemetry_from_crdt": ("telemetry", "sync_telemetry_from_crdt"),
+    "SyncDelta": ("workspace_sync", "SyncDelta"),
+    "SyncFileEntry": ("workspace_sync", "SyncFileEntry"),
+    "WorkspaceSnapshot": ("workspace_sync", "WorkspaceSnapshot"),
+    "apply_remote_sync_items": ("workspace_sync", "apply_remote_sync_items"),
+    "compute_workspace_merkle": ("workspace_sync", "compute_workspace_merkle"),
+    "diff_snapshots": ("workspace_sync", "diff_snapshots"),
+    "read_verified_chunk": ("workspace_sync", "read_verified_chunk"),
+    "reconcile_local_pair": ("workspace_sync", "reconcile_local_pair"),
+    "store_chunk": ("workspace_sync", "store_chunk"),
+    "subscribe_sync_events": ("workspace_sync", "subscribe_sync_events"),
+    "unsubscribe_sync_events": ("workspace_sync", "unsubscribe_sync_events"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(f".{target[0]}", __name__), target[1])
+    globals()[name] = value
+    return value
 
 __all__ = [
     "ClipboardItem",

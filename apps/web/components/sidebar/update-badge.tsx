@@ -18,10 +18,8 @@ import {
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
 import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
-import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
+import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useTranslation } from "@/lib/i18n";
-import { useSessionStore } from "@/lib/session-store";
 
 const surface =
   MENU_PANEL +
@@ -35,12 +33,11 @@ export function UpdateBadge() {
   const bridge = useDesktopBridge();
   const [state] = useDesktopUpdateState();
   const [open, setOpen] = useState(false);
-  // The restart starts a new worker, which stops what is running now.
-  const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
-  const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
-  const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
-  // An update that only brings new pages leaves what runs alone.
-  const running = (hasRunningTasks || hasBranchRuns || hasAppActive) && state?.restart !== "none";
+  // The restart starts a new local worker, which only stops local OpenProgram
+  // turns (not synced external apps or remote machines). An update that only
+  // brings new pages leaves what runs alone.
+  const hasLocalWork = useHasLocalOpenProgramWork();
+  const running = hasLocalWork && state?.restart !== "none";
   const readyVersion = state?.readyVersion;
   const found = state?.release?.status === "available" ? state.release.latestVersion : null;
   const version = readyVersion || found;

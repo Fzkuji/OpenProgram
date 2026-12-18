@@ -1,5 +1,10 @@
 """Python entry package for the OpenProgram CLI application."""
 
-from openprogram.interfaces.cli.application import build_parser, main
+from openprogram.host._platform import lean_imports as _lean_imports
+
+# Before anything imports httpx: every command and the Worker start here.
+_lean_imports.install()
+
+from openprogram.interfaces.cli.application import build_parser, main  # noqa: E402
 
 __all__ = ["build_parser", "main"]

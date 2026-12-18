@@ -8,11 +8,9 @@ import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useDesktopUpdateState } from "@/lib/desktop/use-desktop-update";
 import { describeUpdateProgress, formatUpdateError } from "@/lib/desktop/update-progress";
 import { type DesktopUpdateState } from "@/lib/desktop/desktop-bridge";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
-import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
+import { useHasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
 import { useTranslation } from "@/lib/i18n";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
-import { useSessionStore } from "@/lib/session-store";
 import { SYSTEM_VERSION_URL } from "@/lib/settings/settings-urls";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -46,11 +44,11 @@ export function ApplicationSection() {
   const [updateState, setUpdateState, updateResolved] = useDesktopUpdateState();
   const bridge = useDesktopBridge();
   const updaterUnavailable = Boolean(bridge?.updates && updateResolved && !updateState);
-  const hasRunningTasks = useSessionStore((s) => Object.keys(s.runningTasks).length > 0);
-  const hasBranchRuns = useOtherBranchRuns((s) => Object.keys(sessionsWithBranchRun(s.runs)).length > 0);
-  const hasAppActive = useAppActivity((s) => Object.keys(s.bySession).length > 0);
+  // Only local OpenProgram turns are interrupted by a local worker/App restart;
+  // synced external-app sessions and remote machines keep running independently.
   // An update that only brings new pages leaves what runs alone.
-  const running = (hasRunningTasks || hasBranchRuns || hasAppActive) && updateState?.restart !== "none";
+  const hasLocalWork = useHasLocalOpenProgramWork();
+  const running = hasLocalWork && updateState?.restart !== "none";
   // In the browser or in a dev desktop App (where release auto-updates are
   // disabled), the server says which version runs.
   const host = useSettingsData<HostVersion>(!bridge?.updates || updaterUnavailable ? SYSTEM_VERSION_URL : null);

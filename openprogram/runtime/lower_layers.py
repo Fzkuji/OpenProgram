@@ -728,10 +728,12 @@ def _register_runtime_parts() -> None:
 
 
 def register() -> None:
+    from openprogram.models import part_ports
     from openprogram.models.gateway import claude_code_port
-    from openprogram.models.providers.recording.capture import register_system_sections
 
-    register_system_sections(_system_prompt_parts)
+    # By the port's name: importing the capture module would load the
+    # provider layer with every ``import openprogram.runtime``.
+    part_ports.fill("openprogram.models.providers.recording.capture", system_sections=_system_prompt_parts)
     claude_code_port.register(
         binary=_claude_binary,
         command=_claude_command,

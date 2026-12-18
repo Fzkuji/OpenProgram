@@ -25,9 +25,16 @@ import functools
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from openprogram.host.security.safe_http import ObservedRequest, observing_requests
+from openprogram.host._platform.lean_imports import on_use
+
+if TYPE_CHECKING:
+    from openprogram.host.security.safe_http import ObservedRequest
+
+# Imported where a probe runs: it loads the HTTP client, and the model list
+# and usage modules that import this one must not.
+safe_http = on_use("openprogram.host.security.safe_http")
 
 KIND_CONNECTIVITY = "connectivity"
 KIND_CREDENTIAL = "credential"
@@ -69,7 +76,7 @@ def probing(provider_id: str, kind: str) -> Iterator[None]:
 
     token = _probing.set(kind)
     try:
-        with observing_requests(write):
+        with safe_http.observing_requests(write):
             yield
     finally:
         _probing.reset(token)

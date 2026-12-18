@@ -16,6 +16,7 @@ import signal as _signal
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from .lifecycle import (
@@ -765,6 +766,183 @@ def _import_what_serving_needs() -> None:
     load_encoding()
 
 
+#: The module whose Goal continuations wait out a delay in their own threads.
+_GOAL_CONTINUATIONS = "openprogram.programs.tools.planning.goal.chat"
+
+
+def _announce_stop(continuations_timeout: float = 1.0) -> None:
+    """Tell what runs in the Worker's threads that it is stopping, before anything is let go.
+
+    Passes over many items end at their next one (``host/_platform/stopping``),
+    and a failed Goal turn's continuation still waiting out its delay is
+    stopped instead of resuming the Goal after the Worker let go of it. The
+    Goal module is not imported for this: if it was never loaded, no
+    continuation waits.
+    """
+    from openprogram.host._platform import stopping
+
+    stopping.begin()
+    goals = sys.modules.get(_GOAL_CONTINUATIONS)
+    stop_waiting = getattr(goals, "stop_waiting_continuations", None)
+    if stop_waiting is not None:
+        try:
+            stop_waiting(timeout=continuations_timeout)
+        except Exception as exc:  # noqa: BLE001 - the stop goes on
+            worker_print(f"goal continuations not stopped: {exc}")
+
+
+#: Once the worker has saved everything and let the profile go, what is
+#: still running in its threads gets this long before the process ends anyway.
+EXIT_GRACE_SECONDS = 2.0
+#: An item that must not be cut in half (``host/_platform/stopping``: one
+#: imported conversation, created, written and recorded) gets this long more.
+ITEM_GRACE_SECONDS = 1.0
+
+
+def _bound_exit(grace: float | None = None, *, item_grace: float | None = None,
+                exit=os._exit) -> threading.Thread:
+    """End the process ``grace`` seconds from now if it has not ended by then.
+
+    Python joins every pool thread (``asyncio.to_thread``) before it exits,
+    so a pass still running in one held a stopped worker for minutes, until
+    whoever stopped it killed it. Passes stop at their next item once the
+    worker stops (``stopping.requested``); this is the backstop for what
+    did not. It waits up to ``item_grace`` for an item in progress: an
+    import cut off is finished by the next pass (the ledger's journal, ids
+    made from the source), but a whole one is not written again. What is
+    still running is named in the log with what it is doing.
+    """
+    grace = EXIT_GRACE_SECONDS if grace is None else grace
+    item_grace = ITEM_GRACE_SECONDS if item_grace is None else item_grace
+
+    def end() -> None:
+        from concurrent.futures import thread as _pool
+
+        from openprogram.host._platform import stopping
+
+        time.sleep(grace)
+        unfinished = stopping.wait_for_items(item_grace)
+        me = threading.current_thread()
+        joined_at_exit = set(getattr(_pool, "_threads_queues", {}))  # the pool threads Python waits for
+        frames = sys._current_frames()
+        left = []
+        for t in threading.enumerate():
+            if t is me or t is threading.main_thread() or not t.is_alive():
+                continue
+            if t.daemon and t not in joined_at_exit:
+                continue
+            doing = unfinished.get(t.ident or 0)
+            if doing is None:
+                frame = frames.get(t.ident or 0)
+                doing = (f"in {frame.f_code.co_name} ({Path(frame.f_code.co_filename).name}:{frame.f_lineno})"
+                         if frame is not None else "unknown")
+            left.append(f"{t.name} {doing}")
+        worker_print(f"stopped; ending threads still running: {'; '.join(left) or 'none'}")
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            exit(0)
+
+    thread = threading.Thread(target=end, daemon=True, name="worker-exit-bound")
+    thread.start()
+    return thread
+
+
+def _before_bind():
+    """What runs between taking the profile and binding the port; the execution store, or None.
+
+    Only what a first answer needs: the self-update gate turns are admitted
+    through, the store of running sessions a first page reads, the session
+    migration (stores are read in their current format) and file events.
+    The provider runtime, the chat channels' links and the Job runner start
+    after the bind (:func:`_after_bind`). This function is an entry of the
+    import boundary check: what it imports loads before the port answers.
+    """
+    from openprogram.operations.self_update import runtime_gate
+
+    # The runtime asks self-update before it admits turns and claims Jobs.
+    runtime_gate.register()
+    _remember_worker_environment()
+    _register_install()
+    _refresh_login_item()
+    # A request left for an earlier worker with this PID is not for this one.
+    from .lifecycle import clear_stop_request
+    clear_stop_request()
+
+    # This process now owns the profile: read the sessions that were still
+    # running before anything can ask about them.
+    try:
+        from openprogram.operations.self_update.versions.store import migration_progress
+        from openprogram.runtime.execution.store import default_store
+        with migration_progress():
+            execution_store = default_store()
+        worker_print("execution store: ready")
+    except Exception as exc:  # noqa: BLE001
+        execution_store = None
+        worker_print(f"execution store unavailable: {type(exc).__name__}: {exc}")
+
+    try:
+        from openprogram.state.store.session.files.migration import run_startup_migration
+        run_startup_migration()
+        worker_print("session migration: ready")
+    except Exception as exc:  # noqa: BLE001
+        worker_print(f"session migration deferred: {exc}")
+
+    # File events from the operating system, for every loop that waits on
+    # a change instead of looking every few seconds (host/_platform/changes).
+    from openprogram.host._platform import changes as _changes
+    _changes.start_watching()
+    return execution_store
+
+
+def _after_bind() -> None:
+    """Start the services a first page does not need, once the port answers.
+
+    The provider runtime, the links the chat channels and speech register on
+    import, and the Job runner (functions run in child processes that may
+    enqueue Jobs only this worker claims). WebSocket actions other than the
+    first page's wait for :mod:`services_ready` until this returns; the
+    channels, scheduler and daemons start after it.
+    """
+    from openprogram.operations.worker import services_ready
+
+    try:
+        from openprogram.models.providers.catalog.initialization import initialize_provider_runtime
+
+        initialize_provider_runtime()
+        # Jobs, reminders and always-on delivery reach the chat channels and
+        # speech to text through the core links these packages register on
+        # import; register them before the dispatcher can run anything.
+        import openprogram.interfaces.channels  # noqa: F401
+        import openprogram.interfaces.speech  # noqa: F401
+        from openprogram.runtime.jobs import get_runner
+
+        get_runner()
+        from openprogram.operations.worker import subsystems as _subsystems
+        _subsystems.record("job_runner", _subsystems.RUNNING)
+        worker_print("job dispatcher: running")
+    finally:
+        services_ready.mark_ready()
+
+
+def _start_programs_watcher() -> None:
+    """Watch for installed harnesses once the first page has loaded.
+
+    Importing the watcher loads the Programs packages (about 430 modules),
+    which would hold the interpreter from that page's requests.
+    """
+    from openprogram.interfaces.server.server_runtime import first_page
+
+    first_page.wait(settle=first_page.WARM_SETTLE_SECONDS)
+    try:
+        from openprogram.programs._host.watcher import start_in_worker as _start_programs_watch
+        if _start_programs_watch() is not None:
+            worker_print("programs watcher running (auto-detect installs)")
+    except Exception as exc:  # noqa: BLE001
+        worker_print(f"programs watcher failed to start: {exc}")
+
+
 def run_foreground() -> int:
     """Run the worker in the current process. Blocks until SIGTERM / Ctrl-C."""
     from openprogram.host.process_logging import configure_process_logging
@@ -801,65 +979,12 @@ def run_foreground() -> int:
         return 1
     _serving_begins()
 
-    # The runtime asks self-update before it admits turns and claims Jobs.
-    from openprogram.operations.self_update import runtime_gate
-
-    runtime_gate.register()
-    _remember_worker_environment()
-    _register_install()
-    _refresh_login_item()
-    # A request left for an earlier worker with this PID is not for this one.
+    _execution_store_ready = _before_bind()
     from .lifecycle import clear_stop_request
-    clear_stop_request()
-
-    # This process now owns the profile: read the sessions that were still
-    # running before anything can ask about them.
-    try:
-        from openprogram.operations.self_update.versions.store import migration_progress
-        from openprogram.runtime.execution.store import default_store
-        with migration_progress():
-            _execution_store_ready = default_store()
-        worker_print("execution store: ready")
-    except Exception as exc:  # noqa: BLE001
-        _execution_store_ready = None
-        worker_print(f"execution store unavailable: {type(exc).__name__}: {exc}")
-
-    from openprogram.models.providers.catalog.initialization import initialize_provider_runtime
-
-    try:
-        initialize_provider_runtime()
-    except BaseException:
-        lock.release()
-        raise
-
-    # Functions execute in isolated child processes. Those children may
-    # durably enqueue agent jobs, but only this singleton worker owns the
-    # profile lock required to claim and execute them. Keep the dispatcher
-    # alive even when no WebSocket job action has initialized it yet.
     from openprogram.runtime.jobs import get_runner as get_job_runner
     from openprogram.runtime.jobs.runner import shutdown_runner as shutdown_job_runner
-
-    # Jobs, reminders and always-on delivery reach the chat channels and
-    # speech to text through the core links these packages register on
-    # import; register them before the dispatcher can run anything.
-    import openprogram.interfaces.channels  # noqa: F401
-    import openprogram.interfaces.speech  # noqa: F401
-
-    try:
-        from openprogram.state.store.session.files.migration import run_startup_migration
-        run_startup_migration()
-        worker_print("session migration: ready")
-    except Exception as exc:  # noqa: BLE001
-        worker_print(f"session migration deferred: {exc}")
-
-    # File events from the operating system, for every loop that waits on
-    # a change instead of looking every few seconds (host/_platform/changes).
-    from openprogram.host._platform import changes as _changes
-    _changes.start_watching()
-    get_job_runner()
-    from openprogram.operations.worker import subsystems as _subsystems
-    _subsystems.record("job_runner", _subsystems.RUNNING)
-    worker_print("job dispatcher: running")
+    from openprogram.operations.worker import services_ready
+    services_ready.begin()
 
     # Bring up the webui first — that's the worker's primary job. Single
     # port: this process serves the API, /ws AND the frontend export.
@@ -876,6 +1001,11 @@ def run_foreground() -> int:
     # answers. Starting them while it is still coming up (an 8 s wait ran
     # out on every loaded start) only slowed the server's own start further.
     wait_for_server_ready(timeout=60.0)
+    try:
+        _after_bind()
+    except BaseException:
+        lock.release()
+        raise
 
     subscription_refresh_stop = None
     subscription_refresh_thread = None
@@ -1038,12 +1168,7 @@ def run_foreground() -> int:
     # runtime (clone into agentics/ or `programs install`) so their
     # functions go live + the UI refreshes without a restart.
     if not trial:
-        try:
-            from openprogram.programs._host.watcher import start_in_worker as _start_programs_watch
-            if _start_programs_watch() is not None:
-                worker_print("programs watcher running (auto-detect installs)")
-        except Exception as exc:  # noqa: BLE001
-            worker_print(f"programs watcher failed to start: {exc}")
+        threading.Thread(target=_start_programs_watcher, daemon=True, name="programs-watcher-start").start()
         try:
             from openprogram.operations.worker.idle_reaper import start_idle_reaper
             from openprogram.runtime.permissions.approvals.escalation import (
@@ -1217,6 +1342,7 @@ def run_foreground() -> int:
         _ignore_stop_signals()  # a stop request file raises this with no signal sent yet
         print()
         worker_print("stopping...")
+        _announce_stop()
         drain_summary = drain_active_work(default_timeout_s=3.0, fleet_worker_id=fleet_worker_id)
         if float(drain_summary.get("elapsed_s") or 0.0) > 0.0:
             worker_print(
@@ -1301,6 +1427,7 @@ def run_foreground() -> int:
         clear_port_file()
         clear_stop_request()
         lock.release()
+        _bound_exit()
     return 0
 
 

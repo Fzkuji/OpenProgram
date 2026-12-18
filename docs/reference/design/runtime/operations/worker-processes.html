@@ -1,0 +1,109 @@
+<title>Worker processes</title>
+<meta name="description" content="The process layout, data layout, protocol and start-up order of the Worker, taken from how mature agent harnesses and editors are built.">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/web/lib/net/ws/ws-request.ts">
+<h1>Worker processes</h1>
+
+<p>OpenProgram follows the shape that Codex, OpenCode, Cline, VS Code and Telegram share: a light process that answers windows, a separate process that runs agents, low-priority processes for heavy work, an append-only log with an index built from it, and paged reads everywhere.</p>
+<p>None of the pieces is new; what was missing is that the Worker did all of them in one Python process.</p>
+
+<h2 id="why">What this replaces</h2>
+<table>
+<thead><tr><th scope="col">Before</th><th scope="col">Measured</th></tr></thead>
+<tbody>
+<tr><th scope="row">One process did everything</th><td>Serving, turns, external imports, indexing, token counting and memory passes shared one interpreter, which runs one thread at a time. A Mac under background priority beside four busy processes reproduces a slow Windows computer: the event loop gets 0.02–0.05 s of each 0.5 s, <code translate="no">/healthz</code> waits 7 s and the first page 22 s</td></tr>
+<tr><th scope="row">Reads computed from the logs</th><td>Opening a conversation recounted its tokens and rebuilt its view (9.6 s of CPU on that setting); a first start on a copied profile refolded every conversation's state before binding (14 s on a Mac, 32 s slow)</td></tr>
+<tr><th scope="row">A Windows computer after an update</th><td>The port bound at 7 s, the window loaded after 2 min 40 s and panels filled after minutes</td></tr>
+<tr><th scope="row">Loading</th><td>About 2,300 modules before the port bound; thousands of small files, each opened and scanned on Windows</td></tr>
+</tbody>
+</table>
+
+<h2 id="references">Where each part comes from</h2>
+<table>
+<thead><tr><th scope="col">Reference</th><th scope="col">What it does</th><th scope="col">What OpenProgram takes</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://docs.cline.bot/sdk/architecture/hub-spoke.md">Cline hub and spokes</a></th><td>A per-machine hub keeps the session index, routes events and approvals and runs schedules; the agent loop runs in spoke processes, so a runaway call cannot slow the hub</td><td>The front process and the agent host</td></tr>
+<tr><th scope="row"><a href="https://code.visualstudio.com/blogs/2026/08/26/agent-host-architecture">VS Code Agent Host</a></th><td>Agent sessions live in their own process, outside any window; clients subscribe to a snapshot and an ordered stream of actions, and get what they missed on reconnect</td><td>The agent host and the subscription protocol</td></tr>
+<tr><th scope="row"><a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/state/src/lib.rs">Codex state database</a></th><td>Rollout JSONL files are the truth; a rebuildable SQLite database mirrors their metadata, with a backfill watermark; lists, turns and items are paged by cursors</td><td>The log and its index</td></tr>
+<tr><th scope="row"><a href="https://raw.githubusercontent.com/tdlib/td/master/td/telegram/MessageDb.cpp">Telegram TDLib</a></th><td>One owner per kind of state; history is one indexed range query by message id; writes are batched; every update carries a per-box sequence number and a gap is filled or answered with a fresh state</td><td>Keyset pages, batched writes, sequence numbers</td></tr>
+<tr><th scope="row"><a href="https://jupyter-client.readthedocs.io/en/latest/messaging.html">Jupyter</a>, <a href="https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine">Dropbox</a></th><td>CPU work in a long-lived process beside the server; a control channel that never queues behind work; the data model fixed before the language</td><td>The utility host and its control channel</td></tr>
+<tr><th scope="row"><a href="https://chromium.googlesource.com/chromium/src/+/main/docs/threading_and_tasks.md">Chromium</a>, <a href="https://github.com/microsoft/vscode/blob/main/eslint.config.js">VS Code lints</a>, <a href="https://contributors.home-assistant.io/core/internals/blocking-operations/">Home Assistant</a></th><td>Blocking calls on the serving thread fail an assertion; layering is a lint; exceptions sit in a frozen list; best-effort work waits until start-up completes</td><td>How the rules are enforced</td></tr>
+<tr><th scope="row"><a href="https://docs.python.org/3/using/windows.html">Python's embeddable distribution</a>, Dropbox</th><td>The standard library and packages ship as precompiled bytecode in one zip</td><td>The library archive</td></tr>
+</tbody>
+</table>
+
+<h2 id="processes">Processes</h2>
+<table>
+<thead><tr><th scope="col">Process</th><th scope="col">Owns and does</th><th scope="col">Never does</th></tr></thead>
+<tbody>
+<tr><th scope="row">Front</th><td>Binds the port, signs in, serves the page, answers lists and pages from the index through a read-only connection, keeps each window's subscriptions and relays the agent host's events to them, forwards commands</td><td>Runs a turn, writes a conversation, imports a feature package</td></tr>
+<tr><th scope="row">Agent host</th><td>The only writer of conversations, projects, settings and runs; runs turns, tools and MCP clients; publishes every change as a sequenced event</td><td>Answers a window directly, runs a background job</td></tr>
+<tr><th scope="row">Utility host</th><td>Low-priority jobs: other apps' conversations, the search index, backfills of the index, the function catalog, usage scans, memory passes, pack checks; each job records its progress</td><td>Holds state the other two need in memory</td></tr>
+<tr><th scope="row">Children that exist</th><td>Program tools, applications, scheduled runs, MCP servers, other apps' command lines, library readiness</td><td>Outlive their owner: on Windows they sit in a Job Object</td></tr>
+</tbody>
+</table>
+<p>The three are started once and kept, because starting a Python process on Windows costs a fresh interpreter and its imports. The front supervises the other two, restarts either with backoff, and keeps serving the index while one restarts.</p>
+
+<h2 id="data">The log and its index</h2>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Truth</th><td>Each conversation's append-only log, as now</td></tr>
+<tr><th scope="row">Index</th><td>One SQLite database in WAL mode, derived from the logs and rebuildable from them: conversations with their sort keys, titles, counts and token totals; one row per record with its sequence number, byte offset, kind, token count and preview; the full-text table</td></tr>
+<tr><th scope="row">Writing</th><td>The agent host appends to the log and writes the index rows in one batch, committed after a number of writes or a few milliseconds, as TDLib does</td></tr>
+<tr><th scope="row">Reading</th><td>A list is a keyset query on <code translate="no">(sort key, id)</code>; a conversation opens on its last page by sequence number and pages backwards; nothing reads a whole log to show part of it</td></tr>
+<tr><th scope="row">Recovery</th><td>Each log's indexed size, modification time and file id are kept with a watermark; at start the utility host indexes only the logs that changed, from their watermark; a damaged index is set aside and rebuilt while the front serves what is indexed</td></tr>
+</tbody>
+</table>
+
+<h2 id="protocol">Protocol</h2>
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><th scope="row">Requests</th><td>Each carries an id; the receiver acknowledges it at once, and a request left unacknowledged marks the peer unresponsive, as in VS Code's extension host. Starting a turn answers when the turn is queued</td></tr>
+<tr><th scope="row">Cancellation</th><td>A message naming the request; every request still gets a final answer</td></tr>
+<tr><th scope="row">Overload</th><td>Queues are bounded; a full queue answers "overloaded, retry", and the client retries with backoff</td></tr>
+<tr><th scope="row">Subscriptions</th><td>A window subscribes to a conversation or a list and receives a snapshot page, then ordered events, each with that subject's sequence number</td></tr>
+<tr><th scope="row">Reconnect</th><td>The window sends the last sequence number it applied and receives the events after it, or a fresh snapshot when the gap is older than what is kept</td></tr>
+<tr><th scope="row">Control</th><td>Stop and shutdown use their own channel, so they never wait behind work</td></tr>
+</tbody>
+</table>
+
+<h2 id="start">Start-up</h2>
+<table>
+<thead><tr><th scope="col">Phase</th><th scope="col">What runs</th></tr></thead>
+<tbody>
+<tr><th scope="row">Serving</th><td>The front binds, opens the index and serves the page and lists</td></tr>
+<tr><th scope="row">Agents</th><td>The agent host opens the open-runs registry, resumes only the runs listed there, and starts accepting turns</td></tr>
+<tr><th scope="row">Best effort</th><td>After the first page, the utility host starts its jobs; plugins, MCP servers and provider warm-up load without being awaited by any handler</td></tr>
+</tbody>
+</table>
+
+<h2 id="enforcement">Enforcement</h2>
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">Enforced by</th></tr></thead>
+<tbody>
+<tr><th scope="row">Layering</th><td>A test walks the static import graph from each process's entry and names any edge into a package that process may not load</td></tr>
+<tr><th scope="row">No blocking on the event loop</th><td>In development and tests, file, directory, database and import calls on the loop thread raise, as Home Assistant and Chromium do; the few allowed sites are a frozen list that may only shrink</td></tr>
+<tr><th scope="row">Features register by name</th><td>WebSocket actions, routes, commands, providers and jobs are indexes of names and modules, each kept equal to its modules by a contract test</td></tr>
+<tr><th scope="row">Best effort waits</th><td>A test fails if a utility job runs before the first page is served</td></tr>
+<tr><th scope="row">Liveness</th><td>Unacknowledged requests and missing heartbeats are logged with a stack sample of the peer</td></tr>
+</tbody>
+</table>
+
+<h2 id="check">Check at scale</h2>
+<p>A responsiveness script builds a profile with ten times the usual data in a temporary home, including other apps' data in the formats the importers read, starts the processes and watches them on a Mac and on a Windows runner.</p>
+<p>Answers must stay as fast as with a small profile, and the front's event loop must never wait on a job.</p>
+
+<h2 id="status">Order of work</h2>
+<table>
+<thead><tr><th scope="col">Step</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><th scope="row">Slow is not taken for broken</th><td>Done: the App waits while the Worker's process is alive, and a request waits while the socket is open</td></tr>
+<tr><th scope="row">Features load on use</th><td>In progress: MCP routes, WebSocket actions, the application service, mesh and cryptography load on first use; on a Mac the Worker binds at 2.4 s instead of 4.7 s</td></tr>
+<tr><th scope="row">Stored token counts and the open-runs registry</th><td>In progress</td></tr>
+<tr><th scope="row">The index and paged reads</th><td>Next</td></tr>
+<tr><th scope="row">Utility host and its jobs</th><td>After the index</td></tr>
+<tr><th scope="row">Front process and the subscription protocol</th><td>After the utility host</td></tr>
+<tr><th scope="row">Library archive</th><td>With the front process</td></tr>
+</tbody>
+</table>

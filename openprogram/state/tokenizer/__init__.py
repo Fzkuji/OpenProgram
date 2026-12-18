@@ -7,7 +7,7 @@ work without a network, so the one the product uses ships with it.
 from __future__ import annotations
 
 import base64
-import functools
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,10 +28,11 @@ _PATTERN = "|".join([
     r"""\s+""",
 ])
 
+_o200k_lock = threading.Lock()
+_o200k_encoding: tiktoken.Encoding | None = None
 
-@functools.cache
-def o200k() -> tiktoken.Encoding:
-    """The o200k encoding. Raises ImportError where ``tiktoken`` is not installed."""
+
+def _build_o200k() -> tiktoken.Encoding:
     import tiktoken
 
     ranks = {}
@@ -39,6 +40,32 @@ def o200k() -> tiktoken.Encoding:
         token, rank = line.split()
         ranks[base64.b64decode(token)] = int(rank)
     return tiktoken.Encoding(NAME, pat_str=_PATTERN, mergeable_ranks=ranks, special_tokens=_SPECIAL)
+
+
+def _clear_o200k_cache() -> None:
+    global _o200k_encoding
+    with _o200k_lock:
+        _o200k_encoding = None
+
+
+def o200k() -> tiktoken.Encoding:
+    """The o200k encoding. Raises ImportError where ``tiktoken`` is not installed.
+
+    Single-flight initialized under ``_o200k_lock`` so concurrent first calls
+    construct one Encoding instance and share it; failures are never cached.
+    """
+    global _o200k_encoding
+    cached = _o200k_encoding
+    if cached is not None:
+        return cached
+    with _o200k_lock:
+        if _o200k_encoding is None:
+            _o200k_encoding = _build_o200k()
+        return _o200k_encoding
+
+
+# Preserve ``functools.cache``-style cache_clear() compatibility for callers/tests.
+o200k.cache_clear = _clear_o200k_cache  # type: ignore[attr-defined]
 
 
 def encoding(name: str) -> tiktoken.Encoding:

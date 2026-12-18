@@ -17,9 +17,12 @@ import json
 import re
 from typing import Any
 
-import yaml
+from openprogram.host._platform.lean_imports import on_use
 
 from .text import ConfigUnreadable, delete_path, keep_crlf, set_path, split_path
+
+# Imported where a config is read or written, not as the gateway agents load.
+yaml = on_use("yaml")
 
 _PLAIN = re.compile(r"^[A-Za-z0-9._/-]+$")
 

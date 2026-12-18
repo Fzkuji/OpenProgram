@@ -437,8 +437,8 @@ def _log_name(directory: Path, path: Path) -> str:
 
 
 def _tail_of(path: Path, offset: int) -> Optional[str]:
-    """The bytes just before ``offset``: a copy or a rewrite of the file
-    under the same inode does not end its covered part the same way."""
+    """The bytes just before ``offset``: a rewrite of the file does not end
+    its covered part the same way, and a copy of it does."""
     if offset <= 0:
         return ""
     try:
@@ -471,9 +471,13 @@ def _restored_positions(directory: Path, stored: Any) -> Optional[dict[str, _Log
             info = os.stat(filesystem_path(path))
         except (OSError, TypeError, ValueError):
             return None
-        if info.st_ino != inode or info.st_size < offset or _tail_of(path, offset) != tail:
+        # The bytes decide, not the file id: a profile copied, restored or
+        # synced gives every log a new one, and refolding them all is what
+        # a start then did (14 s for a copied profile, before it answered).
+        del inode
+        if info.st_size < offset or _tail_of(path, offset) != tail:
             return None
-        positions[str(path)] = _LogPosition(offset=offset, inode=inode, damaged=bool(damaged))
+        positions[str(path)] = _LogPosition(offset=offset, inode=info.st_ino, damaged=bool(damaged))
     return positions
 
 

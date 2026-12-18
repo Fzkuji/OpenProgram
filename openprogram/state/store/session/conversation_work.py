@@ -26,15 +26,26 @@ child keeps no threads of it.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextvars
 import functools
+import logging
 import os
 import threading
+import time
+import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
 
+_log = logging.getLogger(__name__)
 T = TypeVar("T")
+
+#: Optional per-task timing observer: called with
+#: ``(lane_wait_s, executor_wait_s, work_s, lane_depth, pool_threads)`` when set.
+_timing_observer: contextvars.ContextVar[Callable[[float, float, float, int, int], None] | None] = (
+    contextvars.ContextVar("conversation_work_timing_observer", default=None)
+)
 
 #: Threads one conversation may occupy at once. Its store work is
 #: serialised by its lock, so a wider lane would only park threads.
@@ -45,33 +56,139 @@ LANE_WIDTH = 2
 #: held at once, each with requests waiting, before another one waits.
 POOL_SIZE = 64
 
+#: Seconds a loop's pool stays warm after its last lane empties before
+#: being shut down. Keeps bursty serial requests from recreating threads
+#: while ensuring idle loops reclaim worker threads promptly.
+IDLE_RECLAIM_SECONDS = 30.0
+
 # Keyed by the loop. Touched only on the loop's own thread, or after the
 # loop closed.
 _pools: dict[int, ThreadPoolExecutor] = {}
+_reclaim_handles: dict[int, asyncio.TimerHandle] = {}
+_loop_finalizers: dict[int, weakref.finalize] = {}
+
+
+def _cancel_reclaim(loop_id: int) -> None:
+    handle = _reclaim_handles.pop(loop_id, None)
+    if handle is not None:
+        handle.cancel()
+
+
+def _shutdown_pool(loop_id: int, pool: ThreadPoolExecutor) -> None:
+    if _pools.get(loop_id) is pool:
+        _pools.pop(loop_id, None)
+    _cancel_reclaim(loop_id)
+    fin = _loop_finalizers.pop(loop_id, None)
+    if fin is not None:
+        fin.detach()
+    pool.shutdown(wait=False)
+
+
+def _reclaim_on_loop_gc(loop_id: int, pool: ThreadPoolExecutor) -> None:
+    if _pools.get(loop_id) is pool:
+        _pools.pop(loop_id, None)
+    _reclaim_handles.pop(loop_id, None)
+    _loop_finalizers.pop(loop_id, None)
+    pool.shutdown(wait=False)
+
+
+def _reclaim_if_idle(loop_id: int, pool: ThreadPoolExecutor) -> None:
+    _reclaim_handles.pop(loop_id, None)
+    if _pools.get(loop_id) is not pool:
+        return
+    if any(other[0] == loop_id for other in tuple(_lanes)):
+        return
+    _shutdown_pool(loop_id, pool)
+
+
+def _hook_loop_close(loop: asyncio.AbstractEventLoop) -> None:
+    """Shut down this loop's conversation-work pool as soon as ``loop.close()`` runs."""
+    if getattr(loop, "_openprogram_conv_pool_close_hooked", False):
+        return
+    original_close = getattr(loop, "close", None)
+    if not callable(original_close):
+        return
+    loop_id = id(loop)
+
+    def _close_and_reclaim() -> None:
+        try:
+            pool = _pools.get(loop_id)
+            if pool is not None:
+                _shutdown_pool(loop_id, pool)
+            try:
+                delattr(loop, "close")
+            except (AttributeError, TypeError):
+                pass
+            try:
+                delattr(loop, "_openprogram_conv_pool_close_hooked")
+            except (AttributeError, TypeError):
+                pass
+        finally:
+            original_close()
+
+    try:
+        setattr(loop, "_openprogram_conv_pool_close_hooked", True)
+        setattr(loop, "close", _close_and_reclaim)
+    except (AttributeError, TypeError):
+        pass
 
 
 def _executor(loop: asyncio.AbstractEventLoop) -> ThreadPoolExecutor:
-    pool = _pools.get(id(loop))
+    loop_id = id(loop)
+    _cancel_reclaim(loop_id)
+    pool = _pools.get(loop_id)
     if pool is None:
-        pool = _pools[id(loop)] = ThreadPoolExecutor(
+        pool = _pools[loop_id] = ThreadPoolExecutor(
             max_workers=POOL_SIZE, thread_name_prefix="conversation-work")
+        _loop_finalizers[loop_id] = weakref.finalize(loop, _reclaim_on_loop_gc, loop_id, pool)
+        _hook_loop_close(loop)
     return pool
 
 
-def _drop_lane(key: tuple[int, str]) -> None:
-    """Forget an empty lane; the loop's pool ends with its last lane."""
+def _drop_lane(key: tuple[int, str], loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Forget an empty lane; schedule delayed pool reclaim when the last lane empties."""
     _lanes.pop(key, None)
     loop_id = key[0]
     if any(other[0] == loop_id for other in tuple(_lanes)):
         return
-    pool = _pools.pop(loop_id, None)
+    pool = _pools.get(loop_id)
+    if pool is None:
+        return
+    if loop is None or loop.is_closed() or IDLE_RECLAIM_SECONDS <= 0:
+        _shutdown_pool(loop_id, pool)
+        return
+    _cancel_reclaim(loop_id)
+    try:
+        _reclaim_handles[loop_id] = loop.call_later(
+            IDLE_RECLAIM_SECONDS, _reclaim_if_idle, loop_id, pool)
+    except RuntimeError:
+        _shutdown_pool(loop_id, pool)
+
+
+def shutdown_loop_pool(loop: asyncio.AbstractEventLoop) -> None:
+    """Shut down the conversation-work pool bound to ``loop`` without blocking."""
+    loop_id = id(loop)
+    pool = _pools.get(loop_id)
     if pool is not None:
-        pool.shutdown(wait=False)
+        _shutdown_pool(loop_id, pool)
+
+
+def shutdown_all_pools() -> None:
+    """Shut down every loop's conversation-work pool without blocking."""
+    for loop_id, pool in list(_pools.items()):
+        _shutdown_pool(loop_id, pool)
+
+
+atexit.register(shutdown_all_pools)
 
 
 def _forget_after_fork() -> None:
     # The child has none of the parent's threads; its first request starts
     # a pool of its own.
+    for fin in list(_loop_finalizers.values()):
+        fin.detach()
+    _loop_finalizers.clear()
+    _reclaim_handles.clear()
     _pools.clear()
     _lanes.clear()
 
@@ -97,9 +214,7 @@ _lanes: dict[tuple[int, str], _Lane] = {}
 def _holds_a_conversation_lock() -> bool:
     from .files import session_lock
 
-    with session_lock._registry_lock:
-        locks = tuple(session_lock._registry.values())
-    return any(lock.held_by_current_thread() for lock in locks)
+    return session_lock.current_thread_lock_depth() > 0
 
 
 def _release(loop: asyncio.AbstractEventLoop, key: tuple[int, str]) -> None:
@@ -114,7 +229,7 @@ def _release(loop: asyncio.AbstractEventLoop, key: tuple[int, str]) -> None:
             nxt.set_result(None)
             return
     if lane.busy <= 0 and not lane.waiting:
-        _drop_lane(key)
+        _drop_lane(key, loop)
 
 
 async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
@@ -130,13 +245,22 @@ async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
     A caller whose thread already holds a conversation's lock runs ``fn``
     in place: the lock is reentrant only in its own thread, and handing the
     work to another one would have that thread wait for this one."""
+    observer = _timing_observer.get()
     if _holds_a_conversation_lock():
+        if observer is not None:
+            started = time.monotonic()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                observer(0.0, 0.0, time.monotonic() - started, 0, 0)
         return fn(*args, **kwargs)
     loop = asyncio.get_running_loop()
     key = (id(loop), str(session_id or ""))
     lane = _lanes.get(key)
     if lane is None:
         lane = _lanes[key] = _Lane()
+    lane_depth = lane.busy + len(lane.waiting)
+    wait_start = time.monotonic() if observer is not None else 0.0
     if lane.busy >= LANE_WIDTH or lane.waiting:
         turn = loop.create_future()
         lane.waiting.append(turn)
@@ -152,16 +276,18 @@ async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
                 except ValueError:
                     pass
                 if not lane.busy and not lane.waiting:
-                    _drop_lane(key)
+                    _drop_lane(key, loop)
             raise
     else:
         lane.busy += 1
+    lane_wait_s = (time.monotonic() - wait_start) if observer is not None else 0.0
     context = contextvars.copy_context()
     call = functools.partial(fn, *args, **kwargs)
     # The lane is given back once the thread is done with the work, or, when
     # the request is cancelled before a thread took it, at once.
     state = {"phase": "queued"}
     guard = threading.Lock()
+    submit_at = time.monotonic() if observer is not None else 0.0
 
     def give_back() -> None:
         try:
@@ -170,18 +296,29 @@ async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
             # The loop is closed; nothing waits on its lanes any more.
             _drop_lane(key)
 
+    pool = _executor(loop)
+
     def run() -> T:
         with guard:
             if state["phase"] == "abandoned":
                 raise asyncio.CancelledError()
             state["phase"] = "running"
+        run_start = time.monotonic() if observer is not None else 0.0
         try:
             return context.run(call)
         finally:
+            if observer is not None:
+                work_s = time.monotonic() - run_start
+                exec_wait_s = max(0.0, run_start - submit_at)
+                pool_threads = len(getattr(pool, "_threads", ()))
+                try:
+                    observer(lane_wait_s, exec_wait_s, work_s, lane_depth, pool_threads)
+                except Exception:  # noqa: BLE001 - timing hook must never disrupt lane work
+                    _log.debug("conversation work timing observer failed", exc_info=True)
             give_back()
 
     try:
-        future = loop.run_in_executor(_executor(loop), run)
+        future = loop.run_in_executor(pool, run)
     except BaseException:
         _release(loop, key)
         raise
@@ -197,4 +334,11 @@ async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
         raise
 
 
-__all__ = ["LANE_WIDTH", "POOL_SIZE", "run_for_conversation"]
+__all__ = [
+    "IDLE_RECLAIM_SECONDS",
+    "LANE_WIDTH",
+    "POOL_SIZE",
+    "run_for_conversation",
+    "shutdown_all_pools",
+    "shutdown_loop_pool",
+]

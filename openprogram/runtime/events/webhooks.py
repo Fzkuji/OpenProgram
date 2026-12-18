@@ -16,9 +16,6 @@ import time
 from typing import Any, Callable
 import uuid
 
-import httpx
-
-from openprogram.host.security.safe_http import proxy_resolves, safe_client
 from openprogram.host.security.url_policy import (
     URLPolicyError,
     URLTrustClass,
@@ -29,6 +26,12 @@ from openprogram.state.secrets.envelope import decrypt_bytes, encrypt_bytes, is_
 from openprogram.state.relational import RelationalStore, SchemaMigration, open_relational_store
 from openprogram.state.secrets.removal import redact_pii_and_secrets
 from openprogram.state.trace_context import current_traceparent
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where first used: binding the Worker's port does not load an HTTP client.
+httpx = on_use("httpx")
+# Its pinned transports subclass httpx's: loaded where a webhook is sent.
+safe_http = on_use("openprogram.host.security.safe_http")
 
 _WEBHOOK_MIGRATIONS = (
     SchemaMigration(
@@ -115,7 +118,7 @@ def validate_webhook_url(url: str, *, allow_private_urls: bool = False) -> str:
             allowed_methods=frozenset({"POST"}),
             resolver=(lambda host, port: ["127.0.0.1"]) if allow_private_urls else resolve_all,
             # Delivery goes through the managed client: decide as it will.
-            proxy_resolves=not allow_private_urls and proxy_resolves("runtime.webhooks.outbound", url),
+            proxy_resolves=not allow_private_urls and safe_http.proxy_resolves("runtime.webhooks.outbound", url),
         )
     except URLPolicyError as exc:
         raise ValueError(f"webhook url rejected ({exc}): {url}") from exc
@@ -483,12 +486,12 @@ def _default_post(
                 trust_class=URLTrustClass.UNTRUSTED_PUBLIC,
                 allowed_schemes=frozenset({"http", "https"}),
                 allowed_methods=frozenset({"POST"}),
-                proxy_resolves=proxy_resolves("runtime.webhooks.outbound", url),
+                proxy_resolves=safe_http.proxy_resolves("runtime.webhooks.outbound", url),
             )
             # A webhooks:write caller chose this URL: the managed client dials only
             # public addresses, checked again per request, and follows no redirect.
             # Only the status is read.
-            with safe_client("runtime.webhooks.outbound", timeout=timeout_s) as client:
+            with safe_http.safe_client("runtime.webhooks.outbound", timeout=timeout_s) as client:
                 with client.stream("POST", decision.normalized_url, headers=headers, content=body) as resp:
                     code = int(resp.status_code)
     except Exception as exc:

@@ -32,7 +32,7 @@ const {
   ownerAuthTokenFromStartUrl,
 } = require("./main/worker/worker-start-url");
 const webPort = require("./main/worker/web-port");
-const { hasLiveWorkerPid, probeLocalHealth, startupProbePlan } = require("./main/worker/startup-probe");
+const { hasLiveWorkerPid, probeLocalHealth, startupProbePlan, workerMayStillAnswer } = require("./main/worker/startup-probe");
 const { createSelfUpdateReopen, registerReopenIpc } = require("./main/self-update/self-update-reopen");
 const { registerUiVerificationIpc } = require("./main/self-update/self-update-ui");
 const { createUiVerificationGuard } = require("./main/self-update/self-update-ui-guard");
@@ -1326,9 +1326,11 @@ async function resolveStartUrl() {
 
 // The shell's recovery page takes over when the version the launcher fell back
 // to does not come up either. Offered once per outage, so closing it sticks.
+// A worker whose process is alive is still starting or busy: it is not a
+// version that failed until it stays silent for the hang limit.
 let unreachableSince = null;
 let recoveryOffered = false;
-function watchManagedRecovery(reachable, installing) {
+function watchManagedRecovery(reachable, installing, workerAlive = () => hasLiveWorkerPid(stateDirForEnv())) {
   if (!shellContext?.recoveryDue) return;
   if (reachable || installing) {
     unreachableSince = null;
@@ -1336,7 +1338,9 @@ function watchManagedRecovery(reachable, installing) {
     return;
   }
   unreachableSince ??= Date.now();
-  if (!recoveryOffered && shellContext.recoveryDue(Date.now() - unreachableSince)) {
+  const unreachableMs = Date.now() - unreachableSince;
+  if (workerMayStillAnswer({ workerAlive: workerAlive(), unreachableMs })) return;
+  if (!recoveryOffered && shellContext.recoveryDue(unreachableMs)) {
     recoveryOffered = true;
     void shellContext.openRecovery("failed");
   }

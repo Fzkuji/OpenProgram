@@ -197,6 +197,8 @@
 
 <h2 id="watch">Watch</h2>
 <p>Both installed Apps log, locally and never on screen, <a href="https://developer.chrome.com/docs/web-platform/long-animation-frames">long animation frames</a> over 50 ms with their scripts, Worker event-loop lag over 50 ms, and replies over 100 ms, one JSON line each in <code translate="no">logs/performance.jsonl</code> under the profile's data folder (<code translate="no">~/.openprogram</code> or <code translate="no">~/.openprogram-dev</code>).</p>
+<p>The sidebar applies its page size after project, archive and priority selection across the complete registry. A cursor can reach older rows even when the registry exceeds 10,000 items. Readers of the same branch share a restore task until it finishes, including when its first caller cancels.</p>
+<p>In <code translate="no">ws_load</code>, <code translate="no">snapshot_sent_ms</code> ends when the Worker sends the initial snapshot. It is null for history pages and requests that end before sending. Measure visible content and composer readiness in the browser separately.</p>
 <p><code translate="no">openprogram performance report</code> (<code translate="no">--profile dev</code> for the development App) prints the worst of the last seven days; each one becomes a scenario or a rule.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">How</th></tr></thead>

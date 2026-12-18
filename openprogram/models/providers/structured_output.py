@@ -10,11 +10,16 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import unquote, urldefrag, urljoin
 
-from jsonschema import SchemaError, validators
-from referencing import Registry
-from referencing.exceptions import NoSuchResource, Unresolvable
 
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.host.errors import OpenProgramError
+
+# jsonschema loads where a schema is checked, not with the provider types
+# every Worker imports before it binds (about 35 modules).
+validators = on_use("jsonschema.validators")
+jsonschema_exceptions = on_use("jsonschema.exceptions")
+referencing = on_use("referencing")
+referencing_exceptions = on_use("referencing.exceptions")
 
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
@@ -271,7 +276,7 @@ def _check_schema(schema: dict[str, Any]) -> None:
     try:
         validator_cls = validators.validator_for(schema)
         validator_cls.check_schema(schema)
-    except (SchemaError, RecursionError) as exc:
+    except (jsonschema_exceptions.SchemaError, RecursionError) as exc:
         message = getattr(exc, "message", "recursive metaschema validation failed")
         raise StructuredOutputSchemaError(
             f"Invalid JSON Schema: {message}", code="invalid_schema"
@@ -383,11 +388,11 @@ def parse_and_validate_json(raw: str, output: JsonSchemaOutput) -> Any:
         ) from exc
 
     def reject_external_resource(uri: str):
-        raise NoSuchResource(ref=uri)
+        raise referencing_exceptions.NoSuchResource(ref=uri)
 
     validator = validators.validator_for(output.schema)(
         output.schema,
-        registry=Registry(retrieve=reject_external_resource),
+        registry=referencing.Registry(retrieve=reject_external_resource),
     )
     try:
         errors = sorted(
@@ -398,7 +403,7 @@ def parse_and_validate_json(raw: str, output: JsonSchemaOutput) -> Any:
                 error.message,
             ),
         )
-    except (RecursionError, Unresolvable) as exc:
+    except (RecursionError, referencing_exceptions.Unresolvable) as exc:
         raise StructuredOutputSchemaError(
             "JSON Schema reference cannot be evaluated safely",
             code="invalid_schema",

@@ -5,85 +5,90 @@ beside their execution engines and may not write canonical lifecycle state
 directly.
 """
 
-from .model import (
-    CapabilitySet,
-    AuditEvent,
-    CommandKind,
-    CommandStatus,
-    ControlCommand,
-    ExecutionEvent,
-    EventReplay,
-    ExecutionInputRecord,
-    ExecutionSnapshot,
-    EventCursor,
-    JobResourceDTO,
-    ExecutionRecord,
-    ExecutionStatus,
-    RevisionRecord,
-    RunRecord,
-)
-from .attempts import AttemptRecord, AttemptStatus, AttemptStore
-from .recovery.checkpoints import (
-    CheckpointFragment,
-    CheckpointManifest,
-    ExecutionCheckpointStore,
-)
-from .recovery.effects import (
-    EffectClassification,
-    EffectRecord,
-    EffectStatus,
-    EffectStore,
-)
-from .driver import (
-    ActivationInput,
-    DriverAck,
-    DriverBinding,
-    DriverRegistry,
-    ExecutionDriver,
-    RuntimeSnapshot,
-    TerminationReceipt,
-)
-from .control import (
-    AttemptCompletion,
-    BranchCompletion,
-    ControlDispatch,
-    ReconciliationCompletion,
-    RuntimeControlService,
-    SafePointCompletion,
-    default_control_service,
-    submit_wait_command,
-)
-from .store import ExecutionStore, default_store
-from .event_effects import (
-    EventEffectsWorker,
-    ExecutionEventEffects,
-    RunningExecution,
-    list_running_executions,
-    start_event_effects,
-    stop_event_effects,
-    wake_event_effects,
-)
-from .recovery.startup import StartupRecoveryResult, recover_execution_startup
-from .recovery.resource_saga import ResourceSaga, recover_resource_saga
-from .revisions import (
-    RevisionApproval,
-    RevisionArtifact,
-    RevisionControlService,
-    RevisionDraft,
-    RevisionManifest,
-    RevisionValidation,
-)
-from .waits import DurableWaitStore, WaitRecord, WaitStatus
-from .workflow_engine import (
-    WorkflowDLQRecord,
-    WorkflowDefinition,
-    WorkflowEngine,
-    WorkflowRegistry,
-    WorkflowRunRecord,
-    WorkflowStateStore,
-    get_workflow_engine,
-    reset_workflow_engine,
-)
+# Each name loads its module on first use: the conversation store imports runtime.execution.store, and with it this package, before the Worker binds.
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "CapabilitySet": ("model", "CapabilitySet"),
+    "AuditEvent": ("model", "AuditEvent"),
+    "CommandKind": ("model", "CommandKind"),
+    "CommandStatus": ("model", "CommandStatus"),
+    "ControlCommand": ("model", "ControlCommand"),
+    "ExecutionEvent": ("model", "ExecutionEvent"),
+    "EventReplay": ("model", "EventReplay"),
+    "ExecutionInputRecord": ("model", "ExecutionInputRecord"),
+    "ExecutionSnapshot": ("model", "ExecutionSnapshot"),
+    "EventCursor": ("model", "EventCursor"),
+    "JobResourceDTO": ("model", "JobResourceDTO"),
+    "ExecutionRecord": ("model", "ExecutionRecord"),
+    "ExecutionStatus": ("model", "ExecutionStatus"),
+    "RevisionRecord": ("model", "RevisionRecord"),
+    "RunRecord": ("model", "RunRecord"),
+    "AttemptRecord": ("attempts", "AttemptRecord"),
+    "AttemptStatus": ("attempts", "AttemptStatus"),
+    "AttemptStore": ("attempts", "AttemptStore"),
+    "CheckpointFragment": ("recovery.checkpoints", "CheckpointFragment"),
+    "CheckpointManifest": ("recovery.checkpoints", "CheckpointManifest"),
+    "ExecutionCheckpointStore": ("recovery.checkpoints", "ExecutionCheckpointStore"),
+    "EffectClassification": ("recovery.effects", "EffectClassification"),
+    "EffectRecord": ("recovery.effects", "EffectRecord"),
+    "EffectStatus": ("recovery.effects", "EffectStatus"),
+    "EffectStore": ("recovery.effects", "EffectStore"),
+    "ActivationInput": ("driver", "ActivationInput"),
+    "DriverAck": ("driver", "DriverAck"),
+    "DriverBinding": ("driver", "DriverBinding"),
+    "DriverRegistry": ("driver", "DriverRegistry"),
+    "ExecutionDriver": ("driver", "ExecutionDriver"),
+    "RuntimeSnapshot": ("driver", "RuntimeSnapshot"),
+    "TerminationReceipt": ("driver", "TerminationReceipt"),
+    "AttemptCompletion": ("control", "AttemptCompletion"),
+    "BranchCompletion": ("control", "BranchCompletion"),
+    "ControlDispatch": ("control", "ControlDispatch"),
+    "ReconciliationCompletion": ("control", "ReconciliationCompletion"),
+    "RuntimeControlService": ("control", "RuntimeControlService"),
+    "SafePointCompletion": ("control", "SafePointCompletion"),
+    "default_control_service": ("control", "default_control_service"),
+    "submit_wait_command": ("control", "submit_wait_command"),
+    "ExecutionStore": ("store", "ExecutionStore"),
+    "default_store": ("store", "default_store"),
+    "EventEffectsWorker": ("event_effects", "EventEffectsWorker"),
+    "ExecutionEventEffects": ("event_effects", "ExecutionEventEffects"),
+    "RunningExecution": ("event_effects", "RunningExecution"),
+    "list_running_executions": ("event_effects", "list_running_executions"),
+    "start_event_effects": ("event_effects", "start_event_effects"),
+    "stop_event_effects": ("event_effects", "stop_event_effects"),
+    "wake_event_effects": ("event_effects", "wake_event_effects"),
+    "StartupRecoveryResult": ("recovery.startup", "StartupRecoveryResult"),
+    "recover_execution_startup": ("recovery.startup", "recover_execution_startup"),
+    "ResourceSaga": ("recovery.resource_saga", "ResourceSaga"),
+    "recover_resource_saga": ("recovery.resource_saga", "recover_resource_saga"),
+    "RevisionApproval": ("revisions", "RevisionApproval"),
+    "RevisionArtifact": ("revisions", "RevisionArtifact"),
+    "RevisionControlService": ("revisions", "RevisionControlService"),
+    "RevisionDraft": ("revisions", "RevisionDraft"),
+    "RevisionManifest": ("revisions", "RevisionManifest"),
+    "RevisionValidation": ("revisions", "RevisionValidation"),
+    "DurableWaitStore": ("waits", "DurableWaitStore"),
+    "WaitRecord": ("waits", "WaitRecord"),
+    "WaitStatus": ("waits", "WaitStatus"),
+    "WorkflowDLQRecord": ("workflow_engine", "WorkflowDLQRecord"),
+    "WorkflowDefinition": ("workflow_engine", "WorkflowDefinition"),
+    "WorkflowEngine": ("workflow_engine", "WorkflowEngine"),
+    "WorkflowRegistry": ("workflow_engine", "WorkflowRegistry"),
+    "WorkflowRunRecord": ("workflow_engine", "WorkflowRunRecord"),
+    "WorkflowStateStore": ("workflow_engine", "WorkflowStateStore"),
+    "get_workflow_engine": ("workflow_engine", "get_workflow_engine"),
+    "reset_workflow_engine": ("workflow_engine", "reset_workflow_engine"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(f".{target[0]}", __name__), target[1])
+    globals()[name] = value
+    return value
 
 __all__ = [
     "CommandKind",

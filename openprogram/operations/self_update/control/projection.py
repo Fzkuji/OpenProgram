@@ -300,11 +300,10 @@ def _records(store):
     # ponytail: bounded directory scan; use an existing store index if update
     # history grows beyond this limit, rather than an unbounded polling scan.
     records = []
-    for index, path in enumerate(store.root.iterdir()):
+    for index, path in enumerate(store._update_directories(ordered=False)):
         if index >= READ_SCAN_LIMIT:
             raise ConcurrentUpdateError("self-update history exceeds scan limit")
-        if path.name.startswith("su_"):
-            records.append(store._load_unlocked(path.name, read_only=True))
+        records.append(store._load_unlocked(path.name, read_only=True))
     nonterminal = [r.request.update_id for r in records if not is_terminal(r.state.phase)]
     active = store._load_active_unlocked(read_only=True)
     if nonterminal != ([] if active is None else [active.request.update_id]):

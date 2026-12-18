@@ -19,6 +19,7 @@ _SHARED = (type(None), bool, int, float, str, bytes, tuple, frozenset)
 
 _undo = MonkeyPatch.undo
 _setattr = MonkeyPatch.setattr
+_delattr = MonkeyPatch.delattr
 
 
 def _loaded() -> dict[str, int]:
@@ -30,21 +31,35 @@ def _loaded() -> dict[str, int]:
 def _setattr_noting(patch: MonkeyPatch, *args: Any, **kwargs: Any) -> None:
     if not patch._setattr:
         patch._loaded_before = _loaded()
+        patch._put = []
+    count = len(patch._setattr)
     _setattr(patch, *args, **kwargs)
+    if len(patch._setattr) > count:
+        target, name, _before = patch._setattr[-1]
+        # What the patch put, read now: the code under test may set the same
+        # name later, and that value is no stand-in.
+        patch._put.append(getattr(target, name, None))
+
+
+def _delattr_noting(patch: MonkeyPatch, *args: Any, **kwargs: Any) -> None:
+    if not patch._setattr:
+        patch._loaded_before = _loaded()
+        patch._put = []
+    count = len(patch._setattr)
+    _delattr(patch, *args, **kwargs)
+    patch._put.extend([notset] * (len(patch._setattr) - count))  # nothing put
 
 
 def _stand_ins(patch: MonkeyPatch) -> dict[int, tuple[Any, Any]]:
     """Each value the patch put somewhere, by id, with the one that was there before it."""
     originals: dict[tuple[int, str], Any] = {}
     found: dict[int, tuple[Any, Any]] = {}
-    for target, name, before in patch._setattr:
+    for (target, name, before), put in zip(patch._setattr, patch._put):
         original = originals.setdefault((id(target), name), before)
         if original is notset:
             continue
-        # ``before`` of a second patch of the same name is the first one's stand-in.
-        for value in (before, getattr(target, name, None)):
-            if value is not original and not isinstance(value, _SHARED):
-                found[id(value)] = (value, original)
+        if put is not notset and put is not original and not isinstance(put, _SHARED):
+            found[id(put)] = (put, original)
     return found
 
 
@@ -66,4 +81,5 @@ def _undo_everywhere(patch: MonkeyPatch) -> None:
 def install() -> None:
     """Make every ``MonkeyPatch`` undo its stand-ins in the modules loaded meanwhile."""
     MonkeyPatch.setattr = _setattr_noting
+    MonkeyPatch.delattr = _delattr_noting
     MonkeyPatch.undo = _undo_everywhere

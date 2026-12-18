@@ -1,0 +1,109 @@
+<title>Worker 进程分工</title>
+<meta name="description" content="Worker 的进程划分、数据布局、协议和启动顺序，取自成熟的 Agent 框架和编辑器的做法。">
+<meta name="covers" content="openprogram/operations/worker/runner.py openprogram/interfaces/server/server.py openprogram/operations/worker/library_readiness.py apps/desktop/main/worker/startup-probe.js apps/web/lib/net/ws/ws-request.ts">
+<h1>Worker 进程分工</h1>
+
+<p>OpenProgram 采用 Codex、OpenCode、Cline、VS Code 和 Telegram 共有的结构：一个回应窗口的轻进程，一个单独跑 Agent 的进程，做重活的低优先级进程，一份只追加的日志加上由它生成的索引，以及处处分页读取。</p>
+<p>这些部件都不新；缺的是原来的 Worker 把它们全放在一个 Python 进程里做。</p>
+
+<h2 id="why">取代了什么</h2>
+<table>
+<thead><tr><th scope="col">原来</th><th scope="col">实测</th></tr></thead>
+<tbody>
+<tr><th scope="row">一个进程做所有事</th><td>回应窗口、跑对话、导入别家对话、建索引、数 token、整理记忆，共用一个同一时刻只跑一个线程的解释器。把 Mac 设成后台优先级、旁边开四个占满 CPU 的进程，就能重现一台慢的 Windows 电脑：事件循环每 0.5 秒只分到 0.02–0.05 秒，<code translate="no">/healthz</code> 要等 7 秒，第一页要 22 秒</td></tr>
+<tr><th scope="row">读取靠从日志现算</th><td>打开对话要重数 token、重建视图（在那个设置下 9.6 秒 CPU）；在复制来的数据上第一次启动，开始监听前要把每个对话的状态重新折叠一遍（Mac 上 14 秒，慢机器 32 秒）</td></tr>
+<tr><th scope="row">更新后的一台 Windows 电脑</th><td>7 秒才开始监听，2 分 40 秒后窗口才加载出来，面板要几分钟才填满</td></tr>
+<tr><th scope="row">加载</th><td>开始监听前约 2,300 个模块；几千个小文件，Windows 上每个都要打开、扫描</td></tr>
+</tbody>
+</table>
+
+<h2 id="references">每个部分的来源</h2>
+<table>
+<thead><tr><th scope="col">参考</th><th scope="col">它怎么做</th><th scope="col">OpenProgram 采用什么</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://docs.cline.bot/sdk/architecture/hub-spoke.md">Cline 的中枢和辐条</a></th><td>每台机器一个中枢，管会话索引、转发事件和审批、跑定时任务；Agent 循环在辐条进程里跑，失控的调用拖不慢中枢</td><td>前台进程和 Agent 主机</td></tr>
+<tr><th scope="row"><a href="https://code.visualstudio.com/blogs/2026/08/26/agent-host-architecture">VS Code 的 Agent Host</a></th><td>Agent 会话在独立进程里，不属于任何窗口；客户端订阅后先拿快照，再收按序的动作流，重连时补上漏掉的</td><td>Agent 主机和订阅协议</td></tr>
+<tr><th scope="row"><a href="https://raw.githubusercontent.com/openai/codex/main/codex-rs/state/src/lib.rs">Codex 的状态数据库</a></th><td>Rollout JSONL 文件是真相；一个可重建的 SQLite 数据库镜像它们的元数据，带补建水位；列表、轮次、条目都按游标分页</td><td>日志和它的索引</td></tr>
+<tr><th scope="row"><a href="https://raw.githubusercontent.com/tdlib/td/master/td/telegram/MessageDb.cpp">Telegram 的 TDLib</a></th><td>每类状态只有一个主人；历史是一次按消息编号的索引范围查询；写入成批提交；每条更新带所属对象的序号，有缺口就补，补不上就给新状态</td><td>键集分页、成批写入、序号</td></tr>
+<tr><th scope="row"><a href="https://jupyter-client.readthedocs.io/en/latest/messaging.html">Jupyter</a>、<a href="https://dropbox.tech/infrastructure/rewriting-the-heart-of-our-sync-engine">Dropbox</a></th><td>CPU 活放在服务旁边一个常驻进程里；控制通道从不排在工作后面；先把数据模型定对，再谈语言</td><td>辅助主机和它的控制通道</td></tr>
+<tr><th scope="row"><a href="https://chromium.googlesource.com/chromium/src/+/main/docs/threading_and_tasks.md">Chromium</a>、<a href="https://github.com/microsoft/vscode/blob/main/eslint.config.js">VS Code 的静态检查</a>、<a href="https://contributors.home-assistant.io/core/internals/blocking-operations/">Home Assistant</a></th><td>在服务线程上做阻塞调用会触发断言；分层由静态检查保证；例外放在冻结的清单里；尽力而为的工作等启动完成再做</td><td>规则怎么强制执行</td></tr>
+<tr><th scope="row"><a href="https://docs.python.org/3/using/windows.html">Python 的嵌入式发行版</a>、Dropbox</th><td>标准库和各个包以预编译字节码打进一个 zip</td><td>库归档</td></tr>
+</tbody>
+</table>
+
+<h2 id="processes">进程</h2>
+<table>
+<thead><tr><th scope="col">进程</th><th scope="col">拥有并负责</th><th scope="col">不做</th></tr></thead>
+<tbody>
+<tr><th scope="row">前台</th><td>监听端口、登录、提供页面，通过只读连接从索引回答列表和分页，管每个窗口的订阅并把 Agent 主机的事件转给它们，转发命令</td><td>跑对话、写对话、导入功能包</td></tr>
+<tr><th scope="row">Agent 主机</th><td>对话、项目、设置和运行的唯一写入者；跑对话、工具和 MCP 客户端；每次变化都作为带序号的事件发布</td><td>直接回应窗口、跑后台任务</td></tr>
+<tr><th scope="row">辅助主机</th><td>低优先级任务：别家 App 的对话、搜索索引、索引补建、函数列表、用量扫描、记忆整理、组件包校验；每个任务记录进度</td><td>持有另外两个进程要用的内存状态</td></tr>
+<tr><th scope="row">已有的子进程</th><td>程序工具、应用、定时运行、MCP 服务、别家 App 的命令行、库预编译</td><td>比主人活得久：Windows 上它们放在 Job Object 里</td></tr>
+</tbody>
+</table>
+<p>三个进程启动一次后常驻，因为在 Windows 上启动一个 Python 进程要付一个新解释器加上它的导入。前台监管另外两个，任何一个挂了就带退避重启，重启期间前台照样用索引服务。</p>
+
+<h2 id="data">日志和它的索引</h2>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">真相</th><td>每个对话只追加的日志，和现在一样</td></tr>
+<tr><th scope="row">索引</th><td>一个 WAL 模式的 SQLite 数据库，由日志生成、可从日志重建：对话及其排序键、标题、计数和 token 总数；每条记录一行，含序号、字节偏移、类型、token 数和预览；全文检索表</td></tr>
+<tr><th scope="row">写入</th><td>Agent 主机追加日志并在同一批里写索引行，攒够若干条或过几毫秒就提交，和 TDLib 一样</td></tr>
+<tr><th scope="row">读取</th><td>列表是按 <code translate="no">(sort key, id)</code> 的键集查询；对话打开时按序号取最后一页，往前翻页；没有任何读取为了显示一部分而读整份日志</td></tr>
+<tr><th scope="row">恢复</th><td>每份日志已索引到的大小、修改时间和文件身份连同水位一起保存；启动时辅助主机只索引变过的日志，从水位接着做；索引坏了就挪到一边重建，期间前台用已索引的部分服务</td></tr>
+</tbody>
+</table>
+
+<h2 id="protocol">协议</h2>
+<table>
+<thead><tr><th scope="col">部分</th><th scope="col">设计</th></tr></thead>
+<tbody>
+<tr><th scope="row">请求</th><td>每个请求带编号；接收方立刻确认，一直没被确认的请求会把对方标成无响应，和 VS Code 的扩展主机一样。开始一轮对话在排上队时就回答</td></tr>
+<tr><th scope="row">取消</th><td>一条点名请求的消息；每个请求仍然会得到最终回答</td></tr>
+<tr><th scope="row">过载</th><td>队列有上限；满了就回答“过载，请重试”，客户端带退避重试</td></tr>
+<tr><th scope="row">订阅</th><td>窗口订阅一个对话或一个列表，先收到一页快照，再收到按序的事件，每条带该对象的序号</td></tr>
+<tr><th scope="row">重连</th><td>窗口报上它最后应用的序号，收到之后的事件；缺口比保留的还旧，就收到新快照</td></tr>
+<tr><th scope="row">控制</th><td>停止和关闭走自己的通道，从不排在工作后面</td></tr>
+</tbody>
+</table>
+
+<h2 id="start">启动</h2>
+<table>
+<thead><tr><th scope="col">阶段</th><th scope="col">做什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">服务</th><td>前台监听、打开索引、提供页面和列表</td></tr>
+<tr><th scope="row">Agent</th><td>Agent 主机打开“未结束运行”登记表，只恢复登记在册的运行，然后开始接受对话</td></tr>
+<tr><th scope="row">尽力而为</th><td>第一页之后，辅助主机开始它的任务；插件、MCP 服务和模型预热在后台加载，没有任何请求处理等它们</td></tr>
+</tbody>
+</table>
+
+<h2 id="enforcement">强制执行</h2>
+<table>
+<thead><tr><th scope="col">规则</th><th scope="col">由什么保证</th></tr></thead>
+<tbody>
+<tr><th scope="row">分层</th><td>测试从每个进程的入口沿静态导入图走一遍，点名任何指向该进程不许加载的包的边</td></tr>
+<tr><th scope="row">事件循环上不阻塞</th><td>开发和测试时，在循环线程上读写文件、列目录、访问数据库、导入模块都会报错，和 Home Assistant、Chromium 一样；少数允许的位置放在冻结清单里，只能减少</td></tr>
+<tr><th scope="row">功能按名字登记</th><td>实时连接的请求、接口、命令、模型提供方和任务都是“名字到模块”的索引，由契约测试保证与模块一致</td></tr>
+<tr><th scope="row">尽力而为的工作要等</th><td>第一页出来之前辅助任务就运行，测试即失败</td></tr>
+<tr><th scope="row">存活</th><td>没被确认的请求和缺失的心跳会连同对方的栈采样一起记下</td></tr>
+</tbody>
+</table>
+
+<h2 id="check">大数据量下的检查</h2>
+<p>一个响应检查脚本在临时目录里造一份平时十倍的数据，包括按导入器读取格式生成的别家 App 数据，启动这些进程，在 Mac 和 Windows 测试机上观察。</p>
+<p>回应必须和小数据量时一样快，前台的事件循环从不等后台任务。</p>
+
+<h2 id="status">工作顺序</h2>
+<table>
+<thead><tr><th scope="col">步骤</th><th scope="col">状态</th></tr></thead>
+<tbody>
+<tr><th scope="row">慢不再被当成坏</th><td>已完成：Worker 进程活着，App 就等；连接没断，请求就等</td></tr>
+<tr><th scope="row">功能用到才加载</th><td>进行中：MCP 接口、实时连接的请求、应用服务、组网和加密库都改为第一次用到才加载；Mac 上 Worker 2.4 秒开始监听，原来 4.7 秒</td></tr>
+<tr><th scope="row">存好的 token 数和未结束运行登记表</th><td>进行中</td></tr>
+<tr><th scope="row">索引和分页读取</th><td>下一步</td></tr>
+<tr><th scope="row">辅助主机和它的任务</th><td>索引之后</td></tr>
+<tr><th scope="row">前台进程和订阅协议</th><td>辅助主机之后</td></tr>
+<tr><th scope="row">库归档</th><td>和前台进程一起</td></tr>
+</tbody>
+</table>

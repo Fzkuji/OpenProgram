@@ -48,7 +48,9 @@ def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> 
 
 def _all_db_rows() -> list[dict]:
     from openprogram.runtime.context.session_database import default_db
-    return default_db().list_sessions(limit=10_000, include_archived=True)
+    # The page limit applies after archive/project filtering and priority
+    # selection. A truncated input would also hide rows from later cursors.
+    return default_db().list_sessions(limit=None, include_archived=True)
 
 
 def _format_session_row(
@@ -157,6 +159,21 @@ def broadcast_sessions_changed(session_ids: Iterable[str]) -> None:
         broadcast_session_upsert(session_id)
 
 
+def _row_visible(row: dict) -> bool:
+    """Fast eligibility check matching ``_format_session_row`` without allocating a dict."""
+    if not row.get("id"):
+        return False
+    title = row.get("title")
+    if title and title.strip():
+        return True
+    preview = row.get("preview")
+    return bool(preview and preview.strip())
+
+
+def _row_ts(row: dict) -> float:
+    return row.get("updated_at") or row.get("created_at") or 0
+
+
 def build_sessions_page(
     *,
     local_only: bool = False,
@@ -169,39 +186,77 @@ def build_sessions_page(
     """Build a full or Telegram-style cursor-paged session list payload.
 
     Returns ``rows``, ``has_more``, ``next_cursor``, ``archived_count``,
-    and ``total_active``.
+    and ``total_active``. Selects eligible rows before formatting details so
+    ordinary paged reads format only the rows actually returned.
     """
+    import heapq
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
 
-    project_name = _project_names()
     rows = _all_db_rows()
-    conv_list: list[dict] = []
+    members = _project_member_ids(project_id, all_rows=rows) if project_id else None
+
+    archived_count = 0
+    total_visible = 0
+    # Each candidate is ``(updated_at, -seq, row, is_local)`` so ``nlargest``
+    # matches Python's stable descending sort on ``updated_at``.
+    candidates: list[tuple[float, int, dict, bool]] = []
+    seen_ids: set[str] | None = None if local_only else set()
+    seq = 0
     for row in rows:
-        formatted = _format_session_row(row, project_name, app_activity)
-        if formatted is not None:
-            conv_list.append(formatted)
+        if not _row_visible(row):
+            continue
+        sid = row["id"]
+        if seen_ids is not None:
+            seen_ids.add(sid)
+        total_visible += 1
+        is_archived = bool(row.get("archived"))
+        if is_archived:
+            archived_count += 1
+            if not include_archived:
+                continue
+        if members is not None and sid not in members:
+            continue
+        candidates.append((_row_ts(row), -seq, row, True))
+        seq += 1
+
     if not local_only:
         from openprogram.interfaces.server.remote_machines.links import remote_session_rows
         from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
 
-        seen_ids = {row["id"] for row in conv_list}
         legacy_rows = remote_session_rows(seen_ids)
         seen_ids.update(str(r["id"]) for r in legacy_rows if r.get("id"))
-        conv_list += [*legacy_rows, *mesh_remote_session_rows(seen_ids)]
-    conv_list.sort(key=lambda c: c.get("updated_at") or 0, reverse=True)
+        for row in (*legacy_rows, *mesh_remote_session_rows(seen_ids)):
+            total_visible += 1
+            is_archived = bool(row.get("archived"))
+            if is_archived:
+                archived_count += 1
+                if not include_archived:
+                    continue
+            if members is not None and row["id"] not in members:
+                continue
+            candidates.append((row.get("updated_at") or 0, -seq, row, False))
+            seq += 1
 
-    archived_count = sum(1 for c in conv_list if c.get("archived"))
-    total_active = len(conv_list) - archived_count
+    total_active = total_visible - archived_count
 
-    pool = conv_list if include_archived else [c for c in conv_list if not c.get("archived")]
-    if project_id:
-        members = _project_member_ids(project_id, all_rows=rows)
-        if members is not None:
-            pool = [c for c in pool if c["id"] in members]
+    def _materialize(selected: list[tuple[float, int, dict, bool]]) -> list[dict]:
+        if not selected:
+            return []
+        project_name = _project_names()
+        out: list[dict] = []
+        for _ts, _neg_seq, row, is_local in selected:
+            if is_local:
+                formatted = _format_session_row(row, project_name, app_activity)
+                if formatted is not None:
+                    out.append(formatted)
+            else:
+                out.append(row)
+        return out
 
     if limit is None:
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return {
-            "rows": pool,
+            "rows": _materialize(candidates),
             "has_more": False,
             "next_cursor": None,
             "archived_count": archived_count,
@@ -213,23 +268,51 @@ def build_sessions_page(
 
     if before_ts is None:
         running_ids = _running_session_ids()
-        priority = [c for c in pool if _is_priority_row(c, running_ids)]
-        priority_ids = {c["id"] for c in priority}
-        non_priority = [c for c in pool if c["id"] not in priority_ids]
+        priority: list[tuple[float, int, dict, bool]] = []
+        regular: list[tuple[float, int, dict, bool]] = []
+        for item in candidates:
+            row = item[2]
+            sid = row["id"]
+            is_prio = bool(
+                row.get("pinned")
+                or row.get("unread")
+                or row.get("status") == "needs_input"
+                or sid in running_ids
+                or row.get("app_activity")
+                or (item[3] and app_activity(sid))
+            )
+            if is_prio:
+                priority.append(item)
+            else:
+                regular.append(item)
         take_regular = max(0, clamped_limit - len(priority))
-        taken_regular = non_priority[:take_regular]
-        taken_ids = priority_ids | {c["id"] for c in taken_regular}
-        page = [c for c in pool if c["id"] in taken_ids]
-        has_more = len(non_priority) > len(taken_regular)
+        if take_regular == 0:
+            has_more = bool(regular)
+            taken_regular: list[tuple[float, int, dict, bool]] = []
+            newest_regular_ts = max((item[0] for item in regular), default=0) if has_more else 0
+        elif take_regular + 1 < len(regular) // 4:
+            top_regular = heapq.nlargest(take_regular + 1, regular, key=lambda item: (item[0], item[1]))
+            has_more = len(top_regular) > take_regular
+            taken_regular = top_regular[:take_regular]
+            newest_regular_ts = taken_regular[0][0] if taken_regular else 0
+        else:
+            regular.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            has_more = len(regular) > take_regular
+            taken_regular = regular[:take_regular]
+            newest_regular_ts = regular[0][0] if regular else 0
+
+        selected = priority + taken_regular
+        selected.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
         if not has_more:
             next_cursor = None
         elif taken_regular:
-            next_cursor = taken_regular[-1].get("updated_at") or 0
+            next_cursor = taken_regular[-1][0]
         else:
             # All slots were filled by priority rows; start next page at newest regular row.
-            next_cursor = (non_priority[0].get("updated_at") or 0) + 0.001
+            next_cursor = newest_regular_ts + 0.001
         return {
-            "rows": page,
+            "rows": _materialize(selected),
             "has_more": has_more,
             "next_cursor": next_cursor,
             "archived_count": archived_count,
@@ -237,14 +320,20 @@ def build_sessions_page(
         }
 
     older = [
-        c for c in pool
-        if (c.get("updated_at") or 0) <= before_ts and c["id"] not in excluded
+        item for item in candidates
+        if item[0] <= before_ts and item[2]["id"] not in excluded
     ]
-    page = older[:clamped_limit]
-    has_more = len(older) > clamped_limit
-    next_cursor = (page[-1].get("updated_at") or 0) if (has_more and page) else None
+    if clamped_limit + 1 < len(older) // 4:
+        top_older = heapq.nlargest(clamped_limit + 1, older, key=lambda item: (item[0], item[1]))
+        has_more = len(top_older) > clamped_limit
+        selected = top_older[:clamped_limit]
+    else:
+        older.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        has_more = len(older) > clamped_limit
+        selected = older[:clamped_limit]
+    next_cursor = selected[-1][0] if (has_more and selected) else None
     return {
-        "rows": page,
+        "rows": _materialize(selected),
         "has_more": has_more,
         "next_cursor": next_cursor,
         "archived_count": archived_count,

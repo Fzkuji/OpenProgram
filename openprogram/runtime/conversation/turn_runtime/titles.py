@@ -49,7 +49,6 @@ from openprogram.runtime.conversation.model_tools import (
     resolve_model as _resolve_model,
 )
 from openprogram.models.providers.structured_output import JsonSchemaOutput
-from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients as _shutdown_loop_clients
 
 logger = logging.getLogger(__name__)
 _log = logger
@@ -813,7 +812,10 @@ def trigger_compaction(session_id: str, agent_id: str = "main",
             )
         )
     finally:
-        _shutdown_loop_clients(loop)
+        # Here, not at import: the provider HTTP client loads httpx.
+        from openprogram.models.providers.http_transport.http_client import shutdown_loop_clients
+
+        shutdown_loop_clients(loop)
         loop.close()
 
     if harness_mode and pin_provider and result.ok and result.summary_id:

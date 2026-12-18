@@ -1315,3 +1315,17 @@ def test_shared_audit_rejects_unbounded_or_peer_controlled_fields():
         ),
     )
     assert "QUERY-SECRET" not in repr(runtime_http_audit.recent_runtime_http_denials())
+
+
+def test_a_module_imported_on_use_is_audited_as_an_import(tmp_path):
+    (tmp_path / "caller.py").write_text(
+        "from openprogram.host._platform.lean_imports import on_use\n"
+        'requests = on_use("requests")\n'
+        "def fetch():\n"
+        '    return requests.get("https://example.com")\n',
+        encoding="utf-8",
+    )
+
+    result = runtime_http_audit.scan_runtime_http(tmp_path, exclusions=(), registry={})
+
+    assert [call.kind for call in result.unregistered], "the call through on_use is seen"

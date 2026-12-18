@@ -316,7 +316,8 @@
 
 <h2>Scheduling</h2>
 <p><strong>Install updates automatically</strong> (<code translate="no">autoInstall</code>) says how far a found update goes by itself. <strong>Small updates</strong>, the default, prepares every release and installs the <code translate="no">pages</code> and <code translate="no">outer</code> ones. <strong>All</strong> installs the others too; one that restarts the App waits for 10 minutes without input. <strong>Off</strong> only says that there is one.</p>
-<p>An install that restarts something waits until open windows report no running tasks for 3 s and <code translate="no">/api/diagnostics</code> reports <code translate="no">active_work.running</code> false. A release that failed to prepare or was switched back here is not tried again by itself; it stays on offer. Development mode does not check automatically.</p>
+<p>An install that restarts something waits until open windows report no local OpenProgram running tasks for 3 s and <code translate="no">/api/diagnostics</code> reports <code translate="no">active_work.running</code> false. Synced external-app activity (<code translate="no">app_activity</code> from Claude, Codex, Antigravity, Cursor, Hermes, etc.) and remote-machine sessions run in independent processes and never block local updates.</p>
+<p>A release that failed to prepare or was switched back here is not tried again by itself; it stays on offer. Development mode does not check automatically.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">Next check</th></tr></thead>
 <tbody>

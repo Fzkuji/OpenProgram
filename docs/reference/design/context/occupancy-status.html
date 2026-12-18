@@ -18,6 +18,20 @@
 </table>
 <p class="note">Symptom of a cache keyed on HEAD alone: <code translate="no">/compact</code> reports 40.7k while the panel still shows Messages 125k. The summary was stored; the snapshot is old.</p>
 
+<h2 id="stored-count">The stored count</h2>
+<p>Counting renders the branch and tokenizes it, so its cost grows with the conversation. The count is made where the graph changes and stored; opening a conversation reads it (<code translate="no">token_accounting/context_record.py</code>).</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Written by</th><td>The turn's end (<code translate="no">_update_context_stats</code>) and every graph change (<code translate="no">refresh_context_stats</code>), compactions that keep HEAD included. Each replaces <code translate="no">context-count.json</code> beside the log with the breakdown and the HEAD it was counted at. The panel's own reads store nothing</td></tr>
+<tr><th scope="row">Fields</th><td><code translate="no">context_head_id</code>, <code translate="no">context_tokens</code>, <code translate="no">context_window</code>, <code translate="no">breakdown</code>: the fields the conversation's row in the index carries, where they move when it exists</td></tr>
+<tr><th scope="row">Opening at that HEAD</th><td><code translate="no">load_session</code> reads the record and counts nothing</td></tr>
+<tr><th scope="row">HEAD moved on along the chain</th><td>Only the messages after the stored HEAD are counted, at most 64, found by walking back from HEAD (<code translate="no">SessionStore.get_branch_since</code>); the result is marked <code translate="no">counted_since</code></td></tr>
+<tr><th scope="row">No usable record</th><td>Another branch, a longer gap or a conversation never counted: the count runs once after the load and is stored. The utility host's backfill (<code translate="no">context_record.backfill</code>) is to do this ahead of the first open</td></tr>
+</tbody>
+</table>
+<p class="note">Measured with <code translate="no">scripts/testing/worker_responsiveness.py</code> on a Mac under background priority, 3,000 synthetic conversations, the third start of a Worker on the same profile: the longest conversation's count showed 5.4 s after it was asked for, 2.8 s after its transcript; with the stored count it comes with the transcript, at 2.3 s.</p>
+
 <h2 id="window">The window</h2>
 <p>The denominator is the context window of the model the request ran on: the same number compaction reads for the same Model. It is resolved each time it is shown and never read back from a saved record.</p>
 <table class="stack">

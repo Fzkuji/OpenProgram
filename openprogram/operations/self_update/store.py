@@ -20,6 +20,7 @@ from openprogram.host._platform import locking
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 
 from .types import (
+    is_update_id,
     PROTOCOL_VERSION,
     SCHEMA_VERSION,
     VERIFIER_PHASES,
@@ -256,8 +257,8 @@ class SelfUpdateStore:
                 moved.append(path.name)
 
             unfinished: list[UpdateRecord] = []
-            for directory in sorted(self.root.iterdir()):
-                if directory.name.startswith(".") or not directory.is_dir() or not (directory / "request.json").exists():
+            for directory in self._update_directories():
+                if not (directory / "request.json").exists():
                     continue
                 try:
                     record = self._load_unlocked(directory.name)
@@ -453,9 +454,7 @@ class SelfUpdateStore:
         with self._locked():
             referenced = self._referenced_update_ids_unlocked()
             finished: list[UpdateRecord] = []
-            for directory in sorted(self.root.iterdir()):
-                if not directory.is_dir() or directory.name.startswith("."):
-                    continue
+            for directory in self._update_directories():
                 try:
                     record = self._load_unlocked(directory.name)
                 except (UpdateNotFoundError, CorruptUpdateStateError, ValueError):
@@ -712,14 +711,22 @@ class SelfUpdateStore:
             return None
         return record
 
+    def _update_directories(self, *, ordered: bool = True) -> list[Path]:
+        """The folders of updates under the root, by name.
+
+        The root also holds the held-turn queue (``held/``), the worker
+        environment and the lock; only a name an update id can have is an
+        update, so a new entry beside them never reads as a broken update.
+        """
+        entries = (entry for entry in self.root.iterdir() if is_update_id(entry.name) and entry.is_dir())
+        return sorted(entries) if ordered else list(entries)
+
     def _discover_nonterminal_unlocked(self, *, read_only: bool = False) -> UpdateRecord | None:
         records: list[UpdateRecord] = []
-        entries = self.root.iterdir() if read_only else sorted(self.root.iterdir())
+        entries = self._update_directories(ordered=not read_only)
         for index, directory in enumerate(entries):
             if read_only and index >= READ_SCAN_LIMIT:
                 raise ConcurrentUpdateError("self-update history exceeds scan limit")
-            if not directory.is_dir() or directory.name.startswith("."):
-                continue
             try:
                 record = self._load_unlocked(directory.name, read_only=read_only)
             except UpdateNotFoundError:

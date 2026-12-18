@@ -35,6 +35,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
+from openprogram.models import part_ports
+
 _log = logging.getLogger(__name__)
 
 #: Wire families. An adapter names the one its body is written in.
@@ -104,15 +106,18 @@ class CapturedRequest:
 # Who is listening ---------------------------------------------------------
 
 _SystemSections = Callable[[str], Optional[list[tuple[str, str]]]]
-_system_sections: Optional[_SystemSections] = None
+
+#: The runtime fills this port by name (``models.part_ports``), so filling it
+#: does not import the provider layer.
+PORT = "openprogram.models.providers.recording.capture"
 
 
 def register_system_sections(namer: _SystemSections) -> None:
     """The runtime says how a system prompt it composed is cut into named
     sections: ``namer(text)`` returns ``[(name, part), ...]`` whose parts
-    join back to ``text`` exactly, or ``None`` for a text it did not compose."""
-    global _system_sections
-    _system_sections = namer
+    join back to ``text`` exactly, or ``None`` for a text it did not compose.
+    The same as ``part_ports.fill(PORT, system_sections=namer)``."""
+    part_ports.fill(PORT, system_sections=namer)
 
 
 @dataclass
@@ -315,9 +320,10 @@ def _system_units(text: str) -> list[Unit]:
     if not text:
         return []
     parts = None
-    if _system_sections is not None:
+    namer = part_ports.filled(PORT).get("system_sections")
+    if namer is not None:
         try:
-            parts = _system_sections(text)
+            parts = namer(text)
         except Exception:
             _log.debug("system prompt sections not named", exc_info=True)
             parts = None

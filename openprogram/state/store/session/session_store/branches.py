@@ -105,6 +105,42 @@ class BranchesOperations:
             and n.id not in hidden
         ]
 
+    def get_branch_since(
+        self,
+        session_id: str,
+        since_id: str,
+        head_msg_id: shared.Optional[str] = None,
+        *,
+        limit: int = 256,
+    ) -> shared.Optional[list[dict[str, shared.Any]]]:
+        """The messages on the chain to ``head_msg_id`` after ``since_id``, oldest first.
+
+        ``None`` when ``since_id`` is not among the ``limit`` nodes before
+        the head: the walk stops there, so it costs what was added since,
+        never the conversation's length.
+        """
+        pair = self._open(session_id)
+        if pair is None or not since_id:
+            return None
+        _session_log, idx = pair
+        head = head_msg_id or idx.head_id
+        hidden = set(idx.meta.get("rewind_hidden_nodes") or [])
+        chain = []
+        current = head
+        while current != since_id:
+            node = idx.nodes_by_id.get(current) if current else None
+            if node is None or len(chain) >= limit:
+                return None
+            chain.append(node)
+            current = shared._node_conv_predecessor(node)
+        chain.reverse()
+        return [
+            shared._node_to_msg(n, session_id) for n in chain
+            if (n.metadata or {}).get("display") != "root"
+            and not (n.metadata or {}).get("rewound")
+            and n.id not in hidden
+        ]
+
 
     def spawn_branch(
         self,

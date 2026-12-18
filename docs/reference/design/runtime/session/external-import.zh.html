@@ -38,6 +38,8 @@
 <tr><th scope="row"><code translate="no">app_removals.py</code></th><td>App 里归档或删除的，这里归档</td></tr>
 <tr><th scope="row"><code translate="no">runtime/harnesses/archive_sync.py</code></th><td>这里归档或取消归档的，同步回支持归档的 App</td></tr>
 <tr><th scope="row"><code translate="no">ledger.py</code></th><td>什么导入到了哪里。每十分钟留一份备份；账本读不出来时改读备份，两者都读不出来就停止同步，不会把它当成空账本把所有对话再建一遍</td></tr>
+<tr><th scope="row">账本日志</th><td>一轮同步改动的每个条目，改动时就追加到 <code translate="no">external_sessions.journal.jsonl</code>；加载账本时应用这个日志，账本保存后删除它，所以被 SIGKILL 结束的一轮不丢任何条目</td></tr>
+<tr><th scope="row">会话 id</th><td>一个来源导入成的会话，id 是 <code translate="no">session_id_for(agent, 来源 id)</code>，即来源账本键的 UUID 第 5 版：一轮在创建会话之后、记账之前结束，下一轮创建的是同一个会话，它的轮次按节点 id 覆盖写入。同一来源的第二个会话（来源被回退，或原会话不在了）用由上一个会话 id 生成的 id。以前用随机 id 导入的会话保留原 id</td></tr>
 <tr><th scope="row"><code translate="no">service.py</code></th><td><code translate="no">list_candidates</code>、<code translate="no">plan_imports</code>、<code translate="no">import_transcripts</code></td></tr>
 <tr><th scope="row"><code translate="no">live.py</code></th><td>跟着各个 App 的写入实时同步的循环</td></tr>
 <tr><th scope="row"><code translate="no">claude_live.py</code>、<code translate="no">codex_live.py</code></th><td>只读新增部分的会话；它此刻在做什么</td></tr>

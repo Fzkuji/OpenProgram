@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import copy
 import difflib
+import importlib.util
 import json
 import math
 from typing import Any
+
+from openprogram.host._platform.lean_imports import on_use
 
 from ..types import Tool, ToolCall
 
@@ -44,13 +47,10 @@ def _find_non_finite_path(obj: Any, *, prefix: str = "", _depth: int = 0) -> str
                 return found
     return None
 
-# Try to import jsonschema
-try:
-    import jsonschema
-    from jsonschema import Draft7Validator
-    JSONSCHEMA_AVAILABLE = True
-except ImportError:
-    JSONSCHEMA_AVAILABLE = False
+# jsonschema is imported where a tool call is validated, not with the
+# provider types every Worker loads before it binds its port.
+JSONSCHEMA_AVAILABLE = importlib.util.find_spec("jsonschema") is not None
+jsonschema = on_use("jsonschema")
 
 
 def validate_tool_call(tools: list[Tool], tool_call: ToolCall) -> dict[str, Any]:
@@ -545,7 +545,7 @@ def _prepare_arguments(args: dict[str, Any], schema: dict[str, Any]) -> dict[str
     except RecursionError as exc:
         raise ValueError("Tool arguments exceed maximum supported nesting depth") from exc
     copied = _coerce_types(copied_raw, schema)
-    validator = Draft7Validator(schema) if JSONSCHEMA_AVAILABLE else None
+    validator = jsonschema.Draft7Validator(schema) if JSONSCHEMA_AVAILABLE else None
     if validator is not None and validator.is_valid(copied):
         return copied
     try:
@@ -607,7 +607,7 @@ def validate_tool_arguments(tool: Tool, tool_call: ToolCall) -> dict[str, Any]:
     
     # Validate with jsonschema
     try:
-        validator = Draft7Validator(schema)
+        validator = jsonschema.Draft7Validator(schema)
         validator.validate(coerced_args)
     except jsonschema.ValidationError as e:
         # Format error messages similar to AJV
@@ -726,7 +726,7 @@ def validate_tool_output(schema: dict[str, Any] | None, payload: Any) -> dict[st
     errors: list[str] = []
     if JSONSCHEMA_AVAILABLE:
         try:
-            validator = Draft7Validator(schema)
+            validator = jsonschema.Draft7Validator(schema)
             for err in validator.iter_errors(payload):
                 loc = ".".join(str(p) for p in err.path) if err.path else "root"
                 errors.append(f"{loc}: {err.message}")

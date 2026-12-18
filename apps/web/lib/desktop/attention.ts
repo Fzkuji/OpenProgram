@@ -9,8 +9,8 @@
 // desktop shell every call is a no-op.
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
 import { translateText } from "@/lib/i18n";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
-import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
+import { hasLocalOpenProgramWork } from "@/lib/chat/run/local-running";
+import { useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
 import { useSessionStore } from "@/lib/session-store";
 import { displayTitle } from "@/components/sidebar/sessions/helpers";
 
@@ -135,15 +135,14 @@ export function reportExecutionStatus(executionId: string, sessionId: string, st
 export function startAttentionBridge(openSession: (sessionId: string) => void): () => void {
   const attention = desktopBridge()?.attention;
   if (!attention) return () => {};
-  const computeBusy = () =>
-    Object.keys(useSessionStore.getState().runningTasks).length > 0
-    || Object.keys(sessionsWithBranchRun(useOtherBranchRuns.getState().runs)).length > 0
-    || Object.keys(useAppActivity.getState().bySession).length > 0;
-  let busy = computeBusy();
+  // Only local OpenProgram work counts as busy; synced external-app sessions
+  // (Claude, Codex, Antigravity, Cursor, Hermes) and remote machines run in
+  // independent processes and must not block local updates or keep-awake.
+  let busy = hasLocalOpenProgramWork();
   watchRunningTasks(useSessionStore.getState().runningTasks);
   attention.reportBusy(busy);
   const syncBusy = () => {
-    const next = computeBusy();
+    const next = hasLocalOpenProgramWork();
     if (next === busy) return;
     busy = next;
     attention.reportBusy(busy);
@@ -153,14 +152,12 @@ export function startAttentionBridge(openSession: (sessionId: string) => void): 
     syncBusy();
   });
   const unsubscribeBranches = useOtherBranchRuns.subscribe(syncBusy);
-  const unsubscribeAppActivity = useAppActivity.subscribe(syncBusy);
   const unsubscribeOpen = attention.onOpenSession((sessionId) => {
     if (typeof sessionId === "string" && sessionId) openSession(sessionId);
   });
   return () => {
     unsubscribeStore();
     unsubscribeBranches();
-    unsubscribeAppActivity();
     unsubscribeOpen();
     attention.reportBusy(false);
   };

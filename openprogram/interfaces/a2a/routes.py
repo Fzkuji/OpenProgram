@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from openprogram.interfaces.a2a.client import A2AClient, A2AClientError
 from openprogram.interfaces.a2a.executor import get_a2a_service
 from openprogram.interfaces.a2a.protocol import build_agent_card, validate_a2a_message
 from openprogram.interfaces.mcp_server.oauth21 import (
@@ -16,6 +15,10 @@ from openprogram.interfaces.mcp_server.oauth21 import (
     canonical_origin,
 )
 from openprogram.state.protocols.a2a import get_a2a_store
+from openprogram.host._platform.lean_imports import on_use
+
+# Imported where this Worker calls another agent: its transport loads httpx.
+_client = on_use("openprogram.interfaces.a2a.client")
 
 _MAX_A2A_BODY_BYTES = 1_048_576  # 1 MiB
 
@@ -324,9 +327,9 @@ def register(app: FastAPI) -> None:
         assert body is not None
         base_url = str(body.get("base_url") or "").strip()
         try:
-            card = await A2AClient().discover_agent_card(base_url, allow_private=False)
+            card = await _client.A2AClient().discover_agent_card(base_url, allow_private=False)
             return JSONResponse({"card": card})
-        except A2AClientError as exc:
+        except _client.A2AClientError as exc:
             status = 403 if exc.is_ssrf_blocked else 502
             return JSONResponse({"error": str(exc)}, status_code=status)
 
@@ -345,7 +348,7 @@ def register(app: FastAPI) -> None:
             raw_msg = {"role": "user", "parts": [{"kind": "text", "text": body["text"]}]}
         try:
             clean_msg = validate_a2a_message(raw_msg)
-            result = await A2AClient().send_message(
+            result = await _client.A2AClient().send_message(
                 agent_url,
                 clean_msg,
                 context_id=str(body["context_id"]) if body.get("context_id") else None,
@@ -355,7 +358,7 @@ def register(app: FastAPI) -> None:
             return JSONResponse({"result": result})
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        except A2AClientError as exc:
+        except _client.A2AClientError as exc:
             status = 403 if exc.is_ssrf_blocked else 502
             return JSONResponse({"error": str(exc)}, status_code=status)
 

@@ -45,3 +45,23 @@ def test_the_context_counter_uses_it():
     from openprogram.runtime.context.token_accounting import tokens
 
     assert tokens._tiktoken_count("hello world") == 2
+
+
+def test_failed_first_build_is_not_cached_and_retries_cleanly(monkeypatch):
+    real_build = tokenizer._build_o200k
+    attempts = 0
+
+    def flaky_build():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient read error")
+        return real_build()
+
+    monkeypatch.setattr(tokenizer, "_build_o200k", flaky_build)
+    with pytest.raises(RuntimeError, match="transient read error"):
+        tokenizer.o200k()
+    enc = tokenizer.o200k()
+    assert attempts == 2
+    assert enc is tokenizer.o200k()
+    assert enc.encode("hello world") == [24912, 2375]

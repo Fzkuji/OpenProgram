@@ -312,6 +312,26 @@ def test_a_cold_fold_reads_the_checkpoint_and_only_the_lines_after_it(tmp_path: 
     assert reopened.read_run_rows() == [[{"n": 1}]]
 
 
+def test_a_copied_conversation_folds_from_its_checkpoint(tmp_path: Path, monkeypatch):
+    """A copy has new file ids and the same bytes: its checkpoint still holds."""
+    import shutil
+
+    monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 10_000)
+    root = tmp_path / "s"
+    log = _filled(root, 200)
+    log.list_history()
+    covered = log._writer_path().stat().st_size
+    copy = tmp_path / "copy"
+    shutil.copytree(root, copy)
+
+    starts = []
+    original = session_log.read_appended
+    monkeypatch.setattr(session_log, "read_appended",
+                        lambda path, start=0, **kw: (starts.append(start), original(path, start, **kw))[1])
+    assert SessionLog(copy).list_history()[0]["output"].startswith("199 ")
+    assert all(start == covered for start in starts)
+
+
 def test_a_checkpoint_of_a_rewritten_log_is_not_used(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(session_log, "CHECKPOINT_MIN_BYTES", 10_000)
     root = tmp_path / "s"

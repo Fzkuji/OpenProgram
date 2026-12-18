@@ -645,6 +645,10 @@ class _FlowCollector:
     terminated: bool = False
 
 
+#: A module imported on first use (host/_platform/lean_imports.py) is an import.
+_ON_USE = "openprogram.host._platform.lean_imports.on_use"
+
+
 class _HTTPVisitor(ast.NodeVisitor):
     def __init__(self, path: str) -> None:
         self.path = path
@@ -718,6 +722,16 @@ class _HTTPVisitor(ast.NodeVisitor):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         self.socket_variables.add(target.id)
+            if (
+                name == _ON_USE
+                and len(node.value.args) == 1
+                and isinstance(node.value.args[0], ast.Constant)
+                and isinstance(node.value.args[0].value, str)
+            ):
+                # ``httpx = on_use("httpx")`` names the module as an import does.
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        self.aliases[target.id] = node.value.args[0].value
         provenance = self._managed_consumers(node.value)
         if (
             isinstance(node.value, ast.Call)

@@ -8,7 +8,9 @@ from openprogram.interfaces.server.rbac import authorize_session_request
 
 
 def register(app):
-    from openprogram.programs.tools.planning.goal import GoalStateUnavailable
+    # The class itself lives with the usage ledger's Goal port: importing it
+    # from the Goal tool would load every Program before the port binds.
+    from openprogram.models.usage.goal_port import GoalStateUnavailable
 
     @app.exception_handler(GoalStateUnavailable)
     async def goal_state_unavailable(_request, _error):
