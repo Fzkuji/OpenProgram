@@ -211,7 +211,7 @@
 <tr><th scope="row">Source map</th><td>浏览器包用隐藏 source map 构建（没有 <code translate="no">sourceMappingURL</code>，浏览器从不请求）。导出后 <code translate="no">apps/web/scripts/runtime/move-source-maps.mjs</code> 把它们从对外提供的 <code translate="no">out/</code> 移到 <code translate="no">out-maps/</code>，附上每个 chunk 的副本（map 约 45 MB，chunk 约 16 MB），保留 30 天。开发版部署把它们复制到 <code translate="no">~/.openprogram-dev/runtime/source-maps/</code>；发布包不带，所以正式版的帧显示压缩后的位置。</td></tr>
 <tr><th scope="row">汇总</th><td>帧按最长的脚本分组，找到 map 时显示为 <em>函数（文件:行）</em>，也按路由分组；延迟按循环所在的最内层产品调用分组；回复按路由和动作分组。每组列出次数、p50、p95、最大值，按总耗时排序。</td></tr>
 <tr><th scope="row">全量回收</th><td>全量回收要走一遍 Worker 持有的所有容器对象：内存里有几个长会话后每次 0.2 到 0.6 秒，而回收器自己的规则在读取会话时每隔几秒就做一次，每次只释放几百个对象。Worker 接管全量回收（<code translate="no">collection_pauses.schedule</code>）：启动时已有的对象用 <code translate="no">gc.freeze</code> 放到一边，年轻代照常回收，全量回收每 5 分钟做一次，选在进程占用不到十分之一个核的时刻（再等 2 分钟仍不空闲就直接做）；中间代回收累计 300 次还没做过全量回收时立即做一次。Python 3.14 起回收器是增量的，不做处理。</td></tr>
-<tr><th scope="row">Windows 定时器</th><td>Windows 上的 Worker 申请 1 ms 的系统定时器（<code translate="no">timeBeginPeriod</code>）。默认定时器是 15.6 ms，Python 线程交接解释器用的 5 ms 等待会被拉长到最多三倍，于是只要有别的线程在计算，循环的每一步都要多等这么久。</td></tr>
+<tr><th scope="row">Windows 定时器</th><td>Windows 上的 Worker 申请 1 ms 的系统定时器（<code translate="no">timeBeginPeriod</code>）。默认定时器是 15.6 ms，Python 线程交接解释器用的 5 ms 等待会被拉长到最多三倍，于是只要有别的线程在计算，循环的每一步都要多等这么久。Worker 自己设的交接间隔是 0.5 ms，Windows 上是 1 ms（<code translate="no">runner.thread_switch_interval</code>）：Windows 只能按整毫秒等待，0.5 ms 实际是等 0 毫秒，这时每个等待的线程都在一个核上空转，并在循环的每一步把解释器抢走。</td></tr>
 <tr><th scope="row">开销</th><td>循环监测任务和它的线程每秒约用 3 ms 处理器时间；一个长帧只占内存里一条记录和一次空闲请求的一部分。</td></tr>
 </tbody>
 </table>

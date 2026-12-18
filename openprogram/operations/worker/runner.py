@@ -450,11 +450,27 @@ def _safe_run_channel(label: str, channel, stop: threading.Event,
 # threads: 68 ms median, 179 ms at p95, against 8 ms and 20 ms at 0.5 ms),
 # for a few percent of the threads' throughput.
 _THREAD_SWITCH_INTERVAL_S = 0.0005
+# Windows waits for the interpreter in whole milliseconds (CPython's
+# ``PyCOND_TIMEDWAIT`` divides the microseconds by 1000), so half a
+# millisecond is a wait of zero: every waiting thread spins on a core and
+# asks for the interpreter at once, and the thread that has it gives it up
+# at its next check, however little it has done. The event loop then loses
+# the interpreter at every step while anything else computes. One
+# millisecond is the shortest wait Windows can make; the fine system timer
+# (``host._platform.timer_resolution``) keeps it from becoming 15.6 ms.
+_THREAD_SWITCH_INTERVAL_WINDOWS_S = 0.001
+
+
+def thread_switch_interval(platform: str | None = None) -> float:
+    """How long a thread keeps the interpreter here before another is let in."""
+    if (platform or sys.platform) == "win32":
+        return _THREAD_SWITCH_INTERVAL_WINDOWS_S
+    return _THREAD_SWITCH_INTERVAL_S
 
 
 def _shorten_thread_switch_interval() -> None:
     try:
-        sys.setswitchinterval(_THREAD_SWITCH_INTERVAL_S)
+        sys.setswitchinterval(thread_switch_interval())
     except (ValueError, OSError):  # never a reason not to start
         pass
 

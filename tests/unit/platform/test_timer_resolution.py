@@ -35,3 +35,12 @@ def test_other_systems_are_left_alone():
     assert timer_resolution.use_fine_timer("darwin", winmm) is False
     assert timer_resolution.use_fine_timer("linux", winmm) is False
     assert winmm.asked == []
+
+
+def test_windows_gets_the_shortest_interpreter_wait_it_can_make():
+    """A wait under a millisecond is a wait of zero on Windows: threads would spin for the interpreter."""
+    from openprogram.operations.worker.runner import thread_switch_interval
+
+    assert thread_switch_interval("win32") == 0.001
+    assert thread_switch_interval("darwin") == thread_switch_interval("linux") == 0.0005
+    assert int(thread_switch_interval("win32") * 1_000_000) // 1000 >= 1
