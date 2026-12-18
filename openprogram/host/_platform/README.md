@@ -15,8 +15,9 @@ command runs in), ``terminal`` (shell invocations, PTYs, bundled tools),
 ``system_sound`` (the computer's sound cut into chunks for an application's recording),
 ``architecture`` (the CPU architecture the interpreter runs as, which
 picks packages), ``front`` (giving the front back to the application the user is in),
-``power`` (holding the system awake during an execution), ``clipboard``
-(copying text) and ``asyncio``.
+``power`` (holding the system awake during an execution),
+``timer_resolution`` (the fine system timer a Windows Worker asks for),
+``clipboard`` (copying text) and ``asyncio``.
 
 ## Files in this directory
 
@@ -44,6 +45,7 @@ picks packages), ``front`` (giving the front back to the application the user is
 - **`stopping.py`** — The process is stopping: long passes end at their next item
 - **`system_sound.py`** — The computer's sound, recorded in the worker and cut into chunks
 - **`terminal.py`** — Platform terminal
+- **`timer_resolution.py`** — Ask Windows for a one-millisecond timer while the Worker runs
 - **`windows_ocr.py`** — Text in an image, read by the OCR engine Windows ships (``Windows.Media.Ocr``)
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

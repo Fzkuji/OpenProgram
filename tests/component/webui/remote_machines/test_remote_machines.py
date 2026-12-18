@@ -196,3 +196,36 @@ def test_pairing_reports_each_route_without_the_link_or_retrying_a_read(monkeypa
     assert len(calls) == 2
     assert all(route in str(caught.value) for route in routes)
     assert "c0de" not in str(caught.value)
+
+
+def test_a_paired_computer_is_named_from_its_name_never_from_part_of_a_number(cfg_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions import machines as actions
+
+    assert actions._computer_name(["192.168.0.105", "openprogram-omen.tail1.ts.net"]) == "openprogram-omen"
+    assert actions._computer_name(["192.168.0.105", "172.20.144.1"]) == "192.168.0.105"
+    assert actions._computer_name(["", "[fe80::1]"]) == "fe80::1"
+
+    monkeypatch.setattr(peer, "redeem", lambda link, own_port=None: {
+        "url": "http://192.168.0.105:18100", "routes": ["https://openprogram-omen.tail1.ts.net"],
+        "token": "opd1.first", "device_id": "a" * 16})
+    saved = actions._connect("http://192.168.0.105:18100/#pair=c0de", "")
+    assert (saved.id, saved.name) == ("openprogram-omen", "openprogram-omen")
+
+
+def test_pairing_again_with_the_same_computer_renews_its_entry(cfg_path, monkeypatch):
+    from openprogram.interfaces.server.websocket_actions import machines as actions
+
+    answers = iter([
+        {"url": "http://192.168.0.105:18100", "routes": ["https://omen.tail1.ts.net"],
+         "token": "opd1.first", "device_id": "a" * 16},
+        # The second link answered at the other address first.
+        {"url": "https://omen.tail1.ts.net", "routes": ["http://192.168.0.105:18100"],
+         "token": "opd1.second", "device_id": "b" * 16},
+    ])
+    monkeypatch.setattr(peer, "redeem", lambda link, own_port=None: next(answers))
+    first = actions._connect("link-1", "Gaming laptop")
+    second = actions._connect("link-2", "")
+
+    assert second.id == first.id and second.name == "Gaming laptop"
+    [only] = [machine for machine in machines.list_machines() if peer.is_paired(machine)]
+    assert peer.credential(only) == (["https://omen.tail1.ts.net", "http://192.168.0.105:18100"], "opd1.second")

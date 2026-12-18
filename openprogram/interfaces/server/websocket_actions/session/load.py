@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from openprogram.state.store.session.conversation_work import (
     _timing_observer as _lane_timing_observer,
+    run_beside_conversation,
     run_for_conversation,
 )
 
@@ -619,7 +620,7 @@ async def _share_read(inflight, key, start) -> None:
 async def _coalesced_context_refresh(_s, session_id, head) -> None:
     """Coalesce duplicate cold context refreshes for the same session and head."""
     key = (id(asyncio.get_running_loop()), str(session_id or ""), head)
-    await _share_read(_context_inflight, key, lambda: run_for_conversation(
+    await _share_read(_context_inflight, key, lambda: run_beside_conversation(
         session_id, _s.refresh_context_stats, session_id,
     ))
 

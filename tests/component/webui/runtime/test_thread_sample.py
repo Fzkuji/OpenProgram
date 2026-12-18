@@ -107,3 +107,42 @@ def test_the_request_file_event_starts_the_sample_without_a_timer(tmp_path, monk
         requests.stop()
         changes.stop_watching()
         changes.unwatch(tmp_path, requests.topic)
+
+
+def _frames(*calls: tuple[str, str]):
+    """A stack of fake frames, outermost first; returns the innermost."""
+    from types import SimpleNamespace
+
+    frame = None
+    for filename, name in calls:
+        frame = SimpleNamespace(f_code=SimpleNamespace(co_filename=filename, co_name=name), f_back=frame)
+    return frame
+
+
+def test_an_installed_runtime_under_the_state_folder_is_not_all_the_products_own():
+    from openprogram.interfaces.server.server_runtime.thread_sample import _own_calls
+
+    base = "/Users/me/.openprogram/runtime"
+    waiting = _frames((f"{base}/bases/py3.12/python/lib/python3.12/threading.py", "_bootstrap"),
+                      (f"{base}/bases/py3.12/python/lib/python3.12/threading.py", "wait"))
+    assert _own_calls(waiting) is None
+
+    parsing = _frames(
+        (f"{base}/bases/py3.12/python/lib/python3.12/threading.py", "run"),
+        (f"{base}/versions/v1/venv/lib/python3.12/site-packages/openprogram/state/store/app_sync.py", "_read"),
+        (f"{base}/bases/py3.12/python/lib/python3.12/json/decoder.py", "decode"),
+        (f"{base}/bases/py3.12/python/lib/python3.12/json/decoder.py", "raw_decode"),
+    )
+    assert _own_calls(parsing) == "app_sync.py:_read > json/decoder.py:raw_decode"
+
+
+def test_windows_paths_are_named_like_any_other():
+    from openprogram.interfaces.server.server_runtime.thread_sample import _own_calls
+
+    base = "C:\\Users\\me\\.openprogram\\runtime"
+    frame = _frames(
+        (f"{base}\\bases\\py3.12\\python\\Lib\\threading.py", "run"),
+        (f"{base}\\versions\\v1\\venv\\Lib\\site-packages\\openprogram\\host\\_platform\\changes.py", "_run_watcher"),
+        (f"{base}\\versions\\v1\\venv\\Lib\\site-packages\\watchfiles\\main.py", "watch"),
+    )
+    assert _own_calls(frame) == "changes.py:_run_watcher > watchfiles/main.py:watch"

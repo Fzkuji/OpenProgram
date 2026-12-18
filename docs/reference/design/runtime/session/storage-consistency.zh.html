@@ -165,6 +165,7 @@
 <tr><th scope="row">HTTP 路由</th><td>没有要 await 的路由写成普通函数，由 FastAPI 放进线程池；要 await 的路由把存储调用放进该会话的通道。</td></tr>
 <tr><th scope="row">执行控制</th><td><code translate="no">submit_execution_control</code>（停止、暂停、继续、单步、引导、回答）在工作线程里读写执行记录，按命令一直以来的顺序逐步进行，命令 id 不变；只有通知执行方、激活和引导的附件在循环上 await。停止一写入命令就送到正在运行的执行方，且只送一次。Agent 驱动的激活在工作线程里读（日志、节点、模型固定）并在那里启动执行线程。</td></tr>
 <tr><th scope="row">大量等待</th><td>一条通道最多占通道共用线程池（<code translate="no">POOL_SIZE</code>，64）的 <code translate="no">LANE_WIDTH</code>（2）个线程，不用循环的默认线程池。超出的请求在循环上按到达顺序等，不占线程，所以一个被占住的会话不会占掉其他会话的线程，别处在 <code translate="no">asyncio.to_thread</code> 里等的工作也挡不住通道。已持有某个会话锁的线程就地执行。</td></tr>
+<tr><th scope="row">上下文统计</th><td>统计一个会话的上下文占用，在长会话里要几秒，而且没有人等着看结果。它走会话的第二条通道（<code translate="no">run_beside_conversation</code>）：首次读取之后的统计和各个上下文接口都在这里。放在会话自己的通道里时，两个统计就把通道占满，打开会话或翻页都得等其中一个结束。</td></tr>
 <tr><th scope="row">函数运行</th><td><code translate="no">POST /api/function/{name}</code>、函数运行的 Retry 和输入的本地命令在工作线程里调用 <code translate="no">run_agent_method_call</code>（会话、运行槽位、执行记录、代码节点）。</td></tr>
 <tr><th scope="row">漏掉的位置</th><td>服务器把自己的循环交给锁（<code translate="no">watch_event_loop</code>；存储层从不导入服务器）。锁在这个循环上被获取时记一条警告，每个调用位置一次，带调用栈（<code translate="no">_note_event_loop_acquisition</code>），据此找到并移走。</td></tr>
 </tbody>

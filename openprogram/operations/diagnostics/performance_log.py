@@ -1,6 +1,6 @@
 """The local performance log: where the App was slow, one JSON line each.
 
-The Worker writes four kinds of record to ``logs/performance.jsonl`` under the
+The Worker writes five kinds of record to ``logs/performance.jsonl`` under the
 profile's state folder, and nothing of it ever reaches the screen:
 
 ``frame``
@@ -9,6 +9,9 @@ profile's state folder, and nothing of it ever reaches the screen:
 ``lag``
     The Worker's event loop woke more than 50 ms late, with the calls the
     loop thread was in while it was late.
+``gc``
+    A garbage collection that stopped every thread for 20 ms or more, with
+    the generation it collected (2: everything the process holds).
 ``http``
     An HTTP reply whose headers left more than 100 ms after the request.
 ``ws``
@@ -36,7 +39,7 @@ LOG_NAME = "performance.jsonl"
 MAX_BYTES = 4 * 1024 * 1024
 BACKUPS = 3
 #: Lines per kind per minute; a kind not listed gets :data:`DEFAULT_PER_MINUTE`.
-PER_MINUTE = {"frame": 60, "lag": 60, "http": 120, "ws": 120, "ws_load": 120}
+PER_MINUTE = {"frame": 60, "lag": 60, "gc": 60, "http": 120, "ws": 120, "ws_load": 120}
 DEFAULT_PER_MINUTE = 60
 #: Lines waiting for the writer; a full queue drops (and counts) the next one.
 QUEUE_SIZE = 1000

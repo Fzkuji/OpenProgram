@@ -1185,6 +1185,11 @@ def create_app(*, owner_auth=None, port: int = 18100):
             asyncio.to_thread(_perf_log.shared),
         )
         lag_watch = loop_lag.watch_running_loop()
+        from openprogram.interfaces.server.server_runtime import collection_pauses
+        collection_watch = collection_pauses.watch()
+        full_collections = collection_pauses.schedule()
+        from openprogram.host._platform.timer_resolution import use_fine_timer
+        use_fine_timer()
         # Requests wait for these, so the log says what a slow start waited on.
         began = time.monotonic()
         await _timed_hook(_capture_loop)
@@ -1379,6 +1384,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     await wsl_listener.stop(_app.state.owner_auth)
             stall_watch.stop()
             lag_watch.stop()
+            collection_watch.stop()
+            if full_collections is not None:
+                full_collections.stop()
             sample_requests.stop()
             with _ws_lock:
                 active_ws = list(_ws_connections)

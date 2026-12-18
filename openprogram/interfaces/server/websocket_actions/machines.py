@@ -168,12 +168,48 @@ def _connect(link: str, name: str):
 
     own_port = getattr(getattr(_s, "_owner_auth_state", None), "port", None)
     paired = redeem(link, own_port=own_port)
-    name = name.strip() or (urlsplit(paired["url"]).hostname or "OpenProgram").split(".", 1)[0]
     connection = {"kind": "openprogram", "url": paired["url"], "token": paired["token"],
                   "device_id": paired["device_id"]}
     if paired["routes"]:
         connection["routes"] = paired["routes"]
+    # Pairing again with a computer already here (its pairing was revoked, or
+    # its link was pasted twice) renews that entry and keeps its id and name.
+    before = _paired_at(machines, [paired["url"], *paired["routes"]])
+    if before is not None:
+        return machines.save_machine({"id": before.id, "name": name.strip() or before.name,
+                                      "connection": connection})
+    name = name.strip() or _computer_name([urlsplit(route).hostname or ""
+                                           for route in (paired["url"], *paired["routes"])])
     return machines.save_machine({"name": name, "connection": connection})
+
+
+def _computer_name(hosts: list[str]) -> str:
+    """A name for a computer from its addresses: the first that is a name, up to its first dot.
+    A numeric address is no name to cut (``192.168.0.105`` is not ``192``), so it stays whole."""
+    import ipaddress
+
+    numeric = ""
+    for host in hosts:
+        host = host.strip().strip("[]")
+        if not host:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return host.split(".", 1)[0]
+        numeric = numeric or host
+    return numeric or "OpenProgram"
+
+
+def _paired_at(machines, routes: list[str]):
+    """The paired computer already saved at one of ``routes``, if any."""
+    from openprogram.host.machines.peer import is_paired, routes_of
+
+    wanted = set(routes_of({"url": routes[0], "routes": routes[1:]}))
+    for machine in machines.list_machines():
+        if is_paired(machine) and wanted.intersection(routes_of(machine.connection.settings)):
+            return machine
+    return None
 
 
 async def handle_connect_openprogram(ws, cmd: dict):

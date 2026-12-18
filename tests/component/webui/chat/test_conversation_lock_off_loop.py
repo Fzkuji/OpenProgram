@@ -747,3 +747,33 @@ def test_a_slot_taken_without_waiting_does_not_wait_for_the_lock(held):
         release.set()
         holder.join()
     assert run_slot.reserve(SID, "room-event", lock_wait=0)
+
+
+def test_counting_a_conversations_context_does_not_hold_up_opening_it():
+    """Two counts fill a lane; the conversation's own lane stays free for a read."""
+    from openprogram.state.store.session.conversation_work import (
+        LANE_WIDTH,
+        run_beside_conversation,
+        run_for_conversation,
+    )
+
+    counting, release = threading.Semaphore(0), threading.Event()
+
+    def count() -> str:
+        counting.release()
+        release.wait(10)
+        return "counted"
+
+    async def scenario() -> tuple[str, float, list[str]]:
+        counts = [asyncio.create_task(run_beside_conversation("conv-1", count)) for _ in range(LANE_WIDTH + 1)]
+        for _ in range(LANE_WIDTH):
+            await asyncio.to_thread(counting.acquire)
+        began = time.monotonic()
+        opened = await asyncio.wait_for(run_for_conversation("conv-1", lambda: "opened"), 2)
+        waited = time.monotonic() - began
+        release.set()
+        return opened, waited, await asyncio.gather(*counts)
+
+    opened, waited, counted = asyncio.run(scenario())
+    assert opened == "opened" and waited < 1.0
+    assert counted == ["counted"] * (LANE_WIDTH + 1)

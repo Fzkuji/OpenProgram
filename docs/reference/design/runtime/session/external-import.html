@@ -99,7 +99,7 @@
 </table>
 
 <h2 id="live">Following the apps as they write</h2>
-<p>Opening a conversation requests a source check without waiting for a scan. Each batch processes up to 12 sources, prioritizing the selected and active conversations. A changed transcript triggers a scoped <code translate="no">external_transcript_changed</code> notification.</p>
+<p>Opening a conversation requests a source check without waiting for a scan. The check compares the source files' stamp and reads the transcript again only when it moved; a conversation opened as it stands costs no read, and one that did move is read at once, without its rest. Each batch processes up to 12 sources, prioritizing the selected and active conversations. A changed transcript triggers a scoped <code translate="no">external_transcript_changed</code> notification.</p>
 <p>On rollback or replacement of a previously imported prefix, the importer writes the new Codex history under fresh node IDs. Only a selection following the imported tip moves. Branches with locally executed turns keep their existing reconciliation rules.</p>
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="Three things wake the loop: file notices, a look every second at files being written, and a full pass every minute. A wake looks only at the conversations whose files changed, reads only the lines appended, folds them onto the conversation, writes the turn here, running while the app still answers, and tells clients what each conversation is doing.">

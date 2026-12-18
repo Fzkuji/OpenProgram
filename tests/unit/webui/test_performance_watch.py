@@ -7,7 +7,10 @@ per minute, rotate at a size, and are never written by the caller's thread.
 from __future__ import annotations
 
 import json
+import os
 import threading
+
+import pytest
 
 from openprogram.interfaces.server.routes import performance_frames
 from openprogram.interfaces.server.server_runtime import loop_lag, slow_replies
@@ -181,3 +184,139 @@ def test_frames_keep_bounded_fields_only():
     assert performance_frames.frame_fields({"ms": "x"}) is None
     assert performance_frames.frame_fields({"ms": float("nan")}) is None
     assert performance_frames.frame_fields("junk") is None
+
+
+def test_a_long_collection_is_logged_and_a_short_one_is_not():
+    from openprogram.interfaces.server.server_runtime.collection_pauses import PauseLog
+
+    now = [0.0]
+    lines: list[tuple[str, dict]] = []
+    log = PauseLog(lambda kind, **fields: lines.append((kind, fields)), clock=lambda: now[0])
+
+    log("start", {"generation": 0})
+    now[0] += 0.004
+    log("stop", {"generation": 0, "collected": 3})
+    log("start", {"generation": 2})
+    now[0] += 0.3
+    log("stop", {"generation": 2, "collected": 12})
+    log("stop", {"generation": 2, "collected": 0})  # a stop with no start is not a collection
+
+    assert lines == [("gc", {"ms": 300, "generation": 2, "collected": 12})]
+
+
+def test_the_collection_log_listens_to_the_collector_until_stopped():
+    import gc
+
+    from openprogram.interfaces.server.server_runtime import collection_pauses
+
+    lines: list[tuple[str, dict]] = []
+    watch = collection_pauses.watch(lambda kind, **fields: lines.append((kind, fields)))
+    try:
+        assert watch in gc.callbacks
+    finally:
+        watch.stop()
+    assert watch not in gc.callbacks
+
+
+def _full_collections(**overrides):
+    from openprogram.interfaces.server.server_runtime.collection_pauses import FullCollections
+
+    state = {"now": 0.0, "cpu": 0.0, "pending": 0, "ran": 0}
+
+    def collect():
+        state["ran"] += 1
+        state["pending"] = 0
+
+    collections = FullCollections(
+        collect=collect, pending=lambda: state["pending"], clock=lambda: state["now"],
+        cpu=lambda: state["cpu"], every=300.0, quiet_wait=120.0, quiet_share=0.1, limit=300, **overrides)
+    return collections, state
+
+
+def _pass(state, seconds: float, *, busy: bool) -> None:
+    state["now"] += seconds
+    state["cpu"] += seconds * (0.9 if busy else 0.01)
+
+
+def test_a_full_collection_waits_for_its_time_and_for_a_quiet_moment():
+    collections, state = _full_collections()
+
+    _pass(state, 299.0, busy=False)
+    assert not collections.look()  # not due yet, however quiet
+    _pass(state, 2.0, busy=True)
+    assert not collections.look()  # due, but the process is working
+    _pass(state, 1.0, busy=False)
+    assert collections.look()
+    assert state["ran"] == 1
+    _pass(state, 1.0, busy=False)
+    assert not collections.look()  # the wait starts again
+
+
+def test_a_process_that_never_goes_quiet_still_gets_its_full_collection():
+    collections, state = _full_collections()
+
+    for _ in range(419):
+        _pass(state, 1.0, busy=True)
+        assert not collections.look()
+    _pass(state, 1.0, busy=True)
+    assert collections.look()
+
+
+def test_piled_up_young_collections_call_for_a_full_one_at_once():
+    collections, state = _full_collections()
+
+    _pass(state, 5.0, busy=True)
+    state["pending"] = 299
+    assert not collections.look()
+    state["pending"] = 300
+    assert collections.look()
+    assert state["pending"] == 0
+
+
+def test_scheduling_takes_full_collections_from_the_collector_and_stopping_gives_them_back():
+    import gc
+    import sys
+
+    from openprogram.interfaces.server.server_runtime import collection_pauses
+
+    before = gc.get_threshold()
+    collections = collection_pauses.schedule()
+    try:
+        if sys.version_info >= (3, 14):
+            assert collections is None
+            return
+        assert collections is not None
+        assert gc.get_threshold()[:2] == before[:2]
+        assert gc.get_threshold()[2] > 1_000_000
+    finally:
+        if collections is not None:
+            collections.stop()
+        gc.unfreeze()
+    assert gc.get_threshold() == before
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this system")
+def test_a_forked_child_collects_by_the_collectors_own_rule():
+    import gc
+    import sys
+
+    from openprogram.interfaces.server.server_runtime import collection_pauses
+
+    if sys.version_info >= (3, 14):
+        pytest.skip("the collector is left alone")
+    before = gc.get_threshold()
+    collections = collection_pauses.schedule()
+    try:
+        read_end, write_end = os.pipe()
+        child = os.fork()
+        if child == 0:
+            os.write(write_end, repr(gc.get_threshold()).encode())
+            os._exit(0)
+        os.waitpid(child, 0)
+        assert os.read(read_end, 200).decode() == repr(before)
+        assert gc.get_threshold()[2] > 1_000_000  # the Worker itself keeps its schedule
+    finally:
+        collections.stop()
+        gc.unfreeze()
+        os.close(read_end)
+        os.close(write_end)

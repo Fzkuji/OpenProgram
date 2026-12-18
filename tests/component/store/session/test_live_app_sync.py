@@ -769,6 +769,30 @@ def test_a_conversation_read_lately_rests_unless_its_turn_ends(tmp_path, store) 
     assert "done" in _reply(store, session_id)["content"]
 
 
+def test_opening_a_conversation_reads_it_again_only_when_its_files_moved(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import live
+
+    app, _other, follower = _two(tmp_path, store)
+    key = ("claude-code", "cli-1")
+    [opened] = [entry["session_id"] for name, entry in live.known(tmp_path / "ledger").items()
+                if name == "claude-code:cli-1"]
+    read = []
+    sync = live.app_sync.sync
+    monkeypatch.setattr(live.app_sync, "sync", lambda **kw: read.extend(
+        (item.agent, item.id) for item in kw["found"]) or sync(**kw))
+
+    # Opened as it stands: nothing of it is read again.
+    assert follower.wake(paths=[], refresh=[opened])[0] is False
+    assert read == []
+
+    # It grew and was read lately: opening it does not wait for its rest to end.
+    _write(app.transcript, _turn(1, "a0"), "a")
+    follower._rests[key] = time.monotonic() + 60
+    assert follower.wake(paths=[], refresh=[opened])[0] is True
+    assert read == [key]
+    assert _reply(store, opened)["content"] == "answer 1"
+
+
 def test_only_a_conversation_dear_to_read_twice_in_a_row_rests(tmp_path, store, monkeypatch) -> None:
     from openprogram.state.store.session.external_import import live
 

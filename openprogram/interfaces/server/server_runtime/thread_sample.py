@@ -42,16 +42,29 @@ _IDLE_CALLS = frozenset({
 
 
 def _own_calls(frame) -> str | None:
-    """The product's calls on one thread's stack: where it started and where it is."""
+    """The product's calls on one thread's stack: where it started and where it is.
+
+    A file is the product's by its package path, not by ``openprogram``
+    anywhere in its name: an installed runtime lives under ``.openprogram``,
+    Python's own library included. When the thread is inside a library call
+    (parsing JSON, a file read), that innermost call is named last."""
+    from openprogram.interfaces.server.server_runtime.loop_lag import _short
+
     calls = []
+    innermost = None
     while frame is not None:
         code = frame.f_code
-        if "openprogram" in code.co_filename:
-            calls.append(f"{code.co_filename.rsplit('/', 1)[-1]}:{code.co_name}")
+        name = _short(code.co_filename)
+        if name.startswith("openprogram/"):
+            calls.append(f"{name.rsplit('/', 1)[-1]}:{code.co_name}")
+        elif not calls and innermost is None:
+            innermost = f"{name}:{code.co_name}"
         frame = frame.f_back
     if not calls:
         return None
     calls.reverse()
+    if innermost is not None:
+        calls.append(innermost)
     if len(calls) <= _OUTER_CALLS + _INNER_CALLS:
         return " > ".join(calls)
     return " > ".join([*calls[:_OUTER_CALLS], "…", *calls[-_INNER_CALLS:]])

@@ -15,6 +15,11 @@ thread) for its turn in that lane, so a held conversation keeps at most
 that many threads and the others keep the rest. A lane admits its
 requests in the order they arrived.
 
+Counting what a conversation's context holds takes seconds in a long one
+and nothing waits to see it, so it runs in a second lane of that
+conversation (:func:`run_beside_conversation`) and leaves the first to the
+reads a person waits for.
+
 The lanes of a loop share a pool of their own (:data:`POOL_SIZE`
 threads), not the loop's default one: requests elsewhere that wait in
 ``asyncio.to_thread`` (on a conversation or anything else) can fill the
@@ -334,10 +339,22 @@ async def run_for_conversation(session_id: str | None, fn: Callable[..., T],
         raise
 
 
+async def run_beside_conversation(session_id: str | None, fn: Callable[..., T],
+                                  /, *args: Any, **kwargs: Any) -> T:
+    """``fn(*args, **kwargs)`` in a lane of its own beside ``session_id``'s.
+
+    For work that reads a conversation for seconds and that nothing waits to
+    see: counting what its context holds. In the conversation's own lane two
+    such counts fill it, and opening the conversation or paging through it
+    waits until one ends. This lane is as wide and keeps the same order."""
+    return await run_for_conversation(f"{session_id or ''}\x00beside", fn, *args, **kwargs)
+
+
 __all__ = [
     "IDLE_RECLAIM_SECONDS",
     "LANE_WIDTH",
     "POOL_SIZE",
+    "run_beside_conversation",
     "run_for_conversation",
     "shutdown_all_pools",
     "shutdown_loop_pool",

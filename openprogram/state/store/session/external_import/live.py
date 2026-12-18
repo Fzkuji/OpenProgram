@@ -342,9 +342,11 @@ class Follower:
                 if doing is not None:
                     live[key] = doing
             turned = (key in self._open) != (key in live)
-            wanted_now = turned or key in priority
-            moved = self._due(key, _stamp(item, key in live), at_once or wanted_now)
-            if moved or sweep or wanted_now:
+            # One asked for (it was opened here) is not left to rest, but is read again
+            # only when its files moved: opening a conversation that stands as it was
+            # must not cost a whole read of its transcript.
+            moved = self._due(key, _stamp(item, key in live), at_once or turned or key in priority)
+            if moved or sweep or turned:
                 due[key] = item
             if key in live:
                 self._open[key] = live[key].to_dict()

@@ -20,7 +20,7 @@ from openprogram.interfaces.server.rbac import (
     resolve_project_workspace_id,
 )
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS, authority_has_scope
-from openprogram.state.store.session.conversation_work import run_for_conversation
+from openprogram.state.store.session.conversation_work import run_beside_conversation, run_for_conversation
 
 _log = logging.getLogger(__name__)
 
@@ -268,16 +268,20 @@ def register(app):
                 return True
         return default_db().get_session(session_id) is not None
 
-    async def _conversation_read(session_id: str, fn, *args) -> JSONResponse:
+    async def _conversation_read(session_id: str, fn, *args, counting: bool = False) -> JSONResponse:
         """``fn(*args)`` as the answer of a read of ``session_id``, or 404
         ``session_not_found`` when there is no such conversation: every
-        read below would otherwise describe an empty conversation."""
+        read below would otherwise describe an empty conversation.
+        ``counting``: the read counts what the context holds, which takes
+        seconds in a long conversation, so it runs beside the lane that
+        opening the conversation and paging through it use."""
         def read():
             if not _known_conversation(session_id):
                 return None
             return {"body": fn(*args)}
 
-        found = await run_for_conversation(session_id, read)
+        run = run_beside_conversation if counting else run_for_conversation
+        found = await run(session_id, read)
         if found is None:
             return JSONResponse(content={"error": "session_not_found"}, status_code=404)
         return JSONResponse(content=found["body"])
@@ -288,7 +292,7 @@ def register(app):
         _, auth_err = authorize_session_request(request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
-        return await _conversation_read(session_id, _branches_tokens, session_id)
+        return await _conversation_read(session_id, _branches_tokens, session_id, counting=True)
 
     def _branches_tokens(session_id: str) -> dict:
         from openprogram.runtime.context.session_database import default_db
@@ -334,7 +338,7 @@ def register(app):
         if auth_err is not None:
             return auth_err
         return await _conversation_read(
-            session_id, _session_tokens, session_id, head_id, model, provider)
+            session_id, _session_tokens, session_id, head_id, model, provider, counting=True)
 
     def _session_tokens(session_id: str, head_id: str | None, model: str | None,
                         provider: str | None) -> dict:
@@ -379,7 +383,7 @@ def register(app):
         _, auth_err = authorize_session_request(request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
-        return await _conversation_read(session_id, _context_range, session_id, head_id)
+        return await _conversation_read(session_id, _context_range, session_id, head_id, counting=True)
 
     def _context_range(session_id: str, head_id: str | None) -> dict:
         from openprogram.runtime.context.session_database import default_db
@@ -469,7 +473,7 @@ def register(app):
         _, auth_err = authorize_session_request(request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
-        return await _conversation_read(session_id, _session_context, session_id, head_id)
+        return await _conversation_read(session_id, _session_context, session_id, head_id, counting=True)
 
     def _session_context(session_id: str, head_id: str | None) -> dict:
         from openprogram.runtime.context.token_accounting import session_stats as _cs
