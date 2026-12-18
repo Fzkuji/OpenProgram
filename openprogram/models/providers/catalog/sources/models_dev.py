@@ -227,16 +227,18 @@ def _start_background_refresh() -> None:
 
 
 #: A refresh wanted while the process is starting waits this long after its
-#: start. The first read of a Worker comes from the first screen of the App,
+#: start; a Worker's is when it took the profile over. The first read of a Worker comes from the first screen of the App,
 #: which is served from the copy on disk; fetching, parsing and rewriting the
 #: catalogue (7 MB, 0.3 s of the interpreter) beside it only slows that screen.
 _QUIET_START_SECONDS = 20.0
-_process_started = time.monotonic()
+_process_started = time.time()
 _exiting = threading.Event()
 
 
 def _refresh_after_start() -> None:
-    wait = _QUIET_START_SECONDS - (time.monotonic() - _process_started)
+    from openprogram.host.worker.lock import claimed_at
+
+    wait = _QUIET_START_SECONDS - (time.time() - (claimed_at() or _process_started))
     # A process that ends first (a command) leaves the refresh to the Worker.
     if wait > 0 and _exiting.wait(wait):
         return

@@ -34,7 +34,7 @@
 <tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td><code translate="no">turn.start</code></td><td><code translate="no">turn.end</code> 或 <code translate="no">turn.failed</code></td><td>根</td></tr>
 <tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td><code translate="no">model.response_started</code>；由用量钩子改名并填值</td><td><code translate="no">model.response_completed</code></td><td>事件 <code translate="no">turn</code> 元数据里的轮次，否则是该会话正在进行的轮次</td></tr>
 <tr><th scope="row"><code translate="no">chat &lt;model&gt;</code>，loop 之外</th><td colspan="2">一个调用类型不属于 loop 的用量事件（标题、压缩、记忆、工具里调用的模型）</td><td>该会话正在进行的轮次，否则为根</td></tr>
-<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code></td><td><code translate="no">tool.after</code></td><td>轮次</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code>；提前开始的读操作取 <code translate="no">ran_early</code> 里的开始时间</td><td><code translate="no">tool.after</code>；提前开始的读操作取 <code translate="no">ran_early</code> 里的结束时间</td><td>轮次</td></tr>
 </tbody>
 </table>
 <p class="note">事件时间戳就是 span 时间，所以 span 量的是运行时看到的时长。用量钩子运行在模型请求的上下文里，靠它找到打开的 <code translate="no">chat</code> span：先看当前轮次 ContextVar，再看会话。为此在注册表里新增了 <code translate="no">turn.failed</code>：loop 的出错路径原来没有事件。</p>

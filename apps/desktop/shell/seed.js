@@ -609,7 +609,9 @@ async function adopt({
     }
     fs.mkdirSync(path.join(root, "boot"), { recursive: true });
     fs.rmSync(store.failedMarker(root, manifest.version), { force: true });
-    fs.rmSync(path.join(root, "boot", `${manifest.version}.attempts`), { force: true });
+    for (const record of ["attempts", "serving"]) {
+      fs.rmSync(path.join(root, "boot", `${manifest.version}.${record}`), { force: true });
+    }
     fs.writeFileSync(adoptedMarker(root, manifest.version), `${JSON.stringify({ shell: shellVersion, at: now() })}\n`);
     fs.rmSync(adoptAttemptsFile(root, manifest.version), { force: true });
     store.appendRecoveryLog(root, `moved to ${manifest.version}, the version App ${shellVersion} carries, from ${pointer.version}`);

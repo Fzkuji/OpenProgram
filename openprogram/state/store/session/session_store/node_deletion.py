@@ -222,9 +222,10 @@ class NodeDeletionOperations:
         """Write ``meta`` and rebuild the index from the log."""
         with idx._persist_lock:
             session_log.write_meta(meta)
+            fingerprint = session_log.stat_fingerprint()
             idx.rebuild(
                 session_log.list_history(), meta,
                 shared._node_conv_predecessor, shared._node_caller,
             )
-            session_log.mark_synced()
+            session_log.mark_synced(fingerprint)
 

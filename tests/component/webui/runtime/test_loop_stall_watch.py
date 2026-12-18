@@ -89,3 +89,31 @@ def test_other_threads_are_named_only_while_they_work():
         working.join()
     assert "folder in test_loop_stall_watch.py" in seen
     assert "sleeper" not in seen
+
+
+def test_helpers_asleep_at_one_line_do_not_crowd_out_the_thread_at_work():
+    import threading
+    import time
+
+    done = []
+
+    def doze():
+        while not done:
+            time.sleep(0.2)
+
+    def fold():
+        while not done:
+            pass
+
+    threads = [threading.Thread(target=doze, name=f"asleep-{n}") for n in range(loop_stall._PLACES + 1)]
+    threads.append(threading.Thread(target=fold, name="zz-at-work"))
+    for thread in threads:
+        thread.start()
+    try:
+        seen = loop_stall.busy_threads(-1)
+    finally:
+        done.append(True)
+        for thread in threads:
+            thread.join()
+    assert "zz-at-work in test_loop_stall_watch.py" in seen
+    assert f"asleep-0 and {loop_stall._PLACES} more in test_loop_stall_watch.py" in seen

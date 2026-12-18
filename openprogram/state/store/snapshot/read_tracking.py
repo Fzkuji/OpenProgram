@@ -36,21 +36,30 @@ turns no longer count, two branches never share one, and a compaction
 makes the model read again. Paths are compared as
 ``os.path.normcase(os.path.abspath(p))``; an SSH environment's paths are
 POSIX paths and compared as they are, under their own ``env`` key.
+
+A read that starts before its turn may be thrown away, and then the model has
+not seen the file. Its baselines are held back (:func:`held_back`) and
+recorded when the model is given the result (:func:`record`).
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Iterator, Optional
 
 from openprogram.host._platform import locking
 from openprogram.host._platform.filesystem import replace_file
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,41 @@ def _current_session() -> Optional[str]:
         return shim.session_id if shim is not None else None
     except Exception:
         return None
+
+
+#: What a read that is held back would have put on record.
+Held = list[Callable[[], Any]]
+
+_held: ContextVar[Optional[Held]] = ContextVar("held_back_reads", default=None)
+
+
+@contextmanager
+def held_back(held: Held) -> Iterator[None]:
+    """Collect in ``held`` what the code inside would record as read, and record nothing."""
+    token = _held.set(held)
+    try:
+        yield
+    finally:
+        _held.reset(token)
+
+
+def record(held: Held) -> None:
+    """Put on record what was held back: the model has the result now."""
+    while held:
+        try:
+            held.pop(0)()
+        except Exception:
+            # Bookkeeping: without it a later edit asks for a re-read.
+            _log.debug("read baseline not recorded", exc_info=True)
+
+
+def record_read(remember: Callable[[], Any]) -> Any:
+    """Run ``remember``, which records a file as read, unless reads are held back here."""
+    held = _held.get()
+    if held is None:
+        return remember()
+    held.append(remember)
+    return None
 
 
 LOCAL_ENV = "local"
@@ -306,7 +350,8 @@ def mark_seen(abs_path: str, *, session_id: Optional[str] = None) -> Optional[di
     and after a successful write (the agent just produced this content).
     Inside a turn the record goes on the branch's history (returned);
     outside one only this process remembers it. No-op outside a session,
-    or if the file can't be fingerprinted.
+    or if the file can't be fingerprinted. What counts is the state at this
+    call, also when the record is held back.
     """
     if not abs_path:
         return None
@@ -316,6 +361,10 @@ def mark_seen(abs_path: str, *, session_id: Optional[str] = None) -> Optional[di
     fp = _fingerprint(abs_path)
     if fp is None:
         return None
+    return record_read(partial(_remember, sid, abs_path, fp))
+
+
+def _remember(sid: str, abs_path: str, fp: _Fingerprint) -> Optional[dict]:
     key = path_key(abs_path)
     with _lock:
         bucket = _seen.get(sid)
@@ -395,5 +444,6 @@ def forget_session(session_id: str) -> None:
 __all__ = [
     "mark_seen", "check_fresh", "stale_message", "forget_session",
     "record_baseline", "branch_baseline", "path_key", "LOCAL_ENV",
+    "Held", "held_back", "record", "record_read",
     "FRESH", "UNTRACKED", "NEVER_READ", "STALE",
 ]

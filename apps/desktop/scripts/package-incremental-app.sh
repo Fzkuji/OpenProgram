@@ -57,7 +57,7 @@ trap 'rm -rf "$work_dir" "$repo_root/build" "$repo_root/apps/web/.next" "$repo_r
 cd "$repo_root"
 if has web || has tui || has desktop || has python; then
   stamp "installing Node dependencies"
-  (unset npm_config_workspace npm_config_workspaces; npm ci --ignore-scripts)
+  "$repo_root/scripts/release/install-node-dependencies.sh"
 fi
 
 if has python; then

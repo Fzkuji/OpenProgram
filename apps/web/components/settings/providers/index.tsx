@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react";
 import { LayoutGrid, List, Plus, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Turning } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
@@ -22,7 +23,6 @@ import { setProvidersView, useProvidersView, type ProvidersView } from "@/lib/pr
 import type { FixAction } from "@/lib/settings/provider-status.generated";
 import { settingsSend } from "@/lib/settings/settings-request";
 import { revalidateSettings } from "@/lib/prefs/settings-cache";
-import { cn } from "@/lib/utils";
 
 import { SettingsPage } from "../settings-ui";
 import { AddProviderDialog, type AddStart } from "./add/add-provider-dialog";
@@ -178,7 +178,7 @@ export function ProvidersSection({ initialProviderId }: { initialProviderId?: st
       {!empty ? (
         <HoverTip label={text("Read every sign-in and quota again", "重新读取所有登录和额度")}>
           <Button variant="ghost" size="icon-sm" aria-label={text("Refresh", "刷新")} disabled={refreshing} onClick={() => void refresh()}>
-            <RefreshCw className={cn(refreshing && styles.spinning)} />
+            <Turning active={refreshing}><RefreshCw /></Turning>
           </Button>
         </HoverTip>
       ) : null}

@@ -384,7 +384,7 @@ def use_version(root: Path, version: str) -> int:
         {"version": version, "base": str(manifest["base"]), "probation": "", "probation_deadline": ""},
     )
     # The owner chose it: its earlier failures must not send it straight back.
-    for suffix in ("attempts", "desktop-failed"):
+    for suffix in ("attempts", "serving", "desktop-failed"):
         (root / "boot" / f"{version}.{suffix}").unlink(missing_ok=True)
     _record(root, f"moved from {pointer['version']} to {version} (generation {following['generation']})")
     # A service manager may have restarted the old version while it was stopped.

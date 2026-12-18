@@ -10,9 +10,9 @@
 .bar[data-tone="muted"] .fill { background: var(--text-muted); }
 /* No amount: a short segment sweeps across. */
 .bar[data-indeterminate] .fill { width: 32%; animation: sweep 1.4s ease-in-out infinite; }
-@keyframes sweep { from { left: -32%; } to { left: 100%; } }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(312.5%); } }
 @media (prefers-reduced-motion: reduce) {
-  .bar[data-indeterminate] .fill { animation: none; left: 0; width: 100%; opacity: .35; }
+  .bar[data-indeterminate] .fill { animation: none; width: 100%; opacity: .35; }
   .fill { transition: none; }
 }
 

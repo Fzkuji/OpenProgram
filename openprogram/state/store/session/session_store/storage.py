@@ -198,8 +198,8 @@ class StorageOperations:
                 # mid-run load_session answered from stale memory (the
                 # transcript kept showing the previous run until turn
                 # end). Two stat calls detect the foreign write; rebuild
-                # from disk when it happened. Own-process writes call
-                # mark_synced(), so they never trigger a rebuild.
+                # from disk when it happened. The log counts its own writes
+                # as loaded, so they never trigger a rebuild.
                 if (not shared._READING_CACHED_INDEX.get()
                         and self._absorb_foreign_writes(session_log, idx)):
                     shared.report_foreign_change(session_id)

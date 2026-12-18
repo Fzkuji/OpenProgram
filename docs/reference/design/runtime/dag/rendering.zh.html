@@ -148,6 +148,7 @@
 <li>泳道色：<code translate="no">LANE_COLORS</code>，<code translate="no">styles/design/color.css</code> 中的 <code translate="no">--lane-*</code>。任何类型的边都没有固定颜色。</li>
 <li>通往 HEAD 的路使用 HEAD 的颜色（<code translate="no">layout/assign-lanes.ts</code> 的 <code translate="no">_stampPathLanes</code>、<code translate="no">_pathLane</code>），<code translate="no">render/edges.ts</code> 最后绘制它。</li>
 <li>传送带：8px 不透明中性轨道（<code translate="no">.dag-belt</code>）上一条 2px 分支线。珠子在线下朝工作方向移动：链传送带通往运行中节点，调用线传送带在其项下任何内容运行时移动，主干只到该项。<code translate="no">paintBelts</code> 读 <code translate="no">data-to</code>，就地状态更新也会重绘。</li>
+<li>一条传送带的珠子是一整排，比传送带长一颗，裁在传送带范围内，每次移动一颗的距离（<code translate="no">transform</code>）；其他线都不动。</li>
 <li>所有线中心到中心，圆片底色盖住线端。</li>
 </ul>
 
@@ -159,7 +160,7 @@
 <tr><th scope="row">普通</th><td>18% 底色，图标全彩</td></tr>
 <tr><th scope="row">悬停</th><td>30% 底色</td></tr>
 <tr><th scope="row">选中</th><td>实心填充，图标为画布色，放大 8%</td></tr>
-<tr><th scope="row">HEAD</th><td>24% 底色，呼吸光（2.4 s <code translate="no">drop-shadow</code>，<code translate="no">data-head</code>）；减少动态时常亮。不带覆盖标记</td></tr>
+<tr><th scope="row">HEAD</th><td>24% 底色，常亮光晕（<code translate="no">drop-shadow</code>，<code translate="no">data-head</code>）。HEAD 运行时光晕呼吸（2.4 s）：圆片后面各画一次的小光晕和大光晕（<code translate="no">.dag-tile-glow</code>）交替淡入淡出；减少动态时常亮。不带覆盖标记</td></tr>
 <tr><th scope="row">不在下次请求中（<a href="#s8">§8</a>）</th><td>10% 底色，图标 60%</td></tr>
 <tr><th scope="row">运行中</th><td><code translate="no">is-running</code>：图标呼吸，出现 Agent 圆点和气泡</td></tr>
 <tr><th scope="row">错误</th><td><code translate="no">is-error</code>：右上红色 <code translate="no">!</code>，色调不变</td></tr>

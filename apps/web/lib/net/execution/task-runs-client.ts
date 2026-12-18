@@ -1,5 +1,6 @@
 /** A scheduled task's runs, a page at a time, for its Activity page. */
 import type { TaskRunOutcome, TaskRunSummary } from "@/lib/chat/conversation-work";
+import type { ExecutionStatus } from "@/lib/execution/execution-debugger";
 import { jsonFetch } from "../fetch-client";
 
 export type TaskRunFilter = "all" | "unfinished" | "notified";
@@ -16,6 +17,16 @@ export interface TaskRun {
   reason: { en: string; zh: string } | null;
   /** Dollars, its helpers included; null when no price is known. */
   cost: number | null;
+  /** The sub-agents it started and the ones they started, newest first. */
+  helpers?: TaskRunHelper[];
+}
+
+export interface TaskRunHelper {
+  execution_id: string;
+  status: ExecutionStatus;
+  name: string | null;
+  /** Its last message, once it has one. */
+  head_id: string | null;
 }
 
 export interface TaskRunPage extends TaskRunSummary {

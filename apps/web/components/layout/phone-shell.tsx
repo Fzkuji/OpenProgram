@@ -270,10 +270,12 @@ export function PhoneShell({ drawers = true }: { drawers?: boolean }) {
   useVisualViewportVars(phone);
   useCloseOverlaysOnTabChange(phone && drawers);
   useSingleTab(useTouchPhone());
+  const rightOpen = useSessionStore((s) => s.rightDock.open);
   if (!drawers) return null;
   return (
     <div
       className="phone-scrim"
+      data-right-open={rightOpen ? "" : undefined}
       aria-hidden="true"
       onClick={() => {
         sidebarDrawer.close();

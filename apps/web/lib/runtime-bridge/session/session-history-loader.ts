@@ -4,6 +4,7 @@ import { rowsOfTurns } from '@/lib/chat/transcript/turn-rows';
 import { holdsHistoryWindow, registerSessionHistory, useSessionHistory, updateSessionHistory } from '@/lib/chat/history/session-history';
 import { HistoryWindow, type HistoryDirection, type TurnWindow, type WireTurn } from '@/lib/chat/history/history-window';
 import { captureHistoryAnchor, captureAreaRestoreState, historyAreaStillOwned, isFollowLocked, restoreAreaWindow } from '@/lib/chat/history/history-viewport';
+import { editingIn } from '@/lib/chat/history/rows-in-use';
 import { noteTakeLatest } from '@/lib/chat/history/chat-scroll';
 import { clearHeights, retainRowHeights } from '@/lib/chat/history/message-window';
 import { useSessionStore, type ChatMsg } from '@/lib/session-store';
@@ -247,33 +248,82 @@ async function loadTurnPage(
     return false;
   }
   const captures = restoreCaptures(id);
-  const previous = windows.get(id);
-  const known = new Set(previous?.rowIds ?? []);
-  const historyWindow = previous ?? new HistoryWindow();
+  const historyWindow = windows.get(id) ?? new HistoryWindow();
+  const known = new Set(historyWindow.rowIds);
   if (!historyWindow.addTurns(page.turns, page.window, direction, direction === 'around' ? around : captures[0]?.anchor?.id)) {
     updateSessionHistory(id, expected.generation, {loading:false});
     return false;
   }
   windows.delete(id); windows.set(id, historyWindow);
   flushTextFrames();
-  const current = storeRows(id);
-  const incoming = new Map(rowsOfTurns(page.turns).map(row => [row.id, row]));
-  const currentById = new Map(current.map(row => [row.id, row]));
-  const selected = new Set(historyWindow.rowIds);
-  const shown = historyWindow.rowIds.flatMap(rowId => {
-    const row = incoming.get(rowId) ?? currentById.get(rowId);
-    return row ? [row] : [];
-  });
-  const live = current.filter(row => !selected.has(row.id) && (!known.has(row.id) || isLive(row.status))).slice(-50);
-  const merged = [...shown, ...live];
-  const { revision: pageRevision, ...history } = historyWindow.history!;
-  // Only a full window replacement moves the view's cursor.
-  const cursor = direction === 'around' || direction === 'latest' ? { revision: pageRevision } : {};
-  flushSync(() => {
-    applyReadToView(id, merged, direction === 'around' || direction === 'latest');
-    updateSessionHistory(id, expected.generation, {...history, ...cursor, loading:false, error:false});
-  });
-  restoreViewports(id, direction, around, captures, new Set(merged.map(row => row.id)));
+  showWindow(id, expected.generation, { historyWindow, known, captures, direction, around, incoming: rowsOfTurns(page.turns) });
   trimHistoryWindows(id);
   return true;
+}
+
+/** The view's rows after its window changed: the window's own, and the rows
+ *  beside them it does not name, each on the side it was on. Those are rows
+ *  it never named (a send not answered yet) and running ones whose turn it
+ *  let go; a running row it let go leaves once it has finished. */
+function rowsOfWindow(id: string, historyWindow: HistoryWindow, known: ReadonlySet<string>, incoming: ChatMsg[]): ChatMsg[] {
+  const current = storeRows(id);
+  const byId = new Map([...current, ...incoming].map(row => [row.id, row]));
+  const named = historyWindow.rowIds;
+  const inWindow = new Set(named);
+  const leftBefore = (row: ChatMsg) => known.has(row.id) || historyWindow.outlived.has(row.id);
+  const first = current.findIndex(row => inWindow.has(row.id));
+  const beside = current
+    .map((row, at) => ({ row, before: at < first }))
+    .filter(({ row }) => !inWindow.has(row.id) && (isLive(row.status) || !leftBefore(row)))
+    .slice(-50);
+  historyWindow.outlived = new Set(beside.filter(({ row }) => leftBefore(row)).map(({ row }) => row.id));
+  return [
+    ...beside.filter(({ before }) => before).map(({ row }) => row),
+    ...named.flatMap(rowId => byId.get(rowId) ?? []),
+    ...beside.filter(({ before }) => !before).map(({ row }) => row),
+  ];
+}
+
+/** Draw a window that gained or lost pages in one commit, and put each
+ *  viewport back on the row it was on. */
+function showWindow(id: string, generation: number, change: {
+  historyWindow: HistoryWindow; known: ReadonlySet<string>; captures: ReturnType<typeof captureAreaRestoreState>[];
+  direction: HistoryDirection; around?: string; incoming?: ChatMsg[];
+}): void {
+  const { historyWindow, direction } = change;
+  const rows = rowsOfWindow(id, historyWindow, change.known, change.incoming ?? []);
+  const whole = direction === 'around' || direction === 'latest';
+  const { revision, ...history } = historyWindow.history ?? { head_id: null, before: null };
+  // Only a full window replacement moves the view's cursor.
+  const cursor = whole ? { revision } : {};
+  flushSync(() => {
+    applyReadToView(id, rows, whole);
+    updateSessionHistory(id, generation, {...history, ...cursor, loading:false, error:false});
+  });
+  restoreViewports(id, direction, change.around, change.captures, new Set(rows.map(row => row.id)));
+}
+
+const trimming = new Set<string>();
+
+/** Turns that arrive live fill the window as turns that are read do, and it
+ *  gives up the same pages (HistoryWindow.evict). It does so in a task of
+ *  its own, when the update that filled it is drawn: the view then stands
+ *  where the reader or the following left it, and what goes is off screen. */
+export function trimGrownWindow(id: string): void {
+  if (!windows.get(id)?.isOver || trimming.has(id)) return;
+  trimming.add(id);
+  setTimeout(() => {
+    trimming.delete(id);
+    const historyWindow = windows.get(id);
+    const page = useSessionHistory.getState().pages[id];
+    // A page being read lands in this window and trims it.
+    if (!historyWindow?.isOver || !page || page.loading) return;
+    flushTextFrames();
+    const captures = restoreCaptures(id);
+    // What the reader is writing in an old message would go with its row.
+    if (captures.some(({ area }) => editingIn(area))) return;
+    const known = new Set(historyWindow.rowIds);
+    historyWindow.evict('newer', captures.flatMap(cap => cap.anchor ? [cap.anchor.id] : []));
+    showWindow(id, page.generation, { historyWindow, known, captures, direction: 'newer' });
+  }, 0);
 }

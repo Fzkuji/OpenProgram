@@ -6,65 +6,124 @@
  * The chunks concatenate back to the source. A boundary is a blank line
  * followed by a line that starts a new top-level block on its own: not
  * indented (list or code continuation), not a further item of a list (one
- * list must stay one list), and not inside a code fence or a display formula. Sources whose
- * rendering joins distant parts (link reference or footnote definitions,
- * raw HTML blocks) stay whole. A completed reply renders the whole text, so
- * this only shapes what is drawn while the reply streams.
+ * list must stay one list), and not inside a code fence or a display
+ * formula. What joins distant parts of a text ends the splitting there: raw
+ * HTML and a footnote reach only what follows them, and a link definition
+ * also the earlier chunks that use its label, which it joins again. So the
+ * chunks drawn one after another are what the whole text draws, and a reply
+ * that is finished keeps them as they are.
  */
 
 export const JOINED_SOURCE = /^ {0,3}\[[^\]\n]*\]:|\[\^|^ {0,3}</m;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)/;
 const LIST_ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+const LINK_DEFINITION = /^ {0,3}(\[[^\]\n]+\]):/;
+/** A line that starts raw HTML. `<https://…>` is a link. */
+const HTML = /^ {0,3}<(?:[/!?]|[a-z][a-z0-9-]*(?:[\s/>]|$))/i;
+const CODE_SPAN = /(`+)(?!`)[^\n]*?[^`]\1(?!`)/g;
 
-/** Whether a display formula (`$$…$$`, `\[…\]`, `\(…\)`) is still open at
- *  the end of `text`, pairing delimiters in order the way the renderer does. */
-export function formulaOpen(text: string): boolean {
-  if ((text.match(/\$\$/g)?.length ?? 0) % 2) return true;
-  for (const [open, close] of [["\\[", "\\]"], ["\\(", "\\)"]] as const) {
-    let from = 0;
-    for (;;) {
-      const start = text.indexOf(open, from);
-      if (start < 0) break;
-      const end = text.indexOf(close, start + open.length);
-      if (end < 0) return true;
-      from = end + close.length;
-    }
+/** Display formulas (`$$…$$`, `\[…\]`, `\(…\)`) still open after the text
+ *  read so far, pairing delimiters in order the way the renderer does. */
+interface OpenFormulas { dollars: boolean; bracket: boolean; paren: boolean }
+
+const NO_FORMULAS: OpenFormulas = { dollars: false, bracket: false, paren: false };
+
+function pairOpen(text: string, open: boolean, starts: string, ends: string): boolean {
+  for (let from = 0; ;) {
+    const at = text.indexOf(open ? ends : starts, from);
+    if (at < 0) return open;
+    open = !open;
+    from = at + 2;
   }
-  return false;
 }
 
-export function splitMarkdownBlocks(src: string): string[] {
-  if (!src || JOINED_SOURCE.test(src)) return [src];
-  const lines = src.split(/(?<=\n)/);
-  const chunks: string[] = [];
-  let start = 0;
-  let offset = 0;
-  let fence: { char: string; length: number } | null = null;
-  let afterBlank = true;
-  // Whether the last top-level block began as a list item.
-  let inList = false;
-  for (const line of lines) {
-    const blank = !line.trim();
-    const head = !fence && afterBlank && !blank && !/^\s/.test(line);
-    if (
-      head && offset > start && !(inList && LIST_ITEM.test(line))
-      && !formulaOpen(src.slice(start, offset))
-    ) {
-      chunks.push(src.slice(start, offset));
-      start = offset;
-    }
-    if (head) inList = LIST_ITEM.test(line);
-    const marker = FENCE.exec(line)?.[1];
-    if (fence) {
-      if (marker && marker[0] === fence.char && marker.length >= fence.length && !line.slice(line.indexOf(marker) + marker.length).trim()) {
-        fence = null;
-      }
-    } else if (marker) {
-      fence = { char: marker[0], length: marker.length };
-    }
-    afterBlank = blank;
-    offset += line.length;
+function formulasAfter(text: string, before: OpenFormulas): OpenFormulas {
+  return {
+    dollars: pairOpen(text, before.dollars, "$$", "$$"),
+    bracket: pairOpen(text, before.bracket, "\\[", "\\]"),
+    paren: pairOpen(text, before.paren, "\\(", "\\)"),
+  };
+}
+
+const isOpen = (formulas: OpenFormulas) => formulas.dollars || formulas.bracket || formulas.paren;
+
+export function formulaOpen(text: string): boolean {
+  return isOpen(formulasAfter(text, NO_FORMULAS));
+}
+
+/** What the lines read so far leave open. */
+interface Scan {
+  /** Where each chunk starts. The last chunk is the open one. */
+  starts: number[];
+  fence: { char: string; length: number } | null;
+  afterBlank: boolean;
+  /** Whether the last top-level block is, or ends in, a list. */
+  inList: boolean;
+  /** Formulas the open chunk has not closed. */
+  formulas: OpenFormulas;
+  /** Something before joins all that follows: no more chunks. */
+  joined: boolean;
+}
+
+/** Read one line, which starts at `at`. */
+function readLine(scan: Scan, src: string, line: string, at: number): void {
+  const blank = !line.trim();
+  const [, marker, rest = ""] = FENCE.exec(line) ?? [];
+  if (scan.fence) {
+    if (marker && marker[0] === scan.fence.char && marker.length >= scan.fence.length && !rest.trim()) scan.fence = null;
+    scan.afterBlank = blank;
+    return;
   }
-  chunks.push(src.slice(start));
-  return chunks;
+  const { starts } = scan;
+  const head = scan.afterBlank && !blank && !/^\s/.test(line);
+  if (head && at > starts[starts.length - 1] && !scan.joined
+    && !(scan.inList && LIST_ITEM.test(line)) && !isOpen(scan.formulas)) {
+    starts.push(at);
+    scan.formulas = NO_FORMULAS;
+  }
+  // An item right under a heading or a sentence starts a list too.
+  if (head || LIST_ITEM.test(line)) scan.inList = LIST_ITEM.test(line);
+  scan.afterBlank = blank;
+  // "```x```" on one line is a code span.
+  if (marker && !(marker[0] === "`" && rest.includes("`"))) {
+    scan.fence = { char: marker[0], length: marker.length };
+    return;
+  }
+  if (line.includes("$$") || line.includes("\\")) scan.formulas = formulasAfter(line.replace(CODE_SPAN, ""), scan.formulas);
+  const label = LINK_DEFINITION.exec(line)?.[1];
+  if (label) {
+    const used = starts.findIndex((start, chunk) =>
+      src.slice(start, starts[chunk + 1] ?? at).toLowerCase().includes(label.toLowerCase()));
+    if (used >= 0) starts.length = used + 1;
+  }
+  scan.joined ||= !!label || HTML.test(line) || line.includes("[^");
+}
+
+/** The chunks of one text while it grows. Whole lines are read once; only
+ *  the last, unfinished one is read again as it grows, so a delta costs the
+ *  same at any length. A text that did not just grow is read from the start. */
+export class MarkdownChunks {
+  private src = "";
+  /** Where the first line not read for good starts. */
+  private read = 0;
+  private scan: Scan = { starts: [0], fence: null, afterBlank: true, inList: false, formulas: NO_FORMULAS, joined: false };
+
+  /** Where each chunk of `src` starts, and whether the chunks before the
+   *  open one may have changed (`src` does not extend the text before). */
+  of(src: string): { starts: readonly number[]; grew: boolean } {
+    const grew = src.startsWith(this.src);
+    if (!grew) {
+      this.read = 0;
+      this.scan = { starts: [0], fence: null, afterBlank: true, inList: false, formulas: NO_FORMULAS, joined: false };
+    }
+    this.src = src;
+    for (let end = src.indexOf("\n", this.read); end >= 0; end = src.indexOf("\n", this.read)) {
+      readLine(this.scan, src, src.slice(this.read, end + 1), this.read);
+      this.read = end + 1;
+    }
+    if (this.read === src.length) return { starts: this.scan.starts, grew };
+    const last = { ...this.scan, starts: [...this.scan.starts] };
+    readLine(last, src, src.slice(this.read), this.read);
+    return { starts: last.starts, grew };
+  }
 }

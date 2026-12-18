@@ -93,6 +93,9 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
         haptic("medium");
         pressed.current = message;
         message.setAttribute("data-phone-pressed", "");
+        // The other messages step back (phone-app.css). Marked here, on the
+        // page that holds them, so no rule has to look for the pressed one.
+        root.current?.setAttribute("data-phone-pressing", "");
         setActions(found);
       }, HOLD_MS);
     };
@@ -126,6 +129,7 @@ export function PhoneMessageMenu({ root, children }: { root: RefObject<HTMLEleme
 
   const close = () => {
     pressed.current?.removeAttribute("data-phone-pressed");
+    root.current?.removeAttribute("data-phone-pressing");
     pressed.current = null;
     setActions(null);
   };

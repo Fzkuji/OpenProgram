@@ -161,7 +161,7 @@
   identity/                             macOS helper; Windows and Linux launcher
   bin/                                  stable command launchers
   bootstrap/restore_version.py, versions.py    stdlib only
-  boot/&lt;id&gt;.attempts .migrating .desktop-failed .desktop-ready
+  boot/&lt;id&gt;.attempts .serving .migrating .desktop-failed .desktop-ready
   shell.json, shell-relaunch            open shell; relaunch request
   trials/&lt;update&gt;/                      temporary data, logs, sandbox profile
   unapplied/&lt;stamp&gt;/                    captured direct edits
@@ -213,7 +213,7 @@ writer=controller</pre>
 </ol>
 <dl class="pairs">
 <dt>实现</dt><dd><code translate="no">versions/pointer.py</code>、shell 的 JavaScript、launcher 的 C、<code translate="no">bootstrap/versions.py</code>。不用符号链接，也不用 junction。</dd>
-<dt>切换替换什么</dt><dd>只有这一个文件，且在 worker 停止之后。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 里的文件封存后都不再改写，所以进程或扫描程序仍占用的解释器、DLL 不会挡住切换，只会推迟保留清理。</dd>
+<dt>切换替换什么</dt><dd>只有这一个文件。旧版本的 worker 可能还在运行：它一直提供自己的文件，直到下一个接手。<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 里的文件封存后都不再改写，所以进程或扫描程序仍占用的解释器、DLL 不会挡住切换，只会推迟保留清理。</dd>
 <dt>写入方</dt><dd>控制器、launcher 守卫、shell 恢复页、<code translate="no">bootstrap/versions.py</code>、安装器</dd>
 <dt>丢失或无法解析</dt><dd>只重建、不重新播种：先用 <code translate="no">current.prev</code>，否则 <code translate="no">rebuild-pointer</code> 选提交可从 <code translate="no">local</code> 到达的最新版本，<code translate="no">writer=bootstrap</code>。</dd>
 <dt>回退冲突</dt><dd>重读；<code translate="no">version</code> 已不是候选即已完成。到期仍失败则写 <code translate="no">pending-rollback</code>，由 launcher 应用。</dd>
@@ -241,6 +241,7 @@ writer=controller</pre>
 <li><code translate="no">compileall --invalidation-mode unchecked-hash</code>，源文件一律记作 <code translate="no">openprogram/…</code>。</li>
 <li>和早先版本<a href="#sharing">共用存储</a>。</li>
 <li><code translate="no">version.json</code>、<code translate="no">files.tsv</code>、<code translate="no">pristine.zip</code>；全部 fsync；改名为 <code translate="no">versions/&lt;id&gt;</code>。</li>
+<li>在将要运行它的电脑上：把 base 的库编译并加载一次（<a href="operations/startup-latency.zh.html#prewarm">新基础层的库</a>），这样切换之后没有 worker 再为此等待。这一步失败不算构建失败。</li>
 </ol>
 
 <h2 id="sharing">共用存储</h2>
@@ -335,12 +336,12 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">quiescing</code> 1</th><td>最多等 10 分钟无任务运行；用 <code translate="no">delivery/restart.py</code> 给运行中的任务做检查点。30 分钟放弃。</td></tr>
 <tr><th scope="row">2</th><td>探测旧版本一次；这次探测检查的 doctor 行和 subsystems 作基准。只有 <code translate="no">/healthz</code> 或身份失败才中止。旧版本最多等五分钟，不像新版本的请求那样 20 秒就截断：它常常正是因为慢才被替换，答得慢也是回滚能回去的版本。</td></tr>
-<tr><th scope="row"><code translate="no">activating</code> 3</th><td>写 <code translate="no">switching</code>，带期限 <code translate="no">enter_maintenance</code>。所有者消息和定时、常驻唤醒存入 <code translate="no">self-updates/held/</code>（<code translate="no">control/held_turns.py</code>）：“Switching versions; this runs as soon as that finishes.” 验收 source 仍被接收。</td></tr>
-<tr><th scope="row">4</th><td>给第 1 步之后开始的任务做检查点。</td></tr>
-<tr><th scope="row">5</th><td>记录 <code translate="no">{update, from, to, generation}</code>；停止 worker，不卸载服务定义。</td></tr>
-<tr><th scope="row">6</th><td>有破坏性 trailer 时：把所有 <code translate="no">*.db</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">run_index.jsonl</code>、<code translate="no">config.json</code> 快照到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>。</td></tr>
-<tr><th scope="row">7</th><td>比较并设置指针：候选、<code translate="no">probation</code>、期限为当前加 600 秒。</td></tr>
-<tr><th scope="row">8</th><td>经 launcher 启动；最多 120 秒等候选身份，迁移推进时 30 分钟。</td></tr>
+<tr><th scope="row"><code translate="no">activating</code> 3</th><td>记录 <code translate="no">{update, from, to, generation}</code>；写 <code translate="no">switching</code>，告诉 App 此时 worker 和指针可能是不同的版本。</td></tr>
+<tr><th scope="row">4</th><td>比较并设置指针：候选、<code translate="no">probation</code>、期限为当前加 600 秒。</td></tr>
+<tr><th scope="row">5</th><td>在运行中的 worker 旁边经 launcher 启动候选，旧 worker 继续服务。候选<a href="operations/startup-latency.zh.html#handover">先导入，再等待</a>该配置的锁；最多 120 秒。</td></tr>
+<tr><th scope="row">6</th><td>带期限 <code translate="no">enter_maintenance</code>。所有者消息和定时、常驻唤醒存入 <code translate="no">self-updates/held/</code>（<code translate="no">control/held_turns.py</code>）：“Switching versions; this runs as soon as that finishes.” 验收 source 仍被接收。给第 1 步之后开始的任务做检查点。</td></tr>
+<tr><th scope="row">7</th><td>停止旧 worker，候选取得锁。候选无法在旧 worker 旁边准备时，在这里先停旧的，再启动候选。</td></tr>
+<tr><th scope="row">8</th><td>最多 120 秒等候选身份，迁移推进时 30 分钟。</td></tr>
 <tr><th scope="row"><code translate="no">verifying</code> 9</th><td>按回归规则 <code translate="no">system_probe</code>；subsystems 和第 2 步比较。</td></tr>
 <tr><th scope="row">10</th><td>对话检查：真实一轮，所有者默认模型，一次读工具，唯一被接收的 job。provider 或网络错误：不确定，不回退。候选自身代码失败：回退。</td></tr>
 <tr><th scope="row">11</th><td>离开维护，删除 <code translate="no">switching</code>；运行保存的对话，恢复任务，告诉所有者。保存的对话运行过或已有回复才删除；失败三次移到 <code translate="no">held/failed/</code>。</td></tr>
@@ -348,13 +349,14 @@ writer=controller</pre>
 <tr><th scope="row">13</th><td>提交，每步幂等：指针移位 good 对并清空观察期；<code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> 和 <code translate="no">refs/openprogram/version/&lt;id&gt;</code>；交付。删除属于保留策略。</td></tr>
 </tbody>
 </table>
+<p>有破坏性 trailer 的版本把第 6、7 步放在第 4 步之前：复制数据和改写数据的版本之间不能有任何东西在运行。worker 停止后，把所有 <code translate="no">*.db</code>、<code translate="no">projects/</code>、<code translate="no">sessions/</code>、<code translate="no">functions/</code>、<code translate="no">memory/</code>、<code translate="no">active/</code>、<code translate="no">revisions.jsonl</code>、<code translate="no">run_index.jsonl</code>、<code translate="no">config.json</code> 复制到 <code translate="no">backups/pre-switch-&lt;update&gt;/</code>，然后移动指针、启动候选。</p>
 <ul>
 <li>探测读 <code translate="no">/api/diagnostics</code>（只报告 worker 持有的状态）和 <code translate="no">/api/doctor</code>（在线程上运行，不占事件循环）。</li>
 <li>Runtime HTTP 的 doctor 行从 <code translate="no">&lt;state&gt;/cache/runtime-http/</code> 读回已安装代码树的清单，按每个源文件的路径、大小和时间作键；只有代码树变了才重新解析。</li>
 <li>回退时如果打开的 shell 运行着候选版本的桌面代码，就请它在恢复的版本上重启。</li>
 </ul>
 <p class="note"><code translate="no">/api/diagnostics</code> 报告 <code translate="no">subsystems</code>：调度器、常驻、每个频道、任务执行器，状态为 running、deferred 或 failed。</p>
-<p>只带来<a href="../distribution/automatic-updates.zh.html#tiers">新页面</a>的版本跳过第 1、3 到 6、8 和 10 到 12 步：什么都不等、不停，移动指针，运行中的 worker 提供新文件，探测一次，然后提交。</p>
+<p>只带来<a href="../distribution/automatic-updates.zh.html#tiers">新页面</a>的版本跳过第 1、3、5 到 8 和 10 到 12 步：什么都不等、不停，移动指针，运行中的 worker 提供新文件，探测一次，然后提交。</p>
 
 <h2 id="rollback">失败</h2>
 <table class="stack">
@@ -365,7 +367,7 @@ writer=controller</pre>
 <tr><th scope="row">任务超限或取消</th><td>什么都没关闭</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">切换前旧版 <code translate="no">/healthz</code> 或身份失败</th><td>未作改变</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">指针移动前控制器死亡</th><td>watchdog 或服务管理器；从阶段恢复，重启旧 worker。否则维护到期失效</td><td>继续</td></tr>
-<tr><th scope="row">指针写入失败</th><td>重启旧版本，离开维护</td><td><code translate="no">aborted</code></td></tr>
+<tr><th scope="row">指针写入失败</th><td>旧 worker 继续运行；为备份停过的则重新启动；离开维护</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">候选启动不了</th><td>指针移回，启动旧版，探测</td><td><code translate="no">rolled_back</code></td></tr>
 <tr><th scope="row">观察期内 2 次异常结束</th><td>launcher 守卫移回指针；下次 worker 启动记录</td><td><code translate="no">rolled_back</code></td></tr>
 <tr><th scope="row">探测、子系统退化、对话检查、pid 变化、shell 握手</th><td>指针移回，启动旧版，探测</td><td><code translate="no">rolled_back</code></td></tr>
@@ -421,7 +423,7 @@ writer=controller</pre>
 <tr><th scope="row">4</th><td>备选是 <code translate="no">last_good</code>，<code translate="no">version == last_good</code> 时是 <code translate="no">previous_good</code>。10 分钟 3 次（观察期 2 次）：比较并设置到备选，<code translate="no">writer=launcher</code>，追加 <code translate="no">recovery.log</code>。</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">versions/&lt;version&gt;</code> 缺失：备选</td></tr>
 <tr><th scope="row">6</th><td>stat <code translate="no">files.tsv</code>，比较 <code translate="no">site-packages/openprogram</code> 和 <code translate="no">desktop/</code> 的目录列表；有差异则捕获</td></tr>
-<tr><th scope="row">7</th><td>向 attempts 文件追加一次启动</td></tr>
+<tr><th scope="row">7</th><td>向 <code translate="no">boot/&lt;id&gt;.attempts</code> 追加一次启动。worker 尝试取锁时收回这一行，所以留下的行是没走到那一步的启动。worker 服务的第一分钟内有 <code translate="no">boot/&lt;id&gt;.serving</code>；下一个 worker 发现它还在，就为它补一行，除非电脑在此之后重新启动过（<code translate="no">versions/store.py</code> 的 <code translate="no">serving_begins</code>）。</td></tr>
 <tr><th scope="row">8</th><td>macOS：<code translate="no">dlopen</code> base 的 libpython，<code translate="no">PyConfig</code> isolated。Windows、Linux：启动 venv Python。</td></tr>
 </tbody>
 </table>
@@ -431,6 +433,7 @@ writer=controller</pre>
 <tr><th scope="row">尝试记录</th><td>worker 每 10 分钟及干净关闭时截断；启动时没抢到 worker 锁会收回自己的条目，所以条目只统计异常结束</td></tr>
 <tr><th scope="row">服务管理器</th><td>launchd、计划任务和 systemd 都调用稳定的启动器路径</td></tr>
 <tr><th scope="row">macOS 登录项</th><td>受管 worker 每次启动都把 <code translate="no">ai.openprogram.worker.plist</code> 改写成指向启动器，环境里不带 base 路径（由 CLI 补当前 base），带 App 的 <code translate="no">OPENPROGRAM_APP_PATH</code>；已加载但没有进程的过期任务会被卸载，不加载新的，launchd 在下次登录时启动 worker。<code translate="no">KeepAlive={SuccessfulExit=false}</code>：崩溃会重启，切换或 shell 发的 <code translate="no">SIGTERM</code> 不会。登录启动时发现 App 的 worker 已在跑就以 0 退出。</td></tr>
+<tr><th scope="row">launchd 下的两个 worker</th><td>一个任务只有一个进程，所以接替者作为第二个任务 <code translate="no">ai.openprogram.worker.successor</code> 运行，定义在 <code translate="no">&lt;state&gt;/worker.successor.plist</code>；下一次替换回到第一个任务。只有第一个在 <code translate="no">LaunchAgents</code> 里，所以登录时只启动一个 worker。停止、卸载和状态都覆盖这两个任务。</td></tr>
 <tr><th scope="row">macOS 辅助程序</th><td><code translate="no">identity/OpenProgram.app</code> 保持同一路径和签名，隐私授权得以保留；它带有 <code translate="no">com.apple.security.cs.disable-library-validation</code></td></tr>
 </tbody>
 </table>

@@ -42,7 +42,7 @@
   flex-direction: column;
   gap: 16px;
 }
-.center-pane-chat:has(> .chat-view-controls > .chat-view-control-btn:nth-of-type(3)) .dag-zoom-column {
+.dag-zoom-column[data-session-menu] {
   top: 128px;
 }
 .dag-zoom-column > .dag-tool-rail { position: static; }

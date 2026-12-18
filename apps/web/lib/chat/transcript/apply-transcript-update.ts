@@ -160,6 +160,13 @@ function applyTurn(turn: Turn, afterTurnId: string | null, rows: Record<string, 
     if (context.windowListsTurn && !context.windowListsTurn(turn.id)) out.addedTurns.push(turn as unknown as WireTurn);
     return;
   }
+  // A turn the window let go while its reply ran: the reply is still drawn,
+  // and takes its own write. The turn is neither new nor placed again.
+  const drawn = wire.filter((row) => rows[row.id]);
+  if (drawn.length) {
+    for (const row of drawn) rows[row.id] = withFrameOnlyFields(row, rows[row.id]);
+    return;
+  }
   if (!context.atLatest) {
     out.turnsPastWindow += 1;
     return;
@@ -171,10 +178,6 @@ function applyTurn(turn: Turn, afterTurnId: string | null, rows: Record<string, 
   if (afterTurnId !== null && !context.holdsTurn(afterTurnId) && !rows[afterTurnId]) return;
   let at = tailInsertAt(order, rows);
   for (const row of wire) {
-    if (rows[row.id]) {
-      rows[row.id] = withFrameOnlyFields(row, rows[row.id]);
-      continue;
-    }
     rows[row.id] = row;
     order.splice(at, 0, row.id);
     at += 1;

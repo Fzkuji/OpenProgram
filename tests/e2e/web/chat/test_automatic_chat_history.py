@@ -34,7 +34,7 @@ class Socket extends EventTarget {
   }
 }
 window.WebSocket=Socket;window.requests=[];
-const rows=(start,end)=>Array.from({length:end-start},(_,i)=>({id:`m${start+i}`,role:'user',content:`Message ${start+i}`,status:'completed'}));
+const rows=(start,end)=>Array.from({length:end-start},(_,i)=>({id:`m${start+i}`,role:'user',rowKind:'user',content:`Message ${start+i}`,status:'completed'}));
 setSocket(new Socket());
 runtimeState.currentSessionId='history';
 runtimeState.conversations.history={id:'history',messages:rows(40,100)};
@@ -49,10 +49,10 @@ const root=createRoot(document.getElementById('messages-mount'));window.renderPa
     subprocess.run(['node', '-e', "require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});", str(ROOT / 'apps/web'), str(bundle), entry], cwd=ROOT, check=True, capture_output=True)
     shell = tmp_path / 'history.html'
     shell.write_text('''<!doctype html><style>
-#chatArea{height:500px;width:800px;overflow:auto;overflow-anchor:none}
+#chatArea{height:500px;width:800px;overflow:auto;overflow-anchor:none}#messages-mount{display:flex;flex-direction:column}
 #chatMessages{padding:24px 0} .message{min-height:120px;box-sizing:border-box}
 .message-header,.message-actions-footer{display:none}
-</style><div id="chatView"><div id="chatArea"><div id="chatMessages"><div id="messages-mount"></div></div></div></div>''')
+</style><div id="chatView"><div id="chatArea" class="chat-area"><div id="chatMessages"><div id="messages-mount"></div></div></div></div>''')
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
@@ -67,7 +67,8 @@ const root=createRoot(document.getElementById('messages-mount'));window.renderPa
             page.wait_for_function('window.requests.length===1')
             # The reader can move while the response is in flight.
             page.evaluate("document.getElementById('chatArea').scrollTop=500")
-            expect(page.locator('[data-msg-slot="m44"] .message')).to_be_attached()
+            expect(page.locator('[data-msg-slot="m40"] .message')).to_be_attached()
+            page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
             before = page.locator('[data-msg-slot="m44"]').evaluate('(e)=>e.getBoundingClientRect().top')
             page.evaluate('window.reply()')
             page.wait_for_function("window.store.getState().messageOrder.history.length===100")

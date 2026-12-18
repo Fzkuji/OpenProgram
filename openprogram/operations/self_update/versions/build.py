@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,8 @@ from openprogram.host.security import http_proxy
 from . import removal, store
 from openprogram.host._platform.runtime_layout import Layout
 from openprogram.host._platform import filesystem
+
+_log = logging.getLogger(__name__)
 
 GIB = 1024 ** 3
 NEW_BASE_BYTES = 2 * GIB
@@ -352,6 +355,15 @@ def _build_base(
     _run(command, environment=environment, cwd=worktree, timeout=BASE_TIMEOUT, what="building the base")
     if not paths.base_python(staging).exists():
         raise BuildError("the base build produced no Python")
+
+
+def _ready_libraries(python: Path, environment: dict[str, str]) -> None:
+    try:
+        _run([str(python), "-I", "-B", "-m", "openprogram.operations.worker.library_readiness"],
+             environment=environment, what="preparing the libraries")
+    except BuildError as exc:
+        # The Worker does what is missing.
+        _log.warning("%s", exc)
 
 
 def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destination: Path) -> None:
@@ -817,4 +829,8 @@ def _build(
     differences = store.changed_files(sealed, base_id)
     if differences:
         raise BuildError(f"the sealed version does not match its seal: {differences[0]}")
+    if parent is not None:
+        # This computer will run it, so its base is made ready now, not by the
+        # Worker after the switch. A build without a parent is packed for others.
+        _ready_libraries(paths.venv_python(sealed / "venv"), environment)
     return BuildResult(version_id, base_id, new_base, rebuild, components, sealed)

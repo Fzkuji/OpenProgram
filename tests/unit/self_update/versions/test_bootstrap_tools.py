@@ -191,11 +191,12 @@ def test_use_forgets_the_failures_of_the_version_chosen(layout, capsys):
     point_at(layout, "v-a")
     layout.boot.mkdir(parents=True, exist_ok=True)
     layout.attempts("v-b").write_text("1\n2\n3\n")
+    layout.serving_since("v-b").write_text("3\n")
     (layout.boot / "v-b.desktop-failed").write_text("{}")
 
     assert versions_tool.main(["--root", str(layout.root), "use", "v-b"]) == 0
 
-    assert not layout.attempts("v-b").exists() and not (layout.boot / "v-b.desktop-failed").exists()
+    assert list(layout.boot.glob("v-b.*")) == []
 
 
 def test_process_alive_on_posix_tells_gone_from_someone_elses(monkeypatch):

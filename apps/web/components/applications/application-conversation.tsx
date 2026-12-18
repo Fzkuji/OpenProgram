@@ -17,6 +17,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Composer } from "@/components/chat/composer";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
+import { subscribeRowText } from "@/lib/session-store/row-text";
 import type { ChatMsg } from "@/lib/session-store/types";
 
 /** Windows that hold a conversation of their own: the right sidebar steps
@@ -101,11 +102,13 @@ export function useConversationFeed(sessionId: string | null, post: (event: stri
       const now = [s.messageOrder[sessionId], s.rowsByView[sessionId], s.overlaysByView?.[sessionId], s.runningTasks[sessionId]];
       if (last && now.every((value, index) => value === last![index])) return;
       last = now;
-      if (!frame) frame = requestAnimationFrame(send);
+      tell();
     };
+    const tell = () => { if (!frame) frame = requestAnimationFrame(send); };
     watch();
     const stop = useSessionStore.subscribe(watch);
-    return () => { stop(); if (frame) cancelAnimationFrame(frame); };
+    const stopText = subscribeRowText(sessionId, null, tell);
+    return () => { stop(); stopText(); if (frame) cancelAnimationFrame(frame); };
   }, [sessionId]);
 }
 

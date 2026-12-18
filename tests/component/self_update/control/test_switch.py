@@ -37,6 +37,7 @@ class Host:
     def __init__(self, layout: Layout) -> None:
         self.layout, self.calls, self.fail, self.tip, self.pid = layout, [], {}, BASE_SHA, 321
         self.changed, self.follows_pointer = Impact("core", ("runtime",)), True
+        self.ready, self.worker = True, 111
 
     def _do(self, name: str):
         self.calls.append(name)
@@ -83,9 +84,23 @@ class Host:
 
     def stop_worker(self):
         self._do("stop_worker")
+        self.worker = None
 
     def start_worker(self):
         self._do("start_worker")
+        self.worker = 222
+
+    def running_worker(self):
+        return self.worker
+
+    def prepare_successor(self):
+        self._do("prepare_successor")
+        return self.ready
+
+    def hand_over(self):
+        self._do("hand_over")
+        self.worker = 222
+        return True
 
     def snapshot_databases(self, update_id):
         self._do("snapshot_databases")
@@ -177,6 +192,11 @@ def _seal(layout: Layout, version: str, **fields) -> None:
     (directory / "version.json").write_text(json.dumps({"id": version, "base": BASE, "components": ["runtime"], **fields}))
 
 
+def _destructive(machine: "Machine") -> None:
+    (machine.layout.version(NEW) / "version.json").write_text(json.dumps(
+        {"id": NEW, "base": BASE, "components": ["runtime"], "destructive_migration": "drop column"}))
+
+
 @pytest.fixture
 def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     from openprogram.state import paths
@@ -210,8 +230,10 @@ def test_a_good_update_goes_through_every_phase_and_commits(machine: Machine) ->
     current = machine.pointer
     assert (current.version, current.last_good, current.previous_good, current.probation) == (NEW, NEW, OLD, "")
     assert machine.detail["candidate_version"] == NEW and machine.detail["turn_check"] == {"outcome": "ok"}
-    assert machine.host.calls.index("stop_worker") < machine.host.calls.index("start_worker")
-    assert "move_local" in machine.host.calls
+    calls = machine.host.calls
+    assert calls.index("prepare_successor") < calls.index("request_checkpoint") < calls.index("hand_over")
+    assert {"stop_worker", "start_worker"}.isdisjoint(calls)
+    assert "move_local" in calls
     machine.assert_nothing_left_closed()
 
 
@@ -219,13 +241,55 @@ def test_admission_closes_only_around_the_pointer_move(machine: Machine) -> None
     seen: dict[str, bool] = {}
     machine.host.fail = {
         "probe_old": lambda: seen.setdefault("before", machine.admission_closed()) and None,
-        "stop_worker": lambda: seen.setdefault("during", machine.admission_closed()) and None,
+        "prepare_successor": lambda: seen.setdefault("preparing", machine.admission_closed()) and None,
+        "hand_over": lambda: seen.setdefault("during", machine.admission_closed()) and None,
         "probation": lambda: seen.setdefault("probation", machine.admission_closed()) and None,
     }
 
     machine.drive()
 
-    assert seen == {"before": False, "during": True, "probation": False}
+    assert seen == {"before": False, "preparing": False, "during": True, "probation": False}
+
+
+def test_the_app_knows_of_the_switch_while_the_pointer_is_ahead_of_the_worker(machine: Machine) -> None:
+    """It restarts a worker whose version the pointer does not name, unless a switch is under way."""
+    seen: list[tuple[str, bool]] = []
+    machine.host.fail["prepare_successor"] = lambda: seen.append(
+        (machine.pointer.version, (machine.layout.root / "switching").exists()))
+
+    machine.drive()
+
+    assert seen == [(NEW, True)]
+    machine.assert_nothing_left_closed()
+
+
+def test_a_version_that_cannot_prepare_beside_the_worker_is_started_after_it(machine: Machine) -> None:
+    machine.host.ready = False
+
+    machine.drive()
+
+    calls = machine.host.calls
+    assert machine.phase is UpdatePhase.SUCCEEDED and "hand_over" not in calls
+    assert calls.index("prepare_successor") < calls.index("stop_worker") < calls.index("start_worker")
+
+
+def test_a_successor_that_does_not_take_over_is_replaced_by_a_start(machine: Machine) -> None:
+    machine.host.hand_over = lambda: False
+
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED
+    assert machine.host.calls.index("stop_worker") < machine.host.calls.index("start_worker")
+
+
+def test_nothing_runs_between_the_backup_and_a_destructive_migration(machine: Machine) -> None:
+    _destructive(machine)
+
+    machine.drive()
+
+    calls = machine.host.calls
+    assert calls.index("stop_worker") < calls.index("snapshot_databases") < calls.index("start_worker")
+    assert "prepare_successor" not in calls
 
 
 def test_local_moved_during_the_trial_rebases_and_builds_again(machine: Machine) -> None:
@@ -243,8 +307,7 @@ def test_local_moved_during_the_trial_rebases_and_builds_again(machine: Machine)
 
 
 def test_a_destructive_migration_is_backed_up_and_named_after_rollback(machine: Machine) -> None:
-    (machine.layout.version(NEW) / "version.json").write_text(json.dumps(
-        {"id": NEW, "base": BASE, "components": ["runtime"], "destructive_migration": "drop column"}))
+    _destructive(machine)
     machine.host.fail["turn_check"] = Failed("the turn failed")
 
     machine.drive()
@@ -279,7 +342,7 @@ def test_a_worker_that_does_not_follow_the_pointer_is_started_on_the_new_version
     machine.drive()
 
     assert machine.phase is UpdatePhase.SUCCEEDED and machine.pointer.version == NEW
-    assert machine.host.calls.index("stop_worker") < machine.host.calls.index("start_worker")
+    assert machine.host.calls.index("prepare_successor") < machine.host.calls.index("hand_over")
     assert "probation" in machine.host.calls
     machine.assert_nothing_left_closed()
 
@@ -289,7 +352,7 @@ def test_a_worker_from_before_this_is_restarted_also_for_new_pages(machine: Mach
 
     machine.drive()
 
-    assert machine.phase is UpdatePhase.SUCCEEDED and "stop_worker" in machine.host.calls
+    assert machine.phase is UpdatePhase.SUCCEEDED and "hand_over" in machine.host.calls
 
 
 def test_pages_that_do_not_serve_go_back(machine: Machine) -> None:
@@ -391,17 +454,46 @@ def test_old_version_failing_its_probe_before_the_switch_aborts(machine: Machine
     assert "stop_worker" not in machine.host.calls
 
 
-def test_controller_dies_before_the_pointer_moves_with_the_worker_up_resumes(machine: Machine) -> None:
-    machine.host.fail["request_checkpoint"] = Died()
+@pytest.mark.parametrize("died_in", ["prepare_successor", "request_checkpoint", "hand_over"])
+def test_controller_dies_before_the_old_worker_is_replaced_and_resumes(machine: Machine, died_in: str) -> None:
+    machine.host.fail[died_in] = Died()
     with pytest.raises(Died):
         machine.drive()
-    assert machine.phase is UpdatePhase.ACTIVATING and machine.pointer.version == OLD
+    assert machine.phase is UpdatePhase.ACTIVATING and machine.pointer.version == NEW
 
     host = machine.resumed_host()
+    host.is_up = lambda record, commit, *, loaded=True: 222 if host.worker == 222 else None
     machine.drive()
 
     assert machine.phase is UpdatePhase.SUCCEEDED
-    assert host.calls.index("stop_worker") < host.calls.index("start_worker")
+    assert host.calls.index("prepare_successor") < host.calls.index("hand_over")
+
+
+def test_a_resumed_controller_waits_for_a_candidate_that_is_still_starting(machine: Machine) -> None:
+    machine.host.fail["is_up"] = Died()
+    with pytest.raises(Died):
+        machine.drive()
+
+    host = machine.resumed_host()
+    host.worker, answers = 222, iter([None, None, 222])
+    host.is_up = lambda record, commit, *, loaded=True: next(answers, 222)
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED
+    assert {"stop_worker", "start_worker", "prepare_successor"}.isdisjoint(host.calls)
+
+
+def test_a_resumed_controller_starts_the_candidate_when_no_worker_runs(machine: Machine) -> None:
+    machine.host.fail["hand_over"] = Died()
+    with pytest.raises(Died):
+        machine.drive()
+
+    host = machine.resumed_host()
+    host.worker = None
+    host.is_up = lambda record, commit, *, loaded=True: host.worker
+    machine.drive()
+
+    assert machine.phase is UpdatePhase.SUCCEEDED and "start_worker" in host.calls
 
 
 def test_maintenance_expires_when_nothing_resumes(machine: Machine) -> None:
@@ -417,6 +509,7 @@ def test_maintenance_expires_when_nothing_resumes(machine: Machine) -> None:
 
 
 def test_controller_dies_after_stopping_the_worker_restarts_the_old_one(machine: Machine) -> None:
+    _destructive(machine)
     machine.host.fail["stop_worker"] = Died()
     with pytest.raises(Died):
         machine.drive()
@@ -429,7 +522,11 @@ def test_controller_dies_after_stopping_the_worker_restarts_the_old_one(machine:
     assert host.calls.index("start_worker") < host.calls.index("request_checkpoint")
 
 
-def test_pointer_write_failure_restarts_the_old_version_and_aborts(machine: Machine, monkeypatch) -> None:
+@pytest.mark.parametrize("destructive", [False, True])
+def test_pointer_write_failure_leaves_the_old_version_running_and_aborts(machine: Machine, monkeypatch, destructive) -> None:
+    if destructive:
+        _destructive(machine)
+
     def refuse(*_args, **_kwargs):
         raise pointers.PointerError("disk full")
 
@@ -438,7 +535,8 @@ def test_pointer_write_failure_restarts_the_old_version_and_aborts(machine: Mach
     machine.drive()
 
     assert machine.phase is UpdatePhase.ABORTED and "could not be moved" in machine.detail["error"]
-    assert machine.pointer.version == OLD and machine.host.calls[-1] == "start_worker"
+    assert machine.pointer.version == OLD and machine.host.worker is not None
+    assert ("stop_worker" in machine.host.calls) is destructive
     machine.assert_nothing_left_closed()
 
 

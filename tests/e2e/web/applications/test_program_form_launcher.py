@@ -124,7 +124,7 @@ def test_sidebar_favorite_claims_new_tab_and_preserves_running_chat(form_launche
     original = page.evaluate("launcher.state()")
     page.get_by_role("button", name="New tab", exact=True).click()
     expect(page.get_by_role("button", name="New chat", exact=True)).to_be_visible()
-    page.get_by_text("weekly_report", exact=True).click()
+    page.get_by_text("Weekly Report", exact=True).click()
     task = page.locator("textarea[name=task]")
     expect(task).to_be_visible()
     state = page.evaluate("launcher.state()")
@@ -147,7 +147,7 @@ def test_favorite_in_session_keeps_current_owner(form_launcher):
 
     page = form_launcher
     original = page.evaluate("launcher.state()")
-    page.get_by_text("weekly_report", exact=True).click()
+    page.get_by_text("Weekly Report", exact=True).click()
     expect(page.locator("textarea[name=task]")).to_be_visible()
     state = page.evaluate("launcher.state()")
     assert state["tabs"] == original["tabs"]
@@ -181,7 +181,7 @@ def test_non_session_launcher_preserves_existing_view(form_launcher):
     page = form_launcher
     page.evaluate("launcher.files()")
     original = page.evaluate("launcher.state()")
-    page.get_by_text("weekly_report", exact=True).click()
+    page.get_by_text("Weekly Report", exact=True).click()
     expect(page.locator("textarea[name=task]")).to_be_visible()
     state = page.evaluate("launcher.state()")
     assert state["tabs"][:-1] == original["tabs"]

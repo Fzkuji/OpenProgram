@@ -56,11 +56,9 @@ export function ImagePreview({
                   "无法显示此图片。文件可能已损坏，或格式不受支持。",
                 )}
               </p>
-              {hideDownload ? (
-                <a href={sourceUrl} download={path.split("/").pop()}>
-                  {text("Download original", "下载原文件")}
-                </a>
-              ) : null}
+              <a href={sourceUrl} download={path.split("/").pop()}>
+                {text("Download original", "下载原文件")}
+              </a>
             </div>
           )}
         </div>

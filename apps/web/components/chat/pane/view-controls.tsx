@@ -34,12 +34,19 @@ import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
 import { SessionActionsMenu } from "@/components/chat/pane/session-actions-menu";
 import { SolarIcon } from "@/components/solar-icons";
 import { useTranslation } from "@/lib/i18n";
-import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { useCenterTabs, type CenterTab } from "@/lib/tabs/center-tabs-store";
 import {
   canvasFullscreen,
   setCanvasFullscreen,
   subscribeCanvasFullscreen,
 } from "@/lib/tabs/canvas/canvas-fullscreen";
+
+/** A draft session has no server-side row yet: nothing to rename, pin,
+ *  link to or delete, so its strip has no `…` menu. The graph's zoom column
+ *  starts below the strip and asks the same (dag-view.tsx). */
+export function hasSessionMenu(tab: CenterTab | undefined): boolean {
+  return tab?.kind === "session" && !!tab.sessionId && !tab.draft;
+}
 
 // Memoized: the shell redraws on every tab and route change, and this takes no part in those.
 export const ViewControls = memo(function ViewControls() {
@@ -59,9 +66,7 @@ export const ViewControls = memo(function ViewControls() {
 
   const dagView = !!tab.dagView;
   const sessionId = tab.sessionId ?? null;
-  // A draft session has no server-side row yet: nothing to rename, pin,
-  // link to or delete. Keep the perspective toggle, drop the menu.
-  const saved = !!sessionId && !tab.draft;
+  const saved = hasSessionMenu(tab);
 
   const toggleLabel = dagView
     ? text(

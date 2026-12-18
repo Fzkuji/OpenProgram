@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {HistoryWindow,HISTORY_WINDOW_PAGES,HISTORY_WINDOW_BYTES} from '../../../lib/chat/history/history-window.ts';
+import {HistoryWindow,HISTORY_WINDOW_PAGES,HISTORY_WINDOW_BYTES,HISTORY_PAGE_TURNS,HISTORY_PAGE_BYTES} from '../../../lib/chat/history/history-window.ts';
 const total=300000;
 const turnsFrom=(start,size=25,text='content')=>{
  const end=Math.min(total,start+size);
@@ -64,4 +64,45 @@ test('a newest page of another branch, or one with nothing older held, does not 
  const other=turnsFrom(total-25);other.turns=other.turns.map(t=>({...t,id:`b${t.id}`}));
  assert.equal(window.renewLatest(other.turns,other.window),false);assert.equal(window.history.start,total-50);
  const all=turnsFrom(total-60,60);assert.equal(window.renewLatest(all.turns,all.window),false);
+});
+const live=(n,text='content')=>({id:`t${n}`,rows:[{id:`t${n}`,content:text}]});
+/** A conversation open at its newest page, then `count` turns arriving one by one. */
+const grown=(count,anchor)=>{
+ const window=new HistoryWindow(),first=turnsFrom(0,10);first.window.total=10;first.window.after=null;place(window,first,'latest');
+ let most=0;
+ for(let n=10;n<10+count;n++){window.noteTurns([live(n)]);if(window.isOver)window.evict('newer',anchor?[anchor]:[]);most=Math.max(most,window.rowIds.length);}
+ return {window,most};
+};
+test('turns that arrive live fill the window to the limit a read fills it to, however many come',()=>{
+ for(const count of [300,3000,30000]){
+  const {window,most}=grown(count);
+  assert.ok(window.pageCount<=HISTORY_WINDOW_PAGES);assert.ok(most<=HISTORY_WINDOW_PAGES*HISTORY_PAGE_TURNS+1,`${most} turns`);
+  assert.equal(window.history.end,10+count);assert.equal(window.history.total,10+count);assert.equal(window.history.after,null);
+  assert.equal(window.history.before,window.rowIds[0]);assert.equal(window.history.start,10+count-window.rowIds.length);
+ }
+});
+test('a reader in history keeps their page; the newest turns go, and come back by their cursor',()=>{
+ const {window}=grown(400,'t3');
+ assert.equal(window.history.start,0);assert.ok(window.holdsTurn('t3'));assert.ok(window.pageCount<=HISTORY_WINDOW_PAGES);
+ assert.equal(window.history.after,`t${window.history.end-1}`);assert.ok(window.history.end<410);
+});
+test('turns past the window only count',()=>{
+ const window=new HistoryWindow();place(window,turnsFrom(100),'around');const held=window.rowIds.length;
+ window.noteTurns([],3);assert.equal(window.history.total,total+3);assert.equal(window.rowIds.length,held);assert.equal(window.history.after,'t124');
+});
+test('what a held reply grows by counts towards the byte limit, and its last write sets its size',()=>{
+ const window=new HistoryWindow();const first=turnsFrom(0,2);first.window.total=2;place(window,first,'latest');
+ const before=window.bytes,item={id:'b',type:'text',text:'x'.repeat(1000)};
+ window.noteSizes([{kind:'item_upsert',turnId:'t1',rowId:'t1',list:'blocks',item,index:0}]);
+ assert.equal(window.bytes,before+JSON.stringify(item).length);
+ window.noteRows([{turnId:'t1',afterRowId:'t1',rowId:'reply'}]);
+ const row={id:'reply',content:'y'.repeat(5000)};
+ window.noteSizes([{kind:'row_upsert',turnId:'t1',afterRowId:'t1',row},{kind:'row_upsert',turnId:'t1',afterRowId:'t1',row}]);
+ assert.equal(window.bytes,before+JSON.stringify(item).length+JSON.stringify(row).length);
+ assert.deepEqual(window.rowIds,['t0','t1','reply']);
+});
+test('live turns of great size start new pages by their bytes',()=>{
+ const window=new HistoryWindow();const first=turnsFrom(0,1);first.window.total=1;place(window,first,'latest');
+ for(let n=1;n<40;n++){window.noteTurns([live(n,'x'.repeat(HISTORY_PAGE_BYTES))]);window.evict('newer');}
+ assert.ok(window.bytes<=HISTORY_WINDOW_BYTES);assert.equal(window.history.end,40);assert.ok(window.rowIds.length<=HISTORY_WINDOW_PAGES+1);
 });

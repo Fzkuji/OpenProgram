@@ -478,3 +478,41 @@ def test_worker_shutdown_blocks_new_invocations_without_user_cancel(monkeypatch)
     run_control.begin_worker_shutdown()
     with pytest.raises(ExecInterrupt, match="worker_stopping"):
         run_control.check_cancelled()
+
+
+def test_the_workers_own_loops_wait_for_the_first_page(monkeypatch):
+    """Started with the first answer, their first passes over every conversation delayed it."""
+    from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.server_runtime import first_page
+    from openprogram.runtime.jobs import notices
+
+    started = threading.Event()
+
+    async def loop(_stop):
+        started.set()
+
+    monkeypatch.setattr(notices, "run_job_notices", loop)
+    monkeypatch.setattr(first_page, "UNOPENED_SECONDS", 60.0)
+    monkeypatch.setattr(first_page, "SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(server, "_recover_execution_control", _async_noop)
+    monkeypatch.setattr("openprogram.extensions.mcp.load_mcp_servers", _async_noop)
+    monkeypatch.setattr("openprogram.extensions.mcp.shutdown_mcp_servers", _async_noop)
+    monkeypatch.setattr("openprogram.extensions.skills.watcher.start_watcher", lambda **_: None)
+    monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
+
+    first_page.reset()
+    try:
+        with TestClient(server.create_app(), base_url="http://127.0.0.1:18100") as client:
+            assert client.get("/healthz").status_code == 200
+            assert not started.wait(1)
+            first_page.mark()
+            assert started.wait(30)
+        # A server stopped while they still wait does not start them.
+        first_page.reset()
+        started.clear()
+        with TestClient(server.create_app(), base_url="http://127.0.0.1:18100"):
+            stopping = time.monotonic()
+        assert time.monotonic() - stopping < 30
+        assert not started.is_set()
+    finally:
+        first_page.reset()

@@ -682,12 +682,17 @@ def _bearer_token(headers: dict[str, list[str]]) -> tuple[bool, str]:
 
 
 def _public_shell(scope) -> bool:
+    """A page of the App or a file it is made of. Neither holds anything of the
+    owner's: the page asks for that once it is open, and says when it isn't
+    signed in. A conversation's link (``/s/<id>``) gets the same page for
+    every id."""
     if scope.get("type") != "http" or scope.get("method") not in {"GET", "HEAD"}:
         return False
     path = str(scope.get("path") or "/")
     route = path.removesuffix(".html").removesuffix(".txt")
     return (
         route in _PUBLIC_FRONTEND_ROUTES
+        or (path.startswith("/s/") and path.count("/") == 2)
         or path in _PUBLIC_STATIC_FILES
         or path.startswith(_PUBLIC_STATIC_PREFIXES)
         or path == "/docs"

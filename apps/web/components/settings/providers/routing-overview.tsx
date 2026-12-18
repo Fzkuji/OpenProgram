@@ -116,6 +116,29 @@ interface Point { x: number; y: number }
 
 interface ModelEntry { provider: string; model: string; lanes: number; live: number }
 
+const DOT_STOPS = 32;
+
+/** The dot riding a live edge, from the lane to the model. It is moved by a
+ *  transform through points taken along the curve: that the compositor runs
+ *  alone, while a CSS motion path restyles the page at every frame. */
+function EdgeDot({ along }: { along: string }) {
+  const dot = useRef<SVGCircleElement>(null);
+  useLayoutEffect(() => {
+    const curve = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    curve.setAttribute("d", along);
+    const length = curve.getTotalLength();
+    const ride = dot.current?.animate(
+      Array.from({ length: DOT_STOPS + 1 }, (_, stop) => {
+        const { x, y } = curve.getPointAtLength((length * stop) / DOT_STOPS);
+        return { transform: `translate(${x}px, ${y}px)` };
+      }),
+      { duration: 1600, iterations: Infinity },
+    );
+    return () => ride?.cancel();
+  }, [along]);
+  return <circle ref={dot} r={3} className={`${styles.edgeDot} motion-reduce:hidden`} />;
+}
+
 export function RoutingOverview({
   providers,
   onSelectProvider,
@@ -355,7 +378,7 @@ export function RoutingOverview({
                     transition={{ duration: 0.6, ease: [0.165, 0.84, 0.44, 1] }}
                   />
                   {edge.live && (
-                    <circle r={3} className={`${styles.edgeDot} motion-reduce:hidden`} style={{ offsetPath: `path("${d}")` }} />
+                    <EdgeDot along={d} />
                   )}
                 </g>
               );

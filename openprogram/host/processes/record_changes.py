@@ -33,8 +33,7 @@ def watch_records(store=None) -> None:
     Registering it again (the exit-notice loop does too) changes nothing."""
     from .store import ProcessStore
 
-    path = (store or ProcessStore()).path
-    changes.watch(path.parent, TOPIC, names={path.name, path.name + "-wal"})
+    changes.watch_database((store or ProcessStore()).path, TOPIC)
 
 
 def follow_supervisors(store, ended=()) -> int:

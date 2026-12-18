@@ -13,7 +13,7 @@
  */
 "use client";
 
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useState } from "react";
 
 import { useConversationAgent } from "@/lib/chat/transcript/use-bot-view";
 import { useSessionStore } from "@/lib/session-store";
@@ -68,6 +68,14 @@ export const WelcomeScreen = memo(function WelcomeScreen() {
     const timer = setTimeout(() => setStopping(false), STOP_MS);
     return () => clearTimeout(timer);
   }, [stopping]);
+  // The area does not scroll under the panel (chat/pane/transcript.css).
+  const shown = visible || stopping;
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const area = document.getElementById("welcome-mount")?.closest(".chat-area");
+    area?.setAttribute("data-welcome", "");
+    return () => area?.removeAttribute("data-welcome");
+  }, [shown]);
 
   // The canvas is absolutely placed in .chat-area, so without the
   // flex-filling .welcome wrapper it takes no room from the messages.

@@ -161,7 +161,7 @@
   identity/                             macOS helper; Windows and Linux launcher
   bin/                                  stable command launchers
   bootstrap/restore_version.py, versions.py    stdlib only
-  boot/&lt;id&gt;.attempts .migrating .desktop-failed .desktop-ready
+  boot/&lt;id&gt;.attempts .serving .migrating .desktop-failed .desktop-ready
   shell.json, shell-relaunch            open shell; relaunch request
   trials/&lt;update&gt;/                      temporary data, logs, sandbox profile
   unapplied/&lt;stamp&gt;/                    captured direct edits
@@ -213,7 +213,7 @@ writer=controller</pre>
 </ol>
 <dl class="pairs">
 <dt>Implementations</dt><dd><code translate="no">versions/pointer.py</code>, JavaScript in the shell, C in the launcher, <code translate="no">bootstrap/versions.py</code>. No symlinks, no junctions.</dd>
-<dt>What a switch replaces</dt><dd>This one file, after the worker has stopped. No file in <code translate="no">versions/</code> or <code translate="no">bases/</code> is rewritten once sealed, so an interpreter or DLL that a process or a scanner still holds is never in the way of a switch; it only delays retention.</dd>
+<dt>What a switch replaces</dt><dd>This one file. The worker of the old version may still run: it serves its own files until the next one takes over. No file in <code translate="no">versions/</code> or <code translate="no">bases/</code> is rewritten once sealed, so an interpreter or DLL that a process or a scanner still holds is never in the way of a switch; it only delays retention.</dd>
 <dt>Writers</dt><dd>Controller, launcher guard, shell recovery page, <code translate="no">bootstrap/versions.py</code>, installer</dd>
 <dt>Missing or unparsable</dt><dd>Rebuilt, never reseeded: from <code translate="no">current.prev</code>, else <code translate="no">rebuild-pointer</code> picks the newest version whose commit is reachable from <code translate="no">local</code>, <code translate="no">writer=bootstrap</code>.</dd>
 <dt>Rollback conflict</dt><dd>Reread; <code translate="no">version</code> no longer the candidate means done. Still failing at the deadline: write <code translate="no">pending-rollback</code>, applied by the launcher.</dd>
@@ -241,6 +241,7 @@ writer=controller</pre>
 <li><code translate="no">compileall --invalidation-mode unchecked-hash</code>, with each source named <code translate="no">openprogram/…</code>.</li>
 <li><a href="#sharing">Share storage</a> with earlier versions.</li>
 <li><code translate="no">version.json</code>, <code translate="no">files.tsv</code>, <code translate="no">pristine.zip</code>; fsync everything; rename to <code translate="no">versions/&lt;id&gt;</code>.</li>
+<li>On the computer that will run it: the base's libraries compiled and loaded once (<a href="operations/startup-latency.html#prewarm">a new base's libraries</a>), so that no worker pays for it after the switch. A failure here does not fail the build.</li>
 </ol>
 
 <h2 id="sharing">Shared storage</h2>
@@ -335,12 +336,12 @@ writer=controller</pre>
 <tbody>
 <tr><th scope="row"><code translate="no">quiescing</code> 1</th><td>Wait up to 10 minutes for no running task; checkpoint what runs with <code translate="no">delivery/restart.py</code>. Give up at 30 minutes.</td></tr>
 <tr><th scope="row">2</th><td>Probe the old version once; the doctor rows that probe checks and the subsystems are the reference. Only <code translate="no">/healthz</code> or identity failing aborts. The old version is waited on for up to five minutes rather than cut off at the 20 seconds a candidate request gets: it is often being replaced for being slow, and a slow answer is still one a rollback can return to.</td></tr>
-<tr><th scope="row"><code translate="no">activating</code> 3</th><td>Write <code translate="no">switching</code>, <code translate="no">enter_maintenance</code> with a deadline. Owner messages and scheduled or always-on wakes go to <code translate="no">self-updates/held/</code> (<code translate="no">control/held_turns.py</code>): “Switching versions; this runs as soon as that finishes.” The verifier source stays admitted.</td></tr>
-<tr><th scope="row">4</th><td>Checkpoint anything started since step 1.</td></tr>
-<tr><th scope="row">5</th><td>Journal <code translate="no">{update, from, to, generation}</code>; stop the worker without unloading its service definition.</td></tr>
-<tr><th scope="row">6</th><td>With a destructive trailer: snapshot every <code translate="no">*.db</code>, <code translate="no">projects/</code>, <code translate="no">sessions/</code>, <code translate="no">functions/</code>, <code translate="no">memory/</code>, <code translate="no">active/</code>, <code translate="no">revisions.jsonl</code>, <code translate="no">run_index.jsonl</code>, <code translate="no">config.json</code> to <code translate="no">backups/pre-switch-&lt;update&gt;/</code>.</td></tr>
-<tr><th scope="row">7</th><td>Compare-and-set the pointer: candidate, <code translate="no">probation</code>, deadline now + 600 s.</td></tr>
-<tr><th scope="row">8</th><td>Start through the launcher; up to 120 s for candidate identity, 30 minutes with migration progress.</td></tr>
+<tr><th scope="row"><code translate="no">activating</code> 3</th><td>Journal <code translate="no">{update, from, to, generation}</code>; write <code translate="no">switching</code>, which tells the App that the worker and the pointer may name different versions.</td></tr>
+<tr><th scope="row">4</th><td>Compare-and-set the pointer: candidate, <code translate="no">probation</code>, deadline now + 600 s.</td></tr>
+<tr><th scope="row">5</th><td>Start the candidate through the launcher beside the running worker, which goes on serving. It <a href="operations/startup-latency.html#handover">imports and waits</a> for the profile's lock; up to 120 s.</td></tr>
+<tr><th scope="row">6</th><td><code translate="no">enter_maintenance</code> with a deadline. Owner messages and scheduled or always-on wakes go to <code translate="no">self-updates/held/</code> (<code translate="no">control/held_turns.py</code>): “Switching versions; this runs as soon as that finishes.” The verifier source stays admitted. Checkpoint anything started since step 1.</td></tr>
+<tr><th scope="row">7</th><td>Stop the old worker; the candidate takes the lock. Where it could not prepare beside the old one, the old one is stopped here and the candidate started after it.</td></tr>
+<tr><th scope="row">8</th><td>Up to 120 s for candidate identity, 30 minutes with migration progress.</td></tr>
 <tr><th scope="row"><code translate="no">verifying</code> 9</th><td><code translate="no">system_probe</code> under the regression rule; subsystems against step 2.</td></tr>
 <tr><th scope="row">10</th><td>Turn check: a real turn, the owner's default model, one read tool call, the single admitted job. Provider or network error: inconclusive, no rollback. The candidate's own code failing: rollback.</td></tr>
 <tr><th scope="row">11</th><td>Leave maintenance, remove <code translate="no">switching</code>; run held turns, resume tasks, tell the owner. A held turn is deleted only after it ran or its reply exists; three failures move it to <code translate="no">held/failed/</code>.</td></tr>
@@ -348,13 +349,14 @@ writer=controller</pre>
 <tr><th scope="row">13</th><td>Commit, each step idempotent: pointer with shifted good pairs and empty probation; <code translate="no">git update-ref refs/heads/local &lt;candidate&gt; &lt;base&gt;</code> and <code translate="no">refs/openprogram/version/&lt;id&gt;</code>; deliver. Deletion belongs to retention.</td></tr>
 </tbody>
 </table>
+<p>A version with a destructive trailer does steps 6 and 7 before step 4: nothing may run between the copy of the data and the version that rewrites it. With the worker stopped, every <code translate="no">*.db</code>, <code translate="no">projects/</code>, <code translate="no">sessions/</code>, <code translate="no">functions/</code>, <code translate="no">memory/</code>, <code translate="no">active/</code>, <code translate="no">revisions.jsonl</code>, <code translate="no">run_index.jsonl</code> and <code translate="no">config.json</code> is copied to <code translate="no">backups/pre-switch-&lt;update&gt;/</code>, then the pointer moves and the candidate starts.</p>
 <ul>
 <li>Probes read <code translate="no">/api/diagnostics</code>, which reports only state the worker holds, and <code translate="no">/api/doctor</code>, which runs on a thread, off the event loop.</li>
 <li>The Runtime HTTP doctor rows read the installed tree's inventory back from <code translate="no">&lt;state&gt;/cache/runtime-http/</code>, keyed by each source's path, size and time; only a changed tree is parsed again.</li>
 <li>A rollback that finds the open shell on the candidate's desktop code asks it to relaunch on the restored version.</li>
 </ul>
 <p class="note"><code translate="no">/api/diagnostics</code> reports <code translate="no">subsystems</code>: scheduler, always-on, each channel, job runner, as running, deferred or failed. </p>
-<p>A version that only brings <a href="../distribution/automatic-updates.html#tiers">new pages</a> skips steps 1, 3 to 6, 8 and 10 to 12: nothing waits or stops, the pointer moves, the running worker serves the new files, one probe checks them, and the update commits.</p>
+<p>A version that only brings <a href="../distribution/automatic-updates.html#tiers">new pages</a> skips steps 1, 3, 5 to 8 and 10 to 12: nothing waits or stops, the pointer moves, the running worker serves the new files, one probe checks them, and the update commits.</p>
 
 <h2 id="rollback">Failures</h2>
 <table class="stack">
@@ -365,7 +367,7 @@ writer=controller</pre>
 <tr><th scope="row">Tasks past the limit, or cancel</th><td>Nothing was closed</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">Old <code translate="no">/healthz</code> or identity fails before the switch</th><td>Nothing changed</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">Controller dies before the pointer moves</th><td>Watchdog or service manager; resumes from the phase, restarts the old worker. Maintenance expires otherwise</td><td>continues</td></tr>
-<tr><th scope="row">Pointer write fails</th><td>Restart old version, leave maintenance</td><td><code translate="no">aborted</code></td></tr>
+<tr><th scope="row">Pointer write fails</th><td>The old worker goes on, or is started again where it was stopped for a backup; leave maintenance</td><td><code translate="no">aborted</code></td></tr>
 <tr><th scope="row">Candidate does not start</th><td>Pointer back, start old, probe</td><td><code translate="no">rolled_back</code></td></tr>
 <tr><th scope="row">2 abnormal ends on probation</th><td>Launcher guard returns the pointer; next worker start records it</td><td><code translate="no">rolled_back</code></td></tr>
 <tr><th scope="row">Probe, subsystem regression, turn check, pid change, shell handshake</th><td>Pointer back, start old, probe</td><td><code translate="no">rolled_back</code></td></tr>
@@ -421,7 +423,7 @@ writer=controller</pre>
 <tr><th scope="row">4</th><td>Fallback is <code translate="no">last_good</code>, or <code translate="no">previous_good</code> when <code translate="no">version == last_good</code>. 3 attempts in 10 minutes (2 on probation): compare-and-set to it, <code translate="no">writer=launcher</code>, append to <code translate="no">recovery.log</code>.</td></tr>
 <tr><th scope="row">5</th><td><code translate="no">versions/&lt;version&gt;</code> missing: fallback</td></tr>
 <tr><th scope="row">6</th><td>Stat <code translate="no">files.tsv</code>, compare listings of <code translate="no">site-packages/openprogram</code> and <code translate="no">desktop/</code>; a difference runs the capture</td></tr>
-<tr><th scope="row">7</th><td>Append a start to the attempts file</td></tr>
+<tr><th scope="row">7</th><td>Append a start to <code translate="no">boot/&lt;id&gt;.attempts</code>. The worker takes the line back once it tries the worker lock, so a line is a start that never got that far. While it serves its first minute <code translate="no">boot/&lt;id&gt;.serving</code> stands; the next worker that finds one adds a line for it, unless the computer has started since (<code translate="no">versions/store.py</code> <code translate="no">serving_begins</code>).</td></tr>
 <tr><th scope="row">8</th><td>macOS: <code translate="no">dlopen</code> the base's libpython, <code translate="no">PyConfig</code> isolated. Windows, Linux: start the venv Python.</td></tr>
 </tbody>
 </table>
@@ -431,6 +433,7 @@ writer=controller</pre>
 <tr><th scope="row">Attempts</th><td>The worker truncates them every 10 minutes and on clean shutdown, and a start losing the worker lock takes its entry back, so entries count abnormal ends only</td></tr>
 <tr><th scope="row">Service managers</th><td>launchd, Scheduled Task and systemd all call the stable launcher path</td></tr>
 <tr><th scope="row">macOS login job</th><td>Each managed worker start rewrites <code translate="no">ai.openprogram.worker.plist</code> for the launcher, with no base path in its environment (the CLI adds the current base) and the App's <code translate="no">OPENPROGRAM_APP_PATH</code>; it unloads a stale job that has no process and loads nothing, so launchd starts the worker at the next login. <code translate="no">KeepAlive={SuccessfulExit=false}</code>: a crash is restarted, a <code translate="no">SIGTERM</code> from a switch or the shell is not. A login start that finds the App's worker running exits 0.</td></tr>
+<tr><th scope="row">Two workers under launchd</th><td>A job is one process, so a successor runs as a second job, <code translate="no">ai.openprogram.worker.successor</code>, from <code translate="no">&lt;state&gt;/worker.successor.plist</code>; the next replacement goes back to the first. Only the first is in <code translate="no">LaunchAgents</code>, so a login starts one worker. Stop, uninstall and status cover both.</td></tr>
 <tr><th scope="row">macOS helper</th><td><code translate="no">identity/OpenProgram.app</code> keeps one path and signature, so privacy grants stay; it carries <code translate="no">com.apple.security.cs.disable-library-validation</code></td></tr>
 </tbody>
 </table>

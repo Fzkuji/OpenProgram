@@ -114,7 +114,9 @@
 <tr><th scope="row"><code translate="no">finish</code>, <code translate="no">report</code></th><td>Attaches what the hooks want the model to know, hides what they hide, and emits <code translate="no">tool.after</code> and <code translate="no">tool.failed</code></td></tr>
 </tbody>
 </table>
-<p class="note">A read may start before its message has ended (<code translate="no">admit_early</code>) when no hook listens, it needs no approval, and no budget would miss it. Every other call waits for its turn.</p>
+<p class="note">A read may start before its message has ended (<code translate="no">admit_early</code>) when no one has to be told first, it needs no approval, and no budget would miss it. Gates have to be told first, and so does every subscriber of <code translate="no">tool.before</code> that does not say it is <code translate="no">passive</code> (<a href="../proactive/event-layer.html#passive">Event layer</a>). Every other call waits for its turn.</p>
+<p class="note">A call takes the result of its early read at its own turn, after <code translate="no">ask</code> and <code translate="no">admit</code>. Observers hear of it there, once and in order, and <code translate="no">tool.after</code> carries <code translate="no">ran_early</code>, the time the tool ran.</p>
+<p class="note">Only then does the file count as read for later edits. A result nobody takes, because the message was sent again or a gate refused, is in no event and no record.</p>
 
 <h3 id="callers">Callers</h3>
 <table class="stack fixed">

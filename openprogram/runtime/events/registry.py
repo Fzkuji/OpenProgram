@@ -51,9 +51,11 @@ EVENTS: dict[str, EventSpec] = {
     "tool.after": EventSpec(
         kind="notify",
         payload_doc="{tool: str, tool_call_id: str, is_error: bool, "
-                    "result_text: str, parent_tool_call_id?: str} — a tool "
+                    "result_text: str, parent_tool_call_id?: str, "
+                    "ran_early?: {started_at: float, ended_at: float}} — a tool "
                     "call finished; result_text carries only the text channel "
-                    "of the result",
+                    "of the result; ran_early says when a read ran that "
+                    "started before its turn",
     ),
     "turn.stop": EventSpec(
         kind="gate",

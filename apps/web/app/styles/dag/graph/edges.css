@@ -17,16 +17,16 @@
 /* A running belt carries goods: round beads in the branch colour ride
    the track towards the working node, under the solid line. */
 .dag-belt-goods { display: none; }
-.dag-belt-goods.is-live {
-  display: inline;
+.dag-belt-goods.is-live { display: inline; overflow: hidden; }
+.dag-belt-goods.is-live > line {
   stroke: color-mix(in srgb, var(--belt-goods) 60%, var(--bg-primary));
   stroke-width: 6;
   stroke-dasharray: 0.1 13;
   animation: dag-belt-flow 0.8s linear infinite;
 }
-@keyframes dag-belt-flow { to { stroke-dashoffset: -13.1; } }
+@keyframes dag-belt-flow { to { transform: translate(var(--belt-step)); } }
 @media (prefers-reduced-motion: reduce) {
-  .dag-belt-goods.is-live { animation: none; }
+  .dag-belt-goods.is-live > line { animation: none; }
 }
 /* Edges are double-clickable. The hit-area is a wide invisible
    sibling path under the visible stroke (see ``history-edge-hit``).

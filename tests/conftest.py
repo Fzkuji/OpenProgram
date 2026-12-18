@@ -1,5 +1,6 @@
 """Shared pytest configuration, fixtures, and markers for the test suite."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -161,6 +162,40 @@ def _no_provider_keys_from_the_shell(monkeypatch):
         if name in names or name.endswith("_API_KEY"):
             monkeypatch.delenv(name, raising=False)
     yield
+
+
+@contextmanager
+def _configuration_kept():
+    """Every test of a process reads one ``config.json`` unless it points the
+    state elsewhere. What a test leaves there (the model used last, the
+    default permission) would decide what a later test's new conversation
+    starts with."""
+    from openprogram.state.user import config
+
+    path = config.get_config_path()
+    before = path.read_bytes() if path.exists() else None
+    yield
+    if (path.read_bytes() if path.exists() else None) == before:
+        return
+    if before is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(before)
+    config.clear_config_cache()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _the_shared_configuration_ends_with_the_file():
+    """What a fixture of a whole file wrote goes with that file."""
+    with _configuration_kept():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _the_shared_configuration_ends_with_the_test():
+    with _configuration_kept():
+        yield
 
 
 @pytest.fixture(autouse=True)

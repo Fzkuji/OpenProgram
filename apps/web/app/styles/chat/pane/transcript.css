@@ -43,14 +43,9 @@
 .chat-area[data-width-settling] {
   overflow-anchor: auto;
 }
-/* Lock scrolling while the welcome panel is up. Driven by the React
-   portal host: `<WelcomeScreen />` renders a child into `#welcome-mount`
-   when visible, so `:has(#welcome-mount > *)` is true exactly then — one
-   source of truth, no imperative `.welcome-visible` class. We key off
-   the mount's stable id, NOT `.welcome`: that class is CSS-Module-hashed
-   (`welcome-screen_welcome__…`), so a literal `.welcome` in this global
-   sheet never matches it. */
-.chat-area:has(#welcome-mount > *) { overflow: hidden; }
+/* Lock scrolling while the welcome panel is up: `<WelcomeScreen />` marks
+   the area for as long as it draws anything into `#welcome-mount`. */
+.chat-area[data-welcome] { overflow: hidden; }
 
 /* The composer reserve (below) is published on #chatView or the split
    pane, but only the scroller, the column and the Jump to latest chip read

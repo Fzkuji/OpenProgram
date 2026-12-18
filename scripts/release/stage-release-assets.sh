@@ -75,7 +75,7 @@ rm -rf "$web_dir/public/document-assets/office"
     && test "$(dependency_stamp)" = "$(cat node_modules/.openprogram-installed 2>/dev/null)"; then
     printf 'node_modules matches the lockfile; not installed again\n'
   else
-    npm ci --ignore-scripts
+    "$repo_root/scripts/release/install-node-dependencies.sh"
     if test -n "$incremental"; then
       dependency_stamp > node_modules/.openprogram-installed
     fi

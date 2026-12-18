@@ -124,3 +124,22 @@ test("a branch run that started while the list was on its way stays running", as
     { session_id: "early", branch_id: "b", execution_id: "e-b", run_seq: 205 });
   assert.deepEqual(sessionsWithBranchRun(useOtherBranchRuns.getState().runs), { early: true });
 });
+
+test("what runs is one set for every way a conversation runs, the same until one starts or ends", async () => {
+  const { runningConversations, subscribeRunningConversations } = await import("../../../lib/chat/run/running-conversations.ts");
+  const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+  const { useAppActivity } = await import("../../../lib/chat/run/app-activity.ts");
+  useOtherBranchRuns.setState({ runs: { goal: { b1: { branchId: "b1", name: null, state: "running" } }, waits: { b2: { branchId: "b2", name: null, state: "input" } } } });
+  useSessionStore.setState({ runningTasks: { task: { msg_id: "m1" }, ended: null } });
+  useAppActivity.setState({ bySession: { app: { state: "thinking" } } });
+  const running = runningConversations();
+  assert.deepEqual([...running].sort(), ["app", "goal", "task"]);
+  let told = 0;
+  const off = subscribeRunningConversations(() => { told += 1; });
+  useSessionStore.setState({ runningTasks: { task: { msg_id: "m1", stream_events: [1] } } });
+  assert.equal(runningConversations(), running, "a task's own progress is no change");
+  useAppActivity.setState({ bySession: {} });
+  assert.equal(told, 2);
+  assert.deepEqual([...runningConversations()].sort(), ["goal", "task"]);
+  off();
+});

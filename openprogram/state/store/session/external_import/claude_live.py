@@ -250,7 +250,7 @@ class LiveTranscripts:
             if followed is None:
                 return None
             session = followed.fold.view(followed.titles, followed.cwd)
-            session.turns = [t if t.stub else copy.deepcopy(t) for t in session.turns]
+            session.turns = [t if t.stub else _copied(t) for t in session.turns]
             return session
 
     def activity(self, path: Path, registry: dict[str, dict]) -> Optional[Activity]:
@@ -273,6 +273,13 @@ class LiveTranscripts:
     def forget(self, path: Path) -> None:
         with self._lock:
             self._followed.pop(str(path), None)
+
+
+def _copied(turn: Turn) -> Turn:
+    """``turn`` with blocks of its own to set: what a block holds is replaced, never changed in place."""
+    copied = copy.copy(turn)
+    copied.blocks = [dict(block) if isinstance(block, dict) else copy.copy(block) for block in turn.blocks]
+    return copied
 
 
 def _mtime(path: Path) -> float:

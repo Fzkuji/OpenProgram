@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from tests.support.pdf import outlined_pdf, pdfjs_assets
+
 pytestmark = pytest.mark.browser
 
 
@@ -13,6 +15,15 @@ def open_button(page, name):
     """The Open control on the reply's file card for ``name``."""
     card = page.locator('figure').filter(has=page.locator('strong', has_text=re.compile('^' + re.escape(name) + '$')))
     return card.get_by_role('button', name='Open', exact=True)
+
+
+def on_first_page(where):
+    """The document is drawn and its controls say page 1 of 2."""
+    from playwright.sync_api import expect
+    controls = where.get_by_role('toolbar', name='PDF controls')
+    expect(controls.get_by_role('textbox', name='Page', exact=True)).to_have_value('1')
+    expect(controls.get_by_text('2', exact=True)).to_be_visible()
+    expect(where.get_by_role('region', name='Page \u20681\u2069', exact=True)).to_contain_text('Paper reading fixture')
 
 
 @pytest.fixture(scope='module')
@@ -77,12 +88,10 @@ def test_live_output_card_preserves_chat_and_manual_layout(output_bundle, mode):
 def test_two_conversations_reuse_one_real_pdf_engine(tmp_path):
     import base64
     from playwright.sync_api import sync_playwright, expect
-    from test_pdf_preview_browser import outlined_pdf
-    from pathlib import Path
     bundle = tmp_path / 'shared-pdf.js'
     subprocess.run(['node', 'apps/web/tests/files/build-document-window-browser.mjs', str(bundle), './shared-file-preview-browser-entry.tsx'], check=True)
     raw = base64.b64decode(outlined_pdf())
-    assets = Path('apps/web/public/document-assets/pdfjs')
+    assets = pdfjs_assets(tmp_path / 'document-assets')
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(headless=True)
         page = browser.new_page()
@@ -105,19 +114,19 @@ def test_two_conversations_reuse_one_real_pdf_engine(tmp_path):
                 request.fulfill(status=404)
         page.route('https://preview.test/**', route)
         page.goto('https://preview.test/')
-        expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
+        on_first_page(page)
         first = page.locator('[data-pdf-reader]')
         first.evaluate('element=>window.originalReader=element')
         assert page.evaluate("showOwner('b')")
-        expect(page.locator('[data-file-pane-id="f:preview:b:p:report.pdf"]').get_by_text('1 / 2', exact=True)).to_be_visible()
+        on_first_page(page.locator('[data-file-pane-id="f:preview:b:p:report.pdf"]'))
         assert page.locator('[data-pdf-reader]').count() == 1
         assert first.evaluate('element=>element===window.originalReader')
         page.evaluate("showOwner('a')")
-        expect(page.locator('[data-file-pane-id="f:preview:a:p:report.pdf"]').get_by_text('1 / 2', exact=True)).to_be_visible()
+        on_first_page(page.locator('[data-file-pane-id="f:preview:a:p:report.pdf"]'))
         page.evaluate('showBoth()')
         expect(page.get_by_role('button', name='Show here', exact=True)).to_be_visible()
         page.get_by_role('button', name='Show here', exact=True).click()
-        expect(page.locator('[data-file-pane-id="f:preview:b:p:report.pdf"]').get_by_text('1 / 2', exact=True)).to_be_visible()
+        on_first_page(page.locator('[data-file-pane-id="f:preview:b:p:report.pdf"]'))
         assert page.locator('[data-pdf-reader]').count() == 1
         assert first.evaluate('element=>element===window.originalReader')
         expect(page.get_by_role('alert')).to_have_count(0)

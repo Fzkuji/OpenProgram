@@ -67,7 +67,7 @@ async def handle_search_messages(ws, cmd: dict):
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
     from .link_ref import parse_session_reference, resolve_external_source_session_ids
-    from .listing import _project_member_ids, _project_name_map
+    from .listing import _project_member_ids, _project_names
 
     query = (cmd.get("query") or "").strip()
     agent_id_filter = cmd.get("agent_id") or None
@@ -101,7 +101,7 @@ async def handle_search_messages(ws, cmd: dict):
         return
 
     db = default_db()
-    proj_map, default_proj = _project_name_map()
+    project_name = _project_names()
     allowed_ids = _project_member_ids(project_id_filter) if project_id_filter else None
 
     def _run_search() -> tuple[list[dict], bool]:
@@ -159,7 +159,7 @@ async def handle_search_messages(ws, cmd: dict):
                     "timestamp": ts,
                     "updated_at": ts,
                     "archived": archived,
-                    "project": proj_map.get(cand_id, default_proj),
+                    "project": project_name(cand_id),
                     "channel": sess.get("channel") or None,
                     "harness": sess.get("harness") or None,
                     "match_kind": "link",
@@ -188,7 +188,7 @@ async def handle_search_messages(ws, cmd: dict):
                 "timestamp": h.get("timestamp"),
                 "updated_at": sess.get("updated_at") or sess.get("created_at") or h.get("timestamp") or 0,
                 "archived": archived,
-                "project": proj_map.get(sid, default_proj),
+                "project": project_name(sid),
                 "channel": sess.get("channel") or None,
                 "harness": sess.get("harness") or None,
                 "match_kind": "message",
@@ -216,7 +216,7 @@ async def handle_search_messages(ws, cmd: dict):
                     continue
                 title = (row.get("title") or "").strip()
                 raw_preview = (row.get("preview") or "").strip()
-                proj = row.get("project") or proj_map.get(sid, default_proj)
+                proj = row.get("project") or project_name(sid)
                 channel = row.get("channel") or ""
                 hay = f"{title} {raw_preview} {proj} {channel} {sid}".lower()
                 ref_match = ref is not None and sid.lower() == ref.session_id.lower()

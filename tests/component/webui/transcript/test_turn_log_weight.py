@@ -81,9 +81,10 @@ def test_a_turn_adds_little_to_the_log_beyond_its_reply(tmp_path, monkeypatch, r
     from openprogram.interfaces.server import server
     from openprogram.interfaces.server.server_runtime import context_stats
 
-    with live_chat(tmp_path) as chat:
+    # Undone before live_chat's own stubs are: undone later, it would put a stub back for good.
+    with live_chat(tmp_path) as chat, monkeypatch.context() as inside:
         # The real refresh and breakdown, which live_chat stubs for its recordings.
-        monkeypatch.setattr(server, "refresh_context_stats", context_stats.refresh_context_stats)
+        inside.setattr(server, "refresh_context_stats", context_stats.refresh_context_stats)
         _catalog(chat)
         _report_usage(chat, monkeypatch)
         _run_turn(chat, 0)

@@ -24,7 +24,7 @@ from typing import Any, Callable, Optional
 
 from . import codex, codex_threads
 from .ledger import locked
-from .model import CODEX, ExternalSession
+from .model import CLAUDE_CODE, CODEX, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
 from .writer import node_prefix, reply_id, user_id, with_pictures, write_turns
 
@@ -231,6 +231,14 @@ REPAIRS_PER_SYNC = 20
 _REPAIR_TRIES = 3
 #: What a conversation synced since both repairs existed is marked with when made.
 REPAIRED = {"unwrapped": True, "pictured": True, "named": True, "cleaned": True}
+
+
+def needs_repair(row: dict, agent: str) -> bool:
+    """Whether a synced conversation of ``agent``, as its ``row`` says, still lacks a repair made
+    once (only Claude's are ``cleaned``)."""
+    imported = row.get("imported_from")
+    return isinstance(imported, dict) and any(
+        not imported.get(flag) for flag in REPAIRED if flag != "cleaned" or agent == CLAUDE_CODE)
 
 
 def _session_meta(store, session_id: str) -> Optional[dict[str, Any]]:
@@ -532,17 +540,17 @@ def _written(thread: codex_threads.Thread) -> float:
 
 def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path] = None,
          agent_id: Optional[str] = None, live: Optional[dict[str, Any]] = None,
-         only: Optional[set[str]] = None) -> list[dict[str, Any]]:
+         found: Optional[list[codex_threads.Thread]] = None) -> list[dict[str, Any]]:
     """Bring every changed Codex conversation in; one row per thread that changed.
 
     ``live`` names the threads being answered in Codex now (by thread id): the last
-    turn of each is written running, and written again once it ends. ``only`` limits
+    turn of each is written running, and written again once it ends. ``found`` limits
     the reading to those threads."""
     from .service import _default_agent_id, _default_store
     home = Path(home or codex.default_home())
     store = store or _default_store()
     results: list[dict[str, Any]] = []
-    found = codex_threads.threads(home)
+    found = codex_threads.threads(home) if found is None else found
     if not found:
         return results
     started_here: Optional[dict[str, str]] = None
@@ -551,8 +559,6 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
     held = in_trash()
     with locked(ledger_root) as ledger:
         for thread in found:
-            if only is not None and thread.id not in only:
-                continue
             if f"{CODEX}:{thread.id}" in held:
                 continue  # in OpenProgram's trash: neither brought in nor followed until restored
             thread.updated_at = _written(thread)
@@ -570,9 +576,10 @@ def sync(*, home: Optional[Path] = None, store=None, ledger_root: Optional[Path]
             placed = False
             if alive:
                 placed = _place_once(store, session_id, row, thread.cwd)
-                _unwrap_once(store, session_id, unwraps)
-                _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
-                _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
+                if needs_repair(row, CODEX):
+                    _unwrap_once(store, session_id, unwraps)
+                    _picture_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), pictures)
+                    _name_once(store, session_id, entry, CODEX, thread.id, lambda thread=thread: _parse(thread), names)
             if (entry.get("linked") and alive and thread.updated_at <= seen_at
                     and bool(entry.get("open")) == open_now):
                 if placed:

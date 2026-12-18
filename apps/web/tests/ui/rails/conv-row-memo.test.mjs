@@ -1,6 +1,6 @@
 // One chat starting to run, or moving to the top, re-renders the sidebar
-// list. A row that is drawn the same does not render again, and still runs
-// the handlers of the list's latest render (they close over its state).
+// list. A row that is drawn the same does not render again; its handlers are
+// the list's, the same for as long as the row is there.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,7 @@ const stubs = {
   './status-marker': 'export const StatusMarker=({state})=>{ globalThis.rowRenders.push(state); return null; };',
 };
 
-test('a row renders again only when what it draws changes, and runs the latest handlers', async () => {
+test('a row renders again only when what it draws changes', async () => {
   await build({
     absWorkingDir: web,
     stdin: { contents: "export {ConvRow, sameConvRow} from './components/sidebar/sessions/conv-item';", resolveDir: web },
@@ -40,22 +40,20 @@ test('a row renders again only when what it draws changes, and runs the latest h
   const { createRoot } = await import('react-dom/client');
   const { ConvRow, sameConvRow } = await import(pathToFileURL(join(dir, 'test.mjs')));
 
-  const source = { current: new Map() };
   const clicked = [];
+  const renamed = [];
   const noop = () => {};
-  // The list's render: fresh conversation objects, arrays and closures every time.
+  // The list's render: fresh conversation objects and arrays every time.
   function list(pass, running) {
-    source.current = new Map();
     return ['a', 'b'].map((id) => {
-      const props = {
+      return createElement(ConvRow, {
+        key: id,
         conv: { id, title: `Chat ${id}`, updated_at: pass }, label: `Chat ${id}`, active: id === 'a',
         running: running === id, groups: ['g'], projects: [{ id: 'p', name: 'P' }],
         dragProps: { style: { touchAction: 'none' }, 'data-chat-row': id, onPointerDown: noop },
-        onClick: () => clicked.push(`${id}@${pass}`), onRename: noop, onAutoRename: noop, onTogglePin: noop,
+        onClick: () => clicked.push(id), onRename: (title) => renamed.push(title), onAutoRename: noop, onTogglePin: noop,
         onToggleArchive: noop, onMoveToGroup: noop, onMoveToProject: noop, onCopyLink: noop, onExport: noop, onDelete: noop,
-      };
-      source.current.set(id, props);
-      return createElement(ConvRow, { key: id, source, ...props });
+      });
     });
   }
   const host = document.createElement('div');
@@ -67,12 +65,10 @@ test('a row renders again only when what it draws changes, and runs the latest h
     await act(async () => root.render(list(2, null)));
     assert.equal(globalThis.rowRenders.length, 2, 'nothing drawn changed: no row renders');
     await act(async () => host.querySelector('[data-chat-row="b"]').click());
-    assert.deepEqual(clicked, ['b@2'], 'the click runs the latest render\'s handler');
+    assert.deepEqual(clicked, ['b']);
     await act(async () => root.render(list(3, 'b')));
     assert.deepEqual(globalThis.rowRenders.slice(2), ['working'], 'only the chat that started running renders');
     // A double-click opens the title for editing in place.
-    const renamed = [];
-    source.current.get('a').onRename = (title) => renamed.push(title);
     await act(async () => {
       host.querySelector('[data-chat-row="a"]').dispatchEvent(new window.Event('dblclick', { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 5));

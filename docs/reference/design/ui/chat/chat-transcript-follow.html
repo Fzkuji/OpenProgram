@@ -70,7 +70,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">useChatAreaStick</code></th><td>The only follow writer: main and peer placement, send, Jump, attached state, per-viewport pending latest load</td></tr>
 <tr><th scope="row"><code translate="no">chat-scroll.ts</code></th><td>Geometry, the follow and Jump decisions (<code translate="no">followAfterScroll</code>, <code translate="no">followAfterGrowth</code>, <code translate="no">jumpVisible</code>), take-latest notes, Jump animation</td></tr>
-<tr><th scope="row"><code translate="no">history-viewport.ts</code></th><td>Anchor restoration when a history window is replaced; the one other scroll writer, not a follow policy</td></tr>
+<tr><th scope="row"><code translate="no">history-viewport.ts</code></th><td>Anchor restoration when a history window is replaced, and holding the view when a row above it changes height on its own; not a follow policy</td></tr>
+<tr><th scope="row"><code translate="no">KeepPlace</code></th><td>Holds the reader's line while rows are drawn or let go</td></tr>
 <tr><th scope="row"><code translate="no">useHistoryWindow</code>, <code translate="no">history-autoload.ts</code></th><td>Bounded pagination and prefetch. Its one scroll write puts a reader in history back on their row after a fresh read of the conversation in view</td></tr>
 <tr><th scope="row"><code translate="no">loadSessionHistoryWindow</code></th><td>Publishes rows and window metadata; never places latest</td></tr>
 <tr><th scope="row">WebSocket handlers</th><td>Never scroll and never write a note</td></tr>
@@ -178,6 +179,7 @@
 <li>Older, newer and around replacement: each registered area captures its own anchor, top and height before the update, and restores after <code translate="no">flushSync</code> only if still registered for the same session and <code translate="no">chatKey</code>. Height caches use that area's key.</li>
 <li>A registered area that lost registration is not restored. The unregistered <code translate="no">#chatArea</code> fallback applies only when nothing was registered at capture and the node is still the live main scroller; being connected is not enough.</li>
 <li>Restoration skips a viewport holding a follow lock.</li>
+<li>Turns that arrive while a conversation is open leave the window by the same path (<a href="../transcript-model/reads.html#window-limit">the window's limit</a>), with the same anchors: a follower stays at the end, a reader in history stays on their line.</li>
 <li>Rows shared by main and peer: each non-requesting pane keeps its anchor. If eviction removed it, the reader keeps the distance from the surviving end. A negative result (an expired snapshot renewed to the newest page) shows the end of the new window, not the top.</li>
 </ul>
 <h3 id="history-prefetch">Prefetch</h3>
@@ -199,7 +201,10 @@
 <tbody>
 <tr><th scope="row">Latest load fails or goes stale</th><td>Detached, Jump visible, stale page untouched; a failure settles the note</td></tr>
 <tr><th scope="row">Storage write fails</th><td>Swallowed</td></tr>
-<tr><th scope="row">Virtualization</th><td>Recycling keeps measured placeholders so <code translate="no">scrollHeight</code> stays honest; pin after recycling. No virtual-list library</td></tr>
+<tr><th scope="row">Virtualization</th><td>A row out of view is an empty box at its measured height, or at 200 px until it has been drawn once, so <code translate="no">scrollHeight</code> stays honest and a row never seen is never drawn. Pin after recycling. No virtual-list library</td></tr>
+<tr><th scope="row">Which rows are drawn</th><td>The view is held as a place, a row and how far into it, not as a pixel offset, so a height learnt above it moves nothing. Drawn are the rows in and near the view, the last row, running ones, a match or message being sought, and the rows in use: selected text, the focused control, an open edit, a player or page inside a message, and the last 20 rows acted in (<code translate="no">rows-in-use.ts</code>)</td></tr>
+<tr><th scope="row">A row drawn for the first time</th><td>It has another height than its estimate. <code translate="no">KeepPlace</code> notes the first row in view before the commit and puts it back after it, once for all rows; a view at the end stays at the end</td></tr>
+<tr><th scope="row">A far jump</th><td>The rows in view are drawn at once, the wider margin around them after that frame, in a transition</td></tr>
 <tr><th scope="row">Width change</th><td>Measured heights stay as estimates, so the list is not re-rendered. While changing, the area has <code translate="no">data-width-settling</code> and off-screen rows use <code translate="no">content-visibility: auto</code>. After 120 ms still, the first visible row keeps its place unless the view is pinned at the bottom</td></tr>
 <tr><th scope="row">KaTeX</th><td><code translate="no">typesetMath</code> on the observed column, inside the pin path; no document scan</td></tr>
 </tbody>

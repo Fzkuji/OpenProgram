@@ -158,7 +158,7 @@ export function ZoomMenu({ percent, readout, onStep, choices, onPick, disabled, 
           {choices.map((choice, index) => (
             <Fragment key={choice.value}>
               {index > 0 && choice.separated && <DropdownMenuSeparator className={MENU_SEPARATOR} />}
-              <DropdownMenuItem className={ROW} onSelect={() => onPick(choice.value)}>
+              <DropdownMenuItem role={choice.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={choice.checked} className={ROW} onSelect={() => onPick(choice.value)}>
                 <span className="flex-1 text-left">{choice.label}</span>
                 {choices.some((row) => row.checked !== undefined) && (choice.checked ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />)}
               </DropdownMenuItem>
@@ -212,7 +212,7 @@ export function MoreMenu({ items }: { items: (MoreItem | false | null | undefine
               {row.separated && <DropdownMenuSeparator className={MENU_SEPARATOR} />}
               {row.href
                 ? <DropdownMenuItem asChild className={ROW} disabled={row.disabled}><a href={row.href} download={row.download}>{body}</a></DropdownMenuItem>
-                : <DropdownMenuItem className={ROW} disabled={row.disabled} onSelect={(event) => { if (row.checked !== undefined) event.preventDefault(); row.onSelect?.(); }}>{body}</DropdownMenuItem>}
+                : <DropdownMenuItem role={row.checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={row.checked} className={ROW} disabled={row.disabled} onSelect={(event) => { if (row.checked !== undefined) event.preventDefault(); row.onSelect?.(); }}>{body}</DropdownMenuItem>}
             </Fragment>
           );
         })}

@@ -11,7 +11,7 @@ import { tickOf, type ActivityAxis } from "../pages/activity-page-geometry";
 import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityRow } from "../pages/activity-page-row";
 import { attemptLabel, clockTime, cleanRunTitle, eventLabel, stepTitle } from "../pages/activity-run-wording";
 import { ExecutionActionRows, ExecutionTechnicalRow, useExecutionControls } from "./execution-controls";
-import { SubAgentRow } from "./sub-agent-row";
+import { executionIn, SubAgentRow } from "./sub-agent-row";
 import { useRunInspection } from "./use-run-inspection";
 
 export interface RunInsidesProps {
@@ -76,7 +76,7 @@ function savedPointTime(run: ActivityRun, events: ActivityRunEvent[]): string | 
 export function RunInsides({ rowId, run, events, context, axis }: RunInsidesProps) {
   const { text } = context;
   const start = run.started_at ?? run.ended_at ?? 0;
-  const snapshot = run.execution_id ? context.controller.executions.find(item => item.execution_id === run.execution_id) ?? null : null;
+  const snapshot = executionIn(run.execution_id, context, events);
   const wait = snapshot ? context.waitingFor(snapshot) : null;
   const list = events?.events ?? [];
   const tick = (at: number, tone: ActivityTone): ActivityMark => ({ kind: "tick", ...tickOf(at - start, axis), tone });
@@ -93,7 +93,7 @@ export function RunInsides({ rowId, run, events, context, axis }: RunInsidesProp
     {list.map((event, index) => {
       if (routineAttempt(event)) return null;
       const key = `${rowId}:${eventKey(event, index)}`;
-      if (event.kind === "subagent") return <SubAgentRow key={key} id={key} event={event} context={context} axis={axis} runStart={start} />;
+      if (event.kind === "subagent") return <SubAgentRow key={key} id={key} event={event} events={events} context={context} axis={axis} runStart={start} />;
       const { label, tone } = eventLabel(event, text);
       const failedMark = event.kind === "step" ? event.failed : event.kind === "attempt" && attemptLabel(event, text).state === "failed";
       return <ActivityRow key={key} id={key} status={label} tone={tone} time={clockTime(event.at, true)} mark={tick(event.at, failedMark ? "err" : "muted")}>

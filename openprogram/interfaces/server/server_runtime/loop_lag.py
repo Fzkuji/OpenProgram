@@ -23,8 +23,8 @@ from typing import Any, Callable
 
 LAG_SECONDS = 0.05
 INTERVAL = 0.1
-#: How often the outside thread checks whether the loop is late.
-CHECK_SECONDS = 0.025
+#: The shortest the outside thread waits between two looks at the clock.
+CHECK_SECONDS = 0.005
 #: Look at the loop thread once the wait passes each of these.
 SAMPLE_AT = (0.05, 0.25, 1.0)
 SAMPLES = len(SAMPLE_AT)
@@ -110,8 +110,16 @@ class LoopLagMonitor:
                 return
             self._looks.append((due, round(late * 1000), look))
 
+    def until_next_look(self) -> float:
+        """How long until the loop would be late enough for a look, were it not to wake before."""
+        due = self._due
+        taken = sum(1 for look_due, _, _ in self._looks if look_due == due)
+        if due is None or taken >= len(self._sample_at):
+            return self._interval
+        return max(CHECK_SECONDS, due + self._sample_at[taken] - self._clock())
+
     def _watch(self) -> None:
-        while not self._stop.wait(CHECK_SECONDS):
+        while not self._stop.wait(self.until_next_look()):
             self.check()
 
     # --- the task on the loop -------------------------------------------------

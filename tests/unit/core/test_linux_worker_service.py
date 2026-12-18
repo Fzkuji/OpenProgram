@@ -387,14 +387,18 @@ def test_lifecycle_service_failure_never_falls_back_to_detached(
     assert lifecycle.spawn_detached() == 9
 
 
-def test_lifecycle_restart_delegates_to_installed_service(monkeypatch) -> None:
+def test_lifecycle_restart_delegates_to_installed_service(tmp_path, monkeypatch) -> None:
+    """A unit runs one process, so no second worker is started beside the running one."""
     from openprogram.operations.worker import lifecycle, services
 
-    monkeypatch.setattr(services, "restart_if_installed", lambda: 0)
+    unit_file = tmp_path / systemd.UNIT_NAME
+    unit_file.write_text("[Service]\nExecStart=/old\n", encoding="utf-8")
+    monkeypatch.setattr(systemd, "_unit_path", lambda: unit_file)
+    monkeypatch.setattr(services, "_backend", lambda: systemd)
+    monkeypatch.setattr(systemd, "install", lambda: 0)
+    monkeypatch.setattr(lifecycle, "current_worker_pid", lambda: 321)
     monkeypatch.setattr(
-        lifecycle,
-        "current_worker_pid",
-        lambda: (_ for _ in ()).throw(AssertionError("detached path used")),
+        lifecycle, "_launch_detached", lambda *_args: (_ for _ in ()).throw(AssertionError("detached path used")),
     )
 
     assert lifecycle.restart_worker() == 0

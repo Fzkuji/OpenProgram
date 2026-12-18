@@ -395,6 +395,23 @@ class LiveHost:
         if spawn_detached(prefer_service=True, environment=worker_environment(store=self.store)) != 0:
             raise Failed("the worker did not start")
 
+    def running_worker(self) -> int | None:
+        from openprogram.host.worker.process import current_worker_pid
+
+        return current_worker_pid()
+
+    def prepare_successor(self) -> bool:
+        """Start the version the pointer names beside the running worker; whether it is ready."""
+        from ..delivery.controller import worker_environment
+        from openprogram.operations.worker.lifecycle import prepare_successor
+
+        return prepare_successor(environment=worker_environment(store=self.store))
+
+    def hand_over(self) -> bool:
+        from openprogram.operations.worker.lifecycle import hand_over
+
+        return hand_over()
+
     def snapshot_databases(self, update_id: str) -> str:
         """Copy every store a migration can rewrite, before a destructive migration runs.
 
@@ -722,7 +739,8 @@ class SwitchController:
         switching = self.layout.root / "switching"
         filesystem.retry_sharing_violation(lambda: switching.unlink(missing_ok=True))
 
-    def _close_admission(self, *, deadline: float) -> None:
+    def _announce_switch(self, *, deadline: float) -> None:
+        """Tell the App that the worker and the pointer may name different versions until ``deadline``."""
         self.layout.root.mkdir(parents=True, exist_ok=True)
         filesystem.write_json_atomic(
             self.layout.root / "switching",
@@ -730,6 +748,9 @@ class SwitchController:
             indent=None,
             trailing_newline=True,
         )
+
+    def _close_admission(self, *, deadline: float) -> None:
+        self._announce_switch(deadline=deadline)
         enter_maintenance(self.update_id, deadline=deadline)
 
     # The phases --------------------------------------------------------------
@@ -845,8 +866,12 @@ class SwitchController:
             if self._record().state.phase is not UpdatePhase.ACTIVATING:
                 return
         elif not journal.get("in_place") and self.host.is_up(record, candidate_commit(record)) is None:
-            # Died between moving the pointer and starting the worker.
-            self.host.start_worker()
+            # Died between moving the pointer and the candidate answering.
+            running = self.host.running_worker()
+            if running is None:
+                self.host.start_worker()
+            elif running == journal.get("predecessor"):
+                self._replace_worker(record)
         self._await_candidate(record, version)
 
     def _switch_pointer(self, record: UpdateRecord, version: str, journal: dict) -> None:
@@ -857,29 +882,59 @@ class SwitchController:
             # Died after stopping the worker and before moving the pointer:
             # the old worker must be back to checkpoint what is left.
             self.host.start_worker()
+        if sealed.read_manifest(self.layout, version).get("destructive_migration") or (
+                record.state.detail.get("trial") or {}).get("backup"):
+            self._switch_stopped(record, version, journal)
+            return
+        self._announce_switch(deadline=time.time() + MAINTENANCE_SECONDS)
+        self._note(predecessor=self.host.running_worker())
+        try:
+            self._move_pointer(version, journal)
+        except (pointers.PointerConflict, pointers.PointerError, OSError) as exc:
+            self._pointer_stayed(exc)
+            return
+        self._replace_worker(record)
+
+    def _switch_stopped(self, record: UpdateRecord, version: str, journal: dict) -> None:
+        """Nothing may run between the copy of the databases and the version that rewrites them."""
+        self._quiet_worker(record)
+        self._note(stopped=True)
+        self.host.stop_worker()
+        changes = {"backup": self.host.snapshot_databases(self.update_id)}
+        try:
+            self._move_pointer(version, journal)
+        except (pointers.PointerConflict, pointers.PointerError, OSError) as exc:
+            self.host.start_worker()
+            self._pointer_stayed(exc, **changes)
+            return
+        self._note(**changes)
+        self.host.start_worker()
+
+    def _pointer_stayed(self, error: Exception, **changes: Any) -> None:
+        self._reopen_admission()
+        self._end(UpdatePhase.ABORTED, f"the pointer could not be moved: {error}", diagnose=True, **changes)
+        self._start_diagnosis()
+
+    def _replace_worker(self, record: UpdateRecord) -> None:
+        """The running worker goes on serving until one of the version the pointer names is ready.
+
+        Where that one cannot prepare beside it, the worker is stopped first
+        and the new one started after it.
+        """
+        ready = self.host.prepare_successor()
+        self._quiet_worker(record)
+        if not (ready and self.host.hand_over()):
+            self.host.stop_worker()
+            self.host.start_worker()
+
+    def _quiet_worker(self, record: UpdateRecord) -> None:
+        """New turns are held, and what runs is checkpointed and given a moment to end."""
         deadline = time.time() + MAINTENANCE_SECONDS
         self._close_admission(deadline=deadline)
         self.host.request_checkpoint(record)
         grace = INTERACTIVE_QUIESCE_SECONDS if self.interactive else 60
         if not self.host.wait_idle(min(time.time() + grace, deadline)):
             _log.warning("tasks still running at the switch; they resume after the restart")
-        self._note(stopped=True)
-        self.host.stop_worker()
-        changes: dict[str, Any] = {}
-        manifest = sealed.read_manifest(self.layout, version)
-        if manifest.get("destructive_migration") or (record.state.detail.get("trial") or {}).get("backup"):
-            changes["backup"] = self.host.snapshot_databases(self.update_id)
-        try:
-            self._move_pointer(version, journal)
-        except (pointers.PointerConflict, pointers.PointerError, OSError) as exc:
-            self.host.start_worker()
-            self._reopen_admission()
-            self._end(UpdatePhase.ABORTED, f"the pointer could not be moved: {exc}", diagnose=True, **changes)
-            self._start_diagnosis()
-            return
-        if changes:
-            self._note(**changes)
-        self.host.start_worker()
 
     def _move_pointer(self, version: str, journal: dict) -> None:
         pointers.activate(self.layout, int(journal["generation"]), version=version,
@@ -898,12 +953,8 @@ class SwitchController:
                 self._move(UpdatePhase.VERIFYING, pid=pid)
                 return
             # It should have followed the pointer; starting it again always does.
-            self._note(in_place=False)
-            self._close_admission(deadline=time.time() + MAINTENANCE_SECONDS)
-            self.host.request_checkpoint(record)
-            self.host.wait_idle(time.time() + INTERACTIVE_QUIESCE_SECONDS)
-            self.host.stop_worker()
-            self.host.start_worker()
+            self._note(in_place=False, predecessor=self.host.running_worker())
+            self._replace_worker(record)
         started = time.monotonic()
         limit = started + START_SECONDS
         hard = started + MIGRATION_LIMIT_SECONDS
@@ -918,7 +969,7 @@ class SwitchController:
                 limit = min(hard, now + START_SECONDS)
             if now >= limit:
                 raise Failed("the candidate did not start")
-            time.sleep(1.0)
+            time.sleep(0.2)
         self._note(pid=pid, verify_started=time.time())
         self._move(UpdatePhase.VERIFYING, pid=pid, **self._backup_detail())
 

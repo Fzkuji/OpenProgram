@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useConversationAgentShape } from "@/components/agents/agent-avatar";
-import type { ActivityPageProps, ActivityScope } from "./activity-page-types";
+import type { ActivityPageProps } from "./activity-page-types";
 import { ActivityPageFrame } from "./activity-page";
 import { ActivityActionRow, ActivityPanelReact } from "./activity-page-row";
 import { AgentChart } from "../agent-chart/agent-chart";
@@ -18,15 +18,13 @@ import styles from "../agent-chart/agent-chart.module.css";
 
 export function AgentPage({ target, context }: ActivityPageProps<"agent">) {
   const { text } = context;
-  // A branch's key is its head, which moves with every reply; the runs it
-  // already holds say which branch it has become.
-  const followed = useRef<ActivityScope | null>(null);
-  const held = followed.current?.members;
-  const scope = context.scopes.find(item => item.key === target.scopeKey)
-    ?? (held?.size ? context.scopes.find(item => item.members && [...held].every(id => item.members!.has(id))) : undefined)
-    ?? context.scopeOf(target.scopeKey);
-  followed.current = scope;
-  const head = context.scopeHeadText(scope);
+  // A branch saved without an id has its head for a key, which moves with
+  // every reply: the one key that appeared as it went is the branch's new one.
+  const followed = useRef<{ key: string; known: string[] }>({ key: target.scopeKey, known: [] });
+  const moved = context.scopes.filter(item => !followed.current.known.includes(item.key));
+  const scope = context.scopes.find(item => item.key === followed.current.key)
+    ?? (followed.current.known.length && moved.length === 1 ? moved[0] : context.scopeOf(target.scopeKey));
+  followed.current = { key: scope.key, known: context.scopes.map(item => item.key) };
   const shape = useConversationAgentShape(context.sessionId);
   const [alwaysOnOpen, setAlwaysOnOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -51,7 +49,7 @@ export function AgentPage({ target, context }: ActivityPageProps<"agent">) {
     <div ref={root} className={`${pageStyles.root} ${pageStyles.fade}`} hidden={alwaysOnOpen} data-timeline="0" data-both="0">
       <div className="flex h-9 flex-none items-center justify-between px-2">
         <Button ref={back} type="button" variant="ghost" className={`${pageStyles.bk} ${styles.named}`} onClick={goBack} aria-label={text("Back in Activity", "在运行记录里返回")}>
-          <ChevronLeft size={14} strokeWidth={1.8} aria-hidden="true" />{glyph}<span>{head.title}</span>
+          <ChevronLeft size={14} strokeWidth={1.8} aria-hidden="true" />{glyph}<span>{context.scopeTitle(scope)}</span>
         </Button>
       </div>
       {scope.head && !scope.active ? <ActivityActionRow icon={GitBranch} label={text("Switch to this branch", "切换到这个分支")} note={text("Shows it in the chat", "在聊天里显示它")} onClick={() => context.switchTo(scope)} /> : null}

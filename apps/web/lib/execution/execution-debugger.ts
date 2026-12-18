@@ -1,11 +1,3 @@
-export type ConversationActivityBranch = {
-  branch_id: string;
-  session_id: string;
-  head_msg_id: string;
-  name?: string | null;
-  execution_ids: string[];
-};
-
 export const EXECUTION_COMMAND_ACTIONS = [
   "pause",
   "continue",
@@ -51,6 +43,12 @@ export type ExecutionSnapshot = {
   /** The scheduled task whose schedule started this top-level run. */
   scheduled_task_id?: string | null;
   view_parent_execution_id?: string | null;
+  /** Its place among all the conversation's executions, 1 for the oldest. */
+  number?: number;
+  /** The sub-agents it is part of, itself included when it is one, nearest first. */
+  sub_agents?: string[];
+  /** The asked branches its top-level run is on (execution-branches.ts). */
+  branches?: string[];
   can_continue?: boolean;
   can_step?: boolean;
   display?: { kind?: string; label?: string; entrypoint?: string; tool_name?: string; user_message_id?: string; assistant_message_id?: string };

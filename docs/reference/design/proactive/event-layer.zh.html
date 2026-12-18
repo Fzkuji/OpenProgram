@@ -50,6 +50,7 @@
 <li><code translate="no">timeout_s</code> 是软总预算；超过后其余 gate 被跳过并警告。</li>
 <li><code translate="no">tool.before</code> 在 <code translate="no">permission_mode</code> 审批包装之外，<code translate="no">bypass</code> 和子 Agent 都逃不开。</li>
 <li>notify 处理函数也在发送方线程运行；异步函数在有运行中事件循环时被调度到其上。</li>
+<li id="passive">是否必须先听到事件，由订阅者自己声明。<code translate="no">passive=True</code> 表示它只做记录，事件所说的事可以已经开始：<code translate="no">tool.before</code> 的追踪、指标和 webhook 都是这样。<code translate="no">must_tell_first(type)</code> 回答有没有 gate 或其他订阅者。</li>
 </ul>
 
 <h2>事件</h2>

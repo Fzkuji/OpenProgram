@@ -371,7 +371,7 @@ test("a sub-agent is a step of the message that started it, in a colour of its o
   // Newest first: the sub-agent was started after the call.
   const [scout, call] = message.kids;
   assert.deepEqual([scout.title, scout.line, scout.depth, scout.role], ["Scout", "20s", 2, 2]);
-  assert.deepEqual(scout.agent, { key: "job_Scout", name: "Scout", color: scout.tint, sub: true });
+  assert.deepEqual(scout.agent, { key: "job_Scout", name: "Scout", color: scout.tint, sub: true, event: scout.event });
   assert.notEqual(scout.tint, message.tint);
   assert.equal(call.tint, message.tint);
   // Its own row wears the colour whole; what it did wears it quieter, where a step's details are.

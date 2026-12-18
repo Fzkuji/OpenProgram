@@ -68,6 +68,7 @@ import {
   type ClearedTaskIdentity,
 } from "@/lib/chat/decisions/running-task-clear";
 import { translateText } from "@/lib/i18n";
+import { recentConversations } from "@/lib/session-store/conversation-views";
 import { cacheSessionList } from "@/lib/mobile/session-list-cache";
 import { isBeingStopped, isOpen } from "../../chat/transcript/row-status.ts";
 import { appendLocalNotice } from "@/lib/chat/transcript/apply-read";
@@ -530,6 +531,8 @@ interface SessionRow {
   peer?: string | null;
   peer_display?: string | null;
   source?: string | null;
+  /** The outside agent it was brought in from. */
+  origin?: string | null;
   agent_id?: string | null;
   preview?: string | null;
   pinned?: boolean;
@@ -719,6 +722,10 @@ export function requestMoreSessions(opts?: {
   return true;
 }
 
+function keepListForNextStart(): void {
+  cacheSessionList(() => recentConversations(useSessionStore.getState().conversations));
+}
+
 /** 上一条 sessions_list 消息里的会话 id 集合（首条到达前为 null）。 */
 let prevServerListedIds: Set<string> | null = null;
 
@@ -752,7 +759,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
       rows.map((c) => convs[c.id]).filter(Boolean) as Record<string, unknown>[],
       listMeta,
     );
-    cacheSessionList(Object.values(convs));
+    keepListForNextStart();
     return;
   }
 
@@ -794,7 +801,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
       loadingMoreSessions: false,
     });
     markStartupReady();
-    cacheSessionList(Object.values(convs));
+    keepListForNextStart();
 
     const sid = runtimeState.currentSessionId;
     if (sid && !convs[sid] && !hasMore && prevServerListedIds?.has(sid)) {
@@ -858,6 +865,7 @@ export function handleSessionUpdated(
       peer: data.peer || null,
       peer_display: data.peer_display || null,
       source: data.source || null,
+      origin: data.origin || null,
       agent_id: data.agent_id || null,
       preview: data.preview || null,
       pinned: !!data.pinned,
@@ -871,7 +879,7 @@ export function handleSessionUpdated(
     };
     runtimeState.conversations[data.id] = created as never;
     mirrorUpsertConv(created);
-    cacheSessionList(Object.values(runtimeState.conversations));
+    keepListForNextStart();
     return;
   }
 
@@ -898,6 +906,7 @@ export function handleSessionUpdated(
   if ("peer" in data) existing.peer = data.peer || null;
   if ("peer_display" in data) existing.peer_display = data.peer_display || null;
   if ("source" in data) existing.source = data.source || null;
+  if ("origin" in data) existing.origin = data.origin || null;
   if ("preview" in data) existing.preview = data.preview || null;
 
   if ("archived" in data && !!data.archived !== wasArchived) {
@@ -906,7 +915,7 @@ export function handleSessionUpdated(
     store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + delta) });
   }
   mirrorUpsertConv(existing as Record<string, unknown>);
-  cacheSessionList(Object.values(runtimeState.conversations));
+  keepListForNextStart();
 }
 
 export function handleSessionsBatchUpdated(
@@ -939,7 +948,7 @@ export function handleSessionsBatchUpdated(
   if (archivedDelta !== 0) {
     store.setSessionsListMeta({ archivedCount: Math.max(0, store.archivedCount + archivedDelta) });
   }
-  cacheSessionList(Object.values(runtimeState.conversations));
+  keepListForNextStart();
 }
 
 export function handleSessionsBatchDeleted(
@@ -960,7 +969,7 @@ export function handleSessionsBatchDeleted(
   void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
     for (const id of ids) forgetSessionAndRefocus(id);
   });
-  cacheSessionList(Object.values(runtimeState.conversations));
+  keepListForNextStart();
 }
 
 /** Whether a durable turn runs on the branch this page shows for its

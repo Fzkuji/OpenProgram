@@ -28,9 +28,10 @@ const mocks={
   "../explorer/tree-context-menu":'export const TreeContextMenu=()=>null; export const treeClipboard={};',
   "../explorer/explorer-header":'export const ExplorerHeader=()=>null; export const copyText=()=>Promise.resolve();',
   "../explorer/move-to-dialog":'export const MoveToDialog=()=>null;',
-  "../file-management":`export const FileBreadcrumb=()=>null; export const FileDetails=()=>null; export const FileSortMenu=()=>null;
-    export const useFileSort=()=>["name",()=>{}]; export const invalidateFolderSizes=()=>{}; export const formatFileBytes=x=>String(x);
-    export const useFolderSize=()=>({value:{bytes:0,state:"ready"}});`,
+  "../file-management":`export * from "@/components/files/file-management"; export const peekFolderSize=()=>undefined;
+    export const FileBreadcrumb=()=>null; export const FileDetails=()=>null; export const FileSortMenu=()=>null;
+    export const useFileSort=()=>["name",()=>{}]; export const invalidateFolderSizes=()=>{};
+    export const useFolderSize=()=>({value:{bytes:0,state:"cached",complete:true}});`,
   "@/components/ui/tooltip":'export const HoverTip=({children})=>children;',
 };
 build({stdin:{contents:`
@@ -56,7 +57,7 @@ globalThis.__fileRequest=(action,payload)=>{
 };
 createRoot(document.getElementById("root")).render(<App/>);`,resolveDir:process.cwd()+"/apps/web",loader:"tsx"},bundle:true,jsx:"automatic",format:"iife",platform:"browser",outfile:process.argv[1],tsconfig:process.cwd()+"/apps/web/tsconfig.json",plugins:[{name:"mock-modules",setup(b){
  for(const [specifier,contents] of Object.entries(mocks)) b.onResolve({filter:new RegExp("^"+specifier.replace(/[.*+?^${}()|[\\]\\\\]/g,"\\\\$&")+"$")},()=>({path:specifier,namespace:"mock"}));
- b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:mocks[args.path],loader:"js"}));
+ b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:mocks[args.path],loader:"js",resolveDir:process.cwd()+"/apps/web"}));
 }}, {name:"css",setup(b){b.onLoad({filter:/\\.css$/},()=>({contents:"",loader:"css"}));}}]}).catch(e=>{console.error(e);process.exit(1)});
 '''
     subprocess.run(["node", "-e", script, str(bundle)], cwd=ROOT, check=True)
@@ -71,7 +72,7 @@ createRoot(document.getElementById("root")).render(<App/>);`,resolveDir:process.
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"http://127.0.0.1:{server.server_port}/")
-            page.set_content('<style>main[data-page=files]{height:360px;width:600px}main[data-page=files]>div{height:100%;display:flex;flex-direction:column}</style><div id="root"></div>')
+            page.set_content('<style>main[data-page=files]{height:360px;width:600px}main[data-page=files]>div{height:100%;display:flex;flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}</style><div id="root"></div>')
             page.evaluate('history.replaceState(null,"","/s/file-navigation-origin")')
             page.add_style_tag(path=str(bundle.with_suffix(".css")))
             page.add_script_tag(path=str(bundle))

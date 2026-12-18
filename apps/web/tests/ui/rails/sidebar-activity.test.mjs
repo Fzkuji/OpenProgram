@@ -18,36 +18,46 @@ installLoader({
   },
 });
 
-const { activitySections, activityState, anyNeedsInput, unreadIds } = await import("../../../components/sidebar/sessions/activity.ts");
+const { activitySections, activityState, activityView } = await import("../../../components/sidebar/sessions/activity.ts");
+const { ConversationView, conversationTotals } = await import("../../../lib/session-store/conversation-views.ts");
 const { shortcutForKey } = await import("../../../lib/tabs/navigation/tab-shortcuts.ts");
 const { defaultBindings } = await import("../../../lib/keybindings/core.ts");
 const macKeys = defaultBindings({ surfaces: ["web"], platform: "mac" });
 const linuxKeys = defaultBindings({ surfaces: ["web"], platform: "linux" });
 
-const at = (y, m, d, h = 12) => Math.floor(new Date(y, m - 1, d, h).getTime() / 1000);
-const now = at(2026, 11, 22, 15);
+/** `hour` o'clock, `days` days ago. */
+const ago = (days, hour = 12) => {
+  const day = new Date();
+  return Math.floor(new Date(day.getFullYear(), day.getMonth(), day.getDate() - days, hour).getTime() / 1000);
+};
+const tableOf = (rows) => Object.fromEntries(rows.map((row) => [row.id, row]));
+const daysOf = (rows, { locale = "en", isRunning = () => false } = {}) => {
+  const view = new ConversationView(activityView(isRunning));
+  view.sync(tableOf(rows));
+  return activitySections(view.content, { today: ago(0, 0), locale, labels });
+};
 const labels = { today: "Today", yesterday: "Yesterday" };
 
 test("Activity lists the last 7 days' running, waiting, failed and unread chats, by day, newest first", () => {
   const convs = [
-    { id: "idle", updated_at: at(2026, 11, 22, 14) },
-    { id: "unread-today", unread: true, status: "done", updated_at: at(2026, 11, 22, 9) },
-    { id: "waiting", status: "needs_input", updated_at: at(2026, 11, 22, 13) },
-    { id: "running", updated_at: at(2026, 11, 22, 11) },
-    { id: "failed-yesterday", unread: true, status: "failed", updated_at: at(2026, 11, 21) },
-    { id: "unread-old", unread: true, updated_at: at(2026, 11, 14) },
-    { id: "unread-archived", unread: true, archived: true, updated_at: at(2026, 11, 22) },
-    { id: "unread-5d", unread: true, updated_at: at(2026, 11, 17) },
-    { id: "failed-seen", status: "failed", updated_at: at(2026, 11, 22) },
+    { id: "idle", updated_at: ago(0, 14) },
+    { id: "unread-today", unread: true, status: "done", updated_at: ago(0, 9) },
+    { id: "waiting", status: "needs_input", updated_at: ago(0, 13) },
+    { id: "running", updated_at: ago(0, 11) },
+    { id: "failed-yesterday", unread: true, status: "failed", updated_at: ago(1) },
+    { id: "unread-old", unread: true, updated_at: ago(8) },
+    { id: "unread-archived", unread: true, archived: true, updated_at: ago(0) },
+    { id: "unread-5d", unread: true, updated_at: ago(5) },
+    { id: "failed-seen", status: "failed", updated_at: ago(0) },
   ];
-  const sections = activitySections(convs, { nowTs: now, locale: "en", isRunning: (id) => id === "running", labels });
-  assert.deepEqual(sections.map((s) => s.label), ["Today", "Yesterday", "Nov 17"]);
-  assert.deepEqual(sections[0].items.map((i) => [i.conv.id, i.state]),
-    [["waiting", "needs_input"], ["running", "working"], ["unread-today", "unread"]]);
-  assert.deepEqual(sections[1].items.map((i) => i.state), ["failed"]);
-  assert.deepEqual(sections[2].items.map((i) => i.conv.id), ["unread-5d"]);
-  assert.equal(activitySections(convs, { nowTs: now, locale: "zh", isRunning: () => false, labels })[2].label, "11月17日");
-  assert.deepEqual(activitySections([convs[0]], { nowTs: now, locale: "en", isRunning: () => false, labels }), [],
+  const isRunning = (id) => id === "running";
+  const day = (locale) => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(new Date(ago(5) * 1000));
+  const sections = daysOf(convs, { isRunning });
+  assert.deepEqual(sections.map((s) => s.label), ["Today", "Yesterday", day("en-US")]);
+  assert.deepEqual(sections.map((s) => s.rows.map((row) => row.id)),
+    [["waiting", "running", "unread-today"], ["failed-yesterday"], ["unread-5d"]]);
+  assert.equal(daysOf(convs, { locale: "zh" })[2].label, day("zh-CN"));
+  assert.deepEqual(daysOf([convs[0]]), [],
     "nothing qualifies: the list is empty");
 });
 
@@ -57,9 +67,9 @@ test("waiting outranks running, as on the row's marker", () => {
 });
 
 test("the bell's dot follows any waiting chat; Mark all as read takes the unread ones", () => {
-  assert.equal(anyNeedsInput({ a: { id: "a" }, b: { id: "b", status: "needs_input" } }), true);
-  assert.equal(anyNeedsInput({ a: { id: "a" }, b: { id: "b", status: "needs_input", archived: true } }), false);
-  assert.deepEqual(unreadIds([{ id: "a", unread: true }, { id: "b" }, { id: "c", unread: true, archived: true }]), ["a"]);
+  assert.equal(conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input" } }).needsInput, 1);
+  assert.equal(conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input", archived: true } }).needsInput, 0);
+  assert.deepEqual([...conversationTotals(tableOf([{ id: "a", unread: true }, { id: "b" }, { id: "c", unread: true, archived: true }])).unread], ["a"]);
 });
 
 test("Cmd+Option+U toggles Activity, whatever character Option makes of U", () => {
@@ -114,12 +124,11 @@ test("an Activity row is the chat row with the project, the status word and the 
     onClick: noop, onRename: noop, onAutoRename: noop, onTogglePin: noop, onToggleArchive: noop, onMoveToGroup: noop,
     onCopyLink: noop, onExport: noop, onDelete: noop, activity,
   };
-  const source = { current: new Map([["a", props]]) };
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await act(async () => root.render(createElement(ConvRow, { source, ...props })));
+    await act(async () => root.render(createElement(ConvRow, props)));
     assert.match(host.textContent, /Fix forecast/);
     assert.match(host.textContent, /Weather widget · Needs input/);
     assert.match(host.textContent, /2m ago/);

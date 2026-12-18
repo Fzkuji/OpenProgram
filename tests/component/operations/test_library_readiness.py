@@ -1,11 +1,15 @@
-"""The installed libraries are compiled once per base, on this computer."""
+"""What a new base's libraries cost the first time is paid once, outside the Worker."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
-from openprogram.operations.worker import bytecode_cache
+import pytest
+
+from openprogram.operations.worker import library_readiness
+from openprogram.operations.worker.library_readiness import BYTECODE, NATIVE
 
 
 def _library(tmp_path, monkeypatch):
@@ -18,7 +22,7 @@ def _library(tmp_path, monkeypatch):
     (root / "site-packages" / "openprogram" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
     (root / "site-packages" / "broken.py").write_text("def (:\n", encoding="utf-8")
     (root / "module.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(bytecode_cache, "library_root", lambda: root)
+    monkeypatch.setattr(library_readiness, "library_root", lambda: root)
     return root
 
 
@@ -32,15 +36,14 @@ def test_a_runtime_that_writes_its_own_bytecode_is_left_alone(tmp_path, monkeypa
     def never(*_args, **_kwargs):
         raise AssertionError("nothing should be started")
 
-    assert bytecode_cache.compile_once(tmp_path / "state", run=never, dont_write=False) == "not_needed"
+    assert library_readiness.run_once(BYTECODE, run=never, dont_write=False) == "not_needed"
     assert not (root / "__pycache__").exists()
 
 
 def test_the_libraries_are_compiled_once_and_the_sealed_package_is_not(tmp_path, monkeypatch):
     root = _library(tmp_path, monkeypatch)
-    state = tmp_path / "state"
 
-    assert bytecode_cache.compile_once(state, dont_write=True) == "compiled"
+    assert library_readiness.run_once(BYTECODE, dont_write=True) == "done"
 
     packages = root / "site-packages"
     assert _compiled(root) == ["module"]
@@ -49,17 +52,17 @@ def test_the_libraries_are_compiled_once_and_the_sealed_package_is_not(tmp_path,
     assert "broken" not in _compiled(packages)
     assert not (packages / "openprogram" / "__pycache__").exists()
     assert not (packages / "pkg" / "tests" / "__pycache__").exists()
-    assert json.loads((state / bytecode_cache.MARKER_NAME).read_text())["root"] == str(root)
+    assert json.loads(library_readiness.record_path(root, BYTECODE).read_text())["root"] == str(root)
 
     def never(*_args, **_kwargs):
         raise AssertionError("a finished base is not compiled again")
 
-    assert bytecode_cache.compile_once(state, run=never, dont_write=True) == "done_before"
+    assert library_readiness.run_once(BYTECODE, run=never, dont_write=True) == "done_before"
 
 
 def test_the_written_bytecode_is_what_an_import_with_dash_b_loads(tmp_path, monkeypatch):
     root = _library(tmp_path, monkeypatch)
-    bytecode_cache.compile_once(tmp_path / "state", dont_write=True)
+    library_readiness.run_once(BYTECODE, dont_write=True)
     probe = "import sys, pkg; print(pkg.__cached__ is not None and pkg.__spec__.cached.endswith('.pyc'))"
     shown = subprocess.run(
         [sys.executable, "-I", "-B", "-c", f"import sys; sys.path.insert(0, {str(root / 'site-packages')!r}); {probe}"],
@@ -70,16 +73,14 @@ def test_the_written_bytecode_is_what_an_import_with_dash_b_loads(tmp_path, monk
 
 def test_a_change_to_the_installed_packages_compiles_again(tmp_path, monkeypatch):
     root = _library(tmp_path, monkeypatch)
-    state = tmp_path / "state"
-    bytecode_cache.compile_once(state, dont_write=True)
-    monkeypatch.setattr(bytecode_cache, "fingerprint", lambda _root: {"root": str(root), "python": "other", "packages": 0})
+    library_readiness.run_once(BYTECODE, dont_write=True)
+    monkeypatch.setattr(library_readiness, "fingerprint", lambda _root: {"root": str(root), "python": "other", "packages": 0})
 
-    assert not bytecode_cache.is_done(state, root)
+    assert not library_readiness.is_done(root, BYTECODE)
 
 
 def test_a_compile_that_runs_too_long_is_stopped_and_not_recorded(tmp_path, monkeypatch):
-    _library(tmp_path, monkeypatch)
-    state = tmp_path / "state"
+    root = _library(tmp_path, monkeypatch)
 
     class Stuck:
         pid = 0
@@ -92,22 +93,51 @@ def test_a_compile_that_runs_too_long_is_stopped_and_not_recorded(tmp_path, monk
             self.killed = True
 
     stuck = Stuck()
-    monkeypatch.setattr(bytecode_cache, "_lower_priority", lambda _process: None)
+    monkeypatch.setattr(library_readiness, "_lower_priority", lambda _process: None)
 
-    assert bytecode_cache.compile_once(state, run=lambda *_a, **_k: stuck, dont_write=True) == "timed_out"
+    assert library_readiness.run_once(BYTECODE, run=lambda *_a, **_k: stuck, dont_write=True) == "timed_out"
     assert stuck.killed
-    assert not (state / bytecode_cache.MARKER_NAME).exists()
+    assert not library_readiness.is_done(root, BYTECODE)
 
 
-def test_the_command_writes_bytecode_and_uses_one_core(tmp_path):
-    command = bytecode_cache.command(tmp_path, "python")
+def test_the_compile_writes_bytecode_and_uses_one_core(tmp_path):
+    command = library_readiness.command(tmp_path, BYTECODE)
     assert "-B" not in command
-    assert command[:4] == ["python", "-I", "-m", "compileall"]
+    assert command[:4] == [sys.executable, "-I", "-m", "compileall"]
     assert command[command.index("-j") + 1] == "1"
     assert command[-1] == str(tmp_path)
 
 
+def test_each_step_is_recorded_on_its_own(tmp_path, monkeypatch):
+    root = _library(tmp_path, monkeypatch)
+    started = []
+
+    class Loaded:
+        pid = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(library_readiness, "_lower_priority", lambda _process: None)
+    run = lambda command, **_options: started.append(command) or Loaded()  # noqa: E731
+
+    assert library_readiness.run_once(NATIVE, run=run, dont_write=True) == "done"
+    assert library_readiness.is_done(root, NATIVE) and not library_readiness.is_done(root, BYTECODE)
+    assert library_readiness.run_once(NATIVE, run=run, dont_write=True) == "done_before"
+    assert len(started) == 1 and "openprogram.interfaces.server.prewarm" in started[0]
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs a folder it cannot write")
+def test_an_install_that_cannot_be_written_is_not_tried_at_every_start(tmp_path, monkeypatch):
+    root = _library(tmp_path, monkeypatch)
+    root.chmod(0o555)
+    try:
+        assert library_readiness.run_once(BYTECODE, run=lambda *_a, **_k: pytest.fail("started"), dont_write=True) == "read_only"
+    finally:
+        root.chmod(0o755)
+
+
 def test_windows_creationflags_use_idle_priority():
-    flags = bytecode_cache._windows_creationflags()
+    flags = library_readiness._windows_creationflags()
     expected_idle = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0x00000040)
     assert flags & expected_idle == expected_idle

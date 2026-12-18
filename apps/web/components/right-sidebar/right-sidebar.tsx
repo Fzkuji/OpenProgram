@@ -22,7 +22,6 @@
  */
 
 import { memo, useEffect, useRef, useState } from "react";
-import { SessionResourcesPanel } from "../session-resources/session-resources-panel";
 import { BrowserResourceProjection } from "@/lib/browser/browser-resource-projection";
 import { usePathname } from "next/navigation";
 import { useSessionStore } from "@/lib/session-store";
@@ -46,7 +45,7 @@ import {
   PanelLeftOpenIcon,
 } from "../animated-icons";
 import { FileTree } from "../files/tree/file-tree";
-import { RunningPanel } from "./running/running-panel";
+import { shellPart } from "../shell-part";
 import { PANEL_SNAP_WIDTHS } from "./running/agent-chart/agent-chart-model";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { resourceSessionId } from "@/lib/chat/resources/session-resources";
@@ -68,12 +67,27 @@ const VIEW_FILES = "files";
 const VIEW_RUNNING = "running";
 const VIEW_RESOURCES = "resources";
 
+/** The view a stored or requested name stands for; two are former names. */
+function viewOf(stored: string): string {
+  return stored === "pages" ? VIEW_RESOURCES : stored === "debugger" ? VIEW_RUNNING : stored;
+}
+
+const RunningPanel = shellPart(() => import("./running/running-panel").then((m) => m.RunningPanel));
+const SessionResourcesPanel = shellPart(() => import("../session-resources/session-resources-panel").then((m) => m.SessionResourcesPanel));
+
+/** The code of the view the panel opens on, so that it comes with the shell. */
+export async function loadOpenView(): Promise<void> {
+  const { open, view } = useSessionStore.getState().rightDock;
+  if (!open) return;
+  if (viewOf(view) === VIEW_RUNNING) await RunningPanel.load();
+  if (viewOf(view) === VIEW_RESOURCES) await SessionResourcesPanel.load();
+}
+
 // Memoized: the shell redraws on every tab and route change, and this takes no part in those.
 export const RightSidebar = memo(function RightSidebar() {
   const { t, text } = useTranslation();
   const open = useSessionStore((s) => s.rightDock.open);
-  const storedView = useSessionStore((s) => s.rightDock.view);
-  const view = storedView === "pages" ? VIEW_RESOURCES : storedView === "debugger" ? VIEW_RUNNING : storedView;
+  const view = viewOf(useSessionStore((s) => s.rightDock.view));
   const setRightDockOpen = useSessionStore((s) => s.setRightDockOpen);
   const setRightDockView = useSessionStore((s) => s.setRightDockView);
   const [visible, setVisible] = useState(true);

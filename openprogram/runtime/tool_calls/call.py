@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import time
 from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Iterator, Sequence
 
@@ -41,6 +42,7 @@ from openprogram.runtime.permissions.execution import ToolExecution, current_exe
 from openprogram.runtime.tool_calls import identity, limits
 from openprogram.runtime.tool_calls.screening import text_of
 from openprogram.runtime.tool_calls.threads import run_in_thread
+from openprogram.state.store.snapshot import read_tracking
 
 _log = logging.getLogger(__name__)
 
@@ -118,6 +120,12 @@ class GuardedToolCall:
         self._loaded = loaded
         self._asked = False
         self._admitted = False
+        #: An early start's: when the tool ran, and what it read, to be counted as seen.
+        self._early = False
+        self._ran: tuple[float, float] | None = None
+        self._has_read: read_tracking.Held = []
+        #: When the early start ran whose result this call was given.
+        self._ran_early: tuple[float, float] | None = None
         self._stop: str | None = None
         self._from_below: list[str] = []
         self._check(tool_call.arguments if arguments is None else arguments)
@@ -289,14 +297,15 @@ class GuardedToolCall:
         return ValueError(f"{problem}\n\n{hint}") if hint else problem
 
     def admit_early(self, request: Any) -> bool:
-        """Admit a read before its message has ended, when no one would be told, asked or kept count.
+        """Admit a read before its message has ended, when no one has to be told first, is asked or keeps count.
 
         ``False`` leaves the call for its turn, where every step is taken.
-        ``request`` is the turn's request, which the tool's permission is
-        decided on.
+        The call that takes the result (:meth:`answer_from`) takes them too,
+        so a passive observer is told of it there, once and in order, and is
+        told nothing of a read whose result nobody takes. ``request`` is the
+        turn's request, which the tool's permission is decided on.
         """
-        bus = get_event_bus()
-        if bus.has_gates("tool.before") or bus.has_typed_subscribers("tool.before"):
+        if get_event_bus().must_tell_first("tool.before"):
             return False
         if not self.tool or self.problem is not None:
             return False
@@ -311,6 +320,7 @@ class GuardedToolCall:
         except Exception:
             _log.debug("early run of %s not decided; it waits its turn", self.tool_call.name, exc_info=True)
             self._admitted = False
+        self._early = self._admitted
         return self._admitted
 
     # -- the tool -------------------------------------------------------------
@@ -337,8 +347,9 @@ class GuardedToolCall:
         self._admitted = False
         self.cancel_event = cancel_event
         self.raise_if_stopped()
+        started = time.time()
         try:
-            with self._running():
+            with self._running(), read_tracking.held_back(self._has_read) if self._early else contextlib.nullcontext():
                 operation = self.tool.execute(
                     self._named_in_call.tool_call.id, self.checked, cancel_event, on_update or _no_update,
                 )
@@ -351,12 +362,25 @@ class GuardedToolCall:
             raise OwnWorkCancelled(
                 f"{self.tool_call.name} did not finish: work it had started itself was cancelled."
             ) from cancelled
+        finally:
+            self._ran = (started, time.time())
 
     def answer(self, result: Any) -> Any:
         """Give this call the result of the same read, which has run already: the tool does not run again."""
         self._admitted = False
         self.execution.started = True
         return result
+
+    async def answer_from(self, early: "GuardedToolCall", result: Any) -> Any:
+        """Give this call the ``result`` of ``early``, the same read started before its turn.
+
+        The model reads it now, so now the files count as read (an edit is
+        held to that), and the end of this call says when the tool ran.
+        """
+        self._ran_early = early._ran
+        if early._has_read:
+            await asyncio.to_thread(read_tracking.record, early._has_read)
+        return self.answer(result)
 
     @contextlib.contextmanager
     def _running(self) -> Iterator[None]:
@@ -439,7 +463,9 @@ class GuardedToolCall:
         if self.named is not None and self.named._asked:
             self.named.report(result)
         text = text_of(result)
-        emit_safe("tool.after", "tool", self._about(is_error=result.is_error, result_text=text))
+        ran = {} if self._ran_early is None else {
+            "ran_early": dict(zip(("started_at", "ended_at"), self._ran_early, strict=True))}
+        emit_safe("tool.after", "tool", self._about(is_error=result.is_error, result_text=text, **ran))
         if result.is_error:
             emit_safe("tool.failed", "tool", self._about(args=self.tool_call.arguments, error_text=text[:2000]))
 

@@ -43,6 +43,8 @@ createRoot(document.getElementById("root")).render(
     define: {"process.env": "{}"}, bundle:true, format:"iife", platform:"browser",
     target:"es2022", jsx:"automatic", outfile:process.argv[2],
     tsconfig:path.join(web,"tsconfig.json"), loader:{".woff2":"file", ".woff":"file", ".ttf":"file"},
+    // The app's server has the phone's wallpaper; it is no part of this page.
+    external:["/phone/*"],
     plugins:[{name:"production-styles", setup(build) {
       build.onLoad({filter:/\.module\.css$/}, args => ({contents:fs.readFileSync(args.path,"utf8"),loader:"local-css",resolveDir:path.dirname(args.path)}));
       build.onLoad({filter:/\/app\/globals\.css$/}, async args => {

@@ -1,5 +1,8 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { rowTextChanged, subscribeRowText } from "./row-text";
 import { sameData } from "./same-data";
+import { writeConversations, type ConversationTable } from "./conversation-table";
 import { createWithEqualityFn } from "zustand/traditional";
 
 import {
@@ -142,7 +145,9 @@ interface ConvState {
   channelHealth: "ok" | "warn" | "err" | "unknown";
   setChannelHealth: (h: "ok" | "warn" | "err" | "unknown") => void;
   /** Summary for sidebar Recents list. */
-  conversations: Record<string, ConvSummary>;
+  /** The conversations held, changed in place: select one of its rows
+   *  (`s.conversations[id]`), or read more through conversation-views.ts. */
+  conversations: ConversationTable;
   /** Incremented only when conversation IDs are added or removed (not on title/timestamp updates). */
   membershipVersion: number;
   /** Server-reported archived session count (accurate even when archived rows are not yet loaded). */
@@ -281,6 +286,10 @@ interface ConvState {
   applyLocalChange: (view: string, change: LocalChange) => void;
   /** Store what the transcript reducer returned for a view. */
   writeView: (view: string, next: ViewRows) => void;
+  /** Store a held row whose text alone grew. Nothing but the row is written,
+   *  and only its readers are told (`useRow`, row-text.ts): the view's map
+   *  keeps its identity, so a word costs the same in any conversation. */
+  writeRowText: (view: string, row: ChatMsg) => void;
   acceptExecutionUpdate: (
     executionId: string,
     eventSequence: unknown,
@@ -639,6 +648,17 @@ export function selectRow(viewKey: string | null | undefined, id: string | null 
   };
 }
 
+/** One row as one view holds it, up to its last streamed word. */
+export function useRow(viewKey: string | null | undefined, id: string | null | undefined): ChatMsg | undefined {
+  const subscribe = useCallback((changed: () => void) => {
+    const offStore = useSessionStore.subscribe(changed);
+    const offText = viewKey && id ? subscribeRowText(viewKey, id, changed) : undefined;
+    return () => { offStore(); offText?.(); };
+  }, [viewKey, id]);
+  const read = () => selectRow(viewKey, id)(useSessionStore.getState());
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 type RowState = Pick<ConvState, "rowsByView"> & Partial<Pick<ConvState, "overlaysByView">>;
 type ViewOverlays = Readonly<Record<string, readonly RowOverlay[]>>;
 
@@ -758,6 +778,24 @@ function withoutSessionViews<T>(views: Record<string, T>, session: string): Reco
   return Object.fromEntries(Object.entries(views).filter(([view]) => view !== session && !ownsSubAgentChatKey(session, view)));
 }
 
+/** The state after the server listed conversations: what a list says about itself, and which page it was. */
+function listedConversations(s: ConvState, membership: boolean, meta: SessionsListMetaPatch | undefined): Partial<ConvState> {
+  const { projectPage, ...restMeta } = meta ?? {};
+  return {
+    sessionsListed: true,
+    membershipVersion: s.membershipVersion + Number(membership),
+    ...restMeta,
+    ...(projectPage
+      ? {
+          loadedProjects: {
+            ...s.loadedProjects,
+            [projectPage.projectId]: { hasMore: projectPage.hasMore, nextCursor: projectPage.nextCursor },
+          },
+        }
+      : {}),
+  };
+}
+
 export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   wsStatus: "connecting",
   agentSettings: {},
@@ -868,81 +906,27 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
 
   setConversations: (list, meta) =>
     set((s) => {
-      const next = Object.fromEntries(list.map((c) => [c.id, c]));
-      const prevKeys = Object.keys(s.conversations);
-      const nextKeys = Object.keys(next);
-      const sameMembership = prevKeys.length === nextKeys.length && nextKeys.every((k) => k in s.conversations);
-      const { projectPage, ...restMeta } = meta ?? {};
-      return {
-        conversations: next,
-        sessionsListed: true,
-        membershipVersion: sameMembership ? s.membershipVersion : s.membershipVersion + 1,
-        ...restMeta,
-        ...(projectPage
-          ? {
-              loadedProjects: {
-                ...s.loadedProjects,
-                [projectPage.projectId]: {
-                  hasMore: projectPage.hasMore,
-                  nextCursor: projectPage.nextCursor,
-                },
-              },
-            }
-          : {}),
-      };
+      const listed = new Set(list.map((c) => c.id));
+      const gone = Object.keys(s.conversations).filter((id) => !listed.has(id));
+      return listedConversations(s, writeConversations(s.conversations, list, gone).membership, meta);
     }),
 
   mergeConversations: (list, meta) =>
     set((s) => {
-      if (!list.length && !meta) return {};
-      const next = { ...s.conversations };
-      let added = false;
-      for (const c of list) {
-        if (!(c.id in next)) added = true;
-        next[c.id] = c;
-      }
-      const { projectPage, ...restMeta } = meta ?? {};
-      return {
-        conversations: next,
-        sessionsListed: true,
-        membershipVersion: added ? s.membershipVersion + 1 : s.membershipVersion,
-        ...restMeta,
-        ...(projectPage
-          ? {
-              loadedProjects: {
-                ...s.loadedProjects,
-                [projectPage.projectId]: {
-                  hasMore: projectPage.hasMore,
-                  nextCursor: projectPage.nextCursor,
-                },
-              },
-            }
-          : {}),
-      };
+      if (!list.length && !meta) return s;
+      return listedConversations(s, writeConversations(s.conversations, list).membership, meta);
     }),
 
   upsertConversation: (c) =>
     set((s) => {
-      const added = !(c.id in s.conversations);
-      return {
-        conversations: { ...s.conversations, [c.id]: c },
-        membershipVersion: added ? s.membershipVersion + 1 : s.membershipVersion,
-      };
+      const { changed, membership } = writeConversations(s.conversations, [c]);
+      return changed ? { membershipVersion: s.membershipVersion + Number(membership) } : s;
     }),
 
   batchPatchConversations: (ids, patch) =>
     set((s) => {
-      if (!ids.length) return {};
-      const next = { ...s.conversations };
-      let changed = false;
-      for (const id of ids) {
-        const cur = next[id];
-        if (cur) {
-          next[id] = { ...cur, ...patch, id };
-          changed = true;
-        }
-      }
-      return changed ? { conversations: next } : {};
+      const rows = ids.flatMap((id) => s.conversations[id] ? [{ ...s.conversations[id], ...patch, id }] : []);
+      return writeConversations(s.conversations, rows).changed ? {} : s;
     }),
 
   setSessionsListMeta: (meta) => set(meta),
@@ -955,9 +939,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
   removeConversation: (id) =>
     set((s) => {
       forgetTakeLatestSession(id);
-      const hadConv = id in s.conversations;
-      const rest = { ...s.conversations };
-      delete rest[id];
+      const { membership } = writeConversations(s.conversations, [], [id]);
       const order = { ...s.messageOrder };
       // The conversation's sub-agent transcripts go with it.
       const doomed = Object.keys(order)
@@ -1005,8 +987,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
         pendingProjectsByChat: nextPendingProjects,
       }));
       return {
-        conversations: rest,
-        membershipVersion: hadConv ? s.membershipVersion + 1 : s.membershipVersion,
+        membershipVersion: s.membershipVersion + Number(membership),
         messageOrder: order,
         rowsByView,
         overlaysByView: withoutSessionViews(s.overlaysByView, id),
@@ -1028,8 +1009,8 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
 
   batchRemoveConversations: (ids) =>
     set((s) => {
-      if (!ids.length) return {};
-      const rest = { ...s.conversations };
+      if (!ids.length) return s;
+      const { membership } = writeConversations(s.conversations, [], ids);
       const order = { ...s.messageOrder };
       let rowsByView = s.rowsByView;
       let overlaysByView = s.overlaysByView;
@@ -1038,16 +1019,11 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
       const doomedExecutionIds: string[] = [];
       const nextDrafts = { ...s.composerDrafts };
       const nextPendingProjects = { ...s.pendingProjectsByChat };
-      let removedAny = false;
       let clearCurrent = false;
       let clearActive = false;
 
       for (const id of ids) {
         forgetTakeLatestSession(id);
-        if (id in rest) {
-          delete rest[id];
-          removedAny = true;
-        }
         for (const key of Object.keys(order)) {
           if (key === id || ownsSubAgentChatKey(id, key)) {
             doomedExecutionIds.push(...(order[key] ?? []));
@@ -1073,8 +1049,7 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
         pendingProjectsByChat: nextPendingProjects,
       }));
       return {
-        conversations: rest,
-        membershipVersion: removedAny ? s.membershipVersion + 1 : s.membershipVersion,
+        membershipVersion: s.membershipVersion + Number(membership),
         messageOrder: order,
         rowsByView,
         overlaysByView,
@@ -1230,6 +1205,14 @@ export const useSessionStore = createWithEqualityFn<ConvState>((set) => ({
     }),
 
   writeView: (view, next) => set((s) => writtenView(s, view, next)),
+
+  writeRowText: (view, row) => {
+    const rows = useSessionStore.getState().rowsByView[view];
+    if (!rows?.[row.id]) return;
+    rows[row.id] = row;
+    drawnViews.delete(rows);
+    rowTextChanged(view, row.id);
+  },
 
   acceptExecutionUpdate: (executionId, eventSequence, status, sessionId, messageIds) => {
     let accepted = false;

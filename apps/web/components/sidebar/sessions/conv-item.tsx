@@ -13,6 +13,7 @@ import { SIDEBAR_ROW_ACTION_ICON } from "../nav-classes";
 import styles from "../sidebar.module.css";
 import type { ChatRowProps } from "./use-chat-drag";
 import { type LegacyConv } from "./helpers";
+import { RunningGlow } from "./running-glow";
 import { StatusMarker } from "./status-marker";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
@@ -38,7 +39,7 @@ const MASK_SCROLLING = "title-fade-scrolling";
 /** The title at rest; the marquee returns it here. */
 const TITLE_REST = { transform: "translateX(0)", transition: "transform 200ms ease" } as const;
 
-export function ConvItem({
+function ConvItem({
   conv,
   label,
   active,
@@ -297,8 +298,7 @@ export function ConvItem({
         /* 不给 title：悬停时标题自己滚动（measureMarquee 起的 marquee），
            原生 tooltip 会浮在相邻行上盖住列表，两者只留滚动这一种。 */
       >
-        {/* The open conversation's running glow (styles/base/motion.css). */}
-        {running && active && <span className="convRunningGlow" aria-hidden="true"><span className="convRunningFlow" /></span>}
+        {running && active && <RunningGlow />}
         {/* Leading status marker (Claude-Code-style). Priority:
             needs_input → live running task → unread (red when the turn
             failed) → pinned → idle.
@@ -505,13 +505,12 @@ function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNod
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       {title}
-      {project || status ? (
-        <span className="truncate text-fs-xs leading-[16px] text-text-muted">
-          {project}
-          {project && status ? " · " : null}
-          {status ? <span className={STATUS_TONE[status.tone]}>{status.label}</span> : null}
-        </span>
-      ) : null}
+      {/* Always there: the rows of a list are equally high (list-window.ts). */}
+      <span className="min-h-[16px] truncate text-fs-xs leading-[16px] text-text-muted">
+        {project}
+        {project && status ? " · " : null}
+        {status ? <span className={STATUS_TONE[status.tone]}>{status.label}</span> : null}
+      </span>
     </span>
   );
 }
@@ -524,10 +523,6 @@ function menuAnchorStyle(point: { x: number; y: number }, row: HTMLElement | nul
 }
 
 type ConvItemProps = React.ComponentProps<typeof ConvItem>;
-
-/** What the list passed each row on its latest render, by conversation id.
- *  A row that did not render again still runs the list's latest handlers. */
-export type ConvRowSource = { current: Map<string, ConvItemProps> };
 
 /** The conversation fields a row and its menu draw. */
 const DRAWN_FIELDS = ["id", "title", "pinned", "archived", "group", "status", "unread", "channel",
@@ -559,7 +554,7 @@ function sameDragProps(a: ChatRowProps | undefined, b: ChatRowProps | undefined)
 }
 
 /** Whether two renders of the list draw this row the same. Handlers are
- *  left out: the row calls the list's latest ones through its source. */
+ *  left out: a row's are the same for as long as it is there (session-row.tsx). */
 export function sameConvRow(a: ConvItemProps, b: ConvItemProps): boolean {
   return DRAWN_FIELDS.every((field) => a.conv[field] === b.conv[field])
     && (!a.conv.harness || CARD_FIELDS.every((field) => a.conv[field] === b.conv[field]))
@@ -573,34 +568,5 @@ export function sameConvRow(a: ConvItemProps, b: ConvItemProps): boolean {
     && sameDragProps(a.dragProps, b.dragProps);
 }
 
-/** Every function in `shown` replaced by one that calls its latest version. */
-function latestHandlers<T extends object>(shown: T, latest: () => T | undefined): T {
-  const out = { ...shown } as Record<string, unknown>;
-  for (const [name, value] of Object.entries(shown)) {
-    if (typeof value !== "function") continue;
-    out[name] = (...args: unknown[]) => {
-      const now = (latest() as Record<string, unknown> | undefined)?.[name];
-      return typeof now === "function" ? now(...args) : undefined;
-    };
-  }
-  return out as T;
-}
-
-/**
- * A conversation row that renders only when what it draws changes. One chat
- * starting to run or moving to the top re-renders the list, and every other
- * row keeps what it has. The list's handlers close over its current state,
- * so the row reads them from `source` when one runs.
- */
-export const ConvRow = memo(function ConvRow({ source, ...shown }: ConvItemProps & { source: ConvRowSource }) {
-  const id = shown.conv.id;
-  const latest = () => source.current.get(id);
-  const props = latestHandlers(shown, latest);
-  return (
-    <ConvItem
-      {...props}
-      bulk={shown.bulk ? latestHandlers(shown.bulk, () => latest()?.bulk) : undefined}
-      dragProps={shown.dragProps ? latestHandlers(shown.dragProps, () => latest()?.dragProps) : undefined}
-    />
-  );
-}, (a, b) => a.source === b.source && sameConvRow(a, b));
+/** A conversation row that renders only when what it draws changes. */
+export const ConvRow = memo(ConvItem, sameConvRow);

@@ -237,17 +237,7 @@
   stroke: var(--accent-orange);
   stroke-dasharray: 4 4;
 }
-/* Rides the edge with a CSS motion path, so it never shows at the SVG
-   origin before an animation clock starts. */
-.edgeDot {
-  fill: var(--accent-blue);
-  offset-rotate: 0deg;
-  animation: travel 1.6s linear infinite;
-}
-@keyframes travel {
-  from { offset-distance: 0%; }
-  to { offset-distance: 100%; }
-}
+.edgeDot { fill: var(--accent-blue); }
 .edgeDim {
   opacity: 0.12;
 }

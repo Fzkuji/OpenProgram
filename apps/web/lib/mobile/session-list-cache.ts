@@ -148,17 +148,14 @@ function toCacheSummary(row: CacheableRow): Record<string, unknown> {
   return out;
 }
 
-/** Keep the active sessions just seen (debounced, capped at MAX_CACHED_SESSIONS). */
-export function cacheSessionList(rows: readonly object[]): void {
+/** Keep the list just seen (debounced): the first MAX_CACHED_SESSIONS of
+ *  `recent`, the active conversations newest first, read when it is written. */
+export function cacheSessionList(recent: () => readonly object[]): void {
   const at = sessionKey();
   if (!at) return;
   clearTimeout(pending);
   pending = setTimeout(() => {
-    const kept = (rows as readonly CacheableRow[])
-      .filter((row) => row && row.id && !row.archived)
-      .sort((a, b) => (b.updated_at || b.created_at || 0) - (a.updated_at || a.created_at || 0))
-      .slice(0, MAX_CACHED_SESSIONS)
-      .map(toCacheSummary);
+    const kept = (recent() as readonly CacheableRow[]).slice(0, MAX_CACHED_SESSIONS).map(toCacheSummary);
     if (shouldUseLocalStorageSnapshot()) {
       writeLocal(at, JSON.stringify(kept));
     } else {

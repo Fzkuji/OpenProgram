@@ -35,6 +35,9 @@ from .commands import CommandsOperations
 from .events import EventsOperations
 from .records import RecordsOperations
 
+_UNFINISHED = tuple(status.value for status in ExecutionStatus if status not in TERMINAL_EXECUTION_STATUSES)
+
+
 class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperations, EventsOperations, RecordsOperations):
     """Transactional store with append-only events and materialized records."""
 
@@ -784,12 +787,11 @@ class ExecutionStore(StateBlobsOperations, ProjectionsOperations, CommandsOperat
     def list_nonterminal(
         self, *, session_id: str | None = None
     ) -> list[ExecutionRecord]:
-        terminal = {status.value for status in TERMINAL_EXECUTION_STATUSES}
         filters = {} if session_id is None else {"session_id": session_id}
         with closing(self._connect()) as connection:
             return [self._record(row) for row in connection.rows(
                 "executions",
-                where=lambda row: row["status"] not in terminal,
+                status=_UNFINISHED,
                 order=("created_at", "execution_id"),
                 **filters,
             )]

@@ -47,9 +47,14 @@ _ws_connections: list[Any] = []
 _ws_lock = threading.Lock()
 _loop: Optional[asyncio.AbstractEventLoop] = None
 
-# Module load timestamp — used by /healthz uptime calc and by the startup
-# pass over what the previous worker left running.
-_SERVER_START_TIME = time.time()
+_LOADED_AT = time.time()
+
+
+def serving_since() -> float:
+    """When this process took the profile over, or loaded this module where nothing takes it over."""
+    from openprogram.host.worker.lock import claimed_at
+
+    return claimed_at() or _LOADED_AT
 
 
 def _budget_webhook_alert_hook(alert: dict[str, Any]) -> None:
@@ -834,7 +839,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         was killed mid-run) to 'error'. See webui/_exec_dag.py."""
         def _run_legacy_recovery() -> None:
             try:
-                n = reconcile_interrupted_runs(left_before=_SERVER_START_TIME)
+                n = reconcile_interrupted_runs(left_before=serving_since())
                 if n:
                     _log(f"[startup] reconciled {n} interrupted run node(s)")
             except Exception as e:  # noqa: BLE001
@@ -1176,28 +1181,31 @@ def create_app(*, owner_auth=None, port: int = 18100):
         from openprogram.runtime.context.token_accounting.tokens import load_encoding
         threading.Thread(target=load_encoding, name="openprogram-tokenizer-load", daemon=True).start()
         threading.Thread(target=_discover_functions, name="openprogram-functions-warm", daemon=True).start()
+        from openprogram.interfaces.server.server_runtime import first_page
         checkpoint_stop = asyncio.Event()
-        retire_task = asyncio.create_task(_retire_agent_workspace_files())
+
+        async def _stopping(within: float) -> bool:
+            """Let ``within`` seconds pass; True as soon as the server stops."""
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(checkpoint_stop.wait(), timeout=within)
+            return checkpoint_stop.is_set()
+
+        async def _after_first_page(unopened: float, settle: float) -> bool:
+            """Wait until ``settle`` seconds after a page loaded its conversations, or
+            ``unopened`` seconds when none came.
+
+            What nobody is waiting for starts then, so that /healthz, /ws and
+            the first conversation do not share the interpreter with it.
+            False when the server stops first.
+            """
+            deadline = time.monotonic() + unopened
+            while not first_page.served() and time.monotonic() < deadline:
+                if await _stopping(0.25):
+                    return False
+            return not await _stopping(settle if first_page.served() else 0.0)
 
         async def _deferred_warm():
-            # Heavy background probes wait for the first page to load its
-            # conversations (or for a Worker nobody opens, a fixed delay), so
-            # /healthz, /ws and session hydration see no contention from them.
-            from openprogram.interfaces.server.server_runtime import first_page
-            deadline = time.monotonic() + first_page.FALLBACK_SECONDS
-            while not first_page.served() and time.monotonic() < deadline:
-                try:
-                    await asyncio.wait_for(checkpoint_stop.wait(), timeout=0.25)
-                    return
-                except asyncio.TimeoutError:
-                    pass
-            if first_page.served():
-                try:
-                    await asyncio.wait_for(checkpoint_stop.wait(), timeout=first_page.SETTLE_SECONDS)
-                    return
-                except asyncio.TimeoutError:
-                    pass
-            if checkpoint_stop.is_set():
+            if not await _after_first_page(first_page.FALLBACK_SECONDS, first_page.WARM_SETTLE_SECONDS):
                 return
             await _start_plugin_autoupdate()
             await _start_release_check()
@@ -1230,89 +1238,87 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
 
-        def _load_background_loops() -> dict[str, Any]:
-            from openprogram.interfaces.server import lan_listener, wsl_listener
-            from openprogram.interfaces.server.frontend import watch_frontend
-            from openprogram.interfaces.server.remote_machines.links import run_remote_machines
-            from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
-            from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
-            from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
-            from openprogram.runtime.conversation.process_notices import run_exit_notices
-            from openprogram.runtime.harnesses import archive_sync as _archive_sync
-            from openprogram.runtime.jobs.notices import run_job_notices
-            from openprogram.state.memory.checkpoints import run_checkpoints
-            from openprogram.state.store.project.discovery import run_discovery
-            from openprogram.state.store.session.external_import.live import run as follow_app_conversations
-            from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
-            return {
-                "lan_listener": lan_listener,
-                "wsl_listener": wsl_listener,
-                "watch_frontend": watch_frontend,
-                "run_remote_machines": run_remote_machines,
-                "publish_app_activity": publish_app_activity,
-                "run_auto_archive_loop": run_auto_archive_loop,
-                "broadcast_sessions_list": broadcast_sessions_list,
-                "run_exit_notices": run_exit_notices,
-                "archive_sync": _archive_sync,
-                "run_job_notices": run_job_notices,
-                "run_checkpoints": run_checkpoints,
-                "run_discovery": run_discovery,
-                "follow_app_conversations": follow_app_conversations,
-                "run_search_index_backfill_loop": run_search_index_backfill_loop,
-            }
-
-        builtin_agents_task = (
-            asyncio.create_task(_timed_hook(_install_builtin_agents)) if builtins_known else None
-        )
         mesh_task = asyncio.create_task(_timed_hook(_start_mesh_transport))
         rewire_task = asyncio.create_task(_timed_hook(_rewire_gateway_agents))
         reconcile_task = asyncio.create_task(_timed_hook(_reconcile_interrupted_runs))
         warm_task = asyncio.create_task(_deferred_warm())
-        bg_tasks: list[asyncio.Task[Any]] = [
-            mesh_task, rewire_task, reconcile_task, warm_task, retire_task,
-        ]
-        if builtin_agents_task is not None:
-            bg_tasks.append(builtin_agents_task)
+        bg_tasks: list[asyncio.Task[Any]] = [mesh_task, rewire_task, reconcile_task, warm_task]
         started_listeners: dict[str, Any] = {}
 
-        async def _start_background_loops() -> None:
-            loops = await asyncio.to_thread(_load_background_loops)
+        async def _start_listeners() -> None:
+            """The other ways to reach this Worker, and the machines it reaches, as soon as it answers."""
+
+            def load():
+                from openprogram.interfaces.server import lan_listener, wsl_listener
+                from openprogram.interfaces.server.remote_machines.links import run_remote_machines
+                return lan_listener, wsl_listener, run_remote_machines
+
+            lan_listener, wsl_listener, run_remote_machines = await asyncio.to_thread(load)
             if checkpoint_stop.is_set():
                 return
-            bg_tasks.extend((
-                asyncio.create_task(loops["run_checkpoints"](checkpoint_stop)),
-                asyncio.create_task(loops["run_discovery"](
-                    checkpoint_stop, lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}})))),
-                asyncio.create_task(loops["run_exit_notices"](checkpoint_stop)),
-                asyncio.create_task(loops["run_job_notices"](checkpoint_stop)),
-                asyncio.create_task(loops["watch_frontend"](
-                    checkpoint_stop, lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
-                asyncio.create_task(loops["run_remote_machines"](checkpoint_stop)),
-                asyncio.create_task(loops["follow_app_conversations"](
-                    checkpoint_stop, loops["broadcast_sessions_list"], loops["publish_app_activity"],
-                    on_projects_changed=lambda: _broadcast(json.dumps({"type": "projects_changed", "data": {}})))),
-                asyncio.create_task(loops["run_auto_archive_loop"](checkpoint_stop)),
-                asyncio.create_task(loops["run_search_index_backfill_loop"](checkpoint_stop)),
-            ))
-            loops["archive_sync"].install(
-                on_result=lambda sid, state: _broadcast(json.dumps({
-                    "type": "session_updated",
-                    "data": {"id": sid, "external_archive_sync": state},
-                }, default=str))
-            )
-            lan_listener = loops["lan_listener"]
+            bg_tasks.append(asyncio.create_task(run_remote_machines(checkpoint_stop)))
             started_listeners["lan"] = lan_listener
             if _app.state.owner_auth is not None and lan_listener.configured():
                 from openprogram.host._platform.asyncio import run_in_background
                 run_in_background(lan_listener.apply(_app.state.owner_auth, _app), what="starting the LAN listener")
-            wsl_listener = loops["wsl_listener"]
             started_listeners["wsl"] = wsl_listener
             if _app.state.owner_auth is not None:
                 # WSL distros under NAT reach the gateway at Windows' address on the WSL network
                 wsl_listener.start(_app.state.owner_auth, _app)
 
-        bg_bootstrap_task = asyncio.create_task(_start_background_loops())
-        bg_tasks.append(bg_bootstrap_task)
+        def _background_loops() -> list[Any]:
+            """The loops no request waits for; each call starts one."""
+            from openprogram.interfaces.server.frontend import watch_frontend
+            from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
+            from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
+            from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_changed
+            from openprogram.runtime.conversation.process_notices import run_exit_notices
+            from openprogram.runtime.harnesses import archive_sync
+            from openprogram.runtime.jobs.notices import run_job_notices
+            from openprogram.state.memory.checkpoints import run_checkpoints
+            from openprogram.state.store.project.discovery import run_discovery
+            from openprogram.state.store.session.external_import.live import run as follow_app_conversations
+            from openprogram.state.store.session.reading.search_index import run_search_index_backfill_loop
+
+            archive_sync.install(
+                on_result=lambda sid, state: _broadcast(json.dumps({
+                    "type": "session_updated",
+                    "data": {"id": sid, "external_archive_sync": state},
+                }, default=str))
+            )
+
+            def projects_changed() -> None:
+                _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
+
+            return [
+                lambda: run_exit_notices(checkpoint_stop),
+                lambda: run_job_notices(checkpoint_stop),
+                lambda: run_checkpoints(checkpoint_stop),
+                lambda: run_discovery(checkpoint_stop, projects_changed),
+                lambda: watch_frontend(
+                    checkpoint_stop,
+                    lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}}))),
+                lambda: follow_app_conversations(
+                    checkpoint_stop, broadcast_sessions_changed, publish_app_activity,
+                    on_projects_changed=projects_changed),
+                lambda: run_auto_archive_loop(checkpoint_stop),
+                lambda: run_search_index_backfill_loop(checkpoint_stop),
+            ]
+
+        async def _start_background_loops() -> None:
+            if not await _after_first_page(first_page.UNOPENED_SECONDS, first_page.SETTLE_SECONDS):
+                return
+            if builtins_known:
+                await _timed_hook(_install_builtin_agents)
+            await _timed_hook(_retire_agent_workspace_files)
+            for loop in await asyncio.to_thread(_background_loops):
+                # One after another: each begins with a pass over its files.
+                if await _stopping(0.1):
+                    return
+                bg_tasks.append(asyncio.create_task(loop()))
+
+        bg_tasks.append(asyncio.create_task(_start_listeners()))
+        bg_tasks.append(asyncio.create_task(_start_background_loops()))
         try:
             from openprogram.interfaces.server.routes.settings.system import reset_drain_state
 

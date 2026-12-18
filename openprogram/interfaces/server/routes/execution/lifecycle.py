@@ -11,9 +11,9 @@ import asyncio
 import contextlib
 from dataclasses import asdict
 import logging
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -56,34 +56,25 @@ def _openapi_body(model_cls: type[BaseModel]) -> dict[str, Any]:
     }
 
 
-def _execution_payload(execution, *, event_sequence: int | None = None, jobs_in=None):
-    """One execution's public snapshot, with its Job and resource view.
-
-    ``jobs_in`` is a ``jobs.store.session_jobs_reader`` shared by a caller
-    that projects many executions: the Job is looked up in the Jobs of the
-    execution's session, read once for the whole pass, and an execution
-    with no Job there (a foreground turn) is not looked for again.
-    """
+def _execution_payload(execution, *, event_sequence: int | None = None):
+    """One execution's public snapshot, with its Job and resource view."""
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.projections.public import execution_snapshot
+    from openprogram.runtime.jobs.store import stored_jobs
 
     resource = None
     job = None
     try:
-        from openprogram.runtime.jobs import get_runner
+        # A foreground turn has no Job in its session.
+        job = stored_jobs(execution.session_id).by_id.get(execution.execution_id)
+        if job is not None:
+            from openprogram.runtime.jobs import get_runner
 
-        runner = get_runner()
-        if jobs_in is None:
-            job = runner.get_job(execution.execution_id)
-        else:
-            job = next((item for item in jobs_in(execution.session_id)
-                        if item.id == execution.execution_id), None)
-        view = (runner.get_job_resource_view(execution.execution_id, job=job, jobs_in=jobs_in)
-                if job is not None else None)
-        # ExecutionSnapshot.resource is the resource projection itself.  The
-        # surrounding JobResourceDTO is a separate public view and must not
-        # be nested into the snapshot resource field.
-        resource = view.resource if view is not None else None
+            view = get_runner().get_job_resource_view(execution.execution_id, job=job)
+            # ExecutionSnapshot.resource is the resource projection itself.  The
+            # surrounding JobResourceDTO is a separate public view and must not
+            # be nested into the snapshot resource field.
+            resource = view.resource if view is not None else None
     except Exception:
         # The job runner is optional; the snapshot omits resource/job without
         # it.
@@ -138,13 +129,23 @@ from openprogram.runtime.execution.projections.public import public_event as _pu
 
 def register(app):
     @app.get("/api/session/{session_id}/executions")
-    def api_session_executions(session_id: str, request: Request):
-        """List only authorized canonical executions in the selected session."""
+    def api_session_executions(
+        session_id: str,
+        request: Request,
+        limit: int = 50,
+        head: Annotated[list[str] | None, Query()] = None,
+        execution_id: Annotated[list[str] | None, Query()] = None,
+    ):
+        """The conversation's open executions, its ``limit`` newest others and
+        the ones named by ``execution_id``, newest first, with how many there
+        are. ``head``: the branches to say the membership of."""
         import time
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.authorization import ExecutionAuthorizationError, authorize_session_action
-        from openprogram.runtime.execution.conversation_scope import conversation_execution_scope
         from openprogram.runtime.execution.projections.public import project_id_for_session
+        from openprogram.runtime.execution.projections.session_executions import TopLevelRuns, listed_executions
+        from openprogram.runtime.scheduler import task_activity
 
         actor, bound_session = _actor_and_session(request)
         if bound_session is not None and bound_session != session_id:
@@ -155,32 +156,28 @@ def register(app):
             })
         except ExecutionAuthorizationError:
             return JSONResponse({"error": "not_found"}, status_code=404)
-        items = []
-        from openprogram.runtime.jobs.store import session_jobs_reader
-        from openprogram.runtime.scheduler import task_activity
-
         store = default_store()
-        executions, parents = conversation_execution_scope(store, session_id)
-        # Every row's Job, and the helpers under it, come from one read of
-        # each session's Jobs instead of a lookup per row.
-        jobs_in = session_jobs_reader()
-        # The runs a schedule started belong to their task, not to the
-        # reader's branches.
-        scheduled = {run.execution_id: run.task_id
-                      for runs in task_activity.read_runs(session_id, store).values() for run in runs}
+        listed, total = listed_executions(store, session_id, newest=max(0, limit), also=execution_id or ())
+        top_level = TopLevelRuns(store, session_id, head or (), default_db())
+        tasks = task_activity.RunTasks(store, session_id, top_level.index)
+        items = []
         # Membership is proved by this scoped query; principal/action grants
         # above apply to the caller conversation, not every target session.
-        for execution in executions:
-            snapshot = _execution_payload(execution, jobs_in=jobs_in)
-            # Request excerpts are restricted to this authorized conversation;
-            # global execution projections never expose input text.
-            task_label = task_activity.turn_of(store, execution.execution_id).label
+        for item in listed:
+            execution = item.record
+            snapshot = _execution_payload(execution)
             items.append({
                 "kind": "execution", "id": execution.execution_id,
                 "execution_id": execution.execution_id, "session_id": execution.session_id,
-                "parent_execution_id": parents.get(execution.execution_id),
-                "scheduled_task_id": scheduled.get(execution.execution_id),
-                "task_label": task_label,
+                "parent_execution_id": item.parent_id, "number": item.number,
+                "sub_agents": item.sub_agents,
+                "heads": top_level.heads_of(item.root_id),
+                # A run its schedule started, and what it started, belong to
+                # the task, not to the reader's branches.
+                "scheduled_task_id": tasks.task_of(item.root_id),
+                # Request excerpts are restricted to this authorized conversation;
+                # global execution projections never expose input text.
+                "task_label": task_activity.turn_of(store, execution.execution_id).label,
                 "label": (snapshot.get("display") or {}).get("label") or "execution",
                 "status": execution.status.value,
                 "started_at": execution.created_at, "snapshot": snapshot,
@@ -190,9 +187,7 @@ def register(app):
                     "snapshot_status_version": execution.status_version,
                 },
             })
-        from openprogram.runtime.execution.projections.activity_branches import conversation_activity_branches
-        branches = conversation_activity_branches(items, conversation_session_id=session_id)
-        return JSONResponse({"items": items, "branches": branches, "now": time.time()},
+        return JSONResponse({"items": items, "total": total, "now": time.time()},
                             headers={"Cache-Control": "no-store"})
 
     async def _revision(request: Request, body: dict, action: str):

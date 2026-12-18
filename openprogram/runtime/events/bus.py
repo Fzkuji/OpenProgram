@@ -184,8 +184,8 @@ class EventBus:
     ``emit_gate``."""
 
     def __init__(self) -> None:
-        # [(handler, frozenset(types) | None, asyncio.AbstractEventLoop | None)]
-        self._subscribers: list[tuple[Callable, frozenset[str] | None, asyncio.AbstractEventLoop | None]] = []
+        # [(handler, frozenset(types) | None, asyncio.AbstractEventLoop | None, passive)]
+        self._subscribers: list[tuple[Callable, frozenset[str] | None, asyncio.AbstractEventLoop | None, bool]] = []
         self._gates: dict[str, list[Callable]] = {}             # type -> gates
         self._gate_names: dict[int, str] = {}                   # id(gate) -> optional name
         self._gate_fail_closed: dict[int, bool] = {}            # id(gate) -> fail-closed lane flag
@@ -221,7 +221,7 @@ class EventBus:
             _log_event(target)
         with self._lock:
             subs = list(self._subscribers)
-        for handler, types, sub_loop in subs:
+        for handler, types, sub_loop, _ in subs:
             if types is not None and target.type not in types:
                 continue
             self._call(handler, target, label=target.type, sub_loop=sub_loop)
@@ -231,14 +231,21 @@ class EventBus:
         handler: Callable[[Event], Any],
         *,
         types: set[str] | frozenset[str] | None = None,
+        passive: bool = False,
     ) -> Callable[[], None]:
         """Subscribe to typed events. ``types=None`` receives everything;
-        otherwise only those event types. Returns an unsubscribe function."""
+        otherwise only those event types. Returns an unsubscribe function.
+
+        ``passive`` is the subscriber's word that it only keeps a record:
+        what an event announces (``tool.before``) may be under way already
+        when the subscriber hears of it. It hears of everything all the same,
+        once and in order. Without it the subscriber is told first
+        (:meth:`must_tell_first`)."""
         try:
             sub_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             sub_loop = None
-        entry = (handler, frozenset(types) if types is not None else None, sub_loop)
+        entry = (handler, frozenset(types) if types is not None else None, sub_loop, bool(passive))
         with self._lock:
             self._subscribers.append(entry)
             if sub_loop is not None and self._loop is None:
@@ -293,9 +300,14 @@ class EventBus:
         with self._lock:
             return bool(self._gates.get(type))
 
-    def has_typed_subscribers(self, type: str) -> bool:
+    def must_tell_first(self, type: str) -> bool:
+        """Whether what an event of this type announces has to wait for the event:
+        a gate may refuse it, or a subscriber that is not ``passive`` acts on it."""
         with self._lock:
-            return any(types is not None and type in types for _, types, _ in self._subscribers)
+            return bool(self._gates.get(type)) or any(
+                not passive and (types is None or type in types)
+                for _, types, _, passive in self._subscribers
+            )
 
     def _finalize_gate_outcome(
         self, event: Event, *, reasons: list[str], sources: list[str],

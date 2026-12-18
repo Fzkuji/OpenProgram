@@ -54,9 +54,11 @@ window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withTo
             page.evaluate("steer('steer-2','SECOND INPUT',124)")
             page.evaluate("delta('AFTER SECOND'); turn.publishReply()")
             expect(page.locator('#root')).to_contain_text('AFTER SECOND')
+            def spoken():
+                # What was said, without the time and buttons a bubble holds beside it.
+                return [s.strip() for s in page.locator('.chat-text, .message.user .user-md').all_text_contents()]
             def order():
-                texts=[s.strip() for s in page.locator('.chat-text, .message.user .message-content').all_text_contents()]
-                assert texts==['BEFORE INPUT','FIRST INPUT','AFTER FIRST','SECOND INPUT','AFTER SECOND']
+                assert spoken()==['BEFORE INPUT','FIRST INPUT','AFTER FIRST','SECOND INPUT','AFTER SECOND']
                 expect(page.locator('[data-msg-id="steer-1"]')).to_have_count(1)
                 expect(page.locator('[data-msg-id="steer-2"]')).to_have_count(1)
             order()
@@ -79,7 +81,7 @@ window.applyDrawn=rows=>useSessionStore.getState().applyRead(sid,rows.map(withTo
                 {'id':'oldsteer','role':'user','content':'OLD INPUT','steering':True,'predecessor':'olduser','origin':'person'},
             ]))
             expect(page.locator('#root')).to_contain_text('OLD ANSWER')
-            assert [s.strip() for s in page.locator('.chat-text, .message.user .message-content').all_text_contents()]==['OLD INPUT','OLD ANSWER']
+            assert spoken()==['OLD INPUT','OLD ANSWER']
             assert not errors,errors
         finally:browser.close()
 
@@ -99,7 +101,7 @@ import {useSessionStore,selectRow} from './lib/session-store';
 const sid='reload-steer';
 window.ordinary=[];
 registerChatSender(args=>{window.ordinary.push(args);return true});
-useSessionStore.setState({currentSessionId:sid,activeChatKey:sid,runningTasks:{[sid]:{session_id:sid,msg_id:'u',execution_id:'exact-execution',status_version:7}}});
+useSessionStore.setState({currentSessionId:sid,activeChatKey:sid,runningTasks:{[sid]:{session_id:sid,msg_id:'u',reply_id:'u_reply',execution_id:'exact-execution',status_version:7}}});
 window.rows=()=>useSendQueue.getState().queues[sid]??[];
 window.submit=async()=>{
  const id=useSendQueue.getState().enqueue(sid,{text:'retain my instruction',thinking:'medium',webSearchEnabled:false,background:false});

@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from tests.support.pdf import outlined_pdf, pdfjs_assets
+
 pytestmark = pytest.mark.browser
 
 PDF_FIXTURE = (
@@ -13,41 +15,17 @@ PDF_FIXTURE = (
 )
 
 
-def outlined_pdf(media_box=b"0 0 400 500"):
-    """Small deterministic PDF with a public outline destination on page two."""
-    content = b"BT /F1 18 Tf 40 400 Td (Paper reading fixture) Tj ET"
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
-        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
-        b"<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>",
-        b"<< /Title (Methods) /Parent 8 0 R /Dest [4 0 R /Fit] >>",
-    ]
-    objects = [obj.replace(b"0 0 400 500", media_box) for obj in objects]
-    data = bytearray(b"%PDF-1.7\n")
-    offsets = []
-    for index, obj in enumerate(objects, 1):
-        offsets.append(len(data))
-        data.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
-    xref = len(data)
-    data.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
-    for offset in offsets:
-        data.extend(f"{offset:010d} 00000 n \n".encode())
-    data.extend(f"trailer << /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
-    return base64.b64encode(data).decode()
-
-
 @pytest.fixture(scope="module")
 def pdf_bundle(tmp_path_factory):
-    subprocess.run(["node", "apps/web/scripts/runtime/prepare-document-assets.mjs"], check=True)
     target = tmp_path_factory.mktemp("pdf-preview") / "bundle.js"
     subprocess.run(["node", "apps/web/tests/files/build-document-window-browser.mjs", str(target),
                     "./document-preview-browser-entry.tsx"], check=True)
     return target.read_text()
+
+
+@pytest.fixture(scope="module")
+def asset_root(tmp_path_factory):
+    return pdfjs_assets(tmp_path_factory.mktemp("document-assets"))
 
 
 # Chromium bundled with Electron can lag behind the browser used by CI.
@@ -56,13 +34,10 @@ DESKTOP_MISSING_APIS = "delete Uint8Array.prototype.toHex; delete Math.sumPrecis
 
 
 @pytest.fixture(params=["native", "desktop-missing-apis"])
-def pdf_page(pdf_bundle, request):
+def pdf_page(pdf_bundle, asset_root, request):
     from playwright.sync_api import sync_playwright
     from openprogram.interfaces.server.owner_auth import _shell_content_security_policy
 
-    asset_root = Path("apps/web/public/document-assets/pdfjs")
-    if not (asset_root / "pdf.mjs").is_file():
-        pytest.fail("prepare local PDF.js assets before running the browser acceptance")
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch(headless=True)
         page = browser.new_page()
@@ -104,6 +79,21 @@ def pdf_page(pdf_bundle, request):
             browser.close()
 
 
+def _expect_page(page, number, total=2):
+    """The page the toolbar's field stands at, and how many there are."""
+    from playwright.sync_api import expect
+
+    toolbar = page.get_by_role("toolbar", name="PDF controls")
+    expect(toolbar.get_by_label("Pages", exact=True)).to_have_text(str(total))
+    expect(toolbar.get_by_role("textbox", name="Page", exact=True)).to_have_value(str(number))
+
+
+def _choose_more(page, role, name):
+    """Open the toolbar's More menu and return the row."""
+    page.get_by_role("button", name="More", exact=True).click()
+    return page.get_by_role("menu").get_by_role(role, name=name, exact=True)
+
+
 @pytest.fixture(scope="module")
 def tailwind_css(tmp_path_factory):
     """The app's global stylesheet with its Tailwind utilities generated, as the Next build does."""
@@ -126,36 +116,34 @@ def test_pdf_toolbar_has_one_visible_focus_border(pdf_page, tailwind_css):
     # actual global and component styles to exercise their cascade together.
     page.add_style_tag(path=str(tailwind_css))
     for path in ['components/files/preview/pdf-preview.module.css',
+                 'components/files/preview/toolbar/preview-toolbar.module.css',
                  'components/files/preview/preview.module.css']:
         page.add_style_tag(path=str(Path('apps/web') / path))
     page.locator('html').evaluate("el => el.dataset.theme = 'dark'")
     page.evaluate("body => showFile('fixture.pdf', body)", PDF_FIXTURE)
-    expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
-    # Zoom is the shared Select; its focus ring belongs to that component.
-    field = page.get_by_role('combobox', name='Zoom', exact=True)
-    expect(field).to_have_attribute('data-slot', 'select-trigger')
+    _expect_page(page, 1)
+    style = "el => { const s = getComputedStyle(el); return { outline: s.outlineStyle, shadow: s.boxShadow, border: s.borderTopColor, width: s.borderTopWidth }; }"
+    clear = 'rgba(0, 0, 0, 0)'
+    # The page field: its own 1px border takes a colour, and nothing is drawn around it.
+    field = page.get_by_role('textbox', name='Page', exact=True)
     before = field.bounding_box()
+    assert field.evaluate(style) == {'outline': 'none', 'shadow': 'none', 'border': clear, 'width': '1px'}
     field.focus()
     expect(field).to_be_focused()
-    expect(field).to_have_css('outline-style', 'none')
+    focused = field.evaluate(style)
+    assert focused['border'] != clear
+    assert {**focused, 'border': clear} == {'outline': 'none', 'shadow': 'none', 'border': clear, 'width': '1px'}
     assert field.bounding_box() == before
-    # The checkbox is the shared shadcn Checkbox, a button: the preview's
-    # toolbar-button chrome must not repaint it, and buttons draw no outer
-    # focus halo, so keyboard focus recolours its one border to the ring colour.
-    checkbox = page.get_by_role('checkbox', name='Remove line breaks when copying')
-    colour_of = "token => { const probe = document.createElement('span'); probe.style.color = `var(${token})`; document.body.append(probe); const colour = getComputedStyle(probe).color; probe.remove(); return colour }"
-    primary = page.evaluate(colour_of, '--primary')
-    ring = page.evaluate(colour_of, '--ring')
-    expect(checkbox).to_have_attribute('data-state', 'checked')
-    expect(checkbox).to_have_css('background-color', primary)
-    expect(checkbox).to_have_css('border-color', primary)
-    checkbox.focus()
-    expect(checkbox).to_be_focused()
-    expect(checkbox).to_have_css('outline-style', 'none')
-    expect(checkbox).to_have_css('box-shadow', 'none')
-    expect(checkbox).to_have_css('border-color', ring)
-    expect(checkbox).to_have_css('border-width', '1px')
-    assert ring != primary
+    # The find field: the frame around icon and input is lit, the input inside it draws nothing.
+    page.get_by_role('button', name='Find', exact=True).click()
+    find = page.get_by_role('textbox', name='Find in PDF', exact=True)
+    expect(find).to_be_focused()
+    inner = find.evaluate(style)
+    assert (inner['outline'], inner['shadow'], inner['width']) == ('none', 'none', '0px')
+    frame = find.locator('xpath=..')
+    assert frame.evaluate(style)['shadow'] != 'none'
+    field.focus()
+    expect(frame).to_have_css('box-shadow', 'none')
     assert errors == []
 
 
@@ -164,7 +152,7 @@ def test_pdf_pages_pixels_zoom_and_text_search(pdf_page):
 
     page, errors = pdf_page
     page.evaluate("body => showFile('fixture.pdf', body)", PDF_FIXTURE)
-    expect(page.get_by_text("1 / 2", exact=True)).to_be_visible()
+    _expect_page(page, 1)
     page.wait_for_function("""() => {
       const c = document.querySelector('canvas'); if (!c?.width) return false;
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
@@ -174,23 +162,25 @@ def test_pdf_pages_pixels_zoom_and_text_search(pdf_page):
     first_size = page.locator(".pdfViewer canvas").first.evaluate("element => ({width: element.width, height: element.height})")
     assert first_size["width"] > 0 and first_size["height"] > 0
     page.get_by_role("button", name="Next page").click()
-    expect(page.get_by_text("2 / 2", exact=True)).to_be_visible()
+    _expect_page(page, 2)
     page.get_by_role("button", name="Zoom in").click()
     page.wait_for_function("width => document.querySelector('canvas')?.width > width", arg=first_size["width"])
     second_size = page.locator(".pdfViewer canvas").first.evaluate("element => ({width: element.width, height: element.height})")
     assert second_size["width"] > first_size["width"]
-    search = page.get_by_role("textbox", name="Search PDF")
+    page.get_by_role("button", name="Find", exact=True).click()
+    search = page.get_by_role("textbox", name="Find in PDF", exact=True)
     search.fill("target")
-    page.get_by_role("button", name="Find").click()
-    expect(page.get_by_label("Search results")).to_contain_text("2 / 2")
+    page.get_by_role("button", name="Next match", exact=True).click()
+    results = page.get_by_role("search")
+    expect(results).to_contain_text("2 / 2")
     expect(page.locator('.textLayer .highlight').first).to_be_visible()
     search.fill("")
     expect(page.locator('.textLayer .highlight')).to_have_count(0)
-    expect(page.get_by_label("Search results")).to_have_text("0 / 0")
+    expect(results).to_have_text("")
     page.evaluate("hideFile()")
     expect(page.locator("canvas")).to_have_count(0)
     page.evaluate("body => showFile('reopened.pdf', body)", PDF_FIXTURE)
-    expect(page.get_by_text("1 / 2", exact=True)).to_be_visible()
+    _expect_page(page, 1)
     expect(page.get_by_role("alert")).to_have_count(0)
     assert errors == []
 
@@ -201,7 +191,7 @@ def test_pdf_source_change_discards_obsolete_error(pdf_page):
     page, errors = pdf_page
     page.evaluate("body => showFile('broken.pdf', body)", base64.b64encode(b"not a pdf").decode())
     page.evaluate("body => showFile('fixture.pdf', body)", PDF_FIXTURE)
-    expect(page.get_by_text("1 / 2", exact=True)).to_be_visible()
+    _expect_page(page, 1)
     expect(page.get_by_role("alert")).to_have_count(0)
     assert errors == []
 
@@ -229,19 +219,20 @@ def test_pdf_reader_exposes_selectable_text_and_navigation(pdf_page):
     page, errors = pdf_page
     page.evaluate("body => showFile('fixture.pdf', body)", PDF_FIXTURE)
     expect(page.locator('.textLayer').first).to_be_visible()
-    expect(page.get_by_role('checkbox', name='Remove line breaks when copying')).to_be_checked()
+    expect(_choose_more(page, 'menuitemcheckbox', 'Copy without line breaks')).to_be_checked()
+    page.keyboard.press('Escape')
     expect(page.get_by_role('button', name='Highlight', exact=True)).to_have_count(0)
     expect(page.get_by_role('button', name='Text note', exact=True)).to_have_count(0)
     page.evaluate("body => showFile('outlined.pdf', body)", outlined_pdf())
-    expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
-    page.get_by_role('button', name='Toggle sidebar').click()
+    _expect_page(page, 1)
+    page.get_by_role('button', name='Pages and outline').click()
     page.get_by_role('button', name='Page 2', exact=True).click()
-    expect(page.get_by_text('2 / 2', exact=True)).to_be_visible()
+    _expect_page(page, 2)
     page.get_by_role('button', name='Page 1', exact=True).click()
-    expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
+    _expect_page(page, 1)
     page.get_by_role('button', name='Outline', exact=True).click()
     page.get_by_role('button', name='Methods', exact=True).click()
-    expect(page.get_by_text('2 / 2', exact=True)).to_be_visible()
+    _expect_page(page, 2)
     assert errors == []
 
 
@@ -251,18 +242,30 @@ def test_pdf_copy_cleans_only_selected_document_text(pdf_page):
     page, errors = pdf_page
     page.evaluate("body => showFile('fixture.pdf', body)", PDF_FIXTURE)
     expect(page.locator('.textLayer span').first).to_be_visible()
-    result = page.evaluate("""() => {
+    copy_page = """() => {
       const range = document.createRange(); range.selectNodeContents(document.querySelector('.textLayer'));
       const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
       const raw = selection.toString();
       const data = new DataTransfer();
       document.dispatchEvent(new ClipboardEvent('copy', {bubbles:true, cancelable:true, clipboardData:data}));
       return {raw, copied:data.getData('text/plain')};
-    }""")
+    }"""
+    result = page.evaluate(copy_page)
     assert result['raw']
     assert result['copied'] == ' '.join(result['raw'].splitlines())
-    page.get_by_role('textbox', name='Search PDF').fill('search input')
-    assert page.get_by_role('textbox', name='Search PDF').evaluate("""element => {
+    # The menu's switch leaves the copy to the browser, and takes it back.
+    switch = _choose_more(page, 'menuitemcheckbox', 'Copy without line breaks')
+    switch.click()
+    expect(switch).not_to_be_checked()
+    page.keyboard.press('Escape')
+    assert page.evaluate(copy_page)['copied'] == ''
+    _choose_more(page, 'menuitemcheckbox', 'Copy without line breaks').click()
+    page.keyboard.press('Escape')
+    assert page.evaluate(copy_page) == result
+    page.get_by_role('button', name='Find', exact=True).click()
+    find = page.get_by_role('textbox', name='Find in PDF', exact=True)
+    find.fill('search input')
+    assert find.evaluate("""element => {
       const data = new DataTransfer();
       element.dispatchEvent(new ClipboardEvent('copy', {bubbles:true, cancelable:true, clipboardData:data}));
       return data.getData('text/plain');
@@ -300,7 +303,7 @@ def test_pdf_text_annotation_persists_and_reopens(pdf_page, fail_first):
     expect(note).to_be_visible()
     note.fill('Reading note survives reopening')
     with page.expect_response(lambda response: response.request.method == 'PUT'):
-        page.get_by_role('button', name='Save', exact=True).click()
+        _choose_more(page, 'menuitem', 'Save now').click()
     if fail_first:
         expect(page.get_by_role('alert').first).to_contain_text('503')
         expect(page.locator('.freeTextEditor').first).to_contain_text('Reading note survives reopening')
@@ -321,7 +324,7 @@ def test_pdf_text_annotation_persists_and_reopens(pdf_page, fail_first):
     page.get_by_role('button', name='Redo', exact=True).click()
     expect(page.locator('.highlightEditor').first).to_be_visible()
     with page.expect_response(lambda response: response.request.method == 'PUT'):
-        page.get_by_role('button', name='Save', exact=True).click()
+        _choose_more(page, 'menuitem', 'Save now').click()
     # Decode retained bytes independently of the editor instance.
     annotations = page.evaluate("""async encoded => {
       const core = await import('/document-assets/pdfjs/pdf.mjs');
@@ -342,7 +345,7 @@ def test_pdf_text_annotation_persists_and_reopens(pdf_page, fail_first):
     reader = page.locator('[data-pdf-reader]')
     expect(reader).to_have_attribute('inert', '')
     # Real pointer input must not reach the annotation toolbar during restore.
-    undo = reader.locator('button').filter(has_text='Undo')
+    undo = reader.locator('button[aria-label="Undo"]')
     bounds = undo.bounding_box()
     page.mouse.click(bounds['x'] + bounds['width'] / 2, bounds['y'] + bounds['height'] / 2)
     expect(page.locator('.highlightEditor')).to_have_count(1)
@@ -356,7 +359,7 @@ def test_pdf_text_annotation_persists_and_reopens(pdf_page, fail_first):
     expect(page.locator('.highlightEditor')).to_have_count(1)
     page.evaluate('hideFile()')
     page.evaluate("body => showFile('saved.pdf', body)", base64.b64encode(state['body']).decode())
-    expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
+    _expect_page(page, 1)
     assert errors == []
 
 
@@ -366,8 +369,8 @@ def test_pdf_thumbnail_bounds_extreme_page_aspect_ratio(pdf_page):
 
     page, errors = pdf_page
     page.evaluate("body => showFile('tall.pdf', body)", outlined_pdf(b"0 0 1 14400"))
-    expect(page.get_by_text('1 / 2', exact=True)).to_be_visible()
-    page.get_by_role('button', name='Toggle sidebar').click()
+    _expect_page(page, 1)
+    page.get_by_role('button', name='Pages and outline').click()
     page.wait_for_function("""() => {
       const c = document.querySelector('aside canvas');
       return c && c.width === 1 && c.height === 160;

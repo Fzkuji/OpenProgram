@@ -45,7 +45,11 @@ export type CheckpointInspector = {
 
 export type DebuggerPanelProps = {
   detailOnly?: boolean;
+  /** The executions listed, newest first. */
   executions: ExecutionSnapshot[];
+  /** How many the conversation has, listed or not. */
+  total?: number;
+  onShowEarlier?: () => void;
   sessionId?: string | null;
   events?: PersistedExecutionEvent[];
   unresolvedEffects?: UnresolvedEffect[];
@@ -84,23 +88,30 @@ function statusClass(status: string): string {
   return styles.queued;
 }
 
+/** The most one click on "Show earlier" adds. */
+const EARLIER = 50;
+
 function ExecutionTree({
   executions,
+  total,
   selectedId,
   onSelect,
 }: {
   executions: ExecutionSnapshot[];
+  total: number;
   selectedId: string | null;
   onSelect?: (id: string) => void;
 }) {
   const { text } = useTranslation();
   const children = useMemo(() => {
     const grouped = new Map<string | null, ExecutionSnapshot[]>();
+    const listed = new Set(executions.map((item) => item.execution_id));
     for (const execution of executions) {
-      const key = execution.parent_execution_id && executions.some((item) => item.execution_id === execution.parent_execution_id)
+      const key = execution.parent_execution_id && listed.has(execution.parent_execution_id)
         ? execution.parent_execution_id
         : null;
-      grouped.set(key, [...(grouped.get(key) || []), execution]);
+      const siblings = grouped.get(key);
+      if (siblings) siblings.push(execution); else grouped.set(key, [execution]);
     }
     return grouped;
   }, [executions]);
@@ -117,7 +128,7 @@ function ExecutionTree({
         >
           <span className={`${styles.statusDot} ${statusClass(execution.status)}`} aria-hidden="true" />
           <span className="min-w-0 flex-1 grid gap-[2px]">
-            <span className={styles.executionName}>{executionTitle(execution, executions.length - executions.indexOf(execution), text)}</span>
+            <span className={styles.executionName}>{executionTitle(execution, execution.number ?? total, text)}</span>
             <span className={styles.executionMeta}>{executionStatusLabel(execution, text)}</span>
           </span>
         </button>
@@ -131,6 +142,8 @@ function ExecutionTree({
 
 export function DebuggerPanel({
   executions,
+  total = executions.length,
+  onShowEarlier,
   sessionId,
   events = [],
   unresolvedEffects = [],
@@ -272,15 +285,18 @@ export function DebuggerPanel({
 
       <div className={`${styles.layout} ${(detailOnly || executions.length === 1) ? styles.singleExecution : ""}`}>
         {!detailOnly && executions.length > 1 && <aside className={`${styles.executionRail} min-w-0 overflow-y-auto p-[0_8px_8px]`} aria-label="Executions">
-          <SectionHeader name={`Executions · ${executions.length}`} collapsible={false} collapsed={false} onToggle={() => {}} className="px-3 py-2" />
-          {executions.length ? <ExecutionTree executions={executions} selectedId={snapshot.execution_id} onSelect={selectExecution} /> : <div className={styles.empty}>No executions available.</div>}
+          <SectionHeader name={`Executions · ${total}`} collapsible={false} collapsed={false} onToggle={() => {}} className="px-3 py-2" />
+          {executions.length ? <ExecutionTree executions={executions} total={total} selectedId={snapshot.execution_id} onSelect={selectExecution} /> : <div className={styles.empty}>No executions available.</div>}
+          {onShowEarlier && total > executions.length && <Button type="button" variant="link" size="xs" onClick={onShowEarlier}>
+            {text(`Show ${Math.min(EARLIER, total - executions.length)} earlier`, `显示更早的 ${Math.min(EARLIER, total - executions.length)} 个`)}
+          </Button>}
         </aside>}
 
         <div className="min-w-0 overflow-y-auto p-[8px_16px_16px]">
           <section className={styles.hero}>
             <div className={`${styles.heroTop} grid grid-cols-[minmax(0,_1fr)] gap-[8px] items-start`}>
               <div>
-                <h3>{executionTitle(snapshot, executions.length - executions.indexOf(snapshot), text)}</h3>
+                <h3>{executionTitle(snapshot, snapshot.number ?? total, text)}</h3>
                 <p className={styles.muted}>{text("Updated", "更新于")} {updatedTime(snapshot.updated_at)}</p>
               </div>
               <div className={`${styles.statusBadge} ${statusClass(snapshot.status)}`}><span className={styles.statusDot} />{executionStatusLabel(snapshot, text)}</div>
@@ -290,7 +306,7 @@ export function DebuggerPanel({
 
           {waitsCard}
 
-          {executionRequest(snapshot) && executionRequest(snapshot) !== executionTitle(snapshot, executions.length - executions.indexOf(snapshot), text) && <ExecutionStrip label={text("Request excerpt", "请求摘要")}><p className={styles.requestText}>{executionRequest(snapshot)}</p></ExecutionStrip>}
+          {executionRequest(snapshot) && executionRequest(snapshot) !== executionTitle(snapshot, snapshot.number ?? total, text) && <ExecutionStrip label={text("Request excerpt", "请求摘要")}><p className={styles.requestText}>{executionRequest(snapshot)}</p></ExecutionStrip>}
           {progressRows.length > 0 && <section className={styles.card}>
             <div className={`${styles.cardHeader} flex flex-wrap items-baseline justify-between gap-[8px] mb-[8px]`}><h4>{text("Progress", "执行进展")}</h4></div>
             <ol className={styles.eventList}>{activityRows(events, text).slice(0, 8).map((event) => (

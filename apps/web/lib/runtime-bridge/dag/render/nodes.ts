@@ -55,6 +55,7 @@ function applyStatusPaint(
   // keeps its tone and gets a red ``!``: a red tile changed what the node
   // looked like, not just how it ended. A cancelled turn fades as a whole.
   g.classList.toggle("is-running", status === "running");
+  breatheHead(el, isHead && status === "running");
   g.classList.toggle("is-error", isErr && !isFailed && !isSuperseded);
   g.classList.toggle("is-faded", isFailed || isSuperseded);
   if (status === "cancelled" || status === "stopped") {
@@ -85,6 +86,18 @@ function applyStatusPaint(
     bang.remove();
   }
   seatShoulderCount(g);
+}
+
+/** HEAD's two glows, behind its chip for as long as HEAD works (nodes.css). */
+function breatheHead(shape: SVGElement | null, works: boolean): void {
+  const drawn = shape?.parentElement?.querySelectorAll(".dag-tile-glow");
+  if (!shape || !drawn || works === (drawn.length > 0)) return;
+  drawn.forEach((glow) => glow.remove());
+  for (const size of works ? ["is-large", "is-small"] : []) {
+    const glow = _svg("g", { class: `dag-tile-glow ${size}` });
+    glow.appendChild(_svg("circle", { r: TILE_R }));
+    shape.parentNode?.insertBefore(glow, shape);
+  }
 }
 
 /** The fold count shares the upper-right shoulder with the corner
@@ -213,7 +226,7 @@ export function drawNodes(
     // a branch reads by its messages and its agent as well as by its line.
     if (shown.tone === "user" || shown.bot) (tile as SVGElement).style.setProperty("--tone", _branchColor(node));
     const el = tile.querySelector("[data-node-shape]") as SVGElement | null;
-    // HEAD is said by a breathing glow round its own chip (§4), in the
+    // HEAD is said by a glow round its own chip (§4), in the
     // chip's colour: light rides the shape at every zoom.
     if (isHead && el) el.setAttribute("data-head", "1");
     g.appendChild(tile);

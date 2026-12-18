@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tool.before</code><span class="arg">gate · agent</span></th><td><code translate="no">{tool, tool_call_id, args}</code></td><td>每个工具执行前。拒绝理由成为模型收到的错误工具结果。<br><code translate="no">runtime/tool_calls/call.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.result</code><span class="arg">transform · tool</span></th><td><code translate="no">{tool, tool_call_id, args, is_error}; value: result text</code></td><td>结果进入模型上下文前；仅在有改写者时发生。图片和音频保留。<br><code translate="no">runtime/tool_calls/screening.py</code></td></tr>
-<tr><th scope="row"><code translate="no">tool.after</code><span class="arg">tool</span></th><td><code translate="no">{tool, tool_call_id, is_error, result_text}</code></td><td>工具调用结束后。只含文本通道。<br><code translate="no">runtime/tool_calls/call.py</code></td></tr>
+<tr><th scope="row"><code translate="no">tool.after</code><span class="arg">tool</span></th><td><code translate="no">{tool, tool_call_id, is_error, result_text, ran_early?}</code></td><td>工具调用结束后。只含文本通道。<code translate="no">ran_early</code> 是提前开始的读操作的 <code translate="no">{started_at, ended_at}</code>。<br><code translate="no">runtime/tool_calls/call.py</code></td></tr>
 <tr><th scope="row"><code translate="no">tool.failed</code><span class="arg">tool</span></th><td><code translate="no">{tool, tool_call_id, args, error_text (≤2000)}</code></td><td>工具调用以出错结束后。<br><code translate="no">runtime/tool_calls/call.py</code></td></tr>
 <tr><th scope="row"><code translate="no">turn.start</code><span class="arg">system</span></th><td><code translate="no">{session_id, user_msg_id, assistant_msg_id}</code></td><td>用户消息已持久化，Agent 循环即将运行。<br><code translate="no">runtime/conversation/turn_runtime/__init__.py</code></td></tr>
 <tr><th scope="row"><code translate="no">turn.end</code><span class="arg">system</span></th><td><code translate="no">{session_id, user_msg_id, assistant_msg_id, usage}</code></td><td>收尾完成。<br><code translate="no">runtime/conversation/turn_runtime/__init__.py</code></td></tr>
@@ -100,7 +100,8 @@
 <tr><th scope="row"><code translate="no">make_event(type, origin, payload, metadata) → Event</code></th><td>填充 <code translate="no">id</code>、<code translate="no">ts</code>、session 和 turn。</td></tr>
 <tr><th scope="row"><code translate="no">emit_safe(type, origin, payload=None, metadata=None)</code></th><td>构造并发送；事件层故障被吞掉。</td></tr>
 <tr><th scope="row"><code translate="no">emit_ws_frame(frame)</code></th><td>发送 <code translate="no">ws.frame</code>。</td></tr>
-<tr><th scope="row"><code translate="no">subscribe(handler, *, types=None) → unsubscribe</code></th><td><code translate="no">types=None</code> 接收所有类型事件。</td></tr>
+<tr><th scope="row"><code translate="no">subscribe(handler, *, types=None, passive=False) → unsubscribe</code></th><td><code translate="no">types=None</code> 接收所有类型事件。<code translate="no">passive=True</code>：只做记录，不必先得到通知。</td></tr>
+<tr><th scope="row"><code translate="no">must_tell_first(type) → bool</code></th><td>事件所说的事开始之前，是否有 gate 或非 passive 的订阅者必须先听到它。</td></tr>
 <tr><th scope="row"><code translate="no">subscribe_gate(type, fn) → unregister</code></th><td>Python gate。</td></tr>
 <tr><th scope="row"><code translate="no">emit_gate(event, timeout_s=None) → GateOutcome</code></th><td>询问所有 gate。</td></tr>
 <tr><th scope="row"><code translate="no">subscribe_transform(type, fn) → unregister</code></th><td>改写者。</td></tr>

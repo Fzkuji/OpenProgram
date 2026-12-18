@@ -10,8 +10,9 @@ All but ``work`` are keyed by session id.
 from __future__ import annotations
 
 import contextlib
+from typing import Annotated
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 from openprogram.host._platform import changes
@@ -41,29 +42,6 @@ def _may_read(request: Request, session_id: str) -> bool:
     return True
 
 
-def _execution_reads(store, session_id: str):
-    from openprogram.runtime.execution.projections.activity_runs import ExecutionReads, RunExecution
-    from openprogram.runtime.execution.attempts import AttemptStore
-    from openprogram.runtime.execution.recovery.checkpoints import ExecutionCheckpointStore
-
-    anchors = {item.execution_id: item for item in store.list_inputs_for_session(session_id)}
-    executions = []
-    for record in store.list_for_session(session_id):
-        anchor = anchors.get(record.execution_id)
-        executions.append(RunExecution(
-            record,
-            anchor.user_message_id if anchor is not None else None,
-            anchor.assistant_message_id if anchor is not None else None,
-        ))
-    attempts = AttemptStore(store)
-    checkpoints = ExecutionCheckpointStore(store)
-
-    def checkpoints_of(execution_id: str) -> dict[str, str]:
-        return {item.created_by_attempt_id: item.checkpoint_id for item in checkpoints.list_for_execution(execution_id)}
-
-    return ExecutionReads(executions, attempts.list_for_execution, store.latest_event_sequence, checkpoints_of)
-
-
 def _task_entries(session_id: str, task_id: str) -> list[dict] | None:
     """The task's kept runs, or None when it is not this conversation's task."""
     from openprogram.runtime.scheduler import service, task_runs
@@ -76,37 +54,55 @@ def _task_entries(session_id: str, task_id: str) -> list[dict] | None:
     return task_runs.recent(task_id)
 
 
-def _conversation_jobs(store, session_id: str) -> list:
-    from openprogram.runtime.execution.conversation_scope import conversation_executions
-    from openprogram.runtime.jobs.store import list_jobs
+def _jobs_of(session_id: str, runs):
+    """The sub-agent Jobs a run and what it started may hold: the
+    conversation's own, and those of the conversations its sub-agents run in."""
+    from openprogram.runtime.jobs.store import stored_jobs
 
-    sessions = dict.fromkeys([session_id, *(item.session_id for item in conversation_executions(store, session_id))])
-    return [job for scoped_session in sessions for job in list_jobs(scoped_session)]
+    def jobs_of(link) -> list:
+        with runs.reading():
+            started = [runs.record(key).session_id for key in runs.under(link.record.execution_id)] \
+                if link is not None else runs.sessions()
+        return [job for found in dict.fromkeys([session_id, *started]) for job in stored_jobs(found).jobs]
+
+    return jobs_of
+
+
+def _roster_jobs(session_id: str, runs) -> tuple[list[str], dict[str, str], dict]:
+    """The members still going, the helpers the conversation's runs started
+    themselves (each with the run it is under), and the Jobs of both: a
+    Job is kept by the conversation its helper runs in (``JobAgentInputV1.to_job``),
+    so the conversation's own Jobs and those of the conversations they ran in."""
+    from openprogram.runtime.execution.projections.session_executions import sub_agents_over
+    from openprogram.runtime.jobs.store import stored_jobs
+
+    with runs.reading():
+        going = runs.still_open()
+        started = {key: runs.root_of(key) for key in runs.sub_agents() if len(sub_agents_over(runs, key)) == 1}
+        held_in = [runs.record(key).session_id for key in (*going, *started)]
+    jobs = {job.id: job for found in dict.fromkeys([session_id, *held_in]) for job in stored_jobs(found).jobs}
+    return going, started, jobs
+
+
+def _index_of(session_id: str):
+    from openprogram.runtime.context.session_database import default_db
+
+    return default_db().read_index(session_id, lambda index: index)
 
 
 def _chart_page(session_id: str, reads, head: str | None, offset: int, limit: int) -> dict | None:
     """A page of the branch with every run's steps and its topic."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import topics
-    from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.activity_runs import ChartReads, asks_on_branch, list_runs
+    from openprogram.runtime.execution.projections.activity_runs import ChartReads, list_runs
 
     database = default_db()
-
-    def index_of(other_session: str):
-        return database.read_index(other_session, lambda index: index)
-
-    chart = ChartReads(_conversation_jobs(default_store(), session_id), index_of)
-
-    def read(index):
-        page = list_runs(index, session_id, reads, head=head, offset=offset, limit=limit, chart=chart)
-        return page, asks_on_branch(index, session_id, head or index.head_id)
-
-    found = database.read_index(session_id, read)
-    if found is None:
-        return None
-    page, asks = found
-    page["topics_sorting"] = topics.annotate_runs(session_id, database._session_dir(session_id), page["runs"], asks)
+    chart = ChartReads(_jobs_of(session_id, reads.members), _index_of)
+    page = database.read_index(session_id, lambda index: list_runs(
+        index, session_id, reads, head=head, offset=offset, limit=limit, chart=chart))
+    if page is not None:
+        page["topics_sorting"] = topics.annotate_runs(
+            session_id, database._session_dir(session_id), page["runs"], page.pop("asks"))
     return page
 
 
@@ -124,6 +120,7 @@ def register(app) -> None:
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.projections.activity_runs import list_runs, list_task_runs
+        from openprogram.runtime.execution.projections.run_reads import StoredRunReads
 
         if not _may_read(request, session_id):
             return JSONResponse(_NOT_FOUND, status_code=404)
@@ -132,7 +129,7 @@ def register(app) -> None:
             entries = _task_entries(session_id, task_id)
             if entries is None:
                 return JSONResponse(_NOT_FOUND, status_code=404)
-        reads = _execution_reads(default_store(), session_id)
+        reads = StoredRunReads(default_store(), session_id)
         if chart and entries is None:
             page = _chart_page(session_id, reads, head, max(offset, 0), max(1, min(limit, MAX_PAGE)))
             if page is None:
@@ -167,45 +164,91 @@ def register(app) -> None:
         runs = task_activity.read_runs(session_id).get(task_id, [])
         body = task_activity.page(runs, kind=filter, offset=max(offset, 0), limit=max(1, min(limit, MAX_PAGE)),
                                   costs=task_activity.read_costs(session_id) if runs else {})
+        for row in body["page"]:
+            row["helpers"] = _helpers_of(session_id, row["execution_id"])
         return JSONResponse({"task_id": task_id, **body}, headers=_NO_STORE)
 
     @app.get("/api/session/{session_id}/activity/roster")
-    def activity_roster(session_id: str, request: Request):
-        """What the overview's Agents rows add to the executions: each
-        helper's status, subtree usage and tool calls, and the messages
-        still unanswered in other conversations."""
+    def activity_roster(session_id: str, request: Request, head: Annotated[list[str] | None, Query()] = None):
+        """What the overview's Agents rows add to the executions: the status,
+        subtree usage and tool calls of each helper still going, the messages
+        still unanswered in other conversations, and what the helpers of each
+        branch in ``head`` cost (``""``: of the whole conversation)."""
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store, hooks
+        from openprogram.runtime.execution.conversation_runs import conversation_runs
 
         if not _may_read(request, session_id):
             return JSONResponse(_NOT_FOUND, status_code=404)
         if default_db().read_index(session_id, lambda _index: True) is None:
             return JSONResponse(_NOT_FOUND, status_code=404)
         facts = hooks.registered("agent_roster_facts")
-        body = {"agents": {}, "outgoing": []}
+        body: dict = {"agents": {}, "outgoing": [], "costs": {}}
         if facts is not None:
             with contextlib.suppress(Exception):  # noqa: BLE001 - the rows still show without their facts
-                body = facts.roster(session_id, _conversation_jobs(default_store(), session_id))
+                store = default_store()
+                going, started, jobs = _roster_jobs(session_id, conversation_runs(store, session_id))
+                body["agents"] = {key: facts.facts(jobs[key]) for key in going if key in jobs}
+                body["outgoing"] = facts.outgoing(session_id, jobs.values())
+                body["costs"] = {key: facts.cost_of(helpers) for key, helpers in _helpers_by_head(
+                    store, session_id, started, jobs, head or [""]).items()}
         return JSONResponse(body, headers=_NO_STORE)
 
     @app.get("/api/session/{session_id}/activity/runs/{run_id}/events")
     def activity_run_events(session_id: str, run_id: str, request: Request):
+        """Everything one run did, with the executions of the run and its
+        sub-agents as they stand."""
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution import default_store
         from openprogram.runtime.execution.projections.activity_runs import run_events
+        from openprogram.runtime.execution.projections.run_reads import StoredRunReads
 
         if not _may_read(request, session_id):
             return JSONResponse(_NOT_FOUND, status_code=404)
-        database = default_db()
-        store = default_store()
-        reads = _execution_reads(store, session_id)
-        jobs = _conversation_jobs(store, session_id)
-
-        def index_of(other_session: str):
-            return database.read_index(other_session, lambda index: index)
-
-        body = database.read_index(
-            session_id, lambda index: run_events(index, run_id, reads, jobs=jobs, index_of=index_of))
+        reads = StoredRunReads(default_store(), session_id)
+        runs = reads.members
+        body = default_db().read_index(session_id, lambda index: run_events(
+            index, run_id, reads, jobs_of=_jobs_of(session_id, runs), index_of=_index_of))
         if body is None:
             return JSONResponse(_NOT_FOUND, status_code=404)
+        execution_id = body.pop("execution_id")
+        with runs.reading():
+            held = [runs.record(key) for key in (execution_id, *runs.under(execution_id))] if execution_id in runs else []
+        body["executions"] = {record.execution_id: lifecycle._execution_payload(record) for record in held}
         return JSONResponse(body, headers=_NO_STORE)
+
+
+def _helpers_of(session_id: str, execution_id: str) -> list[dict]:
+    """The sub-agents under a run, newest first, each named and as it stands."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.conversation_runs import conversation_runs
+    from openprogram.runtime.execution.projections.session_executions import is_sub_agent
+    from openprogram.runtime.jobs.store import stored_jobs
+
+    runs = conversation_runs(default_store(), session_id)
+    with runs.reading():
+        helpers = [runs.record(key) for key in runs.under(execution_id) if is_sub_agent(key)]
+    helpers.sort(key=lambda record: record.created_at or 0.0, reverse=True)
+    jobs = [stored_jobs(record.session_id).by_id.get(record.execution_id) for record in helpers]
+    return [{"execution_id": record.execution_id, "status": record.status.value,
+             "name": getattr(job, "label", None), "head_id": getattr(job, "head_id", None)}
+            for record, job in zip(helpers, jobs, strict=True)]
+
+
+def _helpers_by_head(store, session_id: str, started: dict[str, str], jobs: dict, heads: list[str]) -> dict[str, list]:
+    """The helpers each branch's runs started themselves (``started``: each
+    with the run it is under). One a scheduled run started is in its task's
+    cost, and one a helper started in the helper's."""
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.execution.projections.session_executions import TopLevelRuns
+    from openprogram.runtime.scheduler import task_activity
+
+    top_level = TopLevelRuns(store, session_id, [head for head in heads if head], default_db())
+    tasks = task_activity.RunTasks(store, session_id, top_level.index)
+    held: dict[str, list] = {head: [] for head in heads}
+    for key, root in started.items():
+        if key in jobs and tasks.task_of(root) is None:
+            for head in (*top_level.heads_of(root), ""):
+                if head in held:
+                    held[head].append(jobs[key])
+    return held

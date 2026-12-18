@@ -136,9 +136,9 @@ _SLOTS = {
         # (execution store, cut-off execution no restart will continue) -> None
         _Slot("restart_abandoned", "openprogram.runtime.conversation", False),
         _Slot("session_goals", "openprogram.runtime.conversation", True),
-        # Activity's roster facts: .facts(job) -> {"agent_status", "usage"},
-        # .outgoing(session_id, jobs) -> unanswered sends to other conversations,
-        # .roster(session_id, jobs) -> {"agents": {job id: facts}, "outgoing"}
+        # Activity's roster facts: .facts(job) -> {"agent_status", "queued", "usage"},
+        # .cost_of(jobs) -> USD text or None,
+        # .outgoing(session_id, jobs) -> unanswered sends to other conversations
         _Slot("agent_roster_facts", "openprogram.runtime.jobs", False),
     )
 }

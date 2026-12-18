@@ -30,6 +30,7 @@ import { ChevronRight } from "lucide-react";
 import { CHECK_SLOT_PAD, MENU_PANEL, MENU_SEPARATOR, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import {
   type AnimatedNavIconHandle,
   GalleryVerticalEndIcon,
@@ -82,7 +83,7 @@ export function RecentsFilter({
   const [open, setOpen] = useState(false);
   const filterIconRef = useRef<AnimatedNavIconHandle>(null);
 
-  const conversations = useSessionStore((s) => s.conversations);
+  const loadedArchived = useSessionStore((s) => conversationTotals(s.conversations).archived);
   const storeArchivedCount = useSessionStore((s) => s.archivedCount);
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
   const projectOptions = useMemo<[string, string][]>(() => [
@@ -90,12 +91,7 @@ export function RecentsFilter({
     ...projects.map(p=>[p.id,p.name] as [string,string]).sort((a,b)=>a[1].localeCompare(b[1])),
   ], [projects, t]);
 
-  const archivedCount = useMemo(() => {
-    const loaded = Object.values(conversations || {}).filter(
-      (c) => (c as { archived?: boolean }).archived,
-    ).length;
-    return archivedLoaded ? loaded : Math.max(storeArchivedCount, loaded);
-  }, [conversations, storeArchivedCount, archivedLoaded]);
+  const archivedCount = archivedLoaded ? loadedArchived : Math.max(storeArchivedCount, loadedArchived);
 
   // A filter that hides conversations lights the trigger so it is visible
   // without opening the menu. Grouping and sort order only arrange the list,

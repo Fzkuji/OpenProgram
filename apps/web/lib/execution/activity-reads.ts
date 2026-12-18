@@ -3,7 +3,7 @@
 /**
  * What Activity last read of each conversation, kept for the life of the page.
  *
- * Activity reads four things of a conversation: its executions, its
+ * Activity reads four things of a conversation: its open executions, its
  * programs and calls, the helpers' roster and its own work; its pages add a
  * branch's or a task's runs, an open program and an open run's record.
  * Opening the tab, a page, or coming back to a conversation draws the last

@@ -62,7 +62,7 @@ function retryRecoverablePage(row: SessionResource, tabs: { id: string }[]): voi
  *  panel collapsed, or the window hidden): the list keeps what it shows,
  *  and nothing in it polls, streams or takes pictures until it is shown
  *  again. */
-export function SessionResourcesPanel({ sessionId: scope, active = true }: { sessionId?: string | null; active?: boolean } = {}) {
+export function SessionResourcesPanel({ sessionId: scope, active = true }: { sessionId?: string | null; active?: boolean }) {
   const sessionId = useCenterTabs(s => scope !== undefined ? scope
     : resourceSessionId(s.tabs.find(tab => tab.id === s.activeId)));
   return <SessionResourceList key={sessionId || "no-session"} sessionId={sessionId} active={active} />;
@@ -115,8 +115,11 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
   const [, render] = useState(0);
   const viewingProcess = selected?.source === "process" ? selected.sourceId : null;
   const programs = useManagedProcesses(active && !!sessionId, sessionId, viewingProcess);
+  // The list holds what is going now: the one being viewed stays after it ended.
+  const viewed = programs.detail?.process;
+  const endedTerminal = viewed && !programs.items.some(item => item.id === viewed.id) ? viewed : null;
   const rows = sessionResourceRows(tabs, [...backend.rows, ...terminalResourceRows(Object.values(terminals), sessionId),
-    ...backgroundTerminalRows(programs.items, sessionId, viewingProcess)], sessionId);
+    ...backgroundTerminalRows(endedTerminal ? [...programs.items, endedTerminal] : programs.items, sessionId, viewingProcess)], sessionId);
   // A terminal listed here may be opened next: its code is fetched now, so it draws at once.
   const listsTerminal = rows.some(row => row.source === "terminal" || row.source === "process");
   useEffect(() => { if (listsTerminal) void loadXterm().catch(() => undefined); }, [listsTerminal]);

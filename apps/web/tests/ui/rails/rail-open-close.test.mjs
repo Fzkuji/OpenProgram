@@ -81,7 +81,7 @@ let nextId = 1;
 test.before(async () => {
   await build({ ...common, stdin: { contents: harness, resolveDir: web, loader: 'jsx' }, outfile: join(dir, 'hook.mjs') });
   await build({ ...common, stdin: { contents: "export {Sidebar} from './components/sidebar/sidebar';", resolveDir: web }, outfile: join(dir, 'sidebar.mjs'), plugins: [fixtures(sidebarStubs)] });
-  await build({ ...common, stdin: { contents: "export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useSessionStore} from './lib/session-store';", resolveDir: web }, outfile: join(dir, 'right.mjs'), plugins: [fixtures(rightStubs)] });
+  await build({ ...common, stdin: { contents: "export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part';", resolveDir: web }, outfile: join(dir, 'right.mjs'), plugins: [fixtures(rightStubs)] });
   const { window } = parseHTML('<html><body></body></html>');
   window.requestAnimationFrame = (fn) => { const id = nextId++; frames.push({ id, fn }); return id; };
   window.cancelAnimationFrame = (id) => { const i = frames.findIndex((f) => f.id === id); if (i >= 0) frames.splice(i, 1); };
@@ -95,7 +95,10 @@ test.before(async () => {
   ({ createRoot } = await import('react-dom/client'));
   ({ Rail, handles, renders } = await import(pathToFileURL(join(dir, 'hook.mjs'))));
   ({ Sidebar } = await import(pathToFileURL(join(dir, 'sidebar.mjs'))));
-  ({ RightSidebar, useSessionStore } = await import(pathToFileURL(join(dir, 'right.mjs'))));
+  let shellParts;
+  ({ RightSidebar, useSessionStore, shellParts } = await import(pathToFileURL(join(dir, 'right.mjs'))));
+  // The panel's views as the app has them once its parts are read ahead.
+  await Promise.all(shellParts().map((load) => load()));
 });
 
 async function frame() {

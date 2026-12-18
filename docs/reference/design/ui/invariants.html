@@ -114,6 +114,7 @@
 <tr><th scope="row">App Router pages and the shell</th><td><code translate="no">next/dynamic</code> with <code translate="no">ssr: false</code></td></tr>
 <tr><th scope="row">Settings components</th><td>Dynamic <code translate="no">import()</code>, as <code translate="no">refreshAgentChip</code> does</td></tr>
 <tr><th scope="row">Components inside the shell</th><td>May import statically: never prerendered</td></tr>
+<tr><th scope="row">Parts of the shell off its first screen</th><td><code translate="no">shellPart</code> (<code translate="no">components/shell-part.tsx</code>): read ahead, drawn without a fallback frame (<a href="performance-architecture.html#loading">code at start</a>)</td></tr>
 </tbody>
 </table>
 </details>

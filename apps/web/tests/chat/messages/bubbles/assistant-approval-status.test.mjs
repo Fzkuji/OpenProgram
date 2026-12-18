@@ -22,13 +22,10 @@ await build({
       a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null; export const useRewindOffered=()=>false;' :
       a.path.includes('agent-style') ? 'export const agentColor=()=>"", agentInitial=()=>"", agentDisplayName=()=>"Agent", useAgentProfile=()=>({name:"Agent"});' :
       a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en)=>en});' :
-      a.path.includes('machines/store') ? 'export const useMachines=(selector)=>selector({items:[]});' :
+      a.path.includes('machines/store') ? 'export const useMachineNames=()=>{};' :
       a.path.includes('use-avatar-align') ? 'export const useAvatarAlign=()=>({containerRef:null,avatarTop:0});' :
-      a.path.endsWith('/markdown') ? 'export const useMarkdownReady=()=>{}, renderMarkdown=t=>t;' :
-      a.path.includes('streaming-blocks') ? 'export const splitMarkdownBlocks=t=>[t];' :
-      a.path.includes('markdown-render') ? 'export const typesetMath=()=>{};' :
-      a.path.includes('mermaid') ? 'export const renderMermaidLazily=()=>{};' :
-      a.path.includes('visual-frames') ? 'export const mountVisualsIn=()=>{};' :
+      a.path.endsWith('/markdown') ? 'export const useMarkdownReady=()=>{};' :
+      a.path.includes('markdown-text') ? 'import {createElement} from "react"; export const MarkdownText=({text})=>createElement("div",{className:"chat-text message-content"},text);' :
       a.path.includes('message-attachments') ? 'export const parseAttachments=text=>({attachments:[],text});' :
       a.path.includes('turn-files-presentation') ? 'export const shouldRenderTurnFiles=()=>false;' :
       a.path.includes('assistant-file-cards') ? 'export const AssistantFileCards=()=>null; export const sentFilePath=()=>null;' :
@@ -46,7 +43,7 @@ await build({
       a.path.includes('transcript-view-scope') ? 'export const useRowSessionId=(own)=>own??globalThis.approvalState.currentSessionId;' :
       a.path.includes('run-operation') ? 'export const operationStatusText=()=>null, isEmptyStreamingAssistant=()=>false;' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
-      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
+      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],
 });

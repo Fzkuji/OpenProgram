@@ -113,7 +113,9 @@
 <tr><th scope="row"><code translate="no">finish</code>、<code translate="no">report</code></th><td>附上钩子想让模型知道的内容，隐去钩子要隐藏的输出，发出 <code translate="no">tool.after</code> 和 <code translate="no">tool.failed</code></td></tr>
 </tbody>
 </table>
-<p class="note">没有钩子监听、不需要审批、也没有额度会漏记时，读操作可以在消息写完之前先开始（<code translate="no">admit_early</code>）。其余调用都等轮到自己。</p>
+<p class="note">没有谁必须先得到通知、不需要审批、也没有额度会漏记时，读操作可以在消息写完之前先开始（<code translate="no">admit_early</code>）。必须先通知的有：所有的门，以及订阅 <code translate="no">tool.before</code> 而没有声明 <code translate="no">passive</code> 的订阅者（<a href="../proactive/event-layer.zh.html#passive">事件层</a>）。其余调用都等轮到自己。</p>
+<p class="note">轮到这个调用时，它先经过 <code translate="no">ask</code> 和 <code translate="no">admit</code>，再取用提前读到的结果。观察者在这时听到它，只有一次，次序不变；<code translate="no">tool.after</code> 里的 <code translate="no">ran_early</code> 是工具实际运行的时间。</p>
+<p class="note">文件也从这时起才算读过，之后的编辑以此为准。消息重发或被门拒绝时，结果没有人取用，不进入任何事件和记录。</p>
 
 <h3 id="callers">调用方</h3>
 <table class="stack fixed">

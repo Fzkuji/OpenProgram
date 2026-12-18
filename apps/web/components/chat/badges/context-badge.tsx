@@ -26,6 +26,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { translateText } from "@/lib/i18n";
 import { ContextBreakdownPanel } from "./context-breakdown-panel";
 import { buttonVariants } from "@/components/ui/button";
+import { Turning } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import {
   hasContextBreakdown,
@@ -200,9 +201,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
         ref={ringRef}
         type="button"
         className={
-          cn(buttonVariants({ variant: "elevated", size: "icon-sm" }))
-          + " context-ring-badge"
-          + (compacting ? " is-busy" : "")
+          cn(buttonVariants({ variant: "elevated", size: "icon-sm" })) + " context-ring-badge"
         }
         onPointerDown={() => { openAtPress.current = panelOpen; }}
         onClick={(event) => {
@@ -217,8 +216,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
         {/* The ring already fills its 16 px box (CSS sizes the svg); the
             box grows to 18 px on hover like every composer icon. */}
         <FillIcon crop={false}>
-        {/* The span turns while compacting, not the svg: an SVG element turns on the main thread. */}
-        <span className="context-ring-turn inline-flex">
+        <Turning active={compacting}>
         <svg width="12" height="12" viewBox="0 0 12 12">
           <circle
             cx="6"
@@ -242,7 +240,7 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
             transform="rotate(-90 6 6)"
           />
         </svg>
-        </span>
+        </Turning>
         </FillIcon>
       </button>
       </PopoverTrigger>

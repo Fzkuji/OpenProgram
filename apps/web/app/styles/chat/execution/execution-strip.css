@@ -106,11 +106,9 @@
 /* 流式进行中：折叠摘要小字的扫光 shimmer = "正在思考/运行"
    (shimmer-text.tsx)。明暗主题都跟随文字变量。
    Light 0.3 of the label wide to each side of its peak travels two label
-   widths in 0.9 s. A gradient moving under clipped text drew that on the
-   main thread at every frame. Here each copy of the text is masked to the
-   stretch around its place (--at, 0 to 1), and its opacity rises and falls
-   as the peak passes (--pass, its easing); added together, neighbours give the light between
-   them. */
+   widths in 0.9 s. The bright text over the muted one is cut into slices
+   (--slice of --slices), each an overflow box of its own showing its part of
+   the same line, and their opacities rise and fall as the peak passes. */
 .tl-label-shimmer.tl-label-shimmer {
   position: relative;
   color: var(--text-muted);
@@ -118,28 +116,28 @@
 .tl-shimmer-light {
   position: absolute;
   inset: 0;
-  isolation: isolate;
   color: var(--text-primary);
   pointer-events: none;
 }
 .tl-shimmer-light > i {
-  --reach: calc(100% / 12);
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: calc(100% / var(--slices) * var(--slice));
+  width: calc(100% / var(--slices));
   overflow: hidden;
   font-style: normal;
+  opacity: 0;
+}
+.tl-shimmer-light > i::before {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  left: calc(-100% * var(--slice));
+  width: calc(100% * var(--slices));
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  mix-blend-mode: plus-lighter;
-  opacity: 0;
-  -webkit-mask-image: linear-gradient(90deg, transparent calc(var(--at) * 100% - var(--reach)), #000 calc(var(--at) * 100%), transparent calc(var(--at) * 100% + var(--reach)));
-  mask-image: linear-gradient(90deg, transparent calc(var(--at) * 100% - var(--reach)), #000 calc(var(--at) * 100%), transparent calc(var(--at) * 100% + var(--reach)));
-  animation: tlShimmer 0.9s var(--pass, linear) -0.585s infinite;
-}
-.tl-shimmer-light > i::before { content: attr(data-text); }
-@keyframes tlShimmer {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 /* 新步骤行淡入下滑：流式中往底部拼接新行时不突兀。 */
 .tl-step-new { animation: tlStepIn 0.22s ease both; }
@@ -206,6 +204,7 @@
   background: var(--bg-primary);
   isolation: isolate;
 }
+.tl-step-icon > :not(.tl-step-orbit) { position: relative; }
 .tl-step-icon > div {
   display: flex;
   align-items: center;
@@ -223,30 +222,29 @@
   filter: none;
   opacity: 1;
 }
-/* Running: a conic sweep orbits the tile. The span is the ring, masked and
-   still; the sweep inside it turns by transform, which the compositor runs
-   alone. Turning the gradient's own angle drew it on the main thread at
-   every frame. Half again the ring's size, the sweep covers its corners at
-   every angle. */
+/* Running: a conic sweep orbits the tile (step-orbit.tsx turns it). The box
+   gives the ring its outline, and the plate over the sweep, in the tile's own
+   colour, leaves the ring's 1.5px of it to see. Half again the ring's size,
+   the sweep covers its corners at every angle. */
 .tl-step-orbit {
   position: absolute;
   inset: -2px;
   border-radius: var(--radius-md);
-  padding: 1.5px;
   overflow: hidden;
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
   pointer-events: none;
 }
-.tl-step-orbit::before {
-  content: "";
+.tl-step-orbit > i {
   position: absolute;
   inset: -25%;
   background: conic-gradient(transparent 0 65%, var(--tone) 100%);
-  animation: tlOrbit 1.1s linear infinite;
 }
-@keyframes tlOrbit { to { transform: rotate(360deg); } }
+.tl-step-orbit::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: var(--radius-sm); /* the tile's */
+  background: var(--bg-primary);
+}
 
 .tl-step-title {
   flex: 0 1 auto;
@@ -349,6 +347,7 @@
    quieter than reply prose so intermediate thought stays secondary. */
 .tl-step-body .chat-text { color: var(--text-muted); font-size: inherit; line-height: 1.55; }
 .tl-step-body .chat-text .md-rendered { display: block; }
+.tl-step-body .chat-text .md-rendered + .md-rendered { margin-top: 8px; }
 .tl-step-body .chat-text .md-rendered > * { margin: 0; }
 .tl-step-body .chat-text .md-rendered > * + * { margin-top: 8px; }
 .tl-step-body .chat-text p { margin: 0; }
@@ -475,7 +474,6 @@
   margin-left: 6px;
   border-radius: 50%;
   background: var(--accent-blue);
-  animation: tlPulse 1s ease infinite;
   vertical-align: middle;
 }
 .llm-nc-think {

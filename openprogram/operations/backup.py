@@ -153,12 +153,13 @@ REGENERATED: tuple[str, ...] = (
     # the installation itself
     "backups", "pitr", "runtime", "self-updates", "source-repo", "upgrade-state.json",
     "worktrees", "system-access-grant.json", "ssh", "source",
-    "runtime-bytecode.json",  # which base's libraries this computer has compiled
+    "runtime-bytecode.json",  # left by versions that kept this record here; it is in the base now
     "desktop-shell",  # the development App's shell, built again when it is missing
     # live process files and secrets that are issued again
     "web", "web.lock", "web.bootstrap.lock", "mcp_server_token", "browser-cdp-port", "browser-cdp.lock",
     "sandbox_hook_cwd",
     "worker.lock", "worker.log", "worker.pid", "worker.port", "worker.stop",
+    "worker.handover", "worker.successor", "worker.successor.plist",  # one worker replacing another
     "worker-service.cmd",
     "web-port",  # the free port this machine had at the first start; chosen again
     "web-dev-upstream.json", "web-dev-live.log",  # local HMR live UI proxy state and log

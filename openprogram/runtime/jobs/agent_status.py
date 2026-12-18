@@ -13,7 +13,7 @@ badges and Oh My Pi's Agent Hub use:
 - ``failed``: ended in an error, or a limit (runtime, spend) stopped it.
 
 Cost and tokens are the agent's subtree: its own model calls and those of
-every helper it started (``agent_result.subtree_job_ids``), the same total
+every helper it started (``agent_result.subtree_jobs``), the same total
 the result block reports.
 
 Design: docs/reference/design/runtime/collaboration/agent-collaboration.html, "Activity".
@@ -23,7 +23,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from typing import Any, Callable, Iterable, Optional
+from decimal import Decimal
+from typing import Any, Iterable, Optional
 
 from openprogram.runtime.jobs.types import Job, JobStatus, is_terminal
 
@@ -32,8 +33,8 @@ _log = logging.getLogger(__name__)
 STATUSES = ("running", "needs approval", "needs input", "stalled", "idle", "failed")
 
 # A helper that ended, with every helper under it ended too, never changes:
-# the roster reads its usage once.
-_SETTLED_ENTRIES = 512
+# its usage is read once.
+_SETTLED_ENTRIES = 8192
 _settled: "OrderedDict[tuple[str, Optional[float]], dict[str, Any]]" = OrderedDict()
 _settled_lock = threading.Lock()
 
@@ -79,25 +80,6 @@ def agent_status(job: Job, *, wait_kind: Any = ..., stalled: Optional[bool] = No
     return "running"
 
 
-def subtree_usage(
-    job: Job, *, ledger: Any = None,
-    jobs_in: Optional[Callable[[str], list[Job]]] = None,
-) -> dict[str, Any]:
-    """``{"tokens", "cost_usd"}`` of ``job`` and the helpers under it; a
-    value the ledger cannot give is None (``cost_usd`` too when a price is
-    unknown). ``jobs_in`` is ``agent_result.subtree_job_ids``'s session reader."""
-    from openprogram.runtime.jobs.agent_result import _ledger_usage, subtree_job_ids
-    from decimal import Decimal
-    usage = _ledger_usage(subtree_job_ids(job, jobs_in=jobs_in), ledger)
-    if usage is None:
-        return {"tokens": None, "cost_usd": None}
-    cost = None
-    if not usage.get("unknown_cost_events"):
-        total = sum((Decimal(str(v or 0)) for v in usage.get("cost_values") or ()), Decimal(0))
-        cost = format(total.quantize(Decimal("0.000001")), "f")
-    return {"tokens": int(usage.get("total_tokens") or 0), "cost_usd": cost}
-
-
 def outgoing_sends(session_id: str, jobs: Iterable[Job]) -> list[dict[str, Any]]:
     """The messages this conversation sent to other conversations that
     have not been answered yet, oldest first: Activity's "→ Butler" rows."""
@@ -119,55 +101,41 @@ def outgoing_sends(session_id: str, jobs: Iterable[Job]) -> list[dict[str, Any]]
     return rows
 
 
-def roster(session_id: str, jobs: Iterable[Job]) -> dict[str, Any]:
-    """Activity's overview roster: for every Job of the conversation its
-    status, whether it still waits for a free slot, and what its subtree
-    used (tokens, cost, and its own tool calls), keyed by Job id; plus the
-    unanswered messages sent to other conversations."""
-    from openprogram.runtime.jobs.agent_result import _tool_calls
-    listed = list(jobs)
-    children: dict[str, list[Job]] = {}
-    for job in listed:
-        if job.parent_job_id:
-            children.setdefault(job.parent_job_id, []).append(job)
-
-    def ended(job: Job, seen: set[str]) -> bool:
-        if job.id in seen:
-            return True
-        seen.add(job.id)
-        return is_terminal(job.status) and all(ended(child, seen) for child in children.get(job.id, ()))
-
-    agents: dict[str, dict[str, Any]] = {}
-    for job in listed:
-        key = (job.id, job.completed_at)
-        with _settled_lock:
-            row = _settled.get(key)
-        if row is None:
-            row = {
-                "agent_status": agent_status(job),
-                "queued": job.status in (JobStatus.PENDING, JobStatus.QUEUED),
-                "usage": {**subtree_usage(job), "tool_calls": _tool_calls(job)},
-            }
-            if row["usage"]["tokens"] is not None and ended(job, set()):
-                with _settled_lock:
-                    _settled[key] = row
-                    while len(_settled) > _SETTLED_ENTRIES:
-                        _settled.popitem(last=False)
-        agents[job.id] = row
-    return {"agents": agents, "outgoing": outgoing_sends(session_id, listed)}
-
-
 class RosterFacts:
-    """The ``agent_roster_facts`` execution hook (``activity_runs``)."""
+    """The ``agent_roster_facts`` execution hook (Activity)."""
 
     def facts(self, job: Job) -> dict[str, Any]:
-        return {"agent_status": agent_status(job), "usage": subtree_usage(job)}
+        """The helper's status, whether it still waits for a free slot, and
+        what its subtree used (tokens, cost, and its own tool calls)."""
+        from openprogram.runtime.jobs.agent_result import _tool_calls, subtree_jobs, subtree_usage
+        key = (job.id, job.completed_at)
+        with _settled_lock:
+            found = _settled.get(key)
+            if found is not None:
+                _settled.move_to_end(key)
+                return found
+        jobs = subtree_jobs(job)
+        usage = subtree_usage(jobs)
+        row = {
+            "agent_status": agent_status(job),
+            "queued": job.status in (JobStatus.PENDING, JobStatus.QUEUED),
+            "usage": {**(usage or {"tokens": None, "cost_usd": None}), "tool_calls": _tool_calls(job)},
+        }
+        if usage is not None and all(is_terminal(below.status) for below in jobs):
+            with _settled_lock:
+                _settled[key] = row
+                while len(_settled) > _SETTLED_ENTRIES:
+                    _settled.popitem(last=False)
+        return row
+
+    def cost_of(self, jobs: Iterable[Job]) -> Optional[str]:
+        """What the helpers cost together in USD, helpers under them
+        included; None when the cost of none of them is known."""
+        known = [cost for job in jobs if (cost := self.facts(job)["usage"]["cost_usd"]) is not None]
+        return format(sum(map(Decimal, known), Decimal(0)), "f") if known else None
 
     def outgoing(self, session_id: str, jobs: Iterable[Job]) -> list[dict[str, Any]]:
         return outgoing_sends(session_id, jobs)
 
-    def roster(self, session_id: str, jobs: Iterable[Job]) -> dict[str, Any]:
-        return roster(session_id, jobs)
 
-
-__all__ = ["STATUSES", "RosterFacts", "agent_status", "outgoing_sends", "roster", "subtree_usage"]
+__all__ = ["STATUSES", "RosterFacts", "agent_status", "outgoing_sends"]

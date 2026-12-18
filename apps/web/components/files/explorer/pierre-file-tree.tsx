@@ -5,7 +5,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { pierreTreeIcons as icons, pierreTreeCSS as css, fileColumnWidths } from "./pierre-tree-theme";
 import { folderSizeLabel, formatFileBytes, peekFolderSize, useFolderSize } from "../file-management";
-import { createDecorationRedraw, isRendered } from "./decoration-redraw";
+import { createDecorationRedraw, showsBox } from "./decoration-redraw";
 import { useTranslation } from "@/lib/i18n";
 import { FileColumnsHeader, fileKind } from "../tree/file-tree-columns";
 import { carriesFiles } from "../tree/file-tree-drop";
@@ -44,6 +44,7 @@ interface Props {
   sort?: string;
   onSortChange?(value: string): void;
   matches?: ReadonlySet<string>;
+  /** The rows in view and up to one view past them, whenever that changes. */
   onRowsRendered?(paths: ReadonlySet<string>): void;
   onActivate?(path: string, type: "file" | "dir"): void;
   onExpandedChange(paths: Set<string>): void;
@@ -67,6 +68,22 @@ const baseName = (path: string) => normalize(path).split("/").pop() ?? "";
 const renameInput = (event: React.SyntheticEvent) => event.nativeEvent.composedPath()
   .find((target): target is HTMLInputElement => target instanceof HTMLInputElement && target.hasAttribute("data-item-rename-input"));
 
+/** Rows the tree draws past each edge of the view (Pierre's own overscan). */
+const OVERSCAN = 10;
+
+/** The entries ``next`` adds to ``previous`` when that is all it does: every
+ *  earlier entry is still there, in the same order. Null otherwise. */
+export function addedEntries(previous: readonly PierreTreeEntry[], next: readonly PierreTreeEntry[]): PierreTreeEntry[] | null {
+  const added: PierreTreeEntry[] = [];
+  let kept = 0;
+  for (const entry of next) {
+    const old = previous[kept];
+    if (old && old.path === entry.path && old.type === entry.type) kept++;
+    else added.push(entry);
+  }
+  return kept === previous.length ? added : null;
+}
+
 /** Pierre owns rows, focus and virtualization; the application owns filesystem state. */
 export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function PierreFileTree(props, ref) {
   const { text: translate, locale } = useTranslation();
@@ -84,8 +101,9 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   const sizes = useRef(new Map<string, { text: string; scanning: boolean }>());
   const [visibleFolders, setVisibleFolders] = useState<string[]>([]);
   const [allColumns, setAllColumns] = useState(false);
-  const metadata = useRef(new Map<string, PierreTreeEntry>());
-  metadata.current = new Map(props.entries.map(entry => [entry.path, entry]));
+  const byPath = useMemo(() => new Map(props.entries.map(entry => [entry.path, entry])), [props.entries]);
+  const metadata = useRef(byPath);
+  metadata.current = byPath;
   // New entries are named in the tree itself, VS Code-style: a placeholder
   // row at the top of its folder opens in Pierre's own rename editor with
   // the name left empty. Enter or blur creates it under the typed name;
@@ -109,9 +127,13 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   const draftOpener = useRef<{ element: Element | null; path: string | null }>({ element: null, path: null });
   // A rename asked for before a pending reload lands is started again after it.
   const pendingRename = useRef<string | null>(null);
-  const ranks = useRef(new Map<string, number>());
-  ranks.current = new Map(props.entries.map((entry, index) => [entry.path, index]));
-  if (draftEntry) ranks.current.set(draftEntry.path, -1);
+  const rankByPath = useMemo(() => {
+    const order = new Map(props.entries.map((entry, index) => [entry.path, index]));
+    if (draftEntry) order.set(draftEntry.path, -1);
+    return order;
+  }, [props.entries, draftEntry]);
+  const ranks = useRef(rankByPath);
+  ranks.current = rankByPath;
   const { model } = useFileTree({
     paths: props.entries.map(modelPath), flattenEmptyDirectories: false,
     sort: (left, right) => (ranks.current.get(normalize(left.path)) ?? 0) - (ranks.current.get(normalize(right.path)) ?? 0),
@@ -165,6 +187,8 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   // Pierre exposes row indices but keeps its native scroll element in shadow DOM.
   const scrollElement = () => host.current?.querySelector("file-tree-container")?.shadowRoot
     ?.querySelector<HTMLElement>("[data-file-tree-virtualized-scroll]");
+  const nameEditor = () => host.current?.querySelector("file-tree-container")?.shadowRoot
+    ?.querySelector<HTMLInputElement>("input[data-item-rename-input]");
   useImperativeHandle(ref, () => ({
     getScrollState() {
       const element = scrollElement();
@@ -206,8 +230,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       // Select the name without its extension, as Finder and VS Code do.
       const dot = entry.type === "file" ? baseName(entry.path).lastIndexOf(".") : -1;
       if (dot > 0) requestAnimationFrame(() => {
-        host.current?.querySelector("file-tree-container")?.shadowRoot
-          ?.querySelector<HTMLInputElement>("[data-item-rename-input]")?.setSelectionRange(0, dot);
+        nameEditor()?.setSelectionRange(0, dot);
       });
       return true;
     },
@@ -223,11 +246,35 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       if (entry) model.getItem(modelPath(entry))?.select();
     }
   };
+  // Decorations (sizes, search marks) are drawn by re-rendering Pierre's
+  // rows; setComposition with the current composition does that without
+  // setIcons' sprite-sheet rebuild. Requests in one frame draw once, and a
+  // hidden tree draws when it shows again (the host's size changes then).
+  // Whether it shows is what the host's observer last reported.
+  const shown = useRef(false);
+  const redraw = useMemo(() => createDecorationRedraw({
+    redraw: () => model.setComposition(model.getComposition()),
+    visible: () => shown.current,
+  }), [model]);
+  // The entries the model holds; null once Pierre itself changed them (a
+  // drop, a rename, a dropped draft), since a listing may then take it back.
+  const drawn = useRef<PierreTreeEntry[] | null>(null);
+  useEffect(() => model.onMutation("*", () => { if (!syncing.current) drawn.current = null; }), [model]);
   useEffect(() => {
     syncing.current = true;
-    const paths = props.entries.map(modelPath);
-    if (draftEntry) paths.push(modelPath(draftEntry));
-    model.resetPaths(paths, { initialExpandedPaths: [...props.expanded].map(path => path + "/") });
+    // A further page, or a folder listed for the first time, only adds rows.
+    // They are put in their places and the rest stays as it is: selection
+    // and its anchor, focus, an open name editor.
+    const added = draftEntry || !drawn.current ? null : addedEntries(drawn.current, props.entries);
+    const previous = drawn.current;
+    if (added) {
+      if (added.length) model.batch(added.map(entry => ({ type: "add", path: modelPath(entry) })));
+    } else {
+      const paths = props.entries.map(modelPath);
+      if (draftEntry) paths.push(modelPath(draftEntry));
+      model.resetPaths(paths, { initialExpandedPaths: [...props.expanded].map(path => path + "/") });
+    }
+    drawn.current = draftEntry ? null : props.entries;
     // Initial expansion opens ancestors too; restore explicitly collapsed
     // parents. It also misses folders when the rows are not in Pierre's own
     // name order (Abilities lists tools before applications), so open those.
@@ -238,9 +285,15 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
       if (!props.expanded.has(entry.path)) item.collapse();
       else if (!item.isExpanded()) item.expand();
     }
-    for (const path of model.getSelectedPaths()) model.getItem(path)?.deselect();
+    if (!added) for (const path of model.getSelectedPaths()) model.getItem(path)?.deselect();
     applySelection();
     syncing.current = false;
+    if (added) {
+      // Rows that stayed may have a new size or date.
+      if (previous !== props.entries) redraw.request();
+      if (pendingRename.current && !nameEditor()) model.startRenaming(pendingRename.current);
+      return;
+    }
     if (drafting.current?.path !== draftEntry?.path) {
       draftName.current = "";
       if (draftEntry && !drafting.current) {
@@ -258,7 +311,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   // applySelection reads the selection key below; a selection change alone
   // must not reset the rows, or a Shift-click loses its anchor.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model, props.entries, props.expanded, draftEntry]);
+  }, [model, redraw, props.entries, props.expanded, draftEntry]);
   // Escape or an empty name removes the placeholder: the draft is dropped.
   useEffect(() => model.onMutation("remove", event => {
     if (drafting.current?.path !== normalize(event.path)) return;
@@ -280,8 +333,7 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
     requestAnimationFrame(() => {
       const entry = drafting.current;
       if (!entry) return;
-      const input = host.current?.querySelector("file-tree-container")?.shadowRoot
-        ?.querySelector<HTMLInputElement>("input[data-item-rename-input]");
+      const input = nameEditor();
       if (!input) { if (attempt < 10) primeDraftEditor(attempt + 1); return; }
       input.placeholder = baseName(entry.path);
       if (input.value === draftName.current) return;
@@ -304,16 +356,11 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, wantedSelection]);
   useEffect(() => { model.setSearch(props.query || null); }, [model, props.query]);
-  // Decorations (sizes, search marks) are drawn by re-rendering Pierre's
-  // rows; setComposition with the current composition does that without
-  // setIcons' sprite-sheet rebuild. Requests in one frame draw once, and a
-  // hidden tree draws when it shows again (the host's size changes then).
-  const redraw = useMemo(() => createDecorationRedraw({
-    redraw: () => model.setComposition(model.getComposition()),
-    visible: () => isRendered(host.current),
-  }), [model]);
   useEffect(() => {
-    const observer = new ResizeObserver(() => redraw.resume());
+    const observer = new ResizeObserver((entries) => {
+      shown.current = showsBox(entries.at(-1)?.contentRect);
+      redraw.resume();
+    });
     if (host.current) observer.observe(host.current);
     return () => { observer.disconnect(); redraw.cancel(); };
   }, [redraw]);
@@ -342,7 +389,8 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
   }), [model]);
   useEffect(() => {
     let frame = 0;
-    let observer: MutationObserver | undefined;
+    let rangeFrame = 0;
+    let unsubscribe: (() => void) | undefined;
     let resize: ResizeObserver | undefined;
     let cleanupScroll: (() => void) | undefined;
     const connect = () => {
@@ -370,30 +418,53 @@ export const PierreFileTree = forwardRef<PierreTreeHandle, Props>(function Pierr
         setAllColumns(all);
       };
       const detachThumb = attachOverlayScrollbar(scroll);
-      cleanupScroll = detachThumb;
-      resize = new ResizeObserver(measure);
-      resize.observe(scroll);
+      // Which rows are in view is arithmetic on the scroll position, every
+      // row being one height. The drawn rows do not tell: Pierre reuses
+      // their elements, so a jump to the end adds and removes none. The
+      // height and the position are read with the widths, once here and
+      // where the observer reports, and the position where the view moves
+      // (Pierre has read it there already). A change of the rows alone, a
+      // folder opened or a page added, reads nothing.
+      let view = scroll.clientHeight;
+      let top = scroll.scrollTop;
       measure();
-      // Subscribe only after the shadow renderer exists, then follow virtual rows.
-      const update = () => {
-        const paths = new Set<string>();
-        const rendered = new Set<string>();
-        for (const row of root.querySelectorAll("[data-item-path]")) {
-          const path = normalize(row.getAttribute("data-item-path") ?? "");
-          rendered.add(path);
-          if (metadata.current.get(path)?.type === "dir") paths.add(path);
+      const reportRange = () => {
+        cancelAnimationFrame(rangeFrame);
+        rangeFrame = 0;
+        const count = model.getVisibleCount();
+        if (!view || !count) return;
+        const height = model.getItemHeight();
+        const first = Math.floor(top / height);
+        const last = Math.ceil((top + view) / height) - 1;
+        // A listing's next page is asked for one view before its end shows.
+        const ahead = Math.max(OVERSCAN, last - first + 1);
+        const near = new Set<string>();
+        const folders: string[] = [];
+        for (const row of model.getVisibleRows(first - ahead, last + ahead)) {
+          const path = normalize(row.path);
+          near.add(path);
+          if (row.index < first - OVERSCAN || row.index > last + OVERSCAN) continue;
+          if (metadata.current.get(path)?.type === "dir") folders.push(path);
         }
-        renderedPaths.current = rendered;
-        latest.current.onRowsRendered?.(rendered);
-        const next = [...paths];
-        setVisibleFolders(old => old.join("\0") === next.join("\0") ? old : next);
+        renderedPaths.current = near;
+        latest.current.onRowsRendered?.(near);
+        setVisibleFolders(old => old.join("\0") === folders.join("\0") ? old : folders);
       };
-      observer = new MutationObserver(update);
-      observer.observe(root, { childList: true, subtree: true });
-      update();
+      const rangeMoved = () => { rangeFrame ||= requestAnimationFrame(reportRange); };
+      const scrolled = () => { top = scroll.scrollTop; rangeMoved(); };
+      scroll.addEventListener("scroll", scrolled, { passive: true });
+      unsubscribe = model.subscribe(rangeMoved);
+      resize = new ResizeObserver(() => {
+        view = scroll.clientHeight;
+        measure();
+        rangeMoved();
+      });
+      resize.observe(scroll);
+      cleanupScroll = () => { scroll.removeEventListener("scroll", scrolled); detachThumb(); };
+      reportRange();
     };
     connect();
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); resize?.disconnect(); cleanupScroll?.(); };
+    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(rangeFrame); unsubscribe?.(); resize?.disconnect(); cleanupScroll?.(); };
   }, [model]);
   const fromEvent = (event: React.SyntheticEvent) => {
     for (const target of event.nativeEvent.composedPath()) {

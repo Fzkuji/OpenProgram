@@ -373,6 +373,15 @@ def iter_usage_observers() -> tuple[Callable[[Any], None], ...]:
         return tuple(_usage_observers)
 
 
+def ran_between(payload: Mapping[str, Any], before: float, after: float) -> tuple[float, float]:
+    """When the tool of a ``tool.after`` ran: as the event says for a read that
+    started before its turn, else from its ``tool.before`` to this event."""
+    ran = payload.get("ran_early")
+    if not isinstance(ran, Mapping):
+        return before, after
+    return float(ran["started_at"]), float(ran["ended_at"])
+
+
 class MetricsBusCollector:
     """Lightweight in-process bus & usage collector feeding :class:`RuntimeMetricsRegistry`."""
 
@@ -392,7 +401,7 @@ class MetricsBusCollector:
         self._tools: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
     def attach(self, bus: Any) -> Callable[[], None]:
-        return bus.subscribe(self._on_event, types=self.EVENT_TYPES)
+        return bus.subscribe(self._on_event, types=self.EVENT_TYPES, passive=True)
 
     def _remember(self, table: OrderedDict, key: str, value: Any) -> None:
         table[key] = value
@@ -454,7 +463,8 @@ class MetricsBusCollector:
                 status = "error" if bool(payload.get("is_error")) else "ok"
                 reg.inc("openprogram_tool_calls_total", 1.0, labels={"tool": tool_name, "status": status})
                 if entry is not None:
-                    tool_duration_ms = max(0.0, (ts - entry[1]) * 1000.0)
+                    began, ended = ran_between(payload, entry[1], ts)
+                    tool_duration_ms = max(0.0, (ended - began) * 1000.0)
                     reg.observe(
                         "openprogram_tool_duration_ms",
                         tool_duration_ms,
@@ -504,6 +514,7 @@ __all__ = [
     "iter_usage_observers",
     "new_child_span",
     "parse_traceparent",
+    "ran_between",
     "register_usage_observer",
     "reset_metrics_registry",
     "unregister_usage_observer",

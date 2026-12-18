@@ -392,14 +392,12 @@ def test_batch_metadata_merge_rebuilds_each_store_once_after_the_batch(
     request.addfinalizer(lambda: _close_store(reader))
     assert len(reader.get_branch("batch-api")) == 4
 
-    writer_git, writer_index = writer._open("batch-api")
+    _writer_git, writer_index = writer._open("batch-api")
     _reader_git, reader_index = reader._open("batch-api")
     writer_rebuilds = 0
     reader_rebuilds = 0
-    mark_synced_calls = 0
     original_writer_rebuild = writer_index.rebuild
     original_reader_rebuild = reader_index.rebuild
-    original_mark_synced = writer_git.mark_synced
 
     def count_writer_rebuild(*args, **kwargs):
         nonlocal writer_rebuilds
@@ -411,14 +409,8 @@ def test_batch_metadata_merge_rebuilds_each_store_once_after_the_batch(
         reader_rebuilds += 1
         return original_reader_rebuild(*args, **kwargs)
 
-    def count_mark_synced(*args, **kwargs):
-        nonlocal mark_synced_calls
-        mark_synced_calls += 1
-        return original_mark_synced(*args, **kwargs)
-
     monkeypatch.setattr(writer_index, "rebuild", count_writer_rebuild)
     monkeypatch.setattr(reader_index, "rebuild", count_reader_rebuild)
-    monkeypatch.setattr(writer_git, "mark_synced", count_mark_synced)
     meta_log = SessionLog(writer.root_path / "default" / "chats" / "batch-api")
     updated_at_before = meta_log.read_meta()["updated_at"]
     registry_before = writer.list_sessions(limit=10)[0]["updated_at"]

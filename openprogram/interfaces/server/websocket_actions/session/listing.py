@@ -2,28 +2,19 @@
 from __future__ import annotations
 
 import json
+from typing import Callable, Iterable
 
 
-def _project_name_map() -> tuple[dict[str, str], str]:
-    """``(session_id → project name, default/home name)``.
-
-    Lets the sidebar group conversations by project with the home
-    folder as the catch-all — every conversation gets a project name, so
-    "group by project" never produces an "Ungrouped" bucket. Reads the
-    registry once (not per-conversation).
-    """
+def _project_names() -> Callable[[str], str]:
+    """``session id -> project name``, the home folder's for a session in no
+    project, so grouping by project never leaves an "Ungrouped" bucket. One
+    look-up per session, whatever the number of sessions."""
     try:
         from openprogram.state.store.project import project_store as _ps
         default_name = _ps.get_default_project().name or "Home"
-        m: dict[str, str] = {}
-        for p in _ps.list_projects():
-            if p.is_default:
-                continue
-            for sid in (p.session_ids or []):
-                m[sid] = p.name
-        return m, default_name
+        return lambda session_id: _ps.project_name_for_session(session_id) or default_name
     except Exception:
-        return {}, ""
+        return lambda _session_id: ""
 
 
 def _project_member_ids(project_id: str, all_rows: list[dict] | None = None) -> set[str] | None:
@@ -62,8 +53,7 @@ def _all_db_rows() -> list[dict]:
 
 def _format_session_row(
     row: dict,
-    proj_map: dict[str, str],
-    default_proj: str,
+    project_name: Callable[[str], str],
     app_activity_fn,
 ) -> dict | None:
     sid = row.get("id", "")
@@ -75,7 +65,10 @@ def _format_session_row(
         title = preview
     if not title and not preview:
         return None
+    # The registry keeps ``origin``; a conversation read from its own meta has ``imported_from``.
     imported = row.get("imported_from")
+    origin = row["origin"] if "origin" in row else (
+        (imported.get("agent") or None) if isinstance(imported, dict) else None)
     return {
         "id": sid,
         "title": title or sid,
@@ -85,7 +78,7 @@ def _format_session_row(
         "source": row.get("source"),
         # The agent a conversation was brought in from (``codex``), also when it was
         # imported by hand and its ``source`` says only ``import``.
-        "origin": (imported.get("agent") or None) if isinstance(imported, dict) else None,
+        "origin": origin,
         "peer_display": row.get("peer_display"),
         "channel": row.get("channel"),
         "harness": row.get("harness") or None,
@@ -100,7 +93,7 @@ def _format_session_row(
         "unread": bool(row.get("unread")),
         "sort_at": row.get("sort_at") or 0,
         "sort_since": row.get("sort_since") or 0,
-        "project": proj_map.get(sid, default_proj),
+        "project": project_name(sid),
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
         "app_activity": app_activity_fn(sid),
     }
@@ -126,17 +119,18 @@ def _is_priority_row(row: dict, running_ids: set[str]) -> bool:
 
 
 def build_session_row(session_id: str) -> dict | None:
-    """Build a single sidebar session summary row from the registry."""
+    """One conversation's row of the sidebar list, as the list itself has it.
+    Costs the same however many conversations there are. One this process's
+    registry does not have yet (another process made it) is read from its
+    own files."""
     if not session_id:
         return None
     from openprogram.runtime.context.session_database import default_db
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
 
-    row = default_db().get_session(session_id)
-    if not row:
-        return None
-    proj_map, default_proj = _project_name_map()
-    return _format_session_row(row, proj_map, default_proj, app_activity)
+    database = default_db()
+    row = database.listed_session(session_id) or database.get_session(session_id)
+    return _format_session_row(row, _project_names(), app_activity) if row else None
 
 
 def broadcast_session_upsert(session_id: str) -> None:
@@ -146,6 +140,21 @@ def broadcast_session_upsert(session_id: str) -> None:
         return
     from openprogram.interfaces.server import server as _s
     _s._broadcast(json.dumps({"type": "session_updated", "data": row}, default=str))
+
+
+#: More conversations than this changed at once go to the clients as one list.
+_ROWS_AT_ONCE = 20
+
+
+def broadcast_sessions_changed(session_ids: Iterable[str]) -> None:
+    """Tell every client how each of these conversations now stands in the list: a frame
+    each, or the whole list once when they are many."""
+    changed = {session_id for session_id in session_ids if session_id}
+    if len(changed) > _ROWS_AT_ONCE:
+        broadcast_sessions_list()
+        return
+    for session_id in changed:
+        broadcast_session_upsert(session_id)
 
 
 def build_sessions_page(
@@ -164,11 +173,11 @@ def build_sessions_page(
     """
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
 
-    proj_map, default_proj = _project_name_map()
+    project_name = _project_names()
     rows = _all_db_rows()
     conv_list: list[dict] = []
     for row in rows:
-        formatted = _format_session_row(row, proj_map, default_proj, app_activity)
+        formatted = _format_session_row(row, project_name, app_activity)
         if formatted is not None:
             conv_list.append(formatted)
     if not local_only:

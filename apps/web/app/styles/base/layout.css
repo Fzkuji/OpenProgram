@@ -19,6 +19,23 @@
   box-shadow: var(--composer-shadow);
   overflow: hidden;
 }
+/* The chat's card paints its corners instead of cutting them. A rounded clip
+   around a scrolling page has the compositor draw the whole card aside and
+   then cut it, again for every frame in which anything in it moves; that was
+   two fifths of what a running label cost. Nothing in the card reaches past its
+   edges, so only the corners need covering: the page's colour from the arc
+   outwards, with the card's own shadow on it. */
+.app .center-col:not(.page-col) { overflow: visible; }
+.app .center-col:not(.page-col)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 29; /* over the card's content, under the full-window canvas (30) */
+  border-radius: inherit;
+  clip-path: inset(0);
+  box-shadow: var(--composer-shadow), 0 0 0 var(--radius-xl) var(--bg-secondary);
+  pointer-events: none;
+}
 /* Split layout: the centre card dissolves and every pane becomes its own
    card of the same material. The column steps out over the rails' inner
    gutters and loses its top/bottom margin, so the canvas's 6px padding
@@ -34,9 +51,12 @@
 /* The window overview turns the centre card into open page, like the
    desktop in Mission Control: no card edge or shadow around the cards.
    It stays open page while a merge's canvas grows out of its card. */
-.app .center-col:has([data-canvas-overview], [data-canvas-landing]) {
+.app .center-col:is([data-canvas-overview-open], [data-canvas-landing]) {
   background: var(--bg-secondary);
   box-shadow: none;
+}
+.app .center-col:is([data-split], [data-canvas-overview-open], [data-canvas-landing])::after {
+  content: none;
 }
 .app .center-col[data-split] .center-canvas-content {
   background: var(--bg-primary);

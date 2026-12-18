@@ -15,7 +15,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from openprogram.host.cancellation import Cancelled
 from openprogram.models.providers.types import (
@@ -51,6 +51,7 @@ from openprogram.runtime.tool_calls.call import GuardedToolCall
 from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS, reads_only
 from openprogram.runtime.tool_calls.running import listed
 from openprogram.runtime.tool_calls.screening import screen
+from openprogram.state.store.session.files import spill
 
 _log = logging.getLogger(__name__)
 
@@ -313,15 +314,20 @@ class _SpeculativeEntry:
     tool_name: str
     args_digest: str
     task: asyncio.Task[AgentToolResult | None]
+    call: GuardedToolCall
 
 
 class SpeculativeReadPool:
     """Overlap read-only tool execution with the remainder of a streaming LLM turn.
 
-    Only pure parallel-read calls whose approvals and ``tool.before`` gates pass
-    without prompting execute speculatively. Any non-read-only, mutating, or
+    Only reads that nobody has to be told of first, asked about or keep count
+    of start early (``GuardedToolCall.admit_early``). Any non-read-only, mutating, or
     unresolvable call poisons the pool for subsequent calls in the same message
     so reads after a potential mutation wait for execution order.
+
+    The results go to the same model as those of the calls that wait:
+    ``context_window``, ``tool_output_weight`` and ``history`` are what
+    ``_execute_tool_calls`` is given, and bound a page the same way.
     """
 
     def __init__(
@@ -331,6 +337,9 @@ class SpeculativeReadPool:
         cancel_event: asyncio.Event | None = None,
         raise_if_stopped: Callable[[], None] = nothing_stops_it,
         max_concurrent: int = _MAX_PARALLEL_READ_TOOLS,
+        context_window: int | None = None,
+        tool_output_weight: int | None = None,
+        history: Sequence[Any] = (),
     ) -> None:
         self._tools: list[AgentTool] = list(tools or [])
         self._cancel_event = cancel_event
@@ -338,6 +347,10 @@ class SpeculativeReadPool:
         self._semaphore = asyncio.Semaphore(max(1, min(max_concurrent, _MAX_PARALLEL_READ_TOOLS)))
         self._entries: dict[str, _SpeculativeEntry] = {}
         self._poisoned: bool = False
+        self._context_window = context_window
+        self._tool_output_weight = tool_output_weight
+        self._history = history
+        self._occupancy: float | None = None
 
     @classmethod
     def is_enabled(cls) -> bool:
@@ -392,7 +405,12 @@ class SpeculativeReadPool:
         if len(self._entries) >= _MAX_PARALLEL_READ_TOOLS:
             return False
 
+        if self._occupancy is None:
+            self._occupancy = occupancy_ratio(self._history, self._context_window)
+
         async def _run_speculative() -> AgentToolResult | None:
+            # The task has a context of its own, which ends with it.
+            spill.set_window(self._context_window, self._tool_output_weight, occupancy_ratio=self._occupancy)
             async with self._semaphore:
                 if self._cancel_event is not None and self._cancel_event.is_set():
                     return None
@@ -420,6 +438,7 @@ class SpeculativeReadPool:
             tool_name=tool.name,
             args_digest=_canonical_args(call.checked),
             task=task,
+            call=call,
         )
         return True
 
@@ -428,7 +447,8 @@ class SpeculativeReadPool:
         call_id: str,
         tool_name: str,
         validated_args: Any,
-    ) -> AgentToolResult | None:
+    ) -> tuple[GuardedToolCall, AgentToolResult] | None:
+        """The early call with this id and its result, or ``None`` when the tool has to run in its turn."""
         entry = self._entries.pop(call_id, None)
         if entry is None:
             return None
@@ -451,7 +471,7 @@ class SpeculativeReadPool:
             return None
         if result is None or getattr(result, "is_error", False):
             return None
-        return result
+        return entry.call, result
 
     async def cancel_all(self) -> None:
         entries = list(self._entries.values())
@@ -463,6 +483,20 @@ class SpeculativeReadPool:
                 pending.append(entry.task)
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+
+
+def occupancy_ratio(messages: Sequence[Any], context_window: Any) -> float | None:
+    """How full ``messages`` make a window of ``context_window`` tokens, or ``None`` when its size is unknown."""
+    if not isinstance(context_window, (int, float)) or context_window <= 0:
+        return None
+    try:
+        from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
+
+        tokens = estimate_history_tokens(list(messages))
+    except Exception:
+        _log.debug("history not counted; its length stands in", exc_info=True)
+        tokens = sum(len(str(message)) // 4 for message in messages)
+    return min(1.0, max(0.0, float(tokens) / float(context_window)))
 
 
 async def _execute_tool_calls(*args: Any, context_window: int | None = None,
@@ -480,14 +514,13 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
     attach are not attached again (``shared.tool_attachments``).
     """
     from openprogram.models.providers.shared.tool_attachments import attached_paths
-    from openprogram.state.store.session.files import spill as _spill
 
     loaded = None
     if history is not None:
         from openprogram.models.providers.shared.tool_loads import loaded_records
 
         loaded = loaded_records(history)
-    window_token = _spill.set_window(
+    window_token = spill.set_window(
         context_window,
         tool_output_weight,
         occupancy_ratio=occupancy_ratio,
@@ -498,7 +531,7 @@ async def _execute_tool_calls(*args: Any, context_window: int | None = None,
     finally:
         if speculative_pool is not None:
             await speculative_pool.cancel_all()
-        _spill.reset_window(window_token)
+        spill.reset_window(window_token)
 
 
 async def _dispatch_tool_calls(
@@ -763,11 +796,14 @@ async def _dispatch_tool_calls(
                     else None
                 )
                 if early is not None:
-                    result = call.answer(early)
+                    result = await call.answer_from(*early)
                 else:
                     result = await call.execute(cancel_event, on_update, timeout=timeout)
                 if result is not None:
                     tool_span.set_attribute("gen_ai.tool.is_error", bool(result.is_error))
+                # The cache compares files with how they are when it keeps a
+                # result; since an early read they may have changed unnoticed.
+                cacheable = cacheable and early is None
             if cacheable and result is not None and not result.is_error:
                 await cache.aput(cache_session_id, tool.name, call.checked, result)
 

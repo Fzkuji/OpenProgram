@@ -66,14 +66,14 @@ def test_cached_open_waits_for_local_meta_publish(tmp_path: Path, monkeypatch) -
     git, idx = pair
     published = threading.Event()
     release_sync = threading.Event()
-    original_mark_synced = git.mark_synced
+    count_own_write = git._count_own_write
 
-    def delayed_mark_synced():
+    def delayed_count(*args, **kwargs):
         published.set()
         assert release_sync.wait(timeout=30)
-        original_mark_synced()
+        count_own_write(*args, **kwargs)
 
-    monkeypatch.setattr(git, "mark_synced", delayed_mark_synced)
+    monkeypatch.setattr(git, "_count_own_write", delayed_count)
     writer = threading.Thread(target=store.mark_merged, args=("s1", ["head-a"]))
     writer.start()
     assert published.wait(timeout=30)

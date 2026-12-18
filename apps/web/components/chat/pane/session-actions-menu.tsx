@@ -67,7 +67,6 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
   const conv = forSessionId ? given : open.conv;
   const title = forSessionId ? given?.title || t("sidebar.untitled") : open.title;
   const saved = forSessionId ? !!given : open.saved;
-  const conversations = useSessionStore((s) => s.conversations);
   const upsertConversation = useSessionStore((s) => s.upsertConversation);
   const [renaming, setRenaming] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -78,7 +77,7 @@ export function useSessionActions(onDeleted?: () => void, forSessionId?: string 
     if (!sessionId) return;
     const heavy = runtimeState.conversations[sessionId];
     if (heavy) Object.assign(heavy, fields);
-    const prev = conversations[sessionId];
+    const prev = useSessionStore.getState().conversations[sessionId];
     if (prev) upsertConversation({ ...prev, ...fields, id: sessionId });
   }
 

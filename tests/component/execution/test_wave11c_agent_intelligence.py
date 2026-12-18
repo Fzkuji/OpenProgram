@@ -20,12 +20,12 @@ from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.programs.tools.code.repo_index import (
     RepoCodeIndex as CompatRepoCodeIndex,
 )
-from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
+from openprogram.runtime.agent.loop.tool_dispatch import SpeculativeReadPool, _execute_tool_calls
 from openprogram.runtime.agent.loop.tool_cache import (
     get_session_tool_cache,
     reset_session_tool_cache,
 )
-from openprogram.runtime.agent.turns.request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest, set_turn_request
 from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS
@@ -255,13 +255,6 @@ def test_a_read_answered_by_one_that_has_run_counts_as_run(tmp_path, ran_as) -> 
         looks.append(call_id)
         return text
 
-    class Begun:
-        async def consume(self, _call_id, _name, _arguments):
-            return text
-
-        async def cancel_all(self):
-            return None
-
     # A chat's tool starts only once its approval is settled, so a tool that does not run is not started by that.
     request = TurnRequest(
         session_id="reads", user_text="look", agent_id="main", source="web", permission_mode="bypass",
@@ -272,15 +265,22 @@ def test_a_read_answered_by_one_that_has_run_counts_as_run(tmp_path, ran_as) -> 
         request, lambda _event: None,
     )
 
-    def read(call_id: str, pool=None) -> str:
-        """Read the file and return the outcome the call ends with."""
+    def read(call_id: str, begun: bool = False) -> str:
+        """Read the file, ``begun`` while the model wrote or not, and return the outcome the call ends with."""
         message = AssistantMessage(
             content=[ToolCall(id=call_id, name="read", arguments={"path": str(path)})], api="completion",
             provider="fake", model="fake", stop_reason="toolUse", timestamp=0,
         )
         stream, events = EventStream(lambda _event: False, lambda messages: messages), []
         stream.push = events.append
-        asyncio.run(_execute_tool_calls([tool], message, None, stream, speculative_pool=pool))
+
+        async def turn():
+            set_turn_request(request)  # in this run's own context
+            pool = SpeculativeReadPool([tool]) if begun else None
+            assert pool is None or pool.maybe_submit(message.content[0])
+            await _execute_tool_calls([tool], message, None, stream, speculative_pool=pool)
+
+        asyncio.run(turn())
         [end] = [event for event in events if event.type == "tool_execution_end"]
         return end.outcome
 
@@ -290,8 +290,8 @@ def test_a_read_answered_by_one_that_has_run_counts_as_run(tmp_path, ran_as) -> 
             assert [read("c1"), read("c2")] == ["completed", "completed"]
             assert looks == ["c1"]
         else:
-            assert read("c1", Begun()) == "completed"
-            assert looks == []
+            assert read("c1", begun=True) == "completed"
+            assert looks == ["c1"]
     finally:
         reset_session_tool_cache()
 

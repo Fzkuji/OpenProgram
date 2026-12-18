@@ -264,7 +264,7 @@ export function QueuedMessages({ sessionId }: { sessionId: string | null }) {
   const adding = rows.filter(addingToTurn).length;
   const editing = rows.some(row => row.editing);
   const clearable = rows.some(row => !row.editing && (row.steerCommand || !row.injecting));
-  return <section className={styles.card} data-queued-messages aria-label={text("Queued messages", "排队消息")}>
+  return <section className={`${styles.card} composer-queue`} data-queued-messages aria-label={text("Queued messages", "排队消息")}>
     <button type="button" className={styles.heading} disabled={editing} aria-expanded={!collapsed}
       onClick={() => setCollapsed(!collapsed)}>
       <span className={styles.title}>

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
+import { installLoader } from "../_support/load.mjs";
+installLoader({});
 const { window } = parseHTML('<html><body></body></html>');
 globalThis.window = window;
 globalThis.document = window.document;
@@ -24,7 +26,7 @@ test('pointer drag commits on release, cancels safely, and leaves normal clicks 
       order = moveProject(order, source, target, side); saves++;
     });
     return h('div', { id: 'sidebar', className: 'overflow-y-auto' }, order.map(id => h('div', { key:id, 'data-project-id':id },
-      h('div', { ...last.headerProps(id), role:'button', 'aria-keyshortcuts':'Alt+ArrowUp Alt+ArrowDown', onClick: event => { last.headerProps(id).onClick(event); if (!event.defaultPrevented) clicks++; } }, id, h('button', {}, '+')))));
+      h('div', { ...last.headerProps(id), 'data-project-header': '', role:'button', 'aria-keyshortcuts':'Alt+ArrowUp Alt+ArrowDown', onClick: event => { last.headerProps(id).onClick(event); if (!event.defaultPrevented) clicks++; } }, id, h('button', {}, '+')))));
   }
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);

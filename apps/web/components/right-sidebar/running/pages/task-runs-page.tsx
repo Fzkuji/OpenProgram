@@ -6,14 +6,14 @@
  *  began, how long it took and how it came out. A run that did not finish or
  *  could not check opens to one sentence of why and the helpers it started.
  *  Below the runs: Open in Tasks and the task itself. */
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Calendar } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtUsd } from "@/components/settings/providers/status/model";
 import { navigate } from "@/lib/nav/navigate";
-import type { ExecutionSnapshot } from "@/lib/execution/execution-debugger";
+import type { ExecutionStatus } from "@/lib/execution/execution-debugger";
 import type { RosterStatus } from "@/lib/execution/agent-roster";
 import type { TaskRun, TaskRunFilter } from "@/lib/net/execution/task-runs-client";
 import type { ActivityPageProps, ActivityPanelContext } from "./activity-page-types";
@@ -36,32 +36,10 @@ function dayLabel(seconds: number, context: ActivityPanelContext): string {
   return name === date || !/^(Today|Yesterday|今天|昨天)$/.test(name) ? name : `${name} · ${date}`;
 }
 
-/** The helpers a run started, from the conversation's executions. */
-function helpersOf(executions: ExecutionSnapshot[]): (runId: string) => ExecutionSnapshot[] {
-  const byId = new Map(executions.map(item => [item.execution_id, item]));
-  const rootOf = (item: ExecutionSnapshot) => {
-    let top = item;
-    for (const seen = new Set<string>(); ;) {
-      const parent = top.view_parent_execution_id ?? top.parent_execution_id;
-      const next = parent ? byId.get(parent) : undefined;
-      if (!next || seen.has(next.execution_id)) return top.execution_id;
-      seen.add(next.execution_id);
-      top = next;
-    }
-  };
-  const helpers = new Map<string, ExecutionSnapshot[]>();
-  for (const item of executions) {
-    if (item.display?.kind !== "job_agent") continue;
-    const root = rootOf(item);
-    if (root !== item.execution_id) helpers.set(root, [...(helpers.get(root) ?? []), item]);
-  }
-  return runId => helpers.get(runId) ?? [];
-}
-
-function helperStatus(item: ExecutionSnapshot): RosterStatus {
-  if (item.status === "paused") return "input";
-  if (LIVE.includes(item.status)) return "running";
-  if (item.status === "failed") return "failed";
+function helperStatus(status: ExecutionStatus): RosterStatus {
+  if (status === "paused") return "input";
+  if (LIVE.includes(status)) return "running";
+  if (status === "failed") return "failed";
   return "idle";
 }
 
@@ -71,7 +49,6 @@ export function TaskRunsPage({ target, context }: ActivityPageProps<"task">) {
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
   const task = work?.routines.find(entry => entry.id === target.taskId);
   const { head, runs, loaded, showEarlier } = useTaskRuns({ sessionId: context.sessionId, taskId: target.taskId, filter, active: context.active });
-  const helpers = useMemo(() => helpersOf(context.controller.executions), [context.controller.executions]);
   if (!task) return work ? activityGoneFrame(text) : <ActivityPageFrame kind={null} title={null} backLabel={text("Scheduled task", "定时任务")} axis={null}>{null}</ActivityPageFrame>;
 
   const summary = head ?? task.summary ?? null;
@@ -108,7 +85,7 @@ export function TaskRunsPage({ target, context }: ActivityPageProps<"task">) {
     if (openable) {
       rows.push(
         <MotionDrawer key={`in:${run.execution_id}`} open={open} slidePx={6} scaleFrom={0.99}>
-          <RunInside run={run} helpers={helpers(run.execution_id)} context={context} />
+          <RunInside run={run} context={context} />
         </MotionDrawer>,
       );
     }
@@ -141,11 +118,11 @@ export function TaskRunsPage({ target, context }: ActivityPageProps<"task">) {
 }
 
 /** An opened run: why it did not finish, then the helpers it started. */
-function RunInside({ run, helpers, context }: { run: TaskRun; helpers: ExecutionSnapshot[]; context: ActivityPanelContext }) {
+function RunInside({ run, context }: { run: TaskRun; context: ActivityPanelContext }) {
   const { text } = context;
   return <div className={styles.inside}>
     {run.reason ? <p className={styles.note}>{text(run.reason.en, run.reason.zh)}</p> : null}
-    {helpers.map(item => <RosterRow key={item.execution_id} name={(item.display?.label || item.task_label || text("Sub-agent", "子代理")).replace(/_/g, " ")}
-      status={helperStatus(item)} indent={14} text={text} onOpen={() => context.openAgentConversation(item.execution_id)} />)}
+    {run.helpers?.map(item => <RosterRow key={item.execution_id} name={(item.name || text("Sub-agent", "子代理")).replace(/_/g, " ")}
+      status={helperStatus(context.controller.execution(item.execution_id)?.status ?? item.status)} indent={14} text={text} onOpen={() => context.openAgentConversation(item.execution_id, item.head_id)} />)}
   </div>;
 }

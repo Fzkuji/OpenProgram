@@ -39,6 +39,7 @@ import { SlidingThumb } from "@/components/ui/sliding-thumb";
 import { ChatsPage } from "@/components/chats/chats-page";
 import { MemoryPage } from "@/components/memory";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { PermissionsSection } from "./permissions-section";
 import { ComputerUseAppsSection } from "./computer-use-apps-section";
 import { ProjectConfigSection } from "./project-config-section";
@@ -103,7 +104,7 @@ export function ProjectsPage({
     return kept.find((p) => p.id === lastSelectedProject)?.id ?? kept[0]?.id ?? null;
   });
   const [tab, setTab] = useState<ProjectTab>(requestedTab ?? initialTab);
-  const conversations = useSessionStore((state) => state.conversations);
+  const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const [editing, setEditing] = useState(false);
   // Only the outcome of the person's own change; reads fail quietly.
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +246,7 @@ export function ProjectsPage({
   );
   const chatCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const conv of Object.values(conversations) as ConvSummary[]) {
+    for (const conv of conversations) {
       if (conv.archived) continue;
       const projectId = projectOf(conv);
       if (projectId) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);

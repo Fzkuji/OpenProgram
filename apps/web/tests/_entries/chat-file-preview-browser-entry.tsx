@@ -4,7 +4,7 @@ import {AssistantBubble} from '../../components/chat/messages/bubbles/assistant-
 import {PersistentFilePanes} from '../../components/center-tabs/files/persistent-file-panes';
 import {useCenterTabs} from '../../lib/tabs/center-tabs-store';
 import {useSessionStore} from '../../lib/session-store';
-import {applyChatWsMessage} from '../../lib/net/ws/chat-stream';
+import {publishedTurn} from '../_support/published-turn.mjs';
 import {setSocket} from '../../lib/runtime-bridge/state';
 import {normalizeCenterTabLayout} from '../../lib/tabs/center-tab-groups';
 localStorage.setItem('agentic_locale','en');
@@ -23,10 +23,14 @@ if(params.has('manual')){
  useCenterTabs.setState({tabs,groups:layout.groups});
 }
 let sequence=0;
+let turn:ReturnType<typeof publishedTurn>|undefined;
 const complete=(name='report.md')=>{
- const id=`u${++sequence}`;
- applyChatWsMessage({type:'chat_ack',data:{session_id:'s',msg_id:id}});
- applyChatWsMessage({type:'chat_response',data:{type:'result',session_id:'s',msg_id:id,content:`Created [${name}](/project/${name}).`}});
+ const asked={id:`u${++sequence}`,role:'user',rowKind:'user',content:'Write the report',status:'done'};
+ if(turn)turn.nextTurn(asked);else turn=publishedTurn('s',asked);
+ turn.startReply();
+ // The server puts the files a turn made on its reply; a link in the prose makes no card.
+ turn.publishReply({status:'done',content:`Created ${name}.\n\n[attachment: ${name} (md, 1 KB) @json ${JSON.stringify(`/project/${name}`)}]`});
+ turn.frame({type:'result',row_id:turn.reply.id});
 };
 Object.assign(window,{complete,layout:()=>useCenterTabs.getState()});
 function Fixture(){

@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import { MessageSquareText } from "lucide-react";
 import type { ExecutionSnapshot } from "@/lib/execution/execution-debugger";
-import type { ActivitySubAgentEvent } from "@/lib/net/execution/activity-runs-client";
+import type { ActivityRunEvents, ActivitySubAgentEvent } from "@/lib/net/execution/activity-runs-client";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import type { ActivityMark, ActivityPanelContext } from "../pages/activity-page-types";
 import { barOf, tickOf, type ActivityAxis } from "../pages/activity-page-geometry";
@@ -18,9 +18,16 @@ import { useRunInspection } from "./use-run-inspection";
 
 const LIVE = new Set(["queued", "running", "pausing", "cancelling"]);
 
+/** An execution as it stands: one still open is in the conversation's own
+ *  list, one that ended came with the run's events. */
+export const executionIn = (id: string | null | undefined, context: ActivityPanelContext, events: ActivityRunEvents | undefined): ExecutionSnapshot | null =>
+  context.controller.execution(id) ?? (id ? events?.executions?.[id] : null) ?? null;
+
 export interface SubAgentRowProps {
   id: string;
   event: ActivitySubAgentEvent;
+  /** The run's events, which carry the executions that ended. */
+  events: ActivityRunEvents | undefined;
   context: ActivityPanelContext;
   axis: ActivityAxis;
   /** Seconds at which the parent run began. */
@@ -29,9 +36,9 @@ export interface SubAgentRowProps {
   indent?: number;
 }
 
-export function SubAgentRow({ id, event, context, axis, runStart, indent = 0 }: SubAgentRowProps) {
+export function SubAgentRow({ id, event, events, context, axis, runStart, indent = 0 }: SubAgentRowProps) {
   const { text, now } = context;
-  const snapshot = event.job_id ? context.controller.executions.find(item => item.execution_id === event.job_id) ?? null : null;
+  const snapshot = executionIn(event.job_id, context, events);
   const wait = snapshot ? context.waitingFor(snapshot) : null;
   const live = !event.never_started && event.ended_at === null && (snapshot ? LIVE.has(snapshot.status) : Boolean(event.status && LIVE.has(event.status)));
   const start = event.at - runStart;
@@ -66,12 +73,12 @@ export function SubAgentRow({ id, event, context, axis, runStart, indent = 0 }: 
       {event.result ? <ActivityRow id={`${id}:replied`} status={`${text("Replied", "回复")}: ${replyLine.split("\n")[0]}`} indent={inner}>
         {() => <ActivityDetail indent={inner}><ActivityKeyValue label={text("Reply", "回复")} value={replyLine} /></ActivityDetail>}
       </ActivityRow> : null}
-      {event.children.map((child, index) => <SubAgentRow key={child.job_id ?? index} id={`${id}:child:${child.job_id ?? index}`} event={child} context={context} axis={axis} runStart={runStart} indent={inner} />)}
+      {event.children.map((child, index) => <SubAgentRow key={child.job_id ?? index} id={`${id}:child:${child.job_id ?? index}`} event={child} events={events} context={context} axis={axis} runStart={runStart} indent={inner} />)}
       {wait ? <>
         {wait.question ? <ActivityRow id={`${id}:waiting`} title={wait.question} status={text("Waiting for your answer", "等你回答")} tone="warn" indent={inner} /> : null}
         {wait.answerLabel ? <ActivityActionRow icon={MessageSquareText} label={wait.answerLabel} note={text("Goes to its card in the chat", "转到聊天里的卡片")} indent={inner} onClick={() => context.answerInChat(snapshot!)} /> : null}
       </> : null}
-      {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => context.openAgentConversation(event.job_id!)} /> : null}
+      {event.conversation && event.job_id ? <ActivityActionRow icon={MessageSquareText} label={text("Open its conversation", "打开它的对话")} note={text("Replaces the chat in the middle", "替换中间的聊天")} indent={inner} onClick={() => context.openAgentConversation(event.job_id!, event.conversation!.head_id)} /> : null}
       {snapshot
         ? <SubAgentControls id={id} snapshot={snapshot} context={context} indent={inner} facts={facts} />
         : hasFacts ? <ActivityRow id={`${id}:technical`} status={text("Technical details", "技术详情")} indent={inner}>{() => <ActivityDetail indent={inner}>{facts}</ActivityDetail>}</ActivityRow> : null}

@@ -94,6 +94,29 @@ def test_two_starts_return_while_on_probation(launcher, layout):
     assert after.probation == "" and after.probation_deadline is None
 
 
+def test_starting_again_beside_a_worker_that_runs_is_no_crash(launcher, layout):
+    """The computer goes off during an update; at login the App and the login job both start the worker."""
+    point_at(layout, "v3", last_good="v2", last_good_base=BASE, probation="u1", probation_deadline=int(time.time()) + 600)
+    run(launcher, layout)
+    store.forget_last_attempt(layout, "v3")  # it waits for its turn when the power goes
+    run(launcher, layout)
+    store.forget_last_attempt(layout, "v3")
+    store.serving_begins(layout, "v3")
+    for _ in range(3):
+        assert run(launcher, layout).stdout.startswith("ran v3")
+        store.forget_last_attempt(layout, "v3")  # refused: another worker runs
+
+
+def test_a_worker_that_keeps_ending_abnormally_returns(launcher, layout):
+    point_at(layout, "v3", last_good="v2", last_good_base=BASE, probation="u1", probation_deadline=int(time.time()) + 600)
+    ran = []
+    for _ in range(4):
+        ran.append(run(launcher, layout).stdout.split()[1])
+        store.forget_last_attempt(layout, ran[-1])
+        store.serving_begins(layout, ran[-1])
+    assert ran == ["v3", "v3", "v3", "v2"]
+
+
 def test_old_starts_do_not_count(launcher, layout):
     point_at(layout, "v3", last_good="v2", last_good_base=BASE)
     seed_attempts(layout, "v3", 9, age=700)

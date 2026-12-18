@@ -140,30 +140,16 @@ def test_a_screen_step_beside_another_unknown_outcome_names_only_that_one(recove
     assert "bash" in notice and "computer_use" not in notice
 
 
-def test_lookup_follows_admissions_and_reads_no_unrelated_payload(recovery, monkeypatch):
-    """It keeps a conversation's members until an execution is admitted, and
-    reads payloads only of effects of this conversation."""
-    from openprogram.runtime.execution import conversation_scope
-
-    scoped = []
-    original = conversation_scope.conversation_execution_scope
-
-    def counted(store, session_id, **kwargs):
-        scoped.append(session_id)
-        return original(store, session_id, **kwargs)
-
-    monkeypatch.setattr(conversation_scope, "conversation_execution_scope", counted)
+def test_lookup_follows_admissions_and_reads_no_unrelated_payload(recovery):
+    """It sees an execution admitted since the last call, and reads payloads
+    only of effects of this conversation."""
     _, other = orphan(recovery, session="elsewhere", name="bash")
     tool, req, _ = operation()
     assert lookup.uncertain_operations(req) == []
-    assert lookup.uncertain_operations(req) == []
-    assert scoped == ["recovery"]
     assert not any(effect_id == other.effect_id for _path, effect_id in lookup._identities)
     _, mine = orphan(recovery, name="bash")
     assert [item["effect_id"] for item in lookup.uncertain_operations(req)] == [mine.effect_id]
-    assert scoped == ["recovery", "recovery"]
     assert [item["tool"] for item in lookup.uncertain_operations(req)] == ["bash"]
-    assert scoped == ["recovery", "recovery"]
 
 
 def test_an_inspection_gets_no_notice_and_leaves_it_for_the_next_call(recovery, tmp_path):

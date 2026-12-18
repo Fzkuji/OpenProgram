@@ -19,15 +19,15 @@
 <p class="note">Used by <code translate="no">cards/attach-card.tsx</code>, the composer environment row, the right sidebar's running panel, <code translate="no">lib/runtime-bridge/ui.ts</code> and the DAG renderer (<code translate="no">dag/render/agents.ts</code>, <code translate="no">dag/graph/nodes.css</code>).</p>
 
 <h2 id="turning-marks">Turning marks</h2>
-<p>A turning ring turns on an HTML element, never on an svg: Chromium turns an SVG element on the main thread.</p>
+<p>Whatever turns while work goes on is drawn by <code translate="no">apps/web/components/ui/spinner.tsx</code>. Every mark makes thirty steps and one turn a second, all in the same position. <code translate="no">lib/motion/while-seen.ts</code> makes the steps on the compositor, only while the mark is on screen in a window that shows, and pauses it otherwise. An HTML element turns, never an svg.</p>
 <table class="stack">
-<thead><tr><th scope="col">Mark</th><th scope="col">What turns</th></tr></thead>
+<thead><tr><th scope="col">Part</th><th scope="col">Used by</th></tr></thead>
 <tbody>
-<tr><th scope="row">Sidebar running marker</th><td>One span, its colour cut by the ring as a mask: no extra element per row</td></tr>
-<tr><th scope="row"><code translate="no">ui/spinner.tsx</code>, connecting machine, Office install</th><td>A span holding the svg</td></tr>
-<tr><th scope="row">Compacting context ring</th><td><code translate="no">.context-ring-turn</code> around the svg</td></tr>
-<tr><th scope="row">Measured, Electron 45, 1.5 s</th><td>svg: 180 style recalculations; span: 3</td></tr>
-<tr><th scope="row">Guard</th><td><code translate="no">apps/web/tests/ui/spin-on-html.test.mjs</code></td></tr>
+<tr><th scope="row"><code translate="no">Spinner</code>, an arc</th><td>Buttons, status lines, sub-agent cards, translating, compacting, Office install</td></tr>
+<tr><th scope="row"><code translate="no">Spinner variant="ring"</code>, a thick arc on a faint track, for 12px and less</th><td>Sidebar running marker (12px), connecting machine (7px). One span, its colour cut by the ring as a mask</td></tr>
+<tr><th scope="row"><code translate="no">Turning</code>, turns what it holds while <code translate="no">active</code></th><td>Refresh glyphs during their refresh, the context ring while compacting</td></tr>
+<tr><th scope="row">Reduced motion</th><td>Upright and still</td></tr>
+<tr><th scope="row">Guard</th><td><code translate="no">apps/web/tests/ui/spinner.test.mjs</code>: when a mark turns, and no other endless turning in the client</td></tr>
 </tbody>
 </table>
 

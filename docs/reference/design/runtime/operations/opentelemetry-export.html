@@ -34,7 +34,7 @@
 <tr><th scope="row"><code translate="no">invoke_agent openprogram</code></th><td><code translate="no">turn.start</code></td><td><code translate="no">turn.end</code> or <code translate="no">turn.failed</code></td><td>Root</td></tr>
 <tr><th scope="row"><code translate="no">chat &lt;model&gt;</code></th><td><code translate="no">model.response_started</code>; renamed and filled by the usage hook</td><td><code translate="no">model.response_completed</code></td><td>The turn in the event's <code translate="no">turn</code> metadata, else the session's open turn</td></tr>
 <tr><th scope="row"><code translate="no">chat &lt;model&gt;</code>, outside the loop</th><td colspan="2">One usage event whose call kind is not the loop's (title, compaction, memory, a model asked from a tool)</td><td>The session's open turn, else root</td></tr>
-<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code></td><td><code translate="no">tool.after</code></td><td>The turn</td></tr>
+<tr><th scope="row"><code translate="no">execute_tool &lt;tool&gt;</code></th><td><code translate="no">tool.before</code>; the start in its <code translate="no">ran_early</code> for a read that started before its turn</td><td><code translate="no">tool.after</code>; the end in <code translate="no">ran_early</code></td><td>The turn</td></tr>
 </tbody>
 </table>
 <p class="note">Event timestamps become span times, so a span measures what the runtime saw. The usage hook runs inside the provider request's context, which is how it finds the open <code translate="no">chat</code> span: the current turn ContextVar, then the session. <code translate="no">turn.failed</code> was added to the registry for this: the loop's error path had no event.</p>

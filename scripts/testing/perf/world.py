@@ -3,7 +3,7 @@
 Every list that grows with use is generated here, so a scenario runs the
 same at N and at 10N and only the amount of data differs: conversations,
 projects, center tabs (session and web tabs), the length of one long
-transcript and the size of a deep project file tree. Ids, titles and text
+transcript, the runs it had and the size of a deep project file tree. Ids, titles and text
 are derived from indexes: two runs build identical data.
 """
 from __future__ import annotations
@@ -12,6 +12,8 @@ import copy
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .activity import Activity
 
 FIXTURE = Path(__file__).resolve().parents[3] / "apps/web/tests/perf/fixtures/traffic.json"
 EPOCH = 1_795_000_000.0
@@ -27,14 +29,15 @@ class Scale:
     session_tabs: int
     web_tabs: int
     turns: int
+    runs: int
     tree_entries: int
     tree_depth: int
 
 
 SCALES = {
-    "N": Scale("N", conversations=60, projects=6, session_tabs=20, web_tabs=10, turns=40,
+    "N": Scale("N", conversations=60, projects=6, session_tabs=20, web_tabs=10, turns=40, runs=100,
                tree_entries=30, tree_depth=2),
-    "10N": Scale("10N", conversations=600, projects=60, session_tabs=200, web_tabs=100, turns=400,
+    "10N": Scale("10N", conversations=600, projects=60, session_tabs=200, web_tabs=100, turns=400, runs=1000,
                  tree_entries=300, tree_depth=20),
 }
 
@@ -65,6 +68,11 @@ class World:
     def __post_init__(self) -> None:
         self.shapes = self.fixture["shapes"]
         self.revision = 10
+        # Turns that arrived while a conversation was open, by conversation.
+        self.grown: dict[str, int] = {}
+        self.activity = Activity(self.long_session, self.scale.runs)
+        # Conversations that gained activity while a scenario ran.
+        self.active = 0
 
     # -- conversations -------------------------------------------------
     @property
@@ -89,6 +97,17 @@ class World:
             "project": f"project-{self.project_of(index):03d}",
         })
         return item
+
+    def session_update(self, index: int, moves: bool) -> dict:
+        """The frame of one changed conversation: new activity, which moves it
+        to the top of its list, or a result nobody has read yet."""
+        row = self.session(index)
+        if moves:
+            self.active += 1
+            row["updated_at"] = EPOCH + 200_000.0 + self.active
+        else:
+            row["unread"] = not row["unread"]
+        return {"type": "session_updated", "data": row}
 
     def project_of(self, index: int) -> int:
         return index % self.scale.projects
@@ -117,7 +136,7 @@ class World:
 
     # -- transcripts ---------------------------------------------------
     def turn_count(self, session: str) -> int:
-        return self.scale.turns if session == self.long_session else 6
+        return (self.scale.turns if session == self.long_session else 6) + self.grown.get(session, 0)
 
     def turn(self, session: str, index: int) -> dict:
         prefix = session[-6:]
@@ -205,6 +224,21 @@ class World:
         data.update({"session_id": session, "active": head, "trunk_head": head})
         return {"type": "branches_list", "data": data}
 
+    def update_frame(self, session: str, changes: list[dict]) -> dict:
+        """The next numbered update of ``session``."""
+        self.revision += 1
+        return {"type": "transcript_update", "data": {
+            "session_id": session, "view": session, "previous": self.revision - 1, "revision": self.revision,
+            "changes": changes}}
+
+    def arriving_turns(self, session: str, count: int) -> dict:
+        """One update with the next ``count`` whole turns of an open conversation."""
+        first = self.turn_count(session)
+        self.grown[session] = self.grown.get(session, 0) + count
+        return self.update_frame(session, [
+            {"kind": "turn_upsert", "afterTurnId": f"t{session[-6:]}_{index - 1:04d}", "turn": self.turn(session, index)}
+            for index in range(first, first + count)])
+
     def stream_frames(self, session: str, deltas: int) -> list[dict]:
         """A reply streaming into ``session``: one new turn, ``deltas`` text frames, the end."""
         total = self.turn_count(session)
@@ -257,6 +291,72 @@ class World:
         frames.append({"type": "running_task_clear", "data": {
             "session_id": session, "run_seq": 2, "execution_id": f"exec_{prefix}", "msg_id": user_id}})
         return frames
+
+    def long_reply_frames(self, session: str, steps: int, deltas: int) -> tuple[dict, list[dict]]:
+        """A running reply that already holds ``steps`` tool steps with a passage
+        after every tenth, and ``deltas`` text frames that go on at its end."""
+        total = self.turn_count(session)
+        self.grown[session] = self.grown.get(session, 0) + 1
+        prefix = session[-6:]
+        user_id = f"t{prefix}_{total:04d}"
+        reply_id = f"{user_id}_reply"
+        stamp = EPOCH + total * 60.0
+        blocks: list[dict] = []
+        texts: list[str] = []
+        for step in range(steps):
+            call = f"toolu_long{step:06d}"
+            blocks.append({"index": len(blocks), "type": "tool", "tool": "bash", "tool_call_id": call, "id": call,
+                           "input": json.dumps({"command": f"grep -n render src/part{step}.ts"}),
+                           "result": f"src/part{step}.ts:1: render()", "truncated": False, "is_error": False})
+            if step % 10 == 9:
+                text = f"Step {step + 1}. " + PARAGRAPHS[step // 10 % len(PARAGRAPHS)] + "\n\n" + CODE
+                blocks.append({"index": len(blocks), "type": "text", "text": text, "id": f"text:{len(blocks)}"})
+                texts.append(text)
+        at = len(blocks)
+        # The last passage is as long as the steps are many, and still growing.
+        tail = "\n\n".join(PARAGRAPHS[k % len(PARAGRAPHS)] for k in range(steps)) + "\n\n"
+        blocks.append({"index": at, "type": "text", "text": tail, "id": f"text:{at}"})
+        texts.append(tail)
+        opening = self.update_frame(session, [{"kind": "turn_upsert", "afterTurnId": f"t{prefix}_{total - 1:04d}",
+                                               "turn": {"id": user_id, "rows": [
+            {"id": user_id, "role": "user", "content": "Work through every step.", "status": "done",
+             "timestamp": stamp, "source": "web", "steering": False, "calledBy": f"t{prefix}_{total - 1:04d}_reply",
+             "pastedElements": [], "siblingIndex": 1, "siblingTotal": 1, "origin": "person", "rowKind": "user"},
+            {"id": reply_id, "role": "assistant", "content": "\n\n".join(texts), "blocks": blocks, "status": "running",
+             "timestamp": stamp, "reverted": False, "calledBy": user_id, "siblingIndex": 1, "siblingTotal": 1,
+             "rowKind": "assistant"}]}}])
+        words = " ".join(PARAGRAPHS).split(" ")
+        offset = len(tail)
+        frames = []
+        for seq in range(1, deltas + 1):
+            piece = " ".join(words[(seq * 3 + k) % len(words)] for k in range(3)) + ("\n\n" if seq % 20 == 0 else " ")
+            frames.append({"type": "chat_response", "data": {
+                "type": "stream_event", "session_id": session, "msg_id": user_id,
+                "event": {"type": "text", "text": piece}, "seq": seq, "row_id": reply_id, "item_id": f"text:{at}",
+                "item_index": at, "offset": offset, "branch_id": f"branch_{session[-12:]}"}})
+            offset += len(piece)
+        return opening, frames
+
+    def long_reply_end(self, session: str, opening: dict, frames: list[dict], steps: int) -> tuple[list[dict], dict]:
+        """How that reply goes on once its text is written: ``steps`` more tool
+        steps, each a frame as it starts and one as it ends, and its last frame."""
+        turn = opening["data"]["changes"][0]["turn"]
+        row = turn["rows"][-1]
+        written = "".join(frame["data"]["event"]["text"] for frame in frames)
+        blocks = [*row["blocks"][:-1], dict(row["blocks"][-1], text=row["blocks"][-1]["text"] + written)]
+        updates = []
+        for step in range(steps):
+            at, call = len(blocks), f"toolu_next{step:06d}"
+            running = {"index": at, "type": "tool", "tool": "bash", "tool_call_id": call, "id": call,
+                       "input": json.dumps({"command": f"ls part{step}"})}
+            blocks.append(dict(running, result="render.ts", truncated=False, is_error=False))
+            updates += [self.update_frame(session, [{"kind": "item_upsert", "turnId": turn["id"], "rowId": row["id"],
+                                                     "list": "blocks", "index": at, "item": item}])
+                        for item in (running, blocks[at])]
+        return updates, self.update_frame(session, [{
+            "kind": "row_upsert", "turnId": turn["id"], "afterRowId": turn["id"],
+            "row": dict(row, blocks=blocks, content=row["content"] + written, status="done",
+                        finishedAt=row["timestamp"] + 60.0)}])
 
     # -- file tree ------------------------------------------------------
     def tree_entries(self, path: str) -> list[dict]:

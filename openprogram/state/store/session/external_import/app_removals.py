@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .ledger import Ledger, LedgerUnreadable
+from .ledger import LedgerUnreadable, known
 from .model import ANTIGRAVITY, CLAUDE_CODE, CODEX
 
 _log = logging.getLogger(__name__)
@@ -103,19 +103,19 @@ def flush_pending_outbound(**kwargs: Any) -> int:
     return int(_outbound_flusher(**kwargs) or 0) if _outbound_flusher is not None else 0
 
 
-def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verdict]]) -> bool:
+def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verdict]]) -> set[str]:
     """Archive here what the apps archived or deleted, and bring back what they show again;
-    whether a conversation here changed."""
+    the conversations here that changed."""
     verdicts = {agent: v for agent, v in verdicts.items() if v is not None}
+    changed: set[str] = set()
     if not verdicts:
-        return False
-    changed = False
+        return changed
     held = in_trash()
     read_meta = getattr(store, "get_session_meta", store.get_session)
     try:
-        entries = Ledger(ledger_root).load().entries
+        entries = known(ledger_root)
     except LedgerUnreadable:
-        return False  # nothing is known of what was synced: nothing is archived on a guess
+        return changed  # nothing is known of what was synced: nothing is archived on a guess
     # A conversation can hold several of its apps' threads (a branch run in another thread,
     # a turn on another engine). It is gone once every one of them is: judged thread by
     # thread, one archived and one still shown would archive and restore it on every pass.
@@ -150,11 +150,11 @@ def follow(store, ledger_root: Optional[Path], verdicts: dict[str, Optional[Verd
             if gone and not row.get("archived") and not imported.get(FLAG):
                 # (Archived here before and taken out here since: the person's choice stands.)
                 store.update_session(session_id, archived=True, imported_from={**imported, FLAG: True})
-                changed = True
+                changed.add(session_id)
             elif not gone and row.get("archived") and imported.get(FLAG):
                 rest = {k: v for k, v in imported.items() if k != FLAG}
                 store.update_session(session_id, archived=False, imported_from=rest)
-                changed = True
+                changed.add(session_id)
             elif not gone and imported.get(FLAG):
                 # Taken out of the archive here: the app shows it, nothing to follow.
                 store.update_session(session_id, imported_from={k: v for k, v in imported.items() if k != FLAG})

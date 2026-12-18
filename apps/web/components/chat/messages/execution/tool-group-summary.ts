@@ -199,13 +199,62 @@ function succeeded(b: AssistantBlock): boolean {
     && b.outcome !== "not_started" && b.outcome !== "unknown";
 }
 
-/** Paths a block touches, with the op it performs. */
-function blockPaths(b: AssistantBlock): string[] {
-  const tool = b.tool || "";
-  const args = parseToolArgs(b.input);
-  if (tool === "apply_patch") return parsePatch(pick(args, "patch", "input") ?? "").map((s) => s.path);
-  const path = filePath(args);
-  return path ? [path] : [];
+/** What a call says by itself, read once for as long as its block stands: a
+ *  reply is summarised again with every step, and its finished calls are the
+ *  same objects each time. */
+interface CallFacts {
+  args: Args;
+  /** Sections of an apply_patch call. */
+  patch: PatchSection[];
+  /** Files it names. */
+  paths: string[];
+  /** Lines one edit call changed; null when the call does not say. */
+  edited?: { added: number; removed: number } | null;
+}
+
+const readCalls = new WeakMap<AssistantBlock, CallFacts>();
+
+function callFacts(b: AssistantBlock): CallFacts {
+  let facts = readCalls.get(b);
+  if (!facts) {
+    const args = parseToolArgs(b.input);
+    const patch = b.tool === "apply_patch" ? parsePatch(pick(args, "patch", "input") ?? "") : [];
+    const path = b.tool === "apply_patch" ? undefined : filePath(args);
+    facts = { args, patch, paths: path ? [path] : patch.map((s) => s.path) };
+    readCalls.set(b, facts);
+  }
+  return facts;
+}
+
+function editCounts(b: AssistantBlock, facts: CallFacts): { added: number; removed: number } | null {
+  if (facts.edited !== undefined) return facts.edited;
+  const { old_string: oldText, new_string: newText } = facts.args;
+  if (typeof oldText !== "string" || typeof newText !== "string") return facts.edited = null;
+  const times = Number(/\((\d+) replacements?\)/.exec(b.result || "")?.[1] ?? 1) || 1;
+  const d = lineDiff(oldText, newText);
+  return facts.edited = { added: d.added * times, removed: d.removed * times };
+}
+
+/** Which calls of a turn name each file, in order. */
+interface TurnCalls { order: Map<AssistantBlock, number>; naming: Map<string, AssistantBlock[]> }
+
+const readTurns = new WeakMap<readonly AssistantBlock[], TurnCalls>();
+
+function turnCalls(turn: readonly AssistantBlock[]): TurnCalls {
+  let calls = readTurns.get(turn);
+  if (!calls) {
+    calls = { order: new Map(turn.map((b, at) => [b, at])), naming: new Map() };
+    for (const b of turn) {
+      if (b.type !== "tool") continue;
+      for (const path of new Set(callFacts(b).paths)) {
+        const named = calls.naming.get(path);
+        if (named) named.push(b);
+        else calls.naming.set(path, [b]);
+      }
+    }
+    readTurns.set(turn, calls);
+  }
+  return calls;
 }
 
 function kindOf(tool: string, text: Text, args: Args = {}): Kind {
@@ -245,57 +294,42 @@ function turnFileOp(turnFiles: TurnFileSummary | undefined, path: string): strin
 
 /** Whether a write creates its file: nothing earlier in the turn touched the
  *  path, and the settled turn summary (when present) agrees. */
-function writeCreates(path: string, before: AssistantBlock[], turnFiles?: TurnFileSummary): boolean {
+function writeCreates(path: string, b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary): boolean {
   const op = turnFileOp(turnFiles, path);
   if (op && op !== "create") return false;
-  return !before.some((b) => b.type === "tool" && blockPaths(b).includes(path));
+  const { order, naming } = turnCalls(turn);
+  const at = order.get(b);
+  const first = naming.get(path)?.[0];
+  return at === undefined || !first || order.get(first)! >= at;
 }
 
-function fileOps(b: AssistantBlock, before: AssistantBlock[], turnFiles?: TurnFileSummary): FileOp[] {
-  const tool = b.tool || "";
-  const args = parseToolArgs(b.input);
-  if (tool === "apply_patch") {
-    return parsePatch(pick(args, "patch", "input") ?? "").map((s) => ({
+function fileOps(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary): FileOp[] {
+  const { patch, paths } = callFacts(b);
+  if (b.tool === "apply_patch") {
+    return patch.map((s) => ({
       kind: s.op === "add" ? "create" : s.op === "delete" ? "delete" : "edit",
       path: s.path,
     }));
   }
-  const path = filePath(args) ?? "";
-  if (tool === "write" && path && writeCreates(path, before, turnFiles)) return [{ kind: "create", path }];
+  const path = paths[0] ?? "";
+  if (b.tool === "write" && path && writeCreates(path, b, turn, turnFiles)) return [{ kind: "create", path }];
   return [{ kind: "edit", path }];
 }
 
 /** +/- for one successful writer call; null when it cannot be known from the call. */
-function callStats(b: AssistantBlock, before: AssistantBlock[], turnFiles?: TurnFileSummary):
+function callStats(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary):
   Map<string, { added: number; removed: number } | null> {
-  const out = new Map<string, { added: number; removed: number } | null>();
-  const tool = b.tool || "";
-  const args = parseToolArgs(b.input);
-  if (tool === "apply_patch") {
-    for (const s of parsePatch(pick(args, "patch", "input") ?? "")) {
-      out.set(s.path, s.op === "delete" ? null : { added: s.added, removed: s.removed });
-    }
-    return out;
+  const facts = callFacts(b);
+  if (b.tool === "apply_patch") {
+    return new Map(facts.patch.map((s) => [s.path, s.op === "delete" ? null : { added: s.added, removed: s.removed }]));
   }
-  const path = filePath(args) ?? "";
-  if (tool === "edit") {
-    const oldText = typeof args.old_string === "string" ? args.old_string : null;
-    const newText = typeof args.new_string === "string" ? args.new_string : null;
-    if (oldText === null || newText === null) {
-      out.set(path, null);
-      return out;
-    }
-    const times = Number(/\((\d+) replacements?\)/.exec(b.result || "")?.[1] ?? 1) || 1;
-    const d = lineDiff(oldText, newText);
-    out.set(path, { added: d.added * times, removed: d.removed * times });
-    return out;
-  }
+  const path = facts.paths[0] ?? "";
+  if (b.tool === "edit") return new Map([[path, editCounts(b, facts)]]);
   // write
-  const content = typeof args.content === "string" ? args.content : null;
-  out.set(path, content !== null && path && writeCreates(path, before, turnFiles)
+  const { content } = facts.args;
+  return new Map([[path, typeof content === "string" && path && writeCreates(path, b, turn, turnFiles)
     ? { added: countLines(content), removed: 0 }
-    : null);
-  return out;
+    : null]]);
 }
 
 function badge(
@@ -312,12 +346,11 @@ function badge(
   const perPath = new Map<string, { added: number; removed: number } | null>();
   const authoritative = new Set<string>();
   for (const b of writers) {
-    const before = turn.slice(0, Math.max(0, turn.indexOf(b)));
-    for (const [path, stats] of callStats(b, before, turnFiles)) {
+    for (const [path, stats] of callStats(b, turn, turnFiles)) {
       if (authoritative.has(path)) continue;
       const row = path ? turnFiles?.files.find((f) => f.path === path) : undefined;
-      const onlyHere = row && turn.every((t) => groupSet.has(t) || t.type !== "tool"
-        || !FILE_WRITERS.has(t.tool || "") || !blockPaths(t).includes(path));
+      const onlyHere = row && (turnCalls(turn).naming.get(path) ?? [])
+        .every((t) => groupSet.has(t) || !FILE_WRITERS.has(t.tool || ""));
       if (row && onlyHere && row.added !== null && row.removed !== null) {
         perPath.set(path, { added: row.added, removed: row.removed });
         authoritative.add(path);
@@ -567,8 +600,7 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
     const tool = b.tool || "";
     const running = active && !!b.tool_call_id && !!runningIds?.has(b.tool_call_id);
     if (FILE_WRITERS.has(tool)) {
-      const before = turn.slice(0, Math.max(0, turn.indexOf(b)));
-      for (const op of fileOps(b, before, turnFiles)) {
+      for (const op of fileOps(b, turn, turnFiles)) {
         const target = bucket(op.kind);
         target.calls++;
         if (op.path) target.targets.add(op.path);
@@ -577,7 +609,7 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
       }
       return;
     }
-    const args = parseToolArgs(b.input);
+    const { args } = callFacts(b);
     // A send the tool turned down reached no one.
     if (tool === "send_message" && (b.result ?? "").startsWith("[send_message ")) return;
     const to = tool === "send_message" ? pick(args, "to") : undefined;

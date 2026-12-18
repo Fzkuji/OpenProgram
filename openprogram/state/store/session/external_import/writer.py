@@ -16,6 +16,8 @@ import hashlib
 import json
 import re
 import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from openprogram.state.store.session.nodes import Call, ROLE_CODE, ROLE_LLM, ROLE_USER
@@ -119,8 +121,25 @@ def with_pictures(store, session_id: str, turn: Turn, text: Optional[str] = None
     return text, [{**record, "index": first + n} for n, record in enumerate(kept)]
 
 
-def _put(store, writer, session_id: str, node: Call) -> None:
-    """Append ``node``, or refresh it when an earlier import wrote it."""
+def _nodes(store, session_id: str) -> dict[str, Call]:
+    """The conversation's nodes as they are here now, by id, to look at and not to change."""
+    read_index = getattr(store, "read_index", None)
+    return (read_index(session_id, lambda index: index.nodes_by_id) if read_index else None) or {}
+
+
+def _stands(there: Optional[Call], node: Call) -> bool:
+    """``there`` already says what ``node`` does."""
+    if there is None or (there.output, there.name, there.input) != (node.output, node.name, node.input):
+        return False
+    kept = there.metadata if isinstance(there.metadata, dict) else {}
+    return all(key in kept and kept[key] == value for key, value in (node.metadata or {}).items())
+
+
+def _put(store, writer, session_id: str, node: Call, there: Optional[Call] = None) -> None:
+    """Append ``node``, or refresh it when an earlier import wrote it. ``there`` is the node as
+    it is here: of a long turn read as it grows, all calls but the last stand as they were."""
+    if _stands(there, node):
+        return
     if store.message_exists(session_id, node.id):
         store.update_node(session_id, node.id, output=node.output, name=node.name,
                           input=node.input, metadata=node.metadata)
@@ -187,6 +206,37 @@ def _extra_blocks(extra: Any) -> Optional[list]:
     return None
 
 
+@dataclass
+class _Reply:
+    """A reply still being answered, as it was last written: its ``blocks``, the JSON of
+    each and of each call, and the ``extra`` they make."""
+    blocks: list[dict]
+    block_parts: list[str]
+    call_parts: list[str]
+    extra: str
+
+
+#: The replies being answered in their apps now, by conversation and node. One that runs for
+#: hours holds megabytes of calls that stand as they were; only what is added is made JSON.
+_REPLIES = 4
+_replies: OrderedDict[tuple[str, str], _Reply] = OrderedDict()
+
+
+def _reply(last: Optional[_Reply], blocks: list[dict], calls: list[dict]) -> _Reply:
+    """The reply of ``blocks`` and ``calls``, taking from ``last`` what stands."""
+    stands = 0
+    if last is not None:
+        for old, new in zip(last.blocks, blocks):
+            if old != new:
+                break
+            stands += 1
+    tools = sum(block.get("type") == "tool" for block in blocks[:stands])
+    block_parts = (last.block_parts[:stands] if last else []) + [_input_text(b) for b in blocks[stands:]]
+    call_parts = (last.call_parts[:tools] if last else []) + [_input_text(c) for c in calls[tools:]]
+    extra = f'{{"tool_calls": [{", ".join(call_parts)}], "blocks": [{", ".join(block_parts)}]}}'
+    return _Reply(blocks, block_parts, call_parts, extra)
+
+
 def _put_reply(
     store,
     writer,
@@ -195,8 +245,9 @@ def _put_reply(
     blocks: list[dict],
     *,
     running: bool,
+    last: Optional[_Reply] = None,
 ) -> None:
-    """Append a reply node, or stream only what grew since the last sync."""
+    """Append a reply node, or stream only what grew since the last sync (``last``)."""
     if not store.message_exists(session_id, node.id):
         writer.append(node)
         return
@@ -207,7 +258,8 @@ def _put_reply(
             old_meta = existing.metadata if isinstance(existing.metadata, dict) else {}
             new_meta = node.metadata if isinstance(node.metadata, dict) else {}
             closing = old_meta.get("status") == "running" and new_meta.get("status") != "running"
-            old_blocks = _extra_blocks(old_meta.get("extra"))
+            written = old_meta.get("extra")
+            old_blocks = last.blocks if last is not None and last.extra == written else _extra_blocks(written)
             if not closing and old_blocks is not None:
                 meta_diff = {
                     key: value for key, value in new_meta.items()
@@ -272,6 +324,7 @@ def write_turns(
     if not store.message_exists(session_id, _ROOT_ID):
         writer.append(Call(id=_ROOT_ID, created_at=session.started_at or time.time(),
                            role=ROLE_USER, output="", metadata={"display": "root"}))
+    nodes = _nodes(store, session_id)
     stamp = {"agent": session.agent, "source_id": session.source_id}
     prefix = node_prefix(session.agent, session.source_id)
     last: Optional[str] = None
@@ -286,7 +339,7 @@ def write_turns(
             caller=_ROOT_ID, predecessor=previous,
             metadata={"source": "import", "imported_from": stamp,
                       "import_fingerprint": turn.fingerprint(), **({"media": media} if media else {})},
-        ))
+        ), nodes.get(uid))
         blocks, calls = _blocks(turn)
         running = index == open_turn
         reply_meta: dict[str, Any] = {
@@ -298,9 +351,14 @@ def write_turns(
         }
         if turn.model:
             reply_meta["model"] = reply_meta["token_model"] = turn.model
+        written = _replies.pop((session_id, rid), None)
         if blocks:
-            reply_meta["extra"] = json.dumps({"tool_calls": calls, "blocks": blocks},
-                                             ensure_ascii=False, default=str)
+            reply = _reply(written, blocks, calls)
+            reply_meta["extra"] = reply.extra
+            if running:
+                _replies[(session_id, rid)] = reply
+                while len(_replies) > _REPLIES:
+                    _replies.popitem(last=False)
         _put_reply(
             store,
             writer,
@@ -316,17 +374,19 @@ def write_turns(
             ),
             blocks,
             running=running,
+            last=written,
         )
         taken: set[str] = set()
         for tool in turn.tools():
+            node_id = _tool_node_id(rid, tool.call_id, taken)
             _put(store, writer, session_id, Call(
-                id=_tool_node_id(rid, tool.call_id, taken),
+                id=node_id,
                 created_at=tool.timestamp or started, role=ROLE_CODE,
                 name=tool.name, input=tool.arguments, output=tool.result,
                 caller=rid,
                 metadata={"tool_call_id": tool.call_id, "is_error": tool.is_error,
                           "imported_from": stamp,
                           "status": "running" if running and tool.result is None else "completed"},
-            ))
+            ), nodes.get(node_id))
         previous = last = rid
     return last

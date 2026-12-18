@@ -37,11 +37,12 @@ await build({
         return { contents: "export default () => () => null;" };
       }
       if (a.path === "@/lib/execution/use-managed-processes") {
-        return { contents: `export const useManagedProcesses = () => globalThis.managedProcesses || { items: [], calls: [], spawns: [], detail: null, loaded: true, stale: false, refresh: async () => true };` };
+        return { contents: `export const useManagedProcesses = () => globalThis.managedProcesses || { items: [], calls: [], detail: null, loaded: true, stale: false, refresh: async () => true };` };
       }
       if (a.path === "desktop-bridge") {
         return { contents: `
           export function desktopBridge() { return globalThis.openprogramDesktop || { windowId: "main" }; }
+          export const useDesktopBridge = desktopBridge;
           export function retryRestoreWebTab(bridge, tabId) {
             (globalThis.retryRestoreCalls ||= []).push(tabId);
             return globalThis.retryRestoreResult

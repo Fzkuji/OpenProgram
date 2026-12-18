@@ -26,7 +26,7 @@ import {requestSessionLoad,acceptSessionLoad,failSessionLoad} from './lib/runtim
 import {TranscriptReadStatus} from './components/chat/messages/list/transcript-read-status';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false}}});
-function result(id,start=200){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',content:`Message ${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:`${id}-${start}`,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
+function result(id,start=200){let end=start+50;return {messages:Array.from({length:50},(_,i)=>({id:`${id}-${start+i}`,role:'user',rowKind:'user',content:`Message ${start+i}`,status:'completed'})),history:{snapshot:id,head_id:`${id}-499`,before:`${id}-${start}`,after:end<500?`${id}-${end-1}`:null,start,end,total:500}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){let req=JSON.parse(wire);if(req.action==='load_session')window.requests.push(req);}}
 window.requests=[];window.WebSocket=Socket;const socket=new Socket();setSocket(socket);
 window.seed=(id,start)=>{const r=result(id,start);runtimeState.conversations[id]={id,messages:r.messages};seedWire(id,r);useSessionStore.getState().applyRead(id,r.messages);};
@@ -41,10 +41,10 @@ function Main(){const ids=useSessionStore(s=>s.messageOrder.main??[]);const {det
 let root=createRoot(document.getElementById('mount'));root.render(<Main/>);
 window.unmount=()=>root.unmount();window.mount=()=>{root=createRoot(document.getElementById('mount'));root.render(<Main/>);};
 window.remount=()=>{window.unmount();window.mount();};
-window.readFixture=()=>{const old={id:'reply',role:'assistant',content:'Partial',status:'streaming'};runtimeState.conversations.read={id:'read',messages:[old]};useSessionStore.getState().applyRead('read',[old]);root.unmount();root=createRoot(document.getElementById('mount'));root.render(<TranscriptReadStatus sessionId="read"/>);};
+window.readFixture=()=>{const old={id:'reply',role:'assistant',rowKind:'assistant',content:'Partial',status:'streaming'};runtimeState.conversations.read={id:'read',messages:[old]};useSessionStore.getState().applyRead('read',[old]);root.unmount();root=createRoot(document.getElementById('mount'));root.render(<TranscriptReadStatus sessionId="read"/>);};
 window.read=()=>requestSessionLoad({action:'load_session',session_id:'read'});
 window.failRead=req=>failSessionLoad(socket,{request_id:req.request_id});
-window.acceptRead=req=>{const messages=[{id:'reply',role:'assistant',content:'Complete answer',status:'done'}];return acceptSessionLoad(socket,{id:'read',request_id:req.request_id,...asWire({messages,history:{head_id:'reply',before:null,after:null,start:0,end:1,total:1}})},loadSessionData);};
+window.acceptRead=req=>{const messages=[{id:'reply',role:'assistant',rowKind:'assistant',content:'Complete answer',status:'done'}];return acceptSessionLoad(socket,{id:'read',request_id:req.request_id,...asWire({messages,history:{head_id:'reply',before:null,after:null,start:0,end:1,total:1}})},loadSessionData);};
 window.liveRow=()=>useSessionStore.getState().applyLocalChange('read',{kind:'local_append',row:{id:'new-live',role:'assistant',rowKind:'assistant',content:'Progress after read',status:'streaming'}});
 window.readRows=()=>useSessionStore.getState().messageOrder.read;
 window.readReply=()=>selectRow('read','reply')(useSessionStore.getState());
@@ -111,21 +111,24 @@ window.peers=()=>{root.unmount();window.seed('left',200);window.seed('right',300
             page.wait_for_function("!window.pageState('left').loading")
             page.evaluate("window.acceptFresh(window.requests.splice(0).find(r=>r.session_id==='left'),'left',450)")
             page.wait_for_function("window.pageState('left').end===500 && !window.pageState('left').error")
-            # Production retry UI and request bridge retain live progress during a read.
+            # A failed read says nothing and is asked again by itself; live progress during it is kept.
             page.evaluate("window.readFixture();window.requests=[];window.read();window.read()")
             assert page.evaluate('window.requests.length') == 1
             page.evaluate('window.failRead(window.requests[0])')
-            retry = page.get_by_role('button', name='Retry', exact=True)
-            expect(retry).to_be_visible()
-            retry.focus(); page.keyboard.press('Enter')
-            assert page.evaluate('window.requests.length') == 2
+            page.wait_for_function('window.requests.length===2')
+            assert page.evaluate('window.requests[1].session_id') == 'read'
+            assert page.evaluate('window.readRows()') == ['reply']
+            assert page.evaluate('window.readReply().content') == 'Partial'
+            expect(page.locator('#mount')).to_be_empty()
             assert page.evaluate('window.acceptRead(window.requests[0])') is False
             page.evaluate('window.liveRow();window.acceptRead(window.requests[1])')
-            expect(retry).to_have_count(0)
             assert page.evaluate('window.readRows()') == ['reply', 'new-live']
             assert page.evaluate('window.readReply().status') == 'done'
             assert page.evaluate('window.readReply().content') == 'Complete answer'
             page.evaluate('window.cachedRead()')
             assert page.evaluate('window.readRows()') == ['reply', 'new-live']
+            # The read succeeded, so the next attempt (two seconds on) is not made.
+            page.wait_for_timeout(2500)
+            assert page.evaluate('window.requests.length') == 2
         finally:
             browser.close()

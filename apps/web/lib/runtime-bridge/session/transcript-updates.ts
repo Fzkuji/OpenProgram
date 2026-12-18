@@ -13,7 +13,7 @@ import { applyReadToView } from "@/lib/chat/transcript/apply-read";
 import { settleDeliveredSteer } from "@/lib/chat/send/send-queue";
 import type { TurnWindow, WireTurn } from "@/lib/chat/history/history-window";
 import { selectServerRows, useSessionStore } from "@/lib/session-store";
-import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedWholeRead } from "./session-history-loader";
+import { dropHistoryWindow, historyWindowOf, isViewShown, retrySessionHistory, seedWholeRead, trimGrownWindow } from "./session-history-loader";
 import { exclusiveSessionRead, requestSessionLoad, sessionReadBusy } from "./session-load";
 
 interface UpdateFrame {
@@ -72,14 +72,18 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
   const result = applyTranscriptChanges(
     { order: store.messageOrder[view] ?? [], rows, overlays: store.overlaysByView[view], heldFrames: store.heldFramesByView[view] },
     frame.changes,
-    { holdsTurn: viewHoldsTurn(historyWindow, rows), atLatest, windowListsTurn: historyWindow ? (turnId) => historyWindow.holdsTurn(turnId) : undefined },
+    { holdsTurn: viewHoldsTurn(historyWindow, rows), atLatest, windowListsTurn: historyWindow ? (turnId) => historyWindow.knowsTurn(turnId) : undefined },
   );
   store.writeView(view, result);
   if (isSubAgent) advanceSubAgentCursor(view, frame.revision);
   else if (page) {
-    historyWindow?.noteRows(result.addedRows);
-    historyWindow?.noteTurns(result.addedTurns, result.turnsPastWindow);
-    updateSessionHistory(view, page.generation, { revision: frame.revision, total: (page.total ?? 0) + result.addedTurns.length + result.turnsPastWindow });
+    if (historyWindow) {
+      historyWindow.noteRows(result.addedRows);
+      historyWindow.noteSizes(frame.changes);
+      historyWindow.noteTurns(result.addedTurns, result.turnsPastWindow);
+      trimGrownWindow(view);
+    }
+    updateSessionHistory(view, page.generation, { ...historyWindow?.history, revision: frame.revision });
   }
   for (const effect of result.effects) runEffect(view, effect);
 }

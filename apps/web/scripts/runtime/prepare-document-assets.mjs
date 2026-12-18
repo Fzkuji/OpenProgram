@@ -1,6 +1,9 @@
-/** Pinned local decoder assets. No runtime CDN or document upload is required. */
+/** Pinned local decoder assets. No runtime CDN or document upload is required.
+ *  Written to public/document-assets, or to the directory named as the first
+ *  argument: the browser tests prepare their own copy, so runs side by side
+ *  never replace the files another one is reading. */
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -8,7 +11,8 @@ const require = createRequire(import.meta.url);
 const source = dirname(require.resolve("pdfjs-dist/package.json"));
 const pkg = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
 if (pkg.version !== "6.3.289") throw new Error("PDF asset version does not match the reviewed decoder.");
-const target = fileURLToPath(new URL("../../public/document-assets/pdfjs/", import.meta.url));
+const output = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL("../../public/document-assets", import.meta.url));
+const target = join(output, "pdfjs");
 rmSync(target, { recursive: true, force: true });
 mkdirSync(target, { recursive: true });
 // Use the upstream compatibility build in both realms: the pinned desktop
@@ -32,7 +36,7 @@ writeFileSync(join(target, "manifest.json"), JSON.stringify({ package: pkg.name,
 console.log(`Prepared local PDF decoder ${pkg.version}`);
 
 // Retain licenses for the two bundled layered-image decoders and their inflater.
-const licenses = fileURLToPath(new URL("../../public/document-assets/licenses/", import.meta.url));
+const licenses = join(output, "licenses");
 mkdirSync(licenses, { recursive: true });
 for (const name of ["ag-psd", "utif", "pako"]) {
   const packageRoot = dirname(require.resolve(`${name}/package.json`));

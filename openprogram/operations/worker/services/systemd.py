@@ -386,6 +386,11 @@ def restart_if_installed() -> int | None:
     return start_if_installed()
 
 
+def start_successor(_predecessor: int) -> int | None:
+    """A unit runs one process, so an installed service restarts through systemd."""
+    return 1 if _unit_path().is_file() else None
+
+
 def uninstall() -> int:
     unit_name = _unit_name()
     unit_file = _unit_path()

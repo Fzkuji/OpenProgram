@@ -314,7 +314,8 @@ function readPhase(word: string | undefined): LivePhase | null {
 
 function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
   const { text, now } = context;
-  const executionOf = useCallback((run: ActivityRun) => run.execution_id ? context.controller.executions.find(item => item.execution_id === run.execution_id) ?? null : null, [context.controller.executions]);
+  const { execution } = context.controller;
+  const executionOf = useCallback((run: ActivityRun) => execution(run.execution_id), [execution]);
   // A run just started has no reply saved yet: its execution names the reply it is writing.
   const replyOf = useCallback((run: ActivityRun) => run.message_id ?? executionOf(run)?.display?.assistant_message_id ?? null, [executionOf]);
   // One line per reply still going, so the chart is built again when what one does changes, not on every streamed word.

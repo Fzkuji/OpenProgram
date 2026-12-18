@@ -49,6 +49,25 @@ def clear_config_cache() -> None:
         _config_cache = None
 
 
+def _file_identity(st: os.stat_result) -> tuple[int, int, int, int]:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def config_identity() -> tuple | None:
+    """What stays the same while ``config.json`` does, for one ``stat``.
+
+    ``None`` while the file is so new that another write could leave all of
+    it as it is: whoever looks then has to read the file again.
+    """
+    path = get_config_path()
+    now = time.time_ns()
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return (path,)
+    return (path, *_file_identity(st)) if st.st_mtime_ns + _CONFIG_SETTLE_NS < now else None
+
+
 def _serialized_dict_bytes(raw: bytes | None, doc: dict[str, Any]) -> bytes | None:
     """UTF-8 JSON bytes matching ``doc`` for fast fresh-dict decoding on cache hits."""
     if raw is not None:
@@ -79,7 +98,7 @@ def _read_config_cached() -> tuple[dict[str, Any], bytes | None]:
 
     try:
         st = os.stat(path)
-        identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        identity = _file_identity(st)
     except FileNotFoundError:
         identity = ()
         st = None

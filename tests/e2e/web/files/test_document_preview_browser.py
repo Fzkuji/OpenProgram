@@ -104,6 +104,16 @@ def test_corrupt_image_keeps_original_download_and_recovers_on_source_change(med
     page.evaluate("body => showFile('valid.svg', body)", base64.b64encode(svg).decode())
     page.wait_for_function("document.querySelector('img')?.naturalWidth === 12")
     expect(page.get_by_role("alert")).to_have_count(0)
+    # The menus say which row is on, not only by the drawn check.
+    page.get_by_role("button", name="Zoom Fit", exact=True).click()
+    expect(page.get_by_role("menuitemradio", name="Fit to window", exact=True)).to_be_checked()
+    expect(page.get_by_role("menuitemradio", name="100%", exact=True)).not_to_be_checked()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="More", exact=True).click()
+    expect(page.get_by_role("menuitemcheckbox", name="Background: as the image", exact=True)).to_be_checked()
+    expect(page.get_by_role("menuitemcheckbox", name="Background: grid", exact=True)).not_to_be_checked()
+    expect(page.get_by_role("menuitem", name="Download original", exact=True)).to_have_attribute("download", "valid.svg")
+    page.keyboard.press("Escape")
     assert errors == []
 
 

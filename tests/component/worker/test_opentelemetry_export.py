@@ -216,6 +216,29 @@ def test_metrics_count_tokens_cost_tools_and_turns():
     assert sum(p.value for p in points["openprogram.session.count"]) == 1
 
 
+def test_a_tool_call_lasts_as_long_as_its_tool_ran():
+    """A read that started before its turn is told of at its turn, with the time it ran."""
+    bus, _, spans, reader = _recorder()
+    _emit(bus, "turn.start", {"session_id": "s1", "assistant_msg_id": "a1"}, 1.0)
+    _emit(bus, "tool.before", {"tool": "read", "tool_call_id": "t1", "args": {}}, 2.5, turn="a1")
+    _emit(bus, "tool.after", {"tool": "read", "tool_call_id": "t1", "is_error": False, "result_text": "",
+                              "ran_early": {"started_at": 1.5, "ended_at": 2.25}}, 2.5, turn="a1")
+    _emit(bus, "tool.before", {"tool": "bash", "tool_call_id": "t2", "args": {}}, 2.75, turn="a1")
+    _emit(bus, "turn.failed", {"session_id": "s1", "assistant_msg_id": "a1", "error_type": "Gone"}, 3.0)
+
+    named = _by_name(spans)
+    read, unfinished = named["execute_tool read"], named["execute_tool bash"]
+    assert (read.start_time, read.end_time) == (1_500_000_000, 2_250_000_000)
+    assert (unfinished.start_time, unfinished.end_time) == (2_750_000_000, 3_000_000_000)
+    assert unfinished.attributes["openprogram.outcome"] == "abandoned"
+    assert {read.parent.span_id, unfinished.parent.span_id} == {
+        named["invoke_agent openprogram"].context.span_id}
+    [duration] = [metric.data.data_points[0].sum for resource in reader.get_metrics_data().resource_metrics
+                  for scope in resource.scope_metrics for metric in scope.metrics
+                  if metric.name == "openprogram.tool.call.duration"]
+    assert duration == pytest.approx(750)
+
+
 def test_handlers_fail_open():
     class Broken:
         def start_span(self, *args, **kwargs):

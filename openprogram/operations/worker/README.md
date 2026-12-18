@@ -26,12 +26,13 @@ Public surface (re-exported here for convenience):
 
 ## Files in this directory
 
-- **`bytecode_cache.py`** — Compile the installed Python libraries once, on this computer
 - **`config_reloader.py`** — Reactive hot config reloader notifying live subsystems on config mutations
 - **`control_plane_daemons.py`** — Supervised background control-plane daemons for workflows, timers, swarms, batches, and routing
 - **`dev_instance.py`** — The development instance of a source checkout, beside the official App
 - **`fleet.py`** — Cluster-wide worker fleet registry, heartbeat health checks, and graceful drain
+- **`handover.py`** — One worker replaces another with its imports already done
 - **`idle_reaper.py`** — Background reaper sweeping idle LSP servers, MCP clients, Docker containers, and worktrees
+- **`library_readiness.py`** — Do once per base what its libraries cost a process the first time, on this computer
 - **`lifecycle.py`** — Lifecycle controls for the persistent worker process
 - **`runner.py`** — Foreground run-loop for the persistent worker
 - **`startup_log.py`** — Worker status lines stamped with the seconds since the process started

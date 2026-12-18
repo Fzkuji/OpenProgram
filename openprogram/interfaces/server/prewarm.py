@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import pkgutil
 import time
 
 from openprogram.operations.worker.startup_log import worker_print
@@ -85,6 +86,69 @@ def computer_use_frameworks() -> bool:
     return True
 
 
+#: What building and serving the app loads, a good part of it inside functions,
+#: and what the worker starts around it.
+_SERVING_PACKAGES = (
+    "openprogram.interfaces.server",
+    "openprogram.interfaces.mcp_server",
+    "openprogram.interfaces.a2a",
+    "openprogram.interfaces.channels",
+    "openprogram.extensions",
+    "openprogram.models.auth",
+    "openprogram.models.gateway",
+    "openprogram.models.listing",
+    "openprogram.models.providers.adapters",
+    "openprogram.models.providers.catalog",
+    "openprogram.operations",
+    "openprogram.programs._host",
+    "openprogram.runtime",
+    "openprogram.state",
+    "uvicorn.lifespan",
+    "uvicorn.loops",
+    "uvicorn.protocols",
+)
+
+
+def import_server() -> None:
+    """Import what the Server needs to answer, and do nothing else.
+
+    What a worker that waits to replace another one does meanwhile
+    (``operations/worker/handover.py``): the profile is not its own yet, so
+    this may not open a store, read a key or start a thread. ``create_app``
+    then finds its modules loaded. Packages are walked, so a new route needs
+    no entry here; a module this computer cannot import is left to its use.
+    """
+    for name in _SERVING_PACKAGES:
+        package = importlib.import_module(name)
+        for module in pkgutil.walk_packages(package.__path__, f"{name}.", onerror=lambda _name: None):
+            if module.name.endswith("__main__"):
+                continue
+            try:
+                importlib.import_module(module.name)
+            except Exception:  # noqa: BLE001 - another platform's, or an option not installed
+                _log.debug("not imported ahead: %s", module.name, exc_info=True)
+
+
+def load_libraries() -> None:
+    """Load every library a worker of this version can come to load.
+
+    For ``operations/worker/library_readiness.py``, which runs this module in
+    a process of its own: the operating system's check of a new native library
+    is made there, once, instead of in the worker.
+    """
+    import_server()
+    for module in sorted({name for names in _SDK_OF_API.values() for name in names}):
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            _log.debug("not installed: %s", module)
+    for step in (turn_modules, computer_use_frameworks):
+        try:
+            step()
+        except Exception:  # noqa: BLE001 - the worker meets it again and says so
+            _log.debug("not loaded: %s", step.__name__, exc_info=True)
+
+
 STEPS = (provider_sdks, turn_modules, computer_use_frameworks)
 
 
@@ -105,4 +169,7 @@ def run(steps=STEPS) -> dict[str, float]:
     return took
 
 
-__all__ = ["STEPS", "computer_use_frameworks", "provider_sdks", "run", "turn_modules"]
+__all__ = ["STEPS", "computer_use_frameworks", "import_server", "load_libraries", "provider_sdks", "run", "turn_modules"]
+
+if __name__ == "__main__":
+    load_libraries()

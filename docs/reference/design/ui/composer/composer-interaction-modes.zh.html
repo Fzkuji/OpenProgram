@@ -2,7 +2,7 @@
 <meta name="description" content="输入框如何与待处理的提问、确认、表单和审批保持独立。">
 <h1>输入框与用户决策输出</h1>
 
-<p>输入框编辑普通消息和用户打开的函数表单。待处理的决策是输入框上方独立的会话面板，回执显示在对话里。待处理决策不会替换输入框、清空草稿、关闭函数表单、改变发送动作或抢走焦点。</p>
+<p>输入框编辑普通消息和用户打开的函数表单。待处理的决策是输入框上方独立的会话面板，回执显示在对话里。待处理决策不会替换输入框、清空草稿、关闭函数表单或抢走焦点。</p>
 
 <h2>输入框输入</h2>
 <table class="stack fixed">
@@ -11,7 +11,8 @@
 <tr><th scope="row">模式</th><td><code translate="no">idle</code>、<code translate="no">fn-form</code></td></tr>
 <tr><th scope="row">函数表单</th><td>选择已注册函数打开 <code translate="no">FunctionForm</code>。字段、校验、过渡、关闭和发出动画都留在其中。</td></tr>
 <tr><th scope="row"><code translate="no">name(parameter=literal, ...)</code></th><td>完整的已注册表达式与表单共用派发器和 schema 校验。说明文字、不完整表达式和代码块仍是聊天文本。</td></tr>
-<tr><th scope="row">运行中</th><td>Enter 和发送把消息加入当前轮次（steer）。Cmd/Ctrl+Enter 排到下一轮。空输入保留停止。</td></tr>
+<tr><th scope="row">运行中</th><td>Enter 把消息加入当前轮次（steer）。Cmd/Ctrl+Enter 排到下一轮。按钮是停止，有没有草稿都一样。</td></tr>
+<tr><th scope="row">运行停在请求上</th><td>没有轮次在运行、但本对话有未答复的请求时，那次运行正等着它：Enter 把文字作为答复放在该请求的 decline 命令上发出，按钮是停止。带附件的文字不会发送。</td></tr>
 </tbody>
 </table>
 
@@ -45,7 +46,8 @@
 <p>回执是内存中的展示状态，不是 Workflow 检查点：刷新后重新加载规范的待处理问题。切换标签时，请求仍绑定原 session、execution、generation 和 version。后端 Workflow 问题在原进程继续，预声明的 Agent 等待保持其续接约定。</p>
 
 <h2>讨论与事件</h2>
-<p>讨论操作有自己的反馈输入，把文字作为 reason 放在确切的规范 decline 命令上。模型在同一轮收到，不排队聊天消息。只有匹配的已应用回执才算送达；未确认的拒绝绝不授权执行。普通输入框消息既不拒绝问题，也不作为答案。</p>
+<p>讨论操作有自己的反馈输入，把文字作为 reason 放在确切的规范 decline 命令上。模型在同一轮收到，不排队聊天消息。只有匹配的已应用回执才算送达；未确认的拒绝绝不授权执行。</p>
+<p>加入仍在运行的轮次的消息既不拒绝问题，也不作为答案；运行只是在等请求时，输入的文字就是对它的答复。</p>
 <dl class="pairs">
 <dt>仅 UI 设置</dt><dd>直接更新 store。搜索和思考强度等执行设置还通过关联请求立即保存到当前分支。</dd>
 <dt>一次性用户操作</dt><dd>带关联的请求与响应</dd>
@@ -54,7 +56,7 @@
 
 <details>
 <summary>验收</summary>
-<p>输入框有内容时出现待处理问题：问题在输入框外，草稿和焦点保留，发送仍是普通消息。点卡片提交：立即反馈、匹配确认、保留回执、草稿不变、会话隔离、重试身份不变、原生 App 行为正常。</p>
+<p>输入框有内容时出现待处理问题：问题在输入框外，草稿和焦点保留，Enter 仍把消息加入运行中的轮次，运行只是在等请求时则答复该请求；其他对话照常发送。点卡片提交：立即反馈、匹配确认、保留回执、草稿不变、会话隔离、重试身份不变、原生 App 行为正常。</p>
 </details>
 
 <p class="next"><a href="../../runtime/operations/user-input-requests.zh.html">用户输入请求</a> · <a href="../../runtime/execution/control.zh.html#decision-output">执行控制</a></p>

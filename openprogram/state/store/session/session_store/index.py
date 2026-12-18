@@ -11,6 +11,11 @@ _MIGRATION_SETTLED = frozenset({"done", "deleted"})
 _SESSION_DATA = ("main.jsonl", "agents", "events.jsonl")
 
 
+def origin_of(imported_from: shared.Any) -> shared.Optional[str]:
+    """The outside agent an ``imported_from`` record names, if any."""
+    return (imported_from.get("agent") or None) if isinstance(imported_from, dict) else None
+
+
 class IndexOperations:
     def _locations_path(self) -> shared.Path:
         return self.root_path / shared.LOCATIONS_FILE
@@ -161,6 +166,7 @@ class IndexOperations:
                     for entry in data.values():
                         if isinstance(entry, dict) and isinstance(entry.get("preview"), str):
                             entry["preview"] = message_preview(entry["preview"])
+                    self._fill_in_origins()
                     self._reset_running_status()
                     self._startup_cleanup()
                     self._sweep_deleted_leftovers()
@@ -216,6 +222,20 @@ class IndexOperations:
                 continue
         self._reset_running_status()
         self._save_index()
+
+
+    def _fill_in_origins(self) -> None:
+        """Entries written before the registry kept ``origin`` read it once
+        from their conversation's meta; every entry has it from then on."""
+        missing = [sid for sid, entry in self._index.items() if isinstance(entry, dict) and "origin" not in entry]
+        for sid in missing:
+            try:
+                meta = self.read_disk_meta(sid) or {}
+            except (OSError, ValueError):
+                continue
+            self._index[sid]["origin"] = origin_of(meta.get("imported_from"))
+        if missing:
+            self._save_index()
 
 
     def _reset_running_status(self) -> None:
@@ -380,8 +400,8 @@ class IndexOperations:
 
 
     def _meta_to_entry(self, meta: dict) -> dict:
-        entry = {}
-        for k in self._INDEX_FIELDS:
+        entry = {"origin": origin_of(meta.get("imported_from"))}
+        for k in self._INDEX_FIELDS - {"imported_from"}:
             if k in meta:
                 entry[k] = meta[k]
         entry.setdefault("id", meta.get("id", ""))
@@ -530,12 +550,14 @@ class IndexOperations:
             entry = self._index.get(session_id)
             if entry is None:
                 entry = {"id": session_id, "status": "idle", "pinned": False,
-                         "archived": False, "unread": False}
+                         "archived": False, "unread": False, "origin": None}
                 self._index[session_id] = entry
             # updated_at 只由调用方显式传入（追加消息的路径）——改名/置顶/
             # 标已读不算"最新一次聊天"，不许把会话顶到侧栏最上。
             for k, v in fields.items():
-                if k in self._INDEX_FIELDS or k == "preview":
+                if k == "imported_from":
+                    entry["origin"] = origin_of(v)
+                elif k in self._INDEX_FIELDS or k == "preview":
                     entry[k] = v
             self._index_generation += 1
             self._index_dirty = True

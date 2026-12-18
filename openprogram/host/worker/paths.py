@@ -8,6 +8,8 @@ Layout (under ``<state-dir>/`` resolved by ``openprogram.state.paths.get_state_d
     web-port      — the port this profile chose at its first start and keeps
     worker.log    — combined stdout + stderr from a detached worker
     worker.stop   — PID a stop was asked of, where no signal can ask (Windows)
+    worker.handover  — the worker that is being replaced, while its successor prepares
+    worker.successor — PID of the successor that is ready to take over
 """
 from __future__ import annotations
 
@@ -39,6 +41,14 @@ def log_path() -> Path:
 
 def stop_request_path() -> Path:
     return state_dir() / "worker.stop"
+
+
+def handover_path() -> Path:
+    return state_dir() / "worker.handover"
+
+
+def successor_path() -> Path:
+    return state_dir() / "worker.successor"
 
 
 def web_port_record_path() -> Path:

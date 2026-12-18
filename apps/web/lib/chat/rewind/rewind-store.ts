@@ -69,7 +69,12 @@ export function patchFlow(patch: Partial<RewindFlow>): void {
   useRewindStore.setState(state => (state.flow ? { flow: { ...state.flow, ...patch } } : state));
 }
 
+/** A conversation's marks as read. Each opening of a conversation reads
+ *  them; a read that finds the marks held (most often none) changes nothing,
+ *  so the transcript is not drawn again for it. */
 export function setRewindMarks(sessionId: string, marks: RewindMark[]): void {
+  const held = useRewindStore.getState().marks[sessionId] ?? [];
+  if (held.length === marks.length && held.every((mark, at) => JSON.stringify(mark) === JSON.stringify(marks[at]))) return;
   useRewindStore.setState(state => ({ marks: { ...state.marks, [sessionId]: marks } }));
 }
 

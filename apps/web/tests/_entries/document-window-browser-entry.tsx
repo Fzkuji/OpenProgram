@@ -2,8 +2,9 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import * as documentDraftLifecycle from "../../lib/files/drafts/file-drafts";
 import { closeDocumentController } from "../../lib/files/document/document-controller";
+import { dispatchChanged } from "../../lib/net/ws/changes";
 import { FileTabPane } from "../../components/center-tabs/files/file-tab-pane";
-Object.assign(window, { documentDraftLifecycle });
+Object.assign(window, { documentDraftLifecycle, dispatchChanged });
 function Fixture() {
   const [closed,setClosed]=useState(false);
   const [hidden,setHidden]=useState(false);

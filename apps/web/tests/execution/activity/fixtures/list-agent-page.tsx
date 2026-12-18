@@ -7,9 +7,8 @@ import { RunList } from "../../../../components/right-sidebar/running/runs/run-l
 
 export function AgentPage({ target, context }: any) {
   const scope = context.scopes.find((item: any) => item.key === target.scopeKey) ?? context.scopeOf(target.scopeKey);
-  const head = context.scopeHeadText(scope);
   const [axis, setAxis] = useState(() => axisFor([], []));
-  return <ActivityPageFrame kind={null} title={head.title} status={head.status} tone={head.tone} axis={axis}>
+  return <ActivityPageFrame kind={null} title={context.scopeTitle(scope)} axis={axis}>
     <RunList source={{ kind: "branch", head: scope.head }} context={context} onAxis={setAxis} renderInside={() => null} reportName={() => null} />
   </ActivityPageFrame>;
 }

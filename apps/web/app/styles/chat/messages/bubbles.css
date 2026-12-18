@@ -308,11 +308,6 @@
 .compaction-live-rule {
   animation: compactionRulePulse 2s ease-in-out infinite;
 }
-.compaction-live-spinner {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  animation: compactionSpin 1.6s linear infinite;
-}
 .compaction-live-label {
   font-size: var(--fs-xs);
   line-height: 1.4;
@@ -322,10 +317,6 @@
 @keyframes compactionRulePulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 0.85; }
-}
-@keyframes compactionSpin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 .compaction-card-icon {
   flex-shrink: 0;
@@ -525,8 +516,7 @@
   .compaction-summary-chev {
     transition: none;
   }
-  .compaction-live-rule,
-  .compaction-live-spinner {
+  .compaction-live-rule {
     animation: none;
   }
 }
@@ -738,6 +728,15 @@ html[data-font="google-sans"] .message.assistant .message-content {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--reply-gap);
 }
+/* A long text being written is a row of such columns (markdown-text.tsx).
+   The written ones are skipped while off screen, at the height they were
+   last laid out at (written-parts.ts sets it); the margin keeps what a block
+   draws past its box. */
+.message-content .md-rendered + .md-rendered { margin-top: var(--reply-gap); }
+.md-rendered[data-written] {
+  content-visibility: auto;
+  overflow-clip-margin: 32px;
+}
 .message-content .md-rendered > * { margin: 0; }
 .message-content .md-rendered > :is(h1, h2, h3, h4, h5, h6) {
   margin: calc(var(--reply-gap) / 2) 0 calc(var(--reply-gap) / -3);
@@ -888,19 +887,6 @@ html[data-font="google-sans"] .message.assistant .message-content :is(h1, h2, h3
 .md-rendered .footnotes ol { padding-left: 1.5em; }
 .md-rendered .footnotes li > p { margin: 0; }
 .md-rendered .footnotes .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
-.spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent-blue);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
 
 .system-message {
   text-align: center;

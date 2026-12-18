@@ -1,90 +1,124 @@
-
-import { type LegacyConv, bucketKey, bucketLabel, bucketSortKey } from "./helpers";
+import type { ConvSummary } from "@/lib/session-store/types";
+import type { ViewContent, ViewSpec } from "@/lib/session-store/conversation-views";
+import { outsideAgent } from "@/lib/models/harnesses";
+import type { RecentsView } from "@/lib/prefs/recents-view";
+import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor } from "./helpers";
 
 /* ---- sectioning --------------------------------------------------
- * Turns the filtered+sorted conversation list into labelled sections,
- * mirroring Claude's Recents:
- *   - groupBy "state"   → Working (a task running) / Completed
- *   - groupBy "project" → handled in SessionsList (registry folder tree)
- *   - groupBy "none"    → date buckets when sorted by recency
- *                         (Pinned / Today / Past 7 days / Past 30 days / Older),
- *                         or a single flat header-less run when sorted
- *                         by title
- * `items` keep the incoming order (already pinned-first + sorted), so
- * date buckets come out most-recent-first via insertion order.
+ * The sidebar's list as a live view (lib/session-store/conversation-views.ts):
+ * which conversations it shows, the section each is in and their order.
+ * Sections mirror Claude's Recents:
+ *   - by project → one per project (project-group.tsx draws them)
+ *   - "state"    → Working (a task running) / Completed
+ *   - "none"     → date buckets (Pinned / Today / Past 7 days / months / years)
+ *   - "flat"     → one run under "Recents"
  */
-interface Section {
-  key: string;
-  label: string; // "" → flat, no header
-  items: LegacyConv[];
+
+/** What the list shows, sorts and groups by. A change of another field
+ *  (workspace_alignment, …) is no change of the list. */
+export const LIST_FIELDS: readonly (keyof ConvSummary)[] = [
+  "title", "preview", "pinned", "archived", "group", "updated_at", "sort_at", "sort_since", "created_at",
+  "project", "unread", "status", "channel", "harness", "model", "source",
+];
+
+/** What the view shows, apart from the conversations themselves. */
+export interface ListQuery {
+  /** "project" is the registry's folders; the others are RecentsGroupBy's. */
+  groupBy: RecentsView["groupBy"];
+  status: RecentsView["status"];
+  source: RecentsView["source"];
+  lastActivity: RecentsView["lastActivity"];
+  sort: RecentsView["sort"];
+  sortDirection: RecentsView["sortDirection"];
+  /** Only this project's conversations. */
+  onlyIn: ((row: ConvSummary) => boolean) | null;
+  /** The project a conversation is in, or null before one is known. */
+  projectOf: (id: string) => string | null;
+  isRunning: (id: string) => boolean;
+  /** The day the date buckets count from (epoch seconds). */
+  today: number;
 }
-interface SectionOpts {
-  groupBy: "none" | "state" | "project" | "flat";
-  sort: "recency" | "created" | "title";
-  sortDirection: "asc" | "desc";
-  nowTs: number;
-  locale: string;
-  isWorking: (id: string) => boolean;
-  labels: {
-    pinned: string;
-    recents: string;
-    today: string;
-    past7: string;
-    working: string;
-    completed: string;
+
+const WINDOW_DAYS = { "1d": 1, "7d": 7, "30d": 30 } as const;
+
+/** The time a conversation sorts by in its project's list: where it was
+ *  dragged to, until it has activity of its own again. */
+export function placedAt(row: ConvSummary): number {
+  return row.sort_at && (row.updated_at || 0) <= (row.sort_since || 0) ? row.sort_at : activityTs(row);
+}
+
+export function listView(q: ListQuery): ViewSpec {
+  const byProject = q.groupBy === "project";
+  const window = q.lastActivity === "all" ? 0 : WINDOW_DAYS[q.lastActivity] * 86400;
+  // Missing times count as the oldest (0), never as now: an old row without
+  // one would otherwise come before a conversation just made.
+  const sortTime = q.sort === "created" ? (row: ConvSummary) => row.created_at || 0 : byProject ? placedAt : activityTs;
+  const sign = q.sortDirection === "asc" ? -1 : 1;
+  return {
+    fields: LIST_FIELDS,
+    groupOf: (row) => {
+      if (byProject || q.status === "active" ? row.archived : q.status === "archived" && !row.archived) return null;
+      if (q.source === "openprogram" && (row.channel || outsideAgent(row))) return null;
+      if (q.source === "external" && !outsideAgent(row)) return null;
+      if (q.source === "channel" && !row.channel) return null;
+      if (window && activityTs(row) < Date.now() / 1000 - window) return null;
+      if (q.onlyIn && !q.onlyIn(row)) return null;
+      if (byProject) return q.projectOf(row.id) ?? "";
+      if (q.groupBy === "state") return q.isRunning(row.id) ? "st_working" : "st_completed";
+      if (q.groupBy === "flat") return "flat";
+      return row.pinned ? "pinned" : bucketSortKey(bucketKey(activityTs(row), q.today));
+    },
+    compare: (a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      if (q.sort === "title") return -sign * labelFor(a, "").localeCompare(labelFor(b, ""));
+      return sign * (sortTime(b) - sortTime(a));
+    },
+    // What a project's shortened list still shows (with the open chat).
+    marked: byProject
+      ? (row) => !!row.pinned || !!row.unread || row.status === "needs_input" || q.isRunning(row.id)
+      : undefined,
+    until: window ? (row) => activityTs(row) + window : undefined,
   };
 }
 
-function _dateBucket(
-  ts: number,
-  nowTs: number,
-  labels: SectionOpts["labels"],
-  locale: string,
-): { key: string; label: string } {
-  // Today / 7d / 30d, then current-year months, then years. Bucketing,
-  // ordering and month/year labels all live in helpers, shared with
-  // /chats so both surfaces agree on what "Today" means.
-  const k = bucketKey(ts, nowTs);
-  return { key: bucketSortKey(k), label: bucketLabel(k, locale, labels) };
+export interface ListSection {
+  key: string;
+  label: string;
+  rows: readonly ConvSummary[];
 }
 
-export function buildSections(visible: LegacyConv[], o: SectionOpts): Section[] {
+export function listSections(list: ViewContent, o: {
+  groupBy: RecentsView["groupBy"];
+  sortDirection: RecentsView["sortDirection"];
+  today: number;
+  locale: string;
+  labels: { pinned: string; recents: string; today: string; past7: string; working: string; completed: string };
+}): ListSection[] {
+  const section = (key: string, label: string): ListSection[] => {
+    const rows = list.groups.get(key)?.rows;
+    return rows ? [{ key, label, rows }] : [];
+  };
   if (o.groupBy === "state") {
-    const working = visible.filter((c) => o.isWorking(c.id));
-    const done = visible.filter((c) => !o.isWorking(c.id));
-    return [
-      { key: "st_working", label: o.labels.working, items: working },
-      { key: "st_completed", label: o.labels.completed, items: done },
-    ].filter((s) => s.items.length > 0);
+    return [...section("st_working", o.labels.working), ...section("st_completed", o.labels.completed)];
   }
+  if (o.groupBy === "flat") return section("flat", o.labels.recents);
+  const sign = o.sortDirection === "asc" ? -1 : 1;
+  const buckets = [...list.groups.keys()].filter((key) => key !== "pinned").sort((a, b) => sign * a.localeCompare(b));
+  return [
+    ...section("pinned", o.labels.pinned),
+    ...buckets.flatMap((key) => section(key,
+      bucketLabel(bucketKey(activityTs(list.groups.get(key)!.rows[0]), o.today), o.locale, o.labels))),
+  ];
+}
 
-  // groupBy "project" never reaches here — SessionsList renders the
-  // registry-backed folder tree for that mode before calling this.
+const firsts = new WeakMap<readonly ConvSummary[], readonly ConvSummary[]>();
 
-  if (o.groupBy === "flat") {
-    // "None" — one flat "Recents" run: a single header, no date sub-
-    // buckets (order follows the sort). Always headed so the list is
-    // never an empty / header-less strip.
-    return [{ key: "flat", label: o.labels.recents, items: visible }];
-  }
-
-  // groupBy "none" → "Date": Pinned (if any) + date buckets; insertion
-  // order within each bucket follows the chosen sort.
-  const pinned = visible.filter((c) => c.pinned);
-  const rest = visible.filter((c) => !c.pinned);
-  const buckets = new Map<string, Section>();
-  for (const c of rest) {
-    // 日期分桶按最后活跃时间："Today" = 今天动过的会话，与 recency
-    // 排序一致（否则今天聊过的老会话会挂在旧日期桶里）。
-    const b = _dateBucket(
-      c.updated_at || c.created_at || 0, o.nowTs, o.labels, o.locale,
-    );
-    if (!buckets.has(b.key)) buckets.set(b.key, { key: b.key, label: b.label, items: [] });
-    buckets.get(b.key)!.items.push(c);
-  }
-  const out: Section[] = [];
-  if (pinned.length) out.push({ key: "pinned", label: o.labels.pinned, items: pinned });
-  const sorted = Array.from(buckets.values()).sort((a, b) => a.key.localeCompare(b.key) * (o.sortDirection === "asc" ? -1 : 1));
-  out.push(...sorted);
-  return out;
+/** The first `count` of `rows`: the same list for as long as both stay. */
+export function firstRows(rows: readonly ConvSummary[], count: number): readonly ConvSummary[] {
+  if (rows.length <= count) return rows;
+  const last = firsts.get(rows);
+  if (last?.length === count) return last;
+  const first = rows.slice(0, count);
+  firsts.set(rows, first);
+  return first;
 }

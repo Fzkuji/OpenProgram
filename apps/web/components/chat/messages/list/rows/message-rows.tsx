@@ -7,6 +7,7 @@ import { memo, useContext, useLayoutEffect, useRef, useState, type CSSProperties
 import { BotMessage } from "../../bubbles/bot-message";
 import { selectRow, useSessionStore, type ChatMsg } from "@/lib/session-store";
 import { appearProgress } from "@/lib/session-store/messages/message-arrivals";
+import { holdViewBelow } from "@/lib/chat/history/history-viewport";
 import { ROW_ESTIMATE_PX, getRowHeight, setRowHeight } from "@/lib/chat/history/message-window";
 import { AgentNoticeRows, ReceivedMessageRow } from "../../cards/agent-event-row";
 import { AssistantBubble } from "../../bubbles/assistant-bubble";
@@ -126,6 +127,8 @@ export const MessageRow = memo(function MessageRow({
   sessionIdOverride?: string;
 }) {
   const scope = useScope(sessionIdOverride);
+  // Not for every word of a reply being written: what draws the text
+  // follows it (useOpenText, BotMessage).
   const msg = useSessionStore(selectRow(scope.viewKey, id));
   // A reply a restart cut off is drawn by the reply that continues it.
   const continued = useSessionStore((s) => !!selectRow(scope.viewKey, msg?.continuedBy)(s));
@@ -175,62 +178,25 @@ export const RecyclableRow = memo(function RecyclableRow({
   // again (a split, the shell coming back into view) shows as it is.
   const [played] = useState(() => appearProgress(id, APPEAR_WINDOW_MS));
   const appear = played !== null;
-  // Whether the row came in before it was ever measured. Such a row, once
-  // it has painted, stays drawn when the window lets it go, as it always
-  // has: only a row that came in measured (a conversation seen again)
-  // gives its place back to a placeholder.
-  const [cameUnmeasured] = useState(() => getRowHeight(chatKey, id) == null);
   // Read as the window lets the row go, so it names `live`: the compiler
   // keeps a value for as long as what it reads is unchanged, and read by
   // id alone it kept the height of the row's first draw (most often none),
   // so placeholders stood at 200 px while the window placed rows by their
   // measured heights and took rows in view for rows past the end.
-  const measured = live ? null : getRowHeight(chatKey, id);
-  // A row is drawn when the window says so, or once painted (see above).
-  // One that waits (off screen, or still to come while its conversation
-  // opens) holds its place at its measured height, or ROW_ESTIMATE_PX.
-  const show = live || (cameUnmeasured && measured != null);
-  const heldHeight = show ? null : (measured ?? ROW_ESTIMATE_PX);
-  // The height a placeholder stood at before this row rendered. It may be
-  // an estimate: from another width (see noteChatWidth), or ROW_ESTIMATE_PX.
-  const placeholderRef = useRef<number | null>(null);
-  // A row coming in above the view: the chat area has no native scroll
-  // anchoring, so take up the estimate's error here or the visible rows
-  // jump by it. Before the measuring effect below, as one effect did.
-  useLayoutEffect(() => {
-    // layout-read: the error is taken up before this frame paints, or the rows in view are drawn moved by it for a frame.
-    const el = slotRef.current;
-    const estimate = placeholderRef.current;
-    if (!el || !show || estimate == null) return;
-    placeholderRef.current = null;
-    const next = el.offsetHeight;
-    const area = el.closest<HTMLElement>(".chat-area");
-    if (area && next > 0 && next !== estimate
-      && el.getBoundingClientRect().top + estimate <= area.getBoundingClientRect().top) {
-      area.scrollTop += next - estimate;
-    }
-  }, [show]);
+  // A row the window does not draw (off screen, or still to come while its
+  // conversation opens) holds its place at its measured height.
+  const heldHeight = live ? null : getRowHeight(chatKey, id) ?? ROW_ESTIMATE_PX;
   useLayoutEffect(() => {
     const el = slotRef.current;
     if (!el) return;
-    if (!show) {
+    if (!live) {
       el.dataset.seen = "1";
-      placeholderRef.current = getRowHeight(chatKey, id) ?? ROW_ESTIMATE_PX;
       return;
     }
     let measured = el.offsetHeight;
     const write = () => {
       const next = el.offsetHeight;
-      // A row wholly above the view that changes height later (an image
-      // loads, math is typeset): the chat area has no native scroll
-      // anchoring, so move the view by the same amount or what the reader
-      // is looking at jumps.
-      if (next > 0 && measured > 0 && next !== measured) {
-        const area = el.closest<HTMLElement>(".chat-area");
-        if (area && el.getBoundingClientRect().bottom <= area.getBoundingClientRect().top) {
-          area.scrollTop += next - measured;
-        }
-      }
+      if (next > 0 && measured > 0 && next !== measured) holdViewBelow(el, next - measured);
       if (next > 0) measured = next;
       if (next > 0 && setRowHeight(chatKey, id, next) === "first") onMeasured();
     };
@@ -238,17 +204,17 @@ export const RecyclableRow = memo(function RecyclableRow({
     const ro = new ResizeObserver(write);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [show, id, chatKey, onMeasured]);
+  }, [live, id, chatKey, onMeasured]);
   return (
     <div
       ref={slotRef}
       data-msg-slot={id}
       data-appear={appear ? "" : undefined}
-      data-held={show ? undefined : ""}
+      data-held={live ? undefined : ""}
       className="msg-slot"
       style={heldHeight != null ? { height: heldHeight } : appearStyle(played)}
     >
-      {show ? (
+      {live ? (
         <div style={{ display: "contents" }}>
           <MessageRow id={id} sessionIdOverride={sessionIdOverride} />
         </div>

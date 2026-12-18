@@ -90,7 +90,8 @@
 <thead class="sr"><tr><th scope="col">Aspect</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Listing</th><td><code translate="no">project_file_tree</code>: lazy per directory, paginated, sorted on the server. Sort by name, type, modification time or size, with folders-first. Framework comparators keep backend order and never revert to alphabetical.</td></tr>
-<tr><th scope="row">Pagination</th><td>The next page loads near the end of a directory's loaded entries, with no pagination button.</td></tr>
+<tr><th scope="row">Pagination</th><td>The next page loads when the last loaded entry of a folder is in view or within one view of it, with no pagination button. What is in view is computed from the scroll position, the row height and the tree's row count; a jump to the end loads like a scroll. A page is added to the tree in place (<code translate="no">model.batch</code>): selection, focus and an open name editor stay. Removed, reordered or moved entries rebuild the rows.</td></tr>
+<tr><th scope="row">Range in view</th><td>The view's height is read with the column widths, when the tree connects and where its <code translate="no">ResizeObserver</code> reports, and the scroll position where the view moves. A folder opened or a page added reads nothing.</td></tr>
 <tr><th scope="row">Search</th><td>Backend permission scope and pagination. Results use Pierre's hierarchy; highlight mode keeps directories.</td></tr>
 <tr><th scope="row">Matches</th><td>The backend decides fuzzy matches, shown by match markers and the native current-item selection. Literal queries use framework text highlighting.</td></tr>
 <tr><th scope="row">Reveal</th><td>Controllers expand and scroll; nothing depends on handwritten row DOM.</td></tr>

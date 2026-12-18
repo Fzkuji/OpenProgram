@@ -25,6 +25,7 @@ from .lifecycle import (
     write_port_file,
 )
 from openprogram.host.worker.lock import WorkerLock
+from . import handover
 from .startup_log import worker_print
 
 
@@ -512,14 +513,27 @@ def _clear_boot_attempts_while_serving() -> None:
     threading.Thread(target=clear_periodically, daemon=True, name="boot-attempts").start()
 
 
-def _forget_refused_start() -> None:
-    """This start lost the worker lock; the version it would have run is healthy."""
+def _start_reached_the_lock() -> None:
+    """Take back the launcher's record of this start: the version's code loads.
+
+    Whether it is refused, waits for its turn or serves, it has not ended
+    abnormally. A worker that serves is recorded by :func:`_serving_begins`.
+    """
     from openprogram.host._platform import runtime_layout as layout
     from openprogram.operations.self_update.versions import store
 
     runtime = layout.current_runtime()
     if runtime is not None:
         store.forget_last_attempt(runtime.layout, runtime.version)
+
+
+def _serving_begins() -> None:
+    from openprogram.host._platform import runtime_layout as layout
+    from openprogram.operations.self_update.versions import store
+
+    runtime = layout.current_runtime()
+    if runtime is not None:
+        store.serving_begins(runtime.layout, runtime.version)
 
 
 def _remember_worker_environment() -> None:
@@ -733,6 +747,24 @@ def _wait_for_stop(wait=None) -> None:
             wait(listener)
 
 
+def _import_what_serving_needs() -> None:
+    """Load what stands between taking the lock and the first answers: modules, the
+    tokenizer and the libraries a first turn uses.
+
+    The worker this one replaces still owns the profile (``handover``), so
+    nothing of the profile's may be opened here.
+    """
+    import openprogram.interfaces.channels  # noqa: F401
+    import openprogram.interfaces.speech  # noqa: F401
+    from openprogram.interfaces.server import prewarm
+
+    prewarm.import_server()
+    prewarm.run((prewarm.turn_modules, prewarm.computer_use_frameworks))
+    from openprogram.runtime.context.token_accounting.tokens import load_encoding
+
+    load_encoding()
+
+
 def run_foreground() -> int:
     """Run the worker in the current process. Blocks until SIGTERM / Ctrl-C."""
     from openprogram.host.process_logging import configure_process_logging
@@ -749,14 +781,15 @@ def run_foreground() -> int:
     _boot_subsystems.clear()
     os.environ["OPENPROGRAM_WORKER_PROCESS_PID"] = str(os.getpid())
     lock = WorkerLock()
-    if not lock.try_acquire():
+    owns_profile = lock.try_acquire()
+    _start_reached_the_lock()
+    if not owns_profile and not handover.take_over(lock, _import_what_serving_needs):
         holder = lock.holder_pid
         worker_print(
             "another worker is already running"
             + (f" (PID {holder})" if holder is not None else "")
             + ". Exiting."
         )
-        _forget_refused_start()
         # A login job that finds the App's worker already running has
         # nothing to do: exiting cleanly keeps launchd from retrying it.
         from openprogram.operations.worker.services.launchd import started_by_launchd
@@ -764,10 +797,9 @@ def run_foreground() -> int:
 
     web_port = _settle_web_port()
     if web_port is None:
-        # A held port is not this version's failure to start.
-        _forget_refused_start()
         lock.release()
         return 1
+    _serving_begins()
 
     # The runtime asks self-update before it admits turns and claims Jobs.
     from openprogram.operations.self_update import runtime_gate
@@ -1154,7 +1186,12 @@ def run_foreground() -> int:
     # from that page's requests (server_runtime/first_page.py).
     def _warm_providers() -> None:
         from openprogram.interfaces.server.server_runtime import first_page
-        first_page.wait()
+        from openprogram.operations.worker import library_readiness
+        first_page.wait(settle=first_page.WARM_SETTLE_SECONDS)
+        if not trial:
+            # In its own process: inside this one, loading a new base's
+            # libraries for the first time holds the interpreter for seconds.
+            library_readiness.run_reported(library_readiness.NATIVE)
         try:
             from openprogram.interfaces.server import runtime_management as rm
             rm._init_providers()
@@ -1163,11 +1200,8 @@ def run_foreground() -> int:
         else:
             from openprogram.interfaces.server import prewarm
             prewarm.run()
-        # Last, and in its own process: the libraries' bytecode, written once
-        # per installed base so later starts do not compile them again.
         if not trial:
-            from openprogram.operations.worker import bytecode_cache
-            bytecode_cache.run_in_background()
+            library_readiness.run_reported(library_readiness.BYTECODE)
 
     threading.Thread(target=_warm_providers, daemon=True, name="provider-warmup").start()
 
@@ -1262,10 +1296,11 @@ def run_foreground() -> int:
         shutdown_telemetry()
         shutdown_trace_analytics()
         _clear_boot_attempts()
-        lock.release()
+        # The lock goes last: whoever holds it next writes these files again.
         clear_pid_file()
         clear_port_file()
         clear_stop_request()
+        lock.release()
     return 0
 
 

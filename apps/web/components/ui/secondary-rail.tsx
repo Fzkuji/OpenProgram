@@ -100,6 +100,15 @@ export function railChosenFrom(): string | null {
  *  page never shows the page the list was on while the new one loads. */
 let chosenRow: { railKey: string; path: string } | null = null;
 
+/** On a phone, turn a page's rail from its list to its content page. A row
+ *  does this itself; whatever else opens one of the rail's things (an
+ *  Agent's Manage) calls it, so the list does not stand in front of it. */
+export function showRailContent(railKey: string): void {
+  if (!isPhoneViewport()) return;
+  chosenFrom = window.location.pathname + window.location.search;
+  publish(railKey, false, false);
+}
+
 /** Every rail back on its list: the phone app does this when its history
  *  goes back, since a list's content page came from its list. */
 export function reopenRails(): void {
@@ -343,13 +352,13 @@ export function RailItem({
   // On a phone's list page, choosing a row turns to its content page.
   const choose = () => {
     if (!railKey || !isPhoneViewport()) return;
-    chosenFrom = window.location.pathname + window.location.search;
     const path = href ? new URL(href, window.location.href).pathname : null;
     if (path && path !== window.location.pathname) {
+      chosenFrom = window.location.pathname + window.location.search;
       chosenRow = { railKey, path };
       return;
     }
-    publish(railKey, false, false);
+    showRailContent(railKey);
   };
   const classes = cn(
     styles.item,

@@ -37,9 +37,3 @@ export const rosterNeedsReader = (status: RosterStatus): boolean => status === "
 export function rosterCost(facts?: RosterFacts | null): number | null {
   return costOf(facts?.usage?.cost_usd);
 }
-
-/** The known costs added up; null when none is known. */
-export function rosterTotal(costs: (number | null)[]): number | null {
-  const known = costs.filter((cost): cost is number => cost !== null);
-  return known.length ? known.reduce((sum, cost) => sum + cost, 0) : null;
-}

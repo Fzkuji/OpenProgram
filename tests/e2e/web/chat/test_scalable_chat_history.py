@@ -21,7 +21,7 @@ import {runtimeState,setSocket} from './lib/runtime-bridge/state';
 import {heightsFor} from './lib/chat/history/message-window';
 import {captureHistoryAnchor} from './lib/chat/history/history-viewport';
 const total=300000;
-const rows=(start,end)=>Array.from({length:end-start},(_,i)=>({id:`m${start+i}`,role:'user',content:`Message ${start+i}`,status:'completed'}));
+const rows=(start,end)=>Array.from({length:end-start},(_,i)=>({id:`m${start+i}`,role:'user',rowKind:'user',content:`Message ${start+i}`,status:'completed'}));
 function result(start){const end=Math.min(total,start+50);return {messages:rows(start,end),history:{snapshot:'snapshot',head_id:'m299999',start,end,total,before:start?`m${start}`:null,after:end<total?`m${end-1}`:null}};}
 class Socket extends EventTarget{static OPEN=1;readyState=1;send(wire){const req=JSON.parse(wire);if(req.action!=='load_session')return;
  if(req.history_latest)window.latestRequests++;
@@ -36,7 +36,7 @@ useSessionStore.setState({currentSessionId:'large',activeChatKey:'large'});useSe
 seedWire('large',initial);
 window.seek=id=>loadSessionHistoryWindow('large','around',id);
 window.stats=()=>({count:useSessionStore.getState().messageOrder.large.length,heights:heightsFor('large').size,...useSessionHistory.getState().pages.large});
-window.live=()=>{useSessionStore.getState().applyRead('large',[...useSessionStore.getState().messageOrder.large.map(id=>useSessionStore.getState().rowsByView.large[id]),{id:'live',role:'assistant',status:'streaming',content:'Still generating'}]);};
+window.live=()=>{useSessionStore.getState().applyRead('large',[...useSessionStore.getState().messageOrder.large.map(id=>useSessionStore.getState().rowsByView.large[id]),{id:'live',role:'assistant',rowKind:'assistant',status:'streaming',content:'Still generating'}]);};
 window.anchor=()=>captureHistoryAnchor(document.getElementById('chatArea'));
 window.reopen=()=>{const initial=result(total-50);runtimeState.conversations.large.messages=initial.messages;seedWire('large',initial);useSessionStore.getState().applyRead('large',initial.messages);};
 window.remount=()=>{root.unmount();root=createRoot(document.getElementById('messages-mount'));root.render(<QueryClientProvider client={qc}><MessageList/></QueryClientProvider>);};
@@ -45,7 +45,7 @@ let root=createRoot(document.getElementById('messages-mount'));root.render(<Quer
     bundle = tmp_path / 'large.js'
     subprocess.run(['node','-e',"require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});",str(ROOT/'apps/web'),str(bundle),entry],cwd=ROOT,check=True,capture_output=True)
     shell=tmp_path/'large.html'
-    shell.write_text('''<!doctype html><style>#chatArea{height:500px;width:800px;overflow:auto;overflow-anchor:none}#chatMessages{padding:24px 0}.message{min-height:120px;box-sizing:border-box}.message-header,.message-actions-footer{display:none}</style><div id="chatView"><div id="chatArea"><div id="chatMessages"><div id="messages-mount"></div></div></div></div>''')
+    shell.write_text('''<!doctype html><style>#chatArea{height:500px;width:800px;overflow:auto;overflow-anchor:none}#messages-mount{display:flex;flex-direction:column}#chatMessages{padding:24px 0}.message{min-height:120px;box-sizing:border-box}.message-header,.message-actions-footer{display:none}</style><div id="chatView"><div id="chatArea" class="chat-area"><div id="chatMessages"><div id="messages-mount"></div></div></div></div>''')
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         try:

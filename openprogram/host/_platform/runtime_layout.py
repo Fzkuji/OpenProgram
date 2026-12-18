@@ -177,6 +177,9 @@ class Layout:
     def attempts(self, version_id: str) -> Path:
         return self.boot / f"{require_id(version_id, 'version id')}.attempts"
 
+    def serving_since(self, version_id: str) -> Path:
+        return self.boot / f"{require_id(version_id, 'version id')}.serving"
+
     def migrating(self, version_id: str) -> Path:
         return self.boot / f"{require_id(version_id, 'version id')}.migrating"
 

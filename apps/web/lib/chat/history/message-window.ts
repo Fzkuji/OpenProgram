@@ -1,8 +1,9 @@
 import { isLive } from "../transcript/row-status.ts";
-/** Measure-then-recycle window for long transcripts.
+/** Which rows of a transcript are drawn.
  *
- *  Off-screen rows may unmount only after their `offsetHeight` is cached,
- *  so the placeholder stack stays close to a fully mounted `scrollHeight`.
+ *  Rows near the view are; every other one holds its place at its measured
+ *  height, or at ROW_ESTIMATE_PX until it has been measured once. What is
+ *  drawn therefore follows the size of the view, not of the conversation.
  */
 
 // ponytail: fixed 40 / 1600px; raise overscan if scroll-restore holes appear.
@@ -234,22 +235,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushHeightPersist);
 }
 
-export function offsetOf(
-  nodes: WindowNode[],
-  heights: ReadonlyMap<string, number>,
-  targetId: string,
-  lead = LIST_LEAD_PX,
-): number | null {
-  let y = lead;
-  for (const node of nodes) {
-    if (node.id === targetId) return y;
-    const h = heights.get(node.id);
-    if (h == null) return null;
-    y += h;
-  }
-  return null;
-}
-
 /** Singleton transcript is on screen — not a settings route, not a
  *  file/web-only pane, not the DAG perspective (`#chatArea` is `none`). */
 export function hostPaintsRows(
@@ -324,10 +309,9 @@ export function rowsToFill(
   return rows;
 }
 
-/** The rows to mount. Off-screen rows unmount once measured (lists of
- *  `recycleMin` rows or more); while a conversation opens (`tailRows`),
- *  only the last rows and the ones on screen paint, and the rest wait as
- *  placeholders of their height, or ROW_ESTIMATE_PX when never measured. */
+/** The rows to mount: the ones in and near the view (lists of `recycleMin`
+ *  rows or more). While a conversation opens (`tailRows`), only the last
+ *  rows and the ones on screen paint. The rest wait as placeholders. */
 export function decideLiveRows(opts: WindowOptions): Set<string> | null {
   const live = windowRows(opts);
   const tail = opts.tailRows;
@@ -348,44 +332,74 @@ export function decideLiveRows(opts: WindowOptions): Set<string> | null {
   return opening;
 }
 
+/** Where the view stands: so many pixels into a row, or at the end of the
+ *  transcript (null). A place holds while turns are added or let go at
+ *  either end, which a scroll offset does not. */
+export type ViewPlace = { id: string; offset: number } | null;
+
+/** The row under an offset from the top of the list, and how far into it. */
+function rowAt(nodes: readonly WindowNode[], heights: ReadonlyMap<string, number>, top: number, lead: number): { index: number; offset: number } {
+  let y = lead;
+  for (let index = 0; index < nodes.length; index++) {
+    const h = heights.get(nodes[index]!.id) ?? ROW_ESTIMATE_PX;
+    if (y + h > top || index === nodes.length - 1) return { index, offset: top - y };
+    y += h;
+  }
+  return { index: 0, offset: 0 };
+}
+
+export function placeAt(nodes: readonly WindowNode[], heights: ReadonlyMap<string, number>, top: number, lead = LIST_LEAD_PX): ViewPlace {
+  const { index, offset } = rowAt(nodes, heights, top, lead);
+  const node = nodes[index];
+  return node ? { id: node.id, offset } : null;
+}
+
+/** The scroll offset of a place; Infinity is the end, and undefined a place
+ *  in a row the transcript no longer has. */
+export function topOfPlace(
+  nodes: readonly WindowNode[], heights: ReadonlyMap<string, number>, place: ViewPlace, lead = LIST_LEAD_PX,
+): number | undefined {
+  if (!place) return Infinity;
+  let y = lead;
+  for (const node of nodes) {
+    if (node.id === place.id) return y + place.offset;
+    y += heights.get(node.id) ?? ROW_ESTIMATE_PX;
+  }
+  return undefined;
+}
+
 function windowRows(opts: WindowOptions): Set<string> | null {
   const recycleMin = opts.recycleMin ?? RECYCLE_MIN_ROWS;
   if (opts.listLen < recycleMin) return null;
 
+  const { nodes, heights } = opts;
   const live = new Set<string>(opts.always);
   if (opts.viewH <= 0) {
-    for (const node of opts.nodes) live.add(node.id);
+    for (const node of nodes) live.add(node.id);
     return live;
   }
-
   const overscan = opts.overscan ?? OVERSCAN_PX;
-  // A view not measured yet (the first render of a conversation) sits at
+  /** Draw rows one way from `at`, which starts `from` pixels beyond the edge
+   *  the walk sets out at, through the `view` ahead of it and the overscan
+   *  past that. In the view a row not measured yet counts as a short one, so
+   *  the view is filled whatever they turn out to be; past it as an average
+   *  one, so a page read above draws the rows the reader is near, not all. */
+  const walk = (at: number, step: 1 | -1, from: number, view: number) => {
+    for (let y = from; at >= 0 && at < nodes.length && y <= view + overscan; at += step) {
+      const { id } = nodes[at]!;
+      live.add(id);
+      y += heights.get(id) ?? (y < view ? ROW_MIN_PX : ROW_ESTIMATE_PX);
+    }
+  };
+  // The first render of a conversation has no view of its own and sits at
   // the end, where every opening lands.
-  let scrollTop = opts.scrollTop;
-  if (!Number.isFinite(scrollTop)) {
-    let total = opts.lead ?? LIST_LEAD_PX;
-    for (const node of opts.nodes) {
-      total += opts.heights.get(node.id) ?? 0;
-    }
-    scrollTop = Math.max(0, total - opts.viewH);
+  if (!Number.isFinite(opts.scrollTop)) {
+    walk(nodes.length - 1, -1, 0, opts.viewH);
+    return live;
   }
-  const viewLo = scrollTop - overscan;
-  const viewHi = scrollTop + opts.viewH + overscan;
-  let y = opts.lead ?? LIST_LEAD_PX;
-  let prefixKnown = true;
-
-  for (const node of opts.nodes) {
-    const h = opts.heights.get(node.id);
-    if (!prefixKnown || h == null) {
-      live.add(node.id);
-      if (h == null) prefixKnown = false;
-      else y += h;
-      continue;
-    }
-
-    if (y + h >= viewLo && y <= viewHi) live.add(node.id);
-    y += h;
-  }
+  const { index, offset } = rowAt(nodes, heights, opts.scrollTop, opts.lead ?? LIST_LEAD_PX);
+  walk(index, 1, -offset, opts.viewH);
+  walk(index - 1, -1, offset, 0);
   return live;
 }
 

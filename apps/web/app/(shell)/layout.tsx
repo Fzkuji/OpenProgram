@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic";
 
 const AppShell = dynamic(
-  () => import("@/components/app-shell").then((m) => m.AppShell),
+  // Named for the bundler: scripts/runtime/shared-layers.mjs.
+  () => import(/* webpackChunkName: "app-shell" */ "@/components/app-shell").then((m) => m.loadAppShell()),
   {
     ssr: false,
     loading: () => (

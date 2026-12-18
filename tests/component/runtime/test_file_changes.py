@@ -57,6 +57,31 @@ def test_a_directory_made_later_is_watched_once_it_exists(tmp_path, watching):
         assert listener.wait(5.0) == {"later"}
 
 
+def test_reading_a_database_wakes_no_one_and_writing_it_does(tmp_path, watching):
+    import sqlite3
+
+    path = tmp_path / "records.db"
+
+    def run(sql):
+        db = sqlite3.connect(path)
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            with db:
+                return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    run("CREATE TABLE t (x)")
+    with changes.listen("records") as listener:
+        changes.watch_database(path, "records")
+        _settle()
+        listener.wait(0)
+        run("SELECT * FROM t")
+        assert listener.wait(2.5) == set()
+        run("INSERT INTO t VALUES (1)")
+        assert listener.wait(5.0) == {"records"}
+
+
 def test_registrations_from_many_threads_at_once_start_each_watcher_once(tmp_path, watching):
     # The Worker registers paths from its server thread and its own at once;
     # each restart used to start the threads another restart had just made.

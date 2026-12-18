@@ -296,13 +296,15 @@ export function playCanvasTransition(): void {
     const now = Number(document.timeline.currentTime ?? performance.now());
     zoomLeft = Math.max(0, duration - (startTime === null ? 0 : now - startTime));
     if (zoomLeft > 0 && origin.width > 0) {
-      root.setAttribute("data-canvas-landing", "");
+      // On the card around the canvas, which it repaints (styles/base/layout.css).
+      const card = root.closest(".center-col") ?? root;
+      card.setAttribute("data-canvas-landing", "");
       const zoom = root.animate([
         { transformOrigin: "0 0", transform: `translate(${from.left - origin.left}px, ${from.top - origin.top}px) scale(${from.width / origin.width})` },
         { transformOrigin: "0 0", transform: "none" },
       ], { duration, easing });
       if (startTime !== null) zoom.startTime = startTime;
-      void zoom.finished.catch(() => undefined).then(() => root.removeAttribute("data-canvas-landing"));
+      void zoom.finished.catch(() => undefined).then(() => card.removeAttribute("data-canvas-landing"));
     }
   }
   clearTimeout(settleTimer);

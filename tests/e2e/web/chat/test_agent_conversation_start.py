@@ -28,6 +28,7 @@ const makeAgent=(id,model,effort)=>({id,name:id+' agent',description:'Saved',def
 window.savedAgents={alpha:makeAgent('alpha','reasoning','high'),beta:makeAgent('beta','fast','')};
 window.httpCalls=[];window.wsFrames=[];window.navigations=[];window.unexpectedRequests=[];
 window.callbackCounts={sent:0,ack:0,reject:0};
+const acknowledged=new Set();
 window.fetch=async(input,options={})=>{
   const url=String(input),method=options.method||'GET';window.httpCalls.push({url,method});
   const reply=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
@@ -40,6 +41,9 @@ window.fetch=async(input,options={})=>{
   ]});
   if(url==='/api/providers')return reply([]);
   if(url==='/api/providers/list')return reply({providers:[{id:'test',label:'Fixture provider',enabled:true,configured:true}]});
+  // An acknowledged draft is a session of the server's from then on, and its context is read.
+  const context=url.match(/^\/api\/sessions\/([^/?]+)\/context$/);
+  if(context&&acknowledged.has(decodeURIComponent(context[1])))return reply({total_used:0,window:200000});
   if(url.startsWith('/api/agent_settings'))return reply({chat:{provider:'test',model:'reasoning'}});
   window.unexpectedRequests.push({url,method});return reply({error:'Unexpected fixture request'},500);
 };
@@ -52,7 +56,10 @@ window.app={
     return sendChatMessage({text,sessionId:key,thinking:settings.thinking,webSearchEnabled:settings.webSearch,background,
       onSent:()=>window.callbackCounts.sent++,onAck:()=>window.callbackCounts.ack++,onReject:()=>window.callbackCounts.reject++});
   },
-  frame:applyChatWsMessage,
+  frame(message){
+    if(message.type==='chat_ack')acknowledged.add(message.data.session_id);
+    applyChatWsMessage(message);
+  },
   state(){const s=useSessionStore.getState();return {settings:s.composerSettingsBySession,drafts:s.composerDrafts,
     activeChatKey:s.activeChatKey,currentSessionId:s.currentSessionId,tabs:useCenterTabs.getState().tabs}},
   persisted:readSessionDraftState,
@@ -74,7 +81,10 @@ const baseFetch=window.fetch;
 window.fetch=async(input,options={})=>{
  const url=String(input);
  const reply=v=>new Response(JSON.stringify(v),{headers:{'Content-Type':'application/json'}});
- if(url==='/api/models/enabled')return reply({models:[{provider:'test',id:'reasoning',name:'Reasoning',enabled:true},{provider:'test',id:'fast',name:'Fast',enabled:true}]});
+ if(url==='/api/models/enabled'||url==='/api/models/enabled?probe=local')return reply({models:[{provider:'test',id:'reasoning',name:'Reasoning',enabled:true},{provider:'test',id:'fast',name:'Fast',enabled:true}]});
+ // The open menu also reads each provider's limits and the keys it can switch between.
+ if(url==='/api/providers/status')return reply({generated_at:0,stale_after_s:600,providers:[]});
+ if(url==='/api/providers/test/credentials')return reply({credentials:[],active:null,strategy:'in_order'});
  if(url==='/api/model'){window.modelWrites.push(JSON.parse(options.body));return reply({ok:true});}
  if(url==='/api/providers/test/models'&&window.delayModels)return await new Promise(resolve=>window.delayedModels.push(()=>baseFetch(input,options).then(resolve)));
  return baseFetch(input,options);
@@ -147,7 +157,7 @@ def test_agent_drafts_are_independent_and_background_send_uses_own_intent(conver
     keys = _two_drafts(page)
     first, second = keys['first'], keys['second']
     assert first != second and first.startswith('local_') and second.startswith('local_')
-    assert not page.evaluate("httpCalls.filter(call=>call.url.includes('session_id=local_'))"), 'Unsent Agent drafts must not hydrate server sessions'
+    assert not page.evaluate("httpCalls.filter(call=>/session_id=local_|\\/sessions\\/local_/.test(call.url))"), 'Unsent Agent drafts must not hydrate server sessions'
     state = page.evaluate('app.state()')
     assert state['activeChatKey'] == second
     assert state['currentSessionId'] is None
@@ -185,6 +195,9 @@ def test_ack_consumes_only_matching_agent_intent(conversation_browser):
     assert persisted[keys['second']]['agentInvocation']['trial'] is True
     page.evaluate('sid=>app.frame({type:"chat_ack",data:{session_id:sid,msg_id:"u-beta",text:"second"}})', keys['second'])
     assert 'agentInvocation' not in page.evaluate('app.persisted().composerSettingsBySession')[keys['second']]
+    # Only the draft on screen, once acknowledged, has its context read as a session.
+    assert page.evaluate("httpCalls.map(call=>call.url).filter(url=>url.startsWith('/api/sessions/'))") == [
+        f"/api/sessions/{keys['second']}/context"]
 
 
 @pytest.fixture

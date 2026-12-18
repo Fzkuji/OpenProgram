@@ -76,7 +76,7 @@ def test_runs_get_their_topic_and_order_and_unsorted_ones_none(tmp_path):
         "topics": [{"id": "t1", "title": "A"}, {"id": "t2", "title": "B"}], "messages": {"u1": "t2"},
     }), encoding="utf-8")
     runs = [{"user_message_id": "u1"}, {"user_message_id": "other"}, {"user_message_id": None}]
-    assert annotate_runs("done", tmp_path, runs, [Ask("u1", "x")]) is False
+    assert annotate_runs("done", tmp_path, runs, ["u1"]) is False
     assert (runs[0]["topic_id"], runs[0]["topic_title"], runs[0]["topic_order"]) == ("t2", "B", 1)
     assert runs[1]["topic_id"] is None and runs[2]["topic_title"] is None
 
@@ -93,7 +93,7 @@ def test_opening_a_chart_starts_one_backfill_and_a_failure_waits(tmp_path, monke
             topics._retry_at[session_id] = topics.time.monotonic() + 600
 
     monkeypatch.setattr(topics, "_sort_session", stuck)
-    asks = [Ask("u1", "x")]
+    asks = ["u1"]
     assert annotate_runs("backfill", tmp_path, [], asks) is True
     assert started.wait(5)
     assert annotate_runs("backfill", tmp_path, [], asks) is True
@@ -125,7 +125,7 @@ def test_a_finished_pass_is_not_restarted_by_the_read_its_own_notice_causes(tmp_
         topics._running.add("unseen")
     topics._sort_session("unseen")
     try:
-        assert annotate_runs("unseen", tmp_path, [], [Ask("u1", "x")]) is False
+        assert annotate_runs("unseen", tmp_path, [], ["u1"]) is False
         with topics._lock:
             assert "unseen" not in topics._running
     finally:

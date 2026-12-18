@@ -42,6 +42,7 @@ from .listing import build_session_row
 from .listing import build_sessions_list
 from .listing import build_sessions_page
 from .listing import broadcast_session_upsert
+from .listing import broadcast_sessions_changed
 from .listing import broadcast_sessions_list
 from .listing import handle_list_sessions
 from .lifecycle import handle_mark_session_read
@@ -130,6 +131,7 @@ __all__ = [
     "build_sessions_list",
     "build_sessions_page",
     "broadcast_session_upsert",
+    "broadcast_sessions_changed",
     "broadcast_sessions_list",
     "handle_list_sessions",
     "handle_mark_session_read",

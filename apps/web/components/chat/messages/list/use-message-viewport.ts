@@ -1,54 +1,75 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { RECYCLE_MIN_ROWS, noteChatWidth } from "@/lib/chat/history/message-window";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import {
+  OVERSCAN_PX, heightsFor, noteChatWidth, placeAt, topOfPlace, type ViewPlace, type WindowNode,
+} from "@/lib/chat/history/message-window";
+import { AT_LATEST_PX } from "@/lib/chat/history/chat-scroll";
+import { rowsInUse, watchRowsInUse } from "@/lib/chat/history/rows-in-use";
+import { measurePartsAgain } from "@/lib/chat/markdown/written-parts";
 import { canvasPanesMoving, onCanvasMotionChange } from "@/lib/tabs/canvas/canvas-motion";
 
 const WIDTH_SETTLE_MS = 120;
-/** How far the view may drift mid-move before the rows follow it. */
-const MOVE_SLACK = 400;
+/** How far the view moves before the rows follow it. The overscan covers
+ *  the difference, so small moves, and a reply growing under a view that
+ *  follows it, do not render the list. */
+const FOLLOW_SLACK_PX = 400;
+/** The widest the overscan gets, for a view thrown a long way. */
+const MAX_OVERSCAN_PX = 12_000;
 /** Set on the chat area while its width is changing. Rows off screen then
  *  keep their last laid-out size and skip layout (transcript.css), so a
  *  drag re-wraps only what is visible; everything re-wraps once at rest. */
 export const WIDTH_SETTLING_ATTR = "data-width-settling";
 const ROW_SELECTOR = ":scope > .msg-slot, :scope > .message, :scope > div[style*=contents] > .message";
 
-/** Measured viewport with extra mounted content for large scroll deltas. */
-export function useMessageViewport(chatKey: string | null, rowCount: number, paintRows: boolean, areaRef?: RefObject<HTMLElement | null>) {
-  const recycleActive = rowCount >= RECYCLE_MIN_ROWS;
-  const recycleActiveRef = useRef(recycleActive);
-  recycleActiveRef.current = recycleActive;
-  const [measured, setView] = useState<{ key: string | null; top: number; h: number; overscan: number }>(() => {
+interface MeasuredView {
+  key: string | null;
+  place: ViewPlace;
+  h: number;
+  overscan: number;
+  /** Rows the reader is using, drawn wherever the view is (rows-in-use.ts). */
+  inUse: readonly string[];
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, at) => id === b[at]);
+}
+
+/** Where the view stands in the transcript, kept as a place in a row, so it
+ *  holds when turns join or leave the window at either end. */
+export function useMessageViewport(chatKey: string | null, nodes: readonly WindowNode[], paintRows: boolean, areaRef?: RefObject<HTMLElement | null>) {
+  const nodesRef = useRef(nodes);
+  const [measured, setView] = useState<MeasuredView>(() => {
     const h = typeof document !== "undefined"
-      ? (areaRef?.current ?? document.getElementById("chatArea"))?.clientHeight || 800
+      ? document.getElementById("chatArea")?.clientHeight || 800
       : 800;
-    return { key: null, top: Infinity, h, overscan: 1600 };
+    return { key: null, place: null, h, overscan: OVERSCAN_PX, inUse: [] };
   });
   // The first render of a conversation has no measurement of its own, only
   // the one left by the conversation shown before. It opens at the end, so
-  // that is where its rows are mounted (decideLiveRows reads Infinity so).
-  const view = measured.key === chatKey ? measured : { ...measured, top: Infinity };
+  // that is where its rows are mounted.
+  const view = measured.key === chatKey ? measured : { ...measured, place: null, inUse: [] };
+  const viewRef = useRef(view);
+  useLayoutEffect(() => {
+    nodesRef.current = nodes;
+    viewRef.current = view;
+  });
   const measureGate = useRef(false);
-  const [, setMeasureGen] = useState(0);
+  // Counts the changes of measured heights the rows drawn depend on.
+  const [measureGen, setMeasureGen] = useState(0);
   // The area's box as its observer last reported it, with the client size
   // read then. A scroll moves the view and never the size, and an area shown
   // again (back from Settings) has the size it had: only a box that changed
   // reads the size again, since reading it lays the page out.
   const known = useRef<{ area: HTMLElement; boxWidth: number; boxHeight: number; width: number; height: number } | null>(null);
   const notifyMeasured = useCallback(() => {
-    if (!recycleActiveRef.current || measureGate.current) return;
+    if (measureGate.current) return;
     measureGate.current = true;
     requestAnimationFrame(() => {
       measureGate.current = false;
-      if (recycleActiveRef.current) setMeasureGen((n) => n + 1);
+      setMeasureGen((n) => n + 1);
     });
   }, []);
-  useLayoutEffect(() => {
-    if (!paintRows || rowCount < RECYCLE_MIN_ROWS) return;
-    const area = areaRef?.current ?? document.getElementById("chatArea");
-    if (!area) return;
-    const next = { key: chatKey, top: area.scrollTop, h: area.clientHeight, overscan: 1600 };
-    setView((prev) => (prev.key === next.key && prev.top === next.top && prev.h === next.h ? prev : next));
-  }, [chatKey, rowCount, paintRows, areaRef]);
   useEffect(() => {
     if (!paintRows) return;
     const area = areaRef?.current ?? document.getElementById("chatArea");
@@ -93,6 +114,7 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
         }
       }
       area.removeAttribute(WIDTH_SETTLING_ATTR);
+      measurePartsAgain(area);
       if (anchor?.isConnected) area.scrollTop += anchor.getBoundingClientRect().top - before;
     };
     // A new width changes every row's height. While a pane or window is
@@ -105,24 +127,37 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
       endSettling();
       syncView();
       repaint();
-      if (chatKey && area.clientWidth > 0 && noteChatWidth(chatKey, area.clientWidth) && recycleActiveRef.current) {
-        setMeasureGen((n) => n + 1);
-      }
+      if (chatKey && area.clientWidth > 0 && noteChatWidth(chatKey, area.clientWidth)) setMeasureGen((n) => n + 1);
     };
-    // While the panes move the box changes a little every frame. The
-    // overscan covers that, so the rows re-render once at rest
-    // (settleWidth) rather than on every frame of the move.
     const syncView = () => {
-      if (!recycleActiveRef.current) return;
-      setView(prev => {
-        const overscan = prev.key === chatKey && Number.isFinite(prev.top)
-          ? Math.min(12000, Math.max(1600, Math.abs(area.scrollTop - prev.top) * 3))
-          : 1600;
-        const next = { key: chatKey, top: area.scrollTop, h: size?.height ?? area.clientHeight, overscan };
-        if (prev.key===next.key && prev.top===next.top && prev.h===next.h) return prev;
-        if (canvasPanesMoving() && Math.abs(next.top-prev.top) < MOVE_SLACK && Math.abs(next.h-prev.h) < MOVE_SLACK) return prev;
-        return next;
-      });
+      if (!chatKey) return;
+      const h = size?.height ?? area.clientHeight;
+      if (h <= 0) return;
+      const was = viewRef.current;
+      const top = area.scrollTop;
+      const end = area.scrollHeight - h;
+      const heights = heightsFor(chatKey);
+      const stood = topOfPlace(nodesRef.current, heights, was.place) ?? end;
+      const moved = Math.abs(top - Math.min(stood, end));
+      const inUse = rowsInUse(area);
+      if (was.key === chatKey && moved < FOLLOW_SLACK_PX && Math.abs(h - was.h) < FOLLOW_SLACK_PX
+        && sameIds(was.inUse, inUse)) return;
+      const next: MeasuredView = {
+        key: chatKey, h, inUse,
+        place: end - top <= AT_LATEST_PX ? null : placeAt(nodesRef.current, heights, top),
+        overscan: Math.min(MAX_OVERSCAN_PX, Math.max(OVERSCAN_PX, moved * 3)),
+      };
+      // A view that left the drawn rows behind draws its own before this
+      // frame is painted, and the wider overscan, for where the throw may go
+      // on to, when there is time. Otherwise both can wait.
+      if (moved > was.overscan) {
+        viewRef.current = { ...next, overscan: OVERSCAN_PX };
+        flushSync(() => setView(viewRef.current));
+        startTransition(() => setView((shown) => (shown.place === next.place && shown.key === next.key ? next : shown)));
+        return;
+      }
+      viewRef.current = next;
+      setView(next);
     };
     const noteWidth = (width: number) => {
       if (width > 0 && width !== lastWidth) {
@@ -130,7 +165,7 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
         beginSettling();
         clearTimeout(widthSettle);
         widthSettle = setTimeout(settleWidth, WIDTH_SETTLE_MS);
-      } else if (!widthSettle && chatKey && width > 0 && noteChatWidth(chatKey, width) && recycleActiveRef.current) {
+      } else if (!widthSettle && chatKey && width > 0 && noteChatWidth(chatKey, width)) {
         setMeasureGen((n) => n + 1);
       }
     };
@@ -138,6 +173,7 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
       raf = 0;
       syncView();
     };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(sync); };
     // Called where the observer reports, after layout, so the reads here
     // do not lay the page out again.
     const resized = (boxWidth: number, boxHeight: number) => {
@@ -148,25 +184,29 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
     };
     // Another conversation in an area of a known size: its heights are
     // keyed by the width already read.
-    if (size && chatKey && size.width > 0 && noteChatWidth(chatKey, size.width) && recycleActiveRef.current) {
-      setMeasureGen((n) => n + 1);
-    }
-    const onScroll = () => {
-      if (!recycleActiveRef.current) return;
-      if (!raf) raf = requestAnimationFrame(sync);
+    if (size && chatKey && size.width > 0 && noteChatWidth(chatKey, size.width)) setMeasureGen((n) => n + 1);
+    const onScroll = (event: Event) => {
+      // The app announces a view it placed itself (restoreHistoryAnchor) with
+      // an event of its own, from a task: the rows there are drawn at once.
+      if (!event.isTrusted) syncView();
+      else schedule();
       clearTimeout(idle);
-      idle = setTimeout(() => setView(prev => prev.overscan===1600 ? prev : {...prev,overscan:1600}), 180);
+      idle = setTimeout(() => setView(prev => prev.overscan === OVERSCAN_PX ? prev : { ...prev, overscan: OVERSCAN_PX }), 180);
     };
     area.addEventListener("scroll", onScroll, { passive: true });
+    const offRowsInUse = watchRowsInUse(area, schedule);
     const ro = new ResizeObserver((entries) => {
-      const box = entries[entries.length - 1]?.contentRect;
+      const box = entries.findLast((entry) => entry.target === area)?.contentRect;
       // An area under a hidden ancestor reports no box; it keeps its view.
-      if (!box || (!box.width && !box.height)) return;
-      if (size && size.boxWidth === box.width && size.boxHeight === box.height) return;
+      if (box && !box.width && !box.height) return;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      resized(box.width, box.height);
+      // The rows alone grew or shrank: the view may stand elsewhere in them.
+      if (!box || (size && size.boxWidth === box.width && size.boxHeight === box.height)) syncView();
+      else resized(box.width, box.height);
     });
     ro.observe(area);
+    const column = area.querySelector<HTMLElement>(".chat-messages");
+    if (column) ro.observe(column);
     // A canvas drag may resize this pane from its first frame on. Start
     // settling with it rather than one frame late; it ends at rest.
     const offCanvasMotion = onCanvasMotionChange(() => {
@@ -175,6 +215,7 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
     });
     return () => {
       offCanvasMotion();
+      offRowsInUse();
       area.removeAttribute(WIDTH_SETTLING_ATTR);
       area.removeEventListener("scroll", onScroll);
       ro.disconnect();
@@ -184,5 +225,5 @@ export function useMessageViewport(chatKey: string | null, rowCount: number, pai
       clearTimeout(widthSettle);
     };
   }, [chatKey, paintRows, areaRef]);
-  return {view, notifyMeasured};
+  return { view, measureGen, notifyMeasured };
 }

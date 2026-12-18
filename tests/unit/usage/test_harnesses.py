@@ -269,3 +269,35 @@ def test_a_session_moved_with_cd_is_the_folder_it_moved_to(homes):
     r = _report()
     s1 = next(s for s in r["sessions"] if s["id"] == "s1")
     assert s1["cwd"] == "/new/place"
+
+
+def test_the_first_scan_after_a_start_runs_in_a_process_of_its_own(homes, tmp_path, monkeypatch):
+    """Parsing months of session files in the Worker would take the interpreter from its requests."""
+    import time
+    claude, _ = homes
+    state = tmp_path / "profile"
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _write(claude / "projects" / "-work-app" / "s1.jsonl", [_assistant("m1", "r1")])
+    monkeypatch.setattr(oa, "scan", lambda: pytest.fail("scanned in this process"))
+
+    oa._warm()
+
+    assert time.time() - oa._last_scan < 60
+    index = [path for path in state.rglob("*.db") if path.name.startswith("harnesses")]
+    assert index and Store(index[0]).connection() is not None
+    monkeypatch.setattr(oa, "_store", Store(index[0]))
+    assert _agent(oa.report(since=0, until=time.time() + 10**10), "claude_code")["calls"] == 1
+
+
+def test_a_first_scan_that_fails_is_made_again_by_the_page(homes, monkeypatch):
+    class Failed:
+        pid, returncode = 0, 1
+
+        def wait(self):
+            return 1
+
+    monkeypatch.setattr(oa.subprocess, "Popen", lambda *_args, **_options: Failed())
+    monkeypatch.setattr(oa.os, "setpriority", lambda *_args: None, raising=False)
+    oa._warm()
+    assert oa._last_scan == 0.0 and oa.refresh() is True

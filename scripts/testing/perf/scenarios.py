@@ -14,6 +14,14 @@ Per scenario the page reports:
     forced_layouts     layouts run inside script (trace events), forced_styles likewise
     long_tasks         tasks over 50 ms
     dom_nodes          elements in the document after the step settles
+    transcript_nodes   the part of them in the open transcript (the flows about its length)
+    list_nodes         the part of them in the sidebar's conversation list (the flows about its length)
+    js_calls           function calls the page made (the flows about long lists): work that
+                       renders nothing and shows on no other count
+    transcript_added   elements put into it during the step; a text drawn again counts whole
+    restyled           elements whose style was worked out again, each time it was
+    render_passes      surfaces the compositor drew (the step that waits): one a frame, one
+                       more for every mask, blend and rounded clip around what moves
     wall_ms            from the action to the next painted frame after it is visible
 """
 from __future__ import annotations
@@ -40,6 +48,20 @@ SETTINGS_TABS = ["general", "permissions", "features", "appearance", "providers"
 PAGE_ROUTES = ["agents", "applications", "chats", "functions", "history", "mcp", "memory", "pending",
                "plugins", "programs", "projects", "scheduler", "skills", "tasks"]
 MEMORY_SWITCHES = 50
+# Turns that arrive in the open conversation, as a multiple of the scale's
+# own: at N the history window is already full, at 10N it turned over ten times.
+GROWTH = 5
+# Tool steps of the long reply, likewise.
+REPLY_STEPS = 2
+# Changes that reach a list of conversations while a scenario watches it.
+LIST_UPDATES = 40
+# Steps of a run that reach Activity while it shows, and the time between two.
+RUN_UPDATES = 10
+RUN_UPDATE_MS = 1200
+# Text frames of the long text, likewise.
+REPLY_DELTAS = 10
+# How long the step that waits for a reply's first word looks on.
+WAIT_MS = 2000
 JS_EVENTS = {"FunctionCall", "EvaluateScript", "TimerFire", "FireAnimationFrame", "EventDispatch",
              "FireIdleCallback", "v8.callFunction", "RunMicrotasks", "v8.evaluateModule"}
 
@@ -74,6 +96,12 @@ def declared() -> list[Scenario]:
     items.append(Scenario("back_to_chat", "settings"))
     items += [Scenario(f"route_{route}", "routes", (f"/{route}",)) for route in PAGE_ROUTES]
     items.append(Scenario("switch_chat_x50", "memory"))
+    items += [Scenario("new_turns_in_grown_chat", "growth"), Scenario("wait_in_grown_chat", "growth"),
+              Scenario("stream_in_grown_chat", "growth"), Scenario("read_back_in_grown_chat", "growth"),
+              Scenario("stream_in_long_reply", "reply"), Scenario("new_steps_in_long_reply", "reply"),
+              Scenario("finish_long_reply", "reply"),
+              Scenario("session_updates_by_date", "lists"), Scenario("session_updates_by_project", "lists"),
+              Scenario("run_updates_in_activity", "activity")]
     return items
 
 
@@ -116,10 +144,10 @@ class Page:
             self.page.wait_for_timeout(100)
 
     # -- tracing (forced layouts) -----------------------------------------
-    def trace_start(self) -> None:
+    def trace_start(self, categories: tuple[str, ...] = ()) -> None:
         self.trace = []
         self._trace_done = False
-        self.cdp.send("Tracing.start", {"traceConfig": {"includedCategories": ["devtools.timeline"],
+        self.cdp.send("Tracing.start", {"traceConfig": {"includedCategories": ["devtools.timeline", *categories],
                                                         "recordMode": "recordAsMuchAsPossible"},
                                         "transferMode": "ReportEvents"})
 
@@ -132,12 +160,13 @@ class Page:
 
     # -- one measured step ----------------------------------------------------
     def measure(self, name: str, action: Callable[[], None], ready: Callable[[], None],
-                load: bool = False) -> dict:
-        """``load``: the action opens a new document, measured from its navigation start."""
+                load: bool = False, trace: tuple[str, ...] = ()) -> dict:
+        """``load``: the action opens a new document, measured from its navigation start.
+        ``trace``: trace categories the step needs besides the timeline."""
         before = EMPTY if load else self.snapshot()
         keys_before = 0 if load else self.page.evaluate("() => (window.__opPerf.storageKeys || []).length")
         started = time.monotonic()
-        self.trace_start()
+        self.trace_start(trace)
         if not load:
             self.page.evaluate("() => { window.__opPerf.t0 = performance.now(); }")
         action()
@@ -345,7 +374,150 @@ def flow_memory(p: Page) -> None:
     record["heap_mb"] = round(usage["usedSize"] / 1_048_576, 1)
 
 
-FLOWS = {"chat": flow_chat, "settings": flow_settings, "routes": flow_routes, "memory": flow_memory}
+def open_latest(p: Page) -> None:
+    """The long conversation, open at its newest turn and at rest."""
+    p.page.goto(ORIGIN + "/chat")
+    p.wait_text(f"Question {p.world.turn_count(p.world.long_session) - 1}:")
+    p.started()
+    p.wait_idle_prefetch()
+    p.settle()
+
+
+def push_paced(p: Page, frames: list[dict], per_frame: int = 1) -> None:
+    for start in range(0, len(frames), per_frame):
+        p.backend.push(frames[start:start + per_frame])
+        p.frames(1)
+
+
+def measure_transcript(p: Page, name: str, action: Callable[[], None], ready: Callable[[], None],
+                       trace: tuple[str, ...] = ()) -> dict:
+    p.page.evaluate("""() => {
+      window.__opPerf.added = 0;
+      window.__opPerf.adding = new MutationObserver((changes) => {
+        for (const change of changes) for (const node of change.addedNodes) {
+          if (node.nodeType === 1) window.__opPerf.added += 1 + node.getElementsByTagName('*').length;
+        }
+      });
+      window.__opPerf.adding.observe(document.getElementById('chatMessages'), {childList: true, subtree: true});
+    }""")
+    record = p.measure(name, action, ready, trace=trace)
+    record["transcript_nodes"], record["transcript_added"] = p.page.evaluate("""() => {
+      window.__opPerf.adding.disconnect();
+      return [document.getElementById('chatMessages').getElementsByTagName('*').length, window.__opPerf.added];
+    }""")
+    record["restyled"] = sum(event.get("args", {}).get("elementCount", 0) for event in p.trace
+                             if event.get("name") == "UpdateLayoutTree")
+    return record
+
+
+def flow_growth(p: Page) -> None:
+    """A conversation left open while it grows: every turn arrives live."""
+    world, session = p.world, p.world.long_session
+    open_latest(p)
+    left = world.scale.turns * GROWTH
+    while left > 0:
+        push_paced(p, [world.arriving_turns(session, min(10, left))])
+        left -= 10
+    p.settle()
+
+    def newest() -> None:
+        p.wait_text(f"Question {world.turn_count(session) - 1}:")
+    measure_transcript(p, "new_turns_in_grown_chat",
+                       lambda: push_paced(p, [world.arriving_turns(session, 1) for _ in range(20)]), newest)
+    frames = world.stream_frames(session, 100)
+    push_paced(p, frames[:3])
+    p.settle()
+    # Only the mark of a reply at work moves: nothing arrives, nothing is done,
+    # and what the last step set moving in time (the scroll thumb fading) has
+    # ended. Animations bound to a scroll position stand still meanwhile.
+    p.page.wait_for_function("""() => document.getAnimations().every(a => a.playState !== "running"
+      || a.timeline !== document.timeline || a.effect?.getComputedTiming().iterations === Infinity)""")
+    waited = measure_transcript(p, "wait_in_grown_chat", lambda: p.page.wait_for_timeout(WAIT_MS), lambda: None,
+                                trace=("viz",))
+    waited["render_passes"] = sum(event.get("name") == "DirectRenderer::DrawRenderPass" for event in p.trace)
+    measure_transcript(p, "stream_in_grown_chat", lambda: push_paced(p, frames[3:-3]), lambda: None)
+    push_paced(p, frames[-3:])
+    p.settle()
+
+    def read_back() -> None:
+        for _ in range(8):
+            p.page.evaluate("() => { document.getElementById('chatArea').scrollTop -= 1500; }")
+            p.frames(3)
+    measure_transcript(p, "read_back_in_grown_chat", read_back, lambda: None)
+
+
+def count_calls(p: Page, name: str, action: Callable[[], None]) -> dict:
+    """Measure a step with every function call of the page counted. Start-up
+    work still running would be counted with it, so the page comes to rest first."""
+    def calls() -> int:
+        scripts = p.cdp.send("Profiler.takePreciseCoverage")["result"]
+        return sum(function["ranges"][0]["count"] for script in scripts
+                   if script["url"].startswith(ORIGIN) for function in script["functions"])
+
+    p.cdp.send("Profiler.enable")
+    p.cdp.send("Profiler.startPreciseCoverage", {"callCount": True, "detailed": False})
+    calls()
+    for _ in range(40):
+        p.page.wait_for_timeout(1000)
+        if calls() < 2000:
+            break
+    record = p.measure(name, action, lambda: None)
+    record["js_calls"] = calls()
+    p.cdp.send("Profiler.stopPreciseCoverage")
+    return record
+
+
+def flow_lists(p: Page) -> None:
+    """Conversations change one at a time while the sidebar lists all of them:
+    some gain a mark where they are, some gain activity and move to the top."""
+    for grouped, name in (("none", "session_updates_by_date"), ("project", "session_updates_by_project")):
+        p.page.goto(ORIGIN + "/chat")
+        p.page.evaluate("by => localStorage.setItem('recents_view', JSON.stringify({groupBy: by}))", grouped)
+        open_latest(p)
+        step = p.world.scale.conversations // LIST_UPDATES
+        frames = [p.world.session_update(index * step, moves=index % 2 == 1) for index in range(LIST_UPDATES)]
+        record = count_calls(p, name, lambda frames=frames: push_paced(p, frames))
+        record["list_nodes"] = p.page.evaluate("() => document.getElementById('convList').getElementsByTagName('*').length")
+
+
+def flow_activity(p: Page) -> None:
+    """The newest run of a conversation with many moves on while Activity shows."""
+    open_latest(p)
+    p.page.locator('#rightSidebar [role=button][data-view=running]').click()
+    p.wait_text("Run the tests")
+    p.wait_text(p.world.activity.newest_topic)
+    p.settle()
+
+    def moves() -> None:
+        for _ in range(RUN_UPDATES):
+            p.backend.push([p.world.activity.moved()])
+            p.page.wait_for_timeout(RUN_UPDATE_MS)
+
+    count_calls(p, "run_updates_in_activity", moves)
+
+
+def flow_reply(p: Page) -> None:
+    """One reply that has been running for a long time, and goes on."""
+    open_latest(p)
+    opening, frames = p.world.long_reply_frames(p.world.long_session, p.world.scale.turns * REPLY_STEPS, 100)
+    p.backend.push([opening])
+    p.wait_text("Work through every step.")
+    p.settle()
+    measure_transcript(p, "stream_in_long_reply", lambda: push_paced(p, frames), lambda: None)
+    steps, end = p.world.long_reply_end(p.world.long_session, opening, frames, 10)
+    measure_transcript(p, "new_steps_in_long_reply", lambda: push_paced(p, steps), lambda: None)
+    p.backend.push([end])
+    p.settle()
+    # A reply of one long text, whose end brings the whole text once more.
+    written = p.world.stream_frames(p.world.long_session, p.world.scale.turns * REPLY_DELTAS)
+    push_paced(p, written[:-3], 50)
+    p.settle()
+    measure_transcript(p, "finish_long_reply", lambda: push_paced(p, written[-3:]), lambda: None)
+
+
+FLOWS = {"chat": flow_chat, "settings": flow_settings, "routes": flow_routes, "memory": flow_memory,
+         "growth": flow_growth, "reply": flow_reply, "lists": flow_lists,
+         "activity": flow_activity}
 
 
 def run_flow(flow: str, scale: str, out: Path, headless: bool = True) -> dict:

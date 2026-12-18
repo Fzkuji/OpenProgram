@@ -4,9 +4,10 @@ Background warm-up (provider SDK imports, harness scans, update checks)
 used to begin a fixed 1.5 s after the Worker was ready, which is when a
 window is fetching its files, opening its socket and loading its first
 conversation: the warm-up's imports and scans took the interpreter from
-those requests. It now waits until a page has loaded its conversation
-list or a conversation, then a short settle, and starts anyway after
-``FALLBACK_SECONDS`` so a Worker nobody opens still warms.
+those requests. It waits until a page has loaded its conversation list or
+a conversation, then a short settle, and starts anyway after
+``FALLBACK_SECONDS`` so a Worker nobody opens still warms. The Worker's own
+loops wait the same way, for less time, and start before the warm-up.
 """
 from __future__ import annotations
 
@@ -17,8 +18,13 @@ import time
 ACTIONS = frozenset({"list_sessions", "load_session"})
 #: Warm-up starts this long after a Worker nobody has opened became ready.
 FALLBACK_SECONDS = 20.0
+#: The Worker's own loops, which deliver notices and watch files, start this
+#: long after a Worker nobody has opened became ready.
+UNOPENED_SECONDS = 3.0
 #: Left for the page's remaining first reads once its list has arrived.
 SETTLE_SECONDS = 2.0
+#: The same for warm-up: the Worker's own loops have made their first pass by then.
+WARM_SETTLE_SECONDS = 4.0
 
 _served = threading.Event()
 

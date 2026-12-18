@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 STALL_SECONDS = 1.0
 PING_SECONDS = 0.25
 _FRAMES = 12
-_THREADS = 8
+_PLACES = 40
 # Innermost calls of a thread that is waiting, not working.
 _IDLE_CALLS = frozenset({"wait", "_worker", "select", "get", "accept", "readinto", "recv"})
 
@@ -42,21 +42,25 @@ def busy_threads(loop_thread_id: int) -> str:
     """Where the other threads are, for a loop that waits without running.
 
     A loop thread that sits in its selector while its answer is late is
-    not the one working: another thread holds the interpreter. Each other
-    thread is named with its innermost call.
+    not the one working: another thread holds the interpreter. Each place a
+    thread is at is named once with its threads: which of them work and which
+    sleep in a call cannot be told apart, so none may be crowded out by a
+    pool of helpers asleep at the same line.
     """
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     me = threading.get_ident()
-    calls = []
+    places: dict[str, list[str]] = {}
     for thread_id, frame in sys._current_frames().items():
         if thread_id in (loop_thread_id, me):
             continue
         code = frame.f_code
         if code.co_name in _IDLE_CALLS:
             continue
-        calls.append(f"{names.get(thread_id, thread_id)} in "
-                     f"{code.co_filename.rsplit('/', 1)[-1]}:{frame.f_lineno} {code.co_name}")
-    return "; ".join(sorted(calls)[:_THREADS]) or "none"
+        place = f"{code.co_filename.rsplit('/', 1)[-1]}:{frame.f_lineno} {code.co_name}"
+        places.setdefault(place, []).append(str(names.get(thread_id, thread_id)))
+    calls = sorted(f"{min(there)}{f' and {len(there) - 1} more' if len(there) > 1 else ''} in {place}"
+                   for place, there in places.items())
+    return "; ".join(calls[:_PLACES]) or "none"
 
 
 class LoopStallWatch:

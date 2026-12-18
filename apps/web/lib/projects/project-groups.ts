@@ -28,55 +28,72 @@ export interface ProjectGroup<T extends ProjectGroupItem> {
   items: T[];
 }
 
+/** The project of each session the registry lists; the first one that
+ *  lists it owns it. Any other session is the default project's. */
+export function projectOwners(projects: readonly ProjectGroupSource[]): Map<string, string> {
+  const owners = new Map<string, string>();
+  for (const project of projects) {
+    for (const sessionId of project.session_ids || []) {
+      if (!owners.has(sessionId)) owners.set(sessionId, project.id);
+    }
+  }
+  return owners;
+}
+
+export interface ProjectOrder {
+  /** The manual order, project ids. */
+  order?: readonly string[];
+  sort?: ProjectSort;
+  pinned?: readonly string[];
+  includeHidden?: boolean;
+  /** When the project last had activity (epoch seconds; 0 = never). */
+  latest: (projectId: string) => number;
+}
+
+/** The registry's projects as a list shows them: pinned first, then by `sort`. */
+export function orderProjects<P extends ProjectGroupSource>(projects: readonly P[], o: ProjectOrder): P[] {
+  const pinned = new Set(o.pinned);
+  const order = o.order ?? [];
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return projects.filter(project => o.includeHidden || !project.hidden)
+    .sort((a, b) => {
+      const pinDelta = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
+      if (pinDelta) return pinDelta;
+      if (o.sort === "recency" || o.sort === "oldest") {
+        const delta = o.latest(b.id) - o.latest(a.id);
+        if (delta) return o.sort === "oldest" ? -delta : delta;
+      } else if (o.sort !== "name") {
+        const delta = (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length);
+        if (delta) return delta;
+      }
+      if (o.sort === "name") return a.name.localeCompare(b.name);
+      if (a.is_default !== b.is_default) return a.is_default ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+}
+
 /** Join visible sessions to registry projects and omit every empty group. */
 export function projectGroups<T extends ProjectGroupItem>(
   projects: readonly ProjectGroupSource[],
   items: readonly T[],
   order: readonly string[] = [],
-  options: { sort?: ProjectSort; pinned?: readonly string[]; includeEmpty?: boolean; includeHidden?: boolean; activityItems?: readonly T[] } = {},
+  options: { sort?: ProjectSort; pinned?: readonly string[]; includeEmpty?: boolean; includeHidden?: boolean } = {},
 ): ProjectGroup<T>[] {
-  const owner = new Map<string, string>();
-  for (const project of projects) {
-    for (const sessionId of project.session_ids || []) {
-      if (!owner.has(sessionId)) owner.set(sessionId, project.id);
-    }
-  }
-
+  const owner = projectOwners(projects);
   const defaultId = projects.find((project) => project.is_default)?.id ?? null;
   const byProject = new Map<string, T[]>();
-  for (const item of items) {
-    if (item.archived && !options.includeEmpty) continue;
-    const projectId = owner.get(item.id) ?? defaultId;
-    if (!projectId) continue;
-    const groupItems = byProject.get(projectId);
-    if (groupItems) groupItems.push(item);
-    else byProject.set(projectId, [item]);
-  }
-
   const activity = new Map<string, number>();
-  for (const item of options.activityItems ?? items) {
+  for (const item of items) {
     const projectId = owner.get(item.id) ?? defaultId;
     if (!projectId) continue;
     const timestamp = item.updated_at || item.created_at || 0;
     activity.set(projectId, Math.max(activity.get(projectId) ?? 0, Number.isFinite(timestamp) ? timestamp : 0));
+    if (item.archived && !options.includeEmpty) continue;
+    const groupItems = byProject.get(projectId);
+    if (groupItems) groupItems.push(item);
+    else byProject.set(projectId, [item]);
   }
-  const pinned = new Set(options.pinned);
-  const rank = new Map(order.map((id, index) => [id, index]));
-  return projects.filter(project => options.includeHidden || !project.hidden)
-    .sort((a, b) => {
-      const pinDelta = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
-      if (pinDelta) return pinDelta;
-      if (options.sort === "recency" || options.sort === "oldest") {
-        const delta = (activity.get(b.id) ?? 0) - (activity.get(a.id) ?? 0);
-        if (delta) return options.sort === "oldest" ? -delta : delta;
-      } else if (options.sort !== "name") {
-        const delta = (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length);
-        if (delta) return delta;
-      }
-      if (options.sort === "name") return a.name.localeCompare(b.name);
-      if (a.is_default !== b.is_default) return a.is_default ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    })
+  return orderProjects(projects, { ...options, order, latest: (id) => activity.get(id) ?? 0 })
     .map((project) => ({
       key: project.id,
       name: project.name,
@@ -94,11 +111,13 @@ export function moveProject(order: readonly string[], source: string, target: st
   return next;
 }
 
-/** Registry IDs keep filtering stable after renames; accept old name preferences. */
-export function filterProjectItems<T extends ProjectGroupItem & {project?: string}>(projects: readonly ProjectGroupSource[], items: readonly T[], selection: string): T[] {
-  const project = projects.find(p=>p.id===selection) ?? projects.find(p=>p.name===selection);
-  if (!project) return items.filter(item=>item.project===selection);
-  const owned = new Set(project.session_ids);
-  const claimed = new Set(projects.flatMap(p=>[...(p.session_ids ?? [])]));
-  return items.filter(item=>owned.has(item.id) || (project.is_default && !claimed.has(item.id)));
+/** Whether a session is in the project `selection` names. Registry ids keep
+ *  a filter stable after renames; an older preference holds the name. */
+export function inProject(
+  projects: readonly ProjectGroupSource[], owners: ReadonlyMap<string, string>, selection: string,
+): (item: { id: string; project?: string }) => boolean {
+  const project = projects.find(p => p.id === selection) ?? projects.find(p => p.name === selection);
+  if (!project) return item => item.project === selection;
+  const fallback = projects.find(p => p.is_default)?.id;
+  return item => (owners.get(item.id) ?? fallback) === project.id;
 }

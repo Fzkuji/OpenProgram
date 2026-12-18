@@ -1,5 +1,5 @@
 <title>启动延迟</title>
-<meta name="description" content="CLI、TUI 首帧和 Worker 启动后的第一轮各把时间花在哪里，从这些路径上去掉了什么，Worker 在后台预热什么。">
+<meta name="description" content="CLI、TUI 首帧和 Worker 启动后的第一轮各把时间花在哪里，从这些路径上去掉了什么，一个 Worker 怎样接替另一个，以及它在后台预热什么。">
 <h1>启动延迟</h1>
 
 <ol class="flow fig-narrow">
@@ -9,7 +9,7 @@
   <li class="via">Worker 启动后预热了 SDK 和轮次模块</li>
   <li class="flow-end"><strong>第一轮</strong><small>到达模型的速度和之后的轮次一样</small></li>
 </ol>
-<p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>。</p>
+<p class="note">代码：<code translate="no">interfaces/server/prewarm.py</code>；<code translate="no">operations/worker/runner.py</code> <code translate="no">_warm_providers</code>；<code translate="no">operations/worker/handover.py</code>；<code translate="no">interfaces/cli/commands/providers/parser.py</code>；<code translate="no">interfaces/cli/application.py</code> <code translate="no">_needs_first_run_setup</code>；<code translate="no">models/auth/store.py</code> <code translate="no">list_pools</code>；<code translate="no">programs/tools/web/pdf.py</code> <code translate="no">_tool_check_fn</code>。测试：<code translate="no">tests/component/core/test_startup_latency.py</code>、<code translate="no">tests/component/worker/test_worker_handover.py</code>。</p>
 
 <h2 id="measured">测了什么</h2>
 <p>隔离的试运行 Worker（<code translate="no">OPENPROGRAM_TRIAL=1</code>，独立数据目录和端口，试运行假模型），每轮重新启动，改动前后的代码树交替运行。测量期间机器负载一直在 50 到 115，单次结果相差可达一倍，表中是每个代码树 12 次 TUI 启动和 5 次 Worker 启动的中位数。</p>
@@ -25,6 +25,38 @@
 </tbody>
 </table>
 
+<h2 id="handover">替换运行中的 Worker</h2>
+<p>启动的大部分时间在导入。替换运行中的 Worker（更新、<code translate="no">openprogram restart</code>）时，下一个 Worker 在旧的仍在服务时就把导入做完（<code translate="no">operations/worker/handover.py</code>）。</p>
+<ol class="flow fig-narrow">
+  <li><strong>请求</strong><small><code translate="no">worker.handover</code> 写明运行中的 Worker</small></li>
+  <li class="via">它继续服务</li>
+  <li><strong>下一个 Worker 做准备</strong><small>发现锁在请求所写的 Worker 手里，导入，写 <code translate="no">worker.successor</code>，等待</small></li>
+  <li class="via">旧 Worker 停止，最后才释放锁</li>
+  <li class="flow-end"><strong>下一个 Worker 取得锁</strong><small>打开存储，对账，绑定端口，开始回答</small></li>
+</ol>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">每个配置一个 Worker</th><td>只由 <code translate="no">worker.lock</code> 决定。取得锁之前，接替者不打开存储、不读密钥、不启动线程、不绑定端口</td></tr>
+<tr><th scope="row">导入什么</th><td><code translate="no">prewarm.import_server</code> 遍历组成 Server 及其服务的各个包，新增路由不需要登记。分词器和第一轮要用的 macOS 框架也一并加载</td></tr>
+<tr><th scope="row">被中断的运行</th><td>取得锁之后收尾，范围是那一刻之前开始的全部运行（<code translate="no">lock.claimed_at</code>），而不是进程启动之前：接替者已经在运行时，旧 Worker 还在跑轮次</td></tr>
+<tr><th scope="row">一个请求</th><td>只写一个 Worker，有效十分钟。发现锁在别的 Worker 手里或没有请求的进程，像任何第二个 Worker 一样退出</td></tr>
+<tr><th scope="row">停止</th><td><code translate="no">worker stop</code> 先撤回请求，停止后的 Worker 不会有接替者跟上来</td></tr>
+<tr><th scope="row">接替者失败</th><td>这时什么都还没停。调用方停止 Worker，再启动下一个</td></tr>
+<tr><th scope="row">服务管理器</th><td>launchd 用<a href="../self-update.zh.html#launcher">第二个任务</a>运行接替者。systemd 单元和 Windows 计划任务各只运行一个进程，由管理器重启</td></tr>
+</tbody>
+</table>
+<p>端口不提前绑定。端口接受连接却没有健康回答时，App 会认为它可能被别的程序占用；连接被拒绝才是它会一直等过去的状态。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">测量，中位数</th><th scope="col">先停再启动</th><th scope="col">接替</th></tr></thead>
+<tbody>
+<tr><th scope="row">替换 Worker 时没有回答的时间，7 对</th><td>3.6 秒（3.1 到 5.7）</td><td>1.4 秒（0.8 到 1.8）</td></tr>
+<tr><th scope="row">新基础层上第一次启动，到第一个回答，5 次</th><td>10.3 秒</td><td>2.9 秒，库已由构建准备好</td></tr>
+<tr><th scope="row">之后 30 秒内最慢的一次打开对话</th><td>8.4 秒</td><td>0.2 秒</td></tr>
+</tbody>
+</table>
+<p class="note">状态目录含 500 个对话，没有频道、外部 Agent 和插件；Apple 芯片的 Mac，负载 12 到 22。新旧代码交替运行。空闲时的 0.8 秒里，旧 Worker 停止占 0.2 秒，读取每个对话的 Job 占 0.2 秒，注册路由占 0.3 秒。</p>
+
 <h2 id="prewarm">后台预热</h2>
 <p>Provider 初始化完成后，<code translate="no">_warm_providers</code> 在同一个后台线程里运行 <code translate="no">prewarm.run</code>。各步互不依赖；出错的一步被跳过，Worker 日志记一行每步用时。</p>
 <table class="stack fixed">
@@ -38,10 +70,14 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">选择</th></tr></thead>
 <tbody>
-<tr><th scope="row">何时开始</th><td>页面读到对话列表或一个对话、再过两秒后；没有人打开时，在 Worker 就绪二十秒后（<code translate="no">interfaces/server/server_runtime/first_page.py</code>）。按固定延时启动时，它会和首屏的请求抢解释器。更新检查和 harness 扫描同样等待</td></tr>
-<tr><th scope="row">内置 Agent</th><td>安装过它们的实例在端口绑定之后才同步，不放在绑定之前</td></tr>
+<tr><th scope="row">随第一个回答</th><td>打开的页面或另一台设备需要的：收尾被中断的运行、函数列表、mesh、局域网和 WSL 监听、到其他机器的连接</td></tr>
+<tr><th scope="row">首个页面之后两秒</th><td>Worker 自己的循环，一个接一个：通知、项目发现、跟踪其他 Agent 的对话、搜索索引、内置 Agent 更新。没有人打开时为三秒。和第一个回答同时启动时，它们让回答晚 0.2 到 0.7 秒</td></tr>
+<tr><th scope="row">首个页面之后四秒</th><td>上面的预热、更新检查和 harness 扫描。没有人打开时为二十秒。这些时间在 <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
 <tr><th scope="row">线程切换间隔</th><td>Worker 里为 0.5 ms。唯一的事件循环线程每次醒来都要在每个忙线程后面等大约一个间隔：八个忙线程时 Python 默认的 5 ms 下中位数 68 ms，0.5 ms 下 8 ms</td></tr>
-<tr><th scope="row">库的字节码</th><td>产品运行时只带 Python 源码，并且用 <code translate="no">-B</code> 运行，所以每次启动都把标准库和各个 SDK 重新编译一遍，端口绑定之前约一秒。预热之后，Worker 在单独的低优先级进程里把基础层的库编译一次，每个基础层一次（<code translate="no">operations/worker/bytecode_cache.py</code>），macOS、Windows、Linux 相同。下载包里不带字节码；已封存的 <code translate="no">openprogram</code> 包保持构建时的样子</td></tr>
+<tr><th scope="row">新基础层的库：编译</th><td>产品运行时只带 Python 源码，并且用 <code translate="no">-B</code> 运行，所以每次启动都要把标准库和各个 SDK 重新编译一遍。现在每个基础层只编译一次。下载包里不带字节码；已封存的 <code translate="no">openprogram</code> 包保持构建时的样子</td></tr>
+<tr><th scope="row">新基础层的库：首次加载</th><td>操作系统在任何进程第一次加载某个原生库时检查它：在 macOS 上，一个新基础层的框架和 SDK 合计超过十秒，期间一直占着解释器。由另一个进程把它们全部加载一次</td></tr>
+<tr><th scope="row">谁来做这两件事</th><td><code translate="no">operations/worker/library_readiness.py</code>，在单独的低优先级进程里，记录放在基础层中：在本机<a href="../self-update.zh.html#build">构建</a>版本时；如果没有构建准备过这个基础层，例如首次安装，就由 Worker 在首个页面之后做</td></tr>
+<tr><th scope="row">Harness 扫描</th><td>对其他 Agent 会话文件的第一次扫描在自己的低优先级进程里运行（<code translate="no">python -m openprogram.models.usage.harnesses</code>）；之后只读有变化的部分，在 Worker 里运行</td></tr>
 </tbody>
 </table>
 <p>PDF 工具的可用性检查改用 <code translate="no">importlib.util.find_spec</code>，不再导入 pypdf，列出工具时完全不加载它。</p>
@@ -57,4 +93,5 @@
 </table>
 
 <h2 id="status">实现状态</h2>
+<p>第二个 launchd 任务只用 <code translate="no">launchctl</code> 的替身测试过，两个真实任务之间的接替还没有观察到。读取每个对话的 Job 的时间随对话数量增长。没有 Worker 在运行时的启动和以前一样久。</p>
 <p>未改动：开发检出里 Worker 启动时还会运行 <code translate="no">git rev-parse</code> 取版本，并扫描文档目录找最新文件；安装后的运行时两者都不做。TUI 内 Node 和 Ink 的启动没有做剖析。</p>

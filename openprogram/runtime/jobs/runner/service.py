@@ -318,12 +318,10 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         return shared._store_load(sid, job_id)
 
 
-    def get_job_resource_view(self, job_id: str, *, job: shared.Optional[shared.Job] = None, jobs_in=None):
+    def get_job_resource_view(self, job_id: str, *, job: shared.Optional[shared.Job] = None):
         """Return the canonical resource DTO for one persisted Job.
 
-        A caller that already read the Job (``job``) and lists sessions
-        through one ``store.session_jobs_reader`` (``jobs_in``) spares the
-        view its own reads of the session's Jobs.
+        A caller that already read the Job gives it (``job``).
         """
         if job is None:
             job = self.get_job(job_id)
@@ -337,7 +335,6 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             resolved=self._governor._limit_resolver(
                 job.parent_session_id, job,
             ),
-            jobs_in=jobs_in,
         )
         execution = self._execution_store.get_execution(job_id)
         if execution is None:

@@ -7,7 +7,7 @@ Nothing is written to the agents' files or configuration; a session's files
 move only when the person moves it to OpenProgram's trash (``manage``).
 
   refresh()          scan what changed since the last scan (≤ one at a time)
-  start_warm_scan()  first scan in a background thread at Worker start
+  start_warm_scan()  first scan in a background process at Worker start
   report(...)        totals, models, clients, days, sessions, quota, trash
   manage             sessions moved to OpenProgram's trash, restored, erased
 
@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from types import ModuleType
@@ -44,7 +46,7 @@ def store() -> Store:
     return _store
 
 
-def scan(yield_s: float = 0.0) -> None:
+def scan() -> None:
     """Read every file that changed since the last scan."""
     global _last_scan
     with _scan_lock:
@@ -53,7 +55,7 @@ def scan(yield_s: float = 0.0) -> None:
         with st.connection() as conn:
             for reader in READERS:
                 try:
-                    _scan_reader(st, conn, reader, began, yield_s=yield_s)
+                    _scan_reader(st, conn, reader, began)
                 except Exception:
                     _log.warning("reading %s sessions failed", reader.LABEL, exc_info=True)
             st.prune(conn, began)
@@ -64,7 +66,7 @@ def scan(yield_s: float = 0.0) -> None:
             _log.info("third-party harness scan took %.1f s", took)
 
 
-def _scan_reader(st: Store, conn, reader: ModuleType, now: float, *, yield_s: float = 0.0) -> None:
+def _scan_reader(st: Store, conn, reader: ModuleType, now: float) -> None:
     """Each changed file's new lines into the index. A reader with its own ``read`` (one
     whose file is rewritten, or counts what other files say: Antigravity's) decides what
     changed and hands its lines whole."""
@@ -74,9 +76,7 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float, *, yield_s: fl
     for home in reader.homes():
         # Oldest file first: a call copied into a resumed or forked session
         # keeps the session it was first made in.
-        for file_idx, (path, main) in enumerate(sorted(reader.files(home), key=lambda f: (_born(f[0]), f[0])), 1):
-            if yield_s > 0 and (file_idx & 63) == 0:
-                time.sleep(0)
+        for path, main in sorted(reader.files(home), key=lambda f: (_born(f[0]), f[0])):
             known = marks.get(path)
             prev, state = known if known else (None, {})
             if prev is None:
@@ -95,8 +95,6 @@ def _scan_reader(st: Store, conn, reader: ModuleType, now: float, *, yield_s: fl
             batch = Batch(agent=reader.AGENT)
             reader.parse(path, read.lines, state, batch, main)
             st.apply(conn, batch, path, read.mark, state)
-            if yield_s > 0:
-                time.sleep(yield_s)
         names = getattr(reader, "titles", None)
         if names is not None:
             _apply_titles(st, conn, reader, home)
@@ -150,13 +148,27 @@ def start_warm_scan() -> None:
 
 
 def _warm() -> None:
-    try:
-        time.sleep(5.0)
-        if time.time() - _last_scan < FRESH_S:
+    """Scan in a process of its own: reading months of session files is seconds of parsing,
+    which in the Worker would take the interpreter from whoever is using it."""
+    global _last_scan
+    isolated = ["-I"] if sys.flags.isolated else []
+    with _scan_lock:  # the page shows the last index meanwhile (``refresh``)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, *isolated, "-B", "-m", "openprogram.models.usage.harnesses"],
+                stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            _log.warning("third-party harness scan did not start", exc_info=True)
             return
-        scan(yield_s=0.005)
-    except Exception:
-        _log.warning("third-party harness scan failed", exc_info=True)
+        if os.name == "posix":
+            try:
+                os.setpriority(os.PRIO_PROCESS, process.pid, 10)
+            except OSError:
+                pass  # it ended already
+        if process.wait() == 0:
+            _last_scan = time.time()
+        else:
+            _log.warning("third-party harness scan failed (exit %s)", process.returncode)
 
 
 def enabled() -> bool:

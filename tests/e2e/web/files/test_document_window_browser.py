@@ -58,7 +58,7 @@ def browser_page(bundles):
                     state["revision"] = hashlib.sha256(raw).hexdigest()
                     request.fulfill(json={"ok": True, "status": "committed", "revision": state["revision"]})
             elif path == "/api/documents/stat":
-                request.fulfill(json={"version": state["revision"]})
+                request.fulfill(json={"version": state["revision"], "watch": "p:notes"})
             elif path == "/api/documents/history":
                 request.fulfill(json={"entries": state.get("history_entries", [{"version_id": "version1", "actor": "user"}]), "next_cursor": None, "model_index": state.get("model_index", {"state":"complete"})})
             elif path == "/api/documents/history/content":
@@ -71,6 +71,14 @@ def browser_page(bundles):
             yield page, state, errors
         finally:
             browser.close()
+
+
+def _wait_until(page, condition, timeout=5000):
+    waited = 0
+    while not condition():
+        assert waited < timeout, "the condition did not come true"
+        page.wait_for_timeout(50)
+        waited += 50
 
 
 def test_document_window_preview_edit_autosave_history(browser_page):
@@ -402,34 +410,30 @@ def test_raster_cancelled_partial_draw_closes_without_pixels_or_undo(browser_pag
     page.get_by_role("button", name="Edit", exact=True).click()
     host = page.locator('[data-raster-editor]')
     expect(host).to_be_visible(timeout=15000)
-    baseline = page.evaluate("""async bytes => {
-        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
-        const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-        const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); image.close();
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    # What the editor shows, every layer of it.
+    shown = """host => {
+        const layers = [...host.querySelectorAll('canvas')];
+        const canvas = document.createElement('canvas'); canvas.width = layers[0].width; canvas.height = layers[0].height;
+        const context = canvas.getContext('2d');
+        for (const layer of layers) context.drawImage(layer, 0, 0, canvas.width, canvas.height);
         let hash = 2166136261;
-        for (const value of pixels) { hash ^= value; hash = Math.imul(hash, 16777619); }
-        return { width: canvas.width, height: canvas.height, hash: hash >>> 0 };
-    }""", list(original))
+        for (const value of context.getImageData(0, 0, canvas.width, canvas.height).data) { hash ^= value; hash = Math.imul(hash, 16777619); }
+        return hash >>> 0;
+    }"""
+    baseline = host.evaluate(shown)
     page.get_by_role("button", name="Draw", exact=True).click()
     overlay = host.locator('canvas[aria-hidden="true"]').last
     box = overlay.bounding_box()
     page.mouse.move(box["x"] + 10, box["y"] + 10)
     page.mouse.down()
     page.mouse.move(box["x"] + 110, box["y"] + 10, steps=6)
+    assert host.evaluate(shown) != baseline
     overlay.dispatch_event("pointercancel", {"pointerId": 1, "bubbles": True})
+    _wait_until(page, lambda: host.evaluate(shown) == baseline)
     page.get_by_role("button", name="Close file", exact=True).click()
     expect(page.get_by_text("File closed", exact=True)).to_be_visible()
-    assert state["writes"]
-    assert page.evaluate("""async bytes => {
-        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
-        const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-        const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); image.close();
-        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-        let hash = 2166136261;
-        for (const value of pixels) { hash ^= value; hash = Math.imul(hash, 16777619); }
-        return { width: canvas.width, height: canvas.height, hash: hash >>> 0 };
-    }""", list(state["writes"][-1])) == baseline
+    # Nothing changed, so closing leaves the file as it is.
+    assert state["writes"] == [] and state["body"] == original
     page.reload()
     page.get_by_role("button", name="Edit", exact=True).click()
     expect(page.locator('[data-raster-editor]')).to_be_visible(timeout=15000)
@@ -633,9 +637,14 @@ def test_changed_file_banner_and_refresh_keep_unsaved_edits(browser_page):
     page, state, errors = browser_page
     page.goto("https://document.test/")
     expect(page.get_by_text("old", exact=True)).to_be_visible()
+    # The window asked the Worker to follow the file and looked once more.
+    _wait_until(page, lambda: state["requests"].count("/api/documents/stat") == 2)
     state["body"] = b"external"
     state["revision"] = hashlib.sha256(state["body"]).hexdigest()
-    expect(page.get_by_text("File changed. Refresh to load the latest version.", exact=True)).to_be_visible(timeout=10000)
+    page.evaluate("dispatchChanged('documents', ['another-file'])")
+    page.evaluate("dispatchChanged('documents', ['p:notes'])")
+    expect(page.get_by_text("File changed. Refresh to load the latest version.", exact=True)).to_be_visible()
+    assert state["requests"].count("/api/documents/stat") == 3, "only this file's change is looked at"
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.get_by_text("external", exact=True)).to_be_visible()
     expect(page.get_by_text("File changed. Refresh to load the latest version.", exact=True)).to_have_count(0)
@@ -656,7 +665,7 @@ def test_svg_preview_interactive_edit_and_source_sync(browser_page):
     state["revision"] = hashlib.sha256(state["body"]).hexdigest()
     page.goto("https://document.test/?file=diagram.svg")
     expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
-    expect(page.get_by_role("button", name="Interactive sandbox", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Run its scripts", exact=True)).to_be_visible()
     page.get_by_role("button", name="Edit", exact=True).click()
     host = page.locator('[data-svg-editor="true"]')
     expect(host).to_be_visible(timeout=15000)

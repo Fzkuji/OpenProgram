@@ -17,7 +17,8 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,33 @@ def read_book(session_dir: Path) -> TopicBook:
     assigned = raw.get("messages")
     messages = {key: value for key, value in assigned.items() if value in known} if isinstance(assigned, Mapping) else {}
     return TopicBook(topics, messages)
+
+
+#: Conversations whose topics are kept as read.
+_BOOKS_KEPT = 64
+_books: "OrderedDict[Path, tuple[tuple[int, int, int], TopicBook]]" = OrderedDict()
+
+
+def _book_as_stored(session_dir: Path) -> TopicBook:
+    """The topics for a reader that changes none of them, read once per write
+    of the file: a chart asks for them on every event."""
+    path = session_dir / TOPICS_FILE
+    try:
+        info = path.stat()
+    except OSError:
+        return TopicBook()
+    stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+    with _lock:
+        kept = _books.get(path)
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+    book = read_book(session_dir)
+    with _lock:
+        _books[path] = stamp, book
+        _books.move_to_end(path)
+        while len(_books) > _BOOKS_KEPT:
+            _books.popitem(last=False)
+    return book
 
 
 def _write_book(session_dir: Path, book: TopicBook) -> None:
@@ -246,18 +274,19 @@ def sort_after_turn(session_id: str) -> None:
             _start(session_id)
 
 
-def annotate_runs(session_id: str, session_dir: Path, runs: Sequence[dict[str, Any]], asks: Sequence[Ask]) -> bool:
-    """Write each run's topic on it; True while sorting is under way.
+def annotate_runs(session_id: str, session_dir: Path, runs: Sequence[dict[str, Any]], asks: Iterable[str]) -> bool:
+    """Write each run's topic on it; True while sorting is under way. ``asks``:
+    the messages of the branch that need a topic.
 
     Opening an older conversation's chart is what starts its one backfill.
     """
-    book = read_book(session_dir)
+    book = _book_as_stored(session_dir)
     titles = {topic["id"]: (topic["title"], order) for order, topic in enumerate(book.topics)}
     for run in runs:
         topic_id = book.messages.get(run.get("user_message_id") or "")
         title, order = titles.get(topic_id, (None, None))
         run.update(topic_id=topic_id, topic_title=title, topic_order=order)
-    missing = any(ask.message_id not in book.messages for ask in asks)
+    missing = not book.messages.keys() >= set(asks)
     with _lock:
         if session_id in _running:
             return True

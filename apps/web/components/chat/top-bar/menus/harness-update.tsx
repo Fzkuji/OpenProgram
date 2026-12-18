@@ -14,7 +14,8 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/tooltip";
-import { MenuRow } from "@/components/ui/menu/menu-parts";
+import { MenuIcon, MenuRow } from "@/components/ui/menu/menu-parts";
+import { Turning } from "@/components/ui/spinner";
 import { MENU_ITEM_STATES, itemCls } from "@/components/ui/menu/menu-styles";
 import { useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
@@ -79,8 +80,7 @@ export function HarnessUpdateRows({ harness }: { harness: Harness }) {
           className={cn(itemCls(false), MENU_ITEM_STATES)}
         >
           <MenuRow
-            glyph="refresh"
-            iconClassName={running ? "animate-spin" : undefined}
+            icon={<Turning active={running}><MenuIcon glyph="refresh" /></Turning>}
             label={text(`Update ${harness.label}`, `更新 ${harness.label}`)}
             trail={versions}
           />

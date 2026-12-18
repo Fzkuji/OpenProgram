@@ -197,7 +197,8 @@
 </tbody>
 </table>
 
-<p class="note">A program's own process writes <code translate="no">session-resources.changed</code> beside the database, and the Worker watches that file rather than the database, which it writes all the time itself. The Worker writes <code translate="no">processes.db</code> only when it delivers a notice or a supervisor ends, so that file is watched directly.</p>
+<p class="note">A program's own process writes <code translate="no">session-resources.changed</code> beside the database, and the Worker watches that file rather than the database, which it writes all the time itself. The Worker writes <code translate="no">processes.db</code> only when it delivers a notice or a supervisor ends. It is watched directly.</p>
+<p class="note">A database is watched with <code translate="no">watch_database</code>. Reading a database nobody else has open makes its <code translate="no">-wal</code> and takes it away again, so an event signals only when the size or time of the database, or of a <code translate="no">-wal</code> that holds something, moved. A loop that reads on every event does not wake itself.</p>
 
 <h2 id="kept">Timers that stay</h2>
 

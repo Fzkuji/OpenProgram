@@ -349,6 +349,9 @@ def test_every_frontend_page_is_public_before_cookie_bootstrap():
     state = _state()
     with TestClient(_app(state), base_url=LOCAL_ORIGIN) as client:
         assert client.get("/agents").status_code == 404
+        assert client.get("/s/local_1234").status_code == 404
+        for guarded in (client.get("/s/local_1234/files"), client.post("/s/local_1234")):
+            assert guarded.status_code == 401
 
 
 def test_static_docs_are_public_but_keep_host_and_method_guards():

@@ -25,7 +25,7 @@ import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sourc
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
 import { summarizeToolGroup, type ToolGroupSummary } from "./tool-group-summary";
-import { useChosenOpen } from "./step-expansion";
+import { useChosenOpen, useOpenText } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { isAgentRunning, isStopped } from "@/lib/chat/transcript/row-status";
@@ -35,6 +35,7 @@ import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
 import type { TNode } from "./tree-types";
 import { useTranslation } from "@/lib/i18n";
+import { useMachineNames } from "@/lib/machines/store";
 import {
   useExecutionStreamStore,
   streamPreviewForNode,
@@ -49,7 +50,9 @@ import { SubAgentTranscript, subAgentKey } from "../cards/sub-agent-transcript";
 import { LlmNodeContent } from "./llm-node-content";
 import { ThinkingTranslateBar, useThinkingTranslation } from "./thinking-translate";
 import { ShimmerText } from "./shimmer-text";
-import { renderMarkdown, useMarkdownReady } from "../bubbles/markdown";
+import { StepOrbit } from "./step-orbit";
+import { useMarkdownReady } from "../bubbles/markdown";
+import { MarkdownText } from "../bubbles/markdown-text";
 import { MessageTimestamp } from "../bubbles/message-actions";
 import { CodeRainIcon, CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
 
@@ -201,8 +204,9 @@ function firstLine(s: string): string {
 }
 
 function lastLine(s: string): string {
-  const lines = (s || "").trim().split("\n").filter((l) => l.trim());
-  return lines[lines.length - 1] || "";
+  // From the end: a thought being written asks again with every word.
+  const t = (s || "").trimEnd();
+  return t.slice(t.lastIndexOf("\n") + 1);
 }
 
 /** note 是纯文本一行，markdown 标记（**、`）原样露出来很难看——摘掉。 */
@@ -362,6 +366,7 @@ export function StepRow({
           }
           aria-hidden="true"
         >
+          {running ? <StepOrbit /> : null}
           {error && !running ? (
             <SolarIcon name="danger-triangle" size={20} motionPreset="none" />
           ) : codeRain ? (
@@ -369,7 +374,6 @@ export function StepRow({
           ) : (
             <SolarIcon name={glyphName} size={20} motionPreset="none" />
           )}
-          {running ? <span className="tl-step-orbit" /> : null}
         </span>
         <span
           className={"tl-step-title" + (error ? " is-error" : "")
@@ -419,10 +423,7 @@ const ThinkingBody = memo(function ThinkingBody({ text, running }: { text: strin
   return (
     <div>
       <ThinkingTranslateBar {...tr} />
-      <div
-        className="chat-text"
-        dangerouslySetInnerHTML={{ __html: renderMarkdown(tr.displayText) }}
-      />
+      <MarkdownText className="chat-text" text={tr.displayText} streaming={running && tr.displayText === text} />
     </div>
   );
 });
@@ -441,13 +442,16 @@ export function RestartStep() {
   );
 }
 
-export const ThinkingStep = memo(function ThinkingStep({ text: thinkingText, running, expansionId }: {
+export const ThinkingStep = memo(function ThinkingStep({ text: written, openAt = -1, running, expansionId }: {
   text: string;
+  /** The block's place in its row while it is being written (useOpenText). */
+  openAt?: number;
   running?: boolean;
   expansionId?: string;
 }) {
   useMarkdownReady();
   const { text } = useTranslation();
+  const thinkingText = useOpenText(written, openAt);
   if (!thinkingText) return null;
   const line = running ? lastLine(thinkingText) : firstLine(thinkingText);
   return (
@@ -508,7 +512,7 @@ function rememberFullOutput(key: string, output: string): void {
 
 /** 普通函数调用步骤：点行 → 右栏详情；有子调用时图标外圈表示可展开。
  *  running：流式中结果还没回来的调用——图标位换呼吸点。 */
-export function FunctionStep({
+export const FunctionStep = memo(function FunctionStep({
   block,
   tree,
   running,
@@ -529,6 +533,7 @@ export function FunctionStep({
   const [fullResult, setFullResult] = useState<string | undefined>(() => (fullKey ? fullOutputs.get(fullKey) : undefined));
   const [loadingFull, setLoadingFull] = useState(false);
   const { text } = useTranslation();
+  useMachineNames();
   const isError = !!block.is_error;
   const outcome = toolOutcome(block, turnStatus, running);
   const cancelled = outcome === "cancelled";
@@ -636,7 +641,7 @@ export function FunctionStep({
         : undefined}
     />
   );
-}
+});
 
 /** A web search the model's provider ran itself: "Searched the web: <query>",
  *  running while the provider searches, then its sources as links in the

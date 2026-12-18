@@ -269,8 +269,8 @@
     pointer-events: none;
     transition: opacity 200ms ease-out;
   }
-  html:not([data-sidebar-closed]) .app:has(#sidebar:not(.collapsed)) .phone-scrim,
-  .app:has(.right-sidebar:not(.collapsed)) .phone-scrim,
+  html:not([data-sidebar-closed]) #sidebar:not(.collapsed) ~ .phone-scrim,
+  .phone-scrim[data-right-open],
   .phone-scrim[data-dragging] {
     opacity: 1;
     pointer-events: auto;

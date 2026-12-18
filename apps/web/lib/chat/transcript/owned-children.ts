@@ -47,7 +47,7 @@ export function blockIds(blocks: readonly AssistantBlock[]): string[] {
   return blocks.map((block) => {
     // The server names its blocks; a live block keeps that name when the read arrives.
     if (block.id && !given.has(block.id)) {
-      const counted = countGivenId(block.id, block.type, runs, seen);
+      const counted = countGivenId(block, runs, seen);
       inRun = block.type === "text" || block.type === "thinking" ? counted : null;
       return named(block.id);
     }
@@ -72,18 +72,34 @@ export function blockIds(blocks: readonly AssistantBlock[]): string[] {
   });
 }
 
+/** What an id the server gave says, read once per block: a reply's every
+ *  block is named again at each new one. */
+const givenIds = new WeakMap<AssistantBlock, { id: string; base: string; count: number; run: { n: number; part: number } | null }>();
+
+function readGivenId(block: AssistantBlock) {
+  const id = block.id!;
+  let read = givenIds.get(block);
+  if (read?.id !== id) {
+    const repeat = /^(.*)#(\d+)$/.exec(id);
+    const run = /^([a-z]+):(\d+)(?:\.(\d+))?$/.exec(id);
+    read = {
+      id, base: repeat?.[1] ?? id, count: Number(repeat?.[2] ?? 0) + 1,
+      run: run && run[1] === block.type ? { n: Number(run[2]), part: Number(run[3] ?? 0) } : null,
+    };
+    givenIds.set(block, read);
+  }
+  return read;
+}
+
 /** Advance the counters past an id the server gave, and say which run it is in. */
 function countGivenId(
-  id: string, type: string, runs: Map<string, number>, seen: Map<string, number>,
+  block: AssistantBlock, runs: Map<string, number>, seen: Map<string, number>,
 ): { type: string; id: string; parts: number } | null {
-  const repeat = /^(.*)#(\d+)$/.exec(id);
-  const base = repeat?.[1] ?? id;
-  seen.set(base, Math.max(seen.get(base) ?? 0, Number(repeat?.[2] ?? 0) + 1));
-  const run = /^([a-z]+):(\d+)(?:\.(\d+))?$/.exec(id);
-  if (!run || run[1] !== type) return null;
-  const n = Number(run[2]);
-  runs.set(type, Math.max(runs.get(type) ?? 0, n + 1));
-  return { type, id: `${type}:${n}`, parts: Number(run[3] ?? 0) };
+  const { type } = block, { base, count, run } = readGivenId(block);
+  seen.set(base, Math.max(seen.get(base) ?? 0, count));
+  if (!run) return null;
+  runs.set(type, Math.max(runs.get(type) ?? 0, run.n + 1));
+  return { type, id: `${type}:${run.n}`, parts: run.part };
 }
 
 function unique(id: string, seen: Map<string, number>): string {

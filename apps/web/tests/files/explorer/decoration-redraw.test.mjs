@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDecorationRedraw, isRendered } from '../../../components/files/explorer/decoration-redraw.ts';
+import { createDecorationRedraw, showsBox } from '../../../components/files/explorer/decoration-redraw.ts';
 
 function harness(visible = true) {
   const frames = new Map();
@@ -68,9 +68,9 @@ test('cancel drops the pending draw; later requests still draw', () => {
   assert.equal(state.draws, 1);
 });
 
-test('isRendered is false when detached or without a box', () => {
-  assert.equal(isRendered(null), false);
-  assert.equal(isRendered({ isConnected: false, getClientRects: () => [{}] }), false);
-  assert.equal(isRendered({ isConnected: true, getClientRects: () => [] }), false);
-  assert.equal(isRendered({ isConnected: true, getClientRects: () => [{}] }), true);
+test('a box an observer reports empty is not shown', () => {
+  assert.equal(showsBox(undefined), false);
+  assert.equal(showsBox({ width: 0, height: 0 }), false);
+  assert.equal(showsBox({ width: 0, height: 12 }), true);
+  assert.equal(showsBox({ width: 240, height: 400 }), true);
 });

@@ -70,7 +70,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">useChatAreaStick</code></th><td>唯一的跟随写入方：主会话和并排会话的定位、发送、跳到最新、贴底状态、每个视口待完成的最新页加载</td></tr>
 <tr><th scope="row"><code translate="no">chat-scroll.ts</code></th><td>几何计算、跟随和按钮的判定（<code translate="no">followAfterScroll</code>、<code translate="no">followAfterGrowth</code>、<code translate="no">jumpVisible</code>）、take-latest 标记、跳转动画</td></tr>
-<tr><th scope="row"><code translate="no">history-viewport.ts</code></th><td>历史窗口替换时恢复锚点；唯一的另一个滚动写入方，不是跟随策略</td></tr>
+<tr><th scope="row"><code translate="no">history-viewport.ts</code></th><td>历史窗口替换时恢复锚点，以及视野上方的行自己变高变矮时稳住视野；不是跟随策略</td></tr>
+<tr><th scope="row"><code translate="no">KeepPlace</code></th><td>行被画出或收起时，让读者正在看的那一行不动</td></tr>
 <tr><th scope="row"><code translate="no">useHistoryWindow</code>、<code translate="no">history-autoload.ts</code></th><td>有界分页和预取。它只写一次滚动：正在显示的会话被重新读取后，把在历史里的读者放回原来那一行</td></tr>
 <tr><th scope="row"><code translate="no">loadSessionHistoryWindow</code></th><td>发布消息行和窗口元数据；不定位到最新</td></tr>
 <tr><th scope="row">WebSocket 处理函数</th><td>不滚动，也不写标记</td></tr>
@@ -178,6 +179,7 @@
 <li>较旧、较新和定位窗口替换：每个已注册区域在更新前捕获自己的锚点、顶部和高度，<code translate="no">flushSync</code> 后仅在仍为同一会话和 <code translate="no">chatKey</code> 注册时恢复。行高缓存用该区域自己的 key。</li>
 <li>失去注册的区域不恢复。未注册的 <code translate="no">#chatArea</code> 回退只在捕获时没有任何注册、且节点仍是活的主滚动区时适用；仅仍在文档中不够。</li>
 <li>持有跟随锁的视口跳过恢复。</li>
+<li>对话开着时到达的回合走同一条路径离开窗口（<a href="../transcript-model/reads.zh.html#window-limit">窗口的上限</a>），锚点也相同：跟随的视野留在末尾，读历史的视野留在原来那一行。</li>
 <li>主会话和并排会话共用行：未发起请求的窗格保持自己的锚点。锚点被淘汰时，保持到留存一端的距离。结果为负（过期快照续成最新页）时显示新窗口的末端，而不是顶部。</li>
 </ul>
 <h3 id="history-prefetch">预取</h3>
@@ -199,7 +201,10 @@
 <tbody>
 <tr><th scope="row">最新页加载失败或已过期</th><td>脱离，跳转按钮可见，不动旧页；失败时结算标记</td></tr>
 <tr><th scope="row">存储写入失败</th><td>吞掉</td></tr>
-<tr><th scope="row">虚拟化</th><td>回收保留已测量的占位，使 <code translate="no">scrollHeight</code> 准确；回收后贴底。不用虚拟列表库</td></tr>
+<tr><th scope="row">虚拟化</th><td>视野外的行是一个空盒子，高度取测得的值，从没画过的取 200 px，所以 <code translate="no">scrollHeight</code> 准确，没看过的行也不会被画出来。回收后贴底。不用虚拟列表库</td></tr>
+<tr><th scope="row">画哪些行</th><td>视野记成一个位置（哪一行、行内多深），而不是像素偏移，所以上方新测得的高度不会挪动它。画出的是：视野内和附近的行、最后一行、运行中的行、正在查找或跳转的消息，以及正在使用的行：选中的文字、有焦点的控件、未完成的编辑、消息里的播放器或网页，和最近操作过的 20 行（<code translate="no">rows-in-use.ts</code>）</td></tr>
+<tr><th scope="row">第一次画出的行</th><td>它的高度和估算值不同。<code translate="no">KeepPlace</code> 在提交前记下视野里的第一行，提交后放回原处，所有行只做一次；停在末尾的视野仍在末尾</td></tr>
+<tr><th scope="row">远距离跳转</th><td>视野内的行立刻画出，周围更宽的余量在那一帧之后用过渡补上</td></tr>
 <tr><th scope="row">宽度变化</th><td>已测高度保留为估计值，整个列表不重渲染。变化期间区域带 <code translate="no">data-width-settling</code>，屏外行用 <code translate="no">content-visibility: auto</code>。静止 120 ms 后第一条可见行保持位置，贴底时除外</td></tr>
 <tr><th scope="row">KaTeX</th><td>在被观察的列上 <code translate="no">typesetMath</code>，位于贴底路径内；不扫描整个文档</td></tr>
 </tbody>

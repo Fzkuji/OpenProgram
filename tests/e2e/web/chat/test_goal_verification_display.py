@@ -28,13 +28,17 @@ def test_verifier_summary_streaming_and_history(tmp_path):
         if mode == 'legacy':
             legacy = '{"met":true,"reason":"LEGACY_REPORT"}'
             row.update(predecessor='legacy-parent', content=legacy, blocks=[{'type': 'text', 'text': legacy}])
+            # The server knows an old verifier turn, which has no marker, by the label it was spawned with.
+            parent = {'id': 'legacy-parent', 'role': 'user', 'content': 'Check the goal',
+                      'spawned_from': {'caller_id': 'work', 'label': 'goal 判定'}}
+            return drawn_rows([parent, row])[1]
         return drawn_rows([row])[0]
 
     reads = {mode: stored(mode) for mode in ['pending', 'accepted', 'history', 'unmet', 'unknown', 'cancelled', 'error', 'legacy', 'ordinary']}
     entry = r'''
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
-import {AssistantMessage} from './components/chat/messages/list/rows/message-rows';
+import {MessageRow} from './components/chat/messages/list/rows/message-rows';
 import {GoalDetails} from './components/chat/badges/goal-chip';
 import {useSessionStore} from './lib/session-store';
 import {withToolBodies} from './lib/chat/transcript/turn-rows';
@@ -46,9 +50,8 @@ useSessionStore.setState({currentSessionId:'s',pendingDecisions:[],executionUpda
 // The verifier's reply in each state, as a read of the stored row sends it.
 const READS=READS_JSON;
 window.show=(mode)=>{
- const row=withToolBodies(READS[mode]);
- if(mode==='legacy') useSessionStore.setState({rowsByView:{s:{'legacy-parent':{spawnedFrom:{label:'goal 判定'}}}}});
- root.render(<QueryClientProvider client={query}><div id="transcript"><AssistantMessage key={mode==='history'?'history':'live'} msg={row} sessionIdOverride="s"/></div><DetailPanel/></QueryClientProvider>);
+ useSessionStore.getState().applyRead('s',[withToolBodies(READS[mode])]);
+ root.render(<QueryClientProvider client={query}><div id="transcript"><MessageRow key={mode==='history'?'history':'live'} id="verify" sessionIdOverride="s"/></div><DetailPanel/></QueryClientProvider>);
 };
 window.historyCard=()=>root.render(<GoalDetails sessionId="s" historical goal={{goal_id:'old',version:3,status:'achieved',text:'Original completed objective',checklist:[{text:'Original todo',done:true}]}}/>);
 window.show('pending');

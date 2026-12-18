@@ -50,6 +50,7 @@
 <li><code translate="no">timeout_s</code> is a soft total; past it, remaining gates are skipped with a warning.</li>
 <li><code translate="no">tool.before</code> sits outside the <code translate="no">permission_mode</code> approval wrapper, so <code translate="no">bypass</code> and subagents do not escape it.</li>
 <li>Notify handlers run in the emitter's thread too; async handlers are scheduled on the running loop when one exists.</li>
+<li id="passive">A subscriber says whether it needs to hear of an event first. With <code translate="no">passive=True</code> it only keeps a record, and what the event announces may be under way already: traces, metrics and webhooks of <code translate="no">tool.before</code>. <code translate="no">must_tell_first(type)</code> answers whether a gate or any other subscriber is there.</li>
 </ul>
 
 <h2>Event</h2>

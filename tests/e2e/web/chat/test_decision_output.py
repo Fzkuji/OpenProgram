@@ -25,6 +25,7 @@ import {SessionScopeProvider} from './lib/session-store/session-scope';
 import {queueFor} from './lib/chat/send/send-queue';
 import {setSocket, runtimeState} from './lib/runtime-bridge/state';
 window.commands = [];
+window.steers = [];
 window.framesSent = [];
 window.pendingHTTP = [];
 class Socket extends EventTarget {
@@ -41,6 +42,14 @@ window.fetch = async (url, init = {}) => {
     window.commands.push(command);
     return new Promise(resolve => window.pendingHTTP.push({command, resolve}));
   }
+  if (path === '/api/execution/steer') {
+    const command = JSON.parse(init.body);
+    window.steers.push(command);
+    return Response.json({command:{command_id:command.command_id,status:'accepted'}});
+  }
+  const running = path.match(/^\/api\/execution\/exec-([^/?]+)/);
+  if (running) return Response.json({snapshot:{session_id:running[1],execution_id:`exec-${running[1]}`,
+    status_version:7,status:'running',capabilities:{steer:true}}});
   if (path === '/api/models/enabled') return Response.json({models:[{id:'test',provider:'fake'}]});
   if (path === '/api/skills') return Response.json([]);
   if (path === '/api/tool-profiles') return Response.json({profiles:{}});
@@ -137,16 +146,50 @@ def test_question_arrival_preserves_draft_focus_and_chat_submit(decision_page):
     expect(page.locator('[data-input="main"] [data-decision-output="main-ask"]')).to_be_visible()
     expect(page.locator('[data-output] [data-decision-status="open"]')).to_have_count(0)
     expect(page.locator('[data-output="main"] [data-decision-output="peer-ask"]')).to_have_count(0)
-    page.locator('[data-input="main"]').get_by_role("button", name="Send message", exact=True).click()
+    # The button stops the run, draft or not. Enter adds the draft to the turn
+    # that is running; it neither answers nor declines the question.
+    expect(page.locator('[data-input="main"]').get_by_role("button", name="Cancel execution", exact=True)).to_be_enabled()
+    main.press("Enter")
     expect(main).to_have_text("")
-    assert page.evaluate("window.readQueue('main')[0].text") == "This is a queued chat message"
+    page.wait_for_function("window.steers.length === 1")
+    steer = page.evaluate("window.steers[0]")
+    assert steer["execution_id"] == "exec-main"
+    assert steer["payload"] == {"message": "This is a queued chat message"}
+    assert page.evaluate("window.readQueue('main').map(row => row.text)") == ["This is a queued chat message"]
     assert page.evaluate("window.commands") == []
-    # An idle peer still sends regular chat while its independent question waits.
+    expect(page.locator('[data-input="main"] [data-decision-output="main-ask"]')).to_be_visible()
+
+
+def test_question_in_one_chat_leaves_regular_chat_in_an_idle_peer(decision_page):
+    page = decision_page
+    page.evaluate("window.addDecision('main')")
     peer = page.locator('[data-input="peer"] [data-composer-input]')
     peer.fill("Regular peer chat")
     page.locator('[data-input="peer"]').get_by_role("button", name="Send message", exact=True).click()
     page.wait_for_function("window.framesSent.some(x => x.content === 'Regular peer chat' || x.message === 'Regular peer chat' || x.text === 'Regular peer chat')")
     assert page.evaluate("window.commands") == []
+
+
+def test_text_typed_while_a_run_only_waits_on_a_question_replies_to_it(decision_page):
+    """The run is held by its question: another turn would leave it waiting behind."""
+    from playwright.sync_api import expect
+    page = decision_page
+    page.evaluate("window.addDecision('peer')")
+    peer = page.locator('[data-input="peer"] [data-composer-input]')
+    peer.fill("Use the second option")
+    expect(peer).to_be_focused()
+    expect(page.locator('[data-input="peer"]').get_by_role("button", name="Cancel execution", exact=True)).to_be_enabled()
+    peer.press("Enter")
+    expect(peer).to_have_text("")
+    page.wait_for_function("window.commands.length === 1")
+    command = page.evaluate("window.commands[0]")
+    assert command["action"] == "execution.wait.decline"
+    assert command["execution_id"] == "exec-peer"
+    assert command["payload"] == {"wait_id": "peer-ask", "generation": 1, "reason": "Use the second option"}
+    page.evaluate("window.releaseAnswer()")
+    page.wait_for_function('window.decisionReceipt("peer-ask").status === "declined"')
+    expect(peer).to_have_text("")
+    assert page.evaluate("window.framesSent.filter(frame => frame.action === 'chat')") == []
 
 
 def test_answer_feedback_retry_keeps_identity_and_receipt(decision_page):

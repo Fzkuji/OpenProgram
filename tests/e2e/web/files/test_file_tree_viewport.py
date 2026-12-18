@@ -31,7 +31,7 @@ function App(){
 b.onResolve({filter:/^@\/lib\/i18n$/},()=>({path:'i18n',namespace:'translation'}));
 b.onLoad({filter:/.*/,namespace:'translation'},()=>({contents:'export const useTranslation=()=>({text:en=>en,locale:"en"});',loader:'js'}));
 b.onResolve({filter:/^\.\.\/file-management$/},()=>({path:'meta',namespace:'fixture'}));
-b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export const formatFileBytes=x=>String(x); export const useFolderSize=()=>({value:{bytes:0,state:"ready"}});',loader:'js'}));
+b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export * from "@/components/files/file-management"; export const peekFolderSize=()=>undefined; export const useFolderSize=()=>({value:{bytes:0,state:"cached",complete:true}});',loader:'js',resolveDir:process.cwd()+'/apps/web'}));
 }}]}).catch(e=>{console.error(e);process.exit(1)});
 """
     subprocess.run(["node", "-e", script, str(bundle)], cwd=ROOT, check=True)
@@ -39,8 +39,13 @@ b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export const formatFi
         browser = runtime.chromium.launch()
         try:
             page = browser.new_page()
-            page.set_content('<div id="root"></div>')
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            # A page of an origin, as the app is: its modules read their saved settings as they load.
+            page.route("https://tree.test/", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body='<div id="root"></div>'))
+            page.goto("https://tree.test/")
             page.add_script_tag(path=str(bundle))
+            assert not errors, errors
             page.get_by_role("treeitem", name="file-000.txt", exact=True).click()
             scroller = page.locator("[data-file-tree-virtualized-scroll]")
             scroller.evaluate("e=>{e.scrollTop=1537;e.dispatchEvent(new Event('scroll'))}")
@@ -53,5 +58,6 @@ b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:'export const formatFi
             page.get_by_role("button", name="Refresh metadata", exact=True).click()
             expect(page.locator("output")).to_have_text("1")
             expect(scroller).to_have_js_property("scrollTop", 1537)
+            assert not errors, errors
         finally:
             browser.close()

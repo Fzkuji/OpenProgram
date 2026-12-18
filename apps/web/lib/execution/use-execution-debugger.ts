@@ -2,7 +2,7 @@
 
 import { showToast } from "@/lib/format-utils/toast";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   buildExecutionCommand,
   newCommandId,
@@ -30,11 +30,19 @@ import {
 } from "@/lib/net/execution/execution-client";
 import "@/lib/net/ws/ws-events";
 import { useSessionStore } from "@/lib/session-store";
+import { NO_BRANCHES, branchKeys, branchParam, branchesAsked, type ExecutionBranch } from "./execution-branches";
 import { activityReadIsFresh, activityReadKey, lastActivityRead, activityReadStart, rememberActivityRead } from "./activity-reads";
 
 export type ExecutionDebuggerController = {
+  /** The listed executions, newest first: the ones still open and, in the
+   *  inspector, the newest others. */
   executions: ExecutionSnapshot[];
-  branches?: import("./execution-debugger").ConversationActivityBranch[];
+  /** One of the listed executions. */
+  execution: (executionId: string | null | undefined) => ExecutionSnapshot | null;
+  /** How many executions the conversation has, listed or not. */
+  total: number;
+  /** List more of the older ones. */
+  showEarlier: () => void;
   events: PersistedExecutionEvent[];
   unresolvedEffects: UnresolvedEffect[];
   fetchedAt: number | null;
@@ -73,11 +81,28 @@ type DebuggerConnection = {
   message?: string | null;
 };
 
+/** What a reader of the conversation's executions wants of them. */
+export interface ExecutionReads {
+  /** The inspector: the newest executions and the record of one of them.
+   *  Otherwise only the executions still open are read. */
+  inspect?: boolean;
+  /** The execution the inspector shows first, wherever it is in the list. */
+  requestedExecutionId?: string | null;
+  /** The branches each execution is told to be on or not. */
+  branches?: readonly ExecutionBranch[];
+}
+
+/** The newest executions the inspector lists, and how many more a click adds. */
+const INSPECTED = 50;
+const NOTHING_ASKED: ExecutionReads = {};
+
 /** One read of a conversation's executions: what the list draws. */
 type ExecutionList = {
   sessionId: string;
   snapshots: Record<string, ExecutionSnapshot>;
-  branches: import("./execution-debugger").ConversationActivityBranch[];
+  total: number;
+  /** The branches the read asked about. */
+  asked: string;
   cursors: Record<string, EventCursor>;
   fetchedAt: number;
 };
@@ -111,33 +136,41 @@ type InspectionRead = {
 const newestOf = (snapshots: Record<string, ExecutionSnapshot>) =>
   Object.values(snapshots).sort((a, b) => b.updated_at - a.updated_at)[0]?.execution_id;
 
+/** The inspector and Activity list different executions, so each keeps its own read. */
+const listKeyOf = (sessionId: string | null, inspect: boolean) => sessionId && activityReadKey(sessionId, inspect ? "newest" : "open");
+
 /** The execution the inspector would show from the conversation's last read, and its last record. */
 function keptInspection(sessionId: string | null, requestedExecutionId: string | null | undefined, inspect: boolean) {
   if (!inspect || !sessionId) return null;
-  const list = lastActivityRead<ExecutionList>("executions", sessionId);
+  const list = lastActivityRead<ExecutionList>("executions", listKeyOf(sessionId, true));
   if (!list) return null;
   const id = requestedExecutionId && list.snapshots[requestedExecutionId] ? requestedExecutionId : newestOf(list.snapshots);
   const read = id ? lastActivityRead<InspectionRead>("inspection", activityReadKey(sessionId, id)) : null;
   return id && read ? { id, read } : null;
 }
 
-export function useExecutionDebugger(active: boolean, sessionId: string | null, requestedExecutionId?: string | null, inspect = true): ExecutionDebuggerController {
+export function useExecutionDebugger(active: boolean, sessionId: string | null, reads: ExecutionReads = NOTHING_ASKED): ExecutionDebuggerController {
+  const { inspect = true, requestedExecutionId, branches = NO_BRANCHES } = reads;
+  const listKey = listKeyOf(sessionId, inspect);
+  const asked = branchesAsked(branches);
+  const askedBranches = useRef(branches);
+  useLayoutEffect(() => { askedBranches.current = branches; });
+  const [inspected, setInspected] = useState(INSPECTED);
   // The conversation's last read draws at once, from this page's earlier
   // visit when there was one; a new read replaces it in place. So does the
   // record of the execution the inspector shows first.
-  const [read, setRead] = useState<ExecutionList | null>(() => lastActivityRead<ExecutionList>("executions", sessionId));
+  const [read, setRead] = useState<ExecutionList | null>(() => lastActivityRead<ExecutionList>("executions", listKey));
   const [kept] = useState(() => keptInspection(sessionId, requestedExecutionId, inspect));
-  const list = read?.sessionId === sessionId ? read : lastActivityRead<ExecutionList>("executions", sessionId);
+  const list = read?.sessionId === sessionId ? read : lastActivityRead<ExecutionList>("executions", listKey);
   const snapshots = useMemo(() => list?.snapshots ?? {}, [list]);
-  const branches = useMemo(() => list?.branches ?? [], [list]);
   const cursors = useMemo(() => list?.cursors ?? {}, [list]);
   const fetchedAt = list?.fetchedAt ?? null;
   const setSnapshots = useCallback((update: (current: Record<string, ExecutionSnapshot>) => Record<string, ExecutionSnapshot>) => {
     setRead((current) => {
-      const base = current?.sessionId === sessionId ? current : lastActivityRead<ExecutionList>("executions", sessionId);
+      const base = current?.sessionId === sessionId ? current : lastActivityRead<ExecutionList>("executions", listKey);
       return base ? { ...base, snapshots: update(base.snapshots) } : current;
     });
-  }, [sessionId]);
+  }, [sessionId, listKey]);
   const [events, setEvents] = useState<PersistedExecutionEvent[]>(() => kept?.read.events ?? []);
   const [debuggerData, setDebuggerData] = useState<Record<string, {
     checkpoints: import("@/components/right-sidebar/debugger/debugger-panel").CheckpointInspector[];
@@ -164,7 +197,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     if (shownSession.current === sessionId) return;
     shownSession.current = sessionId;
     setEvents([]);
-    setDebuggerData({}); setSelectedExecutionId(null);
+    setDebuggerData({}); setSelectedExecutionId(null); setInspected(INSPECTED);
     setConnection({ state: "reconnecting" });
   }, [sessionId]);
 
@@ -190,12 +223,18 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
       const early = knownId ? loadDebuggerData(knownId, signal) : null;
       early?.catch(() => undefined);
       try {
-        const list = await getSessionExecutions(sessionId, signal);
+        const branches = askedBranches.current;
+        const list = await getSessionExecutions(sessionId, {
+          limit: inspect ? inspected : 0,
+          executionIds: [selectedExecutionId, requestedExecutionId].filter((id): id is string => Boolean(id)),
+          heads: branches.map(branchParam),
+        }, signal);
         const next: Record<string, ExecutionSnapshot> = {};
         const nextCursors: Record<string, EventCursor> = {};
         for (const item of list.items || []) {
           if (!item.snapshot?.execution_id) continue;
-          next[item.snapshot.execution_id] = { ...item.snapshot, started_at: item.started_at, task_label: item.task_label, scheduled_task_id: item.scheduled_task_id ?? null, view_parent_execution_id: item.parent_execution_id };
+          next[item.snapshot.execution_id] = { ...item.snapshot, started_at: item.started_at, task_label: item.task_label, scheduled_task_id: item.scheduled_task_id ?? null, view_parent_execution_id: item.parent_execution_id, number: item.number,
+            sub_agents: item.sub_agents ?? [], branches: branchKeys(branches, item.heads ?? []) };
           if (item.event_cursor) nextCursors[item.snapshot.execution_id] = item.event_cursor;
         }
         const inspectionId = inspect ? ([selectedExecutionId, requestedExecutionId].find((id) => id && next[id])
@@ -215,8 +254,10 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
           }, startedAt);
         }
         if (!mounted.current || token !== refreshToken.current || signal.aborted) return false;
-        const read: ExecutionList = { sessionId, snapshots: next, branches: list.branches || [], cursors: nextCursors, fetchedAt: Date.now() };
-        rememberActivityRead("executions", sessionId, read, startedAt);
+        const read: ExecutionList = {
+          sessionId, snapshots: next, total: list.total ?? Object.keys(next).length, asked: branchesAsked(branches), cursors: nextCursors, fetchedAt: Date.now(),
+        };
+        rememberActivityRead("executions", listKeyOf(sessionId, inspect)!, read, startedAt);
         setRead(read);
         setEvents(history);
         setConnection({ state: "connected", cursor: inspectionId ? nextCursors[inspectionId] || null : null });
@@ -234,7 +275,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     refreshPromise.current = request;
     void request.then(() => { if (refreshPromise.current === request) refreshPromise.current = null; });
     return request;
-  }, [active, sessionId, selectedExecutionId, requestedExecutionId, loadDebuggerData, inspect]);
+  }, [active, sessionId, selectedExecutionId, requestedExecutionId, loadDebuggerData, inspect, inspected]);
 
   useEffect(() => {
     if (!active || !sessionId) return;
@@ -281,8 +322,10 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     document.addEventListener("visibilitychange", onUpdate);
     // Coming back to a read nothing has changed since needs no new one; the
     // next change reads. The inspector reads events no earlier visit kept,
-    // so it always reads.
-    if (inspect || !activityReadIsFresh("executions", sessionId)) void update();
+    // so it always reads. A read that asked about other branches, or about
+    // one that has had a reply since, does not say what this one wants.
+    const key = listKeyOf(sessionId, inspect)!;
+    if (inspect || !activityReadIsFresh("executions", key) || lastActivityRead<ExecutionList>("executions", key)?.asked !== asked) void update();
     const refreshes = refreshToken;
     return () => {
       cancelled = true;
@@ -298,9 +341,11 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
       window.removeEventListener("focus", onUpdate);
       document.removeEventListener("visibilitychange", onUpdate);
     };
-  }, [active, sessionId, refresh, inspect]);
+  }, [active, sessionId, refresh, inspect, asked]);
 
   const executions = useMemo(() => Object.values(snapshots).sort((a, b) => (b.started_at ?? b.updated_at) - (a.started_at ?? a.updated_at)), [snapshots]);
+  const execution = useCallback((executionId: string | null | undefined) => (executionId ? snapshots[executionId] : null) ?? null, [snapshots]);
+  const showEarlier = useCallback(() => setInspected((count) => count + INSPECTED), []);
   const selectedKey = [selectedExecutionId, requestedExecutionId].find((id) => id && snapshots[id]) || executions[0]?.execution_id || null;
   const selectExecution = useCallback((executionId: string) => {
     if (!snapshots[executionId]) return;
@@ -324,7 +369,7 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
       const childId = result.result_json?.child_execution_id;
       if (childId) {
         const child = await getExecutionSnapshot(childId, undefined, sessionId);
-        const scope = await getSessionExecutions(sessionId!);
+        const scope = await getSessionExecutions(sessionId!, { limit: 0, executionIds: [childId] });
         if (mounted.current && scope.items.some(item => item.snapshot?.execution_id === childId)) {
           setSnapshots((current) => ({ ...current, [childId]: child }));
           setSelectedExecutionId(childId);
@@ -429,7 +474,9 @@ export function useExecutionDebugger(active: boolean, sessionId: string | null, 
     : undefined;
   return {
     executions,
-    branches,
+    execution,
+    total: list?.total ?? executions.length,
+    showEarlier,
     events,
     unresolvedEffects: selectedKey ? debuggerData[selectedKey]?.unresolvedEffects || [] : [],
     fetchedAt,

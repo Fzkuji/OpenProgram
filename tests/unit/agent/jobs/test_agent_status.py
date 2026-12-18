@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from openprogram.runtime.jobs import agent_status
+from openprogram.runtime.jobs import agent_result, agent_status
 from openprogram.runtime.jobs.types import Job, JobStatus
 
 
@@ -42,14 +42,29 @@ class _Ledger:
                 "unknown_cost_events": 1 if job_id in self.unknown else 0}
 
 
+def stored(monkeypatch, jobs):
+    """The Jobs as the sessions they run in store them."""
+    from openprogram.runtime.jobs import store
+
+    def of(session_id):
+        found = store.StoredJobs()
+        for job in jobs:
+            if job.parent_session_id == session_id:
+                found.by_id[job.id] = job
+                found.started_by.setdefault(job.parent_job_id or "", []).append(job)
+        return found
+
+    monkeypatch.setattr(store, "stored_jobs", of)
+
+
 def test_cost_is_the_subtree(monkeypatch):
-    jobs = [_job("j1"), _job("j2", parent_job_id="j1"), _job("j3", parent_job_id="j2")]
-    monkeypatch.setattr("openprogram.runtime.jobs.store.list_jobs",
-                        lambda sid: [j for j in jobs if j.parent_session_id == sid])
-    usage = agent_status.subtree_usage(jobs[0], ledger=_Ledger({"j1": ["0.01"], "j2": ["0.02"], "j3": ["0.03"]}))
+    jobs = [_job("j1"), _job("j2", parent_job_id="j1"), _job("j3", parent_job_id="j2"), _job("j9", parent_job_id="other")]
+    stored(monkeypatch, jobs)
+    below = agent_result.subtree_jobs(jobs[0])
+    assert [job.id for job in below] == ["j1", "j2", "j3"]
+    usage = agent_result.subtree_usage(below, _Ledger({"j1": ["0.01"], "j2": ["0.02"], "j3": ["0.03"]}))
     assert usage == {"tokens": 300, "cost_usd": "0.060000"}
-    unknown = agent_status.subtree_usage(jobs[0], ledger=_Ledger({"j1": ["0.01"]}, unknown={"j3"}))
-    assert unknown["cost_usd"] is None
+    assert agent_result.subtree_usage(below, _Ledger({"j1": ["0.01"]}, unknown={"j3"}))["cost_usd"] is None
 
 
 def test_outgoing_rows_are_unanswered_sends_to_other_conversations(monkeypatch):
@@ -70,30 +85,31 @@ def test_outgoing_rows_are_unanswered_sends_to_other_conversations(monkeypatch):
         ("d1", "Butler", "waiting", "p1"), ("d2", "Scout", "running", "p1")]
 
 
-def test_roster_keys_every_job_and_reads_a_settled_helper_once(monkeypatch):
+def test_a_settled_helper_is_read_once_and_the_branch_adds_the_known_costs(monkeypatch):
     monkeypatch.setattr(agent_status, "_open_wait_kind", lambda _id: None)
     monkeypatch.setattr(agent_status, "_was_stalled", lambda _job: False)
     monkeypatch.setattr(agent_status, "_settled", type(agent_status._settled)())
-    monkeypatch.setattr("openprogram.runtime.jobs.agent_result._tool_calls", lambda job: 12 if job.id == "live" else 3)
+    monkeypatch.setattr(agent_result, "_tool_calls", lambda job: 12 if job.id == "live" else 3)
     reads = []
 
-    def usage(job, **_):
-        reads.append(job.id)
-        return {"tokens": 18400, "cost_usd": "0.020000"}
+    def usage(jobs, *_):
+        reads.append(jobs[0].id)
+        return {"tokens": 18400, "cost_usd": None if jobs[0].id == "queued" else "0.020000"}
 
-    monkeypatch.setattr(agent_status, "subtree_usage", usage)
+    monkeypatch.setattr(agent_result, "subtree_usage", usage)
     jobs = [
         _job("live"), _job("queued", status=JobStatus.QUEUED),
         _job("done", status=JobStatus.COMPLETED, completed_at=5.0),
         # Ended itself, but a helper under it still runs: its cost can grow.
         _job("parent", status=JobStatus.COMPLETED, completed_at=6.0), _job("child", parent_job_id="parent"),
-        _job("sent", parent_session_id="butler", message_origin="agent_delivery", label="Butler", status=JobStatus.QUEUED),
     ]
-    first = agent_status.roster("p1", jobs)
-    assert first["agents"]["live"] == {"agent_status": "running", "queued": False,
-                                       "usage": {"tokens": 18400, "cost_usd": "0.020000", "tool_calls": 12}}
-    assert first["agents"]["queued"]["queued"] is True and first["agents"]["done"]["agent_status"] == "idle"
-    assert [row["to"] for row in first["outgoing"]] == ["Butler"]
+    stored(monkeypatch, jobs)
+    roster = agent_status.RosterFacts()
+    first = {job.id: roster.facts(job) for job in jobs}
+    assert first["live"] == {"agent_status": "running", "queued": False,
+                             "usage": {"tokens": 18400, "cost_usd": "0.020000", "tool_calls": 12}}
+    assert first["queued"]["queued"] is True and first["done"]["agent_status"] == "idle"
     reads.clear()
-    agent_status.roster("p1", jobs)
+    assert roster.cost_of(jobs) == "0.080000"
     assert "done" not in reads and {"live", "parent", "child"} <= set(reads)
+    assert roster.cost_of([jobs[1]]) is None and roster.cost_of([]) is None

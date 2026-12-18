@@ -28,17 +28,19 @@ import { useTranslation } from "@/lib/i18n";
 import { useSessionStore } from "@/lib/session-store";
 import { useExecutionDebugger } from "@/lib/execution/use-execution-debugger";
 import { useManagedProcesses } from "@/lib/execution/use-managed-processes";
-import { type ActiveToolCall, type AgentCall, type ManagedProcess } from "@/lib/net/execution/process-client";
+import { type ManagedProcess } from "@/lib/net/execution/process-client";
 import { type ExecutionSnapshot } from "@/lib/execution/execution-debugger";
-import { activityModel, agentBranches, pruneBranches, spawnedBy, startedAt, type ActivityIssue, type BranchRow } from "@/lib/execution/activity-model";
+import { NO_BRANCHES, type ExecutionBranch } from "@/lib/execution/execution-branches";
+import { openAgents } from "@/lib/execution/activity-model";
 import { toggleActivitySection, useActivityView } from "@/lib/prefs/activity-view";
-import { rosterCost, rosterLive, rosterNeedsReader, rosterStatus, rosterTotal, type RosterLook, type RosterStatus } from "@/lib/execution/agent-roster";
-import { canExecuteAction, newCommandId, buildExecutionCommand } from "@/lib/execution/execution-debugger";
+import { rosterCost, rosterNeedsReader, rosterStatus } from "@/lib/execution/agent-roster";
+import { newCommandId, buildExecutionCommand } from "@/lib/execution/execution-debugger";
 import { postExecutionCommand } from "@/lib/net/execution/execution-client";
-import type { OutgoingSend } from "@/lib/net/execution/activity-roster-client";
+import type { OutgoingSend, RosterFacts } from "@/lib/net/execution/activity-roster-client";
 import { navigate } from "@/lib/nav/navigate";
 import { showToast } from "@/lib/format-utils/toast";
 import { fmtUsd } from "@/components/settings/providers/status/model";
+import { costOf } from "@/lib/chat/transcript/agent-card";
 import { loadSubAgentTranscript } from "@/lib/chat/transcript/sub-agent-transcripts";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 import { SectionHeader } from "@/components/sidebar/sessions/section-header";
@@ -56,7 +58,7 @@ import { clock, ProgressBar, progressLook } from "./program-progress";
 import styles from "./running-panel.module.css";
 import { ActivityPage } from "./pages/activity-page";
 import { usePageSlide } from "./use-page-slide";
-import type { ActivityPageTarget, ActivityPanelContext } from "./pages/activity-page-types";
+import type { ActivityPageTarget, ActivityPanelContext, ActivityScope } from "./pages/activity-page-types";
 import { Glyph, AgentGlyph, Row, type Tone } from "./running-rows";
 import { RosterRow, rosterBadgeWords, usageTip } from "./agent-roster";
 import { useAgentRoster } from "./use-agent-roster";
@@ -67,7 +69,7 @@ import { useWorkRuns } from "./runs/use-work-runs";
 import type { WorkTask } from "./agent-chart/agent-chart-model";
 import { reportNameForRun } from "./pages/always-on-row";
 import { useTaskStore, type TaskSegment } from "@/lib/chat/transcript/task-blocks";
-import { LIVE, nextWakeOf, duration, when, executionTone, executionState, programTone, programLive, programTitle, commandLine, programStatus, programBarTone, routineSchedule, routineRunLabel } from "./running-format";
+import { nextWakeOf, duration, when, programTone, programLive, programTitle, commandLine, programStatus, programBarTone, routineSchedule, routineRunLabel } from "./running-format";
 
 type View = { kind: "main" | "call" | "program" | "work" | "routine" | "task"; id: string };
 
@@ -87,6 +89,9 @@ function pageFor(view: View): ActivityPageTarget {
 
 /** The branches the conversation's chart reads at most: each is a read of its runs. */
 const CHART_BRANCHES = 6;
+/** The branches the runtime opened that count as part of the checked-out one,
+ *  at most, newest first: each is a line the Worker reads. */
+const RUNTIME_BRANCHES = 24;
 const MAIN_HEAD: readonly (string | null)[] = [null];
 const NO_SEGMENTS: TaskSegment[] = [];
 
@@ -95,8 +100,26 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // One page at a time, opened from level 1 and tied to its conversation.
   const [opened, setOpened] = useState<{ sessionId: string | null; target: ActivityPageTarget } | null>(null);
   const page = opened && opened.sessionId === sessionId ? opened.target : null;
-  // Each open run reads its own record, so the shared inspector stays off.
-  const state = useExecutionDebugger(active, sessionId, undefined, false);
+  const conversationBranches = useConversationBranches(sessionId);
+  // The chart reads the branches worth a row: the checked-out one, then the
+  // newest. With one branch the main agent is the whole conversation and
+  // none is named; with more, each branch the reader made is a main agent of
+  // its own, holding the runs on that branch. One the runtime opened is not
+  // the reader's: it gets no row, and its runs count as the checked-out one's.
+  const chartBranches = useMemo(() => {
+    const reader = conversationBranches.filter(branch => !branch.runtimeStarted);
+    if (reader.length < 2) return null;
+    return [...reader].sort((a, b) => Number(b.active) - Number(a.active) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, CHART_BRANCHES);
+  }, [conversationBranches]);
+  const askedBranches = useMemo<readonly ExecutionBranch[]>(() => {
+    if (!chartBranches) return NO_BRANCHES;
+    const runtime = conversationBranches.filter(branch => branch.runtimeStarted)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, RUNTIME_BRANCHES).map(branch => branch.head);
+    return chartBranches.map(branch => ({ key: branch.branchId || branch.head, heads: branch.active ? [branch.head, ...runtime] : [branch.head] }));
+  }, [chartBranches, conversationBranches]);
+  // Only what is still open is read here: what ended is told by the chart's
+  // runs, and an open run reads its own record.
+  const state = useExecutionDebugger(active, sessionId, { inspect: false, branches: askedBranches });
   const processes = useManagedProcesses(active, sessionId, page?.kind === "program" ? page.processId : null);
   const { work: ongoing, refresh: refreshOngoing } = useConversationWork(active, sessionId);
   // Reports from every always-on conversation still waiting for the user.
@@ -112,7 +135,6 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   // shows each one with its choices; Activity says what is asked and goes there.
   const allDecisions = useSessionStore(s => s.pendingDecisions);
   const listView = useActivityView();
-  const conversationBranches = useConversationBranches(sessionId);
   // A branch running in its own git worktree says how many files it changed there.
   const worktrees = useSessionWorktrees(sessionId);
   const selectedBranchId = useSessionStore(s => (sessionId ? s.composerSettingsBySession[sessionId]?.active_branch_id ?? null : null));
@@ -126,8 +148,8 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     exit: { height: 0, opacity: 0, overflow: "hidden" },
     transition: reducedMotion ? { duration: 0 } : { height: { duration: 0.24, ease: [0.2, 0.7, 0.2, 1] }, opacity: { duration: 0.16 } },
   } as const;
-  // What only the server knows of each helper: stalled, queued, its cost.
-  const roster = useAgentRoster(active, sessionId);
+  // What only the server knows of the helpers: stalled, queued, what they cost.
+  const roster = useAgentRoster(active, sessionId, askedBranches);
   // The conversation's tasks as their newest replies left them: the chart's rows.
   const taskSegments = useTaskStore(s => (sessionId ? s.segmentsBySession[sessionId] : undefined) ?? NO_SEGMENTS);
   const chartTasks = useMemo(() => {
@@ -150,14 +172,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   const slide = usePageSlide(() => setOpened(null));
   const { cut: cutSlide, leave: leaveSlide } = slide;
   const overviewShown = !page || slide.beneath;
-  // The chart reads the branches worth a row: the checked-out one, then the
-  // newest. Read here, not in the chart: the runs stay while a page rests
-  // over the overview.
-  const chartBranches = useMemo(() => {
-    const reader = conversationBranches.filter(branch => !branch.runtimeStarted);
-    if (reader.length < 2) return null;
-    return [...reader].sort((a, b) => Number(b.active) - Number(a.active) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, CHART_BRANCHES);
-  }, [conversationBranches]);
+  // Read here, not in the chart: the runs stay while a page rests over the overview.
   const { runsByHead: chartRuns, loaded: chartRead } = useWorkRuns(sessionId ?? "", chartBranches ? chartBranches.map(branch => branch.head) : MAIN_HEAD, active && overviewShown);
   useEffect(() => { cutSlide(); setOpened(null); setProgramsShown(PAGE); chartMemory.current = null; }, [sessionId, cutSlide]);
   useLayoutEffect(() => {
@@ -184,12 +199,10 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
 
   if (!sessionId) return <SidebarNotice>{text("Select or start a conversation to view what it runs.", "选择或开始一个会话，查看它运行的内容。")}</SidebarNotice>;
 
-  // Until the executions are read every call and program would look unowned.
-  const executions = state.fetchedAt ? state.executions : [];
-  const calls = state.fetchedAt ? processes.calls || [] : [];
-  const spawns = state.fetchedAt ? processes.spawns || [] : [];
-  const model = activityModel(executions, processes.items, calls);
-  const branches = agentBranches(executions);
+  const agents = openAgents({
+    executions: state.executions, programs: processes.items.filter(programLive), calls: processes.calls ?? [], facts: roster.agents,
+    approvals: new Set(allDecisions.flatMap(entry => entry.sessionId === sessionId && entry.kind === "approval" && entry.executionId ? [entry.executionId] : [])),
+  });
   const now = Date.now() / 1000;
   const open = (next: View) => {
     const target = pageFor(next);
@@ -198,119 +211,19 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     slide.enter();
     setOpened({ sessionId, target });
   };
-  const execution = (id: string) => executions.find(item => item.execution_id === id) ?? null;
   const mainName = text("Main agent", "主代理");
-  /** Executions a branch runs itself: the agent (null: the main
-   *  conversation) and the executions under it that no deeper agent owns. */
-  const ownedBy = (owner: string | null) => new Set(executions.filter(item => branches.ownerOf(item) === owner && !taskOf(item)).map(item => item.execution_id));
-  /** The sub-agent an `agent` call started, when it is listed: the one its
-   *  transcript row was paired with, else the job that began right after it. */
-  const agentOf = (entry: ActiveToolCall) => {
-    if (entry.name !== "agent") return null;
-    const paired = entry.tool_call_id ? spawns.find(item => item.job_id && item.id.endsWith(`_t_${entry.tool_call_id}`)) : undefined;
-    return (paired?.job_id ? execution(paired.job_id) : null) ?? spawnedBy(entry, model.childrenOf(entry.execution_id));
-  };
-  /** Everything an agent covers: itself and every execution under it. */
-  const subtreeOf = (item: ExecutionSnapshot) => {
-    const ids = new Set<string>();
-    const walk = (entry: ExecutionSnapshot) => { if (ids.has(entry.execution_id)) return; ids.add(entry.execution_id); model.childrenOf(entry.execution_id).forEach(walk); };
-    walk(item);
-    return ids;
-  };
-  /** What waits on the reader: a run paused on a question or an approval.
-   *  A call or run cut short by a restart is history, not a task. */
-  const waits = model.issues.filter((issue): issue is Extract<ActivityIssue, { kind: "execution" }> =>
-    issue.kind === "execution" && issue.execution.status === "paused");
-  /** A run's state, read as Interrupted when the call that started a
-   *  sub-agent was cut off before it finished. */
-  const stateOf = (item: ExecutionSnapshot) => !["completed", "failed"].includes(item.status) && !LIVE.includes(item.status)
-    && calls.some(entry => entry.status !== "running" && agentOf(entry)?.execution_id === item.execution_id)
-    ? text("Interrupted", "已中断") : executionState(item, text);
-  const issuesOf = (item: ExecutionSnapshot) => {
-    const ids = subtreeOf(item);
-    return waits.filter(issue => ids.has(issue.execution.execution_id));
-  };
-  const activeIn = (ids: Set<string>) => executions.some(entry => ids.has(entry.execution_id) && LIVE.includes(entry.status))
-    || calls.some(entry => ids.has(entry.execution_id) && entry.status === "running")
-    || processes.items.some(entry => entry.execution_id && ids.has(entry.execution_id) && programLive(entry));
-  /** Calls that started no sub-agent, made by this branch (null: the main agent). */
-  const failedSpawns = (owner: string | null) => spawns.filter(item => !item.job_id && (item.owner_job_id ?? null) === owner
-    && (owner === null || executions.some(entry => entry.execution_id === owner)));
-
   // ---- the main agent, one per branch -------------------------------------
-  // With one branch the main agent is the whole conversation. With more,
-  // each branch the reader made is a main agent of its own, holding the
-  // runs on that branch; calls and programs whose execution is not listed,
-  // and calls that started no sub-agent, count as the checked-out branch's.
-  // A branch the runtime opened is not the reader's: it gets no row, and
-  // its runs count as the checked-out branch's.
-  const memberships = new Map((state.branches || []).filter(entry => entry.session_id === sessionId)
-    .map(entry => [entry.head_msg_id, new Set(entry.execution_ids)]));
-  const rootOf = (item: ExecutionSnapshot): ExecutionSnapshot => {
-    let top = item;
-    for (const seen = new Set<string>(); ; ) {
-      const parent = branches.parentOf(top);
-      if (!parent || seen.has(parent)) return top;
-      seen.add(parent);
-      const next = execution(parent);
-      if (!next) return top;
-      top = next;
-    }
-  };
-  /** The scheduled task a run belongs to: its top-level run's. Its runs are
-   *  the task's, listed on its page, not the main agent's. */
-  const taskOf = (item: ExecutionSnapshot): string | null => rootOf(item).scheduled_task_id ?? null;
-  type Scope = { key: string; branchId?: string; head: string | null; name: string; active: boolean; color: string | null; updatedAt: number | null; members: Set<string> | null };
   const readerBranches = conversationBranches.filter(branch => !branch.runtimeStarted);
-  const runtimeRuns = conversationBranches.filter(branch => branch.runtimeStarted).flatMap(branch => [...(memberships.get(branch.head) ?? [])]);
-  const scopes: Scope[] = readerBranches.length > 1
+  const scopes: ActivityScope[] = readerBranches.length > 1
     ? readerBranches.map(branch => ({ key: branch.branchId || branch.head, branchId: branch.branchId, head: branch.head, active: branch.active, color: branch.color, updatedAt: branch.updatedAt,
-      name: branch.name || text("Unnamed branch", "未命名分支"), members: new Set([...(memberships.get(branch.head) ?? []), ...(branch.active ? runtimeRuns : [])]) }))
-    : [{ key: "main", head: null, name: mainName, active: true, color: null, updatedAt: conversationUpdatedAt, members: null }];
+      name: branch.name || text("Unnamed branch", "未命名分支") }))
+    : [{ key: "main", head: null, name: mainName, active: true, color: null, updatedAt: conversationUpdatedAt }];
   const chartScopes: WorkChartScope[] = chartBranches
     ? chartBranches.map(branch => ({ key: branch.branchId || branch.head, head: branch.head, name: branch.name || text("Unnamed branch", "未命名分支"), color: branch.color, current: branch.active }))
     : [{ key: "main", head: null, name: mainName, color: null, current: true }];
   // Before the conversation has a run there is nothing to chart: the main agent is one row in its place.
   const hasChart = chartRuns.some(runs => runs.length > 0);
-  const inScope = (scope: Scope, item: ExecutionSnapshot) => !scope.members || scope.members.has(rootOf(item).execution_id);
-  // A scheduled run's helper is the task's, unless it waits on the reader.
-  const fullTree = pruneBranches(branches.tree<AgentCall>(owner => failedSpawns(owner).map(leaf => ({ at: leaf.at, leaf }))),
-    row => row.kind === "leaf" || !taskOf(row.item) || issuesOf(row.item).length > 0);
-  /** What one main agent holds: its runs, what it is doing, what waits on the reader, its sub-agents. */
-  function scopeFacts(scope: Scope) {
-    const ids = new Set([...ownedBy(null)].filter(id => inScope(scope, execution(id)!)));
-    const runs = executions.filter(item => ids.has(item.execution_id) && !branches.parentOf(item)).sort((a, b) => startedAt(b) - startedAt(a));
-    const unlisted = (id: string | null | undefined) => scope.active && (!id || !execution(id));
-    const running = calls.filter(entry => entry.status === "running" && (ids.has(entry.execution_id) || unlisted(entry.execution_id)));
-    const programs = processes.items.filter(entry => programLive(entry) && entry.execution_id && ids.has(entry.execution_id));
-    const live = executions.some(entry => ids.has(entry.execution_id) && LIVE.includes(entry.status)) || running.length > 0 || programs.length > 0;
-    const issues = waits.filter(issue => ids.has(issue.execution.execution_id));
-    const tree = scope.members ? pruneBranches(fullTree, row => row.kind === "agent" ? inScope(scope, row.item) : scope.active) : fullTree;
-    return { ids, latestRun: runs[0] ?? null, running, programs, live, issues, tree };
-  }
-  type ScopeFacts = ReturnType<typeof scopeFacts>;
   const scopeOf = (key: string) => scopes.find(scope => scope.key === key) ?? scopes.find(scope => scope.active) ?? scopes[0];
-  /** A main agent's state. Resting, it is just the time of its last
-   *  message (the branch's own time when no run of it is listed). */
-  function scopeStatus(facts: ScopeFacts, scope?: Scope): { label: string; tone: Tone } {
-    const { ids, latestRun, running, live, issues } = facts;
-    if (live) {
-      const step = running.at(-1);
-      const since = executions.filter(entry => ids.has(entry.execution_id) && LIVE.includes(entry.status)).map(startedAt).sort((a, b) => a - b)[0]
-        ?? step?.started_at ?? now;
-      const doing = !step ? text("Running", "正在运行")
-        : step.name === "agent" ? text("Waiting for a sub-agent", "等待子代理")
-          : `${text("Running", "正在运行")} ${step.description || step.name}`;
-      return { label: `${doing} · ${duration(now - since, text)}`, tone: "run" };
-    }
-    if (issues.length) return { label: issues.length === 1 ? waitingState(issues[0].execution) : text("Waiting for you", "等你处理"), tone: "warn" };
-    if (!latestRun) return { label: scope?.updatedAt ? when(scope.updatedAt, text) : "", tone: "muted" };
-    const at = when(latestRun.terminal_at ?? latestRun.updated_at ?? startedAt(latestRun), text);
-    if (latestRun.status === "failed") return { label: `${text("Failed", "失败")} · ${at}`, tone: "err" };
-    if (["completed", "reconciliation_required", "paused"].includes(latestRun.status)) return { label: at, tone: "muted" };
-    return { label: `${executionState(latestRun, text)} · ${at}`, tone: "muted" };
-  }
-
   /** The open question or approval an execution is waiting on, if the chat has it. */
   function decisionFor(executionId: string) {
     return allDecisions.find(entry => entry.sessionId === sessionId && entry.executionId === executionId);
@@ -331,46 +244,16 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   }
 
   /** Show a sub-agent's conversation in the chat, as its card's Switch does. */
-  function openAgentConversation(jobId: string) {
-    const job = execution(jobId);
+  function openAgentConversation(jobId: string, knownHead?: string | null) {
+    const headId = state.execution(jobId)?.display?.assistant_message_id ?? knownHead ?? undefined;
     void (async () => {
-      const target = await loadSubAgentTranscript(sessionId!, jobId, { jobId, headId: job?.display?.assistant_message_id }) || job?.display?.assistant_message_id;
+      const target = await loadSubAgentTranscript(sessionId!, jobId, { jobId, headId }) || headId;
       if (!target) return;
       sendRuntimeCommand({ action: "checkout_branch", session_id: sessionId, head_msg_id: target });
       sendRuntimeCommand({ action: "load_session", session_id: sessionId });
     })();
   }
 
-  // ---- the roster under an agent ---------------------------------------------
-  type RosterEntry = { row: BranchRow<AgentCall>; depth: number; status: RosterStatus };
-  /** What the page sees of a helper right now; the server's facts refine it. */
-  function jobLook(item: ExecutionSnapshot): RosterLook {
-    const issues = issuesOf(item);
-    if (issues.length) return issues.some(issue => decisionFor(issue.execution.execution_id)?.kind === "approval") ? "approval" : "input";
-    if (activeIn(subtreeOf(item))) return "run";
-    return executionTone(item) === "err" ? "err" : "rest";
-  }
-  const rosterLook = (row: BranchRow<AgentCall>): RosterLook => row.kind === "leaf" ? (row.leaf.failed ? "err" : "rest") : jobLook(row.item);
-  const factsOf = (row: BranchRow<AgentCall>) => row.kind === "agent" ? roster.agents[row.item.execution_id] ?? null : null;
-  /** What one agent's sub-agents add up to: the ones that can still be
-   *  stopped, and what they cost together. */
-  function rosterOf(facts: ScopeFacts) {
-    const entries: RosterEntry[] = facts.tree.map(row => ({ row, depth: row.depth, status: rosterStatus(rosterLook(row), factsOf(row)) }));
-    // The topmost helpers that can still be stopped: a stop reaches what they started.
-    const stoppable: ExecutionSnapshot[] = [];
-    let inside = Infinity;
-    for (const entry of entries) {
-      if (entry.depth <= inside) inside = Infinity;
-      if (inside !== Infinity || entry.row.kind !== "agent") continue;
-      if (rosterLive(entry.status) && canExecuteAction(entry.row.item, "cancel")) { stoppable.push(entry.row.item); inside = entry.depth; }
-    }
-    return {
-      stoppable,
-      // A helper's cost already holds the helpers under it; a scheduled
-      // run's helper is in its task's cost.
-      cost: rosterTotal(entries.filter(entry => entry.depth === 1 && !(entry.row.kind === "agent" && taskOf(entry.row.item))).map(entry => rosterCost(factsOf(entry.row)))),
-    };
-  }
   /** Stop every helper that is still going. */
   async function stopAll(items: ExecutionSnapshot[]) {
     if (!items.length || stopping) return;
@@ -382,28 +265,6 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
   }
 
   // ---- rows ----------------------------------------------------------------
-  /** An agent's status line: what waits on the reader first, then what runs. */
-  function agentLook(item: ExecutionSnapshot): { label: string; tone: Tone; at: number } {
-    const ids = subtreeOf(item);
-    const issues = issuesOf(item);
-    const live = activeIn(ids);
-    const runningCall = calls.filter(entry => ids.has(entry.execution_id) && entry.status === "running").at(-1);
-    if (issues.length) return {
-      label: issues.length === 1 ? `${waitingState(issues[0].execution)} · ${when(issues[0].at, text)}` : text("Waiting for you", "等你处理"),
-      tone: "warn", at: live ? now : startedAt(item),
-    };
-    if (live) return {
-      label: `${runningCall ? `${text("Running", "正在运行")} ${runningCall.description || runningCall.name}` : text("Running", "正在运行")} · ${duration(now - startedAt(item), text)}`,
-      tone: "run", at: now,
-    };
-    return { label: `${stateOf(item)} · ${when(startedAt(item), text)}`, tone: executionTone(item), at: startedAt(item) };
-  }
-  /** A paused or interrupted execution in the reader's words: what it waits on. */
-  function waitingState(item: ExecutionSnapshot): string {
-    const decision = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
-    if (decision) return decision.kind === "approval" ? text("Waiting for approval", "等你授权") : text("Waiting for your answer", "等你回答");
-    return stateOf(item);
-  }
   function programRow(item: ManagedProcess): ReactNode {
     const look = progressLook(item.progress);
     const active = programLive(item);
@@ -468,19 +329,8 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     if (await copyText(value)) { setCopied(key); setTimeout(() => setCopied(current => current === key ? null : current), 1500); }
   }
 
-  // ---- the sub-agent tree ------------------------------------------------------
-  const rowKey = (row: BranchRow<AgentCall>) => row.kind === "agent" ? row.item.execution_id : `spawn:${row.leaf.id}`;
-  const looks = new Map(fullTree.map(row => [rowKey(row), row.kind === "agent" ? agentLook(row.item) : { tone: (row.leaf.failed ? "err" : "muted") as Tone, at: row.leaf.at }]));
-  const lookOf = (row: BranchRow<AgentCall>) => looks.get(rowKey(row)) ?? { tone: "muted" as Tone, at: 0 };
   // ---- second-level pages -------------------------------------------------------
-  const scopeHeadText: ActivityPanelContext["scopeHeadText"] = scope => {
-    const { label, tone } = scopeStatus(scopeFacts(scope), scope);
-    return {
-      kind: scope.head ? (scope.active ? `${text("Branch", "分支")} · ${text("Current", "当前")}` : text("Branch", "分支")) : mainName,
-      title: scope.head ? scope.name : conversationTitle || mainName,
-      status: label, tone,
-    };
-  };
+  const scopeTitle: ActivityPanelContext["scopeTitle"] = scope => scope.head ? scope.name : conversationTitle || mainName;
   const waitingFor: ActivityPanelContext["waitingFor"] = item => {
     const decision = item.status === "paused" ? decisionFor(item.execution_id) : undefined;
     if (decision) {
@@ -500,7 +350,7 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     sessionId, text, now, active,
     connected: state.connection.state === "connected",
     controller: state, processes, work: ongoing, refreshWork: refreshOngoing,
-    scopes, scopeOf, scopeHeadText, waitingFor,
+    scopes, scopeOf, scopeTitle, waitingFor,
     answerInChat: item => {
       const decision = decisionFor(item.execution_id);
       if (decision) answerInChat(decision.id); else useSessionStore.getState().focusComposer();
@@ -532,62 +382,68 @@ export function RunningPanel({ active, sessionId, resetSignal }: { active: boole
     </div>;
   };
   // Every group, header included, appears only when it has something in it.
-  const agentsRead = Boolean(state.fetchedAt);
-  const programsReady = agentsRead && processes.loaded;
+  const programsReady = Boolean(state.fetchedAt) && processes.loaded;
   const scheduledReady = ongoing != null;
   // ---- the agents on the chart ----------------------------------------------
+  // The branches asked about begin with the checked-out one.
+  const currentScope = scopes.find(scope => scope.key === askedBranches[0]?.key) ?? scopes[0];
   // What each main agent holds, worked out once for every glyph that asks.
-  const scopeEntries = new Map(scopes.map(scope => { const facts = scopeFacts(scope); return [scope.key, { scope, facts, list: rosterOf(facts) }] as const; }));
-  // A sub-agent waits when the page holds its question, or when the server says a running one does.
-  const waitingOn = (facts: ScopeFacts) => facts.issues.length
-    + facts.tree.filter(row => lookOf(row).tone === "warn" || rosterNeedsReader(rosterStatus(rosterLook(row), factsOf(row)))).length;
+  const holds = new Map((scopes.length > 1 ? askedBranches.map(branch => branch.key) : [currentScope.key])
+    .map(key => [key, agents.mainAgent(scopes.length > 1 ? key : null)]));
   const connected = state.connection.state === "connected";
   /** What a glyph on the chart says and does: a main agent's by its branch, a sub-agent's by its job. */
   const chartMarks: AgentMarks = agent => {
     if (agent.sub) {
-      const job = agent.key ? execution(agent.key) : null;
-      const facts = agent.key ? roster.agents[agent.key] ?? null : null;
+      // One still going is in the roster; the chart's runs tell of one that ended.
+      const ended = agent.event?.agent_status ? agent.event : null;
+      const facts: RosterFacts | null = (agent.key ? roster.agents[agent.key] : null)
+        ?? (ended ? { agent_status: ended.agent_status!, queued: ended.queued ?? false, usage: ended.usage ?? null } : null);
       const cost = rosterCost(facts);
-      const status = job ? rosterStatus(jobLook(job), facts) : "idle";
+      const status = agent.key ? agents.statusOf(agent.key, facts, agent.event?.failed ? "err" : "rest") : "idle";
       return {
         tip: [
           agent.name, status !== "idle" ? rosterBadgeWords(status, text) : "",
           cost !== null ? fmtUsd(cost) : "", usageTip(facts, text),
         ].filter(Boolean).join(" · "),
-        waiting: job ? Math.max(issuesOf(job).length, rosterNeedsReader(status) ? 1 : 0) : 0,
-        onOpen: agent.key ? () => openAgentConversation(agent.key!) : undefined,
+        waiting: agent.key ? Math.max(agents.waitsUnder(agent.key), rosterNeedsReader(status) ? 1 : 0) : 0,
+        onOpen: agent.key ? () => openAgentConversation(agent.key!, agent.event?.conversation?.head_id) : undefined,
       };
     }
-    const entry = agent.key ? scopeEntries.get(agent.key) : undefined;
-    if (!entry) return { tip: agent.name, waiting: 0 };
-    const { scope, facts, list } = entry;
+    const scope = scopes.find(entry => entry.key === agent.key);
+    const held = scope && holds.get(scope.key);
+    if (!scope || !held) return { tip: agent.name, waiting: 0 };
+    const { waiting, stoppable } = held;
+    const cost = costOf(roster.costs.get(scope.head ? scope.key : ""));
     const tree = branchWorktree(worktrees.rows, scope.branchId ?? (scope.active ? selectedBranchId : null));
     const files = tree && isOpen(tree) ? changedFiles(tree) : null;
-    const waiting = waitingOn(facts);
     return {
       tip: [
         scope.name, scope.head && scope.active ? text("Current", "当前") : "",
         waiting > 0 ? text(`${waiting} waiting for you`, `${waiting} 项等你处理`) : "",
-        list.cost !== null ? text(`sub-agents ${fmtUsd(list.cost)}`, `子代理 ${fmtUsd(list.cost)}`) : "",
+        cost !== null ? text(`sub-agents ${fmtUsd(cost)}`, `子代理 ${fmtUsd(cost)}`) : "",
         files !== null ? text(`${files} ${files === 1 ? "file" : "files"} in worktree`, `worktree 中 ${files} 个文件`) : "",
       ].filter(Boolean).join(" · "),
       waiting,
       onOpen: () => open({ kind: "main", id: scope.key }),
-      stop: list.stoppable.length ? { busy: stopping || !connected, run: () => void stopAll(list.stoppable) } : undefined,
+      stop: stoppable.length ? { busy: stopping || !connected, run: () => void stopAll(stoppable) } : undefined,
     };
   };
-  const stoppableScopes = [...scopeEntries.values()].filter(entry => entry.list.stoppable.length > 0).map(entry => entry.scope.key);
-  const currentScope = scopes.find(scope => scope.active) ?? scopes[0];
+  const stoppableScopes = [...holds].filter(([, held]) => held.stoppable.length > 0).map(([key]) => key);
   // Before its first run the main agent is one row where the chart will be:
   // its page is there from the start. Nothing is said while the runs are read.
   const mainRow = (): ReactNode => {
-    const entry = scopeEntries.get(currentScope.key)!;
-    const look = entry.facts.issues.length ? scopeStatus({ ...entry.facts, issues: [] }, currentScope) : scopeStatus(entry.facts, currentScope);
+    const { waiting, since, call } = holds.get(currentScope.key)!;
+    const began = since ?? call?.started_at;
+    const doing = !call ? text("Running", "正在运行")
+      : call.name === "agent" ? text("Waiting for a sub-agent", "等待子代理")
+        : `${text("Running", "正在运行")} ${call.description || call.name}`;
     const always = alwaysOn ? alwaysStatus() : null;
-    const resting = look.tone === "muted";
-    return <Row glyph={<AgentGlyph shape={mainShape} color={currentScope.color} />} title={currentScope.name} count={waitingOn(entry.facts)}
-      status={resting ? (always ? `${text("Always-on", "常驻")} · ${always.label.charAt(0).toLowerCase()}${always.label.slice(1)}` : look.label || text("No runs yet", "还没有运行记录")) : look.label}
-      tone={resting && always ? always.tone : look.tone === "warn" ? "muted" : look.tone}
+    // Resting, it says when it wakes next, else when the conversation was last used.
+    const look: { label: string; tone: Tone } = began != null ? { label: `${doing} · ${duration(now - began, text)}`, tone: "run" }
+      : always ? { label: `${text("Always-on", "常驻")} · ${always.label.charAt(0).toLowerCase()}${always.label.slice(1)}`, tone: always.tone }
+        : { label: currentScope.updatedAt ? when(currentScope.updatedAt, text) : text("No runs yet", "还没有运行记录"), tone: "muted" };
+    return <Row glyph={<AgentGlyph shape={mainShape} color={currentScope.color} />} title={currentScope.name} count={waiting}
+      status={look.label} tone={look.tone}
       onOpen={() => open({ kind: "main", id: currentScope.key })}
       onIntent={() => prefetchActivityRuns(sessionId, { kind: "branch", head: currentScope.head }, true)} />;
   };

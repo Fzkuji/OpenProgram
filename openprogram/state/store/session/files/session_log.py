@@ -731,20 +731,30 @@ class SessionLog:
             pass
         return (main_size, agent_count, agent_size)
 
-    def mark_synced(self, fingerprint: Optional[tuple] = None) -> None:
-        self._synced_fingerprint = (
-            self.stat_fingerprint() if fingerprint is None else fingerprint
-        )
+    def mark_synced(self, fingerprint: tuple) -> None:
+        """The process has loaded what the files held at ``fingerprint``, taken before it read them."""
+        self._synced_fingerprint = fingerprint
         self._folded = None
 
     def stale(self) -> bool:
         """True when records appeared that this process has not loaded."""
         return self._synced_fingerprint != self.stat_fingerprint()
 
-    def _mark_own_write(self, was_synced: bool) -> None:
-        """Absorb our own append into the synced stamp, never a foreign one."""
-        if was_synced:
-            self.mark_synced()
+    def _count_own_write(self, target: Path, size: int, *, first: bool) -> None:
+        """Move the synced stamp by what this process itself wrote, and by no more.
+
+        Measuring the files again instead would take in a record another
+        process wrote in the same moment, and this one would never load it.
+        """
+        synced = self._synced_fingerprint
+        if synced is None:
+            return
+        main_size, agent_count, agent_size = synced
+        if target == self.main_path:
+            synced = (max(main_size, 0) + size, agent_count, agent_size)
+        else:
+            synced = (main_size, agent_count + first, agent_size + size)
+        self._synced_fingerprint = synced
 
     # Appending
 
@@ -762,6 +772,7 @@ class SessionLog:
             line = encode_record(_next_timestamp(), record_type, data)
             descriptor = os.open(filesystem_path(target), _APPEND_FLAGS, 0o600)
             try:
+                first = os.fstat(descriptor).st_size == 0
                 written = 0
                 while written < len(line):
                     written += os.write(descriptor, line[written:])
@@ -773,6 +784,7 @@ class SessionLog:
                 raise
             finally:
                 os.close(descriptor)
+            self._count_own_write(target, len(line), first=first)
         self._notify_observer(record_type, data, durable)
         if record_type in _OBSERVED_RECORDS and (durable or record_type not in ("node.patch", "node.stream")):
             # What waits on this conversation's nodes (a run's live
@@ -802,9 +814,7 @@ class SessionLog:
 
     def write_history(self, seq: int, role: str, node_id: str, payload: dict) -> None:
         """Record a node's full content, new or replacing an earlier version."""
-        was_synced = not self.stale()
         self._append("node.put", {"payload": payload}, durable=True)
-        self._mark_own_write(was_synced)
 
     def patch_node(
         self, node_id: str, fields: dict, metadata: Optional[dict] = None, *, quiet: bool = False,
@@ -817,21 +827,15 @@ class SessionLog:
         data: dict[str, Any] = {"id": node_id, "set": fields}
         if metadata:
             data["metadata"] = metadata
-        was_synced = not self.stale()
         self._append("node.patch", data, durable=not quiet)
-        self._mark_own_write(was_synced)
 
     def stream_node(self, node_id: str, change: dict, *, quiet: bool = False) -> None:
         """Record what a streaming reply added since its last line
         (``apply_stream_change``), instead of its whole trace again."""
-        was_synced = not self.stale()
         self._append("node.stream", {**change, "id": node_id}, durable=not quiet)
-        self._mark_own_write(was_synced)
 
     def delete_nodes(self, node_ids: list[str]) -> None:
-        was_synced = not self.stale()
         self._append("node.delete", {"ids": list(node_ids)}, durable=True)
-        self._mark_own_write(was_synced)
 
     def write_meta(self, meta: dict) -> None:
         """Record what changed between the stored meta and ``meta``."""
@@ -845,24 +849,18 @@ class SessionLog:
         data: dict[str, Any] = {"set": changed}
         if removed:
             data["unset"] = removed
-        was_synced = not self.stale()
         self._append("meta.patch", data, durable="head_id" in changed)
-        self._mark_own_write(was_synced)
         self._remember_meta(self.stat_fingerprint(), new)
 
     # Reading
 
     def append_turn_record(self, record_type: str, data: dict) -> None:
         """Append a turn's progress line; folding sessions skips these."""
-        was_synced = not self.stale()
         self._append(record_type, data, durable=False)
-        self._mark_own_write(was_synced)
 
     def append_state_file(self, name: str, content: str | None) -> None:
         """Replace one small state document; ``None`` removes it."""
-        was_synced = not self.stale()
         self._append("file.put", {"name": name, "content": content}, durable=False)
-        self._mark_own_write(was_synced)
 
     def read_turn_records(self, execution_id: str | None,
                           record_type: str | None = None) -> list[dict]:

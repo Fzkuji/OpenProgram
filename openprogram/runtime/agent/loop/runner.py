@@ -43,7 +43,7 @@ from openprogram.runtime.agent.loop.guards import (
 )
 from openprogram.runtime.agent.loop.message_context import _durable_message
 from openprogram.runtime.agent.loop.streaming import _stream_assistant_response
-from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls
+from openprogram.runtime.agent.loop.tool_dispatch import _execute_tool_calls, occupancy_ratio
 from openprogram.runtime.agent.loop.progress_note import QuietStretch
 from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
 
@@ -730,17 +730,6 @@ async def _run_loop_with_recovery(
             tool_results: list[ToolResultMessage] = []
             if has_more_tool_calls:
                 ctx_window = getattr(config.model, "context_window", None)
-                occupancy_ratio: float | None = None
-                if isinstance(ctx_window, (int, float)) and ctx_window > 0:
-                    try:
-                        from openprogram.runtime.context.token_accounting.tokens import (
-                            estimate_history_tokens,
-                        )
-
-                        est_tokens = estimate_history_tokens(list(current_context.messages))
-                    except Exception:  # noqa: BLE001
-                        est_tokens = sum(len(str(m)) // 4 for m in current_context.messages)
-                    occupancy_ratio = min(1.0, max(0.0, float(est_tokens) / float(ctx_window)))
                 spec_pool = getattr(current_context, "_speculative_read_pool", None)
                 current_context._speculative_read_pool = None
                 try:
@@ -757,7 +746,7 @@ async def _run_loop_with_recovery(
                         context_window=ctx_window,
                         tool_output_weight=getattr(config.model, "tool_output_weight", None),
                         history=current_context.messages,
-                        occupancy_ratio=occupancy_ratio,
+                        occupancy_ratio=occupancy_ratio(current_context.messages, ctx_window),
                         speculative_pool=spec_pool,
                     )
                 finally:

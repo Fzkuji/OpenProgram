@@ -48,6 +48,12 @@ class _NoWorker:
     def start_worker(self) -> None:
         pass
 
+    def running_worker(self) -> None:
+        return None
+
+    def prepare_successor(self) -> bool:
+        return False
+
     def is_up(self, record, commit: str) -> int:
         return os.getpid()
 

@@ -119,7 +119,7 @@ test("runs that cannot be read stay quiet and are read again behind the main age
   const warn = t.mock.method(console, "warn", () => {});
   let reads = 0;
   respond = async (url) => {
-    if (String(url).endsWith("/executions")) reads++;
+    if (String(url).includes("/executions?")) reads++;
     return response({ error: "denied" }, 403);
   };
   await mount(RunningPanel, { sessionId: "session-one", active: true }, async (host) => {
@@ -143,14 +143,14 @@ test("a conversation's last read draws at once, and a fresh one is not read agai
   forgetActivityReads();
   useSessionStore.setState({ wsStatus: "open" });
   const Probe = () => {
-    const state = useExecutionDebugger(true, "session-read", undefined, false);
+    const state = useExecutionDebugger(true, "session-read", { inspect: false });
     return createElement("p", null, `runs:${state.executions.length} read:${state.fetchedAt ? "yes" : "no"}`);
   };
   const requests = [];
   const snapshot = { execution_id: "run", session_id: "session-read", status: "completed", updated_at: 1, event_sequence: 0 };
   respond = async (url) => {
     requests.push(String(url));
-    return response({ items: [{ kind: "execution", id: "run", execution_id: "run", session_id: "session-read", status: "completed", started_at: 1, snapshot }], branches: [], now: 2 });
+    return response({ items: [{ kind: "execution", id: "run", execution_id: "run", session_id: "session-read", status: "completed", started_at: 1, snapshot }], total: 1, now: 2 });
   };
   await mount(Probe, {}, async (host) => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -197,7 +197,7 @@ test("programs are read again when the Worker says the records changed, never on
   let reads = 0;
   respond = async (url) => {
     if (String(url).endsWith("/api/session/session-quiet/processes")) reads++;
-    return response({ items: [], calls: [], spawns: [], now: 1 });
+    return response({ items: [], calls: [], now: 1 });
   };
   const Probe = () => { useManagedProcesses(true, "session-quiet", null); return null; };
   await mount(Probe, {}, async () => {
@@ -207,6 +207,104 @@ test("programs are read again when the Worker says the records changed, never on
     assert.equal(reads, 1, "nothing is read on a timer");
     await act(async () => { dispatchChanged("processes", null); await Promise.resolve(); await Promise.resolve(); });
     assert.equal(reads, 2);
+  });
+});
+
+test("Activity reads what is open, and asks again when a branch has had a reply, keeping who is on it meanwhile", async () => {
+  const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
+  const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
+  forgetActivityReads();
+  useSessionStore.setState({ wsStatus: "open" });
+  const Probe = ({ heads }) => {
+    const state = useExecutionDebugger(true, "session-branches", { inspect: false, branches: [{ key: "b1", heads }, { key: "b2", heads: ["other"] }] });
+    return createElement("p", null, state.executions.map(item => `${item.execution_id}:${item.branches.join("+")}`).join(" "));
+  };
+  const asked = [];
+  const answer = url => {
+    const query = new URL(String(url), "http://x").searchParams;
+    asked.push([query.get("limit"), query.getAll("head")]);
+    const snapshot = { execution_id: "run", session_id: "session-branches", status: "running", updated_at: 1, event_sequence: 0 };
+    return response({ items: [{ kind: "execution", id: "run", execution_id: "run", session_id: "session-branches", status: "running", started_at: 1, sub_agents: [], heads: [query.getAll("head")[0]], snapshot }], total: 900, now: 2 });
+  };
+  respond = async url => answer(url);
+  await mount(Probe, { heads: ["m1", "wake"] }, async (host, root) => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    assert.equal(host.textContent, "run:b1");
+    assert.deepEqual(asked, [["0", ["m1,wake", "other"]]]);
+    // The branch's last message moved: what was read still names the branch while the new read is out.
+    let release;
+    respond = url => new Promise(resolve => { release = () => resolve(answer(url)); });
+    await act(async () => { root.render(createElement(Probe, { heads: ["m2", "wake"] })); });
+    assert.equal(host.textContent, "run:b1");
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    assert.equal(host.textContent, "run:b1");
+    assert.deepEqual(asked.at(-1), ["0", ["m2,wake", "other"]]);
+    // Drawn again with the same branches, it reads nothing.
+    await act(async () => { root.render(createElement(Probe, { heads: ["m2", "wake"] })); });
+    assert.equal(asked.length, 2);
+  });
+  useSessionStore.setState({ wsStatus: "connecting" });
+});
+
+test("the inspector lists the newest executions, the one asked for wherever it is, and more on request", async () => {
+  const { useExecutionDebugger } = await import("../../../lib/execution/use-execution-debugger.ts");
+  const lists = [];
+  respond = async (url) => {
+    const { pathname, searchParams } = new URL(String(url), "http://x");
+    const snapshotOf = id => ({ execution_id: id, session_id: "session-inspect", status: "completed", updated_at: Number(id.slice(1)), event_sequence: 0 });
+    if (pathname.endsWith("/executions")) {
+      const limit = Number(searchParams.get("limit")), named = searchParams.getAll("execution_id");
+      lists.push([limit, named]);
+      const ids = [...new Set([...Array.from({ length: limit }, (_, index) => `e${120 - index}`), ...named])];
+      return response({ items: ids.map(id => ({ kind: "execution", id, execution_id: id, number: Number(id.slice(1)), started_at: Number(id.slice(1)), snapshot: snapshotOf(id) })), total: 120, now: 1 });
+    }
+    if (pathname.endsWith("/events")) return response({ events: [], snapshot: snapshotOf(pathname.split("/").at(-2)) });
+    return response({ snapshot: snapshotOf("e7"), checkpoints: [], waits: [], drafts: [] });
+  };
+  let state;
+  const Probe = () => { state = useExecutionDebugger(true, "session-inspect", { requestedExecutionId: "e7" }); return null; };
+  const landed = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  await mount(Probe, {}, async () => {
+    await landed();
+    assert.deepEqual(lists, [[50, ["e7"]]]);
+    assert.equal(state.executions.length, 51);
+    assert.equal(state.total, 120);
+    assert.equal(state.selectedExecutionId, "e7");
+    assert.equal(state.execution("e7").number, 7);
+    assert.equal(state.execution("e8"), null);
+    await act(async () => state.showEarlier());
+    await landed();
+    assert.equal(lists.at(-1)[0], 100);
+    assert.equal(state.executions.length, 101);
+  });
+});
+
+test("an open program keeps its record after it ended and left the list, and is gone only when the conversation has none", async () => {
+  const { useManagedProcesses } = await import("../../../lib/execution/use-managed-processes.ts");
+  const { dispatchChanged } = await import("../../../lib/net/ws/changes.ts");
+  let program = { status: "running" }, seen = [];
+  respond = async (url) => String(url).includes("/api/process/")
+    ? program ? response({ process: { id: "p", ...program }, output: "tail" }) : response({ error: "not_found" }, 404)
+    : response({ items: program?.status === "running" ? [{ id: "p", ...program }] : [], calls: [], now: 1 });
+  const Probe = () => {
+    const state = useManagedProcesses(true, "session-ended", "p");
+    seen.push([state.items.length, state.detail?.process.status ?? null]);
+    return null;
+  };
+  const landed = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  await mount(Probe, {}, async () => {
+    await landed();
+    assert.deepEqual(seen.at(-1), [1, "running"]);
+    program = { status: "exited", exit_code: 0 }; seen = [];
+    await act(async () => { dispatchChanged("processes", null); });
+    await landed();
+    assert.deepEqual(seen.at(-1), [0, "exited"]);
+    // It never left the list before its outcome was there to show.
+    assert.ok(seen.every(([listed, status]) => listed === 1 || status === "exited"));
+    program = null;
+    await act(async () => { dispatchChanged("processes", null); });
+    await landed();
+    assert.deepEqual(seen.at(-1), [0, null]);
   });
 });
 
@@ -242,7 +340,7 @@ test("activity list does not load unselected execution events or debugger bodies
   const urls = [];
   respond = async (url) => {
     urls.push(String(url));
-    if (String(url).endsWith("/executions")) return response({ items: [{ snapshot: {
+    if (String(url).includes("/executions?")) return response({ items: [{ snapshot: {
       execution_id: "exec-one", session_id: "session-one", status: "completed", updated_at: 1,
       event_sequence: 100, status_version: 1,
     } }] });
@@ -251,7 +349,7 @@ test("activity list does not load unselected execution events or debugger bodies
     throw new Error("Unselected detail should not be requested");
   };
   await mount(RunningPanel, { sessionId: "session-one", active: true }, async () => {
-    assert.ok(urls.some(url => url.endsWith("/executions")));
+    assert.ok(urls.some(url => url.endsWith("/executions?limit=0")));
     assert.equal(urls.filter(url => /\/(events|debugger)[?]/.test(url)).length, 0);
     // The chart reads the branch's runs once, steps included; no run is opened.
     assert.equal(urls.filter(url => url.includes("/activity/runs")).length, 1);

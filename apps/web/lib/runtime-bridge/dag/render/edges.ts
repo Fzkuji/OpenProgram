@@ -68,6 +68,33 @@ function beltLayer(edgeG: SVGElement): SVGElement {
   return layer;
 }
 
+/** One bead to the next along a belt (edges.css draws them 13px apart, each
+ *  a 0.1px dash with round ends). */
+const GOODS_PITCH = 13.1;
+
+/** The goods of a belt, on top of its track, shown only while it runs: a
+ *  row of beads one pitch longer than the belt, seen through a window the
+ *  size of the belt. Moving the row by one pitch, over and over, is an
+ *  endless stream, and a moved row is a transform, which the compositor
+ *  runs alone; running the dashes along the line redraws it every frame.
+ *  Belts are level or upright, so the window is a plain rectangle. */
+function beltGoods(at: { x1: number; y1: number; x2: number; y2: number }): SVGElement | null {
+  const length = Math.abs(at.x2 - at.x1) + Math.abs(at.y2 - at.y1);
+  if (!length) return null;
+  const dx = Math.sign(at.x2 - at.x1) * GOODS_PITCH;
+  const dy = Math.sign(at.y2 - at.y1) * GOODS_PITCH;
+  const x = Math.min(at.x1, at.x2) - 3, y = Math.min(at.y1, at.y2) - 3;
+  const width = Math.abs(at.x2 - at.x1) + 6, height = Math.abs(at.y2 - at.y1) + 6;
+  const goods = _svg("svg", {
+    x, y, width, height, viewBox: `${x} ${y} ${width} ${height}`,
+    class: "dag-belt-goods", "pointer-events": "none",
+  });
+  const row = _svg("line", { x1: at.x1 - dx, y1: at.y1 - dy, x2: at.x2, y2: at.y2, "stroke-linecap": "round" });
+  row.style.setProperty("--belt-step", `${dx}px, ${dy}px`);
+  goods.appendChild(row);
+  return goods;
+}
+
 /** A chain or thread edge as a conveyor belt (dag/rendering.md §3): a
  *  wide neutral track with the branch-coloured line on it, and the goods
  *  that ride the track towards a working node (``paintBelts``,
@@ -87,12 +114,13 @@ function belt(
     layer.appendChild(_svg("line", {
       ...at, class: "dag-belt", "stroke-linecap": "round", "pointer-events": "none",
     }));
-    // The goods ride on top of the track and show only while it runs.
-    layer.appendChild(_svg("line", {
-      ...at, class: "dag-belt-goods", "stroke-linecap": "round", "pointer-events": "none",
-      "data-to": to.join(" "), "data-live": kind === "thread-edge" ? "busy" : "self",
-      style: `--belt-goods: ${color}`,
-    }));
+    const goods = beltGoods(at);
+    if (goods) {
+      goods.setAttribute("data-to", to.join(" "));
+      goods.setAttribute("data-live", kind === "thread-edge" ? "busy" : "self");
+      goods.style.setProperty("--belt-goods", color);
+      layer.appendChild(goods);
+    }
   }
   edgeG.appendChild(_svg("line", {
     ...at, stroke: color, "stroke-width": 2, "stroke-linecap": "round",

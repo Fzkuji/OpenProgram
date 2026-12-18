@@ -7,7 +7,8 @@ already fires, and builds one trace per turn from them:
     invoke_agent openprogram          turn.start … turn.end | turn.failed
     ├── chat <model>                  model.response_started … completed,
     │                                 tokens and cost from the usage hook
-    └── execute_tool <tool>           tool.before … tool.after
+    └── execute_tool <tool>           tool.before … tool.after, or the time a
+                                      read ran that started before its turn
 
 Span and attribute names follow the OpenTelemetry GenAI semantic
 conventions (``gen_ai.*``); what they have no name for is ``openprogram.*``.
@@ -33,6 +34,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openprogram.operations.telemetry.metrics_export import ran_between
 from openprogram.state.secrets.removal import remove_secret_values, remove_secrets
 from openprogram.state.trace_context import current_trace_context
 
@@ -150,6 +152,8 @@ class _Open:
     parent_span_id: str | None = None
     trace_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: Makes the span from its start time, for a span whose start is known only at its end.
+    begin: Callable[[float], Any] | None = None
 
 
 class _Metrics:
@@ -216,7 +220,7 @@ class TelemetryRecorder:
 
     def attach(self, bus) -> Callable[[], None]:
         """Subscribe to ``bus``; returns the unsubscribe. Usage arrives through :meth:`on_usage`."""
-        return bus.subscribe(self.on_event, types=set(EVENT_TYPES))
+        return bus.subscribe(self.on_event, types=set(EVENT_TYPES), passive=True)
 
     def on_event(self, event) -> None:
         handler = getattr(self, "_on_" + event.type.replace(".", "_"), None)
@@ -242,14 +246,19 @@ class TelemetryRecorder:
             for table in (self._tools, self._requests, self._workflows, self._swarms):
                 while table:
                     _, item = table.popitem(last=False)
-                    self._abandon(item.span, ts)
+                    self._abandon(item, ts)
             while self._turns:
                 _, turn = self._turns.popitem(last=False)
-                self._abandon(turn.span, ts)
+                self._abandon(turn, ts)
 
     # helpers
 
     def _span(self, name: str, ts: float, attributes: dict, parent=None):
+        begin = self._span_from(name, attributes, parent)
+        return begin(ts) if begin is not None else None
+
+    def _span_from(self, name: str, attributes: dict, parent=None) -> Callable[[float], Any] | None:
+        """What opens this span once its start time is known, under the trace current now."""
         if self._tracer is None:
             return None
         attrs = dict(attributes)
@@ -263,10 +272,13 @@ class TelemetryRecorder:
         if "workspace_id" in ctx and "openprogram.workspace_id" not in attrs:
             attrs["openprogram.workspace_id"] = ctx["workspace_id"]
         context = self._trace.set_span_in_context(parent) if (parent is not None and self._trace is not None) else parent
-        return self._tracer.start_span(name, context=context, start_time=_ns(ts), attributes=attrs)
+        return lambda ts: self._tracer.start_span(name, context=context, start_time=_ns(ts), attributes=attrs)
 
     @staticmethod
-    def _abandon(span, ts: float) -> None:
+    def _abandon(item: _Open | _Turn, ts: float) -> None:
+        span = item.span
+        if span is None and isinstance(item, _Open) and item.begin is not None:
+            span = item.begin(item.ts)
         if span is not None:
             span.set_attribute("openprogram.outcome", "abandoned")
             span.end(end_time=_ns(ts))
@@ -276,7 +288,7 @@ class TelemetryRecorder:
         table[key] = item
         while len(table) > MAX_OPEN:
             _, oldest = table.popitem(last=False)
-            TelemetryRecorder._abandon(oldest.span, ts)
+            TelemetryRecorder._abandon(oldest, ts)
 
     def _turn_key(self, turn: str | None, session: str | None) -> str | None:
         if turn and turn in self._turns:
@@ -372,7 +384,7 @@ class TelemetryRecorder:
             return
         for table in (self._tools, self._requests):
             for child_key in [k for k, item in table.items() if item.turn == key]:
-                self._abandon(table.pop(child_key).span, event.ts)
+                self._abandon(table.pop(child_key), event.ts)
         if turn.span is not None:
             turn.span.set_attributes({
                 **turn.usage.attributes(),
@@ -583,9 +595,9 @@ class TelemetryRecorder:
         if self._log_tools and "args" in event.payload:
             attributes["openprogram.tool.arguments"] = content(event.payload.get("args"))
         parent = self._turns[turn_key].span if turn_key else None
-        span = self._span(f"execute_tool {name}", event.ts, attributes, parent)
         self._put(self._tools, call_id, _Open(
-            span=span, turn=turn_key, session=(event.metadata or {}).get("session"),
+            span=None, begin=self._span_from(f"execute_tool {name}", attributes, parent),
+            turn=turn_key, session=(event.metadata or {}).get("session"),
             ts=event.ts, name=name), event.ts)
 
     def _on_tool_after(self, event) -> None:
@@ -594,26 +606,28 @@ class TelemetryRecorder:
         name = str(event.payload.get("tool") or (tool.name if tool else ""))
         is_error = bool(event.payload.get("is_error"))
         outcome = "error" if is_error else "ok"
+        began, ended = ran_between(event.payload, tool.ts if tool is not None else event.ts, event.ts)
         if tool is not None:
             if tool.turn and tool.turn in self._turns:
                 self._turns[tool.turn].tool_calls += 1
-            if tool.span is not None:
+            if tool.begin is not None:
+                span = tool.begin(began)
                 result = event.payload.get("result_text")
-                tool.span.set_attributes({
+                span.set_attributes({
                     "openprogram.outcome": outcome,
                     "openprogram.tool.result.length": len(result) if isinstance(result, str) else 0,
                 })
                 if self._log_tools and isinstance(result, str):
-                    tool.span.set_attribute("openprogram.tool.result", content(result))
+                    span.set_attribute("openprogram.tool.result", content(result))
                 if is_error:
-                    tool.span.set_attribute("error.type", "tool_error")
-                    tool.span.set_status(self._error("tool_error"))
-                tool.span.end(end_time=_ns(event.ts))
+                    span.set_attribute("error.type", "tool_error")
+                    span.set_status(self._error("tool_error"))
+                span.end(end_time=_ns(ended))
         if self._metrics is not None:
             labels = {"tool": name, "outcome": outcome}
             self._metrics.tool_calls.add(1, labels)
             if tool is not None:
-                self._metrics.tool_duration.record(max(0.0, (event.ts - tool.ts) * 1000), labels)
+                self._metrics.tool_duration.record(max(0.0, (ended - began) * 1000), labels)
         if self._trace_store is not None and tool is not None:
             parent_turn = self._turns.get(tool.turn) if tool.turn else None
             tid = (parent_turn.trace_id if parent_turn is not None else None) or tool.turn
@@ -626,8 +640,8 @@ class TelemetryRecorder:
                         name=f"execute_tool {name}",
                         kind="tool",
                         status=outcome,
-                        started_at=tool.ts,
-                        duration_ms=max(0.0, (event.ts - tool.ts) * 1000),
+                        started_at=began,
+                        duration_ms=max(0.0, (ended - began) * 1000),
                     )
                 except Exception:
                     _log.debug("trace tool span persistence skipped", exc_info=True)

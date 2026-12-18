@@ -36,9 +36,9 @@ describe("waiting says nothing", () => {
     assert.equal(named.getAttribute("role"), "status");
     assert.equal(named.getAttribute("aria-label"), "Importing");
     assert.equal(named.getAttribute("aria-hidden"), null);
-    // An HTML element turns, so the browser turns it off the main thread.
+    // An HTML element turns, on a layer of its own (spinner.test.mjs).
     assert.equal(plain.tagName, "SPAN");
-    assert.match(plain.className, /animate-spin/);
+    assert.ok(plain.hasAttribute("data-turning"));
     await view.unmount();
   });
 });

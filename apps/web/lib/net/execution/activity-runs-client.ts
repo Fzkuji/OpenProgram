@@ -1,4 +1,6 @@
 /** Read-only endpoints behind the Activity pages: runs and what happened inside one. */
+import type { ExecutionSnapshot } from "@/lib/execution/execution-debugger";
+import type { RosterFacts } from "./activity-roster-client";
 import { jsonFetch } from "../fetch-client";
 
 export type ActivityAskedBy = "you" | "check-in" | "schedule" | "none";
@@ -83,6 +85,10 @@ export interface ActivitySubAgentEvent {
   steps?: ActivityRunEvent[];
   /** The task it was started for, when its reply stamped one. */
   task?: string;
+  /** How it stands and what it used, as the roster tells of one still going. */
+  agent_status?: RosterFacts["agent_status"];
+  queued?: boolean;
+  usage?: RosterFacts["usage"];
 }
 export type ActivityRunEvent =
   | ActivityAskedEvent | ActivityStepEvent | ActivityRepliedEvent
@@ -92,6 +98,8 @@ export interface ActivityRunEvents {
   run_id: string;
   revision: string;
   events: ActivityRunEvent[];
+  /** The run's execution and every one under it, as they stood when the events were read. */
+  executions?: Record<string, ExecutionSnapshot>;
 }
 
 /** The runs of a branch (newest first, paged) or of one scheduled task. */

@@ -90,7 +90,8 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">列表</th><td><code translate="no">project_file_tree</code>：按目录懒加载、分页，由服务端排序。可按名称、类型、修改时间、大小排序，并可文件夹优先。框架比较器保持后端顺序，不回到字母排序。</td></tr>
-<tr><th scope="row">分页</th><td>接近目录已加载条目末尾时自动读取下一页，没有分页按钮。</td></tr>
+<tr><th scope="row">分页</th><td>目录已加载的最后一个条目在视野内、或距视野不到一屏时读取下一页，没有分页按钮。哪些行在视野内由滚动位置、行高和树的行数算出，直接跳到末尾和滚动一样会加载。新的一页就地加入树（<code translate="no">model.batch</code>）：选择、焦点和正在编辑的名称都保留。条目被删除、换序或移动时才重建所有行。</td></tr>
+<tr><th scope="row">视野范围</th><td>视野高度和列宽一起读取：树接入时读一次，之后在它的 <code translate="no">ResizeObserver</code> 回报时读；滚动位置在视野移动时读取。展开文件夹或加入新的一页都不读取。</td></tr>
 <tr><th scope="row">搜索</th><td>使用后端权限范围与分页。结果用 Pierre 层级显示；高亮模式保留目录。</td></tr>
 <tr><th scope="row">匹配</th><td>模糊匹配由后端判定，以匹配标记及原生当前项选中表示。字面查询使用框架文本高亮。</td></tr>
 <tr><th scope="row">定位</th><td>由控制器展开与滚动，不依赖手写行 DOM。</td></tr>

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import IO, Optional
 
@@ -21,6 +22,7 @@ from .paths import lock_path
 
 _held_paths: set[str] = set()
 _held_paths_lock = threading.Lock()
+_claimed_at: Optional[float] = None
 
 
 def _lock_key(path: Path) -> str:
@@ -61,6 +63,8 @@ class WorkerLock:
         if not claim:
             self._fh = fh
             return True
+        global _claimed_at
+        _claimed_at = time.time()
         fh.seek(0)
         fh.truncate()
         fh.write(f"{os.getpid()}\n")
@@ -102,6 +106,15 @@ class WorkerLock:
         from openprogram.state.store.session.files import session_log
 
         session_log.release_main_writer()
+
+
+def claimed_at() -> Optional[float]:
+    """When this process became the profile's worker, or None if it never did.
+
+    What the previous worker left open began before this. The process may be
+    older: a successor is started while the worker it replaces still runs turns.
+    """
+    return _claimed_at
 
 
 def held_in_this_process(path: Path) -> bool:

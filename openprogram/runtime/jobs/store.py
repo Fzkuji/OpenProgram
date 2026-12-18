@@ -27,7 +27,10 @@ startup.
 from __future__ import annotations
 
 import json
+import threading
 import time
+from collections import OrderedDict
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Callable, Optional
 
@@ -75,8 +78,15 @@ def _load_raw(path) -> dict[str, dict[str, Any]]:
     # One read: asking whether the document exists first folds the
     # session's log a second time for the same answer.
     try:
-        blob = json.loads(path.read_text(encoding="utf-8"))
+        return _rows_in(path.read_text(encoding="utf-8"))
     except Exception:
+        return {}
+
+
+def _rows_in(content: str) -> dict[str, dict[str, Any]]:
+    try:
+        blob = json.loads(content)
+    except ValueError:
         return {}
     if not isinstance(blob, dict):
         return {}
@@ -84,6 +94,14 @@ def _load_raw(path) -> dict[str, dict[str, Any]]:
     if not isinstance(jobs, dict):
         return {}
     return jobs
+
+
+def _jobs_in(rows: dict[str, dict[str, Any]]) -> Iterator[Job]:
+    for row in rows.values():
+        try:
+            yield Job.from_dict(row)
+        except Exception:  # noqa: BLE001 - one unreadable row hides no other
+            continue
 
 
 #: A conversation's Jobs changed: its Activity lists read again
@@ -251,38 +269,66 @@ def list_jobs(
         with _session_lock(session_id):
             with _session_file_lock(path):
                 rows = _load_raw(path)
-    out: list[Job] = []
-    for row in rows.values():
-        try:
-            t = Job.from_dict(row)
-        except Exception:
-            continue
-        if status_filter and t.status not in status_filter:
-            continue
-        out.append(t)
+    out = [job for job in _jobs_in(rows) if not status_filter or job.status in status_filter]
     out.sort(key=lambda x: x.created_at or 0, reverse=True)
     if limit is not None:
         out = out[:limit]
     return out
 
 
-def session_jobs_reader() -> Callable[[str], list[Job]]:
-    """``list_jobs`` that reads each session once, for one caller's pass.
+class StoredJobs:
+    """One session's Jobs as they are stored, for reading: the Jobs are
+    shared by every reader and never changed."""
 
-    A read that projects many executions (Activity lists every run of a
-    conversation) asks for the same session's Jobs again and again: for
-    each row's own Job and for the helpers under it. Each ``list_jobs``
-    takes the session's lock and folds its log, so the pass reads every
-    session once and keeps what it read until it ends.
+    def __init__(self, content: str = ""):
+        self.content = content
+        #: Newest first.
+        self.jobs: tuple[Job, ...] = ()
+        self.by_id: dict[str, Job] = {}
+        #: The Jobs each Job started (``parent_job_id``).
+        self.started_by: dict[str, list[Job]] = {}
+        if not content:
+            return
+        self.jobs = tuple(sorted(_jobs_in(_rows_in(content)), key=lambda job: job.created_at or 0, reverse=True))
+        for job in self.jobs:
+            self.by_id[job.id] = job
+            if job.parent_job_id:
+                self.started_by.setdefault(job.parent_job_id, []).append(job)
+
+
+_NO_JOBS = StoredJobs()
+#: Sessions whose Jobs are kept as objects.
+_STORED_KEPT = 256
+_stored: "OrderedDict[str, StoredJobs]" = OrderedDict()
+_stored_lock = threading.Lock()
+
+
+def stored_jobs(session_id: str) -> StoredJobs:
+    """The session's Jobs for a reader that changes none of them.
+
+    Activity asks for a conversation's Jobs for every run it projects, on
+    every event. The document is one value of the session's log, which
+    hands out the same text until the next write, so the Jobs are made from it
+    once per write, and reading them takes no lock.
     """
-    read: dict[str, list[Job]] = {}
-
-    def jobs_in(session_id: str) -> list[Job]:
-        if session_id not in read:
-            read[session_id] = list_jobs(session_id)
-        return read[session_id]
-
-    return jobs_in
+    path = _jobs_path(session_id)
+    try:
+        content = path.read_text(encoding="utf-8") if path is not None else ""
+    except (OSError, ValueError):
+        content = ""
+    if not content:
+        return _NO_JOBS
+    with _stored_lock:
+        found = _stored.get(session_id)
+        if found is not None and (found.content is content or found.content == content):
+            _stored.move_to_end(session_id)
+            return found
+    found = StoredJobs(content)
+    with _stored_lock:
+        _stored[session_id] = found
+        while len(_stored) > _STORED_KEPT:
+            _stored.popitem(last=False)
+    return found
 
 
 def update_job_status(
@@ -456,6 +502,7 @@ __all__ = [
     "save_job",
     "load_job",
     "list_jobs",
+    "stored_jobs",
     "update_job_status",
     "reconcile_orphans",
     "mirror_linked_job_to_caller",

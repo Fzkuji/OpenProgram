@@ -33,18 +33,23 @@ async function countFormatters(run) {
 
 test('month labels are built with one formatter per locale and stay the same', async () => {
   const { bucketLabel } = await import('../../../components/sidebar/sessions/helpers.ts');
-  const { buildSections } = await import('../../../components/sidebar/sessions/sections.ts');
+  const { listSections, listView } = await import('../../../components/sidebar/sessions/sections.ts');
+  const { ConversationView } = await import('../../../lib/session-store/conversation-views.ts');
   const now = at(2026, 11, 29);
   const convs = Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, updated_at: at(2026, 1 + (i % 9), 3) }));
   const options = {
-    groupBy: 'none', sort: 'recency', sortDirection: 'desc', nowTs: now, isWorking: () => false,
+    groupBy: 'none', status: 'active', source: 'all', lastActivity: 'all', sort: 'recency', sortDirection: 'desc',
+    onlyIn: null, projectOf: () => null, isRunning: () => false, today: now,
     labels: { pinned: 'Pinned', recents: 'Recents', today: 'Today', past7: 'Past 7 days', working: 'Working', completed: 'Completed' },
   };
+  const view = new ConversationView(listView(options));
+  view.sync(Object.fromEntries(convs.map((conv) => [conv.id, conv])));
+  const sectionLabels = (locale) => listSections(view.content, { ...options, locale }).map((s) => s.label);
   let first;
   const made = await countFormatters(() => {
-    first = buildSections(convs, { ...options, locale: 'en' }).map((s) => s.label);
-    for (let i = 0; i < 5; i++) assert.deepEqual(buildSections(convs, { ...options, locale: 'en' }).map((s) => s.label), first);
-    buildSections(convs, { ...options, locale: 'zh' });
+    first = sectionLabels('en');
+    for (let i = 0; i < 5; i++) assert.deepEqual(sectionLabels('en'), first);
+    sectionLabels('zh');
   });
   assert.ok(made <= 2, `one formatter per locale, not one per row (${made} built)`);
   assert.deepEqual(first.slice(0, 3), ['September', 'August', 'July']);
@@ -56,17 +61,20 @@ test('month labels are built with one formatter per locale and stay the same', a
 });
 
 test('Activity day labels reuse one formatter across renders', async () => {
-  const { activitySections } = await import('../../../components/sidebar/sessions/activity.ts');
-  const now = at(2026, 11, 29, 15);
+  const { activitySections, activityView } = await import('../../../components/sidebar/sessions/activity.ts');
+  const { ConversationView } = await import('../../../lib/session-store/conversation-views.ts');
+  const now = Math.floor(new Date().setHours(15, 0, 0, 0) / 1000);
   const convs = [1, 2, 3, 4, 5].map((d) => ({ id: `u${d}`, unread: true, updated_at: now - d * 86400 }));
-  const opts = { nowTs: now, locale: 'en', isRunning: () => false, labels: { today: 'Today', yesterday: 'Yesterday' } };
+  const view = new ConversationView(activityView(() => false));
+  view.sync(Object.fromEntries(convs.map((conv) => [conv.id, conv])));
+  const opts = { today: now, locale: 'en', labels: { today: 'Today', yesterday: 'Yesterday' } };
   let labels;
   const made = await countFormatters(() => {
-    for (let i = 0; i < 5; i++) labels = activitySections(convs, opts).map((s) => s.label);
+    for (let i = 0; i < 5; i++) labels = activitySections(view.content, opts).map((s) => s.label);
   });
   assert.ok(made <= 1, `${made} formatters built`);
   assert.equal(labels[0], 'Yesterday');
-  assert.equal(labels[1], new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(now * 1000 - 2 * 86400_000)));
+  assert.equal(labels[1], new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(now * 1000).setHours(-36)));
 });
 
 async function bundle(name, entry, stubs) {

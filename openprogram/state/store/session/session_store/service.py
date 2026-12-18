@@ -35,6 +35,9 @@ class SessionStore(IndexOperations, StorageOperations, SessionsOperations, Messa
         # model; the sidebar marks those conversations.
         "harness", "model_override",
         "external_archive_sync",
+        # Kept as ``origin``: the outside agent a conversation was brought in
+        # from (``codex``), which the sidebar marks; the rest is sync state.
+        "imported_from",
     })
 
     _EMPTY_SHELL_AGE = 3600       # 1 hour

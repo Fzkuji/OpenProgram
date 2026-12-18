@@ -9,7 +9,7 @@
  * with the reply's first thinking or tool call. The spinning activity mark
  * lives on the chat's sidebar row instead.
  */
-import { Loader2 } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
 import { useTranslation } from "@/lib/i18n";
 import { CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
 import { ShimmerText } from "./shimmer-text";
@@ -36,7 +36,7 @@ export function OperationDivider({ label }: { label: string }) {
     <div className="compaction-card-bar compaction-live-bar" role="status" aria-live="polite">
       <span className="compaction-card-rule compaction-live-rule" aria-hidden="true" />
       <span className="compaction-card-content">
-        <Loader2 size={12} className="compaction-live-spinner" aria-hidden="true" />
+        <Spinner className="size-3" />
         {codeRain
           ? <CodeRainText className="compaction-live-label" text={label} />
           : <ShimmerText className="compaction-live-label" text={label} />}

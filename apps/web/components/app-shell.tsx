@@ -8,7 +8,8 @@ import { useAppRouter } from "@/lib/nav/use-app-router";
 import { BuiltinAgentLanguage } from "@/lib/agents/agents-query";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
-import { RightSidebar } from "./right-sidebar/right-sidebar";
+import { RightSidebar, loadOpenView } from "./right-sidebar/right-sidebar";
+import { shellPart, shellParts } from "./shell-part";
 import { usePhoneViewport, useTouchPhone } from "@/lib/layout/phone";
 import { useHoldsOwnConversation } from "./applications/application-conversation";
 import { ControlTips } from "./control-tips";
@@ -58,57 +59,22 @@ import { hostPaintsRows } from "@/lib/chat/history/message-window";
 import { profiled } from "@/lib/perf/profiled";
 import { onStartupReady } from "@/lib/net/startup-ready";
 
-/** A tab pane whose chunk is still on its way: the empty pane, no text.
- *  `preloadDeferredPanes` fetches every pane chunk once the shell has
- *  painted, so this is normally seen only for a tab restored at start. */
-function DeferredPaneLoading() {
-  return <div className="h-full" data-pane-pending="" />;
-}
+/** A tab pane whose code is still on its way: the empty pane, no text. Read
+ *  once the shell has settled, so normally seen only for a tab restored at start. */
+const PENDING_PANE = <div className="h-full" data-pane-pending="" />;
 
-const BuiltinTabPane = dynamic(
-  () => import("./center-tabs/pages/builtin-tab-pane").then((module) => module.BuiltinTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const BrowserHomePage = dynamic(
-  () => import("./center-tabs/browser/browser-home-page").then((module) => module.BrowserHomePage),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const WindowTabPane = dynamic(
-  () => import("./center-tabs/window/window-tab-pane").then((module) => module.WindowTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const AgentTerminalTab = dynamic(
-  () => import("./center-tabs/pages/agent-terminal-tab").then((module) => module.AgentTerminalTab),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const ApplicationTabPane = dynamic(
-  () => import("./center-tabs/pages/application-tab-pane").then((module) => module.ApplicationTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const FileTabPane = dynamic(
-  () => import("./center-tabs/files/file-tab-pane").then((module) => module.FileTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const ReviewTabPane = dynamic(
-  () => import("./center-tabs/review/review-tab-pane").then((module) => module.ReviewTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const FilesPage = dynamic(
-  () => import("./center-tabs/files/files-page").then((module) => module.FilesPage),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const NewTabPage = dynamic(
-  () => import("./center-tabs/pages/new-tab-page").then((module) => module.NewTabPage),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const TerminalPage = dynamic(
-  () => import("./center-tabs/pages/terminal-page").then((module) => module.TerminalPage),
-  { ssr: false, loading: DeferredPaneLoading },
-);
-const WebTabPane = dynamic(
-  () => import("./center-tabs/browser/web-tab-pane").then((module) => module.WebTabPane),
-  { ssr: false, loading: DeferredPaneLoading },
-);
+const BuiltinTabPane = shellPart(() => import("./center-tabs/pages/builtin-tab-pane").then((m) => m.BuiltinTabPane), PENDING_PANE);
+const BrowserHomePage = shellPart(() => import("./center-tabs/browser/browser-home-page").then((m) => m.BrowserHomePage), PENDING_PANE);
+const WindowTabPane = shellPart(() => import("./center-tabs/window/window-tab-pane").then((m) => m.WindowTabPane), PENDING_PANE);
+const AgentTerminalTab = shellPart(() => import("./center-tabs/pages/agent-terminal-tab").then((m) => m.AgentTerminalTab), PENDING_PANE);
+const ApplicationTabPane = shellPart(() => import("./center-tabs/pages/application-tab-pane").then((m) => m.ApplicationTabPane), PENDING_PANE);
+const PersistentFilePanes = shellPart(() => import("./center-tabs/files/persistent-file-panes").then((m) => m.PersistentFilePanes));
+const FileTabPane = shellPart(() => import("./center-tabs/files/file-tab-pane").then((m) => m.FileTabPane), PENDING_PANE);
+const ReviewTabPane = shellPart(() => import("./center-tabs/review/review-tab-pane").then((m) => m.ReviewTabPane), PENDING_PANE);
+const FilesPage = shellPart(() => import("./center-tabs/files/files-page").then((m) => m.FilesPage), PENDING_PANE);
+const NewTabPage = shellPart(() => import("./center-tabs/pages/new-tab-page").then((m) => m.NewTabPage), PENDING_PANE);
+const TerminalPage = shellPart(() => import("./center-tabs/pages/terminal-page").then((m) => m.TerminalPage), PENDING_PANE);
+const WebTabPane = shellPart(() => import("./center-tabs/browser/web-tab-pane").then((m) => m.WebTabPane), PENDING_PANE);
 
 /** Every shell route a click can open, most-visited first. /chat and
  *  /s/<id> are not listed: their UI is mounted inside AppShell itself. */
@@ -140,30 +106,8 @@ const WARM_ROUTES = [
   "/plugins",
 ];
 
-/** Fetch every tab pane's chunk in small idle batches after startup settles
- *  so deferred pane bundles warm without saturating HTTP/1.1's 6-connection
- *  pool or blocking interactive tab switches. */
-const DEFERRED_PANE_IMPORTS: Array<() => Promise<unknown>> = [
-  () => import("./center-tabs/pages/builtin-tab-pane"),
-  () => import("./center-tabs/browser/browser-home-page"),
-  () => import("./center-tabs/window/window-tab-pane"),
-  () => import("./center-tabs/pages/agent-terminal-tab"),
-  () => import("./center-tabs/pages/application-tab-pane"),
-  () => import("./center-tabs/files/persistent-file-panes"),
-  () => import("./center-tabs/files/file-tab-pane"),
-  () => import("./center-tabs/review/review-tab-pane"),
-  () => import("./center-tabs/files/files-page"),
-  () => import("./center-tabs/pages/new-tab-page"),
-  () => import("./center-tabs/pages/terminal-page"),
-  () => import("./center-tabs/browser/web-tab-pane"),
-];
-
 // Heavy overlay / secondary surfaces load in separate chunks so first shell
 // paint stays focused on core chat & navigation.
-const PersistentFilePanes = dynamic(
-  () => import("./center-tabs/files/persistent-file-panes").then((m) => m.PersistentFilePanes),
-  { ssr: false },
-);
 const VersionNotices = dynamic(
   () => import("./settings/version-notices").then((m) => m.VersionNotices),
   { ssr: false },
@@ -182,12 +126,10 @@ const AppPreviewPip = dynamic(
   () => import("./center-tabs/pip/app-preview-pip").then((m) => m.AppPreviewPip),
   { ssr: false },
 );
-const RewindDialog = dynamic(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog), { ssr: false });
-const RewindPicker = dynamic(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker), { ssr: false });
-const PeerSessionPane = dynamic(
-  () => import("./chat/pane/peer-session-pane").then((m) => m.PeerSessionPane),
-  { ssr: false },
-);
+// Opened by a click: read ahead with the panes.
+const RewindDialog = shellPart(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog));
+const RewindPicker = shellPart(() => import("./chat/rewind/rewind-picker").then((m) => m.RewindPicker));
+const PeerSessionPane = shellPart(() => import("./chat/pane/peer-session-pane").then((m) => m.PeerSessionPane));
 // The phone app (Framework7, its stylesheet included) loads only on a phone.
 const PhoneApp = dynamic(() => import("./phone/phone-app").then((m) => m.PhoneApp), { ssr: false });
 // First-run desktop permission onboarding loads only inside the Electron app.
@@ -242,6 +184,11 @@ function isChatRoute(pathname: string) {
   return pathname === "/chat" || pathname.startsWith("/s/");
 }
 
+/** The shell with the parts its first screen shows, for app/(shell)/layout.tsx. */
+export async function loadAppShell() {
+  await loadOpenView();
+  return AppShell;
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useAppRouter();
@@ -269,7 +216,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     openSession(sessionId);
   }, []);
 
-  // Background warm-up. Wait until startup settles, then pace pane chunks and
+  // Background warm-up. Wait until startup settles, then pace the shell parts and
   // route prefetches in small idle batches so they never compete with
   // interactive clicks, tab switches, or HTTP/1.1's 6-connection limit.
   useEffect(() => {
@@ -299,19 +246,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       fn();
     };
     const isProd = process.env.NODE_ENV === "production";
-    const paneSpacing = isProd ? 150 : 800;
+    const partSpacing = isProd ? 150 : 800;
     const routeBatchSize = isProd ? 2 : 1;
     const routeSpacing = isProd ? 200 : 800;
 
-    function warmPaneBatch(index: number) {
-      if (cancelled || index >= DEFERRED_PANE_IMPORTS.length) return;
-      const end = Math.min(index + 2, DEFERRED_PANE_IMPORTS.length);
-      for (let idx = index; idx < end; idx += 1) {
-        DEFERRED_PANE_IMPORTS[idx]()
-          .catch((error: unknown) => console.warn("[app-shell] pane chunk preload failed", error));
+    function warmPartBatch(index: number) {
+      const parts = shellParts();
+      if (cancelled || index >= parts.length) return;
+      const end = Math.min(index + 2, parts.length);
+      for (const load of parts.slice(index, end)) {
+        load().catch((error: unknown) => console.warn("[app-shell] reading a part ahead failed", error));
       }
-      if (end < DEFERRED_PANE_IMPORTS.length) {
-        scheduleTimer(() => scheduleIdle(() => warmPaneBatch(end)), paneSpacing);
+      if (end < parts.length) {
+        scheduleTimer(() => scheduleIdle(() => warmPartBatch(end)), partSpacing);
       }
     }
 
@@ -338,7 +285,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     const cancelWait = onStartupReady(() => {
       if (cancelled) return;
-      scheduleTimer(() => scheduleIdle(() => warmPaneBatch(0)), 600);
+      scheduleTimer(() => scheduleIdle(() => warmPartBatch(0)), 600);
       scheduleTimer(() => scheduleIdle(() => warmRouteBatch(0)), 1200);
     });
     return () => {
@@ -732,6 +679,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         className="center-col"
         data-split={canvasLeaves.length > 1 && !canvas.zoomedPaneId ? "" : undefined}
         data-right-rail-hidden={applicationHoldsChat ? "" : undefined}
+        data-canvas-overview-open={hasCanvasOverview ? "" : undefined}
         style={{
           display: showChat ? "flex" : "none",
           flexDirection: "column",

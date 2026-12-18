@@ -399,20 +399,6 @@ def test_explorer_runs_on_the_lightweight_helpers_model(monkeypatch):
     assert session_model.new_session_chat_model("explorer") == ("last", "used")
 
 
-def test_usage_counts_the_helpers_a_helper_started(monkeypatch):
-    """C2: a helper's tokens and cost include the helpers under it."""
-    root = _job("j1", status=JobStatus.COMPLETED, started_at=0.0, completed_at=1.0)
-    child = _job("j2", parent_job_id="j1")
-    grandchild = _job("j3", parent_job_id="j2")
-    stranger = _job("j9", parent_job_id="other")
-    by_session = {"p1": [root, child, grandchild, stranger]}
-    monkeypatch.setattr("openprogram.runtime.jobs.store.list_jobs", lambda sid: by_session.get(sid, []))
-    monkeypatch.setattr(agent_result, "_tool_calls", lambda job: 0)
-    assert agent_result.subtree_job_ids(root) == ["j1", "j2", "j3"]
-    usage = agent_result.usage_of(root, ledger=_Ledger({"j1": ["0.01"], "j2": ["0.02"], "j3": ["0.005"],
-                                                         "j9": ["9"]}))
-    assert usage["tokens"] == 3600 and usage["cost_usd"] == "0.035000"
-
 
 # ---- a fork sends its caller's recorded prompt --------------------------------
 

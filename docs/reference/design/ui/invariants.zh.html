@@ -114,6 +114,7 @@
 <tr><th scope="row">App Router 页面和 shell</th><td><code translate="no">next/dynamic</code>，<code translate="no">ssr: false</code></td></tr>
 <tr><th scope="row">设置组件</th><td>动态 <code translate="no">import()</code>，如 <code translate="no">refreshAgentChip</code></td></tr>
 <tr><th scope="row">shell 内部组件</th><td>可以静态 import：不会被预渲染</td></tr>
+<tr><th scope="row">shell 第一屏之外的部件</th><td><code translate="no">shellPart</code>（<code translate="no">components/shell-part.tsx</code>）：提前读，画出时没有替身帧（<a href="performance-architecture.zh.html#loading">启动时的代码</a>）</td></tr>
 </tbody>
 </table>
 </details>

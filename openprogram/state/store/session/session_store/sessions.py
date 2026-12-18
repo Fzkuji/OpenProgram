@@ -445,7 +445,7 @@ class SessionsOperations:
                 index_fields = {k: v for k, v in clean.items() if k in self._INDEX_FIELDS}
                 if index_fields:
                     self._update_index_entry(session_id, **index_fields)
-                    self._save_index()
+                    self._keep_index(index_fields)
                 return
 
         pair = self._open(session_id, create_if_missing=True)
@@ -468,6 +468,15 @@ class SessionsOperations:
                         if k in self._INDEX_FIELDS}
         if index_fields:
             self._update_index_entry(session_id, **index_fields)
+            self._keep_index(index_fields)
+
+
+    def _keep_index(self, changed: dict[str, shared.Any]) -> None:
+        """Write the registry now, or with the next deferred flush when only the activity
+        time moved, as it does with every message appended."""
+        if changed.keys() <= {"updated_at"}:
+            self._schedule_index_flush()
+        else:
             self._save_index()
 
 
@@ -774,6 +783,14 @@ class SessionsOperations:
                 rows = [r for r in rows if r.get(k) == v]
         rows.sort(key=lambda s: s.get("updated_at") or 0, reverse=True)
         return rows[offset:offset + limit]
+
+
+    def listed_session(self, session_id: str) -> shared.Optional[dict[str, shared.Any]]:
+        """One session's registry row, as ``list_sessions`` has it. Its
+        messages are not read, however many it has."""
+        with self._index_lock:
+            row = self._index.get(session_id)
+            return dict(row) if row else None
 
 
     def set_archived(self, session_id: str, archived: bool) -> bool:

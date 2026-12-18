@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HTMLAttributes } from "react";
+import { projectPlaces } from "./undrawn";
 
 /** A header or chat row of the project lists, in document order. */
 type Item = { key: string; group: string; row: boolean; top: number; bottom: number };
@@ -56,6 +57,9 @@ export function useChatDrag(
   reorder: boolean,
   onDrop: (sessionId: string, projectId: string, beforeId: string | null, afterId: string | null) => void,
 ) {
+  // A row keeps the handlers it was first given: they read these.
+  const latest = useRef({ enabled, reorder, onDrop });
+  useLayoutEffect(() => { latest.current = { enabled, reorder, onDrop }; });
   const current = useRef<Drag | null>(null);
   const suppressClick = useRef<string | null>(null);
   const frame = useRef<number | null>(null);
@@ -87,7 +91,7 @@ export function useChatDrag(
     const place = insertion >= items.length ? items[items.length - 1]
       : items[insertion].row ? items[insertion] : items[insertion - 1];
     const project = place.group;
-    if (project === drag.from && (!reorder || insertion === source || insertion === source + 1)) return nowhere;
+    if (project === drag.from && (!latest.current.reorder || insertion === source || insertion === source + 1)) return nowhere;
     let before: string | null = null;
     for (let index = insertion - 1; index >= 0 && items[index].group === project; index--) {
       if (index !== source && items[index].row) { before = rowId(items[index].key); break; }
@@ -181,23 +185,17 @@ export function useChatDrag(
       "data-chat-row": id,
       onDragStart: event => event.preventDefault(),
       onPointerDown: event => {
-        if (!enabled || current.current || !event.isPrimary || event.button !== 0
+        if (!latest.current.enabled || current.current || !event.isPrimary || event.button !== 0
           || (event.target as Element).closest("button, input")) return;
         suppressClick.current = null;
         const element = event.currentTarget;
         const sidebar = element.closest<HTMLElement>("#sidebar");
         const scroller = element.closest<HTMLElement>(".overflow-y-auto");
         if (!sidebar || !scroller) return;
-        const items: Item[] = [];
-        for (const group of Array.from(sidebar.querySelectorAll<HTMLElement>("[data-project-id]"))) {
-          const projectId = group.dataset.projectId!;
-          for (const node of Array.from(group.querySelectorAll<HTMLElement>("[data-project-header], [data-chat-row]"))) {
-            const rect = node.getBoundingClientRect();
-            const row = node.dataset.chatRow !== undefined;
-            items.push({ key: row ? rowKey(node.dataset.chatRow!) : headerKey(projectId), group: projectId, row,
-              top: rect.top, bottom: rect.top + rect.height });
-          }
-        }
+        const items: Item[] = projectPlaces(sidebar).flatMap((project): Item[] => [
+          { key: headerKey(project.id), group: project.id, row: false, top: project.top, bottom: project.top + project.header },
+          ...project.rows.map(({ id: chat, top, bottom }) => ({ key: rowKey(chat), group: project.id, row: true, top, bottom })),
+        ]);
         const source = items.findIndex(item => item.key === rowKey(id));
         if (source < 0) return;
         const after = items[source + 1];
@@ -224,7 +222,7 @@ export function useChatDrag(
         drag.x = event.clientX; drag.y = event.clientY;
         const place = drag.active ? placementAt(drag) : null;
         finish();
-        if (place?.project) onDrop(drag.id, place.project, place.before, place.after);
+        if (place?.project) latest.current.onDrop(drag.id, place.project, place.before, place.after);
       },
       onPointerCancel: event => { if (current.current?.pointerId === event.pointerId) finish(); },
       onLostPointerCapture: event => { if (current.current?.pointerId === event.pointerId) finish(); },
@@ -236,5 +234,5 @@ export function useChatDrag(
       },
     };
   }
-  return { draggingChat, dropProject, dropGrow, rowProps, rowOffset, headerOffset };
+  return { draggingChat, dropProject, dropGrow, offsets, rowProps, rowOffset, headerOffset };
 }

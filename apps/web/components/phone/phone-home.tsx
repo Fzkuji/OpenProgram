@@ -45,6 +45,7 @@ import { navigate } from "@/lib/nav/navigate";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { projectGroups, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { openNewChat, prepareNewChat } from "@/lib/tabs/navigation/open-session";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { PhoneNewChatSettings } from "@/components/chat/composer/controls/phone-composer-bar";
@@ -131,7 +132,7 @@ function useProjects(): ProjectGroupSource[] {
 
 /** Chats grouped by project, waiting ones first in each. */
 function useGroups(): Group[] {
-  const conversations = useSessionStore((s) => s.conversations);
+  const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
   const projects = useProjects();
@@ -140,7 +141,7 @@ function useGroups(): Group[] {
     // Pinned as in the sidebar; the default project, where a chat with no
     // project goes, is pinned until unpinned there.
     const pinned = new Set(pinnedProjectIds(view, projects.find((project) => project.is_default)?.id));
-    const convs = (Object.values(conversations) as LegacyConv[]).filter((conv) => !conv.archived);
+    const convs = (conversations as readonly LegacyConv[]).filter((conv) => !conv.archived);
     const rank = (row: Row) => row.state === "needs_input" ? 0 : row.conv.pinned ? 1 : 2;
     const toGroup = (id: string, name: string, items: LegacyConv[], registered: boolean, machine = LOCAL_ID, icon?: string, logoUrl?: string): Group => {
       const rows = items.map((conv) => ({ conv, state: activityState(conv, !!runningTasks[conv.id] || !!appActive[conv.id]) }));
@@ -557,7 +558,7 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
     projectId,
     results: [],
   });
-  const conversations = useSessionStore((s) => s.conversations);
+  const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const trimmed = query.trim();
 
@@ -593,8 +594,9 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
 
   return useMemo(() => {
     if (trimmed.length < 2 || state.query !== trimmed || state.projectId !== projectId) return [];
+    const held = useSessionStore.getState().conversations;
     return state.results.map((hit) => {
-      const existing = conversations[hit.session_id] as LegacyConv | undefined;
+      const existing = held[hit.session_id] as LegacyConv | undefined;
       const conv: LegacyConv = existing
         ? { ...existing, preview: hit.preview || existing.preview, machine_id: existing.machine_id ?? hit.machine_id }
         : {
@@ -609,6 +611,8 @@ function usePhoneServerSearch(query: string, projectId?: string): Row[] {
           };
       return { conv, state: activityState(conv, Boolean(runningTasks[hit.session_id])) };
     });
+    // `conversations` says when a row in the store changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trimmed, projectId, state, conversations, runningTasks]);
 }
 

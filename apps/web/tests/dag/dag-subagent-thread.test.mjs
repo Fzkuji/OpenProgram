@@ -261,6 +261,40 @@ describe("thread paint", () => {
     assert.equal(node("u0").querySelector("[data-head]"), null);
   }));
 
+  test("HEAD's glow rests, and breathes by two layers behind the chip only while HEAD works", () => withOpen({}, () => {
+    const glow = (status) => {
+      const { node } = paint(G().map((n) => (n.id === "a0" ? { ...n, status } : n)), "a0");
+      assert.equal(node("u0").querySelector(".dag-tile-glow"), null);
+      return [...node("a0").querySelector(".dag-tile").children].slice(0, 3)
+        .map((el) => (el.hasAttribute("data-node-shape") ? "chip" : el.getAttribute("class")));
+    };
+    assert.equal(glow("done")[0], "chip");
+    assert.deepEqual(glow("running"), ["dag-tile-glow is-large", "dag-tile-glow is-small", "chip"]);
+  }));
+
+  test("a belt's goods are a row one bead longer than the belt, moved along it by one bead", () => withOpen({ a0: true }, () => {
+    const { edgeG } = paint(G(), "a0");
+    const tracks = [...edgeG.previousElementSibling.querySelectorAll(".dag-belt")];
+    const goods = [...edgeG.previousElementSibling.querySelectorAll("svg.dag-belt-goods")];
+    const at = (line) => ["x1", "y1", "x2", "y2"].map((k) => Number(line.getAttribute(k)));
+    const long = tracks.map(at).filter(([x1, y1, x2, y2]) => x1 !== x2 || y1 !== y2);
+    assert.ok(goods.length > 2);
+    assert.equal(goods.length, long.length);
+    goods.forEach((belt, index) => {
+      const [x1, y1, x2, y2] = long[index];
+      const row = belt.firstElementChild;
+      const [dx, dy] = row.style.getPropertyValue("--belt-step").split(",").map(parseFloat);
+      assert.equal(Math.hypot(dx, dy), 13.1);
+      assert.deepEqual([Math.sign(dx), Math.sign(dy)].map(Number), [Math.sign(x2 - x1), Math.sign(y2 - y1)]);
+      assert.deepEqual(at(row), [x1 - dx, y1 - dy, x2, y2]);
+      // Seen through the belt's own rectangle, half a bead past each end.
+      assert.equal(belt.getAttribute("viewBox"), ["x", "y", "width", "height"].map((k) => belt.getAttribute(k)).join(" "));
+      assert.equal(Number(belt.getAttribute("x")), Math.min(x1, x2) - 3);
+      assert.equal(Number(belt.getAttribute("height")), Math.abs(y2 - y1) + 6);
+      assert.ok(belt.getAttribute("data-to"));
+    });
+  }));
+
   test("an open thread drops its count; its spawn head publishes its own thread and name", () => withOpen({ a0: true }, () => {
     const { node } = paint(G(), "a0");
     assert.equal(node("a0").getAttribute("data-thread-open"), "1");

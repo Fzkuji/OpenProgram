@@ -243,37 +243,32 @@ def register(app):
 
     @app.get("/api/session/{session_id}/processes")
     def session_processes(session_id: str, request: Request):
+        """The programs going now and the tool calls that have not returned."""
         try:
             _authorize(request, session_id)
             from openprogram.runtime.execution import default_store
-            from openprogram.runtime.execution.authorization import ExecutionAuthorizationError
-            from openprogram.runtime.execution.conversation_scope import conversation_executions
-            scope = {item.execution_id: item for item in conversation_executions(default_store(), session_id)}
-            store = ProcessStore()
-            records = store.list(session_id, scope)
+            from openprogram.runtime.execution.conversation_runs import conversation_runs
+            from openprogram.runtime.execution.projections.activity_calls import active_tool_calls
+            from openprogram.runtime.execution.projections.session_executions import sub_agents_over
+            store = default_store()
+            runs = conversation_runs(store, session_id)
+            with runs.reading():
+                sessions = runs.sessions() | {session_id}
+            records = ProcessStore().list_live(sessions)
             items = []
-            for record in records:
-                execution = scope.get(record.get("execution_id"))
-                if execution is not None:
-                    if execution.session_id != record["session_id"]:
-                        raise ExecutionAuthorizationError("not_found")
-                elif record["session_id"] != session_id:
-                    raise ExecutionAuthorizationError("not_found")
-                # A bash command still in its first wait shows as an active
-                # tool call; it becomes a program once it moves to the background.
-                if record.get("background", True):
-                    items.append(public_record(record))
-            from openprogram.runtime.context.session_database import default_db
-            from openprogram.runtime.execution.projections.activity_calls import active_tool_calls, agent_calls
-            calls = active_tool_calls(default_store(), scope.values())
-            db = default_db()
-            read_agent_msgs = (
-                (lambda sid: db.get_tool_call_messages(sid, "agent"))
-                if hasattr(db, "get_tool_call_messages")
-                else db.get_messages
-            )
-            spawns = agent_calls(default_store(), session_id, list(scope.values()), read_agent_msgs)
-            return JSONResponse({"items": items, "calls": calls, "spawns": spawns, "now": time.time()},
+            with runs.reading():
+                open_runs = [runs.record(key) for key in runs.still_open()]
+                for record in records:
+                    key = record.get("execution_id")
+                    member = key in runs and runs.record(key).session_id == record["session_id"]
+                    # A called session's other programs are not this conversation's.
+                    if not member and (record["session_id"] != session_id or key in runs):
+                        continue
+                    # A bash command still in its first wait shows as an active
+                    # tool call; it becomes a program once it moves to the background.
+                    if record.get("background", True):
+                        items.append({**public_record(record), "sub_agents": sub_agents_over(runs, key) if member else []})
+            return JSONResponse({"items": items, "calls": active_tool_calls(store, open_runs), "now": time.time()},
                                 headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error(exc)

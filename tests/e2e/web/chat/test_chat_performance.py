@@ -21,7 +21,7 @@ import {marked} from 'marked';
 window.parseCount=0;const parse=marked.parse;marked.parse=(...args)=>{window.parseCount++;return parse(...args);};
 window.renderMd=renderMd;
 window.longTasks=[];new PerformanceObserver(list=>window.longTasks.push(...list.getEntries().map(e=>({start:e.startTime,duration:e.duration})))).observe({type:'longtask',buffered:true});
-const rows=Array.from({length:300},(_,i)=>({id:`m${i}`,role:'assistant',status:'completed',content:`## Message ${i}\n\n`+('A paragraph with **bold** and `code`.\n\n'.repeat(30))}));
+const rows=Array.from({length:300},(_,i)=>({id:`m${i}`,role:'assistant',rowKind:'assistant',status:'completed',content:`## Message ${i}\n\n`+('A paragraph with **bold** and `code`.\n\n'.repeat(30))}));
 runtimeState.currentSessionId='perf';runtimeState.conversations.perf={id:'perf'};
 useSessionStore.setState({currentSessionId:'perf',activeChatKey:'perf'});
 useSessionStore.getState().applyRead('perf',rows);
@@ -32,7 +32,7 @@ window.churn=()=>{for(let i=0;i<256;i++)renderMd(`# Large ${i}\n`+'long content 
 '''
     bundle=tmp_path/'perf.js'
     subprocess.run(['node','-e',"require('esbuild').buildSync({stdin:{contents:process.argv[3],resolveDir:process.argv[1],loader:'tsx'},bundle:true,format:'iife',platform:'browser',jsx:'automatic',define:{'process.env.NODE_ENV':'\"production\"'},loader:{'.css':'empty'},outfile:process.argv[2],tsconfig:process.argv[1]+'/tsconfig.json'});",str(ROOT/'apps/web'),str(bundle),entry],cwd=ROOT,check=True,capture_output=True)
-    shell=tmp_path/'perf.html';shell.write_text('<!doctype html><style>#chatArea{height:600px;width:850px;overflow:auto;overflow-anchor:none}.message{padding:12px;min-height:100px}</style><div id="chatView"><div id="chatArea"><div id="chatMessages"><div id="mount"></div></div></div></div>')
+    shell=tmp_path/'perf.html';shell.write_text('<!doctype html><style>#chatArea{height:600px;width:850px;overflow:auto;overflow-anchor:none}#mount{display:flex;flex-direction:column}.message{padding:12px;min-height:100px}</style><div id="chatView"><div id="chatArea" class="chat-area"><div id="chatMessages"><div id="mount"></div></div></div></div>')
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         try:

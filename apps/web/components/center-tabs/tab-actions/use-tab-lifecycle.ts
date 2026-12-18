@@ -24,6 +24,7 @@ import { captureVisiblePanes } from "@/lib/tabs/canvas/window-snapshots";
 import { canvasPaneFrame, captureCanvasTransition } from "@/lib/tabs/canvas/canvas-transition";
 import { hideHeldFilePane, holdFilePane, releaseFilePane } from "@/lib/tabs/panes/held-file-panes";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationChanges, tableVersion, type ConversationTable } from "@/lib/session-store/conversation-table";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { discardFileDraftsBeforeClose, flushFileDocumentsBeforeClose, hasDirtyDraftsForPath } from "@/lib/files/drafts/file-drafts";
 import { chooseAction } from "@/components/ui/confirm-dialog";
@@ -35,6 +36,8 @@ import {
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { afterNextPaintLatest } from "@/lib/nav/after-paint";
 import { navigate } from "@/lib/nav/navigate";
+import { mapTabPages } from "@/lib/tabs/navigation/page-history";
+import { sessionHistory } from "@/lib/tabs/navigation/session-history";
 import { cancelTabRouteNavigation, navigateTabRoute } from "@/lib/tabs/navigation/route";
 import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { TAB_SHORTCUT_ACTIONS, tabForShortcut, type TabShortcut } from "@/lib/tabs/navigation/tab-shortcuts";
@@ -47,6 +50,18 @@ import { toggleActivityView } from "@/lib/prefs/recents-view";
 
 export function isChatRoute(pathname: string) {
   return pathname === "/chat" || pathname.startsWith("/s/");
+}
+
+/** The conversations the open tabs show or can go back to. */
+function tabConversations(): Set<string> {
+  const ids = new Set<string>();
+  for (const tab of useCenterTabs.getState().tabs) {
+    mapTabPages(tab, (page) => {
+      if (page.kind === "session") for (const { sessionId } of sessionHistory(page).entries) if (sessionId) ids.add(sessionId);
+      return page;
+    });
+  }
+  return ids;
 }
 
 export interface TabLifecycleOptions {
@@ -89,7 +104,6 @@ export function useTabLifecycle({
   const activeSession = tabs.find(tab => tab.id === activeId);
   const activeSessionId = activeSession?.sessionId;
   const activeSessionDraft = activeSession?.draft;
-  const conversations = useSessionStore((s) => s.conversations);
   const [sessionActivationRequest, setSessionActivationRequest] = useState(0);
   // A drag or cancellation suppresses its follow-up click once.
   const suppressedClickRef = useRef<string | null>(null);
@@ -124,14 +138,6 @@ export function useTabLifecycle({
     // An empty /chat route stays empty until the user opens a tab.
   }, [pathname, openSessionTab]);
 
-  // Title changes → rename tabs (covers renames + first-message titles).
-  // Same pass reaps zombie tabs: a session tab whose conversation was
-  // JUST removed from the list (sidebar delete / clear-all) would
-  // otherwise linger with a dead navigation target. Reap only ids seen
-  // in the previous list and gone now — a merely stale localStorage
-  // restore or a not-yet-loaded list must not close tabs.
-  const prevConvIds = useRef<Set<string> | null>(null);
-  const prevTitles = useRef<Map<string, string>>(new Map());
   // 退场动画按 id 维持，标题/dirty 等 immutable 更新不能取消关闭；同时
   // 保存开始关闭时的实例，标题/dirty 等 immutable 更新不能取消关闭。
   const closingInstances = useRef<Map<string, CenterTab>>(new Map());
@@ -164,25 +170,41 @@ export function useTabLifecycle({
   useEffect(() => {
     prevTabIds.current = new Set(tabs.map((t) => t.id));
   }, [tabs]);
+  // Title changes → rename tabs (covers renames + first-message titles).
+  // Same pass reaps zombie tabs: a session tab whose conversation was
+  // JUST removed from the list (sidebar delete / clear-all) would
+  // otherwise linger with a dead navigation target. Reap only ids that
+  // were in the table and are gone now — a merely stale localStorage
+  // restore or a not-yet-loaded list must not close tabs. The strip draws
+  // none of this, so it listens to the table and never renders for it.
   useEffect(() => {
-    const ids = new Set(Object.keys(conversations));
-    const prev = prevConvIds.current;
-    prevConvIds.current = ids;
-    for (const id of prev ?? []) {
-      if (!ids.has(id)) useCenterTabs.getState().removeSessionFromHistory(id);
-    }
-    // Only a title that changed since the last pass renames: every rename
-    // is a store write the whole tab strip hears, and the list changes on
-    // each conversation's every update (a load, an unread mark).
-    const titles = prevTitles.current;
-    for (const [id, conversation] of Object.entries(conversations)) {
-      const title = conversation.title;
-      if (!title || titles.get(id) === title) continue;
-      titles.set(id, title);
-      renameSessionTab(id, title);
-    }
-    for (const id of titles.keys()) if (!ids.has(id)) titles.delete(id);
-  }, [conversations, renameSessionTab]);
+    let table: ConversationTable = {};
+    let version = 0;
+    let queued = false;
+    let left = false;
+    const follow = () => {
+      queued = false;
+      if (left) return;
+      const now = useSessionStore.getState().conversations;
+      const changes = now === table ? conversationChanges(table, version) : null;
+      const gone = changes ? changes.filter((change) => !change.after).map((change) => change.id)
+        : Object.keys(table).filter((id) => !(id in now));
+      for (const id of gone) if (!(id in now)) useCenterTabs.getState().removeSessionFromHistory(id);
+      if (!changes || changes.some(({ before, after }) => after && after.title !== before?.title)) {
+        for (const id of tabConversations()) if (now[id]?.title) renameSessionTab(id, now[id].title);
+      }
+      table = now;
+      version = tableVersion(now);
+    };
+    follow();
+    // After the write that called, which may still be moving the tabs itself.
+    const off = useSessionStore.subscribe((state) => {
+      if (queued || (state.conversations === table && tableVersion(table) === version)) return;
+      queued = true;
+      queueMicrotask(follow);
+    });
+    return () => { left = true; off(); };
+  }, [renameSessionTab]);
 
   /** Navigate the live chat to a session tab's conversation — the
    *  exact call path sessions-list uses (router.push on /s/<id>). */

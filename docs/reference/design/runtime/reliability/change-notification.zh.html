@@ -198,6 +198,7 @@
 </table>
 
 <p class="note">程序自己的进程在数据库旁边写 <code translate="no">session-resources.changed</code>，Worker 监视这个文件而不是数据库，因为 Worker 自己一直在写数据库。Worker 只在发通知或监管进程结束时写 <code translate="no">processes.db</code>，所以直接监视它。</p>
+<p class="note">监视数据库用 <code translate="no">watch_database</code>。读一个没有别人打开的数据库会新建 <code translate="no">-wal</code> 又删掉，所以只有数据库或有内容的 <code translate="no">-wal</code> 的大小或时间变了才发信号。有事件就去读的循环不会唤醒自己。</p>
 
 <h2 id="kept">保留的计时器</h2>
 

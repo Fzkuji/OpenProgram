@@ -49,7 +49,9 @@ export function createDecorationRedraw(options: DecorationRedrawOptions): Decora
   };
 }
 
-/** Rendered with a box: false under a `display: none` ancestor or detached. */
-export function isRendered(element: Element | null | undefined): boolean {
-  return Boolean(element?.isConnected && element.getClientRects().length > 0);
+/** Whether the box an observer reports is drawn: under a `display: none`
+ *  ancestor, or detached, it is reported empty. Read where the observer
+ *  reports, it lays nothing out; asking the element would. */
+export function showsBox(box: { width: number; height: number } | undefined): boolean {
+  return Boolean(box && (box.width > 0 || box.height > 0));
 }

@@ -22,9 +22,13 @@ class _FakeDB:
         rows.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
         return rows[:limit]
 
-    def get_session(self, session_id: str) -> dict | None:
+    def listed_session(self, session_id: str) -> dict | None:
         row = self._rows.get(session_id)
         return dict(row) if row else None
+
+    def get_session(self, _session_id: str) -> dict | None:
+        """Its files hold nothing its registry does not."""
+        return None
 
 
 def _make_rows():
@@ -55,7 +59,7 @@ def _make_rows():
 def test_build_sessions_page_priority_and_cursor_pagination(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_name_map", lambda: ({"s-9": "Alpha"}, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_running_session_ids", lambda: {"s-2"})
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
@@ -99,7 +103,7 @@ def test_build_sessions_page_priority_and_cursor_pagination(monkeypatch):
 def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_name_map", lambda: ({}, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_running_session_ids", lambda: set())
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
@@ -128,10 +132,29 @@ def test_handle_list_sessions_backward_compat_and_paged_envelope(monkeypatch):
     assert sent[-1]["archived_count"] == 3
 
 
+def test_changed_conversations_go_out_as_their_rows_and_many_as_one_list(monkeypatch):
+    fake_db = _FakeDB(_make_rows())
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
+    monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
+    broadcasts: list[dict] = []
+    from openprogram.interfaces.server import server as _s
+    monkeypatch.setattr(_s, "_broadcast", lambda payload: broadcasts.append(json.loads(payload)))
+
+    listing.broadcast_sessions_changed({"s-9", "s-3", "unknown"})
+    assert {(b["type"], b["data"]["id"]) for b in broadcasts} == {("session_updated", "s-9"), ("session_updated", "s-3")}
+    page = {row["id"]: row for row in listing.build_sessions_page(local_only=True)["rows"]}
+    assert all(b["data"] == page[b["data"]["id"]] for b in broadcasts)
+
+    broadcasts.clear()
+    listing.broadcast_sessions_changed({f"s-{n}" for n in range(listing._ROWS_AT_ONCE + 1)})
+    assert [b["type"] for b in broadcasts] == ["sessions_list"]
+
+
 def test_broadcast_session_upsert_and_remote_incremental_frames(monkeypatch):
     fake_db = _FakeDB(_make_rows())
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_name_map", lambda: ({"s-9": "Alpha"}, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s-9": "Alpha"}.get(sid, "Home"))
     monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
 
     broadcasts: list[dict] = []
@@ -177,3 +200,97 @@ def test_broadcast_session_upsert_and_remote_incremental_frames(monkeypatch):
         links._sessions.pop("studio", None)
         links._projects.pop("studio", None)
         links._owner.clear()
+
+
+def test_a_changed_conversation_costs_the_same_however_many_there_are(tmp_path, monkeypatch):
+    """Its row comes from its own registry entry and its own project: no pass
+    over the conversations, the projects or its messages."""
+    import sys
+    from openprogram.runtime.context import session_database
+    from openprogram.state.store.project import project_store
+    from openprogram.state.store.session.session_store import SessionStore
+
+    monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
+    from openprogram.interfaces.server import server as _s
+    monkeypatch.setattr(_s, "_broadcast", lambda _payload: None)
+
+    def calls(conversations: int) -> int:
+        root = tmp_path / str(conversations)
+        projects = {
+            f"p{i}": {"id": f"p{i}", "path": str(root), "name": f"Project {i}",
+                      "session_ids": [f"c-{n}" for n in range(i, conversations, 10)]}
+            for i in range(10)
+        }
+        index = {sid: pid for pid, d in projects.items() for sid in d["session_ids"]}
+        monkeypatch.setattr(project_store, "_registry_snapshot_with_index", lambda: (projects, index))
+        store = SessionStore(root)
+        try:
+            for n in range(conversations):
+                store._update_index_entry(f"c-{n}", title=f"Conversation {n}", updated_at=100 + n)
+            monkeypatch.setattr(session_database, "default_db", lambda: store)
+            listing.broadcast_session_upsert("c-0")
+            made = 0
+
+            def count(_frame, event, _arg):
+                nonlocal made
+                made += event in ("call", "c_call")
+
+            sys.setprofile(count)
+            try:
+                listing.broadcast_session_upsert("c-11")
+            finally:
+                sys.setprofile(None)
+            assert listing.build_session_row("c-11")["project"] == "Project 1"
+            return made
+        finally:
+            store.close()
+
+    assert calls(1000) == calls(20)
+
+
+def test_a_row_says_the_agent_a_conversation_was_imported_from_in_the_list_and_alone(tmp_path, monkeypatch):
+    """The list and a changed conversation's row are the same row: both name
+    the agent it came from, also when the registry was written before it kept
+    that, and a conversation another process made still gets its row."""
+    import json
+    from openprogram.runtime.context import session_database
+    from openprogram.state.store.session.session_store import SessionStore
+
+    monkeypatch.setattr("openprogram.interfaces.server.server_runtime.app_activity.current", lambda _sid: None)
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "Home")
+    store = SessionStore(tmp_path)
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    try:
+        store.create_session("imported", "main", title="Brought in", source="import",
+                             imported_from={"agent": "codex", "cwd": "/x"})
+        store.create_session("ours", "main", title="Our own")
+        listed = {row["id"]: row for row in listing.build_sessions_page(local_only=True, limit=10)["rows"]}
+        assert (listed["imported"]["origin"], listed["ours"]["origin"]) == ("codex", None)
+        assert listing.build_session_row("imported") == listed["imported"]
+
+        store.update_session("imported", imported_from={"agent": "claude"})
+        assert listing.build_session_row("imported")["origin"] == "claude"
+
+        other = SessionStore(tmp_path)
+        other.create_session("theirs", "main", title="Made elsewhere")
+        other._flush_index()
+        other.close()
+        assert listing.build_session_row("theirs")["title"] == "Made elsewhere"
+    finally:
+        store._flush_index()
+        store.close()
+
+    # A registry written before it kept the agent: it is read once from each conversation.
+    index_path = store._index_path()
+    entries = json.loads(index_path.read_text(encoding="utf-8"))
+    for entry in entries.values():
+        entry.pop("origin", None)
+    index_path.write_text(json.dumps(entries), encoding="utf-8")
+    reopened = SessionStore(tmp_path)
+    monkeypatch.setattr(session_database, "default_db", lambda: reopened)
+    try:
+        assert listing.build_session_row("imported")["origin"] == "claude"
+        assert listing.build_session_row("ours")["origin"] is None
+    finally:
+        reopened._flush_index()
+        reopened.close()

@@ -22,7 +22,7 @@ const stubs = {
   '../layout/use-resizable-rail': 'export const useResizableRail=({open})=>({style:{},shellProps:{},resizeHandleProps:{},closedSettled:!open});',
   './detail-panel': 'export const DetailPanel=()=>null,SessionViewSwitch=()=>null,VIEW_CONTEXT="context",VIEW_DETAIL="detail";',
 };
-await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
+await build({ absWorkingDir:web, stdin:{contents:`export {RightSidebar} from './components/right-sidebar/right-sidebar'; export {useCenterTabs} from './lib/tabs/center-tabs-store'; export {useSessionStore} from './lib/session-store'; export {shellParts} from './components/shell-part';`,resolveDir:web},bundle:true,format:'esm',platform:'node',packages:'external',jsx:'automatic',outfile:join(dir,'test.mjs'),tsconfig:join(web,'tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'fixtures',setup(b){ b.onResolve({filter:/.*/},a=>a.path in stubs ? {path:a.path,namespace:'fixture'}:null);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:stubs[a.path],resolveDir:web})); }}] });
 const {window}=parseHTML('<html><body></body></html>');
 Object.assign(globalThis,{window,document:window.document,HTMLElement:window.HTMLElement,IS_REACT_ACT_ENVIRONMENT:true});
 globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
@@ -31,7 +31,9 @@ window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener()
 const {act,createElement}=await import('react');
 const {createRoot}=await import('react-dom/client');
 globalThis.sidebarResourceFetch=async()=>({items:[]});
-const {RightSidebar,useCenterTabs,useSessionStore}=await import(pathToFileURL(join(dir,'test.mjs')));
+const {RightSidebar,useCenterTabs,useSessionStore,shellParts}=await import(pathToFileURL(join(dir,'test.mjs')));
+// The panel's views as the app has them once its parts are read ahead.
+await Promise.all(shellParts().map(load=>load()));
 
 test('canvas focus switches activity and project without waiting for the legacy route',async()=>{
   const requests=[];

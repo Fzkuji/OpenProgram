@@ -10,7 +10,8 @@
  */
 import { RewindErrorActions, useRewindOffered } from "../../rewind/rewind-error-actions";
 import { isLastPrompt } from "@/lib/chat/rewind/rewind-logic";
-import { lazy, memo, Suspense, useLayoutEffect, useMemo, useRef } from "react";
+import { lazy, memo, Suspense, useMemo, type ComponentProps } from "react";
+import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronDown, CircleAlert, Square } from "lucide-react";
 
@@ -22,7 +23,7 @@ import {
   type ChatMsg,
 } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
-import { useMachines } from "@/lib/machines/store";
+import { useMachineNames } from "@/lib/machines/store";
 
 import { AttachCard } from "../cards/attach-card";
 import { RetryStep, RetryStrip, RetryTag } from "../execution/retry-status";
@@ -39,14 +40,11 @@ import {
   ThinkingStep,
   toolOutcome,
 } from "../execution/execution-strip";
-import { StepExpansionScope } from "../execution/step-expansion";
+import { StepExpansionScope, useOpenText } from "../execution/step-expansion";
 import type { TNode } from "../execution/tree-types";
 import { MessageActions, MessageTimestamp } from "./message-actions";
-import { typesetMath } from "@/lib/runtime-bridge/dom/markdown-render";
-import { renderMermaidLazily } from "@/lib/chat/markdown/mermaid-lazy";
-import { mountVisualsIn } from "@/lib/chat/markdown/visual-frames";
-import { renderMarkdown, useMarkdownReady } from "./markdown";
-import { splitMarkdownBlocks } from "@/lib/chat/markdown/streaming-blocks";
+import { useMarkdownReady } from "./markdown";
+import { MarkdownText } from "./markdown-text";
 import { TurnFilesChips } from "../turn-files/turn-files-chips";
 import { livePhrase, summarizeToolGroup } from "../execution/tool-group-summary";
 import { TaskBlock } from "../execution/task-block";
@@ -212,67 +210,75 @@ export function errorHeadline(
   }
 }
 
-const SettledMarkdown = memo(function SettledMarkdown({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const html = renderMarkdown(text, { deferLocalImages: true });
-  useLayoutEffect(() => {
-    if (ref.current) {
-      typesetMath(ref.current);
-      renderMermaidLazily(ref.current);
-      mountVisualsIn(ref.current);
-    }
-  }, [html]);
+/** The steps inside a strip, made only while the strip is open. */
+function Steps({ draw }: { draw: () => React.ReactNode }) {
+  return draw();
+}
+
+/** One step of a reply's work, with all that its row is drawn from. */
+interface DrawnStep {
+  id: string;
+  block: AssistantBlock;
+  running: boolean;
+  /** Its place in the reply while its text is being written, else -1. */
+  openAt: number;
+  card?: ChatMsg;
+  tree: TNode | null;
+  sessionId?: string;
+  turnStatus: ChatMsg["status"];
+}
+
+/** 时间线步骤（chat-turn-visual-spec.html）——流式与落定同一条路径。
+ *  thinking → 思考行；spawn 调用 → 子代理行；agentic 工具 → 函数行 +
+ *  context_tree 递归子层级；普通工具 → 函数行。执行痕迹和任务块里某一步
+ *  的工作共用这一个函数。 */
+function stepNode({ id, block, running, openAt, card, tree, sessionId, turnStatus }: DrawnStep): React.ReactNode {
+  if (block.type === "thinking") {
+    return <ThinkingStep key={id} expansionId={id} text={block.text || ""} openAt={openAt} running={running} />;
+  }
+  if (block.type === "restart") return <RestartStep key={id} />;
+  if (block.type !== "tool") return null;
+  if (isProviderSearch(block)) {
+    // The provider ran it: no call tree, no runtime row,
+    // no function card — one "Searched the web" row.
+    return <ProviderSearchStep key={id} expansionId={id} block={block} running={running} sessionId={sessionId} turnStatus={turnStatus} />;
+  }
+  if (card) return <SubAgentStep key={id} expansionId={id} card={card} />;
+  return <FunctionStep key={id} expansionId={id} block={block} tree={tree} running={running} sessionId={sessionId} turnStatus={turnStatus} />;
+}
+
+/** Whether a step's row would be drawn as it was. Written out field by field:
+ *  a reply's every finished step is asked at each new one. */
+const sameStep = (a: DrawnStep, b: DrawnStep) => a.block === b.block && a.running === b.running && a.card === b.card
+  && a.tree === b.tree && a.turnStatus === b.turnStatus && a.openAt === b.openAt && a.id === b.id && a.sessionId === b.sessionId;
+
+/** One strip of a reply's work. A reply of thousands of steps is hundreds of
+ *  strips, and a new step changes one of them: the others, whose steps and
+ *  sentence say what they said, are not drawn again. */
+const WorkStrip = memo(function WorkStrip({ steps, retry, ...strip }: {
+  steps: DrawnStep[];
+  /** The retry the reply waits on, on the strip it ends in. */
+  retry?: ChatMsg["retryStatus"];
+} & Pick<ComponentProps<typeof ExecutionStrip>, "expansionId" | "label" | "streaming" | "stopped" | "subagentHeads">) {
   return (
-    <div
-      ref={ref}
-      className="chat-text message-content"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <ExecutionStrip {...strip} status={retry ? <RetryTag retry={retry} /> : undefined}>
+      <Steps draw={() => <>
+        {steps.map(stepNode)}
+        {retry ? <RetryStep key="retry" retry={retry} /> : null}
+      </>} />
+    </ExecutionStrip>
   );
+}, ({ steps, label, subagentHeads, ...rest }, { steps: nextSteps, label: nextLabel, subagentHeads: nextHeads, ...nextRest }) =>
+  steps.length === nextSteps.length && steps.every((step, at) => sameStep(step, nextSteps[at]))
+  && shallow(label, nextLabel) && shallow(subagentHeads, nextHeads) && shallow(rest, nextRest));
+
+/** One text block of a reply. The one being written (`at`, its place in the
+ *  reply; -1 for a finished one) alone follows the text as it grows: a word
+ *  changes nothing else the reply draws. It is the same component when the
+ *  block is finished, so what is drawn stays. */
+const BlockText = memo(function BlockText({ text, at }: { text: string; at: number }) {
+  return <MarkdownText text={useOpenText(text, at)} streaming={at >= 0} />;
 });
-
-type DrawnMarkdown = { host: HTMLElement; root: HTMLElement; blocks: { src: string; nodes: ChildNode[] }[] };
-
-/** Text a reply is still writing. Finished top-level blocks keep their DOM
- *  (typeset math included); each delta re-renders only the open last block,
- *  into the same `.md-rendered` column the settled reply draws. */
-function StreamingMarkdown({ text }: { text: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const drawn = useRef<DrawnMarkdown | null>(null);
-  useLayoutEffect(() => {
-    const host = ref.current;
-    if (!host) return;
-    if (drawn.current?.host !== host) {
-      const root = document.createElement("span");
-      root.className = "md-rendered";
-      host.replaceChildren(root);
-      drawn.current = { host, root, blocks: [] };
-    }
-    const { root, blocks } = drawn.current;
-    const chunks = splitMarkdownBlocks(text);
-    let kept = 0;
-    while (kept < blocks.length && kept < chunks.length && blocks[kept].src === chunks[kept]) kept++;
-    for (const block of blocks.splice(kept)) block.nodes.forEach((node) => node.remove());
-    chunks.slice(kept).forEach((src, index) => {
-      const box = document.createElement("div");
-      box.innerHTML = renderMarkdown(src, { cache: kept + index < chunks.length - 1, deferLocalImages: true });
-      typesetMath(box);
-      const rendered = box.firstElementChild?.classList.contains("md-rendered") ? box.firstElementChild : box;
-      const nodes = Array.from(rendered.childNodes);
-      root.append(...nodes);
-      blocks.push({ src, nodes });
-    });
-    renderMermaidLazily(host);
-    mountVisualsIn(host);
-  }, [text]);
-  return <div ref={ref} className="chat-text message-content" />;
-}
-
-/** A settled reply renders its whole text at once; a streaming one keeps
- *  finished blocks and redraws only the last. */
-export function MarkdownText({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  return streaming ? <StreamingMarkdown text={text} /> : <SettledMarkdown text={text} />;
-}
 
 /** Whether a reply is still being worked on, as its execution reports it
  *  (a status can lag the execution's end), and whether it waits on an approval. */
@@ -308,9 +314,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // Subscribed so the bubble re-renders once `renderMd` lands and the
   // markdown can be rendered for real instead of escaped.
   useMarkdownReady();
-  // Steps name a machine by its name where one is set up (`machineLabel`): subscribed so they read the
-  // names once the list arrives or a machine is renamed, though the row around the bubble is memoized.
-  useMachines((s) => s.items.map((m) => `${m.id}\u0000${m.name ?? ""}`).join("\n"));
+  useMachineNames();
   const bubbleSessionId = useRowSessionId(sessionIdOverride || undefined) || undefined;
   const bubbleView = viewKey ?? bubbleSessionId;
   // A reply that carries on work a worker restart cut off draws the cut-off
@@ -357,7 +361,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // them out here so the prose renders clean and the chips are
   // clickable.
   const { attachments: outboundFiles, text: contentText } =
-    parseAttachments(msg.content);
+    useMemo(() => parseAttachments(msg.content), [msg.content]);
   const isRawSchemaErrorText = (value: string | undefined) => !!value
     && !!toolSchemaError(undefined, value);
   const hasContent = !!contentText;
@@ -375,6 +379,12 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   // "进行中"的行 = 时间线的最后一个块（且还在流式）。只有它有动画：
   // 思考行刷最新一行字 + 呼吸点，其余行已定格。
   const lastBlockIdx = effBlocks ? effBlocks.length - 1 : -1;
+  // The block being written, by its place in this reply's own row. The row
+  // is not redrawn while that block's text grows (store `writeRowText`):
+  // what draws the block reads it there (useOpenText).
+  const openAt = streaming && msg.blocks?.length ? (ownMsg.blocks?.length ?? 0) - 1 : -1;
+  const textNode = (block: AssistantBlock, i: number, key?: string) =>
+    <BlockText key={key} text={block.text || ""} at={i === lastBlockIdx ? openAt : -1} />;
   // A file sent with ``send_file`` is drawn right after the steps that sent
   // it, where the call sits in the reply; the rest stay at the end.
   const showFiles = !streaming && msg.status !== "error" && msg.status !== "cancelled";
@@ -466,65 +476,28 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 return outcome === b.outcome ? b : { ...b, outcome };
               });
               const summaryOf = (items: WorkItem[]) => summarizeToolGroup(withOutcomes(items), summaryOptions(items));
-              // 时间线步骤（chat-turn-visual-spec.html）——流式与落定同一条
-              // 路径。thinking → 思考行；spawn 调用 → 子代理行；agentic 工具
-              // → 函数行 + context_tree 递归子层级；普通工具 → 函数行。执行
-              // 痕迹和任务块里某一步的工作共用这一个函数。
-              const stepNode = ({ b, i }: WorkItem): React.ReactNode => {
-                const blockId = blockKeys[i];
-                if (b.type === "thinking") {
-                  return (
-                    <ThinkingStep
-                      key={blockId}
-                      expansionId={blockId}
-                      text={b.text || ""}
-                      running={activeExecution && i === lastBlockIdx}
-                    />
-                  );
-                }
-                if (b.type === "restart") return <RestartStep key={blockId} />;
-                if (b.type !== "tool") return null;
-                if (isProviderSearch(b)) {
-                  // The provider ran it: no call tree, no runtime row,
-                  // no function card — one "Searched the web" row.
-                  return (
-                    <ProviderSearchStep
-                      key={blockId}
-                      expansionId={blockId}
-                      block={b}
-                      running={isRunning(b)}
-                      sessionId={bubbleSessionId}
-                      turnStatus={msg.status}
-                    />
-                  );
-                }
-                const card = owned.cards.get(blockId);
-                if (card) return <SubAgentStep key={blockId} expansionId={blockId} card={card} />;
-                const tree = (owned.runtimeChildren.get(blockId)?.contextTree as TNode | undefined)
-                  || owned.callRoots.get(blockId) || null;
-                return (
-                  <FunctionStep
-                    key={blockId}
-                    expansionId={blockId}
-                    block={b}
-                    tree={tree}
-                    running={isRunning(b)}
-                    sessionId={bubbleSessionId}
-                    turnStatus={msg.status}
-                  />
-                );
-              };
+              const stepOf = ({ b, i }: WorkItem): DrawnStep => ({
+                id: blockKeys[i],
+                block: b,
+                running: b.type === "thinking" ? activeExecution && i === lastBlockIdx : isRunning(b),
+                openAt: i === lastBlockIdx ? openAt : -1,
+                card: owned.cards.get(blockKeys[i]),
+                tree: (owned.runtimeChildren.get(blockKeys[i])?.contextTree as TNode | undefined)
+                  || owned.callRoots.get(blockKeys[i]) || null,
+                sessionId: bubbleSessionId,
+                turnStatus: msg.status,
+              });
               // Inside a task block the text said during a step folds with it.
               const workNode = (item: WorkItem): React.ReactNode => {
                 const { b, i } = item;
                 if (b.type === "steering") {
                   return <div key={blockKeys[i]} className="tb-say"><SteeringInput block={b} sessionId={bubbleSessionId} viewKey={bubbleView} /></div>;
                 }
-                if (b.type !== "text") return stepNode(item);
+                if (b.type !== "text") return stepNode(stepOf(item));
                 if (msg.status === "error" && isRawSchemaErrorText(b.text)) return null;
                 return (
                   <div key={blockKeys[i]} className="tb-say">
-                    <MarkdownText text={b.text || ""} streaming={streaming && i === lastBlockIdx} />
+                    {textNode(b, i)}
                     {b.citations?.length ? <CitationSources citations={b.citations} /> : null}
                   </div>
                 );
@@ -548,7 +521,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                 }
                 if (part.kind === "text") {
                   if (msg.status === "error" && isRawSchemaErrorText(part.b.text)) return;
-                  rendered.push(<MarkdownText key={blockKeys[part.i]} text={part.b.text || ""} streaming={streaming && part.i === lastBlockIdx} />);
+                  rendered.push(textNode(part.b, part.i, blockKeys[part.i]));
                   if (part.b.citations?.length) {
                     rendered.push(<CitationSources key={`cite:${blockKeys[part.i]}`} citations={part.b.citations} />);
                   }
@@ -579,21 +552,18 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   pushFiles(part.key, part.items);
                   return;
                 }
-                const steps: React.ReactNode[] = part.items.map(stepNode);
-                if (carriesRetry) steps.push(<RetryStep key="retry" retry={retry} />);
                 const options = summaryOptions(part.items);
                 rendered.push(
-                  <ExecutionStrip
+                  <WorkStrip
                     key={part.key}
                     expansionId={part.key}
-                    status={carriesRetry ? <RetryTag retry={retry} /> : undefined}
+                    retry={carriesRetry ? retry : undefined}
                     stopped={stopTagged && !taskStopped && si === parts.length - 1 ? stoppedAs : undefined}
                     streaming={options.active}
                     subagentHeads={options.spawnHeads}
                     label={summarizeToolGroup(withOutcomes(part.items), options)}
-                  >
-                    {steps}
-                  </ExecutionStrip>,
+                    steps={part.items.map(stepOf)}
+                  />,
                 );
                 pushFiles(part.key, part.items);
               });

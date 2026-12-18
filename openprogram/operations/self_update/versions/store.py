@@ -314,7 +314,7 @@ def migrating_process(marker: Path) -> int | None:
 
 
 def forget_last_attempt(layout: Layout, version_id: str) -> None:
-    """Take back this start's record: it lost the worker lock, so it is not an abnormal end."""
+    """Take back this start's record: it got as far as the worker lock."""
     try:
         with open(layout.attempts(version_id), "r+", encoding="ascii") as stream:
             lines = stream.read().split()
@@ -325,8 +325,35 @@ def forget_last_attempt(layout: Layout, version_id: str) -> None:
         pass
 
 
+def serving_begins(layout: Layout, version_id: str) -> None:
+    """This process is the worker now; what the one before it left says how that one ended.
+
+    The launcher counts the lines of ``boot/<id>.attempts`` and cannot tell a
+    start that runs from one that crashed, so a worker that runs has no line
+    there. ``boot/<id>.serving`` holds when it began and goes with a clean
+    end (:func:`clear_attempts`). One that is still there was left by a
+    worker that ended abnormally, which counts from now on, unless the
+    computer went off under it.
+    """
+    from openprogram.host._platform.processes import computer_started_at
+
+    marker = layout.serving_since(version_id)
+    with contextlib.suppress(OSError):
+        layout.boot.mkdir(parents=True, exist_ok=True)
+        try:
+            before = int(marker.read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            before = None
+        if before is not None and before >= (computer_started_at() or 0):
+            with open(layout.attempts(version_id), "a", encoding="ascii") as stream:
+                stream.write(f"{before}\n")
+        filesystem.write_json_atomic(marker, int(time.time()), indent=None, trailing_newline=True)
+
+
 def clear_attempts(layout: Layout, version_id: str) -> None:
-    """Forget start records: the version shut down cleanly or served stably."""
+    """Forget how its starts ended: the version shut down cleanly or served stably."""
+    with contextlib.suppress(OSError):
+        filesystem.retry_sharing_violation(lambda: layout.serving_since(version_id).unlink(missing_ok=True))
     try:
         with open(layout.attempts(version_id), "r+", encoding="ascii") as stream:
             stream.truncate(0)

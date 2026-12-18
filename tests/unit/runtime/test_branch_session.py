@@ -296,8 +296,7 @@ def test_ws_action_result_frame(store, broadcasts):
     assert data["ok"] is True and data["session_id"] == "src" and data["msg_id"] == "u2_reply"
     assert data["new_session_id"] and data["title"] == "Trip plan (copy)"
     assert "error" not in data
-    lists = [b for b in broadcasts if b.get("type") == "sessions_list"]
-    assert lists and any(row["id"] == data["new_session_id"] for row in lists[-1]["data"])
+    assert [b["data"]["id"] for b in broadcasts if b.get("type") == "session_updated"] == [data["new_session_id"]]
 
     ws = FakeWS()
     asyncio.run(branch_actions.handle_branch_session(

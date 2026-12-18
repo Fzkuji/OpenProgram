@@ -24,13 +24,30 @@ export function captureHistoryAnchor(area: HTMLElement): HistoryAnchor | null {
   }
   return null;
 }
-export function restoreHistoryAnchor(area: HTMLElement, anchor: HistoryAnchor): boolean {
+/** Move the area so the anchor's row stands where it was noted. */
+export function placeAnchor(area: HTMLElement, anchor: HistoryAnchor): boolean {
   const row = Array.from(area.querySelectorAll<HTMLElement>('[data-msg-slot], [data-msg-id]'))
     .find(el => (el.dataset.msgSlot || el.dataset.msgId) === anchor.id);
   if (!row) return false;
-  area.scrollTop += row.getBoundingClientRect().top - area.getBoundingClientRect().top - anchor.offset;
+  const moved = row.getBoundingClientRect().top - area.getBoundingClientRect().top - anchor.offset;
+  if (moved) area.scrollTop += moved;
+  return true;
+}
+/** Place the anchor and say the view was moved (use-message-viewport.ts). */
+export function restoreHistoryAnchor(area: HTMLElement, anchor: HistoryAnchor): boolean {
+  if (!placeAnchor(area, anchor)) return false;
   area.dispatchEvent(new Event('scroll'));
   return true;
+}
+
+/** A row wholly above the view changed height on its own (an image loaded,
+ *  math was typeset). The chat area has no native scroll anchoring, so the
+ *  view moves by the same amount, or what the reader is looking at jumps. A
+ *  view at the end after a row shrank was already moved by the browser. */
+export function holdViewBelow(row: HTMLElement, grew: number): void {
+  const area = row.closest<HTMLElement>('.chat-area');
+  if (!area || (grew < 0 && area.scrollHeight - area.scrollTop - area.clientHeight < 2)) return;
+  if (row.getBoundingClientRect().bottom <= area.getBoundingClientRect().top) area.scrollTop += grew;
 }
 
 export interface AreaRestoreState {

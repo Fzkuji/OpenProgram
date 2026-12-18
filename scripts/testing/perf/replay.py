@@ -84,6 +84,9 @@ class Backend:
             return 200, {"branches": []}
         if method != "GET":
             return 200, {"ok": True}
+        activity = self.world.activity.answer(path, query)
+        if activity is not None:
+            return 200, activity
         key = http_key(path, query)
         entry = self.http.get(key) or self.http.get(key.split("?", 1)[0])
         if entry is None:

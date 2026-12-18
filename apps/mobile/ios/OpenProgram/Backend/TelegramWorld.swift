@@ -619,7 +619,9 @@ final class TelegramWorld {
             }
         case "projects_changed":
             self.connection.send(["action": "list_projects", "session_id": ""])
-        case "session_updated", "session_deleted":
+        case "session_updated":
+            self.patch(data as? [String: Any] ?? [:])
+        case "session_deleted":
             self.relist()
         case "session_rename_result":
             if let session = (data as? [String: Any])?["session_id"] as? String, let chat = self.chats[session] {
@@ -1199,6 +1201,25 @@ final class TelegramWorld {
 
     private static var now: Int32 {
         return Int32(Date().timeIntervalSince1970)
+    }
+
+    /// Takes one chat's changed fields into the list held; a chat it does not know and the
+    /// frame tells only in part is listed again.
+    private func patch(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, var list = self.rawSessions else {
+            self.relist()
+            return
+        }
+        if let index = list.firstIndex(where: { $0["id"] as? String == id }) {
+            list[index].merge(row) { _, new in new }
+        } else if row["updated_at"] is Double {
+            list.append(row)
+        } else {
+            self.relist()
+            return
+        }
+        self.rawSessions = list
+        self.rebuild()
     }
 
     /// Reads the lists again, a moment after the frame that says they changed.

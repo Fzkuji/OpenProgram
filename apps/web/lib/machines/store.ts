@@ -170,3 +170,10 @@ export function machineIconName(machine: MachineInfo | null | undefined): "monit
   if (!machine || machine.id === LOCAL_ID || machine.connection?.kind === "openprogram") return "monitor";
   return machine.shell?.instance_scope === "conversation" ? "box" : "server-2";
 }
+
+/** Draws again once the list of machines arrives or one is renamed: what
+ *  names a machine in a step (`machineLabel`) reads the name outside React,
+ *  and the step and the row around it are memoized. */
+export function useMachineNames(): void {
+  useMachines((s) => s.items.map((m) => `${m.id}\u0000${m.name ?? ""}`).join("\n"));
+}

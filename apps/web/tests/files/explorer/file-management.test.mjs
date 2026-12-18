@@ -35,6 +35,21 @@ parseHTML("").window.Element.prototype.getClientRects ??= function () { return t
 const noop = () => {};
 const props = { rootName: "Project", rootPath: "/project", searchOpen: true, onSearchOpenChange: noop, query: "", onQueryChange: noop, mode: "filter", onModeChange: noop, fuzzy: true, onFuzzyChange: noop, resultCount: 0, resultIndex: 0, onMoveResult: noop };
 
+/** A ResizeObserver as the browser's: it reports each box once, a frame after
+ *  it starts to observe it, at the size the stubbed layout gives (300 x 600). */
+class ReportingResizeObserver {
+  constructor(callback) { this.callback = callback; this.timers = new Set(); }
+  observe(target) {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      this.callback([{ target, contentRect: { width: 300, height: 600 } }], this);
+    }, 0);
+    this.timers.add(timer);
+  }
+  unobserve() {}
+  disconnect() { for (const timer of this.timers) clearTimeout(timer); this.timers.clear(); }
+}
+
 test("Files path, actions and expanded search occupy separate ordered rows", () => {
   const markup = renderToStaticMarkup(h(api.ExplorerHeader, { ...props, pathNavigation: h("nav", { "data-path": true }, "Project / src"), actions: h("button", { "data-action": true }, "Sort") }));
   const { document } = parseHTML(markup);
@@ -240,7 +255,7 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const root = createRoot(document.getElementById("root"));
   const projectId = "refresh-tree";
@@ -329,6 +344,7 @@ test("file tree refresh preserves expanded paths and file sizes, and path copy u
     assert.ok(requests.filter(p => p.path === "src").length >= 2, "refresh expanded directories too");
     assert.match(path(), /data.bin/);
     assert.ok(query('[data-item-path="src/data.bin"]'));
+    await frame(); // a row that stays takes its new size with the next draw
     assert.match(query('[data-item-path="src/data.bin"]').textContent, /2.0 KiB/);
     assert.ok(requests.some(p => p.cursor === "page2" && p.snapshot_id === "fresh"));
     const beforeEvent = requests.length;
@@ -404,7 +420,7 @@ test("Pierre search follows current fuzzy result and preserves folder identity",
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const root = createRoot(document.getElementById("root"));
   const matches = [{ path: "src/zebra.py", type: "file", size: 3 }, { path: "src/alpha.ts", type: "file", size: 7 }];
@@ -442,7 +458,7 @@ test("Pierre nested folder collapse survives state synchronization and refresh",
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const root = createRoot(document.getElementById("root"));
   const entries = [{path:"src",type:"dir",size:0},{path:"src/nested",type:"dir",size:0},{path:"src/nested/file.txt",type:"file",size:7}];
@@ -488,7 +504,7 @@ test("a new entry starts unnamed: leaving it empty drops it, a typed name create
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const root = createRoot(document.getElementById("root"));
   const entries = [{path:"src",type:"dir",size:0},{path:"src/a.txt",type:"file",size:1}];
@@ -569,7 +585,7 @@ test("stale pagination retains rendered rows while replacing its snapshot", asyn
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const root = createRoot(document.getElementById("root"));
 
@@ -606,7 +622,7 @@ test("a mounted tree asks once per large folder and again only after a Files cha
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
   globalThis.cancelAnimationFrame = clearTimeout;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = ReportingResizeObserver;
   globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
   const projectId = "large-folders";
   const folders = ["a", "b", "c", "d", "e", "f"];
@@ -643,4 +659,117 @@ test("a mounted tree asks once per large folder and again only after a Files cha
     Object.assign(globalThis, saved); delete globalThis.__fileManagementQuery;
     delete parsed.window.HTMLElement.prototype.scrollTo;
   }
+});
+
+/** A document with a layout of one 600px view, for Pierre's virtual rows. */
+function treeHost() {
+  const parsed = parseHTML('<html><body><div id="root"></div></body></html>');
+  const browserGlobals = ["Event", "HTMLDivElement", "ShadowRoot", "HTMLElement", "HTMLStyleElement", "Element", "HTMLTemplateElement", "SVGElement", "HTMLInputElement", "Node", "MutationObserver", "customElements"];
+  const saved = Object.fromEntries(["window", "document", "ResizeObserver", "IntersectionObserver", "requestAnimationFrame", "cancelAnimationFrame", ...browserGlobals].map(key => [key, globalThis[key]]));
+  globalThis.window = parsed.window; globalThis.document = parsed.document;
+  for (const key of browserGlobals) globalThis[key] = parsed.window[key];
+  Object.defineProperties(parsed.window.HTMLElement.prototype, {
+    scrollTop: { configurable: true, writable: true, value: 0 },
+    clientHeight: { configurable: true, get: () => 600 },
+    clientWidth: { configurable: true, get: () => 300 },
+  });
+  parsed.window.HTMLElement.prototype.scrollTo = function(options) { this.scrollTop = options.top ?? this.scrollTop; };
+  for (const method of ["select", "setSelectionRange", "focus"]) parsed.window.HTMLInputElement.prototype[method] ??= function() {};
+  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.cancelAnimationFrame = clearTimeout;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.ResizeObserver = ReportingResizeObserver;
+  globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+  // Pierre reuses its row elements: in a browser a jump adds and removes none,
+  // so nothing may wait for one to be.
+  globalThis.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  const root = createRoot(document.getElementById("root"));
+  const shadow = () => document.querySelector("file-tree-container").shadowRoot;
+  return {
+    root, shadow,
+    frames: () => act(async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setTimeout(resolve, 0)); }),
+    scrollTo: top => act(async () => {
+      const scroll = shadow().querySelector("[data-file-tree-virtualized-scroll]");
+      scroll.scrollTop = top; scroll.dispatchEvent(new window.Event("scroll"));
+    }),
+    async close() { await act(async () => root.unmount()); Object.assign(globalThis, saved); delete globalThis.__fileManagementQuery; },
+  };
+}
+
+test("jumping to the end of a long folder lists it page by page to its last entry", async () => {
+  const host = treeHost();
+  const projectId = "long-folder", total = 350;
+  const names = Array.from({ length: total }, (_, index) => `f${String(index).padStart(4, "0")}.txt`);
+  const pages = [];
+  globalThis.__fileManagementQuery = async (action, payload) => {
+    if (action === "list_projects") return { projects: [{ id: projectId, path: "/project" }] };
+    if (action !== "project_file_tree") return null;
+    const from = Number(payload.cursor ?? 0); pages.push(from);
+    // Pages overlap by one entry, as when a file is added while reading.
+    return { project_id: projectId, path: "", snapshot_id: "s", next_cursor: from + 100 < total ? String(from + 100) : null,
+      entries: names.slice(Math.max(0, from - 1), from + 100).map(name => ({ name, type: "file", size: 1, mtime: 1 })) };
+  };
+  const rows = () => [...host.shadow().querySelectorAll('[role="treeitem"][data-item-path]')].map(row => row.getAttribute("data-item-path"));
+  try {
+    await act(async () => host.root.render(h(api.FileTree, { projectId })));
+    await host.frames();
+    assert.deepEqual(pages, [0], "the first page is enough for the first view");
+    for (const loaded of [100, 200, 300]) {
+      await host.scrollTo(loaded * 30 - 600);
+      await host.frames();
+      assert.deepEqual(pages, Array.from({ length: loaded / 100 + 1 }, (_, page) => page * 100), `one jump to row ${loaded} asks for one page`);
+    }
+    await host.scrollTo(total * 30 - 600);
+    await host.frames();
+    assert.equal(rows().at(-1), "f0349.txt");
+    assert.equal(new Set(rows()).size, rows().length, "an entry listed by two pages is one row");
+    assert.deepEqual(rows(), [...rows()].sort());
+    assert.equal(pages.length, 4, "nothing is asked for after the last page");
+  } finally { await host.close(); }
+});
+
+test("only entries added in place count as an addition", () => {
+  const dir = path => ({ path, type: "dir", size: 0 }), file = path => ({ path, type: "file", size: 1 });
+  const before = [dir("a"), file("a/1"), file("z")];
+  const paths = after => api.addedEntries(before, after)?.map(entry => entry.path) ?? null;
+  assert.deepEqual(paths([...before]), []);
+  assert.deepEqual(paths([dir("a"), file("a/0"), file("a/1"), file("a/2"), file("z"), file("zz")]), ["a/0", "a/2", "zz"]);
+  assert.equal(paths([dir("a"), file("a/1")]), null, "a removed entry");
+  assert.equal(paths([file("z"), dir("a"), file("a/1")]), null, "another order");
+  assert.equal(paths([file("a"), file("a/1"), file("z")]), null, "a file where a folder was");
+});
+
+test("a page arriving keeps the open name editor, and takes back a move the disk refused", async () => {
+  const host = treeHost();
+  const dir = path => ({ path, type: "dir", size: 0 }), file = path => ({ path, type: "file", size: 1 });
+  const listed = [dir("a"), file("a/1.txt"), dir("b"), file("m.txt")];
+  const ref = { current: null };
+  const draw = entries => act(async () => host.root.render(h(api.PierreFileTree, {
+    ref, entries, expanded: new Set(["a"]), selected: null, onExpandedChange: noop, onSelect: noop, onRenameCommit: noop })));
+  const rows = () => [...host.shadow().querySelectorAll('[role="treeitem"][data-item-path]')].map(row => row.getAttribute("data-item-path"));
+  const editor = () => host.shadow().querySelector("input[data-item-rename-input]");
+  try {
+    await draw(listed); await host.frames();
+    assert.equal(await act(async () => ref.current.startRename("m.txt")), true);
+    await host.frames();
+    const input = editor(); assert.ok(input);
+    input.value = "half typ";
+    await act(async () => input.dispatchEvent(new window.Event("input", { bubbles: true, composed: true })));
+    // Further entries: in an open folder, a folder of its own, at the end.
+    await draw([dir("a"), file("a/1.txt"), file("a/2.txt"), dir("b"), dir("c"), file("c/in.txt"), file("m.txt"), file("n.txt")]);
+    await host.frames();
+    assert.equal(editor(), input, "the editor is the same element");
+    assert.equal(editor().value, "half typ");
+    assert.deepEqual(rows(), ["a/", "a/1.txt", "a/2.txt", "b/", "c/", "m.txt", "n.txt"], "in their places, a new folder closed");
+    // Pierre renames its own row at once; the listing that follows says the
+    // disk did not, and the row is called by its old name again.
+    input.value = "other.txt";
+    await act(async () => input.dispatchEvent(new window.Event("input", { bubbles: true, composed: true })));
+    await act(async () => input.dispatchEvent(new window.Event("blur")));
+    await host.frames();
+    assert.ok(rows().includes("other.txt"), rows().join());
+    await draw([dir("a"), file("a/1.txt"), file("a/2.txt"), dir("b"), dir("c"), file("c/in.txt"), file("m.txt"), file("n.txt")]);
+    await host.frames();
+    assert.ok(rows().includes("m.txt") && !rows().includes("other.txt"), rows().join());
+  } finally { await host.close(); }
 });

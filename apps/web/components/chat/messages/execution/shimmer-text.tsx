@@ -1,40 +1,44 @@
-import type { CSSProperties } from "react";
+"use client";
 
-/** Spaces between the copies the light passes through: enough that the
- *  steps of their opacities cannot be told from one moving gradient. */
-const SPACES = 12;
+import { useLayoutEffect, useRef, type CSSProperties } from "react";
 
-/** One copy's place across the label, 0 to 1, and its part of the cycle: the
- *  light's peak reaches it at 15% + 50% of its place, and its opacity rises
- *  and falls over 15% each side. All copies keep one cycle, with the
- *  difference in the easing: a page with an `animationiteration` listener
- *  (React's) is woken at each cycle's end, and 13 separate delays kept the
- *  main thread at 70 style passes a second. */
-const COPIES = Array.from({ length: SPACES + 1 }, (_, i) => {
-  const at = i / SPACES;
-  const peak = 15 + 50 * at;
-  const stop = (value: number, percent: number) => `${value} ${+percent.toFixed(2)}%`;
-  return {
-    "--at": +at.toFixed(4),
-    "--pass": `linear(0, ${stop(0, peak - 15)}, ${stop(1, peak)}, ${stop(0, peak + 15)}, 0)`,
-  } as CSSProperties;
+import { fade, moveWhileSeen } from "@/lib/motion/while-seen";
+
+/** Slices across the label: enough that the steps between their opacities
+ *  cannot be told from one moving gradient. */
+const SLICES = 24;
+const STEPS = 27;
+
+/** The light's peak crosses the label from 15% to 65% of the round, and lights
+ *  a place for 15% of it on each side. */
+const PASSES = Array.from({ length: SLICES }, (_, slice) => {
+  const peak = 0.15 + (0.5 * (slice + 0.5)) / SLICES;
+  return fade(STEPS, (moment) => Math.max(0, 1 - Math.abs(moment - peak) / 0.15));
 });
+const PLACES = PASSES.map((_, slice) => ({ "--slice": slice }) as CSSProperties);
 
 /**
  * A label with light passing over it, left to right, while its work runs.
- * The text itself is still and muted. Over it lie copies in the bright
- * colour, each masked to its own short stretch, and each fades in and out as
- * the light reaches it (.tl-label-shimmer in
- * app/styles/chat/execution/execution-strip.css): opacity alone changes, so
- * the compositor runs it without the main thread. The copies are generated
- * content, out of the label's text, its selection and the accessibility tree.
+ * The text itself is still and muted. Over it lies the same text in the
+ * bright colour, cut into slices that fade in and out as the light reaches
+ * them (.tl-label-shimmer in app/styles/chat/execution/execution-strip.css).
+ * A slice is cut by its own box, not by a mask: masked copies cost the
+ * compositor four times as much. The slices are generated content, out of
+ * the label's text, its selection and the accessibility tree.
  */
 export function ShimmerText({ className, text }: { className: string; text: string }) {
+  const light = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const lit = light.current;
+    if (!lit) return;
+    return moveWhileSeen(lit, () => Array.from(lit.children, (target, slice) => (
+      { target, keyframes: PASSES[slice], steps: STEPS })));
+  }, []);
   return (
     <span className={className + " tl-label-shimmer"}>
       {text}
-      <span className="tl-shimmer-light" aria-hidden="true">
-        {COPIES.map((style, i) => <i key={i} style={style} data-text={text} />)}
+      <span ref={light} className="tl-shimmer-light" style={{ "--slices": SLICES } as CSSProperties} aria-hidden="true">
+        {PLACES.map((style, slice) => <i key={slice} style={style} data-text={text} />)}
       </span>
     </span>
   );

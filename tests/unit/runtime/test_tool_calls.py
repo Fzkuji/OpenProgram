@@ -304,6 +304,61 @@ def test_a_read_waits_its_turn_when_an_observer_would_miss_it(heard):
     assert not _early(_call(_tool([])))
 
 
+def test_an_observer_that_only_keeps_a_record_is_told_at_the_reads_turn(request):
+    """Once, in order, and with the time the tool ran; a read nobody takes is not told of."""
+    events: list = []
+    request.addfinalizer(get_event_bus().subscribe(events.append, passive=True))
+    ran: list = []
+    early, unused = _call(_tool(ran)), _call(_tool(ran))
+    call = _call(_tool(ran))
+
+    async def drive():
+        assert _early(early) and _early(unused)
+        await unused.execute()
+        read = await early.execute()
+        assert events == []
+        await call.ask()
+        await call.admit()
+        result = call.finish(await call.answer_from(early, read))
+        call.report(result)
+
+    asyncio.run(drive())
+    assert len(ran) == 2
+    assert [event.type for event in events] == ["tool.before", "tool.after"]
+    told = events[1].payload["ran_early"]
+    assert told["started_at"] <= told["ended_at"] <= events[0].ts
+
+
+def test_a_file_counts_as_read_when_the_model_is_given_it(tmp_path, monkeypatch):
+    """An edit is refused for a file the model has not seen, also when an early read of it was thrown away."""
+    from openprogram.state.store.snapshot import read_tracking
+
+    monkeypatch.setattr(read_tracking, "_current_session", lambda: "early-read")
+    seen = tmp_path / "a.txt"
+    seen.write_text("as read")
+
+    async def execute(call_id, args, cancel, on_update):
+        await asyncio.to_thread(read_tracking.mark_seen, str(seen))
+        return AgentToolResult(content=[], details={})
+
+    tool = AgentTool(name="read", label="", description="", parameters=_SCHEMA, execute=execute)
+    early, call = _call(tool), _call(tool)
+
+    async def drive():
+        assert _early(early)
+        read = await early.execute()
+        assert read_tracking.check_fresh(str(seen)) == read_tracking.NEVER_READ
+        await call.ask()
+        await call.admit()
+        await call.answer_from(early, read)
+
+    asyncio.run(drive())
+    assert read_tracking.check_fresh(str(seen)) == read_tracking.FRESH
+    seen.write_text("changed since")
+    assert read_tracking.check_fresh(str(seen)) == read_tracking.STALE
+    read_tracking.forget_session("early-read")
+
+
 @pytest.mark.parametrize("call", [
     _call(_tool([], name="write")),
     _call(_tool([]), path=None),

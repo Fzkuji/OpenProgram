@@ -17,9 +17,10 @@
   align-items: flex-end;
 }
 /* Effort card opens upward into this chip's slot. Hide it while the
-   picker is open so the two don't stack. */
-#chatView:has([data-effort-expanded="true"]) .jump-latest-anchor,
-.peer-session-pane:has([data-effort-expanded="true"]) .jump-latest-anchor {
+   picker is open so the two don't stack. The pill marks its conversation
+   (thinking-effort-pill.tsx). */
+#chatView[data-effort-open] .jump-latest-anchor,
+.peer-session-pane[data-effort-open] .jump-latest-anchor {
   opacity: 0;
   pointer-events: none;
 }

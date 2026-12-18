@@ -9,11 +9,12 @@ export function SessionDebugger({ sessionId, active, requestedExecutionId }: {
   active: boolean;
   requestedExecutionId?: string | null;
 }) {
-  const state = useExecutionDebugger(active, sessionId, requestedExecutionId);
+  const state = useExecutionDebugger(active, sessionId, { requestedExecutionId });
   return <DebuggerPanel
     key={state.selectedExecutionId || "empty"}
     {...state}
     sessionId={sessionId}
+    onShowEarlier={state.showEarlier}
     onSelectExecution={state.selectExecution}
     onCommand={state.command}
     onRespondWait={state.respondWait}

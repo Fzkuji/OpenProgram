@@ -5,6 +5,7 @@ import { RefreshCw } from "lucide-react";
 
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Turning } from "@/components/ui/spinner";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Field, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -204,7 +205,7 @@ function ProviderDetail({
         {onRefresh ? (
           <HoverTip label={text("Read the sign-in, quota and health again", "重新读取登录、额度和状态")}>
             <Button variant="ghost" size="icon-sm" aria-label={text("Refresh", "刷新")} disabled={refreshing} onClick={() => void refresh()}>
-              <RefreshCw className={cn(refreshing && styles.spinning)} />
+              <Turning active={refreshing}><RefreshCw /></Turning>
             </Button>
           </HoverTip>
         ) : null}

@@ -39,15 +39,6 @@ def _stuck_effects(connection) -> list[dict]:
                            status=("dispatched", "uncertain"))
 
 
-def _admissions(connection) -> tuple:
-    """A value that changes whenever an execution is admitted or removed."""
-    executions = connection.rows("executions")
-    stamp = [hash(frozenset(row["execution_id"] for row in executions))]
-    for rows in (executions, connection.rows("execution_inputs"), connection.rows("execution_agent_turn_inputs")):
-        stamp += [len(rows), max((row["created_at"] for row in rows), default=None)]
-    return tuple(stamp)
-
-
 def _identity(metadata_json: str) -> tuple[object, object]:
     """An effect's kind and the tool it names, when it names one as text."""
     metadata = json.loads(metadata_json)
@@ -62,36 +53,7 @@ _cache_lock = threading.Lock()
 # (store, effect) -> (kind, tool name). Both are fixed when the effect is
 # registered; retention drops replay payloads and keeps them.
 _identities: dict[tuple[str, str], tuple[object, object]] = {}
-# (store, conversation) -> (the admissions it was derived from, its executions, their parent links)
-_scopes: dict[tuple[str, str], tuple[tuple, frozenset, dict]] = {}
 _MAX_IDENTITIES = 20_000
-_MAX_SCOPES = 256
-
-
-def _conversation(store, connection, session_id: str) -> tuple[frozenset, dict]:
-    """A conversation's executions and their parent links.
-
-    Membership comes from admission rows, which never change, so the answer
-    is reused until an execution is admitted or removed. An answer that had
-    to read a session graph is not kept: the graph still grows.
-    """
-    from openprogram.runtime.execution.conversation_scope import conversation_execution_scope
-
-    stamp = _admissions(connection)
-    key = (str(store.path), session_id)
-    with _cache_lock:
-        held = _scopes.get(key)
-    if held is not None and held[0] == stamp:
-        return held[1], held[2]
-    consulted: set[str] = set()
-    executions, parents = conversation_execution_scope(store, session_id, consulted=consulted)
-    members = frozenset(execution.execution_id for execution in executions)
-    if not consulted:
-        with _cache_lock:
-            if len(_scopes) >= _MAX_SCOPES:
-                _scopes.clear()
-            _scopes[key] = (stamp, members, parents)
-    return members, parents
 
 
 def _identify(store, connection, effect_ids: list[str]) -> dict[str, tuple[object, object]]:
@@ -126,6 +88,7 @@ def uncertain_operations(request) -> list[dict[str, str]]:
     belong to, then kind and tool name of the few that do.
     """
     from openprogram.runtime.execution import default_store
+    from openprogram.runtime.execution.conversation_runs import conversation_runs
 
     store = default_store()
     sessions = {sid for sid in (getattr(request, key, None)
@@ -136,7 +99,9 @@ def uncertain_operations(request) -> list[dict[str, str]]:
             return []
         members: set[str] = set()
         for sid in sessions:
-            members |= _conversation(store, connection, sid)[0]
+            runs = conversation_runs(store, sid)
+            with runs.reading():
+                members.update(row["execution_id"] for row in rows if row["execution_id"] in runs)
         rows = sorted((row for row in rows if row["execution_id"] in members),
                       key=lambda row: row["effect_id"])
         if not rows:

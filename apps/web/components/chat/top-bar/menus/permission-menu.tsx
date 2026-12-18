@@ -109,7 +109,7 @@ export function PermissionBadge() {
                 ref={iconRef}
                 size={16}
                 fit="fill"
-                className="shrink-0"
+                className="badge-glyph shrink-0"
                 aria-hidden="true"
               />
               <span className="badge-details" aria-live="polite">{pending ? text("Updating permissions…", "正在更新权限…") : label}</span>

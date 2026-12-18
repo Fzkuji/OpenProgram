@@ -431,7 +431,7 @@ def register(app):
         info: dict = {
             "status": "ok",
             "checked_at": _time.time(),
-            "uptime_seconds": int(_time.time() - _s._SERVER_START_TIME),
+            "uptime_seconds": int(_time.time() - _s.serving_since()),
             "revision": _head_sha(),
             "installed_revision": _installed_revision(),
             "runtime_version": _runtime_version(),

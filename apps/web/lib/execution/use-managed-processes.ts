@@ -3,13 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionStore } from "@/lib/session-store";
 import "@/lib/net/ws/ws-events";
-import { getProcess, getSessionProcesses, type AgentCall, type ManagedProcess, type ActiveToolCall } from "../net/execution/process-client";
+import { getProcess, getSessionProcesses, type ManagedProcess, type ActiveToolCall } from "../net/execution/process-client";
+import { HttpError } from "../net/fetch-client";
 import { activityReadKey, lastActivityRead, activityReadStart, rememberActivityRead } from "./activity-reads";
 import { useChanged } from "../net/ws/changes";
 
 /** One read of a conversation's programs and calls. */
-type ProcessList = { sessionId: string; items: ManagedProcess[]; calls: ActiveToolCall[]; spawns: AgentCall[] };
-const NONE: ProcessList = { sessionId: "", items: [], calls: [], spawns: [] };
+type ProcessList = { sessionId: string; items: ManagedProcess[]; calls: ActiveToolCall[] };
+const NONE: ProcessList = { sessionId: "", items: [], calls: [] };
 
 /** The least time between the starts of two reads a run's notices ask for. */
 const READ_SPACING_MS = 500;
@@ -20,7 +21,7 @@ type ProgramDetail = { process: ManagedProcess; output: string };
 /** Reads persisted records; selection never consumes the process tool's log
  *  cursor. The conversation's last read, and an open program's last output,
  *  draw at once (activity-reads.ts). An open program is read alongside the
- *  list, not after it. The records are read again when the Worker says they
+ *  list, not after it, and stays after it has ended and left the list. The records are read again when the Worker says they
  *  changed (`processes`, written by each command's supervisor:
  *  host/processes/record_changes.py) or a run moved; nothing reads them on a
  *  timer. A read that fails keeps what is shown and is tried again a little
@@ -28,7 +29,7 @@ type ProgramDetail = { process: ManagedProcess; output: string };
 export function useManagedProcesses(active: boolean, sessionId: string | null, selectedId: string | null) {
   const [read, setRead] = useState<ProcessList | null>(() => lastActivityRead<ProcessList>("processes", sessionId));
   const list = (read?.sessionId === sessionId ? read : lastActivityRead<ProcessList>("processes", sessionId)) ?? NONE;
-  const { items, calls, spawns } = list;
+  const { items, calls } = list;
   const loaded = list !== NONE;
   const programKey = sessionId && selectedId ? activityReadKey(sessionId, selectedId) : null;
   const [detailRead, setDetail] = useState<{ key: string; detail: ProgramDetail | null } | null>(null);
@@ -73,26 +74,20 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
         const timeout = setTimeout(() => controller.abort(), 15000);
         try {
           // The open program is asked for together with the list: one round trip, not two.
-          const program = selectedId ? getProcess(selectedId, controller.signal, sessionId) : null;
+          // One the conversation does not have is null; its page says so.
+          const program = selectedId ? getProcess(selectedId, controller.signal, sessionId)
+            .catch(error => { if (error instanceof HttpError && error.status === 404) return null; throw error; }) : null;
           program?.catch(() => undefined);
           const data = await getSessionProcesses(sessionId, controller.signal);
+          const selected = await program;
           if (disposed) return false;
-          const read: ProcessList = { sessionId, items: data.items || [], calls: data.calls || [], spawns: data.spawns || [] };
+          const read: ProcessList = { sessionId, items: data.items || [], calls: data.calls || [] };
           rememberActivityRead("processes", sessionId, read, startedAt);
           setRead(read);
-          if (program && selectedId) {
+          if (selectedId) {
             const key = activityReadKey(sessionId, selectedId);
-            if (!read.items.some(item => item.id === selectedId)) {
-              // The program has left this conversation; its page says so.
-              rememberActivityRead<ProgramDetail | null>("program", key, null, startedAt);
-              setDetail({ key, detail: null });
-            } else {
-              const selected = await program;
-              if (!disposed && read.items.some(item => item.id === selected.process.id)) {
-                rememberActivityRead("program", key, selected, startedAt);
-                setDetail({ key, detail: selected });
-              }
-            }
+            rememberActivityRead<ProgramDetail | null>("program", key, selected, startedAt);
+            setDetail({ key, detail: selected });
           }
           if (disposed) return false;
           failures = 0;
@@ -142,5 +137,5 @@ export function useManagedProcesses(active: boolean, sessionId: string | null, s
       document.removeEventListener("visibilitychange", onUpdate);
     };
   }, [active, sessionId, selectedId]);
-  return { items, calls, spawns, detail, loaded, stale, refresh };
+  return { items, calls, detail, loaded, stale, refresh };
 }

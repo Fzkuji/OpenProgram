@@ -21,7 +21,7 @@ def test_only_a_checkout_that_asks_keeps_its_bundler_cache_and_packages() -> Non
     assert 'incremental="${OPENPROGRAM_INCREMENTAL_ASSETS:-}"' in staging
     kept = staging.index('test -n "$incremental" && test -d "$next_build_dir/cache"')
     assert kept < staging.index('rm -rf "$next_build_dir"') < staging.index("npm run build --workspace apps/web")
-    assert staging.index('test -n "$incremental" && test -d node_modules') < staging.index("npm ci --ignore-scripts")
+    assert staging.index('test -n "$incremental" && test -d node_modules') < staging.index("install-node-dependencies.sh")
     users = [path.relative_to(ROOT).as_posix() for path in sorted(root.rglob("*"))
              if path.is_file() and path.suffix in {".sh", ".py", ".yml"}
              and "OPENPROGRAM_INCREMENTAL_ASSETS=1" in path.read_text(encoding="utf-8", errors="ignore")

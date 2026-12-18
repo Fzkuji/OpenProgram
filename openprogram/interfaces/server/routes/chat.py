@@ -480,7 +480,7 @@ def register(app):
         from openprogram.interfaces.server.rbac import authorize_route_actor
         from openprogram.state.authority import is_scoped_principal
         from openprogram.state.store.session import external_import as _ext
-        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_list
+        from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
 
         actor, _bound, err_code = authorize_route_actor(request, "chat:write")
         if err_code:
@@ -495,8 +495,9 @@ def register(app):
         results = await asyncio.to_thread(
             _ext.import_transcripts, agents, paths=paths, since=body.get("since"),
         )
-        if any(r["status"] in ("created", "appended") or r.get("moved") for r in results):
-            broadcast_sessions_list()
+        changed = [r["session_id"] for r in results if r["status"] in ("created", "appended") or r.get("moved")]
+        if changed:
+            broadcast_sessions_changed(changed)
             # An import can register the folders its conversations ran in.
             import json
             from openprogram.interfaces.server import server

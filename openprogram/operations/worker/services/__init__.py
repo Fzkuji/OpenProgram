@@ -57,7 +57,7 @@ def status() -> int:
     return 1
 
 
-def _run_if_installed(action: str) -> int | None:
+def _run_if_installed(action: str, *arguments) -> int | None:
     """Run a service-manager action when this backend owns the worker.
 
     ``None`` means no installed service claimed the command, so lifecycle can
@@ -69,7 +69,7 @@ def _run_if_installed(action: str) -> int | None:
     method = getattr(backend, action, None) if backend is not None else None
     if method is None:
         return None
-    return method()
+    return method(*arguments)
 
 
 def start_if_installed() -> int | None:
@@ -82,3 +82,21 @@ def stop_if_installed() -> int | None:
 
 def restart_if_installed() -> int | None:
     return _run_if_installed("restart_if_installed")
+
+
+def start_successor(predecessor: int) -> int | None:
+    """Start the next worker beside ``predecessor`` (``operations/worker/handover.py``).
+
+    Non-zero where the service manager runs the worker and cannot run two:
+    the caller then stops the one and starts the other.
+    """
+    return _run_if_installed("start_successor", predecessor)
+
+
+def stop_predecessor(successor_job: str) -> int | None:
+    return _run_if_installed("stop_predecessor", successor_job)
+
+
+def successor_running() -> bool:
+    """Whether the job :func:`start_successor` loaded has a process."""
+    return bool(_run_if_installed("successor_running"))

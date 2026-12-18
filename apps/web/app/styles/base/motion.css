@@ -13,24 +13,9 @@
   to { opacity: 0; }
 }
 
-/* ===== Running indicator keyframes (sidebar rows) =======================
-   Same turbopack workaround as above: keep keyframe names global so the
-   ``animation: <name>`` reference resolves correctly. Used by
-   ``.convRunningGlow`` below. The animations apply to a layer of their
-   own so the row's text stays readable through the colored gradient
-   sweep.
-   Only transform and opacity move: the compositor runs those alone. The
-   sweep moved background-position, which the main thread has to draw, so
-   while the open conversation ran the page was restyled every frame,
-   every spinner in the sidebar with it (430 ms of each second at 120 Hz
-   with 60 spinners, traced). */
-@keyframes convRunningFlow {
-  to { transform: translateX(50%); }
-}
-@keyframes convRunningBreathe {
-  0%, 100% { opacity: 0.65; }
-  50%      { opacity: 1.00; }
-}
+/* ===== Running indicator (sidebar rows) =================================
+   Same turbopack workaround as above: the finishing wipe's keyframe name
+   stays global so the ``animation: <name>`` reference resolves correctly. */
 @keyframes convFinishingWipe {
   0%   { clip-path: inset(0   0% 0 0); }
   100% { clip-path: inset(0 100% 0 0); }
@@ -78,19 +63,17 @@
   background-repeat: repeat-x;
 }
 
-.convRunningGlow::after,
+.convRunningEdge,
 .convFinishing::before {
   box-shadow:
     inset 0 0 14px color-mix(in srgb, var(--running-glow-blue) 22%, transparent),
     0 0 6px color-mix(in srgb, var(--running-glow-violet) 20%, transparent);
 }
 
-/* The running row's layer (conv-item.tsx): it clips, the span inside it
-   carries the gradient, and ::after draws the shadow over that. The
-   gradient repeats every two row widths, so the span, four wide and
-   starting two to the left, moves by exactly one repeat. The two inner
-   layers breathe each on its own: breathing on the clip around a moving
-   span put both back on the main thread at every frame (measured). */
+/* The running row's light (running-glow.tsx moves it): a clip, the span that
+   carries the gradient, and the shadow over that. The gradient repeats every
+   two row widths, so the span, four wide and starting two to the left, moves
+   by exactly one repeat. */
 .convRunningGlow {
   overflow: hidden;
 }
@@ -99,16 +82,11 @@
   inset: 0 auto 0 -200%;
   width: 400%;
   background-size: 50% 100%;
-  animation:
-    convRunningFlow 2.6s linear infinite,
-    convRunningBreathe 1.8s ease-in-out infinite;
 }
-.convRunningGlow::after {
-  content: "";
+.convRunningEdge {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  animation: convRunningBreathe 1.8s ease-in-out infinite;
 }
 
 .convFinishing::before {
@@ -131,23 +109,6 @@
   to   { transform: rotate(360deg); }
 }
 
-/* Marching-ants flow for attach-reference edges. The negative
-   stroke-dashoffset makes the dashes travel along the path in the
-   draw direction (source → anchor), so the eye sees content moving
-   INTO the anchor turn. */
-@keyframes attachEdgeFlow {
-  to { stroke-dashoffset: -16; }
-}
-.history-edge.attach-edge {
-  animation: attachEdgeFlow 0.9s linear infinite;
-}
-@keyframes forkEdgeFlow {
-  to { stroke-dashoffset: -20; }
-}
-.history-edge.fork-edge {
-  animation: forkEdgeFlow 1.2s linear infinite;
-}
-
 @keyframes updateProgressIndeterminate {
   0%   { transform: translateX(-100%); }
   100% { transform: translateX(350%); }
@@ -160,8 +121,7 @@
    Blanket opt-out for users who asked the OS to stop animating things.
    Roughly twenty infinite animations (.spinner,
    .typing-indicator .dot, .indicator-dot.pulse-*, skeleton shimmers,
-   .convRunning::before, .history-node.is-running, the marching-ants edges
-   above, …) each used to keep running because only a handful of rules had
+   .convRunning::before, .history-node.is-running, …) each used to keep running because only a handful of rules had
    their own opt-out.
 
    Durations collapse to 0.01ms rather than `animation: none` so

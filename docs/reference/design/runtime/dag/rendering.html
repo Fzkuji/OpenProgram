@@ -148,6 +148,7 @@
 <li>Lane colours: <code translate="no">LANE_COLORS</code>, <code translate="no">--lane-*</code> in <code translate="no">styles/design/color.css</code>. No category of edge has a fixed colour.</li>
 <li>The road to HEAD wears HEAD's colour (<code translate="no">_stampPathLanes</code>, <code translate="no">_pathLane</code> in <code translate="no">layout/assign-lanes.ts</code>), and <code translate="no">render/edges.ts</code> draws it last.</li>
 <li>Belts: an 8px opaque neutral track (<code translate="no">.dag-belt</code>) under a 2px branch line. Beads ride towards work under the line: a chain belt into a running node, a thread belt while anything down its item runs, the trunk only to that item. <code translate="no">paintBelts</code> reads <code translate="no">data-to</code>, so in-place status patches repaint it.</li>
+<li>The beads of a belt are one row, a bead longer than the belt, clipped to it and moved by one bead (<code translate="no">transform</code>); no other line moves.</li>
 <li>Every line runs centre to centre; chip fills bury the ends.</li>
 </ul>
 
@@ -159,7 +160,7 @@
 <tr><th scope="row">Normal</th><td>18% tint, full-colour icon</td></tr>
 <tr><th scope="row">Hover</th><td>30% tint</td></tr>
 <tr><th scope="row">Selected</th><td>Solid fill, canvas-colour icon, 8% larger</td></tr>
-<tr><th scope="row">HEAD</th><td>24% tint, breathing glow (2.4 s <code translate="no">drop-shadow</code>, <code translate="no">data-head</code>); steady under reduced motion. Carries no coverage mark</td></tr>
+<tr><th scope="row">HEAD</th><td>24% tint and a steady glow (<code translate="no">drop-shadow</code>, <code translate="no">data-head</code>). While HEAD runs the glow breathes (2.4 s): a small and a large glow, each drawn once behind the chip (<code translate="no">.dag-tile-glow</code>), fade into each other; steady under reduced motion. Carries no coverage mark</td></tr>
 <tr><th scope="row">Not in next request (<a href="#s8">§8</a>)</th><td>10% tint, icon 60%</td></tr>
 <tr><th scope="row">Running</th><td><code translate="no">is-running</code>: icon breathes; agent dot and bubble appear</td></tr>
 <tr><th scope="row">Error</th><td><code translate="no">is-error</code>: red <code translate="no">!</code> on the upper right; tone stays</td></tr>

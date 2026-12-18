@@ -58,6 +58,11 @@
 .msg-rail::-webkit-scrollbar {
   display: none;
 }
+/* How far a tick has gone from its place's colour to the lit one. A new turn
+   moves the place of every tick, and only a state may start a transition:
+   with `background` in the list each of them ran one, five restyles of the
+   whole rail. */
+@property --tick-lit { syntax: "<number>"; inherits: false; initial-value: 0; }
 .msg-rail-dash {
   height: 2.5px;
   /* flex 列会把子项压扁塞进 max-height：不禁 shrink 的话 60+ 条刻度
@@ -70,24 +75,25 @@
      gradient runs down the whole rail, blue at the first turn and purple
      at the last (--rail-at, 0 to 1, set per tick), so the two ends of a
      long rail are told apart at a glance and stay so while it scrolls. */
-  background: color-mix(in oklab, var(--wordmark-to) calc(var(--rail-at, 0) * 100%), var(--wordmark-from));
+  background: color-mix(in oklab, var(--text-bright) calc(var(--tick-lit) * 100%),
+    color-mix(in oklab, var(--wordmark-to) calc(var(--rail-at, 0) * 100%), var(--wordmark-from)));
   opacity: calc(0.7 * var(--rail-quiet, 1));
   cursor: default;
   /* 坡度即时跟手：极短 width 过渡抹掉跳变，不拖沓。 */
-  transition: width 45ms linear, opacity 80ms var(--ease-standard), background 80ms var(--ease-standard);
+  transition: width 45ms linear, opacity 80ms var(--ease-standard), --tick-lit 80ms var(--ease-standard);
 }
 /* .hovered 由 JS 按光标最近刻度加（含缝隙），不依赖压中 2px 的 button。 */
 .msg-rail-dash.hovered,
 .msg-rail-dash:focus-visible {
   opacity: 1;
-  background: var(--text-bright);
+  --tick-lit: 1;
 }
 .msg-rail-dash:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .msg-rail-dash.active {
-  background: var(--text-bright);
+  --tick-lit: 1;
   opacity: calc(0.95 * var(--rail-quiet, 1));
 }
 /* 钉为章节的一轮：主题紫色（--accent-purple）满色、加粗，静息也更长

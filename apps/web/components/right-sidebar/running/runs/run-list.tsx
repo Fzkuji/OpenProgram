@@ -22,7 +22,7 @@ export function RunList({ source, context, before, renderInside, onAxis, reportN
     sessionId: context.sessionId, source, active: context.active, isOpen: store.has, openVersion,
   });
 
-  const executionOf = (run: ActivityRun) => run.execution_id ? context.controller.executions.find(item => item.execution_id === run.execution_id) ?? null : null;
+  const executionOf = (run: ActivityRun) => context.controller.execution(run.execution_id);
   const waitOf = (run: ActivityRun) => { const execution = executionOf(run); return execution ? context.waitingFor(execution) : null; };
 
   // Decided once per page, on the first runs it sees; a close after that sticks.

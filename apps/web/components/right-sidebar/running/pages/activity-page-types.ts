@@ -20,7 +20,7 @@ export type ActivityPageTarget =
 
 export interface ActivityScope {
   branchId?: string; key: string; head: string | null; name: string; active: boolean;
-  color: string | null; updatedAt: number | null; members: Set<string> | null;
+  color: string | null; updatedAt: number | null;
 }
 export interface ActivityWaitDecision {
   /** Empty when the chat has no card for this wait. */
@@ -49,11 +49,13 @@ export interface ActivityPanelContext {
   refreshWork: () => void;
   scopes: ActivityScope[];
   scopeOf: (key: string) => ActivityScope;
-  scopeHeadText: (scope: ActivityScope) => { kind: string; title: string; status: string; tone: ActivityTone };
+  /** What the page of a main agent is called. */
+  scopeTitle: (scope: ActivityScope) => string;
   waitingFor: (execution: ExecutionSnapshot) => ActivityWaitDecision | null;
   answerInChat: (execution: ExecutionSnapshot) => void;
   switchTo: (scope: ActivityScope) => void;
-  openAgentConversation: (jobId: string) => void;
+  /** `headId`: its last message, when the caller knows it. */
+  openAgentConversation: (jobId: string, headId?: string | null) => void;
   alwaysStatus: () => { label: string; tone: ActivityTone };
   act: (run: () => Promise<unknown>, failed: string, key?: string) => Promise<boolean>;
   pendingKey: string | null;

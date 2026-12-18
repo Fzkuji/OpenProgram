@@ -73,12 +73,6 @@ def reject_unit_background_threads(
         if replaced_thread_class:
             threading.Thread = original_thread
 
-        leaked_pools = [
-            pool for pool in constructed_pools if not getattr(pool, "_shutdown", False)
-        ]
-        for pool in leaked_pools:
-            pool.shutdown(wait=False, cancel_futures=True)
-
         for thread in started_threads:
             cancel = getattr(thread, "cancel", None)
             if callable(cancel) and thread.is_alive():
@@ -86,6 +80,12 @@ def reject_unit_background_threads(
             if thread.is_alive():
                 # One that is ending ends within this; its first import takes a while on a slow computer.
                 thread.join(timeout=5)
+        leaked_pools = [
+            pool for pool in constructed_pools if not getattr(pool, "_shutdown", False)
+        ]
+        for pool in leaked_pools:
+            pool.shutdown(wait=False, cancel_futures=True)
+
         leaked_threads = [thread for thread in started_threads if thread.is_alive()]
 
         if replaced_thread_class:

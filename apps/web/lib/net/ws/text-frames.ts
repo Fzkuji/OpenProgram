@@ -12,19 +12,43 @@ export function onTextFrameGap(handler: (view: string) => void): void {
   onGap = handler;
 }
 
-function viewOf(view: string): ViewRows {
-  const store = useSessionStore.getState();
-  return {
-    order: store.messageOrder[view] ?? [],
-    rows: store.rowsByView[view] ?? {},
-    overlays: store.overlaysByView[view],
-    heldFrames: store.heldFramesByView[view],
-  };
-}
-
 function viewsHolding(rowId: string): string[] {
   const { rowsByView } = useSessionStore.getState();
   return Object.keys(rowsByView).filter((view) => rowsByView[view][rowId]);
+}
+
+/** Whether a row differs from itself only in how far its last block's text
+ *  goes. The first text of a block, a block before the last, or the end of
+ *  a retry notice changes more than that block. */
+function onlyOpenTextGrew(before: ChatMsg, after: ChatMsg): boolean {
+  const was = before.blocks ?? [], now = after.blocks ?? [];
+  const last = now.length - 1;
+  return last >= 0 && was.length === now.length && before.retryStatus === after.retryStatus
+    && !!was[last].text && was[last].type === now[last].type
+    && now.every((block, at) => at === last || block === was[at]);
+}
+
+/** Place one row's frames in one view, in order. True when one was lost. */
+function placeFrames(view: string, rowId: string, frames: readonly TextFrame[]): boolean {
+  const store = useSessionStore.getState();
+  const before = store.rowsByView[view][rowId];
+  const heldFrames = store.heldFramesByView[view];
+  // A frame touches its own row only, so the reducer is given only that row.
+  let placed: ViewRows = { order: [rowId], rows: { [rowId]: before }, overlays: store.overlaysByView[view], heldFrames };
+  let gap = false;
+  for (const frame of frames) {
+    const next = applyTextFrame(placed, frame);
+    placed = next;
+    gap = gap || next.gap;
+  }
+  const row = placed.rows[rowId];
+  if (placed.heldFrames === heldFrames && (row === before || onlyOpenTextGrew(before, row))) {
+    if (row !== before) store.writeRowText(view, row);
+  } else store.writeView(view, {
+    order: store.messageOrder[view] ?? [], rows: { ...store.rowsByView[view], [rowId]: row },
+    overlays: placed.overlays, heldFrames: placed.heldFrames,
+  });
+  return gap;
 }
 
 /** Commit every queued frame now. */
@@ -34,19 +58,17 @@ export function flushTextFrames(): void {
     raf = 0;
   }
   if (!queued.length) return;
-  const frames = queued;
-  queued = [];
-  const next = new Map<string, ViewRows>();
-  const gaps = new Set<string>();
-  for (const frame of frames) {
-    for (const view of viewsHolding(frame.rowId)) {
-      const placed = applyTextFrame(next.get(view) ?? viewOf(view), frame);
-      next.set(view, placed);
-      if (placed.gap) gaps.add(view);
-    }
+  const byRow = new Map<string, TextFrame[]>();
+  for (const frame of queued) {
+    const frames = byRow.get(frame.rowId);
+    if (frames) frames.push(frame);
+    else byRow.set(frame.rowId, [frame]);
   }
-  const store = useSessionStore.getState();
-  for (const [view, rows] of next) store.writeView(view, rows);
+  queued = [];
+  const gaps = new Set<string>();
+  for (const [rowId, frames] of byRow) {
+    for (const view of viewsHolding(rowId)) if (placeFrames(view, rowId, frames)) gaps.add(view);
+  }
   for (const view of gaps) onGap(view);
 }
 
@@ -82,9 +104,13 @@ export function appendCredentialNotice(rowId: string, notice: NonNullable<ChatMs
 /** Sources land on the block their `text_end` closes, after the text before it. */
 export function placeCitations(rowId: string, itemId: string, citations: unknown[]): void {
   flushTextFrames();
+  const store = useSessionStore.getState();
   for (const view of viewsHolding(rowId)) {
-    const before = viewOf(view);
+    const before: ViewRows = {
+      order: store.messageOrder[view] ?? [], rows: store.rowsByView[view],
+      overlays: store.overlaysByView[view], heldFrames: store.heldFramesByView[view],
+    };
     const after = applyBlockCitations(before, rowId, itemId, citations);
-    if (after !== before) useSessionStore.getState().writeView(view, after);
+    if (after !== before) store.writeView(view, after);
   }
 }

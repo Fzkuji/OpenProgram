@@ -14,7 +14,9 @@ later turns would replay it to whichever model runs them.
 from __future__ import annotations
 
 import re
-from typing import Any
+import threading
+from collections import OrderedDict
+from typing import Any, Callable
 
 from openprogram.state.secrets.removal import SECRET_FIELD_NAMES, remove_secrets as _remove_secret_text
 
@@ -230,7 +232,11 @@ def image_label(text: str) -> str | None:
 
 
 
-def remove_secret_values(value: Any) -> Any:
+def _without_secrets(text: str) -> str:
+    return _remove_secret_text(text, SECRET_PLACEHOLDER)
+
+
+def remove_secret_values(value: Any, clean: Callable[[str], str] = _without_secrets) -> Any:
     """``value`` with credentials replaced; dicts and lists are walked.
 
     Strings lose the high-precision secret shapes requests are redacted
@@ -238,20 +244,56 @@ def remove_secret_values(value: Any) -> Any:
     private keys, ``Bearer …``, ``password=…``); a dict entry named like a
     credential (``api_key``, ``token``, ``authorization`` …) loses its
     whole value. Ordinary prose that only mentions a key or a token is
-    left alone, so the conversation still reads as it did.
+    left alone, so the conversation still reads as it did. ``clean`` is what
+    cleans one string.
     """
     if isinstance(value, str):
-        return _remove_secret_text(value, SECRET_PLACEHOLDER)
+        return clean(value)
     if isinstance(value, dict):
         return {
             k: SECRET_PLACEHOLDER if (str(k).lower() in SECRET_FIELD_NAMES
                                       and isinstance(v, str) and v)
-            else remove_secret_values(v)
+            else remove_secret_values(v, clean)
             for k, v in value.items()
         }
     if isinstance(value, list):
-        return [remove_secret_values(v) for v in value]
+        return [remove_secret_values(v, clean) for v in value]
     return value
+
+
+class _LastCleaned:
+    """Each string of a followed conversation's last turns, with what cleaning it left.
+
+    A turn is cleaned again each time its app adds to it, and a long one holds
+    thousands of calls that stand as they were: only the strings that are new are
+    searched. What the last cleaning met is all that is kept, and of the
+    conversations cleaned lately only."""
+
+    def __init__(self, conversations: int = 8) -> None:
+        self._kept: OrderedDict[tuple[str, str], dict[str, str]] = OrderedDict()
+        self._limit = conversations
+        self._lock = threading.Lock()
+
+    def cleaner(self, key: tuple[str, str]) -> Callable[[str], str]:
+        met: dict[str, str] = {}
+        with self._lock:
+            before = self._kept.pop(key, {})
+            self._kept[key] = met
+            while len(self._kept) > self._limit:
+                self._kept.popitem(last=False)
+
+        def clean(text: str) -> str:
+            cleaned = met.get(text)
+            if cleaned is None:
+                cleaned = before.get(text)
+                if cleaned is None:
+                    cleaned = _without_secrets(text)
+                met[text] = cleaned
+            return cleaned
+        return clean
+
+
+_last_cleaned = _LastCleaned()
 
 
 def remove_secrets(session: Any, *, start: int = 0) -> Any:
@@ -260,7 +302,8 @@ def remove_secrets(session: Any, *, start: int = 0) -> Any:
     Covers the title, every user message, reply and thinking text, and
     each tool call's arguments and result. When ``start`` is non-zero,
     earlier turns are skipped so live appends avoid re-scanning unchanged
-    history. A turn keeps the fingerprint of its text as read, so whether
+    history, and of the rest only what the last such cleaning did not meet is
+    searched (:class:`_LastCleaned`). A turn keeps the fingerprint of its text as read, so whether
     a source grew or was rewound is judged on the transcript itself; the
     reply digest is taken after redaction, so a turn written with a secret
     in it is rewritten clean.
@@ -270,17 +313,18 @@ def remove_secrets(session: Any, *, start: int = 0) -> Any:
     from .timeparse import fallback_title
 
     offset = max(0, start)
+    clean = _last_cleaned.cleaner((session.agent, session.source_id)) if offset else _without_secrets
     for turn in session.turns[offset:]:
         turn.source_fingerprint = turn.fingerprint()
         # A message OpenProgram once sent in its speaker envelope shows as typed.
-        turn.user_text = remove_secret_values(unwrap_owner_input(turn.user_text))
+        turn.user_text = remove_secret_values(unwrap_owner_input(turn.user_text), clean)
         for block in turn.blocks:
             if isinstance(block, ToolBlock):
-                block.arguments = remove_secret_values(block.arguments)
+                block.arguments = remove_secret_values(block.arguments, clean)
                 if block.result is not None:
-                    block.result = remove_secret_values(block.result)
+                    block.result = remove_secret_values(block.result, clean)
             elif isinstance(block.get("text"), str):
-                block["text"] = remove_secret_values(block["text"])
+                block["text"] = remove_secret_values(block["text"], clean)
     title = session.title or ""
     if title.lstrip().startswith(ENVELOPE_TITLE) and session.turns:
         first_text = session.turns[0].user_text

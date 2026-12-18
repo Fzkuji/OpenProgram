@@ -14,7 +14,7 @@ registerHooks({
     if (specifier === "@/lib/execution/use-managed-processes") return { url: "data:text/javascript,export const useManagedProcesses = () => globalThis.activityProcesses", shortCircuit: true };
     if (specifier === "../../debugger/debugger-panel") return { url: "data:text/javascript,export const DebuggerPanel = () => 'DEBUGGER'", shortCircuit: true };
     if (specifier === "@/lib/net/execution/activity-runs-client") return { url: "data:text/javascript,export const getActivityRuns = (...a) => globalThis.activityRuns(...a); export const getActivityRunEvents = (...a) => globalThis.activityEvents(...a)", shortCircuit: true };
-    if (specifier === "@/lib/net/execution/activity-roster-client") return { url: "data:text/javascript,export const getActivityRoster = async () => globalThis.activityRoster ?? { agents: {}, outgoing: [] }", shortCircuit: true };
+    if (specifier === "@/lib/net/execution/activity-roster-client") return { url: "data:text/javascript,export const getActivityRoster = async () => globalThis.activityRoster ?? { agents: {}, outgoing: [], costs: {} }", shortCircuit: true };
     if (specifier === "@/lib/nav/navigate") return { url: "data:text/javascript,export const navigate = (path) => { (globalThis.navigated ||= []).push(path); }", shortCircuit: true };
     if (specifier === "./agent-page") return { url: new URL("./fixtures/list-agent-page.tsx", import.meta.url).href, shortCircuit: true };
     if (specifier === "./program-page") return { url: "data:text/javascript,export const ProgramPage = () => 'PROGRAM PAGE'", shortCircuit: true };
@@ -80,6 +80,7 @@ const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { RunningPanel } = await import("../../../components/right-sidebar/running/running-panel.tsx");
 const { useSessionStore } = await import("../../../lib/session-store/index.ts");
+const { openExecutions } = await import("./fixtures/open-executions.mjs");
 const { forgetActivityReads } = await import("../../../lib/execution/activity-reads.ts");
 useSessionStore.setState({ conversations: { session: { id: "session", title: "NeurIPS trip" } } });
 const DAY = 86400;
@@ -87,13 +88,14 @@ const now = Math.floor(Date.now() / 1000);
 const run = (id, status, started_at, extra = {}) => ({ execution_id: id, job_id: id, session_id: "session", status, started_at, updated_at: started_at, parent_execution_id: null, effect_summary: {}, task_label: id, capabilities: { pause: false, step: false, steer: false, retry: false, fork: false }, status_version: 1, active_child_ids: [], ...extra });
 async function mounted(executions, check, processes = [], stateOverrides = {}, processOverrides = {}) {
   const selected = [];
-  globalThis.activityController = { executions, branches: [], connection: { state: "connected" }, fetchedAt: 1, selectExecution(id) { selected.push(id); },
+  const { ended, ...listed } = openExecutions(executions);
+  globalThis.activityController = { ...listed, connection: { state: "connected" }, fetchedAt: 1, selectExecution(id) { selected.push(id); },
     command: async (command) => { (globalThis.commands ||= []).push(command); return { status: "accepted", command_id: command.command_id }; }, ...stateOverrides };
   globalThis.activityProcesses = { items: processes, calls: [], stale: false, loaded: true, refresh() {}, ...processOverrides };
   globalThis.commands = []; globalThis.sentCommands = [];
   globalThis.activityEventReads = [];
   globalThis.activityRuns ??= async () => ({ runs: [], offset: 0, total: 0 });
-  globalThis.activityEvents = async (session, runId) => { globalThis.activityEventReads.push(runId); return { run_id: runId, revision: "r", events: globalThis.runEvents?.[runId] ?? [] }; };
+  globalThis.activityEvents = async (session, runId) => { globalThis.activityEventReads.push(runId); return { run_id: runId, revision: "r", events: globalThis.runEvents?.[runId] ?? [], executions: ended }; };
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   try {
@@ -150,12 +152,11 @@ const openMain = async (host, click) => {
 test("the agents are on the chart: a glyph says what its agent cost, and the main agent's block stops the sub-agents still going", async () => {
   globalThis.activityRoster = { agents: {
     j_live: { agent_status: "running", queued: false, usage: usage("0.020000", 18400, 12) },
-    j_done: { agent_status: "idle", queued: false, usage: usage("0.030000") },
-  }, outgoing: [] };
+  }, outgoing: [], costs: { "": "0.050000" } };
   const posted = [];
   const fetchBefore = globalThis.fetch;
   globalThis.fetch = async (url, init) => { if (String(url).startsWith("/api/execution/")) posted.push([String(url), JSON.parse(init?.body ?? "{}")]); return { ok: true, status: 200, async json() { return { status: "accepted" }; } }; };
-  listRuns([activityRun("live", now - 120, { ended_at: now - 80, steps: [started("j_done", "Research", now - 110, now - 90), started("j_live", "Form filler", now - 100, null)] })]);
+  listRuns([activityRun("live", now - 120, { ended_at: now - 80, steps: [started("j_done", "Research", now - 110, now - 90, { agent_status: "idle", queued: false, usage: usage("0.030000") }), started("j_live", "Form filler", now - 100, null)] })]);
   try {
     await mounted([
       run("live", "completed", now - 120, { terminal_at: now - 80 }),
@@ -169,6 +170,8 @@ test("the agents are on the chart: a glyph says what its agent cost, and the mai
       assert.equal(host.querySelectorAll("button[aria-label]").length - host.querySelectorAll("[data-chart-back]").length, 3);
       assert.equal(glyph(host, "Main agent").getAttribute("aria-label"), "Main agent · sub-agents $0.05");
       assert.equal(glyph(host, "Form filler").getAttribute("aria-label"), "Form filler · Running · $0.02 · 18.4k tokens · 12 tool calls");
+      // The runs themselves tell of one that ended.
+      assert.equal(glyph(host, "Research").getAttribute("aria-label"), "Research · $0.03 · 1.0k tokens · 1 tool call");
       // A sub-agent is a step of the message that started it.
       assert.match(host.querySelector('[data-chart-column="2"]').textContent, /Form filler· \d+m \d+s.*Research· 20s/);
       // The one still going is told by its glyph.
@@ -212,7 +215,7 @@ test("a sub-agent the server says is waiting for approval has the red count and 
   globalThis.activityRoster = { agents: {
     j_wait: { agent_status: "needs approval", queued: false, usage: usage("0.020000") },
     j_slow: { agent_status: "stalled", queued: false, usage: null },
-  }, outgoing: [] };
+  }, outgoing: [], costs: { "": "0.020000" } };
   listRuns([activityRun("live", now - 120, { ended_at: now - 80, steps: [started("j_wait", "Explorer", now - 110, null), started("j_slow", "Scout", now - 100, null)] })]);
   try {
     await mounted([run("live", "completed", now - 120, { terminal_at: now - 80 }), helper("j_wait", "running", "Explorer"), helper("j_slow", "running", "Scout")], async host => {
@@ -303,7 +306,7 @@ test("a conversation whose turns left no execution record still lists its main a
 });
 
 test("a running program has a level-1 row that opens its page; a command the agent waits on reads on the agent", async () => {
-  await mounted([], async (host, click) => {
+  await mounted([run("turn", "running", now - 5)], async (host, click) => {
     await settle();
     assert.match(host.textContent, /^Main agentRunning bash · \d+ s/);
     assert.match(host.textContent, /Programs and commandspythonpython worker\.pyRunning · \d+ s$/);
@@ -311,7 +314,7 @@ test("a running program has a level-1 row that opens its page; a command the age
     await click("python worker.py");
     assert.match(host.textContent, /PROGRAM PAGE/);
   }, [{ id: "proc", command: "python worker.py", status: "running", started_at: now, backend_id: "local" }], {},
-  { calls: [{ id: "call", name: "bash", command: "sleep 30", started_at: now - 5, status: "running" }] });
+  { calls: [{ id: "call", execution_id: "turn", name: "bash", command: "sleep 30", started_at: now - 5, status: "running" }] });
 });
 
 test("a program or command that ended leaves Programs and commands, failed or not", async () => {

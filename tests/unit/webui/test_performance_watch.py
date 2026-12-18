@@ -120,6 +120,20 @@ def test_an_on_time_wake_logs_nothing_and_forgets_its_looks():
     assert monitor._looks == []
 
 
+def test_the_outside_thread_sleeps_until_the_loop_would_be_late():
+    clock = _Clock()
+    monitor = loop_lag.LoopLagMonitor(lambda kind, **f: None, 1, clock=clock, interval=0.1,
+                                      sample=lambda _t: {"stack": []}, sample_at=(0.05, 0.25))
+    monitor._due = clock.now + 0.1
+    assert abs(monitor.until_next_look() - 0.15) < 1e-9
+    clock.now += 0.151
+    monitor.check()
+    assert abs(monitor.until_next_look() - 0.199) < 1e-9, "then until the next mark"
+    clock.now += 0.2
+    monitor.check()
+    assert monitor.until_next_look() == 0.1, "every look is taken: until it wakes"
+
+
 def test_a_look_names_other_threads_when_the_loop_only_waits(monkeypatch):
     monkeypatch.setattr(loop_lag, "thread_calls", lambda _t: ["asyncio/base_events.py:1 _run_once",
                                                               "selectors.py:2 select"])

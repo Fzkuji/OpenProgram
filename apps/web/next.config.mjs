@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { sharedLayers } from "./scripts/runtime/shared-layers.mjs";
 import { StableModuleIds } from "./scripts/runtime/stable-module-ids.mjs";
 
 // The profiling build behind the interaction scenarios (scripts/testing/perf):
@@ -58,6 +59,9 @@ const nextConfig = {
       config.optimization.splitChunks.minSize = 60 * 1024;
       config.optimization.splitChunks.maxAsyncRequests = 16;
       config.optimization.splitChunks.maxAsyncSize = 700 * 1024;
+      // A module of the root layout or the shell is in one file, whichever
+      // pages use it too.
+      Object.assign(config.optimization.splitChunks.cacheGroups, sharedLayers(700 * 1024));
     }
     if (profiling) {
       if (config.cache && typeof config.cache === "object") config.cache.name = `${config.cache.name ?? "webpack"}-profiling`;
@@ -78,7 +82,9 @@ const nextConfig = {
         ...dependencies,
         config: [...(dependencies.config ?? []),
           fileURLToPath(new URL("./postcss.config.mjs", import.meta.url)),
+          fileURLToPath(new URL("./scripts/postcss-has-ancestor.cjs", import.meta.url)),
           fileURLToPath(new URL("./scripts/postcss-katex-fonts.cjs", import.meta.url)),
+          fileURLToPath(new URL("./scripts/runtime/shared-layers.mjs", import.meta.url)),
           fileURLToPath(new URL("./scripts/runtime/stable-module-ids.mjs", import.meta.url))],
       };
     }

@@ -15,7 +15,7 @@ local_python="${OPENPROGRAM_LOCAL_PYTHON:-$(command -v python3)}"
 
 test "$(uname -s)" = Darwin || { printf 'the Desktop shell build is macOS only\n' >&2; exit 1; }
 if ! test -x "$repo_root/node_modules/.bin/electron-builder"; then
-  (cd "$repo_root" && npm ci --ignore-scripts)
+  "$repo_root/scripts/release/install-node-dependencies.sh"
 fi
 # Installs that skip scripts leave Electron without its binary; its own
 # installer downloads it against the package's checksums.

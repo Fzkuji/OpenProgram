@@ -1,7 +1,8 @@
 // The open conversation's running glow, a running step's orbit and the light
-// over its label move for as
-// long as a reply runs, so they may animate only what the compositor runs
-// alone. Anything else puts a style pass in every frame (motion.css).
+// over its label move for as long as a reply runs (lib/motion/while-seen.ts).
+// The stylesheet only says how they look: an animation of its own would run
+// out of view too and wake the page at every round, and a mask, a blend or a
+// filter around what moves is a drawing pass more in every frame.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -16,26 +17,9 @@ const rule = (selector) => {
   return bodies.join("\n");
 };
 
-test("the glow's and the orbit's keyframes change transform and opacity only", () => {
-  for (const name of ["convRunningFlow", "convRunningBreathe", "tlOrbit", "tlShimmer"]) {
-    const body = css.match(new RegExp(`@keyframes ${name}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)`))?.[1];
-    assert.ok(body, `@keyframes ${name}`);
-    const changed = [...body.matchAll(/([a-z-]+)\s*:/g)].map(([, property]) => property);
-    assert.ok(changed.length);
-    for (const property of changed) assert.ok(["transform", "opacity"].includes(property), `${name} animates ${property}`);
+test("the glow, the orbit and the light are cut by boxes, not masked, blended or filtered", () => {
+  for (const selector of [".convRunningGlow", ".convRunningFlow", ".convRunningEdge", ".tl-step-orbit", ".tl-step-orbit > i", ".tl-step-orbit::after", ".tl-shimmer-light", ".tl-shimmer-light > i", ".tl-shimmer-light > i::before"]) {
+    assert.doesNotMatch(rule(selector), /mask|blend|filter|isolation|animation/, selector);
   }
-});
-
-test("the glow's two inner layers breathe, not the clip around them", () => {
-  assert.doesNotMatch(rule(".convRunningGlow"), /animation/);
-  assert.match(rule(".convRunningFlow"), /convRunningFlow[\s\S]*convRunningBreathe/);
-  assert.match(rule(".convRunningGlow::after"), /convRunningBreathe/);
-});
-
-test("the copies of a shimmering label keep one cycle", () => {
-  // Every cycle's end wakes the main thread (React listens for
-  // animationiteration): a delay of its own for each copy is 13 of them.
-  const light = rule(".tl-shimmer-light > i");
-  assert.match(light, /animation: tlShimmer 0\.9s var\(--pass, linear\) -0\.585s infinite/);
-  assert.doesNotMatch(light, /animation-delay/);
+  for (const clip of [".convRunningGlow", ".tl-step-orbit", ".tl-shimmer-light > i"]) assert.match(rule(clip), /overflow: hidden/, clip);
 });

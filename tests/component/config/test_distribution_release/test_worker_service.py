@@ -393,3 +393,87 @@ def test_a_command_line_install_writes_no_login_item(tmp_path: Path, monkeypatch
 
     assert launchd.refresh_login_item() is False
     assert not plist_path.exists()
+
+
+class _Launchd:
+    """Which jobs are loaded, and which of them have a process."""
+
+    def __init__(self, launchd, monkeypatch, tmp_path: Path) -> None:
+        self.first, self.second = launchd._label(), launchd._successor_label()
+        self.jobs, self.calls = {}, []
+        monkeypatch.setattr(launchd, "_plist_path", lambda: tmp_path / f"{self.first}.plist")
+        monkeypatch.setattr(launchd.worker_paths, "state_dir", lambda: tmp_path)
+        monkeypatch.setattr(launchd, "_launchctl", self)
+        (tmp_path / f"{self.first}.plist").write_bytes(plistlib.dumps({"Label": self.first}))
+
+    def __call__(self, action, *arguments):
+        if action == "list":
+            label = arguments[0]
+            if label not in self.jobs:
+                return 113, f'Could not find service "{label}"'
+            return 0, '{ "PID" = 42; };' if self.jobs[label] else '{ "LastExitStatus" = 0; };'
+        label = plistlib.loads(Path(arguments[-1]).read_bytes())["Label"]
+        self.calls.append((action, label))
+        if action == "load":
+            self.jobs[label] = True
+        else:
+            del self.jobs[label]
+        return 0, ""
+
+
+def test_a_launchd_worker_is_succeeded_under_the_other_job(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker import handover
+    from openprogram.operations.worker.services import launchd
+
+    manager = _Launchd(launchd, monkeypatch, tmp_path)
+    manager.jobs[manager.first] = True
+
+    assert launchd.start_successor(321) == 0
+    assert manager.jobs == {manager.first: True, manager.second: True}
+    assert handover.current().predecessor == 321 and handover.current().job == manager.second
+    assert launchd.successor_running() is True
+    assert launchd.stop_predecessor(manager.second) == 0
+    assert manager.jobs == {manager.second: True}
+
+    # The next one goes back to the job launchd loads at login.
+    assert launchd.start_successor(322) == 0
+    assert handover.current().job == manager.first
+    assert launchd.stop_predecessor(manager.first) == 0
+    assert manager.jobs == {manager.first: True}
+
+
+def test_a_worker_the_app_started_is_succeeded_by_the_login_job(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker import handover
+    from openprogram.operations.worker.services import launchd
+
+    manager = _Launchd(launchd, monkeypatch, tmp_path)
+    manager.jobs[manager.first] = False  # loaded at login, found the App's worker and ended
+
+    assert launchd.start_successor(321) == 0
+
+    assert handover.current().job == manager.first
+    assert manager.calls == [("unload", manager.first), ("load", manager.first)]
+
+
+def test_stopping_the_service_unloads_whichever_job_the_worker_runs_as(tmp_path: Path, monkeypatch) -> None:
+    from openprogram.operations.worker import lifecycle
+    from openprogram.operations.worker.services import launchd
+
+    manager = _Launchd(launchd, monkeypatch, tmp_path)
+    manager.jobs[manager.first] = True
+    launchd.start_successor(321)
+    launchd.stop_predecessor(manager.second)
+    monkeypatch.setattr(lifecycle, "current_worker_pid", lambda: None)
+
+    assert launchd.stop_if_installed() == 0
+    assert manager.jobs == {}
+
+
+def test_either_job_is_this_profiles_worker(monkeypatch) -> None:
+    from openprogram.operations.worker.services import launchd
+
+    for label in (launchd._label(), launchd._successor_label()):
+        monkeypatch.setenv("XPC_SERVICE_NAME", label)
+        assert launchd.started_by_launchd() is True
+    monkeypatch.setenv("XPC_SERVICE_NAME", "com.example.other")
+    assert launchd.started_by_launchd() is False

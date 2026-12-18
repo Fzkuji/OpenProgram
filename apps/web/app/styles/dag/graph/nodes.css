@@ -55,16 +55,29 @@
 .history-node:hover .dag-tile .dag-tile-icon { opacity: 1; }
 
 
-/* HEAD — "you are here": the chip glows in its colour on a slow breath
-   (§4), so it stands out without changing shape. */
+/* HEAD — "you are here": the chip glows in its colour (§4), so it stands
+   out without changing shape. The glow rests while nothing runs. While HEAD
+   works it breathes: a small glow and a large one, each drawn once behind
+   the chip (.dag-tile-glow, render/nodes.ts), fade into each other. */
 .history-node.is-head .dag-tile > [data-node-shape] {
   fill: color-mix(in srgb, var(--tone) 24%, var(--bg-primary));
-  animation: dag-head-glow 2.4s ease-in-out infinite;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--tone) 65%, transparent));
 }
 .history-node.is-head .dag-tile .dag-tile-icon { opacity: 1; }
+.history-node.is-head.is-running .dag-tile > [data-node-shape] { filter: none; }
+.dag-tile-glow { animation: dag-head-glow 2.4s ease-in-out infinite; }
+.dag-tile-glow.is-small { animation-delay: -1.2s; }
+/* In the chip's own colour: a darker one showed as a ring at its rim. */
+.dag-tile-glow > circle {
+  fill: color-mix(in srgb, var(--tone) 24%, var(--bg-primary));
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--tone) 70%, transparent));
+}
+.dag-tile-glow.is-small > circle {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--tone) 60%, transparent));
+}
 @keyframes dag-head-glow {
-  0%, 100% { filter: drop-shadow(0 0 2px color-mix(in srgb, var(--tone) 60%, transparent)); }
-  50% { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--tone) 70%, transparent)); }
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
 }
 
 /* Selected: the chip fills solid in its colour and the icon turns to the
@@ -155,10 +168,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .history-node.is-head .dag-tile > [data-node-shape],
   .history-node.is-running .dag-tile-icon,
   .dag-agent-token .dag-agent-dot { animation: none; }
-  .history-node.is-head .dag-tile > [data-node-shape] { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--tone) 65%, transparent)); }
+  .dag-tile-glow { animation: none; opacity: 0.5; }
 }
 
 /* Next-message context range: nodes/edges outside the active branch

@@ -120,7 +120,7 @@ for (const [kind, light, dark] of [
 for (const tone of ["shell", "edit", "read", "search", "web", "agent", "memory", "plan", "media", "system", "function"]) {
   assert.match(chatCss, new RegExp(`\\.tl-step-icon\\.t-${tone}\\s*\\{[^}]*--tone:`), `tool tone ${tone} needs a tile colour`);
 }
-assert.match(chatCss, /\.tl-step-orbit::before\s*\{[^}]*conic-gradient[^}]*animation:\s*tlOrbit/s);
+assert.match(chatCss, /\.tl-step-orbit > i\s*\{[^}]*conic-gradient/s, "a running step's tile has a sweep round it (step-orbit.tsx turns it)");
 assert.match(chatCss, /\.tl\s*\{[^}]*--timeline-line:\s*light-dark\(rgba\(36, 36, 32, 0\.22\),\s*rgba\(226, 225, 218, 0\.28\)\);/s);
 assert.doesNotMatch(chatCss, /var\(--timeline-fill\)/, "expandable markers must not fall back to a neutral grey fill");
 for (const [, selectors] of rules(chatCss).filter(([, selectors]) => selectors.includes(".tl-step-icon"))) {

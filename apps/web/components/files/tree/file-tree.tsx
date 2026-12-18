@@ -54,6 +54,13 @@ import { collectDroppedFiles, uploadDroppedFiles } from "./file-tree-drop";
 import { ProjectLocationNotice } from "../project-location-notice";
 import { showToast } from "@/lib/format-utils/toast";
 
+/** One row per name, the first one listed: pages of a folder that changed
+ *  between two of them can overlap. */
+export function uniqueByName(entries: readonly TreeEntry[]): TreeEntry[] {
+  const names = new Set<string>();
+  return entries.filter(({ name }) => !names.has(name) && names.add(name));
+}
+
 export interface TreeEntry {
   name: string;
   type: "file" | "dir";
@@ -332,7 +339,7 @@ export const FileTree = memo(function FileTree({
         }
         if (generation !== queryGeneration.current) return null;
         if (result?.entries && !result.error && !result.error_code) {
-          setDirs(previous => ({ ...previous, [path]: replacement.filter((entry, index) => replacement.findIndex(other => other.name === entry.name) === index) }));
+          setDirs(previous => ({ ...previous, [path]: uniqueByName(replacement) }));
           setDirectoryPages(previous => ({ ...previous, [path]: {
             snapshotId: result.snapshot_id ?? null, nextCursor: result.next_cursor ?? null,
           } }));
@@ -351,10 +358,7 @@ export const FileTree = memo(function FileTree({
       if (refreshedEntries) refreshedEntries.push(...data.entries);
       else setDirs((d) => {
         const existing = cursor && Array.isArray(d[path]) ? d[path] : [];
-        const entries = [...existing, ...data.entries!].filter(
-          (entry, index, all) => all.findIndex((candidate) => candidate.name === entry.name) === index,
-        );
-        return { ...d, [path]: entries };
+        return { ...d, [path]: uniqueByName([...existing, ...data.entries!]) };
       });
       const nextPage = {
         snapshotId: data.snapshot_id ?? null,
@@ -556,7 +560,7 @@ export const FileTree = memo(function FileTree({
         setRefreshErrors(previous => new Set(previous).add(path));
         return;
       }
-      setDirs(previous => ({ ...previous, [path]: entries.filter((entry, index) => entries.findIndex(other => other.name === entry.name) === index) }));
+      setDirs(previous => ({ ...previous, [path]: uniqueByName(entries) }));
       const nextPage = { snapshotId: page.snapshot_id ?? null, nextCursor: page.next_cursor ?? null };
       setDirectoryPages(previous => ({ ...previous, [path]: nextPage }));
     })();

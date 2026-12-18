@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 import re
+import shutil
 from openprogram.operations.project_site import INSTALL_SCRIPT_URL
 from ._support import POSIX_SHELL_INTEGRATION, ROOT, _desktop_package, subprocess
 
@@ -73,6 +74,8 @@ def test_release_asset_staging_invokes_locked_docs_builder(tmp_path) -> None:
         (ROOT / "scripts" / "release" / "prune-bundled-docs.py").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+
+    shutil.copy2(ROOT / "scripts/release/install-node-dependencies.sh", release_scripts)
 
     # Office preparation has separate public install tests. This test isolates
     # the docs builder invocation while staging still calls its dependency.

@@ -33,16 +33,26 @@
 }
 
 .mark > span {
+  position: relative;
   width: 12px;
   height: 12px;
   border-radius: 50%;
   background: var(--recording-red);
-  box-shadow: 0 0 0 5px color-mix(in srgb, var(--recording-red) 18%, transparent);
+}
+
+/* The halo is a ring of its own, 5px wide at full size, so its breath is a
+   scale and a fade: 3px wide and under half as strong in the middle. */
+.mark > span::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--recording-red) 18%, transparent);
   animation: breathe 1.6s ease-in-out infinite;
 }
 
 @keyframes breathe {
-  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--recording-red) 8%, transparent); }
+  50% { transform: scale(0.818); opacity: 0.444; }
 }
 
 @keyframes pulse {
@@ -50,7 +60,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mark > span { animation: none; }
+  .mark > span::before { animation: none; }
 }
 
 .time {

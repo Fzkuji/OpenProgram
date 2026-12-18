@@ -11,9 +11,6 @@
 
 /* ── header ─────────────────────────────────────────────────────────── */
 .updated { font-size: var(--fs-xs); line-height: 16px; color: var(--text-muted); white-space: nowrap; }
-.spinning { animation: spin 0.9s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinning { animation: none; } }
 
 /* ── meter ──────────────────────────────────────────────────────────── */
 .qvalue { font-size: var(--fs-xs); line-height: 16px; color: var(--text-secondary); white-space: nowrap; }

@@ -18,7 +18,10 @@ import threading
 import time
 import urllib.parse
 import weakref
+from collections import deque
+from collections.abc import Set
 from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -63,6 +66,8 @@ MEMORY_TABLES = {
     "execution_events": ("sequence",),
 }
 MAX_MEMORY_EXECUTION_EVENTS = 20_000
+#: How many of each table's last changes are kept by key (``changed_since``).
+RECENT_CHANGES = 4096
 #: Events a new process must still see; they keep their sequence in the log.
 _RESTART_REQUESTED = "execution.restart.requested"
 _RESTART_SETTLED = "execution.restart.settled"
@@ -542,6 +547,9 @@ def _sorted_rows(rows: list[dict], order: Any) -> list[dict]:
     return rows
 
 
+_NO_KEYS: set[tuple] = set()
+
+
 def _is_many(value: Any) -> bool:
     return isinstance(value, (list, tuple, set, frozenset))
 
@@ -628,11 +636,15 @@ class RunTables:
         self.lock = threading.RLock()
         self.handle = TableHandle(self)
         self.stored: dict[str, dict[tuple, dict]] = {table: {} for table in TABLES}
-        #: How many times each table's rows have been written or removed, so
-        #: an answer worked out from a table can be kept until it changes
-        #: (``conversation_scope``). Every row change goes through ``_link``
-        #: or ``_unlink``.
+        #: How many times each table's rows have been written or removed, and
+        #: which rows the last changes touched, so an answer worked out from a
+        #: table is kept and follows only what changed (``changed_since``).
+        #: Every row change goes through ``_link`` or ``_unlink``.
         self.changes: dict[str, int] = {table: 0 for table in TABLES}
+        self._recent: dict[str, deque[tuple]] = {table: deque(maxlen=RECENT_CHANGES) for table in TABLES}
+        #: What readers worked out from these tables and keep, by the
+        #: module that keeps it (``conversation_runs``): it goes with them.
+        self.kept: dict[str, Any] = {}
         self._lookup: dict[str, dict[str, dict[Any, set[tuple]]]] = {
             table: {column: {} for column in spec.lookups} for table, spec in TABLES.items()
         }
@@ -758,35 +770,39 @@ class RunTables:
         rows = self.stored[table]
         lookups = self._lookup[table]
         unique_maps = self._unique[table]
-        best_keys: set[tuple] | None = None
+        own_key = TABLES[table].key
+        # The rows come from the smallest group a lookup holds; every column is tested below.
+        groups: list[set[tuple]] = []
         for column, wanted in equals.items():
-            key_set: set[tuple] | None = None
             if column in lookups:
                 index = lookups[column]
-                key_set = (
-                    {key for value in wanted for key in index.get(value, ())}
-                    if _is_many(wanted)
-                    else set(index.get(wanted, ()))
-                )
+                groups.append({key for value in wanted for key in index.get(value, ())}
+                              if _is_many(wanted) else index.get(wanted, _NO_KEYS))
+            elif (column,) == own_key:
+                groups.append({(value,) for value in (wanted if _is_many(wanted) else (wanted,)) if (value,) in rows})
             elif (column,) in unique_maps:
                 umap = unique_maps[(column,)]
-                if _is_many(wanted):
-                    if all(v is not None for v in wanted):
-                        key_set = {umap[(v,)] for v in wanted if (v,) in umap}
-                elif wanted is not None:
-                    k = umap.get((wanted,))
-                    key_set = {k} if k is not None else set()
-            if key_set is not None:
-                best_keys = key_set if best_keys is None else (best_keys & key_set)
-                if not best_keys:
-                    return
-        candidates: Iterable[dict] = (rows[k] for k in best_keys) if best_keys is not None else rows.values()
+                values = wanted if _is_many(wanted) else (wanted,)
+                if all(value is not None for value in values):
+                    groups.append({umap[(value,)] for value in values if (value,) in umap})
+        candidates: Iterable[dict] = [rows[key] for key in min(groups, key=len)] if groups else rows.values()
         tests = [(column, set(wanted) if _is_many(wanted) else None, wanted) for column, wanted in equals.items()]
         for row in candidates:
             if all(row[column] in many if many is not None else row[column] == wanted
                    if wanted is not None else row[column] is None
                    for column, many, wanted in tests) and (where is None or where(row)):
                 yield row
+
+    def keys_with(self, table: str, column: str, value: Any) -> Set[tuple]:
+        """The keys of the rows whose ``column``, one the table is looked up by, holds ``value``."""
+        return self._lookup[table][column].get(value, _NO_KEYS)
+
+    def changed_since(self, table: str, count: int) -> set[tuple] | None:
+        """The keys of the rows written or removed since ``changes`` read
+        ``count``; None when that is longer ago than the changes kept."""
+        behind = self.changes[table] - count
+        recent = self._recent[table]
+        return None if behind > len(recent) else set(islice(reversed(recent), behind))
 
     @staticmethod
     def _group_value(table: str, columns: tuple, row: dict) -> tuple:
@@ -799,6 +815,7 @@ class RunTables:
     def _link(self, table: str, key: tuple, row: dict) -> None:
         self.stored[table][key] = row
         self.changes[table] += 1
+        self._recent[table].append(key)
         for column, index in self._lookup[table].items():
             index.setdefault(row[column], set()).add(key)
         for columns, seen in self._unique[table].items():
@@ -811,6 +828,7 @@ class RunTables:
         if row is None:
             return None
         self.changes[table] += 1
+        self._recent[table].append(key)
         for column, index in self._lookup[table].items():
             holders = index.get(row[column])
             if holders is not None:

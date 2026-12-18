@@ -390,8 +390,54 @@ def process_start_token(pid: int) -> str | None:
         return None
 
 
+def computer_started_at() -> float | None:
+    """When this computer last started, in seconds since the epoch; None when it does not say."""
+    import time
+
+    try:
+        if _sys.platform == "win32":
+            import ctypes
+
+            ticks = ctypes.WinDLL("kernel32").GetTickCount64
+            ticks.restype = ctypes.c_ulonglong
+            return time.time() - ticks() / 1000
+        if _sys.platform.startswith("linux"):
+            with open("/proc/stat", encoding="ascii") as lines:
+                return float(next(line.split()[1] for line in lines if line.startswith("btime ")))
+        import ctypes
+        import ctypes.util
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        started = (ctypes.c_int64 * 2)()  # A timeval: seconds, then microseconds.
+        size = ctypes.c_size_t(ctypes.sizeof(started))
+        if libc.sysctlbyname(b"kern.boottime", started, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+            return None
+        return float(started[0]) or None
+    except (OSError, ValueError, StopIteration, AttributeError):
+        return None
+
+
+def _darwin_zombie(pid: int) -> bool:
+    """Whether ``pid`` ended and only waits for its parent to read how."""
+    import ctypes
+
+    # sysctl(CTL_KERN, KERN_PROC, KERN_PROC_PID, pid) fills a kinfo_proc; its
+    # first member, extern_proc, has p_stat at byte 36, where SZOMB is 5.
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)
+    record = ctypes.create_string_buffer(1024)
+    size = ctypes.c_size_t(len(record))
+    try:
+        failed = ctypes.CDLL(None).sysctl(mib, 4, record, ctypes.byref(size), None, ctypes.c_size_t(0))
+    except (OSError, AttributeError):
+        return False
+    return failed == 0 and size.value > 36 and record.raw[36] == 5
+
+
 def process_alive(pid: int) -> bool:
-    """Probe without signalling: Windows kill(pid, 0) can terminate a process."""
+    """Probe without signalling: Windows kill(pid, 0) can terminate a process.
+
+    A process that ended is not alive while its parent has yet to reap it.
+    """
     if not isinstance(pid, int) or pid <= 0:
         return False
     if _sys.platform == "win32":
@@ -425,8 +471,8 @@ def process_alive(pid: int) -> bool:
             pass  # Fall through to the conventional POSIX existence probe.
     try:
         _os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    return not (_sys.platform == "darwin" and _darwin_zombie(pid))

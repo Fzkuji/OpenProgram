@@ -60,8 +60,8 @@
    `*` makes Chrome restyle whole subtrees on every DOM change anywhere on
    the page (about 20 ms with a long chat). `:where()` keeps the weight of
    `*`. A new direct child of the area belongs in this list. */
-.inputArea:has([data-environment-row] [aria-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, [data-queued-messages]),
-.inputArea:has([data-effort-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, [data-queued-messages]) {
+.inputArea:has([data-environment-row] [aria-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, :global(.composer-queue)),
+.inputArea:has([data-effort-expanded="true"]) > :where(.decisionColumn, .tuckRow, .composerStack, :global(.composer-queue)) {
   z-index: 51;
 }
 .inputArea {
@@ -266,7 +266,7 @@
 /* Text-only: drop the shield glyph (no chevron — plain text). 隐藏的
    必须是图标的整个 wrapper——只藏 svg 会留下一个 gap 的幽灵边距，把文本
    推离 768px 列左缘（Claude 实测文本缩进 = 6px padding）。 */
-.inputOptions :global(.permission-badge > :has(svg)) {
+.inputOptions :global(.permission-badge .badge-glyph) {
   display: none;
 }
 
@@ -698,7 +698,7 @@
   justify-content: center;
 }
 
-.controlsRow[data-compact="true"] :global(.permission-badge > :has(svg)) {
+.controlsRow[data-compact="true"] :global(.permission-badge .badge-glyph) {
   display: inline-flex !important;
 }
 

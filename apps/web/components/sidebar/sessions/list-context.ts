@@ -1,0 +1,58 @@
+"use client";
+
+import { createContext } from "react";
+import type { ConversationView } from "@/lib/session-store/conversation-views";
+import type { ChatSelection } from "@/lib/sidebar/chat-selection";
+import type { ChatRowProps } from "./use-chat-drag";
+import type { ListWindow } from "./list-window";
+
+/** What a row can do. The same functions for as long as the list is
+ *  mounted; each acts on what is current when it runs. */
+export interface RowActions {
+  click: (id: string, event?: React.MouseEvent<HTMLElement>) => void;
+  openInNewTab: (id: string) => void;
+  rename: (id: string, title: string) => void;
+  autoRename: (id: string) => void;
+  togglePin: (id: string) => void;
+  toggleArchive: (id: string) => void;
+  moveToGroup: (id: string, group: string) => void;
+  moveToProject: (id: string, projectId: string) => void;
+  copyLink: (id: string) => void;
+  exportAs: (id: string, format: "md" | "html") => void;
+  remove: (id: string) => void;
+  /** The same on every selected chat. */
+  moveSelectionToProject: (projectId: string) => void;
+  moveSelectionToGroup: (group: string) => void;
+  archiveSelection: () => void;
+  removeSelection: () => void;
+  clearSelection: () => void;
+}
+
+export interface NamedProject { id: string; name: string }
+
+/** What the list's rows read beside their own conversation. A change here
+ *  reaches the rows that are drawn; a change of a conversation goes to its
+ *  row alone, through the run it is in. */
+export interface ListState {
+  view: ConversationView;
+  window: ListWindow;
+  /** Only the rows near the view are drawn (list-window.ts). */
+  windowed: boolean;
+  /** Conversations drawn wherever they are. */
+  keep: readonly string[];
+  currentId: string | null;
+  selection: ChatSelection;
+  running: ReadonlySet<string>;
+  /** The names of the user's groups, for a row's menu. */
+  groups: readonly string[];
+  /** Where chats can be moved; none with a single project. */
+  projects?: readonly NamedProject[];
+  projectOf: (id: string) => NamedProject | undefined;
+  /** Set where rows are dragged between projects. */
+  dragProps?: (id: string, projectId: string) => ChatRowProps;
+  /** Activity's rows have a second line and a time (epoch seconds: now). */
+  activityAt: number | null;
+  actions: RowActions;
+}
+
+export const ListContext = createContext<ListState>(null as unknown as ListState);

@@ -108,6 +108,34 @@ def turn_of(store: Any, execution_id: str) -> Turn:
 # Which task each run belongs to
 
 
+class RunTasks:
+    """Which scheduled task started each of a conversation's top-level runs,
+    from the conversation's message index (``TopLevelRuns.index``)."""
+
+    def __init__(self, store: Any, session_id: str, index: Any):
+        self._store = store
+        self._anchors = store.tables.stored["execution_inputs"]
+        self._session_id = session_id
+        self._index = index
+        self._legacy: Mapping[str, str] | None = None
+
+    def task_of(self, run_id: str) -> str | None:
+        from openprogram.runtime.execution.projections.branch_lines import metadata_of
+
+        turn = turn_of(self._store, run_id)
+        if turn.task_id:
+            return turn.task_id
+        anchor = self._anchors.get((run_id,))
+        asked = self._index.get(anchor["user_message_id"]) if anchor and self._index is not None else None
+        if _SOURCE not in (turn.source, metadata_of(asked).get("source")):
+            return None
+        # A run saved before turns named their task: the line it is on does.
+        if self._legacy is None:
+            self._legacy = {run.execution_id: run.task_id for listed in
+                            read_runs(self._session_id, self._store, self._index).values() for run in listed}
+        return self._legacy.get(run_id)
+
+
 def _source(node: Any) -> str | None:
     metadata = getattr(node, "metadata", None)
     return metadata.get("source") if isinstance(metadata, Mapping) else None

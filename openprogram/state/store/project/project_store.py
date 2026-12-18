@@ -1426,6 +1426,15 @@ def project_for_session(session_id: str) -> Optional[Project]:
     return Project.from_dict(d) if isinstance(d, dict) else None
 
 
+def project_name_for_session(session_id: str) -> Optional[str]:
+    """The name of the project that owns this session, without building the
+    project (whose record lists every session it has); None for a session in
+    no project or in the default one."""
+    data, index = _registry_snapshot_with_index()
+    owner = data.get(index.get(session_id) or "")
+    return None if owner is None or owner.get("is_default") else owner.get("name")
+
+
 __all__ = [
     "Project",
     "ProjectGit",
@@ -1446,6 +1455,7 @@ __all__ = [
     "unbind_session",
     "prune_sessions",
     "project_for_session",
+    "project_name_for_session",
     "load_project_settings",
     "save_project_settings",
     "ensure_footprint_ignored",

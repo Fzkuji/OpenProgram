@@ -6,7 +6,7 @@ import { useContext, useMemo, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useTranslation } from "@/lib/i18n";
-import { selectRow, selectViewRows, useSessionStore, type AssistantBlock, type ChatMsg } from "@/lib/session-store";
+import { selectRow, selectViewRows, useRow, useSessionStore, type AssistantBlock, type ChatMsg } from "@/lib/session-store";
 import { steeringIntoTurn, useSendQueue, type QueuedMessage } from "@/lib/chat/send/send-queue";
 import { parseAttachments, type ParsedAttachment } from "@/lib/chat/transcript/message-attachments";
 import { AssistantFileCards } from "../attachments/assistant-file-cards";
@@ -17,7 +17,8 @@ import {
 import { continuedRows, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { BotViewContext, useRowSessionId } from "../list/transcript-view-scope";
 import { useMarkdownReady } from "./markdown";
-import { MarkdownText, errorHeadline, useReplyLive } from "./assistant-bubble";
+import { errorHeadline, useReplyLive } from "./assistant-bubble";
+import { MarkdownText } from "./markdown-text";
 import { MessageActions } from "./message-actions";
 import { PendingSteers } from "./pending-steers";
 import { ProseFileLinks } from "./prose-file-links";
@@ -116,13 +117,15 @@ function Reply({
   </div></ProseFileLinks>;
 }
 
-export function BotMessage({ msg, sessionIdOverride }: { msg: ChatMsg; sessionIdOverride?: string }) {
+export function BotMessage({ msg: drawn, sessionIdOverride }: { msg: ChatMsg; sessionIdOverride?: string }) {
   const { locale, text } = useTranslation();
   const view = useContext(BotViewContext);
   const rowSessionId = useRowSessionId(sessionIdOverride);
-  const at = view?.breaks.get(msg.id);
+  const at = view?.breaks.get(drawn.id);
   // The chat this row belongs to comes from the row list, not the focused chat.
   const sessionId = rowSessionId ?? undefined;
+  // Every word can start a bubble or end one, so this row follows its text.
+  const msg = useRow(sessionId, drawn.id) ?? drawn;
   // A reply carrying on work a restart cut off reads as the one reply.
   const cutOff = useSessionStore(useShallow((s) => msg.rowKind === "assistant" ? continuedRows(selectViewRows(sessionId)(s), msg) : NO_MESSAGES));
   const reply = useMemo(() => joinedReply(cutOff.map(botWritten), botWritten(msg), (content) => parseAttachments(content).text), [cutOff, msg]);

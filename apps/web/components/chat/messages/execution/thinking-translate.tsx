@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { useTranslation } from "@/lib/i18n";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -211,7 +211,7 @@ export function ThinkingTranslateBar({
             {originalLabel}
           </ToggleGroupItem>
           <ToggleGroupItem value={oppositeLang} disabled={loading}>
-            {loading && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+            {loading && <Spinner className="size-3" />}
             <span>{oppositeLabel}</span>
           </ToggleGroupItem>
         </ToggleGroup>

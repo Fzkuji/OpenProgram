@@ -3,158 +3,154 @@
 /**
  * Sessions list (the "Recents" panel in the sidebar).
  *
- * Reads conversations from the React store (`store.conversations`), which
- * the runtime-bridge keeps authoritative from the `sessions_list` WS event
- * (see conv-store-mirror). Layers Claude.ai-style management on top:
+ * The list is a live view of the conversation table
+ * (use-conversation-list.ts): one changed conversation changes one group of
+ * it, and only the part that draws that group renders. Projects and rows
+ * are runs, of which only what is near the scroller's view is drawn
+ * (list-window.ts). This component holds what the list is about as a whole:
+ * the projects, the view settings, the selection, drags and dialogs.
+ *
+ * Layers Claude.ai-style management on top:
  *   - per-row right-click / ⋯ context menu (rename, pin, move to group,
  *     copy link, archive, delete) — see `conv-menu.tsx`
  *   - Recents-header filter (status / group-by / sort) — see
  *     `recents-filter.tsx`, read here via `useRecentsView`
  *
  * Group-by modes: Date (default), State and Flat render classic labelled
- * sections via `buildSections`. Group-by → Project instead renders the
- * registry-backed folder tree (nav-row project headers + dense child
- * rows): sessions are joined against `list_projects` → `projects_list`
- * `session_ids` (alive-filtered server-side); unclaimed sessions belong
- * to the DEFAULT project group — the same fallback the backend's
- * project_for_session applies.
+ * sections (sections.ts). Group-by → Project instead renders the
+ * registry-backed folder tree (project-group.tsx): sessions are joined
+ * against `list_projects` → `projects_list` `session_ids` (alive-filtered
+ * server-side); unclaimed sessions belong to the DEFAULT project group —
+ * the same fallback the backend's project_for_session applies.
  *
  * Flags (pinned / archived / group) and renames are persisted server-
  * side (meta.json) through WS actions; we optimistically patch the store
  * (and the `runtimeState.conversations` heavy map the top-bar still
  * reads) for instant feedback before the server's echo lands.
  */
-
-import { copyText } from "@/lib/clipboard";
-import { MotionDrawer } from "@/components/ui/disclosure-motion";
-import { holdOrder } from "./held-order";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { MotionDrawer } from "@/components/ui/disclosure-motion";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { copyText } from "@/lib/clipboard";
 import { useAppRouter } from "@/lib/nav/use-app-router";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useCurrentSessionId } from "../use-window-globals";
+import { pushPath } from "@/lib/nav/shallow-nav";
+import { afterNextPaint } from "@/lib/nav/after-paint";
+import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { writeLocal } from "@/lib/storage/local-storage";
 import { useSessionStore } from "@/lib/session-store";
 import type { ConvSummary } from "@/lib/session-store";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { preloadSession } from "@/lib/tabs/navigation/preload-session";
+import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
 import { useTranslation } from "@/lib/i18n";
 import { pinnedProjectIds, useRecentsView, setRecentsView } from "@/lib/prefs/recents-view";
 import { autoRenameSession } from "@/lib/chat/session-auto-rename";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
-import { listSessionProjects } from "@/lib/projects/list-projects";
-import { projectGroups, moveProject, filterProjectItems } from "@/lib/projects/project-groups";
+import { moveProject, orderProjects, type ProjectOrder } from "@/lib/projects/project-groups";
 import { EMPTY_SELECTION, pickChat, type ChatSelection } from "@/lib/sidebar/chat-selection";
-import { RecentsFilter } from "./recents-filter";
-import { SectionHeader } from "./section-header";
-import styles from "../sidebar.module.css";
-import { ListSkeleton } from "./list-skeleton";
-import { ProjectMenu, ProjectSectionHeading } from "../projects/project-menu";
-import type { EditableProject } from "../projects/project-editor";
-import { useProjectDrag } from "./use-project-drag";
-import { useChatDrag } from "./use-chat-drag";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { pushPath } from "@/lib/nav/shallow-nav";
-import { afterNextPaint } from "@/lib/nav/after-paint";
-import { preloadSession } from "@/lib/tabs/navigation/preload-session";
 import { runtimeState } from "@/lib/runtime-bridge/state";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
-import { deleteSessionAndRefocus, forgetSessionAndRefocus } from "@/lib/tabs/navigation/open-session";
-import { type LegacyConv, wsSend, labelFor } from "./helpers";
-import { recentsConversationsEqual, runningIdSetEqual } from "./recents-select";
-import { useStoreWithEqualityFn } from "zustand/traditional";
-import { sessionsWithBranchRun, useOtherBranchRuns } from "@/lib/chat/run/other-branch-runs";
-import { useAppActivity } from "@/lib/chat/run/app-activity";
-import { buildSections } from "./sections";
-import { ProjectGroupHeader } from "./project-group-header";
-import { ConvRow, type ConvRowActivity, type ConvRowSource } from "./conv-item";
-import { ConvRowHolder, useRowWindow, WINDOW_MIN_ROWS } from "./use-row-window";
+import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
+import { useRunningConversations } from "@/lib/chat/run/running-conversations";
+import { useLatestFunctions } from "@/lib/use-latest-functions";
+import { useCurrentSessionId } from "../use-window-globals";
+import { ProjectSectionHeading } from "../projects/project-menu";
+import styles from "../sidebar.module.css";
+import { activitySections } from "./activity";
 import { ActivityBell, ActivityMenu } from "./activity-header";
 import { ArchiveStaleDialog } from "./archive-stale-dialog";
-import { activitySections, unreadIds, type ActivityState } from "./activity";
-import { markSessionReadLocally, requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
-import { formatRelativeTime } from "@/lib/format-utils/format";
-import { outsideAgent } from "@/lib/models/harnesses";
+import { wsSend, labelFor } from "./helpers";
+import { ListContext, type ListState, type RowActions } from "./list-context";
+import { ListSkeleton } from "./list-skeleton";
+import { useListWindow, WINDOW_MIN_ROWS } from "./list-window";
+import { PROJECT_PREVIEW, PROJECT_STEP, ProjectRun, shownRows, type ProjectActions, type ProjectGroupProps, type SidebarProject } from "./project-group";
+import { RecentsFilter } from "./recents-filter";
+import { RowRun } from "./row-run";
+import { SectionHeader } from "./section-header";
+import { firstRows, listSections, placedAt } from "./sections";
+import { useChatDrag } from "./use-chat-drag";
+import { useConversationList } from "./use-conversation-list";
+import { useProjectDrag } from "./use-project-drag";
+import { isOldBucketKey, useSectionFolds } from "./use-section-folds";
+import { useSidebarProjects } from "./use-sidebar-projects";
 
-interface SidebarProject extends EditableProject {
-  id: string;
-  name: string;
-  path: string;
-  is_default: boolean;
-  /** The machine the project's folder is on. */
-  machine_id?: string;
-  session_count: number;
-  unarchived_session_count?: number;
-  session_ids?: string[];
-  custom_name?: boolean;
-  status?: string;
+const FLAT_STEP = 50;
+const NO_ROWS: readonly ConvSummary[] = [];
+
+const ARCHIVE_HINT_DISMISS_KEY = "openprogram_archive_hint_dismissed_at";
+const ARCHIVE_HINT_COOLDOWN_MS = 30 * 86400 * 1000;
+const ARCHIVE_HINT_THRESHOLD = 250;
+
+const conversationOf = (id: string): ConvSummary | undefined => useSessionStore.getState().conversations[id];
+
+// Optimistically patch BOTH the store (drives this sidebar) and the
+// runtimeState.conversations heavy map (still read by the top-bar
+// title / status-source badge machinery) so a rename / pin shows
+// instantly everywhere before the server's session_updated echo lands.
+function patchConv(id: string, fields: Partial<ConvSummary>) {
+  const conv = runtimeState.conversations[id];
+  if (conv) Object.assign(conv, fields);
+  const prev = conversationOf(id);
+  if (prev) useSessionStore.getState().upsertConversation({ ...prev, ...fields, id });
 }
 
-const COLLAPSED_PROJECTS_KEY = "sidebar_collapsed_projects";
-
-function readCollapsedProjects(): Set<string> {
-  try {
-    const raw = localStorage.getItem(COLLAPSED_PROJECTS_KEY);
-    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
-  } catch {
-    return new Set();
-  }
+function setFlags(id: string, fields: { pinned?: boolean; archived?: boolean; group?: string }) {
+  patchConv(id, fields);
+  wsSend({ action: "update_session_flags", session_id: id, ...fields });
 }
 
-/** The last project list the server sent and the last collapsed projects
- *  read or written. The list unmounts with the collapsed sidebar and mounts
- *  again when it opens; starting from these, a reply or a read that brings
- *  nothing new changes nothing, so the list does not render again (and
- *  restyle every row) while the sidebar is still sliding open. The first
- *  mount starts empty, as the server render does. */
-let lastProjects: SidebarProject[] = [];
-let lastProjectsLoaded = false;
-let lastCollapsedProjects = new Set<string>();
-function sameIdList(a?: readonly string[], b?: readonly string[]): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+// The endpoint answers with Content-Disposition: attachment and rides
+// the same session cookie as every other call, so pointing the browser
+// at it downloads the file — no fetch/blob dance needed.
+function exportSession(id: string, format: "md" | "html") {
+  const a = document.createElement("a");
+  a.href = `/api/sessions/${encodeURIComponent(id)}/export?format=${format}`;
+  a.download = `${id}.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
-function sameProjects(a: SidebarProject[], b: SidebarProject[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (
-      x.id !== y.id
-      || x.name !== y.name
-      || x.path !== y.path
-      || x.is_default !== y.is_default
-      || x.machine_id !== y.machine_id
-      || x.session_count !== y.session_count
-      || x.unarchived_session_count !== y.unarchived_session_count
-      || x.hidden !== y.hidden
-      || x.icon !== y.icon
-      || x.logo_url !== y.logo_url
-      || x.logo_version !== y.logo_version
-      || x.status !== y.status
-      || !sameIdList(x.session_ids, y.session_ids)
-    ) {
-      return false;
-    }
-  }
-  return true;
+
+// The chat takes a time between its new neighbours' (now, at the top),
+// so the list stays in time order: later activity elsewhere passes it,
+// and its own next activity ends the placement. Pinned rows come first
+// regardless, so a neighbour of the other kind is no neighbour.
+function placeChat(id: string, prevId: string | null, nextId: string | null) {
+  const me = conversationOf(id);
+  if (!me) return;
+  const neighbour = (other: string | null) => {
+    const row = other ? conversationOf(other) : undefined;
+    return row && !!row.pinned === !!me.pinned ? row : undefined;
+  };
+  const prev = neighbour(prevId);
+  const next = neighbour(nextId);
+  const now = Date.now() / 1000;
+  const sortAt = prev && next ? (placedAt(prev) + placedAt(next)) / 2
+    : prev ? placedAt(prev) - 1 : next ? Math.max(now, placedAt(next) + 1) : now;
+  patchConv(id, { sort_at: sortAt, sort_since: me.updated_at || 0 });
+  wsSend({ action: "update_session_flags", session_id: id, sort_at: sortAt });
 }
-const sameSet = (a: Set<string>, b: Set<string>) =>
-  a.size === b.size && [...a].every((item) => b.has(item));
 
 export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewChat: (options?: { fresh?: boolean }) => string }) {
   const router = useAppRouter();
   const { t, text, locale } = useTranslation();
-  // Recents only cares about list fields + which ids are running. Other
-  // summary writes (workspace_alignment, running-task payloads) must not
-  // rebuild the table.
-  const conversations = useSessionStore((s) => s.conversations, recentsConversationsEqual);
-  const upsertConversation = useSessionStore((s) => s.upsertConversation);
-  const clearConversations = useSessionStore((s) => s.clearConversations);
+  const view = useRecentsView();
+  // Activity (the bell) takes the list's place; its rows are not dragged
+  // between projects.
+  const activityMode = view.activity;
+  const {
+    projects, setProjects, projectsLoaded, refreshProjects, collapsed: collapsedProjects, collapse: collapseProjects,
+  } = useSidebarProjects(view.groupBy === "project" && !activityMode);
+  const {
+    list, view: rowsView, latest, projectMode, projectOf, owners, defaultId, today,
+  } = useConversationList(view, projects);
+  const running = useRunningConversations();
   // Until the server's list has come, an empty list is loading, not empty.
   const listed = useSessionStore((s) => s.sessionsListed);
+  const groupNames = useSessionStore((s) => conversationTotals(s.conversations).groups);
+  const unread = useSessionStore((s) => conversationTotals(s.conversations).unread);
   const storeCurrentId = useCurrentSessionId();
   // The row a click picked is lit in the click's own frame. The conversation
   // becomes current a frame later when this client holds it, else once its
@@ -162,157 +158,33 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   const [pick, setPick] = useState<{ id: string; over: string | null } | null>(null);
   const currentId = pick && pick.over === storeCurrentId ? pick.id : storeCurrentId;
   const lastId = useSessionStore((s) => s.lastSessionId);
-  const anchorId = currentId || lastId;
-  const runningTasks = useSessionStore((s) => s.runningTasks, runningIdSetEqual);
-  // A turn on a branch other than the selected one (a Goal that follows its
-  // own branch, a message sent to another branch) is work in this
-  // conversation too: its row shows running whichever branch is selected.
-  const branchRuns = useStoreWithEqualityFn(
-    useOtherBranchRuns, (s) => sessionsWithBranchRun(s.runs), runningIdSetEqual);
-  // A conversation being answered in its own app (the Claude app, Codex) is running too.
-  const appActive = useStoreWithEqualityFn(useAppActivity, (s) => s.bySession, runningIdSetEqual);
-  const isRunning = useCallback((id: string) => !!runningTasks[id] || !!branchRuns[id] || !!appActive[id],
-    [runningTasks, branchRuns, appActive]);
-  const view = useRecentsView();
+  const anchorId = currentId || lastId || null;
 
-  /* ---- project mode (Group-by → Project): registry-backed tree ---- */
-
-  // Activity (the bell) takes the list's place; its rows are not dragged
-  // between projects.
-  const activityMode = view.activity;
-  const projectMode = view.groupBy === "project" && !activityMode;
   const [orderNotice, setOrderNotice] = useState("");
   const [selection, setSelection] = useState<ChatSelection>(EMPTY_SELECTION);
-  // Rows in the order this render lays them out, for Shift-click runs.
-  const rowOrder: string[] = [];
-  const lastRowOrder = useRef<string[]>([]);
-  useEffect(() => { lastRowOrder.current = rowOrder; });
   useEffect(() => {
     if (!selection.ids.length) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setSelection(EMPTY_SELECTION); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selection.ids.length]);
+
   const { draggingProject, projectOffset, headerProps } = useProjectDrag(projectMode, reorderProject);
-  const { draggingChat, dropProject, dropGrow, rowProps, headerOffset: chatHeaderOffset } = useChatDrag(projectMode, view.sort === "recency",
+  const { draggingChat, dropProject, dropGrow, offsets, rowProps, headerOffset } = useChatDrag(projectMode, view.sort === "recency",
     (sessionId, projectId, prevId, nextId) => void dropChat(sessionId, projectId, prevId, nextId));
-  // In project lists a chat dragged to a place sorts by that place's time
-  // until it has activity of its own again (sort_at / sort_since).
-  const placedAt = (c: LegacyConv) => projectMode && c.sort_at && (c.updated_at || 0) <= (c.sort_since || 0)
-    ? c.sort_at : (c.updated_at || c.created_at || 0);
-  const reducedMotion = useReducedMotion();
-
-  const [projects, setProjects] = useState<SidebarProject[]>(() => lastProjects);
-  const [projectsLoaded, setProjectsLoaded] = useState<boolean>(() => lastProjectsLoaded);
-  const projectModeRef = useRef(projectMode);
-  projectModeRef.current = projectMode;
-  const refreshProjects = useCallback(async (): Promise<boolean> => {
-    // The shared read: a new conversation's set change, or a reader in the
-    // page asking for the same list, reuses the answer the page already
-    // has; `project-changed` (every binding change) drops it first.
-    const data = await listSessionProjects<{ projects: SidebarProject[]; session_id?: string | null }>("");
-    if (data?.projects) {
-      const next = data.projects;
-      const changed = !sameProjects(lastProjects, next);
-      lastProjectsLoaded = true;
-      // Even an updater that returns the same list renders the list once.
-      if (changed) {
-        lastProjects = next;
-        setProjects(next);
-      }
-      if (changed || projectModeRef.current) {
-        setProjectsLoaded((prev) => (prev ? prev : true));
-      }
-      return true;
-    }
-    return false;
-  }, []);
-
-  // The registry supplies both project grouping and stable-ID filtering. It
-  // re-reads when the session SET changes (create / delete — tracked via
-  // membershipVersion without O(N log N) key sorting on every render).
-  const membershipVersion = useSessionStore((s) => s.membershipVersion);
-  const projectsAnswered = useRef(false);
-  const socketOpen = useSessionStore(s => s.wsStatus === "open");
-  useEffect(() => {
-    let cancelled = false;
-    refreshProjects().then((ok) => { if (!cancelled) projectsAnswered.current = ok; });
-    const onChanged = () => void refreshProjects();
-    window.addEventListener("project-changed", onChanged);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("project-changed", onChanged);
-    };
-  }, [projectMode, membershipVersion, refreshProjects]);
-  useEffect(() => {
-    if (!socketOpen || projectsAnswered.current) return;
-    let cancelled = false;
-    refreshProjects().then((ok) => { if (!cancelled) projectsAnswered.current = ok; });
-    return () => { cancelled = true; };
-  }, [socketOpen, refreshProjects]);
-
-  // Per-project collapse state, persisted per browser.
-  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(
-    () => lastCollapsedProjects,
-  );
-  useEffect(() => {
-    const stored = readCollapsedProjects();
-    if (sameSet(lastCollapsedProjects, stored)) return;
-    lastCollapsedProjects = stored;
-    setCollapsedProjects(stored);
-  }, []);
-  function writeCollapsedProjects(next: Set<string>) {
-    lastCollapsedProjects = next;
-    try {
-      localStorage.setItem(
-        COLLAPSED_PROJECTS_KEY,
-        JSON.stringify(Array.from(next)),
-      );
-    } catch {
-      /* ignore */
-    }
-  }
-  function toggleProjectCollapse(id: string) {
-    setCollapsedProjects((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      writeCollapsedProjects(next);
-      return next;
-    });
-  }
 
   // Auto-expand the group that owns the ACTIVE session — once per
   // session switch (the ref guard), so the user can still collapse it
   // manually afterwards without a projects refetch re-expanding it.
   const autoExpandedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!projectMode || !currentId || autoExpandedFor.current === currentId)
-      return;
-    const owner = projects.find((p) =>
-      (p.session_ids || []).includes(currentId),
-    );
+    if (!projectMode || !currentId || autoExpandedFor.current === currentId) return;
+    const owner = owners.get(currentId);
     if (!owner) return; // registry not loaded yet — retry on next answer
     autoExpandedFor.current = currentId;
-    setCollapsedProjects((prev) => {
-      if (!prev.has(owner.id)) return prev;
-      const next = new Set(prev);
-      next.delete(owner.id);
-      writeCollapsedProjects(next);
-      return next;
-    });
-  }, [projectMode, currentId, projects]);
-
-  // ＋ on a group header creates a distinct provisional chat and records
-  // this project against that chat key until its chat_ack arrives. Never a
-  // reused draft: that one may already belong to another project.
-  function newSessionInProject(projectId: string) {
-    const draftId = onNewChat({ fresh: true });
-    useSessionStore.getState().setPendingProject(draftId, projectId);
-    // Same event the project picker fires — the topbar chip re-reads
-    // the pending choice.
-    window.dispatchEvent(new Event("project-changed"));
-  }
+    if (!collapsedProjects.has(owner)) return;
+    collapseProjects(new Set([...collapsedProjects].filter((id) => id !== owner)));
+  }, [projectMode, currentId, owners, collapsedProjects, collapseProjects]);
 
   const [archiveStaleOpen, setArchiveStaleOpen] = useState(false);
   useEffect(() => {
@@ -321,15 +193,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return () => window.removeEventListener("openprogram:archive-stale-dialog", onOpen);
   }, []);
   // Ephemeral per-project row expansion (in-memory only so reload returns tidy).
-  const PROJECT_PREVIEW = 8;
-  const PROJECT_STEP = 15;
   const [projectLimits, setProjectLimits] = useState<Record<string, number>>({});
-  const FLAT_STEP = 50;
   const [flatLimit, setFlatLimit] = useState(FLAT_STEP);
 
-  const ARCHIVE_HINT_DISMISS_KEY = "openprogram_archive_hint_dismissed_at";
-  const ARCHIVE_HINT_COOLDOWN_MS = 30 * 86400 * 1000;
-  const ARCHIVE_HINT_THRESHOLD = 250;
   const [archiveHintDismissed, setArchiveHintDismissed] = useState<boolean>(() => {
     try {
       if (typeof localStorage === "undefined") return false;
@@ -346,6 +212,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     writeLocal(ARCHIVE_HINT_DISMISS_KEY, String(Date.now()));
   }
 
+  const socketOpen = useSessionStore((s) => s.wsStatus === "open");
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
   const totalActive = useSessionStore((s) => s.totalActive);
   const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
@@ -414,89 +281,88 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
   } | null>(null);
 
   // Activity's times are relative ("3m ago"): count on while it is shown.
-  const [, setMinute] = useState(0);
-  useEffect(() => {
-    if (!activityMode) return;
-    const timer = setInterval(() => setMinute((n) => n + 1), 60_000);
-    return () => clearInterval(timer);
-  }, [activityMode]);
+  const now = useNow(activityMode ? MINUTES : null);
 
   /* ---- action senders (optimistic patch + WS) ------------------- */
 
-  // Optimistically patch BOTH the store (drives this sidebar) and the
-  // runtimeState.conversations heavy map (still read by the top-bar
-  // title / status-source badge machinery) so a rename / pin shows
-  // instantly everywhere before the server's session_updated echo lands.
-  function patchConv(id: string, fields: Partial<ConvSummary>) {
-    const conv = runtimeState.conversations[id];
-    if (conv) Object.assign(conv, fields);
-    const prev = conversations[id];
-    if (prev) upsertConversation({ ...prev, ...fields, id });
+  function askToDelete(message: string, run: () => void) {
+    setConfirm({ title: t("sidebar.delete_chat"), message, run });
   }
+  /** The selection, which ends as an action takes it. */
+  function takeSelection(): string[] {
+    setSelection(EMPTY_SELECTION);
+    return selection.ids;
+  }
+  function patchSelection(fields: { archived?: boolean; group?: string }) {
+    const ids = takeSelection();
+    for (const id of ids) patchConv(id, fields);
+    wsFire("batch_update_sessions", { session_ids: ids, ...fields });
+  }
+  const label = (id: string) => labelFor(conversationOf(id) ?? {}, t("sidebar.untitled"));
 
-  function renameSession(id: string, title: string) {
-    const clean = title.trim();
-    if (!clean) return;
-    patchConv(id, { title: clean });
-    wsSend({ action: "rename_session", session_id: id, title: clean });
-  }
-  function setFlags(id: string, fields: { pinned?: boolean; archived?: boolean; group?: string }) {
-    patchConv(id, fields);
-    wsSend({ action: "update_session_flags", session_id: id, ...fields });
-  }
-  function copyLink(id: string) {
-    const url = `${location.origin}/s/${encodeURIComponent(id)}`;
-    void copyText(url).then(success => showToast(
-      success ? t("sidebar.link_copied") : `${t("sidebar.link_copy_failed")} ${url}`,
-    ));
-  }
-  // The endpoint answers with Content-Disposition: attachment and rides
-  // the same session cookie as every other call, so pointing the browser
-  // at it downloads the file — no fetch/blob dance needed.
-  function exportSession(id: string, format: "md" | "html") {
-    const a = document.createElement("a");
-    a.href = `/api/sessions/${encodeURIComponent(id)}/export?format=${format}`;
-    a.download = `${id}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-  function del(id: string) {
-    const conv = conversations[id] as { title?: string } | undefined;
-    const title = conv?.title || t("sidebar.untitled");
-    setConfirm({
-      title: t("sidebar.delete_chat"),
-      message: locale === "zh"
-        ? `确定要删除「${title}」吗？`
-        : `Are you sure you want to delete "${title}"?`,
-      run: () => deleteSessionAndRefocus(id),
-    });
-  }
-  function batchDelete(ids: string[]) {
-    if (!ids.length) return;
-    setConfirm({
-      title: t("sidebar.delete_chat"),
-      message: locale === "zh"
-        ? `确定要删除选中的 ${ids.length} 个会话吗？`
-        : `Are you sure you want to delete ${ids.length} selected chats?`,
-      run: () => {
-        setSelection(EMPTY_SELECTION);
-        wsFire("batch_delete_sessions", { session_ids: ids });
-        for (const id of ids) forgetSessionAndRefocus(id);
-      },
-    });
-  }
+  const rowActions = useLatestFunctions<RowActions>({
+    click(id, event) {
+      if (event && (event.metaKey || event.ctrlKey || event.shiftKey)) {
+        const order = runs.current.flatMap((rows) => rows.map((row) => row.id));
+        setSelection(pickChat(order, selection, currentId, id, event.shiftKey ? "range" : "toggle"));
+        return;
+      }
+      if (selection.ids.length) setSelection(EMPTY_SELECTION);
+      switchTo(id, label(id));
+    },
+    openInNewTab: (id) => switchTo(id, label(id), true),
+    rename(id, title) {
+      const clean = title.trim();
+      if (!clean) return;
+      patchConv(id, { title: clean });
+      wsSend({ action: "rename_session", session_id: id, title: clean });
+    },
+    autoRename: (id) => void autoRenameSession(id),
+    togglePin: (id) => setFlags(id, { pinned: !conversationOf(id)?.pinned }),
+    toggleArchive: (id) => setFlags(id, { archived: !conversationOf(id)?.archived }),
+    moveToGroup: (id, group) => setFlags(id, { group }),
+    moveToProject: (id, projectId) => void moveChat(id, projectId),
+    copyLink(id) {
+      const url = `${location.origin}/s/${encodeURIComponent(id)}`;
+      void copyText(url).then(success => showToast(
+        success ? t("sidebar.link_copied") : `${t("sidebar.link_copy_failed")} ${url}`,
+      ));
+    },
+    exportAs: exportSession,
+    remove(id) {
+      const title = conversationOf(id)?.title || t("sidebar.untitled");
+      askToDelete(
+        locale === "zh" ? `确定要删除「${title}」吗？` : `Are you sure you want to delete "${title}"?`,
+        () => deleteSessionAndRefocus(id));
+    },
+    moveSelectionToProject: (projectId) => void moveChats(takeSelection(), projectId),
+    moveSelectionToGroup: (group) => patchSelection({ group }),
+    archiveSelection: () => patchSelection({ archived: true }),
+    removeSelection() {
+      const { ids } = selection;
+      askToDelete(
+        locale === "zh" ? `确定要删除选中的 ${ids.length} 个会话吗？`
+          : `Are you sure you want to delete ${ids.length} selected chats?`,
+        () => {
+          setSelection(EMPTY_SELECTION);
+          wsFire("batch_delete_sessions", { session_ids: ids });
+          for (const id of ids) forgetSessionAndRefocus(id);
+        });
+    },
+    clearSelection: () => setSelection(EMPTY_SELECTION),
+  });
 
   // Activity's "Mark all as read": the dots go at once, the server clears
   // the flags and tells every other window.
-  function markAllRead(ids: string[]) {
+  function markAllRead() {
+    const ids = [...unread];
     if (!ids.length) return;
     for (const id of ids) markSessionReadLocally(id);
     wsSend({ action: "mark_sessions_read", session_ids: ids });
   }
 
   function clearAll() {
-    const count = Object.keys(conversations).length;
+    const { count } = conversationTotals(useSessionStore.getState().conversations);
     if (!count) return;
     setConfirm({
       title: t("sidebar.delete_all_chats"),
@@ -508,114 +374,11 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         for (const k of Object.keys(runtimeState.conversations)) {
           delete runtimeState.conversations[k];
         }
-        clearConversations();
+        useSessionStore.getState().clearConversations();
         newSession();
       },
     });
   }
-
-  /* ---- filter / sort / group ------------------------------------ */
-
-  // `conversations` is the React store map: every write replaces the
-  // object (immutable updates), so the derived views below are memoized on
-  // it and on the view settings. Time windows and date buckets move with
-  // the clock, so they also key on the current minute: a render within the
-  // same minute reuses them, a later one recomputes.
-  const nowTs = Date.now() / 1000;
-  const nowMinute = Math.floor(nowTs / 60);
-  const convArr = useMemo(() => Object.values(conversations) as LegacyConv[], [conversations]);
-
-  const allGroups = useMemo(() => {
-    const s = new Set<string>();
-    for (const c of convArr) if (c.group) s.add(c.group);
-    return Array.from(s).sort((a, b) => a.localeCompare(b));
-  }, [convArr]);
-
-  const sortedVisible = useMemo(() => {
-    // Read the clock here: the memo keys on the minute, not on every render.
-    const nowTs = Date.now() / 1000;
-    let arr = convArr;
-    // All sessions are shown — no filtering of empty/placeholder rows.
-    if (projectMode || view.status === "active") arr = arr.filter((c) => !c.archived);
-    else if (view.status === "archived") arr = arr.filter((c) => !!c.archived);
-    // Source filter (OpenProgram / External agents / Channels).
-    if (view.source === "openprogram") {
-      arr = arr.filter((c) => !c.channel && !outsideAgent(c));
-    } else if (view.source === "external") {
-      arr = arr.filter((c) => !!outsideAgent(c));
-    } else if (view.source === "channel") {
-      arr = arr.filter((c) => !!c.channel);
-    }
-    // Last-activity window — updated_at（后端随消息追加维护），老行
-    // 无 updated_at 时退回 created_at。"all" = no window.
-    if (view.lastActivity !== "all") {
-      const days = view.lastActivity === "1d" ? 1 : view.lastActivity === "7d" ? 7 : 30;
-      const cutoff = nowTs - days * 86400;
-      arr = arr.filter((c) => (c.updated_at || c.created_at || 0) >= cutoff);
-    }
-    // Match registry membership by ID so renaming a project preserves the filter.
-    if (view.project && view.project !== "all") {
-      arr = filterProjectItems(projects, arr, view.project);
-    }
-    const cmp = (a: LegacyConv, b: LegacyConv) => {
-      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-      if (view.sort === "title") {
-        return labelFor(a, "").localeCompare(labelFor(b, "")) * (view.sortDirection === "asc" ? 1 : -1);
-      }
-      // "created" 按创建时间；"recency" 按最后活跃（updated_at，随消息
-      // 追加更新），老行缺 updated_at 时退回 created_at。缺失时间戳一律
-      // 按 0（最旧）处理，不能退回 nowTs——否则 null 时间戳的老行会压过
-      // 刚建的会话。
-      if (view.sort === "created") {
-        return ((b.created_at || 0) - (a.created_at || 0)) * (view.sortDirection === "asc" ? -1 : 1);
-      }
-      return (placedAt(b) - placedAt(a)) * (view.sortDirection === "asc" ? -1 : 1);
-    };
-    return [...arr].sort(cmp);
-    // placedAt reads only projectMode.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convArr, projectMode, view.status, view.source, view.lastActivity, view.project, view.sort, view.sortDirection, projects, nowMinute]);
-
-  // While the pointer is over the list the rows hold still (held-order.ts).
-  // What the user changes themself (sort, filters, pins) re-sorts at once.
-  const [pointerOver, setPointerOver] = useState(false);
-  useEffect(() => {
-    const list = document.getElementById("convList");
-    if (!list) return;
-    const enter = () => setPointerOver(true);
-    const leave = () => setPointerOver(false);
-    list.addEventListener("pointerenter", enter);
-    list.addEventListener("pointerleave", leave);
-    return () => {
-      list.removeEventListener("pointerenter", enter);
-      list.removeEventListener("pointerleave", leave);
-    };
-  }, []);
-  const heldRef = useRef<{ key: string; ids: string[] } | null>(null);
-  const holdKey = [view.sort, view.sortDirection, view.status, view.source, view.lastActivity, view.project,
-    sortedVisible.filter((c) => c.pinned).map((c) => c.id).join(",")].join("|");
-  const visible = useMemo(() => {
-    const held = heldRef.current;
-    if (!pointerOver || !held || held.key !== holdKey) {
-      heldRef.current = pointerOver ? { key: holdKey, ids: sortedVisible.map((c) => c.id) } : null;
-      return sortedVisible;
-    }
-    return holdOrder(held.ids, sortedVisible);
-  }, [sortedVisible, pointerOver, holdKey]);
-
-  const isOldBucketKey = (key: string) => key.startsWith("b-") || key.startsWith("c-");
-  const [closedDefaultOldBuckets, setClosedDefaultOldBuckets] = useState<string[]>([]);
-  const [closedActiveBuckets, setClosedActiveBuckets] = useState<{ sessionId: string | null; keys: string[] }>({
-    sessionId: null,
-    keys: [],
-  });
-  const closedActiveBucketKeys = closedActiveBuckets.sessionId === anchorId ? closedActiveBuckets.keys : [];
-
-  // No empty-state early return here: an empty list is rendered as a
-  // plain (non-collapsible) section header reading "No conversations
-  // yet" — same font / size / indent as the Recents bucket headers, so
-  // it reads as a peer of Favorite Functions / Recents rather than a
-  // stray hint. (Handled below where `visible.length === 0`.)
 
   /* ---- project-mode grouping (registry join) ---------------------- */
 
@@ -628,33 +391,37 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     view.lastActivity !== "all" ||
     (view.project !== "" && view.project !== "all");
 
-  // Recomputed per render like `visible` — the list is small and the
-  // inputs (visible, projects) change together anyway. Sessions with no
-  // explicit project claim belong to the DEFAULT project (the backend's
-  // project_for_session falls back to it) — there is no separate
-  // "Ungrouped" bucket in this mode. Manual project order does not alter
-  // membership or the session order from `visible`.
-  const defaultProjectId = projects.find((p) => p.is_default)?.id;
-  const pinnedIds = useMemo(() => pinnedProjectIds(view, defaultProjectId), [view, defaultProjectId]);
-  const projectSection = (id: string) => pinnedIds.includes(id) ? "__pinned__" : (view.projectSectionNames.includes(view.projectSections[id]) ? view.projectSections[id] : "");
-  const sectionOrder = ["__pinned__", ...view.projectSectionNames, ""];
-  const groupedProjects = useMemo(() => projectMode ? projectGroups(projects, visible, view.projectOrder, { sort: view.projectSort, pinned: pinnedIds, activityItems: convArr })
-    .sort((a,b) => sectionOrder.indexOf(projectSection(a.key)) - sectionOrder.indexOf(projectSection(b.key))) : [],
-    // projectSection and sectionOrder read only view and pinnedIds.
+  const pinnedIds = useMemo(() => pinnedProjectIds(view, defaultId ?? undefined), [view, defaultId]);
+  const projectOrder: ProjectOrder = {
+    order: view.projectOrder, sort: view.projectSort, pinned: pinnedIds,
+    latest: (id) => { const row = latest.groups.get(id)?.rows[0]; return row ? row.updated_at || row.created_at || 0 : 0; },
+  };
+  /** The sections of project mode with the projects that have chats to show. */
+  const projectSections = useMemo(() => {
+    if (!projectMode) return [];
+    const sectionOf = (id: string) => pinnedIds.includes(id) ? "__pinned__"
+      : view.projectSectionNames.includes(view.projectSections[id]) ? view.projectSections[id] : "";
+    const bySection = new Map<string, SidebarProject[]>(
+      ["__pinned__", ...view.projectSectionNames, ""].map((section) => [section, []]));
+    for (const project of orderProjects(projects, projectOrder)) {
+      if (list.groups.has(project.id)) bySection.get(sectionOf(project.id))!.push(project);
+    }
+    return [...bySection].map(([section, members]) => ({
+      section, members, key: section ? `project-section:${section}` : "__projects__",
+    })).filter(({ section, members }) => section !== "__pinned__" || members.length > 0);
+    // projectOrder is made of view, pinnedIds and latest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectMode, projects, visible, view, pinnedIds, convArr]);
+  }, [projectMode, projects, view, pinnedIds, list, latest]);
+
   function reorderProject(source: string, target: string, side: "before" | "after") {
     // Include hidden/empty projects so filtering cannot discard their position.
-    const displayed = projectGroups(projects, convArr, view.projectOrder, { sort: view.projectSort, pinned: pinnedIds, includeEmpty: true, includeHidden: true }).map(g => g.key);
-    const fallback = [...projects].sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.name.localeCompare(b.name));
-    const ids = new Set(projects.map((p) => p.id));
-    const order = [...new Set([...displayed, ...view.projectOrder.filter((id) => ids.has(id)), ...fallback.map((p) => p.id)])];
-    if (source === target || !ids.has(source) || !ids.has(target)) return;
+    const order = orderProjects(projects, { ...projectOrder, includeHidden: true }).map((project) => project.id);
+    if (source === target || !order.includes(source) || !order.includes(target)) return;
     try {
       setRecentsView({ projectSort: "manual", projectOrder: moveProject(order, source, target, side),
         pinnedProjects: pinnedIds.includes(target) ? [...new Set([...view.pinnedProjects,source])] : view.pinnedProjects.filter(id=>id!==source),
         // Dropped among the pinned or out of them, the default project is pinned or not like any other.
-        defaultUnpinned: source === defaultProjectId ? !pinnedIds.includes(target) : view.defaultUnpinned,
+        defaultUnpinned: source === defaultId ? !pinnedIds.includes(target) : view.defaultUnpinned,
         projectSections: pinnedIds.includes(target) ? view.projectSections : {...view.projectSections,[source]:view.projectSections[target]||""},
       });
       setOrderNotice(text("Project order saved", "项目顺序已保存"));
@@ -700,208 +467,62 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     if (projectId !== projectOf(sessionId) && !(await moveChat(sessionId, projectId))) return;
     placeChat(sessionId, prevId, nextId);
   }
-  // The chat takes a time between its new neighbours' (now, at the top),
-  // so the list stays in time order: later activity elsewhere passes it,
-  // and its own next activity ends the placement. Pinned rows come first
-  // regardless, so a neighbour of the other kind is no neighbour.
-  function placeChat(id: string, prevId: string | null, nextId: string | null) {
-    const me = conversations[id] as LegacyConv | undefined;
-    if (!me) return;
-    const same = (other: LegacyConv | undefined) => other && !!other.pinned === !!me.pinned ? other : undefined;
-    const prev = same(prevId ? conversations[prevId] as LegacyConv : undefined);
-    const next = same(nextId ? conversations[nextId] as LegacyConv : undefined);
-    const now = Date.now() / 1000;
-    const sortAt = prev && next ? (placedAt(prev) + placedAt(next)) / 2
-      : prev ? placedAt(prev) - 1 : next ? Math.max(now, placedAt(next) + 1) : now;
-    patchConv(id, { sort_at: sortAt, sort_since: me.updated_at || 0 });
-    wsSend({ action: "update_session_flags", session_id: id, sort_at: sortAt });
-  }
-  /** A project header's drag props, moved aside for a carried chat. */
-  const shiftedBy = (props: React.HTMLAttributes<HTMLDivElement>, y: number) =>
-    y ? { ...props, style: { ...props.style, transform: `translateY(${y}px)` } } : props;
-  // The project a chat sits in, by the registry; unclaimed chats are the
-  // home project's.
-  const projectOwners = useMemo(() => {
-    const owners = new Map<string, string>();
-    // The first project that lists a chat owns it, as a search in order would find.
-    for (const p of projects) for (const id of p.session_ids || []) if (!owners.has(id)) owners.set(id, p.id);
-    return owners;
-  }, [projects]);
-  const projectOf = (sessionId: string) =>
-    projectOwners.get(sessionId) ?? defaultProjectId ?? "";
-  // What each row's menus list, computed once per render, not per row.
-  const visibleProjects = useMemo(
-    () => projects.filter((p) => !p.hidden).map((p) => ({ id: p.id, name: p.name })), [projects]);
-  const moveTargets = new Map<string, { id: string; name: string }[]>();
-  const moveTargetsFor = (home: string) => {
-    let list = moveTargets.get(home);
-    if (!list) {
-      list = visibleProjects.filter((p) => p.id !== home);
-      moveTargets.set(home, list);
-    }
-    return list;
-  };
+  // What each row's menus list: no targets with a single project.
+  const moveTargets = useMemo(() => projects.length > 1
+    ? projects.filter((project) => !project.hidden).map(({ id, name }) => ({ id, name })) : undefined, [projects]);
 
-  // What each row was last given: a row that is drawn the same does not
-  // render again (ConvRow), and runs these handlers when one is used.
-  const rowSource = useRef<ConvRowSource["current"]>(new Map());
-  rowSource.current = new Map();
-  const renderRow = (c: LegacyConv) => renderConvRow(c);
-  function renderConvRow(c: LegacyConv, activity?: ConvRowActivity) {
-    const label = labelFor(c, t("sidebar.untitled"));
-    const home = projectOf(c.id);
-    const index = rowOrder.length;
-    rowOrder.push(c.id);
-    // Out of the window: a box of the row's height, still in the drag.
-    if (rowWindow.held(c.id, index)) {
-      return <ConvRowHolder key={c.id} id={c.id} height={rowWindow.heightOf(c.id)}
-        dragProps={projectMode ? rowProps(c.id, home) : undefined} />;
-    }
-    const inSelection = selection.ids.includes(c.id);
-    const bulkIds = inSelection && selection.ids.length > 1 ? selection.ids : null;
-    const row = (
-      <ConvRow
-        key={c.id}
-        source={rowSource}
-        conv={c}
-        label={label}
-        active={c.id === currentId}
-        selected={inSelection}
-        bulk={bulkIds ? {
-          count: bulkIds.length,
-          projects: projects.length > 1 ? visibleProjects : undefined,
-          onMoveToProject: (projectId) => { setSelection(EMPTY_SELECTION); void moveChats(bulkIds, projectId); },
-          onMoveToGroup: (group) => {
-            setSelection(EMPTY_SELECTION);
-            for (const id of bulkIds) patchConv(id, { group });
-            wsFire("batch_update_sessions", { session_ids: bulkIds, group });
-          },
-          onArchive: () => {
-            setSelection(EMPTY_SELECTION);
-            for (const id of bulkIds) patchConv(id, { archived: true });
-            wsFire("batch_update_sessions", { session_ids: bulkIds, archived: true });
-          },
-          onDelete: () => batchDelete(bulkIds),
-          onClear: () => setSelection(EMPTY_SELECTION),
-        } : undefined}
-        running={isRunning(c.id)}
-        groups={allGroups}
-        projects={projects.length > 1 ? moveTargetsFor(home) : undefined}
-        onMoveToProject={(projectId) => void moveChat(c.id, projectId)}
-        dragProps={projectMode ? rowProps(c.id, home) : undefined}
-        activity={activity}
-        onClick={(event) => {
-          if (event && (event.metaKey || event.ctrlKey || event.shiftKey)) {
-            setSelection(pickChat(lastRowOrder.current, selection, currentId, c.id, event.shiftKey ? "range" : "toggle"));
-            return;
-          }
-          if (selection.ids.length) setSelection(EMPTY_SELECTION);
-          switchTo(c.id, label);
-        }}
-        onOpenInNewTab={() => switchTo(c.id, label, true)}
-        onRename={(title) => renameSession(c.id, title)}
-        onAutoRename={() => void autoRenameSession(c.id)}
-        onTogglePin={() => setFlags(c.id, { pinned: !c.pinned })}
-        onToggleArchive={() => setFlags(c.id, { archived: !c.archived })}
-        onMoveToGroup={(g) => setFlags(c.id, { group: g })}
-        onCopyLink={() => copyLink(c.id)}
-        onExport={(format) => exportSession(c.id, format)}
-        onDelete={() => del(c.id)}
-      />
-    );
-    const { source: _source, ...given } = row.props;
-    rowSource.current.set(c.id, given);
-    return row;
-  }
+  const projectActions = useLatestFunctions<ProjectActions>({
+    toggle(id) {
+      collapseProjects(new Set(collapsedProjects.has(id)
+        ? [...collapsedProjects].filter((other) => other !== id) : [...collapsedProjects, id]));
+    },
+    open: (id) => router.push(`/projects?project=${encodeURIComponent(id)}`),
+    // ＋ on a group header creates a distinct provisional chat and records
+    // this project against that chat key until its chat_ack arrives. Never a
+    // reused draft: that one may already belong to another project.
+    newSession(id) {
+      const draftId = onNewChat({ fresh: true });
+      useSessionStore.getState().setPendingProject(draftId, id);
+      // Same event the project picker fires — the topbar chip re-reads
+      // the pending choice.
+      window.dispatchEvent(new Event("project-changed"));
+    },
+    saved: (updated) => setProjects((items) => items.map((item) => item.id === updated.id ? { ...item, ...updated } : item)),
+    move(id, direction) {
+      const shown = projectSections.filter(({ key }) => !folds.folded(key)).flatMap(({ members }) => members);
+      const target = shown[shown.findIndex((project) => project.id === id) + direction];
+      if (!target) return;
+      reorderProject(id, target.id, direction < 0 ? "before" : "after");
+      // Crossing section parents remounts the header; retain keyboard focus.
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(id)}"] [aria-keyshortcuts]`)?.focus());
+    },
+    showMore(id, load) {
+      setProjectLimits((prev) => ({ ...prev, [id]: (prev[id] ?? PROJECT_PREVIEW) + PROJECT_STEP }));
+      if (load) requestMoreSessions({ projectId: id, limit: 50 });
+    },
+    showLess: (id) => setProjectLimits(({ [id]: _limit, ...others }) => others),
+    headerProps,
+  });
 
-  // Build the sectioned list. Each section is { key, label, items };
-  // an empty label renders a flat (header-less) run of rows. Mirrors
-  // Claude's rich Recents logic — date buckets by default, Working /
-  // Completed when grouping by state. (Group-by → Project bypasses
-  // this entirely — the registry-backed tree above renders instead.)
-  const sections = useMemo(() => projectMode
-    ? []
-    : buildSections(visible, {
-        groupBy: view.groupBy,
-        sort: view.sort,
-        sortDirection: view.sortDirection,
-        nowTs: Date.now() / 1000,
-        locale,
-        isWorking: isRunning,
-        labels: {
-          pinned: t("sidebar.pinned"),
-          recents: t("sidebar.recents"),
-          today: t("sidebar.today"),
-          past7: t("sidebar.activity_7d"),
-          working: t("sidebar.working"),
-          completed: t("sidebar.completed"),
-        },
-      }),
-    // The clock is read inside; the minute keys it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectMode, visible, view.groupBy, view.sort, view.sortDirection, nowMinute, locale, isRunning, t]);
+  // The date, state or single section of the other modes.
+  const sections = useMemo(() => projectMode || activityMode ? [] : listSections(list, {
+    groupBy: view.groupBy, sortDirection: view.sortDirection, today, locale,
+    labels: {
+      pinned: t("sidebar.pinned"), recents: t("sidebar.recents"), today: t("sidebar.today"),
+      past7: t("sidebar.activity_7d"), working: t("sidebar.working"), completed: t("sidebar.completed"),
+    },
+  }), [projectMode, activityMode, list, view.groupBy, view.sortDirection, today, locale, t]);
+  const days = useMemo(() => activityMode ? activitySections(list, {
+    today, locale, labels: { today: t("sidebar.today"), yesterday: t("sidebar.yesterday") },
+  }) : [], [activityMode, list, today, locale, t]);
 
-  const firstDateSection = !projectMode && !activityMode && view.groupBy === "none"
-    ? sections.find((s) => s.key !== "pinned")
-    : undefined;
-  const defaultOpenOldBucketKey = firstDateSection && isOldBucketKey(firstDateSection.key)
-    ? firstDateSection.key
-    : null;
-
-  const activeOldBucketKey = !projectMode && !activityMode && anchorId
-    ? (sections.find((s) => isOldBucketKey(s.key) && s.items.some((item) => item.id === anchorId))?.key ?? null)
-    : null;
-
-  const isSectionCollapsed = (key: string): boolean => {
-    if (isOldBucketKey(key)) {
-      if (view.openedOldBuckets.includes(key)) return false;
-      if (key === defaultOpenOldBucketKey && !closedDefaultOldBuckets.includes(key)) return false;
-      if (key === activeOldBucketKey && !closedActiveBucketKeys.includes(key)) return false;
-      return true;
-    }
-    return view.collapsedGroups.includes(key);
-  };
-
-  function toggleGroupCollapse(name: string) {
-    if (isOldBucketKey(name)) {
-      if (!isSectionCollapsed(name)) {
-        if (view.openedOldBuckets.includes(name)) {
-          setRecentsView({
-            openedOldBuckets: view.openedOldBuckets.filter((k) => k !== name),
-          });
-        }
-        if (name === defaultOpenOldBucketKey) {
-          setClosedDefaultOldBuckets((prev) => (prev.includes(name) ? prev : [...prev, name]));
-        }
-        if (name === activeOldBucketKey) {
-          setClosedActiveBuckets((prev) => ({
-            sessionId: anchorId ?? null,
-            keys: prev.sessionId === anchorId
-              ? (prev.keys.includes(name) ? prev.keys : [...prev.keys, name])
-              : [name],
-          }));
-        }
-      } else {
-        setClosedDefaultOldBuckets((prev) => (prev.includes(name) ? prev.filter((k) => k !== name) : prev));
-        setClosedActiveBuckets((prev) =>
-          prev.sessionId === anchorId && prev.keys.includes(name)
-            ? { sessionId: prev.sessionId, keys: prev.keys.filter((k) => k !== name) }
-            : prev);
-        if (!view.openedOldBuckets.includes(name)) {
-          setRecentsView({
-            openedOldBuckets: [...view.openedOldBuckets, name],
-          });
-        }
-      }
-      return;
-    }
-    const collapsed = view.collapsedGroups.includes(name);
-    setRecentsView({
-      collapsedGroups: collapsed
-        ? view.collapsedGroups.filter((k) => k !== name)
-        : [...view.collapsedGroups, name],
-    });
-  }
+  const byDate = !projectMode && !activityMode && view.groupBy === "none";
+  const oldKey = (key: string | null | undefined) => byDate && key && isOldBucketKey(key) ? key : null;
+  const folds = useSectionFolds(view, {
+    anchorId,
+    newestOld: oldKey(sections.find((section) => section.key !== "pinned")?.key),
+    activeOld: oldKey(anchorId ? rowsView.groupOf(anchorId) : null),
+  });
 
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -917,39 +538,42 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     return () => obs.disconnect();
   }, [hasMoreSessions, loadingMoreSessions, activityMode]);
 
-  const collapseAllProjects = useCallback(() => {
-    const next = new Set(collapsedProjects);
-    for (const g of groupedProjects) next.add(g.key);
-    writeCollapsedProjects(next);
-    setCollapsedProjects(next);
-  }, [collapsedProjects, groupedProjects]);
-
-  const expandRecentProjects = useCallback(() => {
+  const groupedProjects = projectSections.flatMap(({ members }) => members);
+  const collapseAllProjects = () => collapseProjects(new Set([...collapsedProjects, ...groupedProjects.map(({ id }) => id)]));
+  const expandRecentProjects = () => {
     const cutoff = Date.now() / 1000 - 7 * 86400;
-    const next = new Set<string>();
-    for (const g of groupedProjects) {
-      const latest = Math.max(0, ...g.items.map((c) => c.updated_at || c.created_at || 0));
-      if (latest < cutoff) next.add(g.key);
-    }
-    writeCollapsedProjects(next);
-    setCollapsedProjects(next);
-  }, [groupedProjects]);
+    const isRecent = (row: ConvSummary) => (row.updated_at || row.created_at || 0) >= cutoff;
+    collapseProjects(new Set(groupedProjects.filter(({ id }) => !list.groups.get(id)!.rows.some(isRecent)).map(({ id }) => id)));
+  };
 
-  // The filter button rides on the FIRST section header's right (Claude
-  // layout — no separate "Recents" bar). When the list is flat (title
-  // sort → one header-less section) or empty, a thin right-aligned row
-  // carries it instead so it's always reachable.
-  // Every labelled section is collapsible — date buckets (Today /
-  // Past 7 days / …) just as much as State / Project — each with the
-  // small right-side ⌄ toggle. (A flat title-sort run has no header,
-  // so nothing to collapse there.)
-  const collapsible = true;
-  const isEmpty = visible.length === 0;
-  const firstHasHeader = sections.length > 0 && sections[0].label !== "";
-  // Pinned, custom sections, and Projects are peer lists with independent folds.
-  const PROJECTS_SECTION_KEY = "__projects__";
-  const projectSectionKey = (section: string) => section ? `project-section:${section}` : PROJECTS_SECTION_KEY;
-  const visibleProjectGroups = groupedProjects.filter(group => !isSectionCollapsed(projectSectionKey(projectSection(group.key))));
+  const isEmpty = list.size === 0;
+  const windowed = list.size > WINDOW_MIN_ROWS;
+  const rowWindow = useListWindow(windowed);
+  // The rows as this render lays them out, for Shift-click runs.
+  const laidOut: (readonly ConvSummary[])[] = [];
+  const runs = useRef(laidOut);
+  useEffect(() => { runs.current = laidOut; });
+  let rowsAbove = 0;
+  /** Notes a run of rows under the ones before it; returns how many those are. */
+  const layOut = (rows: readonly ConvSummary[]): number => {
+    laidOut.push(rows);
+    rowsAbove += rows.length;
+    return rowsAbove - rows.length;
+  };
+
+  const draggingId = draggingChat?.id;
+  const keep = useMemo(() => [currentId, draggingId].filter((id): id is string => !!id), [currentId, draggingId]);
+  const projectNames = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
+  // A row's drag props follow the chat being carried.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const dragProps = useMemo(() => projectMode ? rowProps : undefined, [projectMode, draggingChat, offsets]);
+  const listState = useMemo<ListState>(() => ({
+    view: rowsView, window: rowWindow, windowed, keep, currentId, selection, running, groups: groupNames, projects: moveTargets,
+    projectOf: (id) => projectNames.get(projectOf(id) ?? ""), dragProps,
+    activityAt: activityMode ? now / 1000 : null, actions: rowActions,
+  }), [rowsView, rowWindow, windowed, keep, currentId, selection, running, groupNames, moveTargets, projectNames, projectOf,
+    dragProps, activityMode, now, rowActions]);
+
   // The bell and filter ride together on the first header.
   const listActions = (
     <span className="flex items-center gap-[8px]">
@@ -962,36 +586,31 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
       />
     </span>
   );
-  const projectLists = sectionOrder.map(section => ({ section, groups: groupedProjects.filter(group => projectSection(group.key) === section) }))
-    .filter(({ section, groups }) => section !== "__pinned__" || groups.length > 0);
-  const activityWord: Record<ActivityState, string> = {
-    needs_input: text("Needs input", "等待输入"),
-    failed: text("Failed", "运行失败"),
-    working: text("Running", "运行中"),
-    unread: "",
+
+  /** `above` is what is laid out over the project: its place in the list. */
+  const above = { projects: 0, footers: 0, sections: 0 };
+  const projectItem = (project: SidebarProject): ProjectGroupProps => {
+    const { id } = project;
+    const group = list.groups.get(id)!;
+    const expanded = filtering || !collapsedProjects.has(id);
+    const cap = projectLimits[id] ?? PROJECT_PREVIEW;
+    const rows = filtering ? group.rows : shownRows(rowsView, group, cap, currentId);
+    const unloaded = view.source === "all" && view.lastActivity === "all"
+      ? Math.max(0, (project.unarchived_session_count ?? 0) - group.rows.length) : 0;
+    const hidden = group.rows.length - rows.length;
+    const canFold = cap > PROJECT_PREVIEW;
+    const footer = !filtering && (hidden + unloaded > 0 || canFold);
+    const place = `${above.sections}.${above.projects}.${above.footers}.${rowsAbove}`;
+    const start = expanded ? layOut(rows) : rowsAbove;
+    above.projects += 1;
+    if (expanded && footer) above.footers += 1;
+    return {
+      project, rows, start, place, expanded, hidden, unloaded, canFold, footer, actions: projectActions,
+      offset: projectOffset(id), headerOffset: headerOffset(id), dragging: draggingProject?.id === id,
+      dropGrow: dropProject === id ? dropGrow : null,
+    };
   };
-  const activityList = useMemo(() => activityMode
-    ? activitySections(convArr, {
-        nowTs: Date.now() / 1000, locale, isRunning,
-        labels: { today: t("sidebar.today"), yesterday: t("sidebar.yesterday") },
-      })
-    : [],
-    // The clock is read inside; the minute keys it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activityMode, convArr, nowMinute, locale, isRunning, t]);
-  const activityRow = (conv: LegacyConv, state: ActivityState) => {
-    const project = projects.find((p) => p.id === projectOf(conv.id));
-    return renderConvRow(conv, {
-      project: project?.name,
-      status: activityWord[state] ? { label: activityWord[state], tone: state } : undefined,
-      time: formatRelativeTime(conv.updated_at || conv.created_at || 0, locale === "zh" ? "zh" : "en", nowTs),
-    });
-  };
-  // Past about a hundred rows only those near the view render (use-row-window.tsx).
-  const rowCount = activityMode
-    ? activityList.reduce((total, section) => total + section.items.length, 0) : visible.length;
-  const rowWindow = useRowWindow(rowCount > WINDOW_MIN_ROWS, [currentId, ...selection.ids, draggingChat?.id]);
-  const toMarkRead = activityMode ? unreadIds(convArr) : [];
+
   const body = activityMode ? (
     // The list in place: Activity's own header, then its days.
     <>
@@ -1002,26 +621,26 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         onToggle={() => {}}
         actions={<span className="flex items-center gap-[8px]">
           <ActivityBell />
-          <ActivityMenu unread={toMarkRead.length} onMarkAllRead={() => markAllRead(toMarkRead)} />
+          <ActivityMenu unread={unread.size} onMarkAllRead={markAllRead} />
         </span>}
       />
-      {activityList.length === 0 && !listed ? <ListSkeleton /> : activityList.length === 0 ? (
+      {isEmpty && !listed ? <ListSkeleton /> : isEmpty ? (
         <div className="px-[8px] py-[6px] text-fs-xs text-text-muted">
           {text("Nothing needs you", "没有要处理的对话")}
         </div>
-      ) : activityList.map((sec) => {
-        const key = "activity:" + sec.key;
-        const folded = isSectionCollapsed(key);
+      ) : days.map((day) => {
+        const key = "activity:" + day.key;
+        const folded = folds.folded(key);
         return (
           <div key={key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
             <SectionHeader
-              name={sec.label}
+              name={day.label}
               collapsible
               collapsed={folded}
-              onToggle={() => toggleGroupCollapse(key)}
+              onToggle={() => folds.toggle(key)}
             />
-            <MotionDrawer open={!folded} innerClassName="flex flex-col gap-px" slidePx={6} scaleFrom={0.99}>
-              {sec.items.map((item) => activityRow(item.conv, item.state))}
+            <MotionDrawer open={!folded} slidePx={6} scaleFrom={0.99}>
+              <RowRun rows={day.rows} start={layOut(day.rows)} />
             </MotionDrawer>
           </div>
         );
@@ -1029,10 +648,12 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
     </>
   ) : projectMode ? (
     <>
-      {projectLists.map(({ section, groups }) => {
-        const key = projectSectionKey(section);
-        const folded = isSectionCollapsed(key);
+      {projectSections.map(({ section, key, members }) => {
+        const folded = folds.folded(key);
         const name = section === "__pinned__" ? text("Pinned", "置顶") : section || text("Projects", "项目");
+        const unsorted = projectsLoaded && projects.length === 0 && section === "";
+        const loose = unsorted ? list.groups.get("")?.rows ?? NO_ROWS : NO_ROWS;
+        above.sections += 1;
         return (
           // Rows sit 1px apart; the header keeps its own 6px to the first
           // row (section-header.tsx), so no 1px is added after it.
@@ -1040,132 +661,11 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
             <ProjectSectionHeading
               section={section}
               collapsed={folded}
-              onToggle={() => toggleGroupCollapse(key)}
+              onToggle={() => folds.toggle(key)}
               actions={section === "" ? listActions : undefined}
             />
-            {!folded && (projectsLoaded && projects.length === 0 && section === ""
-              ? visible.map(renderRow)
-              : groups.map(g => {
-                const expanded = filtering ? true : !collapsedProjects.has(g.key);
-                const project = projects.find(project => project.id === g.key)!;
-                const cap = projectLimits[g.key] ?? PROJECT_PREVIEW;
-                const isPriority = (c: LegacyConv) =>
-                  c.id === currentId || !!c.pinned || isRunning(c.id) || c.status === "needs_input" || !!c.unread;
-                const shownItems = filtering
-                  ? g.items
-                  : g.items.filter((c, index) => index < cap || isPriority(c));
-                const loadedRemaining = Math.max(0, g.items.length - shownItems.length);
-                const serverActive = typeof project.unarchived_session_count === "number"
-                  ? project.unarchived_session_count
-                  : g.items.length;
-                const serverUnloaded = view.source === "all" && view.lastActivity === "all"
-                  ? Math.max(0, serverActive - g.items.length)
-                  : 0;
-                const totalRemaining = loadedRemaining + serverUnloaded;
-                return (
-                  <motion.div layout="position" data-project-id={g.key}
-                    key={g.key}
-                    className={`${styles.projectGroup} flex flex-col gap-px`}
-                    animate={{ y: projectOffset(g.key), scale: draggingProject?.id === g.key ? 1.02 : 1 }}
-                    transition={reducedMotion || draggingProject?.id === g.key ? { duration: 0 } : { type: "spring", stiffness: 600, damping: 40 }}
-                    style={{ zIndex: draggingProject?.id === g.key ? 5 : undefined,
-                      // The drop frame (::after) reaches past the box to take in the gap the rows opened.
-                      ...(dropProject === g.key ? { "--drop-grow-top": `${dropGrow.top}px`, "--drop-grow-bottom": `${dropGrow.bottom}px` } as React.CSSProperties : {}) }}
-                    data-dragging={draggingProject?.id === g.key || undefined}
-                    data-drop-target={dropProject === g.key || undefined}
-                  >
-                    <ProjectMenu project={project}
-                      onOpen={()=>{router.push(`/projects?project=${encodeURIComponent(g.key)}`);}}
-                      onNewSession={()=>newSessionInProject(g.key)}
-                      onSaved={updated=>setProjects(items=>items.map(item=>item.id===updated.id?{...item,...updated}:item))}>
-                    {(menuTrigger, menuOpen)=><ProjectGroupHeader
-                      menuTrigger={menuTrigger}
-                      menuOpen={menuOpen}
-                      icon={project.icon}
-                      logoUrl={project.logo_url}
-                      dragProps={shiftedBy(headerProps(g.key), chatHeaderOffset(g.key))}
-                      onMove={(direction) => {
-                        const target = visibleProjectGroups[visibleProjectGroups.findIndex(group => group.key === g.key) + direction];
-                        if (target) {
-                        reorderProject(g.key, target.key, direction < 0 ? "before" : "after");
-                        // Crossing section parents remounts the header; retain keyboard focus.
-                        requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(g.key)}"] [aria-keyshortcuts]`)?.focus());
-                      }
-                      }}
-                      reorderHint={text("Drag to reorder; Alt+Up/Down to move", "拖动排序；Alt+上下方向键移动")}
-                      name={g.name}
-                      path={g.path}
-                      machineId={project.is_default ? undefined : project.machine_id}
-                      collapsed={!expanded}
-                      onToggle={() => toggleProjectCollapse(g.key)}
-                      onNewSession={() => newSessionInProject(g.key)}
-                      newSessionTitle={text(
-                        "New session in this project",
-                        "在此项目新建会话",
-                      )}
-                    />}
-                    </ProjectMenu>
-                    <AnimatePresence initial={false}>
-                      {expanded && shownItems.length > 0 ? (
-                        // Level-2 block: dense rows joined by the 1px vertical
-                        // guide (see .convMarker in the module CSS).
-                        // Expands / collapses by height; clipped only while
-                        // moving, since the guide pokes 4px above the block.
-                        <motion.div
-                          key="kids"
-                          className={`${styles.projectKids} flex flex-col gap-px`}
-                          data-has-more={!filtering && (totalRemaining > 0 || cap > PROJECT_PREVIEW) ? "" : undefined}
-                          initial={{ height: 0, opacity: 0, overflow: "hidden" }}
-                          animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
-                          exit={{ height: 0, opacity: 0, overflow: "hidden" }}
-                          transition={reducedMotion
-                            ? { duration: 0 }
-                            : { height: { duration: 0.24, ease: [0.2, 0.7, 0.2, 1] }, opacity: { duration: 0.16 } }}
-                        >
-                          {shownItems.map(renderRow)}
-                          {!filtering && (totalRemaining > 0 || cap > PROJECT_PREVIEW) ? (
-                            <div
-                              data-project-more={g.key}
-                              className="flex items-center justify-between pl-[36px] pr-[8px] py-[4px] text-fs-xs text-text-muted"
-                            >
-                              {totalRemaining > 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setProjectLimits((prev) => ({
-                                      ...prev,
-                                      [g.key]: (prev[g.key] ?? PROJECT_PREVIEW) + PROJECT_STEP,
-                                    }));
-                                    if (loadedRemaining === 0 && serverUnloaded > 0) {
-                                      requestMoreSessions({ projectId: g.key, limit: 50 });
-                                    }
-                                  }}
-                                  className="text-left hover:text-text-primary transition-colors cursor-pointer"
-                                >
-                                  {text(`Show ${totalRemaining} more…`, `显示其余 ${totalRemaining} 个…`)}
-                                </button>
-                              ) : <span />}
-                              {cap > PROJECT_PREVIEW && g.items.length > PROJECT_PREVIEW ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setProjectLimits((prev) => {
-                                    const next = { ...prev };
-                                    delete next[g.key];
-                                    return next;
-                                  })}
-                                  className="hover:text-text-primary transition-colors cursor-pointer"
-                                >
-                                  {text("Show less", "收起")}
-                                </button>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </motion.div>
-                      ) : null}
-                    </AnimatePresence>
-                  </motion.div>
-                );
-              }))}
+            {folded ? null : unsorted ? <RowRun rows={loose} start={layOut(loose)} />
+              : members.length ? <ProjectRun items={members.map(projectItem)} /> : null}
             {!folded && section === "" && filtering && projects.length > 0 && groupedProjects.length === 0 ? (
               <div className="px-[16px] py-[10px] text-fs-xs text-text-muted">
                 {text("No matches", "没有匹配的会话")}
@@ -1175,79 +675,67 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
         );
       })}
     </>
-  ) : (
+  ) : isEmpty && !listed ? (
+    // Still loading: the actions where they will be, placeholder rows
+    // where the conversations will be.
     <>
-      {isEmpty && !listed ? (
-        // Still loading: the actions where they will be, placeholder rows
-        // where the conversations will be.
-        <>
-          <div className="flex h-[24px] items-center justify-end px-[8px]">
-            {listActions}
-          </div>
-          <ListSkeleton />
-        </>
-      ) : isEmpty ? (
-        // Empty list: render the "Recents" slot as a plain section header
-        // that reads "No conversations yet" — identical font / size /
-        // indent to the real Recents bucket headers, with the filter
-        // button on its right just like a populated Recents header. Not
-        // collapsible (nothing to collapse), so no chevron.
-        <SectionHeader
-          name={t("sidebar.no_conversations")}
-          collapsible={false}
-          collapsed={false}
-          onToggle={() => {}}
-          actions={listActions}
-        />
-      ) : !firstHasHeader ? (
-        <div className="flex h-[24px] items-center justify-end px-[8px]">
-          {listActions}
-        </div>
-      ) : null}
-      {sections.map((sec, i) => {
-        const folded = isSectionCollapsed(sec.key);
-        const paginateFlat = (view.groupBy === "state" || view.groupBy === "flat") && !filtering;
-        const shownSecItems = paginateFlat ? sec.items.slice(0, flatLimit) : sec.items;
-        const flatRemaining = paginateFlat ? Math.max(0, sec.items.length - shownSecItems.length) : 0;
-        const showCount = isOldBucketKey(sec.key) || (folded && i > 0);
-        const headerName = showCount ? (
-          <>
-            {sec.label}
-            <span className="ml-1.5 text-fs-xs text-text-muted">{sec.items.length}</span>
-          </>
-        ) : sec.label;
-        return sec.label === "" ? (
-          // Flat run (title sort, no grouping) — no header.
-          <div key={sec.key} className="flex flex-col gap-px">{shownSecItems.map(renderRow)}</div>
-        ) : (
-          // group/sec → hovering anywhere in the section reveals its
-          // collapse chevron (hidden otherwise). Rows sit 1px apart; the
-          // header keeps its own 6px to the first row.
-          <div key={sec.key} data-section-key={sec.key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
-            <SectionHeader
-              name={headerName}
-              collapsible={collapsible}
-              collapsed={folded}
-              onToggle={() => toggleGroupCollapse(sec.key)}
-              actions={i === 0 ? listActions : undefined}
-            />
-            <MotionDrawer open={!collapsible || !folded} innerClassName="flex flex-col gap-px" slidePx={6} scaleFrom={0.99}>
-              {shownSecItems.map(renderRow)}
-              {flatRemaining > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
-                  className="px-[16px] py-[4px] text-left text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer"
-                >
-                  {text(`Show ${flatRemaining} more…`, `显示其余 ${flatRemaining} 个…`)}
-                </button>
-              ) : null}
-            </MotionDrawer>
-          </div>
-        );
-      })}
+      <div className="flex h-[24px] items-center justify-end px-[8px]">
+        {listActions}
+      </div>
+      <ListSkeleton />
     </>
-  );
+  ) : isEmpty ? (
+    // Empty list: render the "Recents" slot as a plain section header
+    // that reads "No conversations yet" — identical font / size /
+    // indent to the real Recents bucket headers, with the filter
+    // button on its right just like a populated Recents header. Not
+    // collapsible (nothing to collapse), so no chevron.
+    <SectionHeader
+      name={t("sidebar.no_conversations")}
+      collapsible={false}
+      collapsed={false}
+      onToggle={() => {}}
+      actions={listActions}
+    />
+  ) : sections.map((section, i) => {
+    const folded = folds.folded(section.key);
+    const rows = byDate || filtering ? section.rows : firstRows(section.rows, flatLimit);
+    const remaining = section.rows.length - rows.length;
+    return (
+      // group/sec → hovering anywhere in the section reveals its
+      // collapse chevron (hidden otherwise). Rows sit 1px apart; the
+      // header keeps its own 6px to the first row.
+      <div key={section.key} data-section-key={section.key} className="group/sec flex flex-col [&>*+*+*]:mt-px">
+        <SectionHeader
+          name={isOldBucketKey(section.key) || (folded && i > 0) ? (
+            <>
+              {section.label}
+              <span className="ml-1.5 text-fs-xs text-text-muted">{section.rows.length}</span>
+            </>
+          ) : section.label}
+          collapsible
+          collapsed={folded}
+          onToggle={() => folds.toggle(section.key)}
+          // The list's actions ride on the FIRST section header's right
+          // (Claude layout — no separate "Recents" bar).
+          actions={i === 0 ? listActions : undefined}
+        />
+        <MotionDrawer open={!folded} slidePx={6} scaleFrom={0.99}>
+          <RowRun rows={rows} start={layOut(rows)}>
+            {remaining > 0 ? (
+              <button
+                type="button"
+                onClick={() => setFlatLimit((n) => n + FLAT_STEP)}
+                className="px-[16px] py-[4px] text-left text-fs-xs text-text-muted hover:text-text-primary transition-colors cursor-pointer"
+              >
+                {text(`Show ${remaining} more…`, `显示其余 ${remaining} 个…`)}
+              </button>
+            ) : null}
+          </RowRun>
+        </MotionDrawer>
+      </div>
+    );
+  });
 
   return (
     <>
@@ -1279,7 +767,9 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
       {/* display: contents — the rows lay out in #convList as before; the
           window finds them under this element. */}
-      <div ref={rowWindow.scopeRef} className="contents">{body}</div>
+      <div ref={rowWindow.scopeRef} className="contents">
+        <ListContext.Provider value={listState}>{body}</ListContext.Provider>
+      </div>
 
       {!activityMode && !(projectMode && !projectsLoaded) && hasMoreSessions ? (
         <div ref={loadMoreRef} className="px-[8px] py-[4px]">
@@ -1298,7 +788,7 @@ export const SessionsList = memo(function SessionsList({ onNewChat }: { onNewCha
 
       <span className="sr-only" role="status" aria-live="polite">{orderNotice}</span>
       {/* Hide Clear all when every project list is folded or projects are still loading. */}
-      {!activityMode && !(projectMode && !projectsLoaded) && !isEmpty && !(projectMode && projectLists.every(({ section }) => isSectionCollapsed(projectSectionKey(section)))) ? (
+      {!activityMode && !(projectMode && !projectsLoaded) && !isEmpty && !(projectMode && projectSections.every(({ key }) => folds.folded(key))) ? (
         <div className={styles.clearAll} onClick={clearAll}>
           {t("sidebar.clear_all")}
         </div>

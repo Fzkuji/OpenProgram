@@ -1,7 +1,8 @@
-// Past about a hundred rows the sidebar's conversation list renders only the
-// rows near its scroller's view; every other row is a holder of the same
-// height in the same place, so the list looks and scrolls as before. The open
-// chat always renders, and a scroll moves the window.
+// Past about a hundred rows the sidebar's conversation list draws only the
+// rows near its scroller's view; one empty box stands for each stretch of the
+// others, exactly as high, so the list looks and scrolls as if all were there.
+// The open chat is always drawn, a scroll moves the window, and a change of
+// one conversation draws that row again and no other.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dirname, join } from 'node:path';
@@ -23,11 +24,11 @@ const stubs = {
 const ROW = 31; // a 30px row and the 1px between rows
 const VIEW = 600;
 
-test('600 conversations render a bounded window of rows, the rest as holders', async () => {
+test('600 conversations render a bounded window of rows and boxes for the rest', async () => {
   await build({
     absWorkingDir: web,
     stdin: {
-      contents: "export {SessionsList} from './components/sidebar/sessions/sessions-list'; export {useSessionStore} from '@/lib/session-store'; export {INITIAL_ROWS, OVERSCAN_PX} from './components/sidebar/sessions/use-row-window';",
+      contents: "export {SessionsList} from './components/sidebar/sessions/sessions-list'; export {useSessionStore} from '@/lib/session-store'; export {INITIAL_ROWS, OVERSCAN_PX} from './components/sidebar/sessions/list-window';",
       resolveDir: web,
     },
     bundle: true, format: 'esm', platform: 'node', packages: 'external', jsx: 'automatic',
@@ -65,48 +66,88 @@ test('600 conversations render a bounded window of rows, the rest as holders', a
 
   const scroller = document.createElement('div');
   scroller.className = 'overflow-y-auto';
+  scroller.id = 'convList';
   document.body.append(scroller);
   const root = createRoot(scroller);
-  const rows = () => [...scroller.querySelectorAll('[data-conv-row]')];
-  const drawn = () => rows().filter((row) => !row.hasAttribute('data-conv-holder')).map((row) => row.getAttribute('data-conv-row'));
+  const drawn = () => [...scroller.querySelectorAll('[data-conv-row]')].map((row) => row.getAttribute('data-conv-row'));
+  const boxes = () => [...scroller.querySelectorAll('[data-undrawn]')];
+  /** The rows the list has room for: those drawn and those a box stands for. */
+  const places = () => drawn().length + boxes().reduce((total, box) => total + Number(box.getAttribute('data-count')), 0);
 
   try {
     await act(async () => root.render(createElement(SessionsList, { onNewChat: () => 'draft' })));
-    assert.equal(rows().length, 600, 'every conversation keeps its place');
+    assert.equal(places(), 600, 'every conversation keeps its place');
     // Unmeasured (a scroller with no size): the first rows and the open chat.
     assert.equal(drawn().length, INITIAL_ROWS + 1);
-    assert.ok(drawn().includes('c550'), 'the open chat renders wherever it is');
-    const holder = scroller.querySelector('[data-conv-holder]');
-    assert.equal(holder.getAttribute('aria-hidden'), 'true');
-    assert.match(holder.getAttribute('style'), /height:\s*var\(--ui-list-h\)/);
+    assert.ok(drawn().includes('c550'), 'the open chat is drawn wherever it is');
+    assert.deepEqual(boxes().map((box) => box.getAttribute('data-count')), [String(550 - INITIAL_ROWS), '49']);
+    assert.equal(boxes()[0].getAttribute('aria-hidden'), 'true');
+    assert.match(boxes()[1].getAttribute('style'), /height:\s*1518px/, '49 rows of 30px, 1px apart');
 
     // Lay the rows out: row i at i * ROW in a VIEW-px scroller.
     let scrollTop = 0;
-    const order = new Map();
     const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 200, width: 200, x: 0, y: top });
     window.HTMLElement.prototype.getBoundingClientRect = function () {
       if (this === scroller) return rect(0, VIEW);
       const id = this.getAttribute('data-conv-row');
-      if (id) return rect(order.get(id) * ROW - scrollTop, 30);
+      if (id) return rect(Number(id.slice(1)) * ROW - scrollTop, ROW - 1);
+      if (this.hasAttribute('data-row-run')) return rect(-scrollTop, 600 * ROW - 1);
       return rect(0, 0);
     };
-    rows().forEach((row, i) => order.set(row.getAttribute('data-conv-row'), i));
 
-    // Scrolled deep into the list: the rows around the view render.
+    // Scrolled deep into the list: the rows around the view are drawn.
     scrollTop = 300 * ROW;
     await act(async () => { scroller.dispatchEvent(new window.Event('scroll')); });
     const deep = drawn();
     const span = Math.ceil((VIEW + 2 * OVERSCAN_PX) / ROW) + 2;
-    assert.ok(deep.length <= span + 1, `${deep.length} rows render, at most ${span} and the open chat`);
-    for (let i = 300; i < 300 + VIEW / ROW; i++) assert.ok(deep.includes(`c${pad(i)}`), `row ${i} in view renders`);
-    assert.ok(!deep.includes('c000'), 'a row far above the view is a holder');
-    assert.ok(deep.includes('c550'), 'the open chat still renders');
-    assert.equal(rows().length, 600);
+    assert.ok(deep.length <= span + 1, `${deep.length} rows drawn, at most ${span} and the open chat`);
+    for (let i = 300; i < 300 + VIEW / ROW; i++) assert.ok(deep.includes(`c${pad(i)}`), `row ${i} in view is drawn`);
+    assert.ok(!deep.includes('c000'), 'a row far above the view is not');
+    assert.ok(deep.includes('c550'), 'the open chat still is');
+    assert.deepEqual(deep, [...deep].sort(), 'in the list\'s order');
+    assert.equal(places(), 600);
+    const [above] = boxes();
+    assert.match(above.getAttribute('style'), new RegExp(`height:\\s*${above.getAttribute('data-count') * ROW - 1}px`), 'a box is as high as the rows it stands for');
 
     // A short scroll within the window changes nothing.
     scrollTop += 5 * ROW;
     await act(async () => { scroller.dispatchEvent(new window.Event('scroll')); });
     assert.deepEqual(drawn(), deep);
+
+    // Opening another chat reads no position and moves no window, so it costs
+    // the same however long the list is: only the chat left behind goes.
+    const measure = window.HTMLElement.prototype.getBoundingClientRect;
+    let reads = 0;
+    window.HTMLElement.prototype.getBoundingClientRect = function () { reads += 1; return measure.call(this); };
+    await act(async () => useSessionStore.setState({ currentSessionId: 'c310' }));
+    window.HTMLElement.prototype.getBoundingClientRect = measure;
+    assert.equal(reads, 0, 'no position read');
+    assert.deepEqual(drawn(), deep.filter((id) => id !== 'c550'));
+    await act(async () => useSessionStore.setState({ currentSessionId: 'c550' }));
+    assert.deepEqual(drawn(), deep);
+
+    // A row in focus stays while the view leaves it, so the keyboard keeps its place.
+    Object.defineProperty(document, 'activeElement', { value: scroller.querySelector('[data-conv-row="c305"]'), configurable: true });
+    scrollTop = 0;
+    await act(async () => { scroller.dispatchEvent(new window.Event('scroll')); });
+    assert.ok(drawn().includes('c305') && drawn().includes('c000'));
+    assert.ok(!drawn().includes('c304'));
+
+    // One conversation's new title draws its row; the others are the same elements.
+    const before = new Map([...scroller.querySelectorAll('[data-conv-row]')].map((row) => [row.getAttribute('data-conv-row'), row.innerHTML]));
+    await act(async () => useSessionStore.getState().upsertConversation({ ...many[3], title: 'Chat 003 renamed' }));
+    const after = [...scroller.querySelectorAll('[data-conv-row]')];
+    assert.deepEqual(after.filter((row) => before.get(row.getAttribute('data-conv-row')) !== row.innerHTML)
+      .map((row) => row.getAttribute('data-conv-row')), ['c003']);
+
+    // Under the pointer the rows hold still; they sort again when it leaves.
+    const first = () => drawn().slice(0, 2);
+    const top = first();
+    scroller.dispatchEvent(new window.Event('pointerenter'));
+    await act(async () => useSessionStore.getState().upsertConversation({ ...many[40], title: 'A chat renamed to the top' }));
+    assert.deepEqual(first(), top);
+    await act(async () => { scroller.dispatchEvent(new window.Event('pointerleave')); });
+    assert.deepEqual(first(), ['c040', top[0]]);
   } finally {
     await act(async () => root.unmount());
     scroller.remove();

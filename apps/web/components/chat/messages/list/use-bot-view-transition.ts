@@ -151,11 +151,12 @@ export function useBotViewTransition(
     const offQuery = queryClient.getQueryCache().subscribe((event) => {
       if (event?.query?.queryKey?.[0] === AGENTS_KEY[0]) schedule();
     });
-    const offStore = useSessionStore.subscribe((state, prev) => {
-      if (!sessionId) return;
-      if (Boolean(state.conversations?.[sessionId]) !== Boolean(prev.conversations?.[sessionId])) {
-        schedule();
-      }
+    let known = readConversationKnown(sessionId);
+    const offStore = useSessionStore.subscribe(() => {
+      const now = readConversationKnown(sessionId);
+      if (now === known) return;
+      known = now;
+      schedule();
     });
     return () => {
       if (timer !== undefined) clearTimeout(timer);

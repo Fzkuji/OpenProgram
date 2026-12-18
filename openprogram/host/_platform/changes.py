@@ -296,6 +296,28 @@ class _Watched:
     names: frozenset[str] | None
     key: Callable[[Path], str | None] | None
     anchor: Path = field(default_factory=Path)
+    #: The files whose state tells a change from a mere read, and that state when last signalled.
+    contents: tuple[Path, ...] = ()
+    state: object = None
+
+    def moved(self) -> bool:
+        """Whether what is watched says something new; without ``contents`` every event does."""
+        if not self.contents:
+            return True
+        before, self.state = self.state, [file_state(path) for path in self.contents]
+        return self.state != before
+
+
+def file_state(path: str | os.PathLike) -> tuple[int, int] | None:
+    """The file's time and size; None when there is none. An empty SQLite write-ahead log is
+    none: one is made and taken away each time a database nobody holds is only read."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    if not found.st_size and str(path).endswith("-wal"):
+        return None
+    return found.st_mtime_ns, found.st_size
 
 
 _watched: list[_Watched] = []
@@ -341,7 +363,8 @@ def start_watching() -> bool:
 
 def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
           names: Iterable[str] | None = None,
-          key: Callable[[Path], str | None] | None = None) -> None:
+          key: Callable[[Path], str | None] | None = None,
+          contents: Iterable[str | os.PathLike] = ()) -> None:
     """Signal ``topic`` when something under ``path`` changes.
 
     ``path`` is a directory: its entries are watched, and its whole tree
@@ -350,10 +373,14 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
     rename is still seen). A path that does not exist yet is
     watched from its nearest existing parent, and from itself once made.
     ``key`` turns a changed path into the key signalled with the topic.
+    With ``contents``, an event signals only when the state of those files moved
+    (:func:`watch_database`).
     """
     # Events name real paths (/private/var on macOS, not /var).
     entry = _Watched(_real(Path(path)), topic, recursive,
-                     frozenset(names) if names is not None else None, key)
+                     frozenset(names) if names is not None else None, key,
+                     contents=tuple(Path(each) for each in contents))
+    entry.moved()
     with _lock:
         for known in _watched:
             if (known.path, known.topic, known.recursive, known.names) == (
@@ -361,6 +388,17 @@ def watch(path: str | os.PathLike, topic: str, *, recursive: bool = False,
                 return
         _watched.append(entry)
     _restart_watchers()
+
+
+def watch_database(path: str | os.PathLike, topic: str) -> None:
+    """Signal ``topic`` when the SQLite database at ``path`` is written, by any process.
+
+    Reading one that nobody else has open makes its write-ahead log and takes it away
+    again, which is an event in its folder: a loop that reads on every event
+    would wake itself for ever."""
+    path = Path(path)
+    log = path.with_name(path.name + "-wal")
+    watch(path.parent, topic, names={path.name, log.name}, contents=(path, log))
 
 
 def unwatch(path: str | os.PathLike, topic: str) -> None:
@@ -491,6 +529,7 @@ def _run_watcher(paths: list[str], recursive: bool, stop: threading.Event,
 def _dispatch(paths: Iterable[Path]) -> None:
     moved = False
     hits: dict[str, set[str]] = {}
+    moved_on: dict[_Watched, bool] = {}
     with _lock:
         entries = list(_watched)
     for changed in paths:
@@ -504,6 +543,10 @@ def _dispatch(paths: Iterable[Path]) -> None:
                 continue
             if changed == entry.path and not entry.path.exists():
                 moved = True
+            if entry not in moved_on:
+                moved_on[entry] = entry.moved()
+            if not moved_on[entry]:
+                continue
             key = entry.key(changed) if entry.key is not None else None
             hits.setdefault(entry.topic, set()).add(key or "")
     for topic, keys in hits.items():
@@ -520,7 +563,7 @@ process_exits.announce_exits(lambda topic, key: signal(topic, key))
 
 
 __all__ = [
-    "Listener", "changed_since", "file_events_available", "listen", "publish", "set_publisher",
+    "Listener", "changed_since", "file_events_available", "file_state", "listen", "publish", "set_publisher",
     "signal", "start_watching", "stop_watching", "subscribe", "unwatch", "wait_for",
-    "watch",
+    "watch", "watch_database",
 ]

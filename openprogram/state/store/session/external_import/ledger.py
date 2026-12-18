@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from openprogram.host._platform.filesystem import replace_file
+from openprogram.state.files.unchanged import Unchanged
 from openprogram.state.store.session.files.atomic_file import atomic_write_text
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 
@@ -55,15 +56,25 @@ class Ledger:
         self.path = self.root / _FILE
         self.backup_path = self.root / _BACKUP
         self.entries: dict[str, dict[str, Any]] = {}
+        #: What the file holds, so a pass that changed no entry writes nothing.
+        self._saved: Optional[str] = None
 
     @staticmethod
-    def _read(path: Path) -> Optional[dict[str, dict[str, Any]]]:
-        """The entries of a ledger file; ``None`` when there is no file. Raises on one
-        that is there and is not a ledger."""
+    def _text(path: Path) -> Optional[str]:
         try:
-            text = path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
+
+    @classmethod
+    def _read(cls, path: Path) -> Optional[dict[str, dict[str, Any]]]:
+        """The entries of a ledger file; ``None`` when there is no file. Raises on one
+        that is there and is not a ledger."""
+        text = cls._text(path)
+        return None if text is None else cls._entries(text)
+
+    @staticmethod
+    def _entries(text: str) -> dict[str, dict[str, Any]]:
         data = json.loads(text)
         entries = data.get("sources") if isinstance(data, dict) else None
         if not isinstance(entries, dict):
@@ -71,8 +82,11 @@ class Ledger:
         return entries
 
     def load(self) -> "Ledger":
+        self._saved = None
         try:
-            entries = self._read(self.path)
+            text = self._text(self.path)
+            entries = None if text is None else self._entries(text)
+            self._saved = text
         except (OSError, ValueError) as error:  # json.JSONDecodeError is a ValueError
             try:
                 entries = self._read(self.backup_path)
@@ -87,10 +101,13 @@ class Ledger:
         return self
 
     def save(self) -> None:
+        text = json.dumps({"version": 1, "sources": self.entries}, ensure_ascii=False)
+        if text == self._saved:
+            return
         self.root.mkdir(parents=True, exist_ok=True)
         self._keep_backup()
-        atomic_write_text(self.path, json.dumps(
-            {"version": 1, "sources": self.entries}, ensure_ascii=False, indent=1))
+        atomic_write_text(self.path, text)
+        self._saved = text
 
     def _keep_backup(self) -> None:
         """Keep the ledger about to be replaced as the backup, if it reads and the
@@ -114,6 +131,22 @@ class Ledger:
 
     def put(self, agent: str, source_id: str, entry: dict[str, Any]) -> None:
         self.entries[key(agent, source_id)] = entry
+
+
+def _read_entries(path: Path) -> dict[str, dict[str, Any]]:
+    return Ledger(path.parent).load().entries
+
+
+_entries_of = Unchanged(_read_entries, limit=8)
+
+
+def known(root: Optional[Path] = None) -> dict[str, dict[str, Any]]:
+    """The ledger's entries for a reader that changes nothing, read again only once the file
+    changed. Raises :class:`LedgerUnreadable` as :meth:`Ledger.load` does."""
+    try:
+        return _entries_of(Ledger(root).path)
+    except FileNotFoundError:
+        return {}
 
 
 _SCANS = "transcript_scans.json"

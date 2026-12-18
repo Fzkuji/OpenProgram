@@ -11,6 +11,7 @@ overwrite is refused when the file was never read or has changed since.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -261,14 +262,18 @@ def mark_seen(machine: Machine, path: str, data: bytes) -> None:
     goes on the branch's history, as a local read's does
     (``read_tracking.record_baseline``); outside one only this process
     remembers it."""
-    digest = hashlib.sha256(data).hexdigest()
+    from openprogram.state.store.snapshot.read_tracking import record_read
+    record_read(functools.partial(_remember, machine, path, hashlib.sha256(data).hexdigest(), len(data)))
+
+
+def _remember(machine: Machine, path: str, digest: str, size: int) -> None:
     with _seen_lock:
         _bounded_set(_seen, _seen_key(machine, path), digest)
     from openprogram.state.facts.execution import current_session_id
     from openprogram.state.store.snapshot.read_tracking import record_baseline
     session_id = current_session_id()
     if session_id:
-        record_baseline(session_id, _machine_key(machine), path, digest, len(data))
+        record_baseline(session_id, _machine_key(machine), path, digest, size)
 
 
 def check_fresh(machine: Machine, path: str, data: bytes) -> str:

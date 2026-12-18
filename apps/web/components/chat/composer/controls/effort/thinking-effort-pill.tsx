@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CircleHelp } from "lucide-react";
 
@@ -114,6 +114,16 @@ const ThinkingEffortSliderPill = React.forwardRef<
   // (ui/menu/phone-sheet.tsx); the chip stays where it is.
   const sheet = usePhoneSheet();
   const inline = expanded && !sheet;
+  // The card opens over the Jump to latest button, which lives beside the
+  // composer: the conversation around both carries the state
+  // (chat/pane/jump-latest.css).
+  const shell = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!inline) return;
+    const chat = shell.current?.closest("#chatView, .peer-session-pane");
+    chat?.setAttribute("data-effort-open", "");
+    return () => chat?.removeAttribute("data-effort-open");
+  }, [inline]);
   const swipe = usePhoneSheetSwipe(expanded && sheet, onToggle);
   const sliderVars = {
     ["--slider-active" as string]: activeColor,
@@ -220,6 +230,7 @@ const ThinkingEffortSliderPill = React.forwardRef<
           floating layer above the trigger; the visible surface is the
           .effort-card inside. */}
       <div
+        ref={shell}
         data-expanded={inline ? "true" : undefined}
         className={[
           "effort-pill-shell absolute select-none",

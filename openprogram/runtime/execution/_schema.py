@@ -207,7 +207,7 @@ TABLES: dict[str, Table] = {
         key=('execution_id',),
         required=('input_ref', 'input_hash', 'entrypoint', 'session_id', 'trusted_actor_json', 'config_snapshot_ref', 'created_at'),
         unique=(('session_id', 'client_request_id'),),
-        lookups=('session_id',),
+        lookups=('session_id', 'user_message_id', 'assistant_message_id'),
     ),
     # A stop that named a send (session, client request id) before any
     # execution was admitted for it. Admission of that send takes the mark
@@ -332,7 +332,7 @@ TABLES: dict[str, Table] = {
         },
         key=('execution_id',),
         required=('run_id', 'session_id', 'revision_id', 'status', 'status_version', 'owner_lease_json', 'safe_point_json', 'capabilities_json', 'effect_summary_json', 'created_at', 'updated_at'),
-        lookups=('session_id', 'run_id', 'status'),
+        lookups=('session_id', 'run_id', 'status', 'parent_execution_id'),
     ),
     'job_admissions': Table(
         columns={

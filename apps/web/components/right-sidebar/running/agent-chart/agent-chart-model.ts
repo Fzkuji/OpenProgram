@@ -58,7 +58,7 @@ const shade = (paint: ChartPaint, shades: number[][], index: number, fade: numbe
 
 /** The agent a block wears the glyph of. `key` is what the panel knows it
  *  by: a main agent's branch, a sub-agent's job. */
-export interface ChartAgent { key: string | null; name: string; color: string; sub: boolean }
+export interface ChartAgent { key: string | null; name: string; color: string; sub: boolean; /** What the runs tell of a sub-agent. */ event?: ActivitySubAgentEvent }
 
 export interface ChartNode {
   id: string;
@@ -230,7 +230,7 @@ function subAgentRow(event: ActivitySubAgentEvent, id: string, end: number, dept
   if (looks) {
     // Its glyph says it is a sub-agent: the row is its name and how it went.
     const color = looks.colorOf(event);
-    Object.assign(node, { title: event.name, tint: color, agent: { key: event.job_id ?? null, name: event.name, color, sub: true }, ...subAgentLine(event, text, looks.now) });
+    Object.assign(node, { title: event.name, tint: color, agent: { key: event.job_id ?? null, name: event.name, color, sub: true, event }, ...subAgentLine(event, text, looks.now) });
   }
   const inner: Item[] = [
     ...listOf(event.steps).map((step, index) => ({ id: `${id}:${index}`, at: step.at, event: step })),

@@ -146,7 +146,7 @@ export function SettingsRow({
     );
   }
   return (
-    <Field orientation="horizontal" className={cn("py-4 has-[>[data-slot=field-content]]:items-center", className)}>
+    <Field orientation="horizontal" className={cn("py-4 data-with-content:items-center", className)}>
       <FieldContent>
         {heading}
         {description ? <FieldDescription>{description}</FieldDescription> : null}

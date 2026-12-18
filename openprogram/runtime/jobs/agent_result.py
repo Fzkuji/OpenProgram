@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import time
 from decimal import Decimal
-from typing import Any, Callable, Optional
+from typing import Any, Iterable, Optional
 
 from openprogram.runtime.jobs.types import Job, JobStatus
 from openprogram.state.store.session.nodes import WITHIN_CALL
@@ -73,51 +73,59 @@ def _tool_calls(job: Job) -> Optional[int]:
         return None
     try:
         from openprogram.runtime.context.session_database import default_db
-        db = default_db()
-        since = float(job.started_at or job.created_at or 0.0)
-        turns = {
-            str(m.get("id")) for m in (db.get_branch(job.parent_session_id, job.head_id) or [])
-            if float(m.get("timestamp") or m.get("created_at") or since) >= since
-        }
-        if not turns:
-            return 0
-        return sum(
-            1 for m in db.get_messages(job.parent_session_id)
-            if m.get("role") == "tool" and not m.get(WITHIN_CALL) and str(m.get("caller") or "") in turns
-        )
+        return default_db().read_index(job.parent_session_id, lambda index: _calls_on_branch(index, job))
     except Exception:
         _log.debug("tool calls of job %s not counted", job.id, exc_info=True)
         return None
 
 
-def subtree_job_ids(job: Job, *, jobs_in: Optional[Callable[[str], list[Job]]] = None) -> list[str]:
+def _calls_on_branch(index: Any, job: Job) -> int:
+    since = float(job.started_at or job.created_at or 0.0)
+    calls, seen = 0, set()
+    node = index.get(job.head_id)
+    # The branch is read from its head up to where the helper started on it.
+    while node is not None and node.id not in seen and float(node.created_at or since) >= since:
+        seen.add(node.id)
+        calls += sum(1 for child in map(index.get, list(index.children_by_caller.get(node.id, ())))
+                     if child is not None and child.is_code() and not (child.metadata or {}).get(WITHIN_CALL))
+        node = index.get(node.predecessor) if node.predecessor else None
+    return calls
+
+
+def subtree_jobs(job: Job) -> list[Job]:
     """``job`` and every helper started under it (``parent_job_id``) in the
     conversations the tree runs in (a helper forked into a conversation none
     of them runs in is not found). Tool calls stay the helper's own; tokens
-    and cost are the subtree's, since a helper's helpers spend on its task.
-    ``jobs_in`` lists a session's Jobs; a caller projecting many Jobs passes
-    one ``store.session_jobs_reader`` so each session is read once."""
-    found = [job.id]
-    try:
-        if jobs_in is None:
-            from openprogram.runtime.jobs.store import list_jobs as jobs_in
-        # Each helper is stored in the conversation it runs in; its own
-        # helpers are looked for there and in the conversation it started in.
-        sessions, frontier, seen = {job.parent_session_id}, {job.id}, {job.id}
-        while frontier:
-            children = [j for sid in sorted(sessions) for j in jobs_in(sid)
-                        if j.parent_job_id in frontier and j.id not in seen]
-            frontier = {j.id for j in children}
-            seen |= frontier
-            found += [j.id for j in children]
-            sessions |= {j.parent_session_id for j in children}
-    except Exception:  # noqa: BLE001 - the helper's own usage still counts
-        _log.debug("helpers under job %s not listed", job.id, exc_info=True)
-    return found
+    and cost are the subtree's, since a helper's helpers spend on its task."""
+    from openprogram.runtime.jobs.store import stored_jobs
+
+    found = {job.id: job}
+    # Each helper is stored in the conversation it runs in; its own
+    # helpers are looked for there and in the conversation it started in.
+    sessions, frontier = {job.parent_session_id}, [job]
+    while frontier:
+        stored = [stored_jobs(session_id) for session_id in sorted(sessions)]
+        frontier = [child for parent in frontier for jobs in stored
+                    for child in jobs.started_by.get(parent.id, ()) if child.id not in found]
+        found.update((child.id, child) for child in frontier)
+        sessions |= {child.parent_session_id for child in frontier}
+    return list(found.values())
 
 
-def _ledger_usage(job_ids: list[str] | str, ledger: Any = None) -> Optional[dict[str, Any]]:
-    ids = [job_ids] if isinstance(job_ids, str) else list(job_ids)
+def subtree_usage(jobs: Iterable[Job], ledger: Any = None) -> Optional[dict[str, Any]]:
+    """``{"tokens", "cost_usd"}`` of the Jobs together, the cost as USD text
+    and None when a price is unknown; None when nothing could be read."""
+    usage = _ledger_usage([job.id for job in jobs], ledger)
+    if usage is None:
+        return None
+    cost = None
+    if not usage.get("unknown_cost_events"):
+        total = sum((Decimal(str(v or 0)) for v in usage.get("cost_values") or ()), Decimal(0))
+        cost = format(total.quantize(Decimal("0.000001")), "f")
+    return {"tokens": int(usage.get("total_tokens") or 0), "cost_usd": cost}
+
+
+def _ledger_usage(ids: list[str], ledger: Any = None) -> Optional[dict[str, Any]]:
     try:
         if ledger is None:
             # Only the running Worker's ledger: rendering a result never
@@ -141,22 +149,14 @@ def _ledger_usage(job_ids: list[str] | str, ledger: Any = None) -> Optional[dict
 def usage_of(job: Job, *, ledger: Any = None, now: Optional[float] = None) -> dict[str, Any]:
     """Duration (s), tool calls, tokens and cost (USD text, or None when a
     price is unknown) of one helper Job. Tokens and cost include the helpers
-    it started (``subtree_job_ids``). A field that cannot be read is None."""
+    it started (``subtree_jobs``). A field that cannot be read is None."""
     end = job.completed_at or (time.time() if now is None else now)
     start = job.started_at or job.queued_at or job.created_at
     duration = max(0.0, float(end) - float(start)) if start else None
-    usage = _ledger_usage(subtree_job_ids(job), ledger)
-    tokens = cost = None
-    if usage is not None:
-        tokens = int(usage.get("total_tokens") or 0)
-        if not usage.get("unknown_cost_events"):
-            total = sum((Decimal(str(v or 0)) for v in usage.get("cost_values") or ()), Decimal(0))
-            cost = format(total.quantize(Decimal("0.000001")), "f")
     return {
         "duration_s": round(duration, 1) if duration is not None else None,
         "tool_calls": _tool_calls(job),
-        "tokens": tokens,
-        "cost_usd": cost,
+        **(subtree_usage(subtree_jobs(job), ledger) or {"tokens": None, "cost_usd": None}),
     }
 
 

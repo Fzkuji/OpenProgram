@@ -193,4 +193,4 @@
 /* A task that never advanced: its work lies flat under the outline, glyphs
    in the row instead of on a rail. */
 .tb .tl-sub.tb-flat { padding-left: 0; }
-.tl-sub.tb-flat > .tl-step > .tl-step-head > .tl-step-icon { position: static; transform: none; flex: none; }
+.tl-sub.tb-flat > .tl-step > .tl-step-head > .tl-step-icon { position: relative; inset: auto; transform: none; flex: none; }

@@ -2,8 +2,11 @@
 
 // shadcn/ui Field, radix-nova style, copied verbatim from the official
 // registry (/r/styles/radix-nova/field.json). Imports point at this app's
-// Label and Separator; everything else is the official markup.
-import { useMemo } from "react"
+// Label and Separator, and a Field that holds a FieldContent says so itself
+// (data-with-content): the official `has-[>[data-slot=field-content]]` names
+// its radio and checkbox by role alone, which restyled every row of an open
+// conversation on each streamed word. Everything else is the official markup.
+import { Children, isValidElement, useMemo } from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
@@ -61,9 +64,9 @@ const fieldVariants = cva(
       orientation: {
         vertical: "flex-col *:w-full [&>.sr-only]:w-auto",
         horizontal:
-          "flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox]]:mt-px has-[>[data-slot=field-content]]:[&>[role=radio]]:mt-px",
+          "flex-row items-center data-with-content:items-start *:data-[slot=field-label]:flex-auto data-with-content:[&>[role=checkbox]]:mt-px data-with-content:[&>[role=radio]]:mt-px",
         responsive:
-          "flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox]]:mt-px @md/field-group:has-[>[data-slot=field-content]]:[&>[role=radio]]:mt-px",
+          "flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:data-with-content:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:data-with-content:[&>[role=checkbox]]:mt-px @md/field-group:data-with-content:[&>[role=radio]]:mt-px",
       },
     },
     defaultVariants: {
@@ -75,16 +78,23 @@ const fieldVariants = cva(
 function Field({
   className,
   orientation = "vertical",
+  children,
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof fieldVariants>) {
+  const withContent = Children.toArray(children).some(
+    (child) => isValidElement(child) && child.type === FieldContent
+  )
   return (
     <div
       role="group"
       data-slot="field"
       data-orientation={orientation}
+      data-with-content={withContent ? "" : undefined}
       className={cn(fieldVariants({ orientation }), className)}
       {...props}
-    />
+    >
+      {children}
+    </div>
   )
 }
 

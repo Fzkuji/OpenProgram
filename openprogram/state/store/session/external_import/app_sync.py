@@ -40,7 +40,7 @@ from openprogram.state.files.unchanged import Unchanged
 from . import _fast_json
 
 from . import antigravity, claude_code, claude_copies, cursor, deepseek_harness, hermes
-from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _name_once, _picture_once, _place_once, _project_of, _retitle, _unwrap_once, _tip, _write_records, thread_records
+from .codex_sync import REPAIRED, REPAIRS_PER_SYNC, _after, _clean_once, _deleted_here, _name_once, _picture_once, _place_once, _project_of, _retitle, _unwrap_once, _tip, _write_records, needs_repair, thread_records
 from .ledger import locked
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession
 from .sanitize import remove_secret_values, remove_secrets
@@ -81,6 +81,14 @@ class Item:
     engine: bool = True
     #: Additional transcript files (such as Antigravity subagents) watched while hot.
     extra_logs: tuple[Path, ...] = ()
+    #: ``log`` is a database that holds the app's other conversations too: a write to it
+    #: is this one's only when ``updated_at`` moved with it, or while this one runs.
+    shared_log: bool = False
+
+    def take_written(self) -> None:
+        """Count its files' newest write as when it last moved, as a new listing would."""
+        if self.log is not None and not self.shared_log:
+            self.updated_at = max(self.updated_at, *(_mtime(path) for path in (self.log, *self.extra_logs)))
 
 
 def _provider(item: Item) -> Optional[str]:
@@ -171,8 +179,11 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-def _file_stamp(item: Item) -> Optional[list]:
-    """Current ``(path, mtime_ns, size)`` snapshots of an item's live log files."""
+def _file_stamp(item: Item, running: bool = False) -> Optional[list]:
+    """Current ``(path, mtime_ns, size)`` snapshots of an item's live log files; None for one
+    in a database it shares (``shared_log``), unless it is ``running``."""
+    if item.shared_log and not running:
+        return None
     paths = [p for p in (item.log, *item.extra_logs) if p is not None]
     if not paths:
         return None
@@ -231,7 +242,8 @@ def _cursor_items(homes: Optional[list[Path]]) -> list[Item]:
     stores = [h / cursor.EDITOR_DB for h in homes] + [p for h in homes for p in (h / "chats").glob(f"*/*/{cursor.STORE}")]
     found = _listed("cursor", homes, stores, lambda: cursor.conversations(homes))
     return [Item(CURSOR, c.id, c.title, c.cwd, c.updated_at, lambda c=c: cursor.parse(c),
-                 log=_wal(c.path), activity=lambda c=c: cursor.activity(c), engine=not c.in_editor)
+                 log=_wal(c.path), activity=lambda c=c: cursor.activity(c), engine=not c.in_editor,
+                 shared_log=c.in_editor)
             for c in found]
 
 
@@ -239,7 +251,7 @@ def _hermes_items(homes: Optional[list[Path]]) -> list[Item]:
     homes = [Path(h) for h in (hermes.default_homes() if homes is None else homes)]
     found = _listed("hermes", homes, [h / "state.db" for h in homes], lambda: hermes.conversations(homes))
     return [Item(HERMES, c.id, c.title, c.cwd, c.updated_at, lambda c=c: hermes.parse(c),
-                 log=_wal(c.path), activity=lambda c=c: hermes.activity(c))
+                 log=_wal(c.path), activity=lambda c=c: hermes.activity(c), shared_log=True)
             for c in found]
 
 
@@ -304,22 +316,40 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str], archived: 
 claude_archived: set[str] = set()
 
 
-def items(*, claude_app: Optional[Path | list[Path]] = None, claude_homes: Optional[list[Path]] = None,
-          dsh_home: Optional[Path] = None, antigravity_homes: Optional[list[Path]] = None,
-          cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None) -> list[Item]:
-    """Every conversation the apps list. Claude Code's come from every config folder
+#: The apps whose conversations are listed here, in the order they are.
+APPS = (CLAUDE_CODE, DEEPSEEK_HARNESS, ANTIGRAVITY, CURSOR, HERMES)
+
+
+def listing(agent: str, *, claude_app: Optional[Path | list[Path]] = None, claude_homes: Optional[list[Path]] = None,
+            dsh_home: Optional[Path] = None, antigravity_homes: Optional[list[Path]] = None,
+            cursor_homes: Optional[list[Path]] = None, hermes_homes: Optional[list[Path]] = None) -> list[Item]:
+    """Every conversation one app lists. Claude Code's come from every config folder
     (``claude_code.default_homes``); a session id in two of them is one, its newest file."""
-    transcripts = claude_code.transcripts(None if claude_homes is None else [Path(h) for h in claude_homes])
-    archived = claude_archived
-    archived.clear()
-    app_dirs: Path | list[Path] = claude_app_dirs() if claude_app is None else claude_app
-    found = _claude_items(app_dirs, transcripts, archived)
-    found += _claude_cli_items(transcripts, {item.id for item in found}, archived)
-    found += _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))
-    found += _antigravity_items(antigravity_homes)
-    found += _cursor_items(cursor_homes)
-    found += _hermes_items(hermes_homes)
-    return found
+    if agent == CLAUDE_CODE:
+        transcripts = claude_code.transcripts(None if claude_homes is None else [Path(h) for h in claude_homes])
+        archived = claude_archived
+        archived.clear()
+        app_dirs: Path | list[Path] = claude_app_dirs() if claude_app is None else claude_app
+        found = _claude_items(app_dirs, transcripts, archived)
+        return found + _claude_cli_items(transcripts, {item.id for item in found}, archived)
+    if agent == DEEPSEEK_HARNESS:
+        return _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))
+    if agent == ANTIGRAVITY:
+        return _antigravity_items(antigravity_homes)
+    if agent == CURSOR:
+        return _cursor_items(cursor_homes)
+    return _hermes_items(hermes_homes)
+
+
+def items(**homes: Any) -> list[Item]:
+    """Every conversation the apps list, from the folders :func:`listing` takes."""
+    return [item for agent in APPS for item in listing(agent, **homes)]
+
+
+def may_be_listed_now(transcript: Path) -> bool:
+    """Whether a Claude Code transcript left out of the last listing can be in the next, its
+    file having grown: one started in a terminal, which was a copy until it went on."""
+    return transcript.stem not in claude_archived and _entrypoint(transcript) == "cli"
 
 
 def _create(store, item: Item, session: ExternalSession, agent_id: str, open_turn: bool = False) -> str:
@@ -620,20 +650,21 @@ def sync(*, store=None, ledger_root: Optional[Path] = None, agent_id: Optional[s
             placed = False
             if alive:
                 placed = _place_once(store, session_id, row, item.cwd)
-                _unwrap_once(store, session_id, unwraps)
-                if item.agent == CLAUDE_CODE:
-                    _clean_once(store, session_id, cleans)
-                _picture_once(store, session_id, entry, item.agent, item.id,
-                              lambda item=item: remove_secrets(item.read()), pictures)
-                _name_once(store, session_id, entry, item.agent, item.id,
-                           lambda item=item: remove_secrets(item.read()), names)
+                if needs_repair(row, item.agent):
+                    _unwrap_once(store, session_id, unwraps)
+                    if item.agent == CLAUDE_CODE:
+                        _clean_once(store, session_id, cleans)
+                    _picture_once(store, session_id, entry, item.agent, item.id,
+                                  lambda item=item: remove_secrets(item.read()), pictures)
+                    _name_once(store, session_id, entry, item.agent, item.id,
+                               lambda item=item: remove_secrets(item.read()), names)
             if alive and _unlinked(row, item):
                 try:
                     _link_existing(store, session_id, item, row, entry)  # synced before its engine existed
                 except Exception:  # noqa: BLE001 - tried again next time
                     _log.warning("%s conversation %s not put on its engine", item.agent, item.id, exc_info=True)
             open_now = bool(live and item.id in live)
-            stamp = _file_stamp(item)
+            stamp = _file_stamp(item, open_now)
             stored_stamp = entry.get("file_stamp")
             file_moved = bool(stamp is not None and stored_stamp is not None and stored_stamp != stamp)
             if ((alive or entry.get("empty")) and item.updated_at <= seen_at

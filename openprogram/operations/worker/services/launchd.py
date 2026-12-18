@@ -8,6 +8,14 @@ restarts if it crashes, RunAtLoad=true so it starts at login.
 Logs land in ``<state-dir>/worker.log`` (same file as the detached
 ``worker start`` flow) so users see one history regardless of how the
 worker was launched.
+
+A worker that replaces a running one starts while that one still serves
+(``operations/worker/handover.py``), and a launchd job has one process. So
+there is a second job, ``<label>.successor``, defined in the state directory
+instead of ``LaunchAgents``: launchd never loads it at login. Each replacement
+runs the worker under whichever of the two is free and unloads the other, so
+exactly one is loaded outside a replacement, and a login always starts the
+first.
 """
 from __future__ import annotations
 
@@ -40,8 +48,17 @@ def _label() -> str:
     return f"{LABEL}.profile-{digest}"
 
 
+def _successor_label() -> str:
+    return f"{_label()}.successor"
+
+
 def _plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{_label()}.plist"
+
+
+def _jobs() -> dict[str, Path]:
+    """The two jobs a worker can run as, by label, with the file that defines each."""
+    return {_label(): _plist_path(), _successor_label(): worker_paths.state_dir() / "worker.successor.plist"}
 
 
 def _without_version_paths(environment: dict[str, str]) -> dict[str, str]:
@@ -81,7 +98,7 @@ def _previous_environment() -> dict[str, str]:
     return {str(k): str(v) for k, v in previous.items()} if isinstance(previous, dict) else {}
 
 
-def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
+def _build_plist(environ: dict[str, str] | None = None, *, label: str | None = None) -> dict[str, Any]:
     from openprogram.host.system_access.macos_identity import (
         bundle_info,
         desktop_app_bundle,
@@ -103,7 +120,7 @@ def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
     command, extra_env = wrap_with_desktop_app_host(_detached_worker_command(), environ=environment)
     environment.update(extra_env)
     plist: dict[str, Any] = {
-        "Label": _label(),
+        "Label": label or _label(),
         "ProgramArguments": command,
         "EnvironmentVariables": environment,
         "WorkingDirectory": str(Path.home()),
@@ -125,8 +142,8 @@ def _build_plist(environ: dict[str, str] | None = None) -> dict[str, Any]:
 
 
 def started_by_launchd() -> bool:
-    """Whether this process is this profile's launchd job."""
-    return os.environ.get("XPC_SERVICE_NAME") == _label()
+    """Whether this process is one of this profile's launchd jobs."""
+    return os.environ.get("XPC_SERVICE_NAME") in (_label(), _successor_label())
 
 
 def refresh_login_item() -> bool:
@@ -150,7 +167,7 @@ def refresh_login_item() -> bool:
     except OSError:
         pass
     loaded, _rc, msg = _loaded_state()
-    if loaded and '"PID"' not in msg:
+    if loaded and not _has_process(msg):
         _launchctl("unload", str(plist_file))
     plist_file.parent.mkdir(parents=True, exist_ok=True)
     staged = plist_file.with_name(f".{plist_file.name}.{os.getpid()}.tmp")
@@ -175,13 +192,34 @@ def _launchctl(*args: str) -> tuple[int, str]:
     return out.returncode, (out.stdout + out.stderr).strip()
 
 
-def _loaded_state() -> tuple[bool | None, int, str]:
-    rc, msg = _launchctl("list", _label())
+def _has_process(listing: str) -> bool:
+    return '"PID"' in listing
+
+
+def _loaded_state(label: str | None = None) -> tuple[bool | None, int, str]:
+    rc, msg = _launchctl("list", label or _label())
     if rc == 0:
         return True, rc, msg
     if rc == 113 or "could not find service" in msg.lower():
         return False, rc, msg
     return None, rc, msg
+
+
+def _unload(*options: str, keep: str = "") -> int:
+    """Unload this profile's jobs, except ``keep``; unloading one stops its worker."""
+    for label, plist_file in _jobs().items():
+        if label == keep or not plist_file.is_file():
+            continue
+        loaded, rc, msg = _loaded_state(label)
+        if loaded is None:
+            print(f"launchctl status failed (rc={rc}): {msg}")
+            return rc or 1
+        if loaded:
+            rc, msg = _launchctl("unload", *options, str(plist_file))
+            if rc != 0:
+                print(f"launchctl unload failed (rc={rc}): {msg}")
+                return rc
+    return 0
 
 
 def install(environ: dict[str, str] | None = None) -> int:
@@ -190,16 +228,9 @@ def install(environ: dict[str, str] | None = None) -> int:
 
     # Disable KeepAlive before stopping the worker. Stopping first lets the
     # old job immediately spawn another process before launchctl is unloaded.
-    if plist_file.exists():
-        loaded, rc, msg = _loaded_state()
-        if loaded is None:
-            print(f"launchctl status failed (rc={rc}): {msg}")
-            return rc or 1
-        if loaded:
-            rc, msg = _launchctl("unload", str(plist_file))
-            if rc != 0:
-                print(f"launchctl unload failed (rc={rc}): {msg}")
-                return rc
+    rc = _unload()
+    if rc != 0:
+        return rc
 
     from openprogram.operations.worker.lifecycle import current_worker_pid, stop_worker
     if current_worker_pid() is not None and stop_worker(prefer_service=False) != 0:
@@ -243,18 +274,11 @@ def stop_if_installed() -> int | None:
     login.
     """
 
-    plist_file = _plist_path()
-    if not plist_file.is_file():
+    if not _plist_path().is_file():
         return None
-    loaded, rc, msg = _loaded_state()
-    if loaded is None:
-        print(f"launchctl status failed (rc={rc}): {msg}")
-        return rc or 1
-    if loaded:
-        rc, msg = _launchctl("unload", str(plist_file))
-        if rc != 0:
-            print(f"launchctl unload failed (rc={rc}): {msg}")
-            return rc
+    rc = _unload()
+    if rc != 0:
+        return rc
 
     # Wait out a worker that is still exiting, and stop a detached one an
     # older CLI started beside the service. Bypass service dispatch to avoid
@@ -275,22 +299,59 @@ def restart_if_installed() -> int | None:
     return start_if_installed()
 
 
+def start_successor(predecessor: int) -> int | None:
+    """Start the next worker under the job that has no worker; None when no service is installed.
+
+    A worker the App started runs under neither job, and its successor then
+    runs under the first, as after any other start of an installed service.
+    """
+    from openprogram.operations.worker import handover
+
+    if not _plist_path().is_file():
+        return None
+    _loaded, _rc, listing = _loaded_state()
+    label = _successor_label() if _has_process(listing) else _label()
+    plist_file = _jobs()[label]
+    loaded, rc, listing = _loaded_state(label)
+    if loaded is None or (loaded and _has_process(listing)):
+        print(f"launchd cannot run {label} beside the worker (rc={rc}): {listing}")
+        return rc or 1
+    if loaded:
+        rc, msg = _launchctl("unload", str(plist_file))
+        if rc != 0:
+            print(f"launchctl unload failed (rc={rc}): {msg}")
+            return rc
+    plist_file.write_bytes(plistlib.dumps(_build_plist(label=label)))
+    handover.request(predecessor, job=label)
+    rc, msg = _launchctl("load", "-w", str(plist_file))
+    if rc != 0:
+        print(f"launchctl load failed (rc={rc}): {msg}")
+    return rc
+
+
+def successor_running() -> bool:
+    from openprogram.operations.worker import handover
+
+    asked = handover.current()
+    return asked is not None and bool(asked.job) and _has_process(_loaded_state(asked.job)[2])
+
+
+def stop_predecessor(successor_job: str) -> int:
+    """Stop the job a ready successor replaces; the job it runs as stays loaded."""
+    return _unload(keep=successor_job)
+
+
 def uninstall() -> int:
     plist_file = _plist_path()
     if not plist_file.exists():
         print(f"openprogram worker: no launchd service installed at {plist_file}.")
         return 0
-    loaded, rc, msg = _loaded_state()
-    if loaded is None:
-        print(f"launchctl status failed (rc={rc}): {msg}")
-        return rc or 1
-    if loaded:
-        rc, msg = _launchctl("unload", "-w", str(plist_file))
-        if rc != 0:
-            print(f"launchctl unload failed (rc={rc}): {msg}")
-            return rc
+    rc = _unload("-w")
+    if rc != 0:
+        return rc
     try:
-        plist_file.unlink()
+        for path in _jobs().values():
+            path.unlink(missing_ok=True)
     except OSError as e:
         print(f"failed to remove {plist_file}: {e}")
         return 1
@@ -304,7 +365,7 @@ def status() -> int:
     print(f"  installed: {'yes' if plist_file.exists() else 'no'}")
     if not plist_file.exists():
         return 0
-    rc, msg = _launchctl("list", _label())
+    rc, msg = next((found for label in _jobs() if (found := _launchctl("list", label))[0] == 0), (1, ""))
     if rc == 0:
         print("  loaded:    yes")
         # launchctl list <label> prints a property-list-like dict; skim it

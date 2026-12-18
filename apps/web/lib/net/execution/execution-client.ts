@@ -39,7 +39,6 @@ type EventsResponse = {
 };
 
 export type RunningExecutionList = {
-  branches?: import("../../execution/execution-debugger").ConversationActivityBranch[];
   items: Array<{
     kind?: string;
     started_at?: number;
@@ -47,10 +46,18 @@ export type RunningExecutionList = {
     /** The scheduled task whose schedule started this top-level run. */
     scheduled_task_id?: string | null;
     parent_execution_id?: string | null;
+    /** Its place among all the conversation's executions, 1 for the oldest. */
+    number?: number;
+    /** The sub-agents it is part of, itself included when it is one, nearest first. */
+    sub_agents?: string[];
+    /** The asked branches its top-level run is on. */
+    heads?: string[];
     execution_id?: string | null;
     snapshot?: ExecutionSnapshot;
     event_cursor?: EventCursor;
   }>;
+  /** How many executions the conversation has, listed or not. */
+  total?: number;
   now: number;
 };
 
@@ -112,8 +119,21 @@ export async function getExecutionSnapshot(
   return snapshot;
 }
 
-export async function getSessionExecutions(sessionId: string, signal?: AbortSignal): Promise<RunningExecutionList> {
-  return request<RunningExecutionList>(`/api/session/${encodeURIComponent(sessionId)}/executions`, { signal, cache: "no-store" });
+export interface ExecutionListQuery {
+  /** How many of the newest to list beside the ones still open. */
+  limit: number;
+  /** Executions to list wherever they are. */
+  executionIds?: readonly string[];
+  /** Branches to say the membership of (execution-branches.ts). */
+  heads?: readonly string[];
+}
+
+/** The conversation's open executions and as many of its others as asked for, newest first. */
+export async function getSessionExecutions(sessionId: string, query: ExecutionListQuery, signal?: AbortSignal): Promise<RunningExecutionList> {
+  const params = new URLSearchParams({ limit: String(query.limit) });
+  for (const id of query.executionIds ?? []) params.append("execution_id", id);
+  for (const head of query.heads ?? []) params.append("head", head);
+  return request<RunningExecutionList>(`/api/session/${encodeURIComponent(sessionId)}/executions?${params}`, { signal, cache: "no-store" });
 }
 
 export async function getExecutionEvents(

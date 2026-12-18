@@ -454,7 +454,7 @@ def test_pending_outbound_prevents_inbound_ping_pong(tmp_path, store, monkeypatc
     assert store.get_session("s-pp")[app_archive.SYNC_FIELD]["status"] == app_archive.DEFERRED
 
     changed = app_removals.follow(store, ledger_root, {ANTIGRAVITY: lambda _id, _e: True})
-    assert changed is False
+    assert changed == set()
     assert store.get_session("s-pp")["archived"] is False
 
 

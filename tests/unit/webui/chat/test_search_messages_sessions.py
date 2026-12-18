@@ -54,7 +54,7 @@ def test_search_messages_includes_titles_archived_and_project_filter(monkeypatch
     ]
     fake_db = _SearchFakeDB(sessions, messages)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_name_map", lambda: ({"s1": "Core", "s2": "Core", "s3": "Docs"}, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "s2": "Core", "s3": "Docs"}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "s2"} if pid == "p-core" else {"s3"})
 
     sent: list[dict] = []
@@ -169,7 +169,7 @@ def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch):
     ]
     fake_db = _SearchFakeDB(sessions, messages)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_name_map", lambda: ({"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}.get(sid, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "local_imported_1"} if pid == "p-core" else {"s3"})
 
     class _FakeLedger:

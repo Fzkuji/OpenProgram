@@ -22,7 +22,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { useMessageViewport } from "./use-message-viewport";
+import { useRowWindow } from "./use-row-window";
 import { useHistoryWindow } from "./use-history-window";
 import { useChatAreaStick } from "./use-chat-area-stick";
 import { ArrowDown } from "lucide-react";
@@ -32,8 +32,6 @@ import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib
 
 import { useTranslation } from "@/lib/i18n";
 import { runtimeState } from "@/lib/runtime-bridge/state";
-import { RECYCLE_MIN_ROWS, collectAlwaysLive, decideLiveRows, heightsFor, type WindowNode } from "@/lib/chat/history/message-window";
-import { useTranscriptOpening } from "./use-transcript-opening";
 
 import { DecisionOutputs } from "../runtime/decision-output";
 import { SystemAccessWaits } from "../runtime/system-access-waits";
@@ -114,31 +112,8 @@ export const MessageList = memo(function MessageList({
   );
   const [railTarget, setRailTarget] = useState<string | null>(null);
   const [findTarget, setFindTarget] = useState<string | null>(null);
-  const alwaysLive = collectAlwaysLive(
-    ids,
-    (id) => heldRows[id],
-    [pendingAnchor, railTarget, findTarget],
-  );
-  const {view, notifyMeasured} = useMessageViewport(chatKey, ids.length, paintRows);
-  const windowNodes: WindowNode[] = ids.map((id) => ({ kind: "row", id }));
-  // The column's width is noted by useMessageViewport's observer: reading
-  // it here, in render, laid the page out on every render of the list.
-  const windowOpts = paintRows && chatKey
-    ? {
-        nodes: windowNodes,
-        heights: heightsFor(chatKey),
-        scrollTop: view.top,
-        viewH: view.h,
-        overscan: view.overscan,
-        always: alwaysLive,
-        listLen: ids.length,
-        recycleMin: RECYCLE_MIN_ROWS,
-      }
-    : null;
-  // A conversation just shown paints its latest screen first and the rows
-  // above over the next frames (useTranscriptOpening).
-  const tailRows = useTranscriptOpening(chatKey, windowOpts);
-  const liveSet = windowOpts ? decideLiveRows({ ...windowOpts, tailRows }) : null;
+  const targets = useMemo(() => [pendingAnchor, railTarget, findTarget], [pendingAnchor, railTarget, findTarget]);
+  const { liveRows, notifyMeasured } = useRowWindow({ viewKey, chatKey, ids, paintRows, targets });
   const [jumpShown, setJumpShown] = useState(false);
   const [jumpLeaving, setJumpLeaving] = useState(false);
   useEffect(() => {
@@ -273,7 +248,7 @@ export const MessageList = memo(function MessageList({
           viewKey={viewKey}
           ids={ids}
           chatKey={chatKey}
-          liveRows={liveSet}
+          liveRows={liveRows}
           onMeasured={notifyMeasured}
         />
       ) : null}

@@ -1,38 +1,105 @@
 import type { HistoryPage } from './session-history.ts';
+import type { TranscriptChange } from '../transcript/wire-types.generated.ts';
 
 export const HISTORY_WINDOW_PAGES = 6;
 export const HISTORY_WINDOW_BYTES = 8 * 1024 * 1024;
+/** What one page holds. A page the server sends is cut there
+ *  (PAGE_TURNS / PAGE_BYTES, transcript/reader.py), and turns arriving live
+ *  fill the newest page to the same size before they start another. */
+export const HISTORY_PAGE_TURNS = 25;
+export const HISTORY_PAGE_BYTES = 512 * 1024;
 export type HistoryDirection = 'older' | 'newer' | 'around' | 'latest';
 export type HistoryRow = { id?: unknown; [key: string]: unknown };
 export type WireTurn = { id: string; rows: HistoryRow[] };
 export type TurnWindow = HistoryPage & { revision: number; start: number; end: number; total: number };
-/** A held row is its id and the id of its turn. */
-interface Chunk { history: HistoryPage; messages: HistoryRow[]; bytes: number; turnIds?: string[] }
 
-/** Contiguous pages of whole turns, so eviction never splits a turn. A chunk
- *  holds row ids; the bodies live in the session store. */
+/** A held turn: its rows' ids in order, each with the size it was sent at. */
+interface HeldTurn { id: string; rows: Map<string, number> }
+interface Page { turns: HeldTurn[]; bytes: number }
+
+const encoder = new TextEncoder();
+
+/** What a value weighs against HISTORY_WINDOW_BYTES: its size as sent. */
+function wireBytes(value: unknown): number {
+  return encoder.encode(JSON.stringify(value)).length;
+}
+
+function heldTurn(turn: WireTurn): HeldTurn {
+  return { id: turn.id, rows: new Map(turn.rows.map(row => [row.id as string, wireBytes(row)])) };
+}
+
+function turnBytes(turn: HeldTurn): number {
+  let bytes = 0;
+  for (const size of turn.rows.values()) bytes += size;
+  return bytes;
+}
+
+function pageOf(turns: HeldTurn[]): Page {
+  return { turns, bytes: turns.reduce((sum, turn) => sum + turnBytes(turn), 0) };
+}
+
+/** The turns of one branch this client holds: a run of whole turns from
+ *  `start` on, kept as pages. It names rows; their bodies live in the
+ *  session store. The run has one size limit, HISTORY_WINDOW_PAGES pages and
+ *  HISTORY_WINDOW_BYTES bytes, whichever way its turns came, read or live. */
 export class HistoryWindow {
-  private chunks: Chunk[] = [];
-  get messages(): HistoryRow[] { return this.chunks.flatMap(p => p.messages); }
-  get rowIds(): string[] { return this.messages.map(m => m.id as string); }
-  get pageCount(): number { return this.chunks.length; }
-  get bytes(): number { return this.chunks.reduce((n, p) => n + p.bytes, 0); }
-  get history(): HistoryPage | undefined {
-    const first = this.chunks[0], last = this.chunks.at(-1);
-    return first && last ? { ...last.history, start: first.history.start, before: first.history.before } : undefined;
+  private pages: Page[] = [];
+  private start = 0;
+  private total = 0;
+  private headId: string | null = null;
+  private revision: number | undefined;
+  /** Rows still drawn although their turn left the window: a reply that was
+   *  running then. They go with the next change of the window that finds
+   *  them finished. */
+  outlived = new Set<string>();
+
+  get rowIds(): string[] { return this.turns().flatMap(turn => [...turn.rows.keys()]); }
+  get pageCount(): number { return this.pages.length; }
+  get bytes(): number { return this.pages.reduce((sum, page) => sum + page.bytes, 0); }
+  /** The window holds more than its limit, and more than one page to drop. */
+  get isOver(): boolean {
+    return this.pages.length > 1 && (this.pages.length > HISTORY_WINDOW_PAGES || this.bytes > HISTORY_WINDOW_BYTES);
   }
+  get history(): HistoryPage | undefined {
+    const first = this.pages[0]?.turns[0], last = this.pages.at(-1)?.turns.at(-1);
+    if (!first || !last) return undefined;
+    const end = this.end;
+    return {
+      head_id: this.headId, revision: this.revision, start: this.start, end, total: this.total,
+      before: this.start > 0 ? first.id : null, after: end < this.total ? last.id : null,
+    };
+  }
+
+  private get end(): number { return this.pages.reduce((at, page) => at + page.turns.length, this.start); }
+  private turns(): HeldTurn[] { return this.pages.flatMap(page => page.turns); }
+
+  private find(turnId: string): { page: Page; turn: HeldTurn } | undefined {
+    // From the newest page: an update names a recent turn.
+    for (let at = this.pages.length - 1; at >= 0; at -= 1) {
+      const turn = this.pages[at].turns.findLast(held => held.id === turnId);
+      if (turn) return { page: this.pages[at], turn };
+    }
+    return undefined;
+  }
+
   /** Place a page of turns by its position. A page that neither touches nor
    *  overlaps what is held is dropped, and this returns false. A page reply
    *  never moves the window's revision. */
   addTurns(turns: WireTurn[], page: TurnWindow, direction: HistoryDirection, anchor?: string): boolean {
-    const held = this.history;
-    const replaces = direction === 'around' || direction === 'latest' || !held;
-    if (!replaces && (page.end < (held.start ?? 0) || page.start > (held.end ?? 0))) return false;
-    if (replaces) this.chunks = [];
-    const taken = new Set(this.chunks.flatMap(p => p.turnIds ?? []));
-    const fresh = turns.map((turn, at) => ({ turn, at })).filter(({ turn }) => !taken.has(turn.id));
-    this.pushTurns(fresh, page, replaces ? page.revision : held?.revision);
-    this.evict(direction, anchor);
+    const replaces = direction === 'around' || direction === 'latest' || !this.pages.length;
+    if (!replaces && (page.end < this.start || page.start > this.end)) return false;
+    if (replaces) this.replaceWith([], page);
+    const held = new Set(this.turns().map(turn => turn.id));
+    const fresh = turns.filter(turn => !held.has(turn.id)).map(heldTurn);
+    if (page.start < this.start) {
+      if (fresh.length) this.pages.unshift(pageOf(fresh));
+      this.start -= fresh.length;
+    } else {
+      if (fresh.length) this.pages.push(pageOf(fresh));
+      this.total = page.total;
+      this.headId = page.head_id;
+    }
+    this.evict(direction === 'older' ? 'older' : 'newer', anchor ? [anchor] : []);
     return true;
   }
 
@@ -44,98 +111,102 @@ export class HistoryWindow {
    *  nothing changes (the caller replaces the window). The page's own turns
    *  and revision replace what was held from its start on. */
   renewLatest(turns: WireTurn[], page: TurnWindow): boolean {
-    const held = this.history;
-    if (!held || page.start <= (held.start ?? 0) || page.start > (held.end ?? 0)) return false;
-    const placed = new Map<number, string>();
-    for (const chunk of this.chunks) {
-      const start = chunk.history.start ?? 0;
-      const ids = chunk.turnIds;
-      if (!ids || ids.length !== (chunk.history.end ?? 0) - start) return false;
-      ids.forEach((id, at) => placed.set(start + at, id));
+    if (!this.pages.length || page.start <= this.start || page.start >= this.end) return false;
+    const held = this.turns();
+    const from = page.start - this.start;
+    if (held.slice(from).some((turn, at) => at < turns.length && turn.id !== turns[at].id)) return false;
+    const older: Page[] = [];
+    let left = from;
+    for (const kept of this.pages) {
+      if (left <= 0) break;
+      older.push(left >= kept.turns.length ? kept : pageOf(kept.turns.slice(0, left)));
+      left -= kept.turns.length;
     }
-    let shared = 0;
-    for (let at = 0; at < turns.length; at += 1) {
-      const id = placed.get(page.start + at);
-      if (id === undefined) continue;
-      if (id !== turns[at].id) return false;
-      shared += 1;
-    }
-    if (!shared) return false;
-    const older: Chunk[] = [];
-    for (const chunk of this.chunks) {
-      const start = chunk.history.start ?? 0;
-      const ids = chunk.turnIds!;
-      if (start >= page.start) break;
-      const keep = Math.min(ids.length, page.start - start);
-      if (keep === ids.length) { older.push(chunk); continue; }
-      const kept = new Set(ids.slice(0, keep));
-      if (chunk.messages.some(m => typeof m.turn !== 'string')) return false;
-      const messages = chunk.messages.filter(m => kept.has(m.turn as string));
-      older.push({
-        history: { ...chunk.history, end: start + keep, after: ids[keep - 1] },
-        messages, turnIds: ids.slice(0, keep),
-        bytes: Math.round(chunk.bytes * (messages.length / Math.max(1, chunk.messages.length))),
-      });
-    }
-    this.chunks = older;
-    this.pushTurns(turns.map((turn, at) => ({ turn, at })), page, page.revision);
+    this.replaceWith([...older, pageOf(turns.map(heldTurn))], { ...page, start: this.start });
     // The newest page was just read: what gives way is the oldest.
     this.evict('newer');
     return true;
   }
 
-  private pushTurns(fresh: { turn: WireTurn; at: number }[], page: TurnWindow, revision: number | undefined): void {
-    if (!fresh.length) return;
-    const start = page.start + fresh[0].at, end = page.start + fresh[fresh.length - 1].at + 1;
-    const history: HistoryPage = {
-      ...page, start, end, revision,
-      before: start > 0 ? fresh[0].turn.id : null,
-      after: end < page.total ? fresh[fresh.length - 1].turn.id : null,
-    };
-    const rows = fresh.flatMap(({ turn }) => turn.rows);
-    this.chunks.push({
-      history, messages: fresh.flatMap(({ turn }) => turn.rows.map(row => ({ id: row.id, turn: turn.id }))),
-      turnIds: fresh.map(({ turn }) => turn.id),
-      bytes: new TextEncoder().encode(JSON.stringify(rows)).length,
-    });
+  private replaceWith(pages: Page[], page: TurnWindow): void {
+    this.pages = pages;
+    this.start = page.start;
+    this.total = page.total;
+    this.headId = page.head_id;
+    this.revision = page.revision;
   }
 
   holdsTurn(turnId: string): boolean {
-    return this.chunks.some((chunk) => chunk.turnIds?.includes(turnId));
+    return this.find(turnId) !== undefined;
   }
 
-  /** New rows drawn inside held turns, placed in the window after their row. */
+  /** A turn this window has placed: one it holds, or one it let go that is
+   *  still drawn. Any other turn an update names is new to it. */
+  knowsTurn(turnId: string): boolean {
+    return this.outlived.has(turnId) || this.holdsTurn(turnId);
+  }
+
+  /** New rows drawn inside held turns, placed in their turn after their row. */
   noteRows(added: { turnId: string; afterRowId: string | null; rowId: string }[]): void {
     for (const { turnId, afterRowId, rowId } of added) {
-      const chunk = this.chunks.find((p) => afterRowId !== null && p.messages.some((m) => m.id === afterRowId)) ?? this.chunks.at(-1);
-      if (!chunk) continue;
-      const after = afterRowId === null ? -1 : chunk.messages.findIndex((m) => m.id === afterRowId);
-      chunk.messages.splice(after >= 0 ? after + 1 : chunk.messages.length, 0, { id: rowId, turn: turnId });
+      const turn = this.find(turnId)?.turn;
+      if (!turn && this.outlived.has(turnId)) this.outlived.add(rowId);
+      if (!turn || turn.rows.has(rowId)) continue;
+      const rows = [...turn.rows];
+      const after = rows.findIndex(([id]) => id === afterRowId);
+      rows.splice(after >= 0 ? after + 1 : rows.length, 0, [rowId, 0]);
+      turn.rows = new Map(rows);
     }
   }
 
   /** New turns past the newest held, from numbered updates. */
   noteTurns(turns: WireTurn[], turnsPastWindow = 0): void {
-    const last = this.chunks.at(-1);
-    if (!last) return;
-    for (const turn of turns) {
-      last.turnIds = [...(last.turnIds ?? []), turn.id];
-      last.messages = [...last.messages, ...turn.rows.map((row) => ({ id: row.id, turn: turn.id }))];
-      last.bytes += new TextEncoder().encode(JSON.stringify(turn.rows)).length;
+    if (!this.pages.length) return;
+    for (const turn of turns.map(heldTurn)) {
+      const last = this.pages.at(-1)!;
+      if (last.turns.length >= HISTORY_PAGE_TURNS || last.bytes >= HISTORY_PAGE_BYTES) this.pages.push(pageOf([turn]));
+      else {
+        last.turns.push(turn);
+        last.bytes += turnBytes(turn);
+      }
     }
-    const added = turns.length + turnsPastWindow;
-    if (added) last.history = { ...last.history, end: (last.history.end ?? 0) + turns.length, total: (last.history.total ?? 0) + added };
+    this.total += turns.length + turnsPastWindow;
   }
 
-  private evict(direction: HistoryDirection, anchor?: string): void {
-    this.chunks.sort((a,b) => (a.history.start ?? 0) - (b.history.start ?? 0));
-    while (this.chunks.length > 1 && (this.pageCount > HISTORY_WINDOW_PAGES || this.bytes > HISTORY_WINDOW_BYTES)) {
-      const front = direction === 'newer';
-      const index = front ? 0 : this.chunks.length - 1;
-      const containsAnchor = (p: Chunk) => !!anchor && p.messages.some(m => m.id === anchor);
-      if (containsAnchor(this.chunks[index])) {
-        this.chunks.splice(front ? this.chunks.length - 1 : 0, 1);
-      } else this.chunks.splice(index, 1);
+  /** What an update weighs, for the turns held before it: a row sent whole
+   *  weighs what it was sent at, and one given a part grows by the part
+   *  until it is sent whole again (a reply's last write). */
+  noteSizes(changes: readonly TranscriptChange[]): void {
+    for (const change of changes) {
+      if (change.kind === 'turn_upsert') for (const row of change.turn.rows) this.weigh(change.turn.id, row.id as string, () => wireBytes(row));
+      else if (change.kind === 'row_upsert') this.weigh(change.turnId, change.row.id, () => wireBytes(change.row));
+      else if (change.kind === 'item_upsert') this.weigh(change.turnId, change.rowId, (bytes) => bytes + wireBytes(change.item));
+    }
+  }
+
+  private weigh(turnId: string, rowId: string | undefined, size: (bytes: number) => number): void {
+    const held = this.find(turnId);
+    const before = rowId === undefined ? undefined : held?.turn.rows.get(rowId);
+    if (!held || rowId === undefined || before === undefined) return;
+    const bytes = size(before);
+    held.turn.rows.set(rowId, bytes);
+    held.page.bytes += bytes - before;
+  }
+
+  /** Drop whole pages until the window fits its limit. The page farthest
+   *  from every reader goes: a reader at the latest loses the oldest turns,
+   *  one reading history loses the newest, and no reader loses the rows in
+   *  view while a page without them is left to drop. With no reader, or one
+   *  in the middle, what was just read stays (`kept`). */
+  evict(kept: 'older' | 'newer', anchors: readonly string[] = []): void {
+    while (this.isOver) {
+      const read = this.pages.flatMap((page, at) =>
+        page.turns.some(turn => anchors.some(id => turn.rows.has(id))) ? [at] : []);
+      const above = read.length ? read[0] : 0;
+      const below = read.length ? this.pages.length - 1 - read[read.length - 1] : 0;
+      const oldest = above === below ? kept === 'newer' : above > below;
+      const gone = oldest ? this.pages.shift()! : this.pages.pop()!;
+      if (oldest) this.start += gone.turns.length;
     }
   }
 }

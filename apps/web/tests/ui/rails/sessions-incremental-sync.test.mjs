@@ -20,6 +20,7 @@ async function loadBundle() {
         "export { useSessionStore } from '@/lib/session-store';",
         "export { runtimeState } from '@/lib/runtime-bridge/state';",
         "export { handleSessionsList, handleSessionUpdated, handleSessionsBatchUpdated, handleSessionsBatchDeleted } from '@/lib/runtime-bridge/session/chat-handlers';",
+        "export { recentConversations } from '@/lib/session-store/conversation-views';",
         "export { cacheSessionList, cachedSessionList, MAX_CACHED_SESSIONS } from '@/lib/mobile/session-list-cache';",
       ].join('\n'),
       resolveDir: web,
@@ -61,6 +62,7 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
     handleSessionsBatchUpdated,
     handleSessionsBatchDeleted,
     cacheSessionList,
+    recentConversations,
     cachedSessionList,
     MAX_CACHED_SESSIONS,
   } = await loadBundle();
@@ -127,7 +129,8 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
   assert.equal(runtimeState.conversations.s1, undefined);
   assert.equal(useSessionStore.getState().archivedCount, 13);
 
-  // 6. Desktop/Web cache filters out archived, strips volatile/heavy fields, and caps at MAX_CACHED_SESSIONS
+  // 6. Desktop/Web cache takes the newest active conversations (recentConversations), strips volatile/heavy
+  // fields, and caps at MAX_CACHED_SESSIONS
   const big = Array.from({ length: MAX_CACHED_SESSIONS + 50 }, (_, i) => ({
     id: `c-${i}`,
     title: `Title ${i}`,
@@ -137,7 +140,8 @@ test('Telegram-style pagination, incremental upsert, batch ops, and cache cap', 
     messages: [{ text: 'huge' }],
     graph: { x: 1 },
   }));
-  cacheSessionList(big);
+  const table = Object.fromEntries(big.map((row) => [row.id, row]));
+  cacheSessionList(() => recentConversations(table));
   await new Promise((r) => setTimeout(r, 1600));
   const cached = cachedSessionList();
   assert.ok(Array.isArray(cached));

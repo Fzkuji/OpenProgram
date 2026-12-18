@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
+import { installLoader } from "../_support/load.mjs";
+installLoader({});
 const { window } = parseHTML('<html><body></body></html>');
 globalThis.window = window;
 globalThis.document = window.document;
@@ -9,6 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createElement: h, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { useChatDrag } = await import('../../components/sidebar/sessions/use-chat-drag.ts');
+const { projectPlaces, standsFor } = await import('../../components/sidebar/sessions/undrawn.ts');
 
 test('a chat row slides with the pointer, the lists make room, and a drop names the project and the neighbours of the place; a cancel and a plain click do nothing', async () => {
   const groups = { a: ['s1', 's2'], b: ['s3'] };
@@ -158,4 +161,56 @@ test('a chat row slides with the pointer, the lists make room, and a drop names 
   await fire('s1', 'pointerdown', 10, 40, { button: 2 }); assert.equal(capture.size, 0);
   await act(async () => root.unmount());
   host.remove();
+});
+
+test('rows the list does not draw are places too: the box standing for them counts as each of them', async () => {
+  const moves = [];
+  let last;
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  function Harness() {
+    last = useChatDrag(true, true, (...drop) => moves.push(drop));
+    return h('div', { id: 'sidebar', className: 'overflow-y-auto' }, h('div', { 'data-project-id': 'a' },
+      h('div', { 'data-project-header': '' }, 'a'), h('div', { id: 's1', ...last.rowProps('s1', 'a') }, 'Chat s1'), h('div', { id: 'box', 'data-undrawn': 'rows' })));
+  }
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(h(Harness)));
+  host.firstElementChild.scrollTop = 0;
+  const at = (element, top, height) => { element.getBoundingClientRect = () => ({ top, bottom: top + height, height, left: 0, right: 200 }); };
+  at(host.firstElementChild, 0, 400);
+  at(host.querySelector('[data-project-header]'), 0, 30);
+  at(host.querySelector('#s1'), 31, 30);
+  at(host.querySelector('#box'), 62, 3 * 31 - 1);
+  standsFor(host.querySelector('#box'), { rows: [{ id: 's2' }, { id: 's3' }, { id: 's4' }] });
+  const row = host.querySelector('#s1');
+  Object.assign(row, { setPointerCapture() {}, hasPointerCapture: () => false, releasePointerCapture() {} });
+  const fire = (type, y) => act(async () => {
+    row.dispatchEvent(Object.assign(new window.Event(type, { bubbles: true, cancelable: true }),
+      { button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: y, detail: 1 }));
+  });
+  await fire('pointerdown', 45);
+  await fire('pointermove', 45 + 2 * 31);
+  assert.deepEqual([last.rowOffset('s2'), last.rowOffset('s3'), last.rowOffset('s4')], [-31, -31, 0]);
+  await fire('pointerup', 45 + 2 * 31);
+  assert.deepEqual(moves, [['s1', 'a', 's3', 's4']]);
+  await act(async () => root.unmount());
+});
+
+test('projects the list does not draw have their places too', () => {
+  const root = document.createElement('div');
+  root.innerHTML = '<div data-project-id="a"><div data-project-header=""></div></div><div data-undrawn="projects"></div><div data-project-id="d"></div>';
+  const [a, box, d] = root.children;
+  const at = (element, top, height) => { element.getBoundingClientRect = () => ({ top, bottom: top + height, height }); };
+  at(a, 0, 30); at(a.firstElementChild, 0, 30); at(box, 31, 30 + 1 + 92); at(d, 155, 30);
+  standsFor(box, { projects: [
+    { id: 'b', height: 30, header: 30, row: 30, rows: [] },
+    { id: 'c', height: 92, header: 30, row: 30, rows: [{ id: 's1' }, { id: 's2' }] },
+  ] });
+  assert.deepEqual(projectPlaces(root), [
+    { id: 'a', top: 0, height: 30, header: 30, rows: [] },
+    { id: 'b', top: 31, height: 30, header: 30, rows: [] },
+    { id: 'c', top: 62, height: 92, header: 30, rows: [{ id: 's1', top: 93, bottom: 123 }, { id: 's2', top: 124, bottom: 154 }] },
+    { id: 'd', top: 155, height: 30, header: 0, rows: [] },
+  ]);
 });

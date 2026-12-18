@@ -54,6 +54,8 @@ import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { DagCanvasTools } from "@/components/chat/dag/dag-tools";
 import { DagKeySheet, PANEL_MOTION, useKeySheetOpen } from "@/components/chat/dag/dag-key-sheet";
 import { PipDockSlot } from "@/components/center-tabs/pip/pip-dock-slot";
+import { hasSessionMenu } from "@/components/chat/pane/view-controls";
+import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { keySheetOpen, setKeySheet } from "@/lib/runtime-bridge/dag/interaction/selection/key-sheet";
 import { capsOf, useKeybindings } from "@/lib/keybindings/use-keybindings";
 
@@ -158,10 +160,12 @@ function DagZoomColumn() {
   const { text } = useTranslation();
   const mapOn = useSyncExternalStore(subscribeMinimap, minimapOn, minimapOn);
   const sheetOpen = useKeySheetOpen();
+  // The view controls above are a button taller with the `…` menu.
+  const sessionMenu = useCenterTabs((s) => hasSessionMenu(s.tabs.find((tab) => tab.id === s.activeId)));
   const bindings = useKeybindings().resolved;
   const caps = (id: string) => capsOf(bindings, id);
   return (
-    <div className="dag-zoom-column">
+    <div className="dag-zoom-column" data-session-menu={sessionMenu ? "" : undefined}>
       <div className="dag-tool-rail" role="toolbar" aria-orientation="vertical"
         aria-label={text("Zoom", "缩放")}>
         <button type="button" className="dag-tool-btn" onClick={() => zoomStep(1)}

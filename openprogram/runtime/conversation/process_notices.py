@@ -280,8 +280,7 @@ async def run_exit_notices(stop: asyncio.Event) -> None:
         from openprogram.host.processes import record_changes
         from openprogram.runtime.conversation.run_control.idle import subscribe_idle
         store = ProcessStore()
-        changes.watch(store.path.parent, PROCESSES_TOPIC,
-                      names={store.path.name, store.path.name + "-wal"})
+        record_changes.watch_records(store)
         return changes, record_changes, subscribe_idle, store
 
     changes, record_changes, subscribe_idle, store = await asyncio.to_thread(_init_store)

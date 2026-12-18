@@ -15,7 +15,8 @@ import { RecordSetupFields, useRecordSetup } from "@/components/chat/recording/r
 import { useTranslation } from "@/lib/i18n";
 import { useApplicationList } from "@/lib/net/application-list";
 import { recordingEnabled } from "@/lib/recording/recording-application";
-import { listenForRecordingResults, recordingAvailable, useRecordingStore } from "@/lib/recording/recording-store";
+import { listenForRecordingResults, useRecordingStore } from "@/lib/recording/recording-store";
+import { useRecordingAvailable } from "@/lib/recording/use-recording-available";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import styles from "./windows.module.css";
@@ -31,7 +32,7 @@ export function RecordingWindow() {
   });
   useEffect(() => { listenForRecordingResults(); }, []);
 
-  const available = recordingAvailable();
+  const available = useRecordingAvailable();
   const enabled = recordingEnabled(builtin);
 
   return <ManagePage>

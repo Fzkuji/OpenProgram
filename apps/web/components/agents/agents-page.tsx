@@ -21,7 +21,7 @@ import { startAgentConversation } from "@/lib/agents/start-conversation";
 import settingsStyles from "../settings/settings-page.module.css";
 import { AgentAvatar, HoverLiveSlot } from "./agent-avatar";
 import { AgentButton } from "./agent-controls";
-import { RailBadge, RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail } from "@/components/ui/secondary-rail";
+import { RailBadge, RailGroupLabel, RailItem, RailSearch, RailSplit, RailToggle, SecondaryRail, showRailContent } from "@/components/ui/secondary-rail";
 import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
 import { AGENT_SETTINGS_FRAME, AgentChips, AgentGrid, agentFrame, MORPH_CONTENT, SETTINGS_FRAME_MOTION, SettingsWidthHandle } from "./agent-overview";
@@ -50,7 +50,7 @@ export function AgentsPage() {
   const queryClient = useQueryClient();
   // One shared list for Agents, the sidebar, and the composer chip; React
   // Query keeps it warm and refreshes on the Worker's `agents` topic.
-  const { data: rawAgents, isPending: agentsPending } = useAgents();
+  const { data: rawAgents } = useAgents();
   const agents = useMemo(() => (rawAgents ?? []).map(normalizeAgent), [rawAgents]);
   const [baseline, setBaseline] = useState<Agent | null>(null);
   const [draft, setDraft] = useState<Agent | null>(null);
@@ -60,8 +60,9 @@ export function AgentsPage() {
   const [quickOpen, setQuickOpen] = useState(false);
   const reduceMotion = useReducedMotion();
   const [search, setSearch] = useState("");
-  // True only until the first list arrives; nothing is drawn in its place.
-  const loading = agentsPending && rawAgents === undefined;
+  // True until a list arrives, also when the read was refused; nothing is
+  // drawn in its place, so "Create your first Agent" means there are none.
+  const loading = rawAgents === undefined;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -295,7 +296,7 @@ export function AgentsPage() {
     if (agent.id === draft?.id) { setQuickOpen(true); return; }
     guard(() => { applyAgent(agent, true); setQuickOpen(true); });
   }
-  function openFull(next: TabId) { setTab(next); setQuickOpen(false); setView("editor"); }
+  function openFull(next: TabId) { setTab(next); setQuickOpen(false); setView("editor"); showRailContent(AGENTS_RAIL); }
   // Wide settings show the Agents as a list beside them; narrow settings
   // leave room for the cards. One toggle switches the two widths.
   function showGrid() { setView("grid"); setQuickOpen(Boolean(draft)); }

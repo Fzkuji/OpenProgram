@@ -268,6 +268,16 @@ class ProcessStore:
                                   (session_id, *ids)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
+    def list_live(self, session_ids):
+        """The records of these conversations whose command is still going, newest first."""
+        ids = tuple(session_ids)
+        with self.connect() as db:
+            rows = db.execute(
+                f"SELECT record FROM processes WHERE session_id IN ({','.join('?' for _ in ids)})"
+                f" AND {self._json_text('status')} IN ('starting','running','stopping')"
+                f" ORDER BY {self._order_col()} DESC", ids).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
     def live_count(self, session_id):
         status_expr = self._json_text("status")
         with self.connect() as db:

@@ -1,7 +1,7 @@
 // Which status an agent's roster row wears and which helpers are listed.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rosterCost, rosterLive, rosterNeedsReader, rosterStatus, rosterTotal } from "../../../lib/execution/agent-roster.ts";
+import { rosterCost, rosterLive, rosterNeedsReader, rosterStatus } from "../../../lib/execution/agent-roster.ts";
 
 const facts = (agent_status, extra = {}) => ({ agent_status, queued: false, usage: null, ...extra });
 
@@ -35,6 +35,4 @@ test("a cost with an unknown price is left out, never guessed", () => {
   assert.equal(rosterCost(facts("idle", { usage: { tokens: 10, cost_usd: "0.020000", tool_calls: 1 } })), 0.02);
   assert.equal(rosterCost(facts("idle", { usage: { tokens: 10, cost_usd: null, tool_calls: 1 } })), null);
   assert.equal(rosterCost(null), null);
-  assert.ok(Math.abs(rosterTotal([0.02, null, 0.05]) - 0.07) < 1e-9);
-  assert.equal(rosterTotal([null, null]), null);
 });

@@ -36,7 +36,7 @@ b.onResolve({filter:/^\.\.\/file-management$/},()=>({path:'size',namespace:'fixt
 b.onResolve({filter:/^@\/lib\/i18n$/},()=>({path:'i18n',namespace:'fixture'}));
 b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='i18n'?
 'export const useTranslation=()=>({text:en=>en,locale:"en"});':
-'export const formatFileBytes=x=>x===0?"0 B":"16.5 KiB"; export const useFolderSize=()=>({value:{bytes:16912,state:"cached",complete:true}});',loader:'js'}));
+'export * from "@/components/files/file-management"; export const peekFolderSize=()=>undefined; export const useFolderSize=()=>({value:{bytes:16912,state:"cached",complete:true}});',loader:'js',resolveDir:process.cwd()+'/apps/web'}));
 }}]}).catch(e=>{console.error(e);process.exit(1)});
 """
     subprocess.run(["node", "-e", script, str(bundle)], cwd=ROOT, check=True)
@@ -44,8 +44,13 @@ b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='i18n'?
         browser = runtime.chromium.launch()
         try:
             page = browser.new_page(timezone_id="UTC")
-            page.set_content('<div id="root"></div>')
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            # A page of an origin, as the app is: its modules read their saved settings as they load.
+            page.route("https://tree.test/", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body='<div id="root"></div>'))
+            page.goto("https://tree.test/")
             page.add_script_tag(path=str(bundle))
+            assert not errors, errors
             panel = page.locator("#panel")
             header = panel.get_by_role("row", name="File columns")
             expect(header.get_by_role("button", name="Name", exact=True)).to_be_visible()
@@ -118,5 +123,6 @@ b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='i18n'?
             synthetic = panel.locator('[data-item-path="parent/"]').locator('[data-item-section="decoration"] > span > span')
             expect(synthetic.nth(1)).to_have_text("")
             expect(synthetic.nth(2)).to_have_text("Folder")
+            assert not errors, errors
         finally:
             browser.close()

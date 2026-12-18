@@ -186,7 +186,7 @@
   transition: transform 160ms cubic-bezier(0.32, 0.72, 0, 1), opacity 160ms;
 }
 .phone-conversation .message[data-phone-pressed] { transform: scale(0.98); }
-.phone-conversation:has(.message[data-phone-pressed]) .message:not([data-phone-pressed]) { opacity: 0.45; }
+.phone-conversation-body[data-phone-pressing] .message:not([data-phone-pressed]) { opacity: 0.45; }
 .phone-message-menu-anchor { position: fixed; left: 50%; bottom: 0; width: 0; height: 0; }
 /* A folded run of steps is one quiet line a thumb can hit, smaller and
    lighter than the reply around it (Paseo's 14pt muted row). */
@@ -272,7 +272,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 /* The composer's phone row (composer/controls/phone-composer-bar.tsx):
    the text spans the box; +, the settings button, the mic and send share
    the row under it. */
-[data-phone-layout] :has(> [data-composer-text]) {
+[data-phone-layout] [data-composer-text-row] {
   padding: 12px 16px 2px !important;
 }
 /* Mic and send share the last place: the mic while there is nothing to
@@ -282,9 +282,8 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   left: auto !important;
   right: var(--composer-action-inset) !important;
 }
-[data-phone-layout]:has([data-composer-send][data-empty]):not([data-voice]) [data-composer-send],
-[data-phone-layout][data-voice] [data-composer-send][data-empty] { display: none !important; }
-[data-phone-layout]:not([data-voice]):not(:has([data-composer-send][data-empty])) [data-composer-mic] { display: none !important; }
+[data-phone-layout] [data-composer-send][data-empty] { display: none !important; }
+[data-phone-layout][data-sendable]:not([data-voice]) [data-composer-mic] { display: none !important; }
 /* While it listens, the level strip takes the row from + to the mic, and
    the settings chips step aside rather than sit under it. */
 [data-phone-layout][data-voice] .phone-composer-settings { visibility: hidden; }
@@ -721,7 +720,7 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
   padding: 0 48px !important;
   min-height: 40px;
 }
-.phone-app .phone-conversation [data-phone-layout] :has(> [data-composer-text]) {
+.phone-app .phone-conversation [data-phone-layout] [data-composer-text-row] {
   min-height: 40px;
   padding: 9px 44px 9px 14px !important;
   box-sizing: border-box;
@@ -841,9 +840,9 @@ html[data-phone-keyboard] .phone-conversation [data-composer-input-area] {
 .phone-app.dark .phone-route-body { --phone-grouped: #000000; --phone-grouped-card: #1c1c1d; }
 .phone-route-body [data-settings-view] a.ui-list-item { color: var(--text-bright) !important; }
 /* The bar's edge in the list's own ground, not the content's. */
-.ios .phone-app .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: var(--phone-grouped, #efeff4); }
-.ios .phone-app.dark .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])),
-.dark .phone-app .page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: #000000; }
+.ios .phone-app .phone-route-page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: var(--phone-grouped, #efeff4); }
+.ios .phone-app.dark .phone-route-page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])),
+.dark .phone-app .phone-route-page:has(> .phone-route-body .phone-settings-profile):not(:has([data-phone-route-content])) { --phone-edge-color: #000000; }
 
 /* iOS's own scroll indicator, as in Telegram: it shows while a finger
    scrolls a list, and never when a page is set to its place. The app's

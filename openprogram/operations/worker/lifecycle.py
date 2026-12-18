@@ -7,7 +7,9 @@ Public functions:
 
     spawn_detached()      — fork a background worker, return immediately
     stop_worker()         — ask the live worker to stop (escalates to a kill)
-    restart_worker()      — stop + spawn_detached
+    prepare_successor()   — start the next worker beside the running one
+    hand_over()           — stop the running worker; its successor takes over
+    restart_worker()      — hand over, or stop + spawn_detached
     print_status()        — human-readable status report
     claim_worker_port()   — the port a starting worker listens on
 
@@ -31,6 +33,7 @@ from openprogram.host._platform.process_ownership import no_window_creation_flag
 
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host.worker import paths
+from openprogram.operations.worker import handover
 from openprogram.host.worker.process import (
     _process_alive,
     current_worker_pid,
@@ -128,6 +131,13 @@ def clear_pid_file() -> None:
         paths.pid_path().unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _clear_files_of_ended_worker() -> None:
+    """Remove what a worker that could not clean up left, unless its successor runs already."""
+    if current_worker_pid() is None:
+        clear_pid_file()
+        clear_port_file()
 
 
 # stop request
@@ -271,6 +281,45 @@ def rotate_worker_log(path: Path | None = None, *, limit_bytes: int = WORKER_LOG
     return True
 
 
+def _launch_detached(log_file: Path, environment: Mapping[str, str] | None):
+    """Start ``worker run`` as a detached child; the process and whether the App's executable wraps it."""
+    # -u: unbuffered, so 'worker status' shows fresh output immediately.
+    # --foreground: re-exec must not loop back through spawn_detached.
+    cmd = _detached_worker_command()
+    # The child has its own copy of the descriptor. The CLI or TUI parent must
+    # not keep one for the rest of an interactive session; doing so leaked one
+    # descriptor on every worker recovery.
+    with open(log_file, "a", buffering=1, encoding="utf-8") as log:
+        log.write(f"\n--- worker starting at {time.ctime()} ---\n")
+        log.flush()
+        if sys.platform == "darwin":
+            # Its own responsible process: macOS then checks the worker's
+            # privacy grants against OpenProgram's desktop App identity, not
+            # against the terminal, editor or agent that ran this command.
+            from openprogram.host._platform import own_responsibility
+            from openprogram.host.system_access.macos_identity import wrap_with_desktop_app_host
+
+            launch_cmd, extra_env = wrap_with_desktop_app_host(cmd, environ=environment)
+            spawn_env = (
+                {**(os.environ if environment is None else environment), **extra_env}
+                if extra_env
+                else environment
+            )
+            proc = own_responsibility.spawn(launch_cmd, output=log.fileno(), cwd=str(Path.home()),
+                                            environment=spawn_env)
+            return proc, launch_cmd != cmd
+        return subprocess.Popen(
+            cmd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            creationflags=no_window_creation_flags(),
+            cwd=Path.home(),
+            env=environment,
+        ), False
+
+
 def spawn_detached(
     *,
     prefer_service: bool = True,
@@ -303,43 +352,9 @@ def spawn_detached(
         return 1
 
     log_file = paths.log_path()
-    # -u: unbuffered, so 'worker status' shows fresh output immediately.
-    # --foreground: re-exec must not loop back through spawn_detached.
-    cmd = _detached_worker_command()
-    wrapped = False
-    log = open(log_file, "a", buffering=1, encoding="utf-8")
-    log.write(f"\n--- worker starting at {time.ctime()} ---\n")
-    log.flush()
     try:
-        if sys.platform == "darwin":
-            # Its own responsible process: macOS then checks the worker's
-            # privacy grants against OpenProgram's desktop App identity, not
-            # against the terminal, editor or agent that ran this command.
-            from openprogram.host._platform import own_responsibility
-            from openprogram.host.system_access.macos_identity import wrap_with_desktop_app_host
-
-            launch_cmd, extra_env = wrap_with_desktop_app_host(cmd, environ=environment)
-            wrapped = launch_cmd != cmd
-            spawn_env = (
-                {**(os.environ if environment is None else environment), **extra_env}
-                if extra_env
-                else environment
-            )
-            proc = own_responsibility.spawn(launch_cmd, output=log.fileno(), cwd=str(Path.home()),
-                                            environment=spawn_env)
-        else:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                creationflags=no_window_creation_flags(),
-                cwd=Path.home(),
-                env=environment,
-            )
+        proc, wrapped = _launch_detached(log_file, environment)
     except Exception as e:  # noqa: BLE001
-        log.close()
         print(f"failed to spawn worker: {type(e).__name__}: {e}")
         return 1
     if on_spawn is not None:
@@ -352,13 +367,8 @@ def spawn_detached(
             from openprogram.host._platform.processes import kill_process_tree
 
             kill_process_tree(proc.pid)
-            log.close()
             print(f"failed to record spawned worker: {type(e).__name__}: {e}")
             return 1
-    # Popen duplicated/inherited the descriptor for the child.  The CLI or TUI
-    # parent must not retain its own copy for the rest of an interactive
-    # session; doing so leaked one descriptor on every worker recovery.
-    log.close()
 
     def _matches_spawned(worker_pid: Optional[int]) -> bool:
         if worker_pid is None:
@@ -396,6 +406,12 @@ def spawn_detached(
     return 0
 
 
+#: A successor that has not finished importing by now is not going to.
+SUCCESSOR_READY_SECONDS = 120.0
+#: From the old worker's end to the successor holding the lock it waits for.
+TAKE_OVER_SECONDS = 10.0
+
+
 def _starting_worker_pid(timeout: float = 30.0) -> Optional[int]:
     """The PID of a worker that holds the lock but has not named itself yet.
 
@@ -425,6 +441,8 @@ def _starting_worker_pid(timeout: float = 30.0) -> Optional[int]:
 
 def stop_worker(*, prefer_service: bool = True) -> int:
     """Stop the service-owned or detached worker, escalating when required."""
+    # First, so that a successor waiting for this worker's lock does not take it.
+    handover.withdraw()
     if prefer_service:
         from openprogram.operations.worker import services
 
@@ -438,13 +456,16 @@ def stop_worker(*, prefer_service: bool = True) -> int:
     if pid is None:
         print("openprogram: not running.")
         return 0
+    return _stop_process(pid)
+
+
+def _stop_process(pid: int) -> int:
     print(f"Stopping openprogram (PID {pid})...")
     try:
         request_stop(pid)
     except ProcessLookupError:
         print("Process already gone.")
-        clear_pid_file()
-        clear_port_file()
+        _clear_files_of_ended_worker()
         return 0
     except PermissionError:
         print(f"Can't signal PID {pid} — owned by another user.")
@@ -471,8 +492,7 @@ def _await_stop(pid: int) -> int:
     from openprogram.host._platform.processes import kill_process_tree
     if not kill_process_tree(pid):
         if not _process_alive(pid):
-            clear_pid_file()
-            clear_port_file()
+            _clear_files_of_ended_worker()
             print("Stopped.")
             return 0
         print(f"Could not terminate PID {pid}; process is still running.")
@@ -481,8 +501,7 @@ def _await_stop(pid: int) -> int:
     deadline = time.time() + 3.0
     while time.time() < deadline:
         if not _process_alive(pid):
-            clear_pid_file()
-            clear_port_file()
+            _clear_files_of_ended_worker()
             print("Stopped.")
             return 0
         time.sleep(0.1)
@@ -490,8 +509,90 @@ def _await_stop(pid: int) -> int:
     return 1
 
 
+def prepare_successor(*, prefer_service: bool = True, environment: Mapping[str, str] | None = None) -> bool:
+    """Start the next worker beside the running one; True once it only waits for its turn.
+
+    The running worker goes on serving throughout, also when this fails:
+    then nothing is left waiting, and the caller stops the one and starts the
+    other. False when no worker runs, when a service manager runs it that
+    cannot run two, and when the next version ends or does not get ready.
+    """
+    predecessor = current_worker_pid()
+    if predecessor is None:
+        return False
+    ready = False
+    try:
+        ready = _start_successor(predecessor, prefer_service, environment)
+    except Exception:  # noqa: BLE001 - replacing the worker the other way is what is left.
+        _log.warning("the next worker could not be started beside this one", exc_info=True)
+    finally:
+        if not ready:
+            handover.withdraw()
+    return ready
+
+
+def _start_successor(predecessor: int, prefer_service: bool, environment: Mapping[str, str] | None) -> bool:
+    from openprogram.operations.worker import services
+
+    started = services.start_successor(predecessor) if prefer_service else None
+    if started not in (None, 0):
+        return False
+    process = None
+    if started is None:
+        handover.request(predecessor)
+        process, _wrapped = _launch_detached(paths.log_path(), environment)
+    seen = time.monotonic()
+    deadline = seen + SUCCESSOR_READY_SECONDS
+    while (now := time.monotonic()) < deadline:
+        if handover.ready_successor() is not None:
+            return True
+        if now - seen >= 1.0:
+            if not (services.successor_running() if process is None else process.poll() is None):
+                break
+            seen = now
+        time.sleep(0.1)
+    # A service's job is unloaded by the stop that follows.
+    if process is not None and process.poll() is None:
+        from openprogram.host._platform.processes import kill_process_tree
+
+        kill_process_tree(process.pid)
+    return False
+
+
+def hand_over(*, prefer_service: bool = True) -> bool:
+    """Stop the running worker for the successor :func:`prepare_successor` left waiting.
+
+    Returns whether the successor is now the worker. If not, nothing waits
+    any more and the caller stops what is left and starts the worker.
+    """
+    asked, successor = handover.current(), handover.ready_successor()
+    if asked is None or successor is None:
+        handover.withdraw()
+        return False
+    if asked.job and prefer_service:
+        from openprogram.operations.worker import services
+
+        services.stop_predecessor(asked.job)
+    if current_worker_pid() == asked.predecessor:
+        _stop_process(asked.predecessor)
+    deadline = time.monotonic() + TAKE_OVER_SECONDS
+    while time.monotonic() < deadline and _process_alive(successor):
+        if current_worker_pid() == successor:
+            print(f"openprogram replaced (PID {successor}). Logs: {paths.log_path()}")
+            return True
+        time.sleep(0.02)
+    handover.withdraw()
+    return False
+
+
 def restart_worker(*, prefer_service: bool = True) -> int:
-    """Refresh a managed service or restart the ordinary detached worker."""
+    """Replace the worker with one started from the current installation.
+
+    The next worker prepares while this one serves. Where that cannot be, a
+    managed service is refreshed or the detached worker stopped and started.
+    """
+    if prepare_successor(prefer_service=prefer_service) and hand_over(prefer_service=prefer_service):
+        return 0
     if prefer_service:
         from openprogram.operations.worker import services
 

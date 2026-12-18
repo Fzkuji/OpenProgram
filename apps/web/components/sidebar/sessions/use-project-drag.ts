@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HTMLAttributes } from "react";
+import { projectPlaces } from "./undrawn";
 
 type Drop = { id: string; side: "before" | "after" };
 type Slot = { id: string; top: number; height: number; center: number };
@@ -14,6 +15,9 @@ export function useProjectDrag(
   enabled: boolean,
   onMove: (source: string, target: string, side: Drop["side"]) => void,
 ) {
+  // A header keeps the handlers it was first given: they read these.
+  const latest = useRef({ enabled, onMove });
+  useLayoutEffect(() => { latest.current = { enabled, onMove }; });
   const current = useRef<Drag | null>(null);
   const suppressClick = useRef<string | null>(null);
   const frame = useRef<number | null>(null);
@@ -83,17 +87,14 @@ export function useProjectDrag(
       style: { touchAction: "none" },
       onDragStart: event => event.preventDefault(),
       onPointerDown: event => {
-        if (!enabled || current.current || !event.isPrimary || event.button !== 0 || (event.target as Element).closest("button")) return;
+        if (!latest.current.enabled || current.current || !event.isPrimary || event.button !== 0 || (event.target as Element).closest("button")) return;
         suppressClick.current = null;
         const element = event.currentTarget;
         const sidebar = element.closest<HTMLElement>("#sidebar");
         const scroller = element.closest<HTMLElement>(".overflow-y-auto");
         if (!sidebar || !scroller) return;
-        const slots = Array.from(sidebar.querySelectorAll<HTMLElement>("[data-project-id]")).map(group => {
-          const bounds = group.getBoundingClientRect();
-          const header = group.querySelector<HTMLElement>("[aria-keyshortcuts]")!.getBoundingClientRect();
-          return { id: group.dataset.projectId!, top: bounds.top, height: bounds.height, center: header.top + header.height / 2 };
-        });
+        const slots = projectPlaces(sidebar).map(({ id: project, top, height, header }) =>
+          ({ id: project, top, height, center: top + header / 2 }));
         current.current = { id, element, pointerId: event.pointerId, scroller, scrollTop: scroller.scrollTop, slots,
           startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false };
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -117,7 +118,7 @@ export function useProjectDrag(
         drag.x = event.clientX; drag.y = event.clientY;
         const target = drag.active ? dropAt(drag) : null;
         finish();
-        if (target) onMove(drag.id, target.id, target.side);
+        if (target) latest.current.onMove(drag.id, target.id, target.side);
       },
       onPointerCancel: event => { if (current.current?.pointerId === event.pointerId) finish(); },
       onLostPointerCapture: event => { if (current.current?.pointerId === event.pointerId) finish(); },

@@ -38,7 +38,7 @@ b.onResolve({filter:/^@\/lib\/i18n$/},()=>({path:'i18n',namespace:'translation'}
 b.onLoad({filter:/.*/,namespace:'translation'},()=>({contents:'export const useTranslation=()=>({text:en=>en,locale:"en"});',loader:'js'}));
 b.onResolve({filter:/^\.\.\/file-management$/},()=>({path:'size',namespace:'fixture'}));
 b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
-'export const formatFileBytes=x=>({16912:"16.5 KiB",0:"0 B",1024:"1.0 KiB"}[x]); export const useFolderSize=()=>({value:{bytes:1024,state:"cached",complete:true}});',loader:'js'}));
+'export * from "@/components/files/file-management"; export const peekFolderSize=()=>undefined; export const useFolderSize=()=>({value:{bytes:1024,state:"cached",complete:true}});',loader:'js',resolveDir:process.cwd()+'/apps/web'}));
 }}]}).catch(e=>{console.error(e);process.exit(1)});
 """
     subprocess.run(["node", "-e", script, str(bundle)], cwd=ROOT, check=True)
@@ -46,8 +46,13 @@ b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
         browser = runtime.chromium.launch()
         try:
             page = browser.new_page()
-            page.set_content('<div id="root"></div>')
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            # A page of an origin, as the app is: its modules read their saved settings as they load.
+            page.route("https://tree.test/", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body='<div id="root"></div>'))
+            page.goto("https://tree.test/")
             page.add_script_tag(path=str(bundle))
+            assert not errors, errors
             panel = page.locator("#panel")
             tree = page.locator("file-tree-container")
             for font_size in (13, 16):
@@ -78,5 +83,6 @@ b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
                         assert geometry["textScrollWidth"] <= geometry["textWidth"] + 1, geometry
             # The fixture still uses the shared virtual tree after repeated resize/selection.
             expect(tree.get_by_role("treeitem")).to_have_count(5)
+            assert not errors, errors
         finally:
             browser.close()

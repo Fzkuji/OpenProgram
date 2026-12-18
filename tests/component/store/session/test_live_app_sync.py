@@ -1,9 +1,11 @@
 """Other apps' conversations follow them as they are written: what was added, and what each is doing."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -606,7 +608,7 @@ def test_antigravity_syncs_when_transcript_grows_without_advancing_mtime(tmp_pat
     ], "a")
     os.utime(app.transcript, pinned)
 
-    assert follower.hot_changed() is True
+    assert follower.hot_changed() == {str(app.transcript)}
     changed, _ = follower.wake()
     assert changed is True
     assert _reply(store, sid)["content"] == "fresh answer"
@@ -704,3 +706,204 @@ def test_windows_msix_claude_desktop_sessions_are_discovered_and_synced(tmp_path
     assert changed is True
     [row] = store.list_sessions(limit=5)
     assert row["title"] == "Win MSIX"
+
+
+def _two(tmp_path, store):
+    """Two conversations in the Claude app, followed: (the app, the second's transcript, the follower)."""
+    app = _App(tmp_path)
+    _write(app.transcript, _turn(0, None))
+    other = app.transcript.with_name("cli-2.jsonl")
+    _write(other, [{**record, "sessionId": "cli-2"} for record in _turn(0, None)])
+    meta = app.claude_app / "claude-code-sessions" / "acct" / "org" / "local_cli-2.json"
+    meta.write_text(json.dumps({"cliSessionId": "cli-2", "cwd": "/work/repo", "title": "Other",
+                                "model": "claude-test", "lastActivityAt": 1000}))
+    follower = Follower(claude_homes=[app.claude_home], claude_app=app.claude_app, dsh_home=tmp_path / "dsh",
+                        codex_home=tmp_path / "codex", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
+                        store=store, ledger_root=tmp_path / "ledger")
+    follower.wake(everything=True)
+    assert len(follower.sessions_changed) == 2
+    return app, other, follower
+
+
+def test_a_changed_file_reads_its_own_conversation_and_lists_nothing(tmp_path, store, monkeypatch) -> None:
+    app, other, follower = _two(tmp_path, store)
+    follower._rests.clear()
+    looked, listed = [], []
+    due = follower._due
+    monkeypatch.setattr(follower, "_due", lambda key, *rest: looked.append(key) or due(key, *rest))
+    monkeypatch.setattr(follower, "_list", lambda agent: listed.append(agent))
+    _write(other, [{**record, "sessionId": "cli-2"} for record in _turn(1, "a0")], "a")
+    changed, _ = follower.wake(paths=follower.told([str(other)]))
+    assert changed is True
+    assert looked == [("claude-code", "cli-2")] and listed == []
+    [session_id] = follower.sessions_changed
+    assert _reply(store, session_id)["content"] == "answer 1"
+
+
+def test_files_that_hold_no_conversation_wake_nothing(tmp_path, store) -> None:
+    _app, other, follower = _two(tmp_path, store)
+    codex = tmp_path / "codex"
+    # SQLite writes the ``-shm`` file again each time the loop reads Codex's own database.
+    assert follower.told([str(codex / "state_5.sqlite-shm"), str(codex / "log" / "codex-tui.log"),
+                          str(other.parent / "cli-2" / "subagents" / "agent-1.jsonl")]) == set()
+
+
+def test_a_conversation_read_lately_rests_unless_its_turn_ends(tmp_path, store) -> None:
+    app, _other, follower = _two(tmp_path, store)
+    key = ("claude-code", "cli-1")
+    path = [str(app.transcript)]
+    question = _record("u1", "a0", "user", "question 1", 2)
+    app.status("busy")
+    _write(app.transcript, [question], "a")
+    follower.wake(paths=[*path, str(app.claude_home / "sessions" / f"{os.getpid()}.json")])
+    assert key in follower._open
+    follower._rests[key] = time.monotonic() + 60
+    _write(app.transcript, [_record("a1", "u1", "assistant", [{"type": "text", "text": "so far"}], 3, stop=None)], "a")
+    assert follower.wake(paths=path)[0] is False
+    assert follower.next_due() == follower._rests[key]
+    app.status("idle")
+    _write(app.transcript, [_record("a2", "a1", "assistant", [{"type": "text", "text": "done"}], 4)], "a")
+    assert follower.wake(paths=[*path, str(app.claude_home / "sessions" / f"{os.getpid()}.json")])[0] is True
+    assert key not in follower._open and follower.next_due() is None
+    [session_id] = follower.sessions_changed
+    assert "done" in _reply(store, session_id)["content"]
+
+
+def test_only_a_conversation_dear_to_read_twice_in_a_row_rests(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import live
+
+    _app, _other, follower = _two(tmp_path, store)
+    key = ("claude-code", "cli-1")
+    item, clock = follower._items["claude-code"]["cli-1"], [0.0]
+    monkeypatch.setattr(live.time, "thread_time", lambda: clock[0])
+    cost = [0.0]
+
+    def sync(**_kw):
+        clock[0] += cost[0]
+        return []
+
+    monkeypatch.setattr(live.app_sync, "sync", sync)
+    rests = []
+    for cost[0] in (0.0, 0.5, 0.01, 0.5, 0.5):
+        follower._sync({key: item}, {})
+        rests.append(round(follower._rests[key] - time.monotonic(), 1))
+    assert rests == [0.0, 0.0, 0.1, 0.1, 5.0] and live.REST == 10
+
+
+def test_a_new_conversation_is_listed_and_one_the_app_leaves_out_only_once(tmp_path, store, monkeypatch) -> None:
+    app, _other, follower = _two(tmp_path, store)
+    for agent in follower._listed_at:
+        follower._listed_at[agent] = (float("-inf"), 0.0)
+    made = app.transcript.with_name("cli-3.jsonl")
+    _write(made, [{**record, "sessionId": "cli-3", "entrypoint": "cli"} for record in _turn(0, None)])
+    assert follower.wake(paths=[str(made)])[0] is True
+    assert len(follower.sessions_changed) == 1
+
+    for agent in follower._listed_at:
+        follower._listed_at[agent] = (float("-inf"), 0.0)
+    listed = []
+    listing = follower._list
+    monkeypatch.setattr(follower, "_list", lambda agent: listed.append(agent) or listing(agent))
+    run = app.transcript.with_name("sdk-1.jsonl")
+    _write(run, [{**record, "sessionId": "sdk-1", "entrypoint": "sdk-py"} for record in _turn(0, None)])
+    follower.wake(paths=[str(run)])
+    _write(run, _turn(1, "a0"), "a")
+    follower.wake(paths=[str(run)])
+    assert listed == ["claude-code"]
+
+
+def test_the_loop_names_what_changed_and_stops_at_once(tmp_path, store) -> None:
+    from openprogram.state.store.session.external_import import live
+
+    app, other, follower = _two(tmp_path, store)
+    follower._rests.clear()
+    told: list[set[str]] = []
+
+    async def follow() -> float:
+        stop = asyncio.Event()
+        loop = asyncio.create_task(live.run(stop, told.append, follower=follower))
+        await asyncio.sleep(1.5)
+        told.clear()
+        _write(other, [{**record, "sessionId": "cli-2"} for record in _turn(1, "a0")], "a")
+        deadline = time.monotonic() + 10
+        while not told and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        began = time.monotonic()
+        stop.set()
+        await asyncio.wait_for(loop, 5)
+        return time.monotonic() - began
+
+    took = asyncio.run(follow())
+    entries = {entry["source_id"]: entry["session_id"] for entry in _entries(tmp_path / "ledger")}
+    assert told == [{entries["cli-2"]}]
+    assert took < 1.0
+
+
+def _entries(ledger_root: Path) -> list[dict]:
+    from openprogram.state.store.session.external_import.ledger import known
+
+    return [{"source_id": key.split(":", 1)[1], **entry} for key, entry in known(ledger_root).items()]
+
+
+def test_a_long_turn_writes_only_the_calls_that_are_new(tmp_path, store, monkeypatch) -> None:
+    app, _other, follower = _two(tmp_path, store)
+
+    def call(index, parent):
+        return [_record(f"c{index}", parent, "assistant", [{"type": "tool_use", "id": f"t{index}", "name": "Bash",
+                                                            "input": {"command": f"ls {index}"}}], 4 + index * 2, stop="tool_use"),
+                _record(f"r{index}", f"c{index}", "user", [{"type": "tool_result", "tool_use_id": f"t{index}",
+                                                             "content": f"out {index}"}], 5 + index * 2)]
+
+    _write(app.transcript, [_record("u1", "a0", "user", "question 1", 3), *call(0, "u1"), *call(1, "r0")], "a")
+    follower._rests.clear()
+    follower.wake(paths=[str(app.transcript)])
+    touched = []
+    update = store.update_node
+    monkeypatch.setattr(store, "update_node", lambda sid, node, **fields: touched.append(node) or update(sid, node, **fields))
+    _write(app.transcript, call(2, "r1"), "a")
+    follower._rests.clear()
+    follower.wake(paths=[str(app.transcript)])
+    [session_id] = follower.sessions_changed
+    outputs = {m.get("content") for m in store.get_messages(session_id)}
+    assert not [node for node in touched if "t0" in node or "t1" in node], touched
+    assert {"out 0", "out 1", "out 2"} <= {n.output for n in store.read_index(session_id, lambda i: list(i.nodes_by_id.values()))}, outputs
+
+
+def test_a_running_replys_json_is_made_of_what_stands_and_what_is_new() -> None:
+    from openprogram.state.store.session.external_import import writer
+
+    def tool(index, result):
+        call = {"tool": "bash", "tool_call_id": f"t{index}", "input": '{"command": "ls"}', "result": result, "is_error": False}
+        return {"type": "tool", **call}, {"id": f"t{index}", **call}
+
+    def whole(blocks, calls):
+        return json.dumps({"tool_calls": calls, "blocks": blocks}, ensure_ascii=False, default=str)
+
+    text = {"type": "text", "text": "看一下 \"files\""}
+    (b0, c0), (b1, c1), (b1_done, c1_done), (b2, c2) = tool(0, "a"), tool(1, None), tool(1, "b"), tool(2, None)
+    reply = None
+    for blocks, calls in (([], []), ([text, b0, b1], [c0, c1]), ([text, b0, b1_done, text, b2], [c0, c1_done, c2]), ([b2], [c2])):
+        reply = writer._reply(reply, blocks, calls)
+        assert reply.extra == whole(blocks, calls)
+
+
+def test_a_grown_turn_is_searched_for_secrets_only_where_it_grew(tmp_path, monkeypatch) -> None:
+    from openprogram.state.store.session.external_import import sanitize
+
+    secret = "ghp_" + "a1B2" * 9
+    path = tmp_path / "cli-1.jsonl"
+    live = LiveTranscripts()
+    _write(path, _turn(0, None) + [_record("u1", "a0", "user", "question 1", 2), _record(
+        "a1", "u1", "assistant", [{"type": "text", "text": f"the first answer holds {secret}"}], 3, stop="tool_use")])
+    searched = []
+    search = sanitize._without_secrets
+    monkeypatch.setattr(sanitize, "_without_secrets", lambda text: searched.append(text) or search(text))
+    first = sanitize.remove_secrets(live.read(path), start=1)
+    assert first.turns[1].reply_text() == "the first answer holds [secret removed]"
+    searched.clear()
+    _write(path, [_record("a2", "a1", "assistant", [{"type": "text", "text": f"more: {secret}"}], 4)], "a")
+    second = sanitize.remove_secrets(live.read(path), start=1)
+    assert second.turns[1].reply_text() == "the first answer holds [secret removed]\n\nmore: [secret removed]"
+    assert [text for text in searched if "answer holds" in text] == []
+    # What is followed stays as it was read.
+    assert secret in live.read(path).turns[1].reply_text()

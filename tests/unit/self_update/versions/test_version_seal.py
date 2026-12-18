@@ -1,6 +1,7 @@
 """Sealing a version and detecting changes to it."""
 import json
 import os
+import time
 import zipfile
 
 import pytest
@@ -103,3 +104,44 @@ def test_a_tab_in_a_path_is_refused(layout):
     (staging / "desktop" / "a\tb").write_text("")
     with pytest.raises(store.SealError):
         list(store.iter_files(staging))
+
+
+def _starts(layout, count):
+    """What the launcher writes before it starts a version."""
+    layout.boot.mkdir(parents=True, exist_ok=True)
+    with open(layout.attempts("v1"), "a", encoding="ascii") as stream:
+        stream.write(f"{int(time.time())}\n" * count)
+
+
+def test_a_worker_that_runs_is_no_abnormal_end(tmp_path):
+    layout = make_layout(tmp_path / "runtime")
+    _starts(layout, 1)
+    store.forget_last_attempt(layout, "v1")
+    store.serving_begins(layout, "v1")
+    assert store.recent_attempts(layout, "v1") == 0
+    store.clear_attempts(layout, "v1")
+    store.serving_begins(layout, "v1")
+    assert store.recent_attempts(layout, "v1") == 0, "the one before it ended cleanly"
+
+
+def test_a_worker_that_ended_abnormally_counts_at_the_next_start(tmp_path):
+    layout = make_layout(tmp_path / "runtime")
+    for ended in range(3):
+        store.serving_begins(layout, "v1")
+        assert store.recent_attempts(layout, "v1") == ended
+
+
+def test_the_computer_going_off_is_not_the_versions_doing(tmp_path, monkeypatch):
+    from openprogram.host._platform import processes
+
+    layout = make_layout(tmp_path / "runtime")
+    store.serving_begins(layout, "v1")
+    monkeypatch.setattr(processes, "computer_started_at", lambda: time.time() + 5)
+    store.serving_begins(layout, "v1")
+    assert store.recent_attempts(layout, "v1") == 0
+
+
+def test_the_computers_start_lies_before_this_process(monkeypatch):
+    from openprogram.host._platform.processes import computer_started_at
+
+    assert 0 < computer_started_at() < time.time()

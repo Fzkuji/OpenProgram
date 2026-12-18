@@ -31,21 +31,13 @@ import { selectRow, selectViewRows, useMessageIds, useSessionStore } from "@/lib
 import { HISTORY_PROTOCOL, holdsHistoryWindow, useSessionHistory } from "@/lib/chat/history/session-history";
 import { COMPOSER_RESERVE_SHRINK_EVENT, COMPOSER_TUCK_SHIFT_EVENT, composerSliding, visibleComposerHeight } from "@/lib/chat/history/chat-scroll";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
-import {
-  RECYCLE_MIN_ROWS,
-  collectAlwaysLive,
-  decideLiveRows,
-  heightsFor,
-  type WindowNode,
-} from "@/lib/chat/history/message-window";
 import { TranscriptReadStatus, useTranscriptReadSettled } from "../messages/list/transcript-read-status";
 import { Composer } from "../composer";
 import { SessionScopeProvider } from "@/lib/session-store/session-scope";
 import { useTranslation } from "@/lib/i18n";
 
 import { useChatAreaStick } from "../messages/list/use-chat-area-stick";
-import { useMessageViewport } from "../messages/list/use-message-viewport";
-import { useTranscriptOpening } from "../messages/list/use-transcript-opening";
+import { useRowWindow } from "../messages/list/use-row-window";
 import { useHistoryWindow } from "../messages/list/use-history-window";
 import { DecisionOutputs } from "../messages/runtime/decision-output";
 import { SystemAccessWaits } from "../messages/runtime/system-access-waits";
@@ -175,7 +167,6 @@ export const PeerSessionPane = memo(function PeerSessionPane({
   const chatKey = scrollKey;
   // The pane draws its conversation as the main chat would, bot view included.
   const botView = useBotView(sessionId);
-  const heldRows = selectViewRows(sessionId)(useSessionStore.getState());
   const timeSig = useSessionStore((s) =>
     botView && sessionId ? timeBreakSignature(ids, selectViewRows(sessionId)(s)) : "",
   );
@@ -190,25 +181,8 @@ export const PeerSessionPane = memo(function PeerSessionPane({
   const placedDecisions = usePlacedDecisions(sessionId, ids);
   const [railTarget, setRailTarget] = useState<string | null>(null);
   const [findTarget, setFindTarget] = useState<string | null>(null);
-  const alwaysLive = collectAlwaysLive(ids, (id) => heldRows[id], [railTarget, findTarget]);
-  const { view, notifyMeasured } = useMessageViewport(chatKey, ids.length, true, areaRef);
-  const windowNodes: WindowNode[] = ids.map((id) => ({ kind: "row", id }));
-  const windowOpts = chatKey
-    ? {
-        nodes: windowNodes,
-        heights: heightsFor(chatKey),
-        scrollTop: view.top,
-        viewH: view.h,
-        overscan: view.overscan,
-        always: alwaysLive,
-        listLen: ids.length,
-        recycleMin: RECYCLE_MIN_ROWS,
-      }
-    : null;
-  // Opens as the main chat does: the latest screen first, the rows above
-  // over the next frames.
-  const tailRows = useTranscriptOpening(chatKey, windowOpts);
-  const liveSet = windowOpts ? decideLiveRows({ ...windowOpts, tailRows }) : null;
+  const targets = useMemo(() => [railTarget, findTarget], [railTarget, findTarget]);
+  const { liveRows, notifyMeasured } = useRowWindow({ viewKey: sessionId, chatKey, ids, paintRows: true, targets, areaRef });
 
   // `flex: 1` (not just height) — the .center-split-* wrapper is a flex row
   // with no explicit height, so the pane fills its slot by flexing.
@@ -336,7 +310,8 @@ export const PeerSessionPane = memo(function PeerSessionPane({
                 viewKey={sessionId}
                 ids={ids}
                 chatKey={chatKey}
-                liveRows={liveSet}
+                liveRows={liveRows}
+                areaRef={areaRef}
                 onMeasured={notifyMeasured}
               />
             </BotViewContext.Provider>

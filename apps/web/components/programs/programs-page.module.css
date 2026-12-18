@@ -64,14 +64,6 @@
   font-size: var(--fs-sm);
 }
 
-.spin {
-  animation: programs-spin 900ms linear infinite;
-}
-
-@keyframes programs-spin {
-  to { transform: rotate(360deg); }
-}
-
 .breadcrumb {
   margin-bottom: 14px;
   overflow: hidden;
@@ -439,8 +431,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .caretButton svg,
-  .spin {
+  .caretButton svg {
     animation-duration: .01ms;
     transition-duration: .01ms;
   }

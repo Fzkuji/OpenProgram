@@ -564,7 +564,8 @@ window.reloadSession=()=>loadSessionData(asWire(capture(450)));
             page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
             page.evaluate('window.reloadSession()')
             page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
-            assert page.locator('.row').count() == 50
+            # The page is shorter than what is held; the older turns of the same branch stay.
+            assert page.locator('.row').count() == 100
             page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))")
             offset=page.evaluate("document.querySelector('[data-msg-id=\"m-480\"]').getBoundingClientRect().top-document.getElementById('chatArea').getBoundingClientRect().top")
             assert abs(offset)<3, f'reloaded history must preserve m-480 anchor, offset={offset}'

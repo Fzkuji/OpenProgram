@@ -85,7 +85,7 @@ export function ChatInputRow({
   const [vimMode, setVimMode] = useState<VimMode>("insert");
   return (
     <>
-      <div key="top-half" className={styles.inputTopRow}>
+      <div key="top-half" className={styles.inputTopRow} data-composer-text-row>
         <div className={styles.inputField} data-composer-text>
           {input.length === 0 && (suggestion ? (
             <span className={`${styles.chatPlaceholder} ${styles.chatSuggestion}`} aria-hidden="true">

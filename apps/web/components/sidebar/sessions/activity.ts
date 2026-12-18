@@ -9,7 +9,10 @@
  * not yet seen. Archived conversations never do.
  */
 
+import type { ConvSummary } from "@/lib/session-store/types";
+import type { ViewContent, ViewSpec } from "@/lib/session-store/conversation-views";
 import { activityTs, dateFormat, type LegacyConv } from "./helpers";
+import { LIST_FIELDS } from "./sections";
 
 /** The marker states that put a conversation in Activity. */
 export type ActivityState = "needs_input" | "working" | "failed" | "unread";
@@ -27,15 +30,10 @@ export function activityState(conv: LegacyConv, running: boolean): ActivityState
   return null;
 }
 
-export interface ActivityItem {
-  conv: LegacyConv;
-  state: ActivityState;
-}
-
 export interface ActivitySection {
   key: string;
   label: string;
-  items: ActivityItem[];
+  rows: readonly ConvSummary[];
 }
 
 function dayStart(ts: number): number {
@@ -43,50 +41,37 @@ function dayStart(ts: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-/** Activity's rows, grouped by the calendar day of their last activity. */
+/** Activity as a live view: its conversations by the calendar day of their
+ *  last activity, newest first. */
+export function activityView(isRunning: (id: string) => boolean): ViewSpec {
+  const days = ACTIVITY_DAYS * 86400;
+  return {
+    fields: LIST_FIELDS,
+    groupOf: (row) => {
+      const at = activityTs(row);
+      if (at < Date.now() / 1000 - days || !activityState(row as LegacyConv, isRunning(row.id))) return null;
+      return String(dayStart(at));
+    },
+    compare: (a, b) => activityTs(b) - activityTs(a),
+    until: (row) => activityTs(row) + days,
+  };
+}
+
+/** Activity's days, the newest first, with the label each has `today`. */
 export function activitySections(
-  conversations: readonly LegacyConv[],
-  o: {
-    nowTs: number;
-    locale: string;
-    isRunning: (id: string) => boolean;
-    labels: { today: string; yesterday: string };
-  },
+  list: ViewContent,
+  o: { today: number; locale: string; labels: { today: string; yesterday: string } },
 ): ActivitySection[] {
-  const cutoff = o.nowTs - ACTIVITY_DAYS * 86400;
-  const items: ActivityItem[] = [];
-  for (const conv of conversations) {
-    if (activityTs(conv) < cutoff) continue;
-    const state = activityState(conv, o.isRunning(conv.id));
-    if (state) items.push({ conv, state });
-  }
-  items.sort((a, b) => activityTs(b.conv) - activityTs(a.conv));
-  const today = dayStart(o.nowTs);
+  const today = dayStart(o.today);
   const dayFormat = dateFormat(o.locale, { month: "short", day: "numeric" });
-  const sections = new Map<string, ActivitySection>();
-  for (const item of items) {
-    const ts = activityTs(item.conv) || o.nowTs;
-    const day = dayStart(ts);
-    const ago = Math.round((today - day) / 86_400_000);
-    const key = `day-${day}`;
-    if (!sections.has(key)) {
-      const label = ago <= 0 ? o.labels.today : ago === 1 ? o.labels.yesterday : dayFormat.format(new Date(day));
-      sections.set(key, { key, label, items: [] });
-    }
-    sections.get(key)!.items.push(item);
-  }
-  return [...sections.values()];
-}
-
-/** Whether any conversation waits for the user: the bell's amber dot. */
-export function anyNeedsInput(conversations: Readonly<Record<string, LegacyConv>>): boolean {
-  for (const conv of Object.values(conversations)) {
-    if (!conv.archived && conv.status === "needs_input") return true;
-  }
-  return false;
-}
-
-/** The unread conversations "Mark all as read" clears. */
-export function unreadIds(conversations: readonly LegacyConv[]): string[] {
-  return conversations.filter((conv) => conv.unread && !conv.archived).map((conv) => conv.id);
+  return [...list.groups.values()]
+    .sort((a, b) => Number(b.key) - Number(a.key))
+    .map(({ key, rows }) => {
+      const ago = Math.round((today - Number(key)) / 86_400_000);
+      return {
+        key: `day-${key}`,
+        label: ago <= 0 ? o.labels.today : ago === 1 ? o.labels.yesterday : dayFormat.format(new Date(Number(key))),
+        rows,
+      };
+    });
 }

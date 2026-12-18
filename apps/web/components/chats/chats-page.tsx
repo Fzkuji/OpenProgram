@@ -34,6 +34,7 @@ import { formatRelativeTime } from "@/lib/format-utils/format";
 import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { requestMoreSessions } from "@/lib/runtime-bridge/session/chat-handlers";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
@@ -124,7 +125,7 @@ export function ChatsPage({
   // Same store the sidebar Recents list reads — one pipeline, no second
   // WebSocket. Adds / renames / deletes / archive flags land here the
   // moment the runtime-bridge processes `sessions_list`.
-  const conversations = useSessionStore((s) => s.conversations);
+  const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
   const loadingMoreSessions = useSessionStore((s) => s.loadingMoreSessions);
   const wsOpen = useSessionStore((s) => s.wsStatus === "open");
@@ -282,7 +283,7 @@ export function ChatsPage({
   const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     const byId = new Map<string, ConvSummary>();
-    for (const c of Object.values(conversations) as ConvSummary[]) {
+    for (const c of conversations) {
       if (include && !include(c)) continue;
       if (
         !q ||
@@ -330,7 +331,7 @@ export function ChatsPage({
   // there is more than OpenProgram.
   const sources = useMemo(() => {
     const found = new Set<string>();
-    for (const c of Object.values(conversations) as ConvSummary[]) found.add(sourceOf(c));
+    for (const c of conversations) found.add(sourceOf(c));
     found.delete(OPENPROGRAM_HARNESS);
     return [...found].sort();
   }, [conversations]);

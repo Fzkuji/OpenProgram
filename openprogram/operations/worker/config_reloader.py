@@ -38,7 +38,12 @@ def _diff_keys(old: dict[str, Any], new: dict[str, Any], prefix: str = "") -> li
 
 
 class ConfigReloader:
-    """Computes live configuration diffs and fans updates out to registered runtime hooks."""
+    """Computes live configuration diffs and fans updates out to registered runtime hooks.
+
+    ``reload`` reads the configuration and calls every hook. ``check`` is for
+    the watcher, which looks every few seconds: while the file is the one
+    every hook has taken, a look is one ``stat``.
+    """
 
     def __init__(self, *, reader: Callable[[], dict[str, Any]] | None = None) -> None:
         self._reader = reader
@@ -46,12 +51,16 @@ class ConfigReloader:
         self._reload_lock = threading.Lock()
         self._last_config: dict[str, Any] = {}
         self._hooks: dict[str, ReloadHook] = {}
+        self._hooks_registered = 0
+        #: The file every hook has taken without an error, and how many had registered by then.
+        self._taken: tuple[tuple, int] | None = None
         self._watcher_stop = threading.Event()
         self._watcher_thread: threading.Thread | None = None
 
     def register_hook(self, name: str, fn: ReloadHook) -> None:
         with self._lock:
             self._hooks[str(name)] = fn
+            self._hooks_registered += 1
 
     def unregister_hook(self, name: str) -> bool:
         with self._lock:
@@ -62,7 +71,7 @@ class ConfigReloader:
             return bool(self._watcher_thread is not None and self._watcher_thread.is_alive())
 
     def start_watcher(self, *, interval_s: float = 5.0) -> threading.Thread:
-        """Start idempotent daemon polling thread that triggers ``reload()`` on interval."""
+        """Start idempotent daemon polling thread that triggers ``check()`` on interval."""
         poll_interval = max(0.02, float(interval_s))
         with self._lock:
             if self._watcher_thread is not None and self._watcher_thread.is_alive():
@@ -72,7 +81,7 @@ class ConfigReloader:
             def _loop() -> None:
                 while not self._watcher_stop.wait(poll_interval):
                     try:
-                        self.reload()
+                        self.check()
                     except Exception:  # noqa: BLE001
                         _log.debug("config reloader watcher tick failed", exc_info=True)
 
@@ -94,8 +103,25 @@ class ConfigReloader:
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=max(0.05, float(timeout_s)))
 
+    def check(self) -> ReloadReport | None:
+        """Reload if the file changed, a hook is new, or the last reload left an error; else ``None``."""
+        taken = self._taken
+        if taken is not None and taken == (self._file(), self._hooks_registered):
+            return None
+        return self.reload()
+
+    def _file(self) -> tuple | None:
+        """The identity of the file, or ``None`` when it does not tell whether the configuration changed."""
+        if self._reader is not None:
+            return None
+        from openprogram.state.user.config import config_identity
+
+        return config_identity()
+
     def reload(self, *, override_config: dict[str, Any] | None = None) -> ReloadReport:
         with self._reload_lock:
+            # Looked at before it is read: a write in between shows at the next look.
+            file = self._file() if override_config is None else None
             if override_config is not None:
                 new_cfg = copy.deepcopy(override_config)
             elif self._reader is not None:
@@ -103,11 +129,13 @@ class ConfigReloader:
             else:
                 from openprogram.state.user.config import read_config
 
-                new_cfg = copy.deepcopy(dict(read_config() or {}))
+                new_cfg = read_config()
             with self._lock:
-                changed = tuple(_diff_keys(self._last_config, new_cfg))
-                prev_snapshot = copy.deepcopy(self._last_config)
+                # Neither is ever changed: a hook gets a copy of its own.
+                prev_snapshot = self._last_config
                 hooks = list(self._hooks.items())
+                registered = self._hooks_registered
+            changed = tuple(_diff_keys(prev_snapshot, new_cfg))
             applied: list[str] = []
             errors: list[str] = []
             failed_sections: set[str] = set()
@@ -123,7 +151,7 @@ class ConfigReloader:
                 with self._lock:
                     self._last_config = new_cfg
             elif len(applied) > 0:
-                updated_cfg = copy.deepcopy(new_cfg)
+                updated_cfg = dict(new_cfg)
                 if "spend_circuit_breaker" in failed_sections:
                     if "spend" in prev_snapshot:
                         updated_cfg["spend"] = prev_snapshot["spend"]
@@ -136,6 +164,7 @@ class ConfigReloader:
                         updated_cfg.pop("rate_limit", None)
                 with self._lock:
                     self._last_config = updated_cfg
+            self._taken = (file, registered) if file is not None and not errors else None
             return ReloadReport(
                 reloaded_at=time.time(),
                 changed_keys=changed,

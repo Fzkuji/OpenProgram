@@ -1,6 +1,6 @@
 "use client";
 
-import { LoaderCircle, FileText } from "lucide-react";
+import { FileText } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { useEffect, useRef, useState, lazy, Suspense } from "react";
@@ -9,6 +9,7 @@ import { createBoundOfficeEditor, IncompleteReadError, OFFICE_EDITOR_DISABLED, o
 import styles from "./document-window.module.css";
 import officeStyles from "./office-surface.module.css";
 import { buttonVariants } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 const OfficeFallbackPreview = lazy(() => import("../preview/office-fallback-preview").then((module) => ({ default: module.OfficeFallbackPreview })));
@@ -159,7 +160,7 @@ export function OfficeSurface({ controller, bytes, path, readOnly, mode }: {
       {/* The install the user asked for shows its progress; opening a
           document says nothing while it opens. */}
       {/* The span turns, not the svg: an SVG element turns on the main thread. */}
-      <span className={officeStyles.officeSpinner} aria-hidden="true"><LoaderCircle size={24} strokeWidth={1.5} /></span>
+      <Spinner className="size-6 [&>svg]:stroke-[1.5]" />
       <span className={officeStyles.officeLoadingTitle}>{text("Downloading and installing Office support…", "正在下载并安装 Office 支持…")}{installProgress == null ? "" : ` ${Math.round(installProgress * 100)}%`}</span>
       <span className={officeStyles.officeLoadingDetail}>{path.split("/").pop()}</span>
     </div>}

@@ -350,14 +350,22 @@ def test_a_refresh_wanted_while_the_process_starts_waits(monkeypatch):
 
     monkeypatch.setattr(models_dev, "_refresh_cache", lambda: fetched.append(1))
 
+    # A Worker's start is when it took the profile over: its process may be older.
+    monkeypatch.setattr("openprogram.host.worker.lock._claimed_at", time.time())
+    monkeypatch.setattr(models_dev, "_process_started", time.time() - 3600)
+    monkeypatch.setattr(models_dev, "_exiting", Exiting(True))
+    models_dev._refresh_after_start()
+    assert fetched == [] and 15 < waited.pop() <= 20
+    monkeypatch.setattr("openprogram.host.worker.lock._claimed_at", None)
+
     # Long after the start: at once.
-    monkeypatch.setattr(models_dev, "_process_started", time.monotonic() - 3600)
+    monkeypatch.setattr(models_dev, "_process_started", time.time() - 3600)
     monkeypatch.setattr(models_dev, "_exiting", Exiting(False))
     models_dev._refresh_after_start()
     assert (fetched, waited) == ([1], [])
 
     # While starting: after the quiet time.
-    monkeypatch.setattr(models_dev, "_process_started", time.monotonic())
+    monkeypatch.setattr(models_dev, "_process_started", time.time())
     models_dev._refresh_after_start()
     assert len(fetched) == 2 and 0 < waited[0] <= models_dev._QUIET_START_SECONDS
 

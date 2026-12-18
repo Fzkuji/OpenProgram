@@ -46,6 +46,7 @@ import { desktopBridge } from "@/lib/desktop/desktop-bridge";
 import { useTranslation } from "@/lib/i18n";
 import { navigate } from "@/lib/nav/navigate";
 import { useSessionStore, type AgenticFunction } from "@/lib/session-store";
+import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useFunctions } from "@/lib/abilities/functions-store";
 import { openFunctionForm } from "@/lib/abilities/functions-actions";
 import { setPendingRunFunction } from "@/lib/execution/use-pending-run-function";
@@ -174,7 +175,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   }>({ query: "", loading: false, results: [] });
   const commandRef = useRef<HTMLDivElement>(null);
 
-  const conversations = useSessionStore((s) => s.conversations);
+  const conversations = useSessionStore((s) => conversationRows(s.conversations));
   const runningTasks = useSessionStore((s) => s.runningTasks);
   const appActive = useAppActivity((s) => s.bySession);
   const functions = useFunctions((s) => s.functions);
@@ -270,7 +271,7 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
 
   const enrichedConversations = useMemo(
     () =>
-      Object.values(conversations).map((conv) => {
+      conversations.map((conv) => {
         const owner = projectOwners.get(conv.id);
         return {
           ...conv,

@@ -221,6 +221,11 @@ def restart_if_installed() -> int | None:
     return start_if_installed()
 
 
+def start_successor(_predecessor: int) -> int | None:
+    """A task runs one instance, so an installed service restarts through Task Scheduler."""
+    return 1 if _script_path().is_file() else None
+
+
 def install() -> int:
     try:
         launcher = _build_script()
@@ -312,6 +317,7 @@ __all__ = [
     "TASK_NAME",
     "install",
     "restart_if_installed",
+    "start_successor",
     "start_if_installed",
     "status",
     "stop_if_installed",

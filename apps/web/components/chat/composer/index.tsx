@@ -99,9 +99,8 @@ import { MicButton, VoiceStrip } from "./voice/voice-controls";
 import styles from "./composer.module.css";
 import { RecordDialog } from "../recording/record-dialog";
 import { RecordingTile } from "../recording/recording-card";
-import {
-  composerKey, listenForRecordingResults, recordingAvailable, useRecordingStore,
-} from "@/lib/recording/recording-store";
+import { composerKey, listenForRecordingResults, useRecordingStore } from "@/lib/recording/recording-store";
+import { useRecordingAvailable } from "@/lib/recording/use-recording-available";
 import { recordingEnabled } from "@/lib/recording/recording-application";
 import { refreshApplications, useApplicationList } from "@/lib/net/application-list";
 import { buttonVariants } from "@/components/ui/button";
@@ -344,11 +343,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const recordingActive = useRecordingStore((s) => Boolean(s.active));
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
   const openRecordDialog = useCallback(() => setRecordDialogOpen(true), []);
-  const [canRecord, setCanRecord] = useState(false);
-  useEffect(() => {
-    setCanRecord(recordingAvailable());
-    listenForRecordingResults();
-  }, []);
+  const canRecord = useRecordingAvailable();
+  useEffect(() => { listenForRecordingResults(); }, []);
   // The recorder is the built-in application workflow_recording: the item
   // shows only while it is enabled, and a recording left waiting when it
   // is switched off goes with it.
@@ -565,7 +561,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     if (fnFormActive || pendingQuickPrompt.owner !== draftOwner) return;
     if (input !== pendingQuickPrompt.text) return;
     handledQuickPromptSeq.current = pendingQuickPrompt.seq;
-    setPendingQuickPrompt(null);
     if (draftOwner && !input.trimStart().startsWith("/")) forgetRefill(draftOwner);
     void submitDraft("steer");
   }, [pendingQuickPrompt, fnFormActive, draftOwner, input, submitDraft]);
@@ -635,8 +630,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     handleFnFormClose,
   });
 
-  // The send button is Enter: during a run it adds the message to the
-  // current turn; ⌘/Ctrl+Enter is the keyboard path that queues instead.
+  // Send does what Enter does. While a run goes on the button is Stop and
+  // Enter alone adds to the turn; ⌘/Ctrl+Enter queues instead.
   const onSendButtonClick = fnFormActive ? submitFnForm : () => void submit("steer");
 
   // In chat mode: disabled when textarea is empty OR when a paste
@@ -800,6 +795,9 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         data-tuckable={tuck.enabled ? "" : undefined}
         data-voice={voice.state !== "idle" ? voice.state : undefined}
         data-phone-layout={touchPhone && !fnFormActive ? "" : undefined}
+        // Something to send or to stop: on the phone the button for it has
+        // the mic's place (styles/base/phone-app.css).
+        data-sendable={showStop || !sendDisabled ? "" : undefined}
       >
         {pendingRecording ? (
           <RecordingTile
@@ -890,7 +888,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           }))} ${styles.actionBtn} ${showStop ? "" : styles.sendBtn}`}
           onClick={showStop ? stop : onSendButtonClick}
           data-composer-send=""
-          // Nothing to send and nothing to stop: the phone shows the mic in its place.
           data-empty={!showStop && sendDisabled ? "" : undefined}
           disabled={isCancelling || (!showStop && sendDisabled)}
           data-fn-missing={

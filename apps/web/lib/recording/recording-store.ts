@@ -39,12 +39,6 @@ export function composerKey(bound: string | null): string {
   return bound ?? "focused";
 }
 
-/** Recording needs the desktop shell's bar, which exists on macOS only. */
-export function recordingAvailable(): boolean {
-  const bridge = desktopBridge();
-  return !!bridge?.recording && bridge.platform === "darwin";
-}
-
 /** The worker's answer to starting a recording. */
 interface RecordingStartReply {
   id?: unknown;

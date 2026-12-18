@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectGroups, moveProject } from "../../lib/projects/project-groups.ts";
+import { inProject, orderProjects, projectGroups, projectOwners, moveProject } from "../../lib/projects/project-groups.ts";
 const projects = [
  { id: "d", name: "Default", path: "", is_default: true },
  { id: "a", name: "A", path: "", is_default: false, session_ids: ["a1"] },
@@ -25,7 +25,8 @@ test("activity ordering and pins follow new chats without changing membership", 
  assert.deepEqual(keys([...timed,{id:"new",updated_at:30}],{sort:"recency"}),["d","b","a"]);
  assert.deepEqual(keys(timed,{sort:"oldest"}),["d","a","b"]);
  assert.deepEqual(keys(timed,{sort:"recency",pinned:["d"]}),["d","b","a"]);
- assert.deepEqual(keys([timed[0],timed[2]],{sort:"recency",activityItems:[...timed,{id:"new",updated_at:30}]}),["d","a"]);
+ const latest = {a:10,b:20,d:30};
+ assert.deepEqual(orderProjects(projects,{sort:"recency",latest:id=>latest[id]}).map(p=>p.id),["d","b","a"]);
 });
 
 test("manual ordering includes empty projects when computing drag positions", () => {
@@ -34,13 +35,15 @@ test("manual ordering includes empty projects when computing drag positions", ()
  assert.deepEqual(moveProject(full,"d","b","after"),["a","b","d"]);
 });
 
-test('hidden projects retain ownership and renamed projects filter by ID',async()=>{
-  const {filterProjectItems}=await import('../../lib/projects/project-groups.ts');
+test('hidden projects retain ownership and renamed projects filter by ID',()=>{
   const projects=[{id:'home',name:'Home',path:'/home',is_default:true},{id:'p',name:'Renamed',path:'/p',is_default:false,hidden:true,session_ids:['a']}];
   const items=[{id:'a',project:'Old name'},{id:'other'}];
   assert.deepEqual(projectGroups(projects,items).map(p=>[p.key,p.items.map(i=>i.id)]),[['home',['other']]]);
-  assert.deepEqual(filterProjectItems(projects,items,'p'),[items[0]]);
-  assert.deepEqual(filterProjectItems(projects,items,'home'),[items[1]]);
+  const owners=projectOwners(projects);
+  const only=selection=>items.filter(inProject(projects,owners,selection));
+  assert.deepEqual(only('p'),[items[0]]);
+  assert.deepEqual(only('home'),[items[1]]);
+  assert.deepEqual(only('Old name'),[items[0]],'a name no project has any more is compared with the rows\'');
 });
 
 

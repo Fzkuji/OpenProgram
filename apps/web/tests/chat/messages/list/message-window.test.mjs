@@ -15,9 +15,10 @@ import {
   heightsFor,
   hostPaintsRows,
   noteChatWidth,
-  offsetOf,
+  placeAt,
   rowsToFill,
   setRowHeight,
+  topOfPlace,
 } from "../../../../lib/chat/history/message-window.ts";
 
 function nodes(n) {
@@ -44,21 +45,35 @@ test("short lists stay fully mounted", () => {
   assert.ok(10 < RECYCLE_MIN_ROWS);
 });
 
-test("unmeasured rows stay mounted even when offscreen", () => {
+test("what is drawn follows the view, not the number of rows or whether they were measured", () => {
+  const drawn = (n, heights) => decideLiveRows({
+    nodes: nodes(n), heights, scrollTop: 100_000, viewH: 800, always: new Set(), listLen: n,
+  }).size;
   clearHeights();
-  const n = RECYCLE_MIN_ROWS;
-  const heights = fill("miss", 3, 100);
+  const unmeasured = drawn(1_000, new Map());
+  assert.equal(drawn(10_000, new Map()), unmeasured);
+  // The view counts them as short ones (48 px), the overscan as average ones.
+  assert.ok(unmeasured <= Math.ceil(800 / 48) + 2 * (1600 / 200 + 2), `${unmeasured} rows`);
+  const measured = new Map(nodes(10_000).map((node) => [node.id, 100]));
+  assert.equal(drawn(10_000, measured), drawn(2_000, measured));
+});
+
+test("rows not measured yet fill the view even when they turn out short", () => {
+  for (const scrollTop of [Infinity, 4_000]) {
+    const live = decideLiveRows({
+      nodes: nodes(60), heights: new Map(), scrollTop, viewH: 480, overscan: 0, always: new Set(), listLen: 60, lead: 0,
+    });
+    assert.ok(live.size * 48 >= 480, `${live.size} rows of 48 px at ${scrollTop}`);
+  }
+});
+
+test("a reader deep inside one tall row gets that row and its neighbours", () => {
+  const heights = new Map(nodes(60).map((node) => [node.id, 100]));
+  heights.set("m20", 50_000);
   const live = decideLiveRows({
-    nodes: nodes(n),
-    heights,
-    scrollTop: 0,
-    viewH: 200,
-    always: new Set(),
-    listLen: n,
-    overscan: 50,
+    nodes: nodes(60), heights, scrollTop: 2_000 + 25_000, viewH: 800, always: new Set(), listLen: 60, lead: 0,
   });
-  assert.ok(live);
-  for (let i = 3; i < n; i++) assert.ok(live.has(`m${i}`), `m${i} unmeasured`);
+  assert.deepEqual([...live], ["m20"]);
 });
 
 test("measured offscreen rows recycle; last and rail target stay live", () => {
@@ -148,26 +163,22 @@ test("a view scrolled up mid-opening paints the rows it shows", () => {
     lead: 0,
     tailRows: 2,
   });
-  assert.deepEqual([...live].sort(), ["m10", "m11", "m58", "m59"].sort());
+  // The last rows are far below it: they wait like any other off screen.
+  assert.deepEqual([...live].sort(), ["m10", "m11"]);
 });
 
-test("a row's offset is the sum of the measured rows above it", () => {
-  clearHeights();
-  const list = [
-    { kind: "row", id: "c0" },
-    { kind: "row", id: "card" },
-    { kind: "row", id: "tail" },
-  ];
-  const heights = new Map([
-    ["c0", 40],
-    ["card", 80],
-    ["tail", 120],
-  ]);
-  assert.equal(offsetOf(list, heights, "card", 0), 40);
-  assert.equal(offsetOf(list, heights, "tail", 0), 120);
-  assert.equal(offsetOf(list, heights, "missing", 0), null);
-  const incomplete = new Map([["card", 80]]);
-  assert.equal(offsetOf(list, incomplete, "tail", 0), null);
+test("a place holds while turns join or leave at either end", () => {
+  const list = nodes(50);
+  const heights = new Map(list.map((node, at) => [node.id, 100 + at]));
+  const place = placeAt(list, heights, 1_234);
+  assert.equal(topOfPlace(list, heights, place), 1_234);
+  // The oldest rows go: the same row, as far into it, stands higher up.
+  const gone = 100 + 101 + 102;
+  assert.equal(topOfPlace(list.slice(3), heights, place), 1_234 - gone);
+  assert.equal(topOfPlace([...list, { kind: "row", id: "new" }], heights, place), 1_234);
+  assert.equal(topOfPlace([{ kind: "row", id: "older" }, ...list], heights, place), 1_234 + 200, "an unmeasured row stands at the estimate");
+  assert.equal(topOfPlace(list.slice(40), heights, place), undefined, "its row is gone");
+  assert.equal(topOfPlace(list, heights, null), Infinity, "the end is the end at any length");
 });
 
 test("height cache does not leak across chats", () => {

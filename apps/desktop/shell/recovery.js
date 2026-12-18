@@ -129,7 +129,7 @@ async function stopWorker(root, platform = process.platform, {
 /** Forget the failures that would send the chosen version straight back. */
 function clearFailures(root, id) {
   fs.rmSync(store.failedMarker(root, id), { force: true });
-  fs.rmSync(path.join(root, "boot", `${id}.attempts`), { force: true });
+  for (const record of ["attempts", "serving"]) fs.rmSync(path.join(root, "boot", `${id}.${record}`), { force: true });
 }
 
 /** Point `current` at a retained version the way a person choosing one means it. */

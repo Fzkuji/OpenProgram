@@ -18,9 +18,8 @@ import { MENU_ITEM_STATES, MENU_PANEL, itemCls } from "@/components/ui/menu/menu
 import { useTranslation } from "@/lib/i18n";
 import { useShortcutCaps } from "@/lib/keybindings/use-keybindings";
 import { useSessionStore } from "@/lib/session-store";
+import { conversationTotals } from "@/lib/session-store/conversation-views";
 import { toggleActivityView, useRecentsView } from "@/lib/prefs/recents-view";
-import { anyNeedsInput } from "./activity";
-import type { LegacyConv } from "./helpers";
 
 // The Recents header action button's box, shared across search, Activity bell and filter.
 export const HEADER_ACTION_BUTTON =
@@ -37,7 +36,7 @@ const surface =
 export function ActivityBell() {
   const { text } = useTranslation();
   const on = useRecentsView().activity;
-  const waiting = useSessionStore((s) => anyNeedsInput(s.conversations as Record<string, LegacyConv>));
+  const waiting = useSessionStore((s) => conversationTotals(s.conversations).needsInput > 0);
   const label = text("Activity", "动态");
   const iconRef = useRef<AnimatedNavIconHandle>(null);
   const activityKeys = useShortcutCaps("app.toggleActivity");

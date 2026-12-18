@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.runtime.execution.projections import activity_runs
+from openprogram.runtime.execution.conversation_runs import is_own_run
+from openprogram.runtime.execution.projections import activity_runs, branch_lines
 from openprogram.runtime.execution.projections.activity_runs import (
     ChartReads,
-    ExecutionReads,
     RunExecution,
     list_runs,
     list_task_runs,
@@ -26,8 +26,8 @@ BRIEF = "Read the two product pages and report the cheapest tier."
 
 
 @pytest.fixture(autouse=True)
-def clear_chain_cache():
-    activity_runs._chains.clear()
+def clear_kept_lines():
+    branch_lines._lines.clear()
     activity_runs._chart_steps.clear()
 
 
@@ -51,6 +51,38 @@ def attempt(execution_id, generation, *, leased, activated=None, ended=None, out
         status=SimpleNamespace(value="ended" if ended else "active"), leased_at=leased, activated_at=activated,
         ended_at=ended, outcome=outcome, failure_text=failure_text,
     )
+
+
+class ExecutionReads:
+    """``RunReads`` over a list: what the run tables would answer."""
+
+    def __init__(self, links=(), attempts_of=lambda _key: [], event_sequence_of=lambda _key: None,
+                 checkpoints_of=lambda _key: {}):
+        self.links = {link.record.execution_id: link for link in links}
+        self.attempts_of, self.event_sequence_of, self.checkpoints_of = attempts_of, event_sequence_of, checkpoints_of
+
+    def _own(self):
+        return [link for key, link in self.links.items() if is_own_run({
+            "execution_id": key, "parent_execution_id": link.record.parent_execution_id,
+            "source_checkpoint_id": link.record.source_checkpoint_id})]
+
+    def execution(self, execution_id):
+        return self.links.get(execution_id)
+
+    def answered_by(self, message_id):
+        return max((link for link in self.links.values() if link.assistant_message_id == message_id),
+                   key=lambda link: link.record.created_at, default=None)
+
+    def without_message(self):
+        return sorted(((link.record.created_at, link.record.execution_id) for link in self._own()
+                       if not link.user_message_id and not link.assistant_message_id), reverse=True)
+
+    def asked_for_by(self, message_id):
+        return [(link.record.execution_id, link.assistant_message_id) for link in self._own()
+                if link.user_message_id == message_id]
+
+    def anchored_since(self, _mark):
+        return None, None
 
 
 def monitor():
@@ -173,13 +205,13 @@ def rows_by_id(index=None, reads=None, **kwargs):
 
 
 def events_of(run_id, kinds=None):
-    body = run_events(monitor(), run_id, monitor_reads(), jobs=jobs())
+    body = run_events(monitor(), run_id, monitor_reads(), jobs_of=lambda _link: jobs())
     assert body is not None
     return [event for event in body["events"] if kinds is None or event["kind"] in kinds]
 
 
 def test_the_chart_gets_every_runs_steps_in_short_form():
-    page = list_runs(monitor(), SESSION, monitor_reads(), chart=ChartReads(jobs()))
+    page = list_runs(monitor(), SESSION, monitor_reads(), chart=ChartReads(lambda _link: jobs()))
     row = next(item for item in page["runs"] if item["id"] == "a_ran")
     assert all(event["kind"] != "asked" for event in row["steps"])
     guide = next(event for event in row["steps"] if event.get("node_id") == "s_guide")
@@ -194,7 +226,7 @@ def test_the_chart_gets_every_runs_steps_in_short_form():
 def test_a_call_made_for_a_task_says_which_and_the_rest_say_nothing():
     guide, failed = events_of("a_ran", {"step"})
     assert guide["task"] == "T1" and "task" not in failed
-    page = list_runs(monitor(), SESSION, monitor_reads(), chart=ChartReads(jobs()))
+    page = list_runs(monitor(), SESSION, monitor_reads(), chart=ChartReads(lambda _link: jobs()))
     steps = next(item for item in page["runs"] if item["id"] == "a_ran")["steps"]
     assert [event.get("task") for event in steps if event["kind"] == "step"] == ["T1", None]
 
@@ -220,7 +252,7 @@ def test_lists_message_runs_and_execution_runs_newest_first():
 
 
 def test_older_message_only_branch_needs_no_execution_rows():
-    empty = ExecutionReads((), lambda _: [], lambda _: None)
+    empty = ExecutionReads()
     index = monitor()
     index.take_meta({**index.meta, "head_id": "a_ran"})
     page = list_runs(index, SESSION, empty)
@@ -319,7 +351,7 @@ def test_a_step_is_the_call_as_the_model_made_it_and_read_it():
         # Run by the code of a third call, which is a step of its own.
         Call(id="s_inside", role="code", name="report", created_at=T0 + 3, caller="a", input={"topic": "c"},
              output="a secret", metadata={"within_tool_call_id": "c3"}))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     steps = [event for event in run_events(index, "a", reads)["events"] if event["kind"] == "step"]
 
     assert [(step["node_id"], step["name"], step["input"], step["result"]) for step in steps] == [
@@ -338,8 +370,8 @@ def _live_sub_agent_run(caller, *extra_nodes):
         *extra_nodes)
     job = Job(id="j_live", parent_session_id=SESSION, prompt="Work.", agent_id="butler", context_mode="clean",
               caller_msg_id=caller, label="live", status=JobStatus.RUNNING, created_at=T0 + 2, started_at=T0 + 3)
-    reads = ExecutionReads([], lambda _key: [], lambda _key: None)
-    return run_events(index, "a", reads, jobs=[job])["events"]
+    reads = ExecutionReads()
+    return run_events(index, "a", reads, jobs_of=lambda _link: [job])["events"]
 
 
 def test_a_running_sub_agent_already_has_its_conversation():
@@ -452,27 +484,11 @@ def test_paging_counts_everything_and_serves_only_the_page():
     assert [row["id"] for row in second["runs"]] == ["a_replaced", "a_retried", "a_ran"]
 
 
-def test_an_unchanged_branch_is_not_walked_again(monkeypatch):
-    calls = []
-    real = activity_runs._walk
-    monkeypatch.setattr(activity_runs, "_walk", lambda *args: calls.append(args) or real(*args))
+def test_kept_lines_are_bounded():
     index = monitor()
-    reads = monitor_reads()
-    list_runs(index, SESSION, reads)
-    list_runs(index, SESSION, reads, offset=5)
-    assert len(calls) == 1
-    add(index, Call(id="a_waiting", role="llm", created_at=T0 + 7 * HOUR, predecessor="u_waiting", output="ok"))
-    index.take_meta({**index.meta, "head_id": "a_waiting"})
-    list_runs(index, SESSION, reads)
-    assert len(calls) == 2
-
-
-def test_chain_cache_is_bounded():
-    index = monitor()
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
-    for number in range(activity_runs.CHAIN_CACHE_ENTRIES + 5):
-        list_runs(index, f"session-{number}", reads)
-    assert len(activity_runs._chains) == activity_runs.CHAIN_CACHE_ENTRIES
+    for number in range(branch_lines.LINES_KEPT + 5):
+        list_runs(index, f"session-{number}", ExecutionReads())
+    assert len(branch_lines._lines) == branch_lines.LINES_KEPT
 
 
 def test_broken_and_cyclic_chains_end_quietly():
@@ -480,7 +496,7 @@ def test_broken_and_cyclic_chains_end_quietly():
     add(index, Call(id="a", role="llm", created_at=T0, predecessor="b", output="x"),
         Call(id="b", role="llm", created_at=T0 - 1, predecessor="a", output="y"),
         Call(id="c", role="llm", created_at=T0 + 1, predecessor="missing", output="z"))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     assert [row["id"] for row in list_runs(index, "cycle", reads, head="a")["runs"]] == ["a", "b"]
     assert [row["id"] for row in list_runs(index, "broken", reads, head="c")["runs"]] == ["c"]
     assert list_runs(index, "gone", reads, head="nope") == {"runs": [], "offset": 0, "total": 0}
@@ -495,7 +511,7 @@ def test_summaries_are_not_runs_and_keep_the_history_they_cover():
              metadata={"covers_ids": ["u1", "a1"]}),
         Call(id="u2", role="user", created_at=T0 + 3, predecessor="summary_x", output="second"),
         Call(id="a2", role="llm", created_at=T0 + 4, predecessor="u2", output="two"))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     assert [row["id"] for row in list_runs(index, "s", reads, head="a2")["runs"]] == ["a2", "a1"]
 
 
@@ -506,7 +522,7 @@ def test_structural_rewound_and_attach_nodes_are_not_runs():
         Call(id="a2", role="llm", created_at=T0 + 1, predecessor="a1", metadata={"structural": True}),
         Call(id="a3", role="llm", created_at=T0 + 2, predecessor="a2", metadata={"rewound": True}),
         Call(id="a4", role="llm", created_at=T0 + 3, predecessor="a3", metadata={"function": "attach"}))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     assert [row["id"] for row in list_runs(index, "s", reads, head="a4")["runs"]] == ["a1"]
 
 
@@ -514,7 +530,7 @@ def test_reply_and_asked_are_bounded():
     index = SessionMemoryIndex()
     add(index, Call(id="u", role="user", created_at=T0, predecessor="ROOT", output="q" * 9000),
         Call(id="a", role="llm", created_at=T0 + 1, predecessor="u", output="a" * 9000))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     [row] = list_runs(index, "s", reads, head="a")["runs"]
     assert len(row["asked_preview"]) == 200
     assert (len(row["reply"]), row["reply_truncated"]) == (4000, True)
@@ -538,8 +554,8 @@ def test_pairing_uses_the_prompt_then_the_only_healthy_step():
     def job(job_id, prompt, created):
         return Job(id=job_id, parent_session_id="s", prompt=prompt, agent_id="b", caller_msg_id="a",
                    status=JobStatus.COMPLETED, created_at=created)
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
-    body = run_events(index, "a", reads, jobs=[job("j1", "second", T0 + 3), job("j2", "reworded", T0 + 4)])
+    reads = ExecutionReads()
+    body = run_events(index, "a", reads, jobs_of=lambda _link: [job("j1", "second", T0 + 3), job("j2", "reworded", T0 + 4)])
     kinds = sorted(event["kind"] for event in body["events"])
     assert kinds == ["replied", "subagent", "subagent"]
 
@@ -561,8 +577,8 @@ def test_sub_agents_take_the_task_of_the_call_they_came_from():
              metadata={"within_tool_call_id": "call_code"}))
     started = [Job(id=job_id, parent_session_id="s", prompt="look it up", agent_id="b", caller_msg_id=caller,
                    status=JobStatus.COMPLETED, created_at=T0 + 4) for job_id, caller in (("j1", "helper"), ("j2", "by_code"))]
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
-    events = [item for item in run_events(index, "a", reads, jobs=started)["events"] if item["kind"] == "subagent"]
+    reads = ExecutionReads()
+    events = [item for item in run_events(index, "a", reads, jobs_of=lambda _link: started)["events"] if item["kind"] == "subagent"]
     assert {(item["job_id"], item.get("task")) for item in events} == {(None, "T1"), ("j1", "T2"), ("j2", "T3")}
 
 
@@ -577,8 +593,8 @@ def test_nested_sub_agents_stop_at_the_depth_cap():
         jobs_in_chain.append(Job(id=f"j{depth}", parent_session_id="s", prompt="p", agent_id="b", caller_msg_id=caller,
                                  status=JobStatus.COMPLETED, created_at=T0 + depth + 1, head_id=head))
         caller = head
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
-    [event] = [item for item in run_events(index, "a", reads, jobs=jobs_in_chain)["events"] if item["kind"] == "subagent"]
+    reads = ExecutionReads()
+    [event] = [item for item in run_events(index, "a", reads, jobs_of=lambda _link: jobs_in_chain)["events"] if item["kind"] == "subagent"]
     depth = 0
     while event["children"]:
         event = event["children"][0]
@@ -595,8 +611,8 @@ def test_a_forked_sub_agent_does_not_adopt_its_siblings():
     def job(job_id, head):
         return Job(id=job_id, parent_session_id="s", prompt=job_id, agent_id="b", caller_msg_id="a", parent_msg_id="a",
                    status=JobStatus.COMPLETED, created_at=T0 + 1, head_id=head)
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
-    events = [item for item in run_events(index, "a", reads, jobs=[job("j1", "a_fork"), job("j2", None)])["events"]
+    reads = ExecutionReads()
+    events = [item for item in run_events(index, "a", reads, jobs_of=lambda _link: [job("j1", "a_fork"), job("j2", None)])["events"]
               if item["kind"] == "subagent"]
     assert sorted(item["job_id"] for item in events) == ["j1", "j2"]
     assert all(item["children"] == [] for item in events)
@@ -632,7 +648,7 @@ def test_a_missed_time_is_a_row_with_its_own_outcome():
 def test_task_run_ends_at_the_record_time_when_the_node_kept_no_end():
     index = SessionMemoryIndex()
     add(index, Call(id="a", role="llm", created_at=T0, predecessor="ROOT", output="x"))
-    reads = ExecutionReads((), lambda _: [], lambda _: None)
+    reads = ExecutionReads()
     [row] = list_task_runs(index, [{"at": T0 + 5, "status": "result", "text": "t", "tip": "a"}], reads)["runs"]
     assert row["ended_at"] == T0 + 5
 
@@ -685,12 +701,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.scheduler.service.list_tasks", lambda: tasks)
     monkeypatch.setattr("openprogram.runtime.scheduler.task_runs.recent", lambda _task: [
         {"at": T0 + 2, "status": "failed", "text": "broke", "tip": "a1"}])
-    monkeypatch.setattr("openprogram.runtime.jobs.store.list_jobs", lambda _session: [])
-    monkeypatch.setattr(
-        "openprogram.runtime.execution.conversation_scope.conversation_executions", lambda *_: ())
     app = FastAPI()
     route.register(app)
     with TestClient(app) as test_client:
+        test_client.database_of = lambda: database
         yield test_client
 
 
@@ -714,6 +728,7 @@ def test_endpoint_returns_events_with_the_stored_failure(client):
     assert [event["kind"] for event in body["events"]] == ["asked", "replied", "attempt"]
     [attempt_event] = [event for event in body["events"] if event["kind"] == "attempt"]
     assert attempt_event["failure_text"] == "RuntimeError: boom"
+    assert body["executions"]["exec1"]["status"] == "failed"
     assert body["revision"] == client.get(f"/api/session/{SESSION}/activity/runs").json()["runs"][0]["revision"]
 
 
@@ -732,27 +747,72 @@ def test_endpoint_reads_task_runs_only_for_this_conversation(client):
     assert client.get(f"/api/session/{SESSION}/activity/runs?task_id=unknown").status_code == 404
 
 
-def test_roster_endpoint_gives_each_job_its_facts(client, monkeypatch):
-    from openprogram.runtime.execution import hooks
+def test_roster_endpoint_gives_open_jobs_their_facts_and_each_branch_its_cost(client, monkeypatch):
+    from openprogram.runtime.execution import CapabilitySet, default_store, hooks
+    from openprogram.runtime.jobs.store import save_job
 
-    job = Job(id="j1", parent_session_id=SESSION, prompt="look", agent_id="main", status=JobStatus.RUNNING)
-    monkeypatch.setattr("openprogram.runtime.jobs.store.list_jobs", lambda _session: [job])
-    seen = []
+    monkeypatch.setattr("openprogram.state.store.default_store", client.database_of)
+    for job_id, status in (("j_open", JobStatus.RUNNING), ("j_ended", JobStatus.COMPLETED)):
+        default_store().admit_execution(
+            execution_id=job_id, run_id="run1", session_id=SESSION, revision_id="r1", input_ref="i", input_hash="h",
+            entrypoint="agent", trusted_actor={"subject": "u"}, config_snapshot_ref="c", parent_execution_id="exec1",
+            capabilities=CapabilitySet(pause=False, step=False, steer=False))
+        if status is JobStatus.COMPLETED:
+            with default_store()._transaction() as tables:
+                tables.update("executions", {"status": "completed"}, execution_id=job_id)
+        save_job(SESSION, Job(id=job_id, parent_session_id=SESSION, prompt="look", agent_id="main", status=status))
 
     class Facts:
-        def roster(self, session_id, jobs):
-            seen.append((session_id, [item.id for item in jobs]))
-            return {"agents": {"j1": {"agent_status": "stalled", "queued": False,
-                                      "usage": {"tokens": 5, "cost_usd": "0.010000", "tool_calls": 2}}},
-                    "outgoing": [{"kind": "outgoing", "job_id": "d1", "to": "Butler", "status": "waiting"}]}
+        def facts(self, job):
+            return {"agent_status": "stalled", "queued": False, "usage": None}
+
+        def cost_of(self, jobs):
+            return ",".join(sorted(job.id for job in jobs)) or None
+
+        def outgoing(self, session_id, jobs):
+            return [{"to": session_id, "jobs": sorted(job.id for job in jobs)}]
 
     monkeypatch.setattr(hooks, "registered", lambda name: Facts() if name == "agent_roster_facts" else None)
-    body = client.get(f"/api/session/{SESSION}/activity/roster").json()
-    assert seen == [(SESSION, ["j1"])]
-    assert body["agents"]["j1"]["agent_status"] == "stalled" and body["outgoing"][0]["to"] == "Butler"
+    body = client.get(f"/api/session/{SESSION}/activity/roster?head=a1&head=elsewhere&head=").json()
+    assert body["agents"] == {"j_open": {"agent_status": "stalled", "queued": False, "usage": None}}
+    assert body["outgoing"] == [{"to": SESSION, "jobs": ["j_ended", "j_open"]}]
+    assert body["costs"] == {"a1": "j_ended,j_open", "elsewhere": None, "": "j_ended,j_open"}
     assert client.get("/api/session/other/activity/roster").status_code == 404
     monkeypatch.setattr(hooks, "registered", lambda _name: None)
-    assert client.get(f"/api/session/{SESSION}/activity/roster").json() == {"agents": {}, "outgoing": []}
+    assert client.get(f"/api/session/{SESSION}/activity/roster").json() == {"agents": {}, "outgoing": [], "costs": {}}
+
+
+def test_a_finished_helper_that_ran_in_another_conversation_is_in_its_branch_cost(client, monkeypatch):
+    import openprogram.runtime.jobs  # noqa: F401 - reads a called Job's input
+    from openprogram.runtime.execution import default_store, hooks
+    from openprogram.runtime.jobs.store import save_job
+    from tests.unit.execution.test_conversation_runs import admit
+
+    database = client.database_of()
+    monkeypatch.setattr("openprogram.state.store.default_store", lambda: database)
+    database.create_session("helpers", "main")
+    # Called from the reply a1, it runs, and keeps its Job, in the conversation it was sent to.
+    admit(default_store(), "j_far", "helpers", caller=(SESSION, "a1", "a1"))
+    with default_store()._transaction() as tables:
+        tables.update("executions", {"status": "completed"}, execution_id="j_far")
+    save_job("helpers", Job(id="j_far", parent_session_id="helpers", prompt="look", agent_id="main",
+                            status=JobStatus.COMPLETED))
+
+    class Facts:
+        def facts(self, job):
+            return {"agent_status": "idle", "queued": False, "usage": None}
+
+        def cost_of(self, jobs):
+            return ",".join(sorted(job.id for job in jobs)) or None
+
+        def outgoing(self, session_id, jobs):
+            return []
+
+    registered = hooks.registered
+    monkeypatch.setattr(hooks, "registered", lambda name: Facts() if name == "agent_roster_facts" else registered(name))
+    body = client.get(f"/api/session/{SESSION}/activity/roster?head=a1&head=").json()
+    assert body["agents"] == {}
+    assert body["costs"] == {"a1": "j_far", "": "j_far"}
 
 
 def test_endpoint_is_not_found_for_a_missing_session(client, monkeypatch):

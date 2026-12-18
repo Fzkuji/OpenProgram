@@ -56,6 +56,29 @@ beforeEach(() => {
 });
 
 const reply = data => ({ status: 200, data });
+
+// Every opening of a conversation reads its marks again; the transcript is
+// drawn again only when they changed.
+test("a read of the marks that finds the ones held changes nothing", async () => {
+  const writes = [];
+  const stop = useRewindStore.subscribe((now) => writes.push(now.marks));
+  answers["/api/chat/rewind_marks"] = reply({ marks: [] });
+  await actions.refreshRewindMarks("S");
+  assert.deepEqual(writes, [], "no marks, and none held");
+  answers["/api/chat/rewind_marks"] = reply({ marks: [{ edge_id: "e", variant: "back" }] });
+  await actions.refreshRewindMarks("S");
+  const held = useRewindStore.getState().marks.S;
+  await actions.refreshRewindMarks("S");
+  assert.equal(useRewindStore.getState().marks.S, held, "the same mark read again");
+  answers["/api/chat/rewind_marks"] = reply({ marks: [{ edge_id: "e", variant: "back", available: false }] });
+  await actions.refreshRewindMarks("S");
+  assert.equal(useRewindStore.getState().marks.S[0].available, false, "a mark that changed is written");
+  answers["/api/chat/rewind_marks"] = reply({ marks: [] });
+  await actions.refreshRewindMarks("S");
+  assert.deepEqual(useRewindStore.getState().marks.S, [], "marks that are gone are taken away");
+  assert.equal(writes.length, 3);
+  stop();
+});
 const plan = extra => reply({ status: "ready", plan_hashes: { code_and_conversation: "cc", conversation: "c", code: "f" }, idempotency_key: "k", ...extra });
 
 test("nothing to restore rewinds the conversation with no dialog", async () => {

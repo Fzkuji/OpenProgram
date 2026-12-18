@@ -15,9 +15,10 @@ _ENTRY = r'''
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {AgentsPage} from './components/agents/agents-page';
-import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
+import {QueryClientProvider} from '@tanstack/react-query';
+import {createAppQueryClient} from './lib/query-client';
 const initial=window.agentInitial||{};
-window.failList=Boolean(initial.failList);
+window.failList=initial.failList||0;
 window.agentCalls=[];
 window.httpCalls=[];
 window.unexpectedRequests=[];
@@ -43,7 +44,7 @@ window.fetch=async(input,options={})=>{
   const url=String(input);const method=options.method||'GET';
   const body=options.body?JSON.parse(options.body):null;
   window.httpCalls.push({url,method,body});
-  if(url==='/api/agents'&&method==='GET')return window.failList?reply({error:'Agent list temporarily unavailable'},503):reply({agents:window.agents});
+  if(url==='/api/agents'&&method==='GET')return window.failList?reply({error:'Agent list temporarily unavailable'},window.failList):reply({agents:window.agents});
   if(url==='/api/agents'&&method==='POST'){
     if(window.failCreate)return reply({error:'Create temporarily unavailable'},503);
     const agent=makeAgent('created',body.name,{default:window.agents.length===0,memory:{mode:'off',read_spaces:['self'],write_space:'self',required:false},...(body.model?{model:body.model}:{}),...(body.thinking_effort!==undefined?{thinking_effort:body.thinking_effort}:{})});window.agents.push(agent);return reply({agent});
@@ -87,7 +88,7 @@ window.fetch=async(input,options={})=>{
 let root;
 window.mountAgents=()=>{
   root=createRoot(document.getElementById('mount'));
-  root.render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><AgentsPage/></QueryClientProvider>);
+  root.render(<QueryClientProvider client={createAppQueryClient()}><AgentsPage/></QueryClientProvider>);
 };
 window.unmountAgents=()=>{root.unmount();root=null;};
 window.mountAgents();
@@ -219,18 +220,30 @@ def open_editor(page, agent_name='General', tab='General'):
 
 
 def _wait_for_editor_frame(page):
-    # The quick panel grows into the editor through layout transforms, so
-    # geometry checks start only once no transform is left and the editor
-    # keeps its place between two animation frames.
     from playwright.sync_api import expect
 
     expect(page.get_by_role('tablist', name='Agent configuration')).to_be_visible()
-    page.wait_for_function('''() => new Promise(resolve => {
-      const editor = document.querySelector('main');
-      const moving = () => [editor, ...editor.querySelectorAll('*')].some(element => element.style.transform && element.style.transform !== 'none');
-      const before = JSON.stringify(editor.getBoundingClientRect());
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve(!moving() && JSON.stringify(editor.getBoundingClientRect()) === before)));
-    })''')
+    _wait_for_rest(page)
+
+
+def _wait_for_rest(page):
+    """The quick panel grows into the editor and a tab's page slides in, so a
+    geometry check starts once nothing in the editor has changed its place for
+    ten animation frames. (Evaluated, not wait_for_function: that takes a
+    promise for a yes.)"""
+    assert page.evaluate('''async () => {
+      const places = () => JSON.stringify([...document.querySelectorAll('main, main :is(h2, input, textarea, button)')]
+        .map(element => { const box = element.getBoundingClientRect(); return [box.x, box.y, box.width, box.height]; }));
+      let last = '', still = 0;
+      for (let frame = 0; frame < 600; frame += 1) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const now = places();
+        still = now === last ? still + 1 : 0;
+        if (still === 10) return true;
+        last = now;
+      }
+      return false;
+    }'''), 'the editor did not come to rest'
 
 
 def _new_agent_button(page):
@@ -257,6 +270,7 @@ def test_agent_fields_have_one_flush_focus_border(agents_browser, theme):
     page = agents_browser()
     open_editor(page)
     page.locator('html').evaluate('(el, theme) => el.dataset.theme = theme', theme)
+    _wait_for_rest(page)
     fields = [page.get_by_role('textbox', name='Display name', exact=True),
               page.get_by_role('textbox', name='Description', exact=True)]
     for field in fields:
@@ -277,14 +291,22 @@ def test_agent_fields_have_one_flush_focus_border(agents_browser, theme):
     assert search.evaluate('el => getComputedStyle(el).outlineStyle') == 'none'
     assert search.evaluate('el => getComputedStyle(el.parentElement).borderTopWidth') == '1px'
     _tab(page, 'Context')
-    for field in [page.get_by_label('Session scope'),
-                  page.get_by_label('Idle reset (minutes)'), page.get_by_label('Daily reset')]:
+    _wait_for_rest(page)
+    style = 'el => { const s = getComputedStyle(el); return [s.outlineStyle, s.boxShadow, s.borderTopWidth]; }'
+    # A Select is a raised face without a border; focus adds neither edge nor halo.
+    scope = page.get_by_label('Session scope')
+    before, at_rest = scope.bounding_box(), scope.evaluate(style)
+    assert (at_rest[0], at_rest[2]) == ('none', '0px')
+    scope.focus()
+    expect(scope).to_be_focused()
+    assert scope.evaluate(style) == at_rest
+    assert scope.bounding_box() == before
+    for field in [page.get_by_label('Idle reset (minutes)'), page.get_by_label('Daily reset')]:
         before = field.bounding_box()
         field.focus()
         expect(field).to_be_focused()
-        assert field.evaluate('el => { const s = getComputedStyle(el); return [s.outlineStyle, s.boxShadow, s.borderTopWidth]; }') == ['none', 'none', '1px']
+        assert field.evaluate(style) == ['none', 'none', '1px']
         assert field.bounding_box() == before
-
 
 
 @pytest.mark.parametrize('width', [1440, 1000])
@@ -497,7 +519,8 @@ def test_agent_empty_capability_selection_is_persisted_as_none(agents_browser):
 
     page = agents_browser()
     open_editor(page, tab='Skills')
-    assert not page.evaluate("window.httpCalls.some(call=>call.url==='/api/skills')")
+    # The tab reads the catalog as it shows, so the dialog opens on it.
+    page.wait_for_function("window.httpCalls.some(call=>call.url==='/api/skills')")
     page.get_by_role('button', name=re.compile('Browse Skills')).click()
     dialog = page.get_by_role('dialog', name='Manage Skills')
     research = dialog.get_by_role('checkbox', name=re.compile('^research'))
@@ -524,13 +547,16 @@ def test_agent_empty_capability_selection_is_persisted_as_none(agents_browser):
     assert policy['required'] == []
     # A failed catalog request must not erase the saved policy or enable all.
     _tab(page, 'Skills')
-    page.evaluate('window.failCatalog=true')
+    page.evaluate("window.failCatalog=true;window.httpCalls.length=0")
     page.get_by_role('button', name=re.compile('Browse Skills')).click()
     dialog = page.get_by_role('dialog', name='Manage Skills')
-    expect(dialog).to_contain_text('Skill catalog unavailable')
+    page.wait_for_function("window.httpCalls.some(call=>call.url==='/api/skills')")
+    # The last catalog stays and nothing on screen speaks of the failed read.
+    expect(dialog.get_by_role('checkbox', name=re.compile('^research'))).not_to_be_checked()
+    expect(dialog.get_by_role('alert')).to_have_count(0)
     dialog.get_by_role('button', name='Done', exact=True).click()
     expect(page.get_by_role('radio', name=re.compile('^No Skills'))).to_be_checked()
-    assert len(_patches(page)) == 2
+    assert not _patches(page)
 
 
 def test_agent_switch_and_create_require_explicit_draft_choice(agents_browser):
@@ -689,19 +715,28 @@ def test_agent_draft_remount_preserves_edits_and_detects_server_revision(agents_
     assert _patches(page)[-1]['body']['memory']['mode'] == 'off'
 
 
-def test_agent_initial_load_failure_retries_without_creating_data(agents_browser):
+@pytest.mark.parametrize('status', [503, 403])
+def test_agent_list_that_cannot_be_read_is_not_an_empty_list(agents_browser, status):
     from playwright.sync_api import expect
 
-    page = agents_browser(initial={'failList': True})
-    expect(page.get_by_role('alert')).to_contain_text('Agent list temporarily unavailable')
+    reads = "window.httpCalls.filter(call=>call.url==='/api/agents'&&call.method==='GET').length"
+    page = agents_browser(initial={'failList': status})
+    page.wait_for_function(f"{reads}>={2 if status == 503 else 1}")
+    # Let the page draw what it makes of the answer.
+    page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+    # Nothing speaks of the read, and nothing offers to make what may exist.
+    expect(page.get_by_role('heading', name='Create your first Agent', exact=True)).to_have_count(0)
+    expect(page.get_by_role('alert')).to_have_count(0)
+    expect(page.get_by_role('button', name='New Agent', exact=True)).to_have_count(1)
     expect(_new_agent_button(page)).to_be_disabled()
     expect(page.get_by_role('tab')).to_have_count(0)
-    assert not page.evaluate("window.httpCalls.some(call=>call.method!=='GET')")
-    page.evaluate('window.failList=false')
-    page.get_by_role('button', name='Retry', exact=True).click()
-    expect(open_quick_settings(page).get_by_role('textbox', name='Display name', exact=True)).to_have_value('General')
-    expect(page.get_by_role('alert')).to_have_count(0)
-    assert page.evaluate("window.httpCalls.filter(call=>call.url==='/api/agents'&&call.method==='GET').length") == 2
+    if status == 403:
+        assert page.evaluate(reads) == 1, 'a refusal is final'
+    else:
+        # The read goes on by itself until the Worker answers.
+        page.evaluate('window.failList=0')
+        expect(_card(page, 'General')).to_be_visible(timeout=10_000)
+        expect(open_quick_settings(page).get_by_role('textbox', name='Display name', exact=True)).to_have_value('General')
     assert not page.evaluate("window.httpCalls.some(call=>call.method!=='GET')")
 
 

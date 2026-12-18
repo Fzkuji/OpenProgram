@@ -98,7 +98,7 @@
 
 <h2 id="live">跟着 App 的写入实时同步</h2>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="三样东西唤醒循环：文件变动通知、每四分之一秒看一次正在写的文件、每分钟一次全量对账。每次唤醒只读新增的行，接到对话上，写进这里，App 还在回答时写成运行中，并告诉各个客户端每个对话在做什么。">
+<svg class="fig-wide" viewBox="0 0 680 236" role="img" aria-label="三样东西唤醒循环：文件变动通知、每秒看一次正在写的文件、每分钟一次全量对账。每次唤醒只看文件有变动的对话，只读新增的行，接到对话上，写进这里，App 还在回答时写成运行中，并告诉各个客户端每个对话在做什么。">
   <defs><marker id="ei-l" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="24">文件变动通知</text>
   <text class="t-soft" x="0" y="44">FSEvents、inotify · 250 毫秒</text>
@@ -123,7 +123,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">选择</th><th scope="col">原因，参照谁</th></tr></thead>
 <tbody>
-<tr><th scope="row">由文件系统通知、正在写的文件和全量对账唤醒</th><td><code translate="no">watchfiles</code> 把通知攒 250 毫秒；magpie 用 FSEvents 盯同样的目录，延迟 10 毫秒。macOS 对一直开着的文件，要等关闭才通知写入，而 Codex 一直开着 rollout（magpie 发现的），所以最近十分钟写过的文件每秒看一次，和 Ping Island 逐个盯对话文件一样。通知可能丢，所以每分钟全部再读一遍，和 magpie 定期重列一样。</td></tr>
+<tr><th scope="row">由文件系统通知、正在写的文件和全量对账唤醒</th><td><code translate="no">watchfiles</code> 把通知攒 250 毫秒；magpie 用 FSEvents 盯同样的目录，延迟 10 毫秒。macOS 对一直开着的文件，要等关闭才通知写入，而 Codex 一直开着 rollout（magpie 发现的），所以最近十分钟写过的文件和 App 一直开着的数据库每秒看一次，和 Ping Island 逐个盯对话文件一样。通知可能丢，所以每分钟全部再读一遍，和 magpie 定期重列一样。</td></tr>
+<tr><th scope="row">唤醒一次的开销只随变动的多少，不随总量</th><td>每个变动的路径要么是某个对话的文件，要么是某个 App 的对话列表来源，要么是 Claude Code 的注册表，要么是同步不读的东西（<code translate="no">external_import/app_files.py</code>）；最后一种不唤醒。这样排除了子 agent 自己的对话文件、各 App 的日志，以及同步自己每次读 Codex 数据库时 SQLite 重写的 <code translate="no">-shm</code> 文件，否则它会不停地唤醒自己。只看路径指到的对话和正在回答的对话。App 的列表变了，或出现不认识的文件时，才重新列出这个 App 的对话。</td></tr>
+<tr><th scope="row">长回合只花新增部分的开销</th><td>一个回合可以跑几个小时，含几千次调用。只在上次清理没见过的字符串里找密钥，只把新的块转成 JSON，没变的调用不再写一遍。148 MB 的会话多一次调用约 30 毫秒。</td></tr>
+<tr><th scope="row">开销大的做得少</th><td>两次唤醒至少隔一秒。一个 App 的列表，或连续两次读取都慢的对话，要等读取耗时的十倍才再读，所以再长的对话占用也不到一个核的十分之一；对话内容不在列表来源里的 App，列表最多每 5 秒读一次。一轮开始或结束时仍然立即写入。</td></tr>
+<tr><th scope="row">告诉客户端哪些对话变了</th><td>每个变动的对话发一个带它那一行的 <code translate="no">session_updated</code> 帧，最多每秒一次；一次变动超过二十个时才发整个列表。</td></tr>
 <tr><th scope="row">只读新增部分</th><td>从上次最后一个完整行之后读，前面 64 字节的哈希不变才信（<code translate="no">state/store/appended_lines.py</code>，和用量统计共用；Filebeat、Vector 的指纹加偏移）。470MB 的对话整份解析要 2 秒，脱敏再要 2 秒；增长部分不到一毫秒。</td></tr>
 <tr><th scope="row">新记录接到对话链上</th><td>接在上次最后一条之后的记录，交给整份读取用的同一个折叠过程；接在更早记录上的（回退、分叉），整份重读一次。最后两轮之前的轮次只留指纹和 id，长对话占用也小。claude-code-ui 也这样追加读取，但要重放历史来重建状态。</td></tr>
 <tr><th scope="row">不等文件停写</th><td>只读完整的行，写到哪读到哪。被替换掉的“停写 4 秒、每 10 秒查一次”会把一整轮藏到它结束。</td></tr>

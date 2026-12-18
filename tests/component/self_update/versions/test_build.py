@@ -463,6 +463,27 @@ def test_verification_runs_only_for_a_new_base_and_through_the_venv(layout, repo
     assert "verify" not in log.read_text()
 
 
+def test_a_build_for_this_computer_makes_its_libraries_ready_and_does_not_depend_on_it(layout, repo, log, monkeypatch):
+    """The first Worker of a new base would compile and load them while someone waits for it."""
+    asked = []
+    run = builder._run
+
+    def recorded(command, **options):
+        if command[-1] == "openprogram.operations.worker.library_readiness":
+            asked.append(command)
+            assert Path(command[0]).exists() and "/.staging-" not in command[0]
+            raise builder.BuildError("preparing the libraries failed")
+        return run(command, **options)
+
+    monkeypatch.setattr(builder, "_run", recorded)
+    first = build(layout, repo)
+    assert asked == []  # packed for other computers, or the seed of this one
+
+    commit_change(repo, "openprogram/module.py", "number = 3\n")
+    second = build(layout, repo, update="u2", parent=first.version)
+    assert len(asked) == 1 and second.version in asked[0][0]
+
+
 def test_a_failed_base_build_leaves_nothing(layout, repo, log, monkeypatch):
     monkeypatch.setenv("FAIL_BASE", "1")
     with pytest.raises(builder.BuildError, match="building the base failed"):

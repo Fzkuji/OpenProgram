@@ -55,9 +55,9 @@ const now = Math.floor(Date.now() / 1000);
 const program = (extra = {}) => ({ id: "p1", session_id: "session", execution_id: "e1", command: "python  train.py --epochs 3", cwd: "/tmp/x", status: "exited", started_at: now - 100, ended_at: now - 97, pid: 1, exit_code: 0, backend_id: "local", truncated: false, can_stop: false, title: "Train it", ...extra });
 const context = (overrides = {}) => ({
   sessionId: "session", text: english => english, now, active: true, connected: true,
-  controller: { executions: [] }, processes: { items: [], calls: [], spawns: [], detail: null, stale: false, loaded: true, refresh() { globalThis.refreshed = true; } },
+  controller: { executions: [], execution: () => null }, processes: { items: [], calls: [], detail: null, stale: false, loaded: true, refresh() { globalThis.refreshed = true; } },
   work: { session_id: "session", always_on: { enabled: false, reports: [] }, open_work: [], routines: [] }, refreshWork() {}, scopes: [], scopeOf() {},
-  scopeHeadText() {}, waitingFor: () => null, answerInChat() {}, switchTo() {}, openAgentConversation() {}, alwaysStatus: () => ({ label: "Next wake 18:00", tone: "muted" }),
+  scopeTitle: () => "", waitingFor: () => null, answerInChat() {}, switchTo() {}, openAgentConversation() {}, alwaysStatus: () => ({ label: "Next wake 18:00", tone: "muted" }),
   act: async run => { await run(); return true; }, pendingKey: null, actionError: null, copy(key, value) { globalThis.copied = [key, value]; }, copiedKey: null, close() { globalThis.closed = true; },
   ...overrides,
 });
@@ -270,12 +270,12 @@ test("a task that runs a prompt opens its runs: facts, filter, days, and a faile
   const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(14, 0, 0, 0);
   const at = Math.floor(yesterday.getTime() / 1000);
   const runs = [taskRun("r3", at, "quiet"), taskRun("r2", at - 3600, "failed", { status: "failed", reason_code: "agent_runner_error",
-    reason: { en: "The agent runner stopped with an error after 1 min.", zh: "代理运行器出错停止，运行了 1 分钟。" } }), taskRun("r1", at - 7200, "notified"),
+    reason: { en: "The agent runner stopped with an error after 1 min.", zh: "代理运行器出错停止，运行了 1 分钟。" },
+    helpers: [{ execution_id: "j_h", status: "failed", name: "Stock_checker", head_id: "j_h_reply" }] }), taskRun("r1", at - 7200, "notified"),
     taskRun("r0", at - 86400 * 3, "stopped", { status: "cancelled", reason: { en: "Stopped at its time limit.", zh: "到时间上限被停止。" } })];
   const queries = [];
   globalThis.taskRuns = async (session, taskId, query) => { queries.push([taskId, query.filter, query.offset, query.limit]); return taskPage(runs, query); };
-  const helperRun = { execution_id: "j_h", status: "failed", parent_execution_id: "r2", display: { kind: "job_agent", label: "Stock_checker" } };
-  const ctx = context({ work: { ...context().work, routines: [task({ summary: { runs: 120, unfinished: 2, notified: 1, last_at: at, recent: [] } })] }, controller: { executions: [{ execution_id: "r2", status: "failed", parent_execution_id: null }, helperRun] } });
+  const ctx = context({ work: { ...context().work, routines: [task({ summary: { runs: 120, unfinished: 2, notified: 1, last_at: at, recent: [] } })] }, openAgentConversation: (...asked) => { globalThis.conversations = asked; } });
   await page({ kind: "task", taskId: "t1" }, ctx, async (host, click) => {
     await settle();
     assert.deepEqual(queries[0], ["t1", "all", 0, 30]);
@@ -294,7 +294,9 @@ test("a task that runs a prompt opens its runs: facts, filter, days, and a faile
     await act(async () => failed.click());
     assert.equal(failed.getAttribute("aria-expanded"), "true");
     assert.match(host.textContent, /The agent runner stopped with an error after 1 min\./);
-    assert.match(host.textContent, /Stock checker/);
+    assert.match(host.textContent, /Stock checkerFailed/);
+    await click("Stock checker");
+    assert.deepEqual(globalThis.conversations, ["j_h", "j_h_reply"]);
     // The rest comes a page at a time.
     await click("Show 50 earlier");
     assert.deepEqual(queries.at(-1), ["t1", "all", 4, 50]);
@@ -419,8 +421,8 @@ test("a report run finds its record by the message it was posted as", async () =
 });
 
 // The Agent page: a time chart.
-const scope = (extra = {}) => ({ key: "h", head: "h", name: "main", active: true, color: null, updatedAt: null, members: null, ...extra });
-const agentContext = (overrides = {}) => context({ scopes: [scope()], scopeOf: () => scope(), scopeHeadText: item => ({ kind: "agent", title: item.name, status: "", tone: "muted" }), ...overrides });
+const scope = (extra = {}) => ({ key: "h", head: "h", name: "main", active: true, color: null, updatedAt: null, ...extra });
+const agentContext = (overrides = {}) => context({ scopes: [scope()], scopeOf: () => scope(), scopeTitle: item => item.name, ...overrides });
 const chartRun = (id, extra = {}) => ({ id, message_id: id, user_message_id: `u_${id}`, execution_id: null, is_report: false, asked_by: "you", asked_preview: `Asked ${id}`, reply: `Reply ${id}`, started_at: now - 100,
   ended_at: now - 70, execution_status: null, message_status: "completed", reason_code: null, task_outcome: null, task_text: null, event_count: 0, revision: "r", steps: [], topic_id: "t1", topic_title: "Deployment", topic_order: 0, ...extra });
 const oneRun = (...runs) => { globalThis.activityRuns = async (session, query) => { (globalThis.chartQueries ||= []).push(query); return { runs, offset: 0, total: runs.length }; }; };
@@ -458,7 +460,9 @@ test("a block carries a button only when its run needs the reader: Continue on a
     chartRun("b", { execution_id: "e2", execution_status: "running", ended_at: null, topic_id: "t2", topic_title: "Figures", topic_order: 1 }),
     chartRun("c", { execution_id: "e3", execution_status: "paused", ended_at: null, topic_id: "t3", topic_title: "Tables", topic_order: 2 }),
   );
-  const controller = { executions: [snapshotOf("e1", { status: "failed", capabilities: { retry: true } }), snapshotOf("e2"), snapshotOf("e3", { status: "paused", can_continue: true })], command: async command => { (globalThis.commands ||= []).push(command); return { status: "accepted", command_id: command.command_id }; } };
+  // The conversation's list holds the open ones; a run that ended asks for nothing.
+  const open = [snapshotOf("e2"), snapshotOf("e3", { status: "paused", can_continue: true })];
+  const controller = { executions: open, execution: id => open.find(item => item.execution_id === id) ?? null, command: async command => { (globalThis.commands ||= []).push(command); return { status: "accepted", command_id: command.command_id }; } };
   globalThis.commands = [];
   await page({ kind: "agent", scopeKey: "h" }, agentContext({ controller }), async host => {
     await settle();
@@ -493,6 +497,27 @@ test("each branch is its own chart, and only one not checked out offers to switc
   });
   globalThis.chartQueries = [];
   await page({ kind: "agent", scopeKey: "h" }, agentContext(), async host => { await settle(); assert.doesNotMatch(host.textContent, /Switch to this branch/); });
+});
+
+test("the Agent page stays on its branch when a reply moves the branch's key", async () => {
+  oneRun();
+  const branch = (key, active = false) => scope({ key, head: key, name: key, active });
+  const at = (...scopes) => agentContext({ scopes, scopeOf: key => scopes.find(item => item.key === key) ?? scopes.find(item => item.active) });
+  await page({ kind: "agent", scopeKey: "m1" }, at(branch("main", true), branch("m1")), async (host, click, render) => {
+    await settle();
+    assert.equal(globalThis.chartQueries.at(-1).head, "m1");
+    await render(at(branch("main", true), branch("m2")));
+    await settle();
+    assert.equal(globalThis.chartQueries.at(-1).head, "m2");
+    // The other branch moving is not this one's doing.
+    await render(at(branch("main2", true), branch("m2")));
+    await settle();
+    assert.equal(globalThis.chartQueries.at(-1).head, "m2");
+    // Deleted, the page is the checked-out branch's.
+    await render(at(branch("main2", true)));
+    await settle();
+    assert.equal(globalThis.chartQueries.at(-1).head, "main2");
+  });
 });
 
 test("the next wake opens the always-on setting, and back returns to the chart", async () => {

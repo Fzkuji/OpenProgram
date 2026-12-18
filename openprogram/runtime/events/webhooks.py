@@ -796,7 +796,8 @@ def install_webhook_bus_bridge(
         except Exception:  # noqa: BLE001 — bus subscribers must never raise into emitters
             _log.debug("webhook bus bridge failed to enqueue event", exc_info=True)
 
-    unsub = get_event_bus().subscribe(_on_event, types=None)
+    # A delivery is queued and sent later, so nothing waits for it.
+    unsub = get_event_bus().subscribe(_on_event, types=None, passive=True)
     with _BUS_BRIDGE_LOCK:
         _BUS_BRIDGE_UNSUB = unsub
     return unsub

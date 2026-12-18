@@ -813,7 +813,10 @@ async def _stream_in_conversation(
 
         if SpeculativeReadPool.is_enabled():
             speculative_pool = SpeculativeReadPool(
-                context.tools, cancel_event=cancel_event, raise_if_stopped=config.raise_if_stopped)
+                context.tools, cancel_event=cancel_event, raise_if_stopped=config.raise_if_stopped,
+                context_window=getattr(config.model, "context_window", None),
+                tool_output_weight=getattr(config.model, "tool_output_weight", None),
+                history=context.messages)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
     _bandit_dec = None
     if stream_fn is None:

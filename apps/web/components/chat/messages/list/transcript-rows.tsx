@@ -8,7 +8,7 @@
  * hangs off them: goal records, decision receipts and rewind marks. Rows a
  * compaction covered are drawn like any other row.
  */
-import { useContext, useMemo, type ReactNode } from "react";
+import { useContext, useMemo, type ReactNode, type RefObject } from "react";
 
 import { selectViewRows, useSessionStore } from "@/lib/session-store";
 import { rowRenderKeys } from "@/lib/chat/transcript/row-render-key";
@@ -18,6 +18,7 @@ import { useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewin
 import { GoalDetails, useSessionGoal } from "../../badges/goal-chip";
 import { RewindMarkers, useRewindMarks } from "../../rewind/rewind-marker";
 import { DecisionOutputs, useDecisionAnchors } from "../runtime/decision-output";
+import { KeepPlace } from "./keep-place";
 import { MessageRow, PlainRow, RecyclableRow } from "./rows/message-rows";
 import { BotViewContext, TranscriptScopeContext, type TranscriptScope } from "./transcript-view-scope";
 
@@ -34,6 +35,7 @@ export function TranscriptRows({
   chatKey = null,
   liveRows = null,
   onMeasured,
+  areaRef,
   embedded = false,
 }: {
   sessionId: string | null;
@@ -43,6 +45,8 @@ export function TranscriptRows({
   chatKey?: string | null;
   liveRows?: ReadonlySet<string> | null;
   onMeasured?: () => void;
+  /** The scrolling area, when it is not the main chat's. */
+  areaRef?: RefObject<HTMLElement | null>;
   embedded?: boolean;
 }) {
   const scope = useMemo<TranscriptScope>(() => ({ sessionId, viewKey, embedded }), [sessionId, viewKey, embedded]);
@@ -108,6 +112,7 @@ export function TranscriptRows({
   return (
     <TranscriptScopeContext.Provider value={scope}>
       {nodes}
+      {chatKey ? <KeepPlace drawn={liveRows} areaRef={areaRef} /> : null}
       {rewindMarks.tail.length ? <RewindMarkers sessionId={sessionId} marks={rewindMarks.tail} /> : null}
     </TranscriptScopeContext.Provider>
   );

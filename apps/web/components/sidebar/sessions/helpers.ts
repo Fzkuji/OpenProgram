@@ -141,11 +141,8 @@ export function bucketLabel(
   return k;
 }
 
-/** The timestamp both surfaces bucket & recency-sort by: last activity,
- *  falling back to creation for rows the backend hasn't stamped yet. */
-export function activityTs(c: { updated_at?: number; created_at?: number }): number {
-  return c.updated_at || c.created_at || 0;
-}
+/** The timestamp both surfaces bucket & recency-sort by. */
+export { activityTs } from "@/lib/session-store/conversation-views";
 
 function isPlaceholderTitle(t: string): boolean {
   if (!t) return true;

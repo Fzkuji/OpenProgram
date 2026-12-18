@@ -188,7 +188,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot "verify-product-runtime.py") -De
 # archive, file count, Defender scan surface, and Windows path depth. Keep one
 # canonical source copy and let development environments manage their own
 # caches. An installed Worker compiles the libraries once on the computer
-# itself (openprogram/operations/worker/bytecode_cache.py).
+# itself (openprogram/operations/worker/library_readiness.py).
 Get-ChildItem -LiteralPath $PythonHome -Recurse -Directory -Filter "__pycache__" |
     Sort-Object { $_.FullName.Length } -Descending |
     Remove-Item -Recurse -Force
